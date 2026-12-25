@@ -413,6 +413,7 @@ class Refreshes:
         actor: Actor,
         from_the_start: bool = False,
         without: Collection[str] = (),
+        without_rows: Collection[str] = (),
     ) -> str:
         rules, marks = self.rules(line.id), self._data.documents_behind(version)
         checks = self._parts.checks(version.id)
@@ -433,6 +434,7 @@ class Refreshes:
                 from_version_name=version.name,
                 from_the_start=from_the_start,
                 without=sorted(without),
+                without_rows=sorted(without_rows),
                 keep_percent=rules.keep_percent,
                 state=RefreshState.RUNNING,
                 step=RefreshStep.PASSAGES if by_hand else RefreshStep.APPROVAL,
@@ -1120,10 +1122,16 @@ class Refreshes:
         reason: str,
         from_the_start: bool,
         without_documents: Collection[str],
+        without_rows: Collection[str] = (),
         actor: Actor,
     ) -> Refresh:
         line = self._parts.projects.require_writable(line_id)
-        plan = self.plan(line, from_the_start=from_the_start, without_documents=without_documents)
+        plan = self.plan(
+            line,
+            from_the_start=from_the_start,
+            without_documents=without_documents,
+            without_rows=without_rows,
+        )
         if plan.problem is not None:
             raise RefreshNotPossibleError(plan.problem, next_step=plan.next_step or _LOOK_AT_IT)
         with self._lock:
@@ -1138,6 +1146,7 @@ class Refreshes:
                 actor=actor,
                 from_the_start=from_the_start,
                 without=without_documents,
+                without_rows=without_rows,
             )
         self.wake()
         return self.get(id)
@@ -1218,6 +1227,7 @@ class Refreshes:
         *,
         from_the_start: bool = False,
         without_documents: Collection[str] = (),
+        without_rows: Collection[str] = (),
     ) -> RefreshPlan:
         version = self._parts.registry.live(line.id)
         if version is None:
@@ -1233,7 +1243,9 @@ class Refreshes:
                 "Train a new version by hand.",
                 version,
             )
-        choice = self._data.choose(version, seed=version.id, without=without_documents)
+        choice = self._data.choose(
+            version, seed=version.id, without=without_documents, without_rows=without_rows
+        )
         start, why = self._start(
             choice, from_the_start=from_the_start, is_new=choice.is_something_new
         )
@@ -1411,7 +1423,9 @@ class Refreshes:
 
     def _choose(self, row: RefreshRow) -> Choice:
         version = self._parts.registry.get(row.from_version_id)
-        return self._data.choose(version, seed=row.id, without=row.without)
+        return self._data.choose(
+            version, seed=row.id, without=row.without, without_rows=row.without_rows
+        )
 
     def _row(self, refresh_id: str) -> RefreshRow:
         with self._read() as session:

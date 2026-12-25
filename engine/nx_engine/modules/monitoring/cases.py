@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -42,7 +43,14 @@ from nx_engine.contracts.security import THE_APP, Actor, Audit, AuditCategory
 from nx_engine.core.ids import new_id
 from nx_engine.modules.monitoring.case_data import CaseData, Comparison, Found
 from nx_engine.modules.monitoring.models import CaseLookRow, CaseSuggestionRow
-from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount, one_line
+from nx_engine.modules.monitoring.ports import (
+    Clock,
+    OpenSession,
+    Publish,
+    amount,
+    one_line,
+    texts_in,
+)
 from nx_engine.modules.monitoring.refresh_data import DataParts
 from nx_engine.modules.monitoring.wording import numbers_not_in
 
@@ -229,6 +237,43 @@ class TestCases:
                 )
         if new or gone:
             self._tell(line.id)
+
+    def forget(
+        self,
+        project_id: str,
+        document_ids: Collection[str],
+        name: re.Pattern[str] | None,
+        *,
+        actor: Actor,
+    ) -> int:
+        """Deletes the suggestions that quote one of these documents, or have this name in them."""
+        ids = set(document_ids)
+        with self._lock, self._session() as session:
+            query = select(CaseSuggestionRow).where(CaseSuggestionRow.project_id == project_id)
+            count = 0
+            for row in session.scalars(query):
+                said = [*texts_in([row.found, row.draft]), row.new_question, row.new_reference]
+                texts = [*(it for it in said if it), row.reason or ""]
+                if ids.isdisjoint(texts) and not (name and any(map(name.search, texts))):
+                    continue
+                session.delete(row)
+                count += 1
+            if count:
+                for look in session.scalars(
+                    select(CaseLookRow).where(CaseLookRow.project_id == project_id)
+                ):
+                    look.mark = ""  # so that the next look compares everything again
+                self._parts.audit.record(
+                    "monitoring.case_suggestions_deleted",
+                    "project",
+                    project_id,
+                    {"count": count},
+                    category=AuditCategory.TEST,
+                    project_id=project_id,
+                    actor=actor,
+                    session=session,
+                )
+        return count
 
     # What the page shows
 

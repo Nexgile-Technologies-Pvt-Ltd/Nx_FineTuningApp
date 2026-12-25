@@ -63,6 +63,9 @@ TOPIC_REFRESH = "monitoring.refresh"
 TOPIC_TEST_CASES = "monitoring.test_cases"
 """Data: `line_id`. Suggestions for its test cases came, went or were decided."""
 
+TOPIC_REMOVAL = "monitoring.removal"
+"""Data: `project_id`, `removal_id`, `state`. Each time a removal gets further, waits or ends."""
+
 DEFAULT_LIMIT = 50
 
 
@@ -217,6 +220,9 @@ class AlertKind(StrEnum):
     """Nobody can see whether the live versions fail, so the app would not step back."""
     REFRESH_FAILED = "refresh_failed"
     """A refresh failed three times, or its candidate is worse than the live version."""
+    REMOVAL_WAITS = "removal_waits"
+    """The removal of a document or a person cannot go on without somebody, or the end date of a
+    risk that somebody accepted has passed."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -241,6 +247,7 @@ class WatchAlert:
     closed_at: datetime | None = None
     closed_by: str | None = None
     close_reason: str | None = None
+    removal_id: str | None = None
 
 
 # Live traffic

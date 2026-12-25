@@ -107,6 +107,18 @@ def one_line(text: str) -> str:
     return line if len(line) <= _MAX_IN_LOG else line[: _MAX_IN_LOG - 1] + "…"
 
 
+def texts_in(value: object) -> Iterator[str]:
+    """Every text in a piece of JSON."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for part in value.values():
+            yield from texts_in(part)
+    elif isinstance(value, list):
+        for part in value:
+            yield from texts_in(part)
+
+
 class _Later:
     def __init__(self, find: Callable[[], object]) -> None:
         self._find = find

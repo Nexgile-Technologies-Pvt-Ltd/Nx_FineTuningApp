@@ -84,6 +84,7 @@ class Choice:
     version: Version
     seed: str
     without: frozenset[str]
+    without_rows: frozenset[bytes]
     documents: tuple[ChangedDocument, ...]
     documents_total: int
     rows_total: int
@@ -173,9 +174,17 @@ class RefreshData:
                     found[id] = _mark(document)
         return found
 
-    def choose(self, version: Version, *, seed: str, without: Collection[str] = ()) -> Choice:
-        """Reads every row once, and changes nothing."""
-        look = _Look(self._parts, version, without)
+    def choose(
+        self,
+        version: Version,
+        *,
+        seed: str,
+        without: Collection[str] = (),
+        without_rows: Collection[str] = (),
+    ) -> Choice:
+        """Reads every row once, and changes nothing. ``without_rows`` are digests of rows."""
+        digests = frozenset(bytes.fromhex(it) for it in without_rows)
+        look = _Look(self._parts, version, without, digests)
         count = _Count()
         for seen in look.rows():
             self._count(seen, look, count, seed)
@@ -187,6 +196,7 @@ class RefreshData:
             version=version,
             seed=seed,
             without=look.without,
+            without_rows=digests,
             documents=documents,
             documents_total=len(count.newest),
             rows_total=out + sum(len(numbers) for numbers in count.numbers.values()),
@@ -203,9 +213,9 @@ class RefreshData:
         in the test data by now is left out, and so is the hidden part of a test set."""
         limits = choice.limits(percent)
         hidden = self._parts.evaluation.hidden_dataset_rows()
-        look = _Look(self._parts, choice.version, choice.without)
+        look = _Look(self._parts, choice.version, choice.without, choice.without_rows)
         chosen = (
-            (seen.row.content_digest, _copy(seen.row))
+            (seen.row.content_digest, copy_of(seen.row))
             for seen in look.rows()
             if seen.holds
             and seen.row.row_id not in hidden
@@ -328,9 +338,16 @@ class _Now:
 class _Look(_Now):
     """One pass over all rows behind a live version, and the newer ones of its line."""
 
-    def __init__(self, parts: DataParts, version: Version, without: Collection[str]) -> None:
+    def __init__(
+        self,
+        parts: DataParts,
+        version: Version,
+        without: Collection[str],
+        without_rows: Collection[bytes] = (),
+    ) -> None:
         super().__init__(parts, version.project_id, without)
         self._version = version
+        self._without_rows = without_rows
         self.names: dict[str, str] = {}
         self.own, self.newer = self._dataset_versions()
 
@@ -353,7 +370,7 @@ class _Look(_Now):
                     for it in cited:
                         self.names.setdefault(it.document_id, it.document_name)
                     for key, row in fresh:
-                        was_removed = key in taken_out
+                        was_removed = key in taken_out or key in self._without_rows
                         holds = not was_removed and self.holds(row.citations)
                         yield _Seen(row, is_new, holds, was_removed)
 
@@ -422,6 +439,8 @@ class _Look(_Now):
 def documents_now(sources: Sources, ids: Sequence[str]) -> dict[str, Document | None]:
     """None for a document that this workspace does not have."""
     found: dict[str, Document | None] = dict.fromkeys(ids)
+    if not found:
+        return found  # a filter without IDs means every document
     cursor = None
     wanted = DocumentFilter(document_ids=tuple(ids), states=())
     while True:
@@ -492,7 +511,7 @@ def _size(rows: int, percent: int) -> int:
     return -(-rows * percent // 100)
 
 
-def _copy(row: DatasetRow) -> NewRow:
+def copy_of(row: DatasetRow) -> NewRow:
     return NewRow(
         kind=row.kind,
         messages=row.messages,

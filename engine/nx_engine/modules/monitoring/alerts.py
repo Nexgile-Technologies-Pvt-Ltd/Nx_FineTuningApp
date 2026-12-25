@@ -25,6 +25,7 @@ from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, one_
 FINDINGS = TypeAdapter(tuple[CheckFinding, ...])
 WORKSPACE = "workspace"
 """The subject of an alert that is not about one version."""
+_REMOVAL = "removal:"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -37,9 +38,12 @@ class Problem:
     line_id: str | None = None
     version_id: str | None = None
     check_id: str | None = None
+    removal_id: str | None = None
 
     @property
     def subject(self) -> str:
+        if self.removal_id is not None:
+            return f"{_REMOVAL}{self.removal_id}"
         return self.version_id or self.line_id or WORKSPACE
 
 
@@ -212,4 +216,7 @@ def to_alert(row: AlertRow) -> WatchAlert:
         closed_at=row.closed_at,
         closed_by=row.closed_by,
         close_reason=row.close_reason,
+        removal_id=(
+            row.subject.removeprefix(_REMOVAL) if row.subject.startswith(_REMOVAL) else None
+        ),
     )
