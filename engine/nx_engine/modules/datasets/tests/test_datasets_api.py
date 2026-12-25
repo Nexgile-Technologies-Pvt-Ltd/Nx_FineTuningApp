@@ -108,6 +108,9 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
             "name": "rows.jsonl",
             "settings": {},
         },
+        ("post", f"/versions/{version}/review/samples"): {},
+        ("put", f"/versions/{version}/review/rows/{row}"): {"decision": "accept", "seconds": 1},
+        ("put", f"/versions/{version}/review/samples/{row}/skipped/{row}"): None,
         ("post", f"/versions/{version}/pairs"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/pairs/preview"): {"model_id": "sample-open-teacher"},
     }
@@ -131,7 +134,7 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
     app = client.app
     assert isinstance(app, FastAPI)
     routes = {
-        (method, path.removeprefix(start).replace("{row_id}", row))
+        (method, path.removeprefix(start).replace("{row_id}", row).replace("{sample_id}", row))
         for path, methods in app.openapi()["paths"].items()
         if path.startswith(start)
         for method in methods

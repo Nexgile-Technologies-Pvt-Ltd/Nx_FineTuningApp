@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -34,7 +35,6 @@ from nx_engine.contracts.datasets import (
     CheckResult,
     DatasetRow,
     DatasetsError,
-    ReviewState,
     RowKind,
     RowPurpose,
     TeacherRecord,
@@ -52,7 +52,15 @@ from nx_engine.modules.datasets.models import (
     TeacherRow,
 )
 from nx_engine.modules.datasets.prompts import Verdict
-from nx_engine.modules.datasets.runs import Job, Outcome, Run, RunKind, Step, words_for
+from nx_engine.modules.datasets.runs import (
+    Job,
+    Outcome,
+    Run,
+    RunKind,
+    RunNotPossibleError,
+    Step,
+    words_for,
+)
 from nx_engine.modules.datasets.similar import normalise
 from nx_engine.modules.datasets.sources_of import teacher_of
 
@@ -213,6 +221,9 @@ class Support:
     def __init__(self, datasets: DatasetsService) -> None:
         self._datasets = datasets
         self._asked: dict[tuple[str, int], _Asked] = {}
+        # Edited rows that wait for a run, with the judge that each had before.
+        self._edited: dict[str, dict[str, str | None]] = {}
+        self._edited_lock = threading.Lock()
 
     # What the screens call
 
@@ -246,6 +257,55 @@ class Support:
         return self._datasets.runs.start(
             version_id, RunKind.SUPPORT, settings.model_dump(mode="json"), targets
         )
+
+    @staticmethod
+    def last_judge(session: Session, rev: int) -> tuple[bool, str | None]:
+        """Whether this text or an earlier one of the row was checked, and by which model."""
+        at: int | None = rev
+        while at is not None:
+            found = session.execute(
+                select(SupportRecord.key, TeacherRow.model_id)
+                .outerjoin(TeacherRow, TeacherRow.key == SupportRecord.judge_key)
+                .where(SupportRecord.rev == at)
+                .order_by(SupportRecord.key.desc())
+                .limit(1)
+            ).one_or_none()
+            if found is not None:
+                return True, found.model_id
+            at = session.scalar(select(RowRecord.previous_rev).where(RowRecord.rev == at))
+        return False, None
+
+    def check_edited(self, version_id: str, row_id: str, judge: str | None) -> None:
+        """Check a row again after an edit, with the judge that it had before.
+
+        A run that works on the version already goes first. When it ends, `check_waiting` checks
+        all rows that were edited in the meantime. After a restart of the app they simply wait, and the
+        version cannot be frozen without them.
+        """
+        with self._edited_lock:
+            self._edited.setdefault(version_id, {})[row_id] = judge
+        self.check_waiting(version_id)
+
+    def check_waiting(self, version_id: str) -> None:
+        """Start to check edited rows, unless another run works on the version."""
+        with self._edited_lock:
+            waiting = self._edited.pop(version_id, {})
+            if not waiting:
+                return
+            judge = next(iter(waiting.values()))
+            now = [row_id for row_id, it in waiting.items() if it == judge]
+            later = {row_id: it for row_id, it in waiting.items() if it != judge}
+            settings = SupportSettings(model_id=judge)
+            try:
+                self._datasets.runs.start(
+                    version_id, RunKind.SUPPORT, settings.model_dump(mode="json"), now
+                )
+            except RunNotPossibleError:
+                later = waiting
+            except DatasetsError:
+                return  # Frozen or deleted in the meantime.
+            if later:
+                self._edited[version_id] = later
 
     @staticmethod
     def _has_passage() -> Any:
@@ -525,7 +585,7 @@ class Support:
         def write(session: Session) -> None:
             m = MemberRecord
             place = session.execute(
-                select(m.position, m.left_out, m.review).where(
+                select(m.position, m.left_out, m.kept).where(
                     m.version_key == job.version_key, m.rev == asked.rev
                 )
             ).one_or_none()
@@ -547,8 +607,7 @@ class Support:
             left_out = place.left_out
             if left_out == REJECTED:
                 left_out = None
-            by_person = place.review in (ReviewState.ACCEPTED.value, ReviewState.EDITED.value)
-            if result is CheckResult.FAILED and left_out is None and not by_person:
+            if result is CheckResult.FAILED and left_out is None and not place.kept:
                 left_out = REJECTED
             session.execute(
                 update(m)

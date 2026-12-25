@@ -143,7 +143,8 @@ it('looks at a file, lets the user explain it, and imports it', async () => {
     files: [{ field: 'file', handle: 'h1' }],
   });
   expect(desktop.release).toHaveBeenCalledWith(['h1']);
-  expect(screen.getByText(/This is a guess, because the file does not say it/)).toBeDefined();
+  // The questions about the file come one render after the records.
+  await screen.findByText(/This is a guess, because the file does not say it/);
   expect(screen.getByLabelText('“narrator” is')).toBeDefined();
   // The guess of the app is filled in, and the user adds what it did not find.
   const question = screen.getByLabelText('Question') as HTMLSelectElement;

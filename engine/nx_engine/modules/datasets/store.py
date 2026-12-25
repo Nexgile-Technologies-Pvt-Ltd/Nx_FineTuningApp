@@ -46,6 +46,8 @@ FRESH = {
     "check": CheckResult.NOT_CHECKED.value,
     "support_key": None,
     "review": ReviewState.UNREVIEWED.value,
+    "review_key": None,
+    "kept": False,
 }
 
 
@@ -242,6 +244,7 @@ def member_query() -> Select[*tuple[Any, ...]]:
         m.check,
         m.support_key,
         m.review,
+        m.review_key,
         m.left_out,
         r.rev,
         r.row_key,

@@ -19,6 +19,7 @@ from nx_engine.modules.datasets import views as v
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.imports import StoredFile, file_in_form, whole_body
 from nx_engine.modules.datasets.pairs import PairSettings
+from nx_engine.modules.datasets.review import SampleSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOut, RowFilter
 from nx_engine.modules.datasets.support import SupportSettings
 
@@ -509,3 +510,65 @@ def resume_dataset_run(run_id: Id) -> v.DatasetRun:
 def cancel_dataset_run(run_id: Id) -> v.DatasetRun:
     """Stop a run for good. The rows that it made stay."""
     return v.run_view(_service().runs.cancel(run_id))
+
+
+# Review
+
+
+@router.get("/rubric")
+def get_dataset_rubric(project_id: Id, line_id: Id | None = None) -> v.DatasetRubric:
+    """The rubric of a model line, or of a project for datasets without a line."""
+    return v.rubric_view(_service().reviews.rubric(project_id, line_id))
+
+
+@router.put("/rubric", openapi_extra=_logs("datasets.rubric_changed"))
+def set_dataset_rubric(body: v.NewDatasetRubric) -> v.DatasetRubric:
+    """Write a new version of the rubric. Earlier decisions keep theirs."""
+    return v.rubric_view(_service().reviews.set_rubric(body.project_id, body.line_id, body.points))
+
+
+@router.get("/versions/{version_id}/review")
+def get_dataset_review(version_id: Id) -> v.DatasetReview:
+    """How far the review is, and what it says about the rows."""
+    return v.review_view(_service().reviews.status(version_id))
+
+
+@router.post(
+    "/versions/{version_id}/review/samples",
+    status_code=201,
+    openapi_extra=_logs("datasets.review_started"),
+)
+def start_dataset_review(version_id: Id, body: SampleSettings) -> v.DatasetReviewSample:
+    """Choose rows for a review."""
+    return v.review_sample_view(_service().reviews.start(version_id, body))
+
+
+@router.put(
+    "/versions/{version_id}/review/rows/{row_id}",
+    openapi_extra=_logs("datasets.row_reviewed", "datasets.run_started"),
+)
+def review_dataset_row(
+    version_id: Id, row_id: Id, body: v.NewDatasetDecision
+) -> v.DatasetDecisionResult:
+    """Accept, edit or reject a row. After an edit, the check of the row runs again."""
+    hint = _service().reviews.decide(
+        version_id,
+        row_id,
+        body,
+        messages=v.messages_of(body.messages),
+        chosen=v.messages_of(body.chosen),
+        rejected=v.messages_of(body.rejected),
+    )
+    return v.DatasetDecisionResult(
+        hint=None if hint is None else v.DatasetReviewHint(rows=hint.rows, seconds=hint.seconds)
+    )
+
+
+@router.put(
+    "/versions/{version_id}/review/samples/{sample_id}/skipped/{row_id}",
+    status_code=204,
+    openapi_extra=_logs("datasets.row_skipped"),
+)
+def skip_dataset_row(version_id: Id, sample_id: Id, row_id: Id) -> None:
+    """Leave a row of a sample for later."""
+    _service().reviews.skip(version_id, sample_id, row_id)

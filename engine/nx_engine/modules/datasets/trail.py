@@ -14,6 +14,7 @@ from nx_engine.contracts.datasets import CheckResult, DatasetRow, ReviewState, R
 from nx_engine.contracts.sources import DocumentFilter, DocumentState
 from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.models import ImportRecord, RowRecord
+from nx_engine.modules.datasets.review import ReviewDetails, original_rev, scope_of
 from nx_engine.modules.datasets.support import SupportDetails
 
 if TYPE_CHECKING:
@@ -59,6 +60,8 @@ class RowDetails:
     steps: tuple[TrailStep, ...]
     # What the check found. None as long as nothing was checked.
     support: SupportDetails | None = None
+    # What a reviewer decided about it.
+    review: ReviewDetails | None = None
 
 
 class Trails:
@@ -68,12 +71,19 @@ class Trails:
     def details(self, version_id: str, row_id: str) -> RowDetails:
         """One row with its trail: row, chunk, document, folder."""
         with self._datasets.reading() as session:
-            version, _ = self._datasets.find(session, version_id)
+            version, dataset = self._datasets.find(session, version_id)
             found = self._datasets.member(session, version.key, row_id)
             row = store.load(session, [found])[0]
+            review, before = None, found.previous_rev
+            if found.review_key is not None:
+                review = self._datasets.reviews.details(
+                    session, found.review_key, scope_of(dataset)
+                )
+                # An edit of the category after the review does not hide what the reviewer saw.
+                before = original_rev(session, found.review_key) or before
             original = None
-            if found.previous_rev is not None:
-                original = self._stored_row(session, found.previous_rev, row)
+            if before is not None:
+                original = self._stored_row(session, before, row)
             file = None
             if found.import_key is not None:
                 file = session.get_one(ImportRecord, found.import_key).file_name
@@ -87,6 +97,7 @@ class Trails:
             written=self._written(row, file),
             steps=self._steps(row),
             support=support,
+            review=review,
         )
 
     @staticmethod
@@ -102,6 +113,7 @@ class Trails:
             "check": CheckResult.NOT_CHECKED.value,
             "support_key": None,
             "review": ReviewState.UNREVIEWED.value,
+            "review_key": None,
             "left_out": None,
         }
         record = _Values({c: values[c] if c in values else getattr(stored, c) for c in columns})

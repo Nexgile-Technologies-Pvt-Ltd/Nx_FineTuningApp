@@ -99,6 +99,7 @@ export const rowDetails: RowDetails = {
     },
   ],
   support: null,
+  review: null,
 };
 
 export type Answer = [status: number, body: unknown];

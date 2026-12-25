@@ -335,6 +335,10 @@ class MemberRecord(Base):
     # What the check found, with its reason.
     support_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_support.key"))
     review: Mapped[str] = mapped_column(String(16))
+    # The last decision of a reviewer about this text.
+    review_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_review.key"))
+    # A person put this text back although the check rejected it, so the check leaves it in.
+    kept: Mapped[bool] = mapped_column(Boolean, default=False)
     # Why this row is not part of the version. None for a row that is.
     left_out: Mapped[str | None] = mapped_column(String(32))
 
@@ -473,3 +477,70 @@ class SupportLabelRecord(Base):
     supported: Mapped[bool] = mapped_column(Boolean)
     labelled_by: Mapped[str]
     labelled_at: Mapped[datetime]
+
+
+class RubricRecord(Base):
+    """What a good row is, for a model line, or for a project when a dataset has no line.
+
+    A change writes a new version, so that each decision can name the one it was made with.
+    """
+
+    __tablename__ = "datasets_rubric"
+    __table_args__ = (UniqueConstraint("scope", "version"),)
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    # The ID of the line or of the project.
+    scope: Mapped[str] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(Integer)
+    # JSON list of sentences
+    points: Mapped[str]
+    created_by: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class ReviewRecord(Base):
+    """What a reviewer decided about a text. It is written once. A new decision adds a new one."""
+
+    __tablename__ = "datasets_review"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    version_key: Mapped[int] = mapped_column(ForeignKey("datasets_version.key"), index=True)
+    rev: Mapped[int] = mapped_column(ForeignKey("datasets_row.rev"), index=True)
+    # The text after an edit. `rev` then is the original.
+    new_rev: Mapped[int | None] = mapped_column(ForeignKey("datasets_row.rev"), index=True)
+    # accept, edit or reject
+    decision: Mapped[str] = mapped_column(String(8))
+    rubric_key: Mapped[int] = mapped_column(ForeignKey("datasets_rubric.key"))
+    # JSON list: the points of the rubric that were not met, counted from 1.
+    points: Mapped[str]
+    comment: Mapped[str]
+    decided_by: Mapped[str]
+    decided_at: Mapped[datetime]
+    # How long the row was on the screen.
+    seconds: Mapped[float] = mapped_column(Float)
+
+
+class ReviewSampleRecord(Base):
+    """Rows that a person wants to look at, in a fixed order."""
+
+    __tablename__ = "datasets_review_sample"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True)
+    version_key: Mapped[int] = mapped_column(ForeignKey("datasets_version.key"), index=True)
+    # random, balanced or doubtful
+    method: Mapped[str] = mapped_column(String(12))
+    created_by: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class ReviewItemRecord(Base):
+    __tablename__ = "datasets_review_item"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    sample_key: Mapped[int] = mapped_column(
+        ForeignKey("datasets_review_sample.key"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    row_key: Mapped[int] = mapped_column(BigInt)
+    skipped: Mapped[bool] = mapped_column(Boolean)

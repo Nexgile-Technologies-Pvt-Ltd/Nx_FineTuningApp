@@ -79,6 +79,9 @@ from nx_engine.modules.datasets.models import (
     MemberRecord,
     OverlapCheckRecord,
     PassageRow,
+    ReviewItemRecord,
+    ReviewRecord,
+    ReviewSampleRecord,
     RowPassage,
     RowRecord,
     SketchRecord,
@@ -92,6 +95,7 @@ from nx_engine.modules.datasets.models import (
 )
 from nx_engine.modules.datasets.overlap_service import NEXT_STEP, OverlapService
 from nx_engine.modules.datasets.pairs import Pairs
+from nx_engine.modules.datasets.review import Reviews
 from nx_engine.modules.datasets.runs import RunKind, Runs
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
 from nx_engine.modules.datasets.support import Support
@@ -116,6 +120,8 @@ class LeftOut(StrEnum):
     BY_USER = "by_user"
     NOT_SUPPORTED = "not_supported"
     """The check found that no passage supports the answer (DAT-3)."""
+    REJECTED = "rejected"
+    """A reviewer rejected it (DAT-7)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -220,6 +226,7 @@ class DatasetsService:
         self.runs = Runs(self, llm)
         self.pairs = Pairs(self)
         self.support = Support(self)
+        self.reviews = Reviews(self)
         self.imports = Imports(self)
         self.runs.register(RunKind.PAIRS, self.pairs)
         self.runs.register(RunKind.SUPPORT, self.support)
@@ -467,6 +474,8 @@ class DatasetsService:
                     m.check,
                     m.support_key,
                     m.review,
+                    m.review_key,
+                    m.kept,
                     m.left_out,
                 ).where(m.version_key == parent.key)
                 session.execute(
@@ -481,6 +490,8 @@ class DatasetsService:
                             "check_result",
                             "support_key",
                             "review",
+                            "review_key",
+                            "kept",
                             "left_out",
                         ],
                         copied,
@@ -793,6 +804,15 @@ class DatasetsService:
             ).all()
             if not found:
                 return False
+            samples = select(ReviewSampleRecord.key).where(
+                ReviewSampleRecord.version_key == version_key
+            )
+            session.execute(
+                delete(ReviewItemRecord).where(ReviewItemRecord.sample_key.in_(samples))
+            )
+            session.execute(
+                delete(ReviewSampleRecord).where(ReviewSampleRecord.version_key == version_key)
+            )
             session.execute(
                 delete(m).where(m.version_key == version_key, m.position <= found[-1].position)
             )
@@ -807,6 +827,8 @@ class DatasetsService:
                     )
                 ).all()
                 revs = [g.rev for g in gone]
+                d = ReviewRecord
+                session.execute(delete(d).where(or_(d.rev.in_(revs), d.new_rev.in_(revs))))
                 for table in (
                     RowPassage,
                     SketchRecord,
@@ -1082,62 +1104,10 @@ class DatasetsService:
         with self.session() as session:
             version, dataset = self.find_draft(session, version_id)
             found = self.member(session, version.key, row_id)
-            row = store.load(session, [found])[0]
-            changed = NewRow(
-                kind=row.kind,
-                messages=row.messages if messages is None else messages,
-                chosen=row.chosen if chosen is None else chosen,
-                rejected=row.rejected if rejected is None else rejected,
-                tools=row.tools,
-                category=row.category if category is None else category,
-                split=row.split,
-                origin=row.origin,
-                purpose=row.purpose,
-                synthetic=row.synthetic,
-                citations=row.citations,
-                teacher=row.teacher,
-                written_by=self.user(),
-            )
-            require_valid(changed)
-            if (changed.messages, changed.chosen, changed.rejected, changed.category) == (
-                row.messages,
-                row.chosen,
-                row.rejected,
-                row.category,
+            if not self.write_edit(
+                session, version, dataset, found, messages, chosen, rejected, category
             ):
-                return row
-            same_text = (changed.messages, changed.chosen, changed.rejected) == (
-                row.messages,
-                row.chosen,
-                row.rejected,
-            )
-            ((rev, _),) = store.write_rows(
-                session,
-                [changed],
-                now=self.now(),
-                row_ids=[row.row_id],
-                row_keys=[found.row_key],
-                previous=[found.rev],
-                import_key=found.import_key,
-            )
-            session.execute(
-                update(MemberRecord)
-                .where(
-                    MemberRecord.version_key == version.key,
-                    MemberRecord.position == row.position,
-                )
-                .values(rev=rev, **({} if same_text else store.FRESH))
-            )
-            if not same_text and found.left_out == LeftOut.NOT_SUPPORTED:
-                # The new text deserves a new check.
-                session.execute(
-                    update(MemberRecord)
-                    .where(
-                        MemberRecord.version_key == version.key,
-                        MemberRecord.position == row.position,
-                    )
-                    .values(left_out=None)
-                )
+                return store.load(session, [found])[0]
             store.touch(session, version.key)
             self.audit.record(
                 "datasets.row_edited",
@@ -1151,6 +1121,76 @@ class DatasetsService:
         self._after_edit(version_id)
         return edited
 
+    def write_edit(
+        self,
+        session: Session,
+        version: VersionRecord,
+        dataset: DatasetRecord,
+        found: Any,
+        messages: tuple[Message, ...] | None,
+        chosen: tuple[Message, ...] | None,
+        rejected: tuple[Message, ...] | None,
+        category: str | None,
+    ) -> bool:
+        """Give a member of a draft a new text. False when nothing is different."""
+        row = store.load(session, [found])[0]
+        changed = NewRow(
+            kind=row.kind,
+            messages=row.messages if messages is None else messages,
+            chosen=row.chosen if chosen is None else chosen,
+            rejected=row.rejected if rejected is None else rejected,
+            tools=row.tools,
+            category=row.category if category is None else category,
+            split=row.split,
+            origin=row.origin,
+            purpose=row.purpose,
+            synthetic=row.synthetic,
+            citations=row.citations,
+            teacher=row.teacher,
+            written_by=self.user(),
+        )
+        require_valid(changed)
+        if (changed.messages, changed.chosen, changed.rejected, changed.category) == (
+            row.messages,
+            row.chosen,
+            row.rejected,
+            row.category,
+        ):
+            return False
+        same_text = (changed.messages, changed.chosen, changed.rejected) == (
+            row.messages,
+            row.chosen,
+            row.rejected,
+        )
+        ((rev, _),) = store.write_rows(
+            session,
+            [changed],
+            now=self.now(),
+            row_ids=[row.row_id],
+            row_keys=[found.row_key],
+            previous=[found.rev],
+            import_key=found.import_key,
+        )
+        session.execute(
+            update(MemberRecord)
+            .where(
+                MemberRecord.version_key == version.key,
+                MemberRecord.position == row.position,
+            )
+            .values(rev=rev, **({} if same_text else store.FRESH))
+        )
+        if not same_text and found.left_out == LeftOut.NOT_SUPPORTED:
+            # The new text deserves a new check.
+            session.execute(
+                update(MemberRecord)
+                .where(
+                    MemberRecord.version_key == version.key,
+                    MemberRecord.position == row.position,
+                )
+                .values(left_out=None)
+            )
+        return True
+
     def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOut) -> int:
         """Keep rows out of the version. They stay in the draft and can be put back."""
         return self._set_left_out(version_id, row_ids, reason.value, "datasets.rows_left_out")
@@ -1159,7 +1199,8 @@ class DatasetsService:
         """Take rows into the version again.
 
         For a row that the check rejected, this is the decision of a person that it is good.
-        A later check does not reject it again.
+        A later check does not reject it again. A row that a reviewer rejected can be reviewed
+        again.
         """
         return self._set_left_out(version_id, row_ids, None, "datasets.rows_put_back")
 
@@ -1177,12 +1218,18 @@ class DatasetsService:
                     ),
                 )
                 if reason is None:
-                    session.execute(
-                        update(MemberRecord)
-                        .where(*these, MemberRecord.left_out == LeftOut.NOT_SUPPORTED.value)
-                        .values(review=ReviewState.ACCEPTED.value)
-                        .execution_options(synchronize_session=False)
-                    )
+                    m = MemberRecord
+                    for was, values in (
+                        (LeftOut.NOT_SUPPORTED, {"kept": True}),
+                        # It waits for another decision.
+                        (LeftOut.REJECTED, {"review": "unreviewed", "review_key": None}),
+                    ):
+                        session.execute(
+                            update(m)
+                            .where(*these, m.left_out == was.value)
+                            .values(values)
+                            .execution_options(synchronize_session=False)
+                        )
                 result = session.execute(
                     update(MemberRecord)
                     .where(*these)

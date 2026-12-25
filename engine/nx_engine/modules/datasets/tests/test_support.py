@@ -112,7 +112,8 @@ def test_an_answer_without_support_goes_to_the_rejected_list(world: World, word:
     check(world, version, JUDGE.model_copy(update={"again": True}))
     entry = world.service.list_rows(version)[1]
     assert (entry.left_out, entry.row.check) == (None, CheckResult.FAILED)
-    assert entry.row.review is ReviewState.ACCEPTED
+    # That is no review: nobody compared the row with a rubric.
+    assert entry.row.review is ReviewState.UNREVIEWED
 
 
 def test_a_number_without_a_source_never_passes(world: World) -> None:

@@ -478,6 +478,8 @@ class Runs:
         finally:
             with self._lock:
                 self._live.pop(run_id, None)
+        if job is not None:
+            self._datasets.support.check_waiting(job.version_id)
 
     def _kind(self, job: Job) -> RunKind:
         with self._datasets.reading() as session:

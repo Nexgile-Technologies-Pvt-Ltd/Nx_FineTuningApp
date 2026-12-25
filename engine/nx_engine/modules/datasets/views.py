@@ -35,6 +35,16 @@ from nx_engine.modules.datasets.imports import Import, ImportSettings, Look, Sto
 from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
 from nx_engine.modules.datasets.pairs import PassageGroup, Preview
 from nx_engine.modules.datasets.reading import Container
+from nx_engine.modules.datasets.review import (
+    Decision,
+    ItemState,
+    Method,
+    NewDecision,
+    Point,
+    ReviewStatus,
+    Rubric,
+    Sample,
+)
 from nx_engine.modules.datasets.runs import Run, RunKind, RunState
 from nx_engine.modules.datasets.shapes import ColumnMap, Shape
 from nx_engine.modules.datasets.split import Shares
@@ -334,6 +344,17 @@ def support_view(support: SupportDetails) -> DatasetSupport:
     )
 
 
+class DatasetReviewDetails(ContractModel):
+    decision: Decision
+    points: list[str] = Field(description="The points of the rubric that were not met")
+    comment: str
+    decided_by: str
+    decided_at: UtcDatetime
+    seconds: float
+    rubric_version: int
+    old_rubric: bool = Field(description="The rubric was changed after this decision")
+
+
 class DatasetRowDetails(ContractModel):
     row: DatasetRowView
     original: DatasetRowView | None = Field(description="The row before its last edit")
@@ -341,6 +362,7 @@ class DatasetRowDetails(ContractModel):
     teacher: DatasetTeacher | None
     passages: list[DatasetPassage]
     support: DatasetSupport | None = Field(description="Empty as long as nothing was checked")
+    review: DatasetReviewDetails | None = Field(description="The last decision of a reviewer")
 
 
 def details_view(details: RowDetails, hidden: frozenset[str]) -> DatasetRowDetails:
@@ -367,6 +389,9 @@ def details_view(details: RowDetails, hidden: frozenset[str]) -> DatasetRowDetai
         ],
         # Its reason quotes the answer and the passage.
         support=None if blind or details.support is None else support_view(details.support),
+        review=None
+        if blind or details.review is None
+        else DatasetReviewDetails(**asdict(details.review)),
     )
 
 
@@ -822,3 +847,124 @@ class DatasetImportNote(ContractModel):
     skipped: bool
     reason: str
     excerpt: str
+
+
+# Review
+
+
+class NewDatasetRubric(ContractModel):
+    project_id: Id
+    line_id: Id | None = None
+    points: list[Point] = Field(min_length=1, max_length=9)
+
+
+class DatasetRubric(ContractModel):
+    version: int
+    points: list[str]
+    created_by: str
+    created_at: UtcDatetime | None
+
+
+class DatasetReviewItem(ContractModel):
+    row_id: str
+    state: ItemState
+    old_rubric: bool
+
+
+class DatasetReviewSample(ContractModel):
+    id: str
+    method: Method
+    created_by: str
+    created_at: UtcDatetime
+    items: list[DatasetReviewItem]
+
+
+class DatasetShare(ContractModel):
+    """The share of rows that were accepted as they were written."""
+
+    accepted: int
+    reviewed: int
+    rows: int = Field(description="All rows that the sample stands for")
+    share: float | None
+    low: float | None = Field(description="The true share lies between `low` and `high`, at 95 %")
+    high: float | None
+    needed: int = Field(description="How many more rows are needed to say something about all rows")
+
+
+class DatasetCategoryShare(DatasetShare):
+    category: str | None
+
+
+class DatasetReviewHint(ContractModel):
+    """The last rows were all accepted, each within a few seconds."""
+
+    rows: int
+    seconds: float
+
+
+class DatasetReview(ContractModel):
+    rubric: DatasetRubric
+    sample: DatasetReviewSample | None = Field(description="The one to go on with")
+    whole: DatasetShare | None = Field(
+        description="Empty without a random or balanced sample. Doubtful rows do not count"
+    )
+    categories: list[DatasetCategoryShare]
+    decisions: dict[Decision, int]
+    old_rubric: int = Field(description="Decisions that were made with an older rubric")
+    edited_waiting: int
+    edited_rejected: int
+    seconds: float | None = Field(description="Average time for each decision")
+    hint: DatasetReviewHint | None
+
+
+def rubric_view(rubric: Rubric) -> DatasetRubric:
+    return DatasetRubric(
+        version=rubric.version,
+        points=list(rubric.points),
+        created_by=rubric.created_by,
+        created_at=rubric.created_at,
+    )
+
+
+def review_sample_view(sample: Sample) -> DatasetReviewSample:
+    return DatasetReviewSample(
+        id=sample.id,
+        method=sample.method,
+        created_by=sample.created_by,
+        created_at=sample.created_at,
+        items=[DatasetReviewItem(**asdict(item)) for item in sample.items],
+    )
+
+
+def review_view(status: ReviewStatus) -> DatasetReview:
+    return DatasetReview(
+        rubric=rubric_view(status.rubric),
+        sample=None if status.sample is None else review_sample_view(status.sample),
+        whole=None if status.whole is None else DatasetShare(**asdict(status.whole)),
+        categories=[
+            DatasetCategoryShare(category=category, **asdict(share))
+            for category, share in status.categories.items()
+        ],
+        decisions=dict(status.decisions),
+        old_rubric=status.old_rubric,
+        edited_waiting=status.edited_waiting,
+        edited_rejected=status.edited_rejected,
+        seconds=status.seconds,
+        hint=None if status.hint is None else DatasetReviewHint(**asdict(status.hint)),
+    )
+
+
+class NewDatasetDecision(NewDecision):
+    """The new text is only there for the decision `edit`."""
+
+    messages: list[DatasetMessage] | None = None
+    chosen: list[DatasetMessage] | None = None
+    rejected: list[DatasetMessage] | None = None
+
+
+class DatasetDecisionResult(ContractModel):
+    hint: DatasetReviewHint | None
+
+
+def messages_of(messages: list[DatasetMessage] | None) -> tuple[Message, ...] | None:
+    return None if messages is None else tuple(m.to_contract() for m in messages)
