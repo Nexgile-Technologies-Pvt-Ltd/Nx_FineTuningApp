@@ -125,6 +125,8 @@ Everything comes as one bundle: the images, the chart, base models, a teacher, a
 
 **To cut a bundle** for smaller disks: `python3 nx-bundle.pyz split bundle --size 4GB --to parts`.
 
+**If something is missing,** the message names the address or the file that was wanted. The server never loads it from outside by itself. Tell us, and the next bundle has it.
+
 ### The licence file
 
 Put it into the secret of the installation under the name `licence`, then restart the server. `GET /api/v1/core/server/licence` shows its last day. A warning comes 30 days earlier. After the last day no new training starts, and everything else goes on.
