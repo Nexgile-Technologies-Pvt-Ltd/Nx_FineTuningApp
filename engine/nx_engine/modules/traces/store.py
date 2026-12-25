@@ -167,10 +167,12 @@ def _conversation(session: Session, ready: Ready) -> ConversationRow:
             key=key or f"first/{facts.origin}/{facts.external_id}",
             first_at=facts.at,
             last_at=facts.at,
+            requests=0,
         )
         session.add(row)
         session.flush()
     row.first_at, row.last_at = min(row.first_at, facts.at), max(row.last_at, facts.at)
+    row.requests += 1
     return row
 
 

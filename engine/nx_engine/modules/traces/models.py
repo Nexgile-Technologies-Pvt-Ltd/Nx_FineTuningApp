@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Index, UniqueConstraint
+from sqlalchemy import JSON, Index, LargeBinary, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -42,7 +42,10 @@ class CaptureRow(Base):
 
 
 class ConversationRow(Base):
-    """One conversation, over all its requests. It is the case that is used once (TRC-6)."""
+    """One conversation, over all its requests. It is the case that is used once (TRC-6).
+
+    Without a side it goes with the last of its traces.
+    """
 
     __tablename__ = "traces_conversation"
     __table_args__ = (
@@ -57,6 +60,56 @@ class ConversationRow(Base):
     """What ties its requests together: the digest of the gateway, or the ID in the file."""
     first_at: Mapped[datetime]
     last_at: Mapped[datetime]
+    group_id: Mapped[str] = mapped_column(index=True, default=new_id, server_default="")
+    """The conversations that ask nearly the same have the same one, and the same side."""
+    side: Mapped[str] = mapped_column(default="free", server_default="free")
+    """See ``CaseSide``. A row with a side stays when its traces are deleted."""
+    side_at: Mapped[datetime | None]
+    side_by: Mapped[str | None]
+    """The person who gave it this side. None when it follows a near copy."""
+    used_for: Mapped[str | None]
+    """The side that it was used for. From then on this is final. When the talk goes on and gets
+    like a case of the other side, ``side`` says ``kept_out``, and this one stays."""
+    used_at: Mapped[datetime | None]
+    used_by: Mapped[str | None]
+    """What it went into."""
+    requests: Mapped[int] = mapped_column(default=0, server_default="0")
+    """How many were ever stored."""
+    compared: Mapped[int] = mapped_column(default=0, server_default="0")
+    """How many of them there were when it was compared with the others."""
+
+
+class TextRow(Base):
+    """What two conversations are compared by. The text itself is not here, see ``alike.py``."""
+
+    __tablename__ = "traces_text"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(primary_key=True)
+    numbers: Mapped[bytes] = mapped_column(LargeBinary)
+    sketch: Mapped[bytes] = mapped_column(LargeBinary)
+    words: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class TextBandRow(Base):
+    """Finds the texts that can be near copies of another one."""
+
+    __tablename__ = "traces_text_band"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    band: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    key: Mapped[str] = mapped_column(primary_key=True)
+
+
+class SaidRow(Base):
+    """Which texts a conversation begins with."""
+
+    __tablename__ = "traces_said"
+    __table_args__ = (Index(None, "project_id", "key"),)
+
+    conversation_id: Mapped[str] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
 
 
 class TraceRow(Base):
@@ -110,6 +163,43 @@ class TraceRow(Base):
     language_known: Mapped[bool]
     """False for a few words without a clear language. Less may have been found in them."""
     stored_at: Mapped[datetime]
+
+
+class ViewRow(Base):
+    """A filter with a name, for everybody in the project."""
+
+    __tablename__ = "traces_view"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    wanted: Mapped[dict[str, Any]]
+    """See ``filters.py``."""
+    last_days: Mapped[int | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
+class SampleRow(Base):
+    """Cases that were chosen by chance, with everything to choose them again."""
+
+    __tablename__ = "traces_sample"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    wanted: Mapped[dict[str, Any]]
+    size: Mapped[int]
+    balance_by: Mapped[str | None]
+    seed: Mapped[int]
+    available: Mapped[int]
+    """Free cases that fitted, without their near copies."""
+    copies: Mapped[int]
+    parts: Mapped[list[dict[str, Any]]]
+    """See ``SamplePart``."""
+    picked: Mapped[list[list[str]]] = mapped_column(JSON)
+    """For each case its ID, and the ID of the trace that fitted the filter."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
 
 
 class LeftOutRow(Base):

@@ -9,19 +9,23 @@ from nx_engine.contracts.traces import (
     DEFAULT_LIMIT,
     AgentTrace,
     CaptureRule,
+    CaseSide,
     Delivery,
     TraceCounts,
     TraceFilter,
     TracePage,
 )
 from nx_engine.modules.traces.capture import AgentCapture, Capture, CaptureChoice
+from nx_engine.modules.traces.cases import Cases
 from nx_engine.modules.traces.digests import Digests
+from nx_engine.modules.traces.filters import Views
 from nx_engine.modules.traces.forgetting import Forgetting
 from nx_engine.modules.traces.imports.work import Imports
 from nx_engine.modules.traces.models import TraceRow
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.project import TraceKeeper, TracesOfAProject
 from nx_engine.modules.traces.reading import Reading
+from nx_engine.modules.traces.samples import Samples
 from nx_engine.modules.traces.taking import Taker
 
 
@@ -32,6 +36,9 @@ class TracesService:
         self.capture = Capture(ports)
         self.forgetting = Forgetting(ports)
         self.reading = Reading(ports)
+        self.cases = Cases(ports)
+        self.samples = Samples(ports, self.cases)
+        self.views = Views(ports)
         self._taker = Taker(ports, self.capture, digests, self.forgetting)
         self.imports = Imports(ports, self.capture, digests)
         self.of_a_project = TracesOfAProject(self.reading, self.forgetting, self.imports)
@@ -62,6 +69,14 @@ class TracesService:
 
     def counts(self, where: TraceFilter | None = None) -> TraceCounts:
         return self.reading.counts(where)
+
+    def use_for(self, trace_ids: Sequence[str], side: CaseSide, *, used_by: str) -> None:
+        self.cases.use_for(trace_ids, side, used_by=used_by)
+
+    def sides_like(
+        self, project_id: str, conversations: Sequence[Sequence[str]]
+    ) -> Mapping[int, frozenset[CaseSide]]:
+        return self.cases.sides_like(project_id, conversations)
 
     # The screens
 

@@ -23,6 +23,8 @@ from nx_engine.contracts.traces import (
     AnswerState,
     CapturedRequest,
     CaptureRule,
+    CaseSide,
+    CaseTakenError,
     ConsentBasis,
     ConsentSign,
     Delivery,
@@ -146,6 +148,10 @@ class FakeTraces:
         self.rules = {rule.agent_id: rule for rule in given}
         self.left_out = Counter({LeftOut.NO_CONSENT: 3} if left_out is None else left_out)
         self.deliveries: list[Delivery] = []
+        self.uses: dict[str, str] = {}
+        """What the conversations were used for, in the words of ``used_by``."""
+        self._sides: dict[str, CaseSide] = {}
+        """By what a conversation begins with, so that a copy has the same side."""
 
     def capture_rules(self) -> Mapping[str, CaptureRule]:
         return dict(self.rules)
@@ -177,7 +183,7 @@ class FakeTraces:
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> TracePage:
-        found = self._found(where or TraceFilter())
+        found = [self._with_side(trace) for trace in self._found(where or TraceFilter())]
         ids = [trace.id for trace in found]
         if not 1 <= limit <= MAX_LIMIT or (cursor is not None and cursor not in ids):
             raise InvalidTraceFilterError("This page of the list cannot be shown.")
@@ -189,15 +195,50 @@ class FakeTraces:
     def get_trace(self, trace_id: str) -> AgentTrace:
         if (trace := self._traces.get(trace_id)) is None:
             raise TraceNotFoundError("This trace is not here any more.")
-        return trace
+        return self._with_side(trace)
 
     def counts(self, where: TraceFilter | None = None) -> TraceCounts:
         return TraceCounts(
             stored=len(self._found(where or TraceFilter())), left_out=dict(self.left_out)
         )
 
+    def use_for(self, trace_ids: Sequence[str], side: CaseSide, *, used_by: str) -> None:
+        traces = [self.get_trace(trace_id) for trace_id in trace_ids]
+        if taken := [it.id for it in traces if it.side not in {CaseSide.FREE, side}]:
+            raise CaseTakenError(f"{len(taken)} of these cases are for the other side.", taken)
+        for trace in traces:
+            self._sides[self._beginning(trace)] = side
+            self.uses.setdefault(trace.conversation_id, used_by)
+
+    def sides_like(
+        self, project_id: str, conversations: Sequence[Sequence[str]]
+    ) -> Mapping[int, frozenset[CaseSide]]:
+        """Knows the same words only. The real module also finds texts that are nearly the same."""
+        found = {
+            place: self._sides.get(f"{project_id}/{_words(said[0])}")
+            for place, said in enumerate(conversations)
+            if said
+        }
+        return {place: frozenset({side}) for place, side in found.items() if side is not None}
+
+    def _with_side(self, trace: AgentTrace) -> AgentTrace:
+        return replace(trace, side=self._sides.get(self._beginning(trace), CaseSide.FREE))
+
+    def _beginning(self, trace: AgentTrace) -> str:
+        together = [
+            it for it in self._traces.values() if it.conversation_id == trace.conversation_id
+        ]
+        first = min(together, key=lambda it: (it.at, it.id), default=trace)
+        said = next((it.text for it in first.messages if it.role == "user"), first.id)
+        return f"{trace.project_id}/{_words(said)}"
+
     def _found(self, where: TraceFilter) -> Sequence[AgentTrace]:
-        found = [trace for trace in self._traces.values() if _fits(trace, where)]
+        found = [
+            trace
+            for trace in self._traces.values()
+            if _fits(trace, where)
+            and (not where.sides or self._with_side(trace).side in where.sides)
+        ]
         return sorted(found, key=lambda trace: (trace.at, trace.id), reverse=True)
 
     def _forget(self, withdrawal: Withdrawal) -> None:
@@ -211,7 +252,7 @@ class FakeTraces:
 
 
 def _fits(trace: AgentTrace, where: TraceFilter) -> bool:
-    same = ("project_id", "agent_id", "line_id", "version_id", "task")
+    same = ("project_id", "agent_id", "line_id", "version_id", "task", "model")
     return (
         all(getattr(where, name) in (None, getattr(trace, name)) for name in same)
         and (where.since is None or trace.at >= where.since)
@@ -244,6 +285,10 @@ def _trace_of(request: CapturedRequest) -> AgentTrace:
         version_id=request.version_id,
         model=request.model,
     )
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
 
 
 def _clean(content: object) -> str:

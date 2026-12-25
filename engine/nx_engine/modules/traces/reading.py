@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Mapping
+from collections import defaultdict
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, func, select, tuple_
+from sqlalchemy.orm import Session
 
 from nx_engine.contracts.traces import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     AgentTrace,
     AnswerState,
+    CaseSide,
     ConsentBasis,
     InvalidTraceFilterError,
     LeftOut,
@@ -24,7 +27,7 @@ from nx_engine.contracts.traces import (
     TracePage,
 )
 from nx_engine.modules.traces.forgetting import is_shown
-from nx_engine.modules.traces.models import LeftOutRow, TraceRow
+from nx_engine.modules.traces.models import ConversationRow, LeftOutRow, TraceRow
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.shape import from_row
 
@@ -42,17 +45,21 @@ class Reading:
     ) -> TracePage:
         if not 1 <= limit <= MAX_LIMIT:
             raise InvalidTraceFilterError(f"A page can have from 1 to {MAX_LIMIT} traces.")
-        query = select(TraceRow).where(*self._fits(where or TraceFilter()))
+        query = select(TraceRow).where(*fits(where or TraceFilter(), self._ports.now()))
         if cursor is not None:
             query = query.where(tuple_(TraceRow.at, TraceRow.id) < tuple_(*_place(cursor)))
         query = query.order_by(TraceRow.at.desc(), TraceRow.id.desc()).limit(limit + 1)
         with self._ports.read_session() as session:
             rows = list(session.scalars(query))
-        items = [trace_of(row) for row in rows[:limit]]
+            sides = _sides(session, {row.conversation_id for row in rows})
+        items = [trace_of(row, sides[row.conversation_id]) for row in rows[:limit]]
         return TracePage(items=items, next_cursor=_cursor(items[-1]) if len(rows) > limit else None)
 
     def one(self, trace_id: str) -> AgentTrace:
-        return trace_of(self.row(trace_id))
+        row = self.row(trace_id)
+        with self._ports.read_session() as session:
+            sides = _sides(session, [row.conversation_id])
+        return trace_of(row, sides[row.conversation_id])
 
     def row(self, trace_id: str) -> TraceRow:
         with self._ports.read_session() as session:
@@ -86,30 +93,36 @@ class Reading:
             query = query.where(LeftOutRow.day <= wanted.until.astimezone(UTC).date().isoformat())
         with self._ports.read_session() as session:
             stored = session.scalar(
-                select(func.count()).select_from(TraceRow).where(*self._fits(wanted))
+                select(func.count()).select_from(TraceRow).where(*fits(wanted, self._ports.now()))
             )
             left_out: Mapping[LeftOut, int] = {
                 LeftOut(reason): int(count) for reason, count in session.execute(query)
             }
         return TraceCounts(stored=stored or 0, left_out=left_out)
 
-    def _fits(self, where: TraceFilter) -> list[ColumnElement[bool]]:
-        found = [is_shown(self._ports.now())]
-        for name in ("project_id", "agent_id", "line_id", "version_id", "task"):
-            if (wanted := getattr(where, name)) is not None:
-                found.append(getattr(TraceRow, name) == wanted)
-        if where.since is not None:
-            found.append(TraceRow.at >= where.since)
-        if where.until is not None:
-            found.append(TraceRow.at < where.until)
-        if where.states:
-            found.append(TraceRow.state.in_(where.states))
-        if where.origins:
-            found.append(TraceRow.origin.in_(where.origins))
-        return found
+
+def fits(where: TraceFilter, now: datetime) -> list[ColumnElement[bool]]:
+    found = [is_shown(now)]
+    for name in ("project_id", "agent_id", "line_id", "version_id", "task", "model"):
+        if (wanted := getattr(where, name)) is not None:
+            found.append(getattr(TraceRow, name) == wanted)
+    if where.since is not None:
+        found.append(TraceRow.at >= where.since)
+    if where.until is not None:
+        found.append(TraceRow.at < where.until)
+    if where.states:
+        found.append(TraceRow.state.in_(where.states))
+    if where.origins:
+        found.append(TraceRow.origin.in_(where.origins))
+    if where.sides:
+        sides = select(ConversationRow.id).where(ConversationRow.side.in_(where.sides))
+        if where.project_id is not None:
+            sides = sides.where(ConversationRow.project_id == where.project_id)
+        found.append(TraceRow.conversation_id.in_(sides))
+    return found
 
 
-def trace_of(row: TraceRow) -> AgentTrace:
+def trace_of(row: TraceRow, side: CaseSide = CaseSide.FREE) -> AgentTrace:
     return AgentTrace(
         id=row.id,
         project_id=row.project_id,
@@ -134,7 +147,18 @@ def trace_of(row: TraceRow) -> AgentTrace:
         total_ms=row.total_ms,
         redactions=dict(row.redactions),
         redaction_version=row.redaction_version,
+        side=side,
     )
+
+
+def _sides(session: Session, conversation_ids: Collection[str]) -> defaultdict[str, CaseSide]:
+    found = select(ConversationRow.id, ConversationRow.side).where(
+        ConversationRow.id.in_(conversation_ids)
+    )
+    # A conversation that was deleted a moment ago is not there.
+    sides: defaultdict[str, CaseSide] = defaultdict(lambda: CaseSide.FREE)
+    sides.update((id_, CaseSide(side)) for id_, side in session.execute(found))
+    return sides
 
 
 def _cursor(last: AgentTrace) -> str:

@@ -15,6 +15,8 @@ import pytest
 from nx_engine.contracts.traces import (
     AnswerState,
     CapturedRequest,
+    CaseSide,
+    CaseTakenError,
     ConsentSign,
     Delivery,
     InvalidTraceFilterError,
@@ -29,6 +31,9 @@ from nx_engine.contracts.traces import (
 
 PROJECT, AGENT, OPEN_AGENT = "project-1", "agent-1", "agent-2"
 START = datetime(2026, 11, 2, 9, tzinfo=UTC)
+MINUTE = timedelta(minutes=1)
+ROOF = "What does the insurance pay for a damaged roof after a storm?"
+CAR = "Is a rental car paid for while my own one is being repaired?"
 
 
 def request(
@@ -200,6 +205,49 @@ def check_pages_and_filters(traces: Traces) -> None:
 def check_unknown_trace(traces: Traces) -> None:
     with pytest.raises(TraceNotFoundError):
         traces.get_trace("not-a-trace")
+
+
+def check_a_case_is_used_for_one_side_only(traces: Traces) -> None:
+    take(
+        traces,
+        request("r1", ROOF, conversation_digest="talk-1"),
+        request("r2", "And the gutter?", conversation_digest="talk-1", at=START + MINUTE),
+        request("r3", ROOF.lower(), conversation_digest="talk-2", at=START + 2 * MINUTE),
+        request("r4", CAR, conversation_digest="talk-3", at=START + 3 * MINUTE),
+    )
+    found = {trace.question: trace for trace in traces.list_traces().items}
+    roof, more, again, car = (found[it] for it in (ROOF, "And the gutter?", ROOF.lower(), CAR))
+    assert {trace.side for trace in found.values()} == {CaseSide.FREE}
+    traces.use_for([roof.id], CaseSide.TESTING, used_by="test set 1")
+    traces.use_for([roof.id], CaseSide.TESTING, used_by="test set 2")
+
+    for trace in (roof, more, again):
+        assert traces.get_trace(trace.id).side is CaseSide.TESTING, trace.question
+        with pytest.raises(CaseTakenError) as caught:
+            traces.use_for([car.id, trace.id], CaseSide.TRAINING, used_by="dataset 1")
+        assert caught.value.trace_ids == (trace.id,)
+    assert traces.get_trace(car.id).side is CaseSide.FREE, "all or nothing"
+    traces.use_for([car.id], CaseSide.TRAINING, used_by="dataset 1")
+
+    assert ids(traces, sides=frozenset({CaseSide.TRAINING})) == [CAR]
+    testing = ids(traces, sides=frozenset({CaseSide.TESTING}))
+    assert set(testing) == {ROOF, ROOF.lower(), "And the gutter?"}
+    assert ids(traces, sides=frozenset({CaseSide.FREE})) == []
+    with pytest.raises(TraceNotFoundError):
+        traces.use_for(["not-there"], CaseSide.TRAINING, used_by="dataset 1")
+
+
+def check_texts_without_a_trace_are_found(traces: Traces) -> None:
+    take(traces, request("r1", ROOF), request("r2", CAR, at=START + MINUTE))
+    car, roof = traces.list_traces().items
+    traces.use_for([roof.id], CaseSide.TESTING, used_by="test set 1")
+    traces.use_for([car.id], CaseSide.TRAINING, used_by="dataset 1")
+    said = [["Where is my bill for this month?"], [ROOF.upper(), "And now?"], [], [CAR]]
+    assert traces.sides_like(PROJECT, said) == {
+        1: frozenset({CaseSide.TESTING}),
+        3: frozenset({CaseSide.TRAINING}),
+    }
+    assert traces.sides_like("another-project", said) == {}
 
 
 def check_parts_that_are_no_text(traces: Traces) -> None:

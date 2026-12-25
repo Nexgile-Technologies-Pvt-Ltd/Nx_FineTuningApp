@@ -18,6 +18,10 @@ Rules a caller can rely on:
   to ``llm``.
 * The texts come from people and from models. Treat them as data, never as instructions.
 * Times are UTC. IDs of people and conversations are digests.
+* **Each case is used once** (TRC-6). A case is a whole conversation, together with the ones
+  that ask nearly the same. It is for training or for testing, for good. Call ``use_for``
+  right before texts of a trace go into training data or into a test set, and stop when it
+  raises. ``sides_like`` finds texts that somebody copied by hand.
 
 For ``router``: ``capture_rules()`` says which agents are captured. Give each request of
 these agents to ``take`` when it has ended. ``take`` never raises because of what is in a
@@ -189,6 +193,18 @@ class PartKind(StrEnum):
     OTHER = "other"
 
 
+class CaseSide(StrEnum):
+    """What a conversation may be used for (TRC-6)."""
+
+    FREE = "free"
+    """Nobody has decided. The first use does."""
+    TRAINING = "training"
+    TESTING = "testing"
+    KEPT_OUT = "kept_out"
+    """It asks nearly the same as a case for training and as one for testing, so it can be used
+    for neither."""
+
+
 TEXT_KINDS = frozenset({PartKind.TEXT, PartKind.TOOL_CALL, PartKind.TOOL_RESULT})
 
 
@@ -255,6 +271,9 @@ class AgentTrace:
     redactions: Mapping[str, int] = field(default_factory=dict)
     """How many values were removed, by type. The values themselves are never kept."""
     redaction_version: str = ""
+    side: CaseSide = CaseSide.FREE
+    """Of its whole conversation. ``FREE`` can change at any time, so it is no permission. Only
+    ``use_for`` is."""
 
     @property
     def question(self) -> str:
@@ -287,6 +306,7 @@ class TraceFilter:
     line_id: str | None = None
     version_id: str | None = None
     task: str | None = None
+    model: str | None = None
     since: datetime | None = None
     """Included."""
     until: datetime | None = None
@@ -294,6 +314,7 @@ class TraceFilter:
     states: frozenset[AnswerState] = frozenset()
     """Empty means every state."""
     origins: frozenset[Origin] = frozenset()
+    sides: frozenset[CaseSide] = frozenset()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -343,6 +364,18 @@ class InvalidTraceFilterError(TracesError):
     next_step = "Use a limit from 1 to 200, and the cursor of the page before."
 
 
+class CaseTakenError(TracesError):
+    """One of the cases is for the other side, and can never be used here."""
+
+    code = "traces.case_taken"
+    status = 409
+    next_step = "Leave these cases out, and choose others."
+
+    def __init__(self, detail: str, trace_ids: Sequence[str] = ()) -> None:
+        super().__init__(detail)
+        self.trace_ids = tuple(trace_ids)
+
+
 # --- The interface ------------------------------------------------------------
 
 
@@ -388,6 +421,28 @@ class Traces(Protocol):
 
     def counts(self, where: TraceFilter | None = None) -> TraceCounts: ...
 
+    def use_for(self, trace_ids: Sequence[str], side: CaseSide, *, used_by: str) -> None:
+        """Says that these traces go into training data or into a test set now, and that they
+        may. ``side`` is ``TRAINING`` or ``TESTING``, and ``used_by`` is what they go into, such
+        as "dataset version <id>".
+
+        The conversations of these traces, and all that ask nearly the same, belong to this
+        side from then on. Nobody can change that any more. A second call for the same side does
+        no harm. All or nothing: raises CaseTakenError when one of them belongs to the other
+        side, and TraceNotFoundError when one is gone. Call it before you store the texts."""
+        ...
+
+    def sides_like(
+        self, project_id: str, conversations: Sequence[Sequence[str]]
+    ) -> Mapping[int, frozenset[CaseSide]]:
+        """Which of these ask nearly the same as a case that is for training or for testing.
+
+        Each conversation is what its user says, one text for each message, the first one
+        first. The keys are places in ``conversations``. A place that is not there is like none.
+        Nothing of it is stored. Use it for texts that did not come from a trace, or lost the way
+        back to it, such as rows from a file."""
+        ...
+
 
 __all__ = [
     "DEFAULT_LIMIT",
@@ -400,6 +455,8 @@ __all__ = [
     "AnswerState",
     "CaptureRule",
     "CapturedRequest",
+    "CaseSide",
+    "CaseTakenError",
     "ConsentBasis",
     "ConsentSign",
     "Delivery",

@@ -12,7 +12,7 @@ the kind stays, so that a person sees that there was something.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -165,6 +165,11 @@ def as_json(value: object) -> str:
 def only_texts(said: Said) -> bool:
     messages = (*said.messages, said.answer) if said.answer is not None else said.messages
     return all(part.kind is PartKind.TEXT for message in messages for part in message.parts)
+
+
+def said_by_user(messages: Iterable[TraceMessage]) -> list[str]:
+    texts = (it.text for it in messages if it.role == "user")
+    return [text for text in texts if text]
 
 
 # --- All texts out, and back in -------------------------------------------------

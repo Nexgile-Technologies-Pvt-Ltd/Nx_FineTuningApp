@@ -14,12 +14,15 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import THE_APP, Actor
 from nx_engine.contracts.traces import TOPIC_TRACES_REMOVED, TraceNotFoundError, Withdrawal
+from nx_engine.modules.traces.marks import forget_conversations, forget_project
 from nx_engine.modules.traces.models import (
     CaptureRow,
     ConversationRow,
     ImportRow,
     LeftOutRow,
+    SampleRow,
     TraceRow,
+    ViewRow,
 )
 from nx_engine.modules.traces.ports import Ports
 
@@ -170,7 +173,8 @@ class Forgetting:
     def delete_project(self, project_id: str) -> None:
         with self._ports.session() as session:
             count = _delete(session, TraceRow.project_id == project_id)
-            for table in (ConversationRow, CaptureRow, LeftOutRow, ImportRow):
+            forget_project(session, project_id)
+            for table in (CaptureRow, LeftOutRow, ImportRow, ViewRow, SampleRow):
                 session.execute(delete(table).where(table.project_id == project_id))
             if count:
                 self._ports.security.audit.record(
@@ -207,9 +211,6 @@ def _delete(session: Session, which: ColumnElement[bool]) -> int:
     for start in range(0, len(ids), _AT_ONCE):
         some = ids[start : start + _AT_ONCE]
         still = select(TraceRow.conversation_id).where(TraceRow.conversation_id.in_(some))
-        session.execute(
-            delete(ConversationRow).where(
-                ConversationRow.id.in_(some), ConversationRow.id.not_in(still)
-            )
-        )
+        empty = and_(ConversationRow.id.in_(some), ConversationRow.id.not_in(still))
+        forget_conversations(session, empty)
     return count

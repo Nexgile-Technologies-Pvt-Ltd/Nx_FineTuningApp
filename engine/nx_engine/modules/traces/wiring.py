@@ -116,6 +116,7 @@ def begin() -> None:
             here.forgetting.clean_up,
             here.imports.end_lost,
             here.imports.drop_old,
+            here.cases.compare_new,
         ]
     )
     _ticker.start()
