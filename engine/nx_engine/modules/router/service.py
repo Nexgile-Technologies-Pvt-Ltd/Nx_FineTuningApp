@@ -104,7 +104,7 @@ from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersi
 from nx_engine.modules.router.price_paths import PricePaths
 from nx_engine.modules.router.replay import Replays
 from nx_engine.modules.router.rollout_proposals import Proposal, propose
-from nx_engine.modules.router.rollout_store import RolloutStore
+from nx_engine.modules.router.rollout_store import SAYS_NOTHING_ABOUT_THE_MODEL, RolloutStore
 from nx_engine.modules.router.rollout_watch import RolloutWatch
 from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
@@ -528,6 +528,7 @@ class RouterService:
             )
             for failed in entry.get("failed_models", ())
             if failed["endpoint_id"] is not None
+            and failed["error_code"] not in SAYS_NOTHING_ABOUT_THE_MODEL
         ]
         if (first := first_answer(entry.get("details"))) is not None and first[
             "endpoint_id"
@@ -545,7 +546,11 @@ class RouterService:
                 )
             )
         asked_before = {failed["target_id"] for failed in entry.get("failed_models", ())}
-        if entry["endpoint_id"] is not None and entry["target_id"] not in asked_before:
+        if (
+            entry["endpoint_id"] is not None
+            and entry["target_id"] not in asked_before
+            and entry["error_code"] not in SAYS_NOTHING_ABOUT_THE_MODEL
+        ):
             outcomes = {
                 Result.ANSWERED: RequestOutcome.OK,
                 Result.ANSWERED_BY_FALLBACK: RequestOutcome.OK,

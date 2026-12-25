@@ -324,6 +324,18 @@ def test_a_key_that_is_not_there_yet_is_no_mistake_of_the_new_model(
     assert world.router.get_rollout(rollout.id).errors == 1
 
 
+def test_requests_that_a_stopped_gateway_left_open_are_no_mistake_of_the_new_model(
+    world: World, agent: str, log: Log
+) -> None:
+    """Perhaps the model had answered all of them. Nobody can know it."""
+    rollout = start(world)
+    stopped = {"result": "interrupted", "error_code": "router.gateway_stopped"}
+    log.add(*["new"] * ERRORS_BEFORE_HOLD, **stopped, endpoint_id="sample-endpoint")
+    found = world.router.get_rollout(rollout.id)
+    assert (found.state, found.errors) == (RolloutState.RUNNING, 0)
+    assert world.serving.requests == []
+
+
 def test_what_the_caller_did_wrong_is_no_mistake_of_the_new_model(
     world: World, agent: str, log: Log
 ) -> None:

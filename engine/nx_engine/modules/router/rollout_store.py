@@ -39,7 +39,10 @@ from nx_engine.modules.router.rollout_watch import (
 #: A step is put on hold after this many requests in a row that the new model did not answer.
 #: The gateway pauses the model at the same number.
 ERRORS_BEFORE_HOLD = Fallback().errors_before_pause
-NO_KEY_YET = "router.model_key_missing"
+
+#: The model was never asked, or nobody can know what it answered: the gateway had just started
+#: and did not have the key of the model yet, or it stopped while the request was open.
+SAYS_NOTHING_ABOUT_THE_MODEL = frozenset({"router.model_key_missing", "router.gateway_stopped"})
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -465,11 +468,10 @@ def _names_its_conversation(entry: Mapping[str, Any]) -> bool:
 def _answered(entry: Mapping[str, Any], new: str) -> bool | None:
     """Whether the new model answered a request of its share. None: nobody can tell, because
     the caller left, the request itself was wrong, it went to a stronger model at once, or the
-    gateway had just started and did not have the key of the model yet."""
-    failed = {one["target_id"]: one["error_code"] for one in entry.get("failed_models") or ()}
-    if failed.get(new) == NO_KEY_YET or (
-        entry["target_id"] == new and entry.get("error_code") == NO_KEY_YET
-    ):
+    gateway could not ask the model or hear its answer."""
+    codes = {one["target_id"]: one["error_code"] for one in entry.get("failed_models") or ()}
+    codes.setdefault(entry["target_id"], entry.get("error_code"))
+    if codes.get(new) in SAYS_NOTHING_ABOUT_THE_MODEL:
         return None
     if (first := first_answer(entry.get("details"))) is not None and first["target_id"] == new:
         return True
