@@ -31,7 +31,7 @@ from nx_gateway.listener import Listener, make_server, open_socket
 from nx_gateway.masking import MaskingFormatter
 from nx_gateway.public import PublicApp
 from nx_gateway.runtime import Runtime, SettingsFile
-from nx_gateway.settings import Bundle, version
+from nx_gateway.settings import version
 
 STATE_FILE = "gateway.json"
 MIN_TOKEN_LENGTH = 32
@@ -44,8 +44,7 @@ async def serve(token: str, folder: Path, certificate: Certificate | None = None
     listener = Listener(PublicApp(runtime), certificate)
     file = SettingsFile(folder, token)
     if (settings := file.load()) is not None:
-        runtime.apply(Bundle(settings=settings))
-        runtime.waits_for_keys = any(target.secret is not None for target in settings.targets)
+        runtime.start_from_file(settings)
         listener.want(settings.listen)
     await runtime.log.open(Journal(folder / "log", runtime.log.instance))
     runtime.recover()

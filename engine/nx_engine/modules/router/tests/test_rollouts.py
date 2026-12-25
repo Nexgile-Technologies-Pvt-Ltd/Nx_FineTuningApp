@@ -306,6 +306,24 @@ def test_a_step_is_on_hold_after_failures_in_a_row(world: World, agent: str, log
     assert world.router.next_step(rollout.id, reason="It was the network.").percent == 50
 
 
+def test_a_key_that_is_not_there_yet_is_no_mistake_of_the_new_model(
+    world: World, agent: str, log: Log
+) -> None:
+    """The gateway has just started again, and the engine has not sent the keys yet."""
+    rollout = start(world)
+    missing = {
+        "target_id": PASSED_VERSION_ID,
+        "error_code": "router.model_key_missing",
+        "endpoint_id": None,
+    }
+    log.add(*["failed"] * ERRORS_BEFORE_HOLD, failed_models=[missing])
+    log.add("new", result="failed", error_code="router.model_key_missing")
+    found = world.router.get_rollout(rollout.id)
+    assert (found.state, found.errors) == (RolloutState.RUNNING, 0)
+    log.add("failed", failed_models=[missing | {"error_code": "router.model_error"}])
+    assert world.router.get_rollout(rollout.id).errors == 1
+
+
 def test_what_the_caller_did_wrong_is_no_mistake_of_the_new_model(
     world: World, agent: str, log: Log
 ) -> None:

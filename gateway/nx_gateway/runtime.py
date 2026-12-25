@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -9,9 +11,9 @@ import logging
 import os
 import re
 import secrets
+import time
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,9 @@ _BEARER = re.compile(r"bearer +(\S+)\s*", re.IGNORECASE)
 #: Shorter than the five seconds after which common model servers close an idle
 #: connection, so that a request is not sent into a connection that is closing.
 IDLE_CONNECTION_SECONDS = 3
+#: So long after a restart, a request waits for the keys of the models (proposed). The engine
+#: looks at each gateway every second. Without an engine, nobody waits longer than this.
+KEYS_SECONDS = 5.0
 
 
 class SettingsRefusedError(Exception):
@@ -76,6 +81,8 @@ class Runtime:
         self.waits_for_keys = False
         """It started again with the settings of its file, and keys never get to the disk. The
         engine sends them."""
+        self._keys_came = asyncio.Event()
+        self._keys_until = 0.0
         self._token = token
         self._knows_budgets = False
         self._secrets: dict[str, SecretStr] = {}
@@ -115,8 +122,26 @@ class Runtime:
         self.limits.keep(settings.keys)
         self._secrets = dict(bundle.secrets)
         self.waits_for_keys = False
+        self._keys_came.set()
         self.masker.know([self._token, *(s.get_secret_value() for s in self._secrets.values())])
         self.settings, self.book = settings, Book(settings)
+
+    def start_from_file(self, settings: Settings) -> None:
+        """Go on with the last settings after a restart."""
+        self.apply(Bundle(settings=settings))
+        if any(target.secret is not None for target in settings.targets):
+            self.waits_for_keys = True
+            self._keys_came.clear()
+            self._keys_until = time.monotonic() + KEYS_SECONDS
+
+    async def wait_for_keys(self) -> None:
+        """Right after a restart, the keys come a moment after the settings. A request waits
+        for them. Else it would go to the next model, perhaps outside the company, only because
+        it came a second too early."""
+        left = self._keys_until - time.monotonic()
+        if self.waits_for_keys and left > 0:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._keys_came.wait(), left)
 
     def recover(self) -> None:
         """Called once the entries of earlier starts are back. They may have cost something
@@ -163,7 +188,7 @@ class Runtime:
             )
         return secret.get_secret_value()
 
-    @contextmanager
+    @contextlib.contextmanager
     def answering(self, target: Target) -> Iterator[None]:
         self.in_flight[target.id] += 1
         if target.is_local:

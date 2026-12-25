@@ -963,6 +963,9 @@ class Exchange:
         # Counts of an answer that broke off are not those of the next one.
         entry.input_tokens = entry.cached_input_tokens = entry.output_tokens = None
         entry.usage_estimated = False
+        if self.runtime.waits_for_keys and work.target.secret is not None:
+            with self.watch.waiting():
+                await self.runtime.wait_for_keys()
         attempt = Attempt(
             settings=work.settings,
             target=work.target,

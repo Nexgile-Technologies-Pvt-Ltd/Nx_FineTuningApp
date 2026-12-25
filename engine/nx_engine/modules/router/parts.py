@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,11 +21,12 @@ from nx_engine.contracts.registry import Gates, Registry
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import Serving
 from nx_engine.contracts.traces import Traces
-from nx_engine.core import jobs
+from nx_engine.core import events, jobs
 from nx_engine.core.types import utc_now
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
 type Publish = Callable[[str, Mapping[str, object]], None]
+type Listen = Callable[[Sequence[str], events.Listener], Callable[[], None]]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -48,6 +49,7 @@ class Parts:
     """Where the gateway keeps its own files."""
     clock: Callable[[], datetime] = utc_now
     submit: Callable[..., str] = jobs.submit
+    listen: Listen = events.subscribe
 
 
 class _Later:

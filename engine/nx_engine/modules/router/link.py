@@ -108,6 +108,8 @@ class GatewayLink:
         self._lock = threading.RLock()
         """Held while the gateway is started or gets new settings."""
         self._stop = threading.Event()
+        self._look_now = threading.Event()
+        """Set when the settings could have changed, so that nobody waits for the next look."""
         self._threads: list[threading.Thread] = []
         self._address: str | None = None
         self._pid: int | None = None
@@ -132,6 +134,7 @@ class GatewayLink:
 
     def stop(self, *, stop_gateway: bool = True, drain_seconds: float = 5.0) -> None:
         self._stop.set()
+        self._look_now.set()
         with self._lock:
             # When the gateway is starting right now, wait for it. Else it would stay behind.
             address, pid = self._address, self._pid
@@ -156,6 +159,10 @@ class GatewayLink:
             if self._address is None:
                 raise GatewayUnreachableError(self._problem or "The gateway is starting.")
             self._push(force=False)
+
+    def look_now(self) -> None:
+        """Returns at once. Many calls close together lead to one or two looks."""
+        self._look_now.set()
 
     @staticmethod
     def not_started(port: int, network_access: bool, has_agents: bool) -> GatewayStatus:
@@ -265,6 +272,7 @@ class GatewayLink:
     def _keep_running(self) -> None:
         failures = 0
         while not self._stop.is_set():
+            self._look_now.clear()
             try:
                 with self._lock:
                     if self._stop.is_set():
@@ -274,7 +282,6 @@ class GatewayLink:
                     self._push(force=False)
                 self._problem = None
                 failures = 0
-                wait = REFRESH_SECONDS
             except Exception as error:
                 # Whatever it is, agents wait for the gateway. So say it, and try again.
                 self._problem = _in_words(error)
@@ -283,7 +290,11 @@ class GatewayLink:
                     log.exception("Unexpected error while keeping the gateway running")
                 wait = RESTART_WAITS[min(failures, len(RESTART_WAITS) - 1)]
                 failures += 1
-            self._stop.wait(wait)
+                # News does not make a gateway start sooner that could not start just now.
+                self._stop.wait(wait)
+                continue
+            if not self._stop.is_set():
+                self._look_now.wait(REFRESH_SECONDS)
 
     def _fetch_entries(self) -> None:
         while not self._stop.is_set():

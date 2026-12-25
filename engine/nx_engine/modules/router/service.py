@@ -11,7 +11,7 @@ import logging
 import os
 import secrets
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -63,7 +63,13 @@ from nx_engine.contracts.security import (
     SecretStoreUnavailableError,
     Security,
 )
-from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
+from nx_engine.contracts.serving import (
+    ENDPOINT_CHANGED_TOPIC,
+    ROUTE_CHANGED_TOPIC,
+    RequestOutcome,
+    RequestRecord,
+    Serving,
+)
 from nx_engine.contracts.traces import Traces
 from nx_engine.core import db, events, gateways, host
 from nx_engine.core import registry as modules
@@ -258,6 +264,7 @@ class RouterService:
         self.ledger_problem: str | None = None
         """Why the ledger does not take the latest requests."""
         self._link: GatewayLink | None = None
+        self._stop_listening: Callable[[], None] = lambda: None
         self._lock = threading.Lock()
 
     # The gateway
@@ -292,17 +299,27 @@ class RouterService:
                 ).start()
                 threading.Thread(target=self._keep_watch, name="router_watch", daemon=True).start()
                 threading.Thread(target=self._score, name="router_scores", daemon=True).start()
+                # ``serving`` has switched a line, or one of its endpoints is ready or gone.
+                self._stop_listening = self._parts.listen(
+                    (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC), self._serving_changed
+                )
             self._link.start()
 
     def stop(self) -> None:
         with self._lock:
             link, self._link = self._link, None
         if link is not None:
+            self._stop_listening()
             self._stopping.set()
             self._new_entries.set()
             self._cancel_scores.cancel()
             atexit.unregister(self.stop)
             link.stop()
+
+    def _serving_changed(self, _: object) -> None:
+        """A version that somebody has just taken back must not answer for long."""
+        if (link := self._link) is not None:
+            link.look_now()
 
     def _tidy(self) -> None:
         """Sum up old log entries now and then. It waits first, because the start of the app
