@@ -320,3 +320,18 @@ class GateSettingRow(Base):
     changed_by_kind: Mapped[str]
     changed_by_name: Mapped[str]
     changed_at: Mapped[datetime]
+
+
+class ExportRow(Base):
+    """An export that was made. Its files stay for some days, the record stays."""
+
+    __tablename__ = "registry_exports"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
+    file_name: Mapped[str]
+    size_bytes: Mapped[int]
+    contents: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    """The path, digest, size and place of each file, in the order in which it is sent."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]

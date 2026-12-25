@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from typing import Any
 
@@ -83,8 +83,8 @@ from nx_engine.contracts.security import (
     SecurityError,
 )
 from nx_engine.contracts.sources import Sources
-from nx_engine.contracts.training import Training
-from nx_engine.core import artifacts, db
+from nx_engine.contracts.training import RUN_FINISHED, Training
+from nx_engine.core import artifacts, db, events
 from nx_engine.core import registry as modules
 from nx_engine.core.artifacts import FileMissingError, FileState
 from nx_engine.core.errors import NotAvailableError
@@ -107,6 +107,7 @@ from nx_engine.modules.registry.ports import (
     OpenSession,
     Publish,
     anyone_may_decide,
+    is_plain_path,
     later,
     one_line,
 )
@@ -123,6 +124,7 @@ _ATTEMPTS = 5
 
 _lock = threading.Lock()
 _open: tuple[object, RegistryService] | None = None
+_stop_listening: Callable[[], None] | None = None
 
 
 def create(contract: type[Any] = Registry) -> Any:
@@ -144,7 +146,31 @@ def for_workspace() -> RegistryService:
 def start() -> None:
     """The start of the engine calls this. ``registry.get(Gates)`` asks ``create()`` without
     saying which contract is wanted, so the gates are put in here (asked for on #1)."""
+    global _stop_listening
     modules.current().provide(Gates, for_workspace().gates)
+    if modules.current().source("training") != "real":
+        return
+    _stop_listening = events.subscribe(RUN_FINISHED, _runs_finished)
+    try:
+        run_registrar().catch_up_everywhere()
+    except Exception:  # the workspace opens all the same
+        _log.exception("Runs that ended while the app was closed have no version yet")
+
+
+def stop() -> None:
+    global _stop_listening
+    if _stop_listening is not None:
+        _stop_listening()
+        _stop_listening = None
+
+
+def _runs_finished(group: Sequence[events.Event]) -> None:
+    """One run that fails here does not hold up the others. It is tried again at the next start."""
+    for event in group:
+        try:
+            run_registrar().on_run_finished(event.data)
+        except Exception:
+            _log.exception("The run %s got no version", event.data.get("run_id"))
 
 
 def _make() -> RegistryService:
@@ -170,13 +196,13 @@ def run_registrar() -> RunRegistrar:
         projects=modules.get(Projects),
         catalogue=modules.get(Catalogue),
         datasets=modules.get(Datasets),
+        files=artifacts,
     )
 
 
 def _publish(topic: str, data: Mapping[str, object]) -> None:
-    """Nobody can listen before ``core.events`` (#28) is there. Nothing depends on these
-    messages. They only make a screen show a change earlier."""
-    _log.debug("%s: %s", topic, data.get("version_id"))
+    """Nothing depends on these messages. They only make a screen show a change earlier."""
+    events.publish(topic, data)
 
 
 class RegistryService:
@@ -854,7 +880,7 @@ def check_new_version(new: NewVersion) -> None:
         )
     names = set()
     for file in new.files:
-        if not _is_plain_name(file.name) or file.name.casefold() in names:
+        if not is_plain_path(file.name) or file.name.casefold() in names:
             raise InvalidVersionError(
                 f"The file name “{file.name}” is not allowed, or is there twice."
             )
@@ -884,17 +910,6 @@ def check_new_version(new: NewVersion) -> None:
         raise InvalidVersionError(
             "The field “note” is empty. Say why the checkpoint of a failed run is worth keeping."
         )
-
-
-def _is_plain_name(name: str) -> bool:
-    """A name, or a path below the folder of the version. Never a way out of it."""
-    parts = name.split("/")
-    return (
-        0 < len(name) <= 255
-        and not any(c in name for c in '\\:*?"<>|')
-        and all(c.isprintable() for c in name)
-        and all(part.strip(" .") for part in parts)
-    )
 
 
 def _same_run(row: VersionRow, content: str) -> Version:

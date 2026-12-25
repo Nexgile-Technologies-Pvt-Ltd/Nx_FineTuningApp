@@ -11,6 +11,7 @@ import json
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
@@ -57,6 +58,7 @@ class ImportRequest:
     teachers: Sequence[TeacherRef] = ()
     settings: Mapping[str, str | int | float | bool | None] | None = None
     precision: str | None = None
+    trained_at: datetime | None = None
     signed: SignedStatement | None = None
 
 
@@ -65,11 +67,8 @@ class Importer:
         self._registry = registry
         self._files = files
 
-    def run(self, request: ImportRequest) -> Version:
-        """Checks and stores the files, and registers one candidate, marked as an import.
-
-        It gets a signature only when it came with one of a trusted key. Otherwise the user
-        confirms the key, or accepts the version with a reason."""
+    def check(self, request: ImportRequest) -> NewVersion:
+        """Everything that can be refused is refused here, before anything is stored."""
         if not request.note.strip():
             raise InvalidVersionError("The field “note” is empty. Say where the files came from.")
         described = []
@@ -97,15 +96,27 @@ class Importer:
             teachers=request.teachers,
             settings=request.settings or {},
             precision=request.precision,
+            trained_at=request.trained_at,
             note=request.note,
         )
-        # Everything that can be refused is refused before anything is stored.
         check_new_version(new)
         if request.signed is not None:
             check_received_files(new.base, described, request.signed)
-        for file in described:
+        return new
+
+    def run(self, request: ImportRequest) -> Version:
+        """Checks and stores the files, and registers one candidate, marked as an import.
+
+        It gets a signature only when it came with one of a trusted key. Otherwise the user
+        confirms the key, or accepts the version with a reason."""
+        new = self.check(request)
+        for file in new.files:
             with request.files[file.name].open("rb") as stream:
-                stored = self._files.put(stream, "weights" if _is_weights(file) else "model_config")
+                stored = self._files.put(
+                    stream,
+                    "weights" if _is_weights(file) else "model_config",
+                    size=file.size_bytes,
+                )
             if stored != file.digest:
                 raise UnsafeFileError(
                     f"The file “{file.name}” changed while it was read.",

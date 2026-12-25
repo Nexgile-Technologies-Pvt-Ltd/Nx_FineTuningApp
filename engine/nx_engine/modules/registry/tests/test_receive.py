@@ -1,0 +1,397 @@
+"""An export comes back with the same digests, and a bad one changes nothing."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import zipfile
+from collections.abc import Callable, Iterable
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nx_engine.contracts.datasets import (
+    DatasetExport,
+    DatasetVersion,
+    ExportFormat,
+    Message,
+    NewRow,
+    RowKind,
+    RowOrigin,
+    Split,
+    ToolCall,
+    VersionNotReadyError,
+    VersionState,
+)
+from nx_engine.contracts.registry import (
+    DatasetRef,
+    LoadPurpose,
+    RegistryError,
+    SignatureInvalidError,
+    Version,
+    VersionOrigin,
+    VersionStatus,
+)
+from nx_engine.fakes.datasets import FakeDatasets
+from nx_engine.fakes.registry import SAMPLE_LINE_ID
+from nx_engine.modules.registry.archive import NotAnExportError
+from nx_engine.modules.registry.exports import Wanted
+from nx_engine.modules.registry.receive import ImportGoneError, NewerExportError, Receiver
+from nx_engine.modules.registry.signing import KeyState
+
+from .support import World
+from .test_exports import Setting
+
+NOTE = "From the old computer."
+
+
+class WithPositions(FakeDatasets):
+    """Its export names the position of each row, as asked for on #11."""
+
+    def export(
+        self, version_id: str, format: ExportFormat, *, splits: Iterable[Split] | None = None
+    ) -> DatasetExport:
+        export = super().export(version_id, format, splits=splits)
+        position = {row.row_id: row.position for row in self.iter_rows(version_id)}
+        files = []
+        for file in export.files:
+            lines = [json.loads(line) for line in self.files[file.digest].splitlines()]
+            data = b"".join(
+                json.dumps({**line, "position": position[line["row_id"]]}).encode() + b"\n"
+                for line in lines
+            )
+            digest = hashlib.sha256(data).hexdigest()
+            self.files[digest] = data
+            files.append(replace(file, digest=digest, size=len(data)))
+        return replace(export, files=tuple(files))
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    return World(tmp_path / "workspace.db", datasets=WithPositions())
+
+
+@pytest.fixture
+def setting(world: World, tmp_path: Path) -> Setting:
+    return Setting(world, tmp_path)
+
+
+@pytest.fixture
+def other(tmp_path: Path) -> World:
+    """Another workspace, with its own keys."""
+    folder = tmp_path / "another workspace"
+    folder.mkdir()
+    return World(folder / "workspace.db")
+
+
+def receiver(world: World, tmp_path: Path) -> Receiver:
+    return Receiver(
+        registry=world.service,
+        files=world.files,
+        projects=world.projects,
+        datasets=world.datasets,
+        folder=tmp_path / "imports",
+    )
+
+
+def put(receiver: Receiver, data: bytes) -> str:
+    number, path = receiver.new_file()
+    path.write_bytes(data)
+    return number
+
+
+def exported(setting: Setting, version: Version) -> bytes:
+    export = setting.exporter().prepare(version.id, Wanted())
+    return b"".join(setting.exporter().stream(export.id))
+
+
+def changed(data: bytes, change: Callable[[dict[str, bytes]], None]) -> bytes:
+    """The same ZIP file with other content, as somebody could make it by hand."""
+    with zipfile.ZipFile(BytesIO(data)) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    change(files)
+    out = BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return out.getvalue()
+
+
+def change_list(change: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, bytes]], None]:
+    def apply(files: dict[str, bytes]) -> None:
+        content = json.loads(files["export.json"])
+        change(content)
+        files["export.json"] = json.dumps(content).encode()
+
+    return apply
+
+
+def rows() -> list[NewRow]:
+    """Splits that are mixed, letters of other alphabets, and a call of a tool."""
+    call = ToolCall(id="1", name="limit", arguments='{"policy":  "A 1"}')
+    found = [
+        NewRow(
+            kind=RowKind.CHAT,
+            messages=(
+                Message(role="user", content=f"Sample question {n}: gilt das für Glas? 保険"),
+                Message(role="assistant", content="Yes.\u2028It does."),
+            ),
+            origin=RowOrigin.TEACHER,
+            split=[Split.TRAIN, Split.VALIDATION, Split.TRAIN][n % 3],
+            category="Sample: Household",
+        )
+        for n in range(7)
+    ]
+    with_tool = Message(role="assistant", content=None, tool_calls=(call,))
+    return [*found, replace(found[0], messages=(found[0].messages[0], with_tool))]
+
+
+def frozen(world: World) -> DatasetVersion:
+    line = world.projects.get_line(SAMPLE_LINE_ID)
+    draft = world.datasets.create_draft(project_id=line.project_id, name="Sample: Mixed")
+    world.datasets.add_rows(draft.id, rows())
+    return world.datasets.freeze(draft.id)
+
+
+def test_what_comes_back_has_the_same_digests(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    dataset = frozen(setting.world)
+    assert dataset.digest is not None
+    ref = DatasetRef(dataset_version_id=dataset.id, digest=dataset.digest)
+    before = setting.add(datasets=[ref])
+    inbox = receiver(other, tmp_path)
+    done = inbox.run(put(inbox, exported(setting, before)), line_id=SAMPLE_LINE_ID, note=NOTE)
+    after = done.version
+    assert after.files == before.files
+    assert (after.base, after.method, after.settings) == (
+        before.base,
+        before.method,
+        before.settings,
+    )
+    assert (after.trained_at, after.precision) == (before.trained_at, before.precision)
+    assert (after.origin, after.status) == (VersionOrigin.IMPORT, VersionStatus.CANDIDATE)
+    assert after.note == NOTE
+    [received] = done.datasets
+    assert received.problem is None
+    assert received.has_same_digest
+    assert received.version_id is not None
+    assert after.datasets == (
+        DatasetRef(dataset_version_id=received.version_id, digest=dataset.digest),
+    )
+    here = other.datasets.get_version(received.version_id)
+    assert (here.digest, here.state) == (dataset.digest, VersionState.FROZEN)
+    assert [r.messages for r in other.datasets.iter_rows(here.id)] == [r.messages for r in rows()]
+
+
+def test_the_same_export_twice_is_one_version_and_one_dataset(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    data = exported(setting, setting.add())
+    inbox = receiver(other, tmp_path)
+    first = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    count = len(other.datasets.list_versions())
+    second = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    assert second.version.id == first.version.id
+    assert len(other.datasets.list_versions()) == count
+
+
+def test_it_loads_only_after_the_user_confirmed_the_key(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    inbox = receiver(other, tmp_path)
+    number = put(inbox, exported(setting, setting.add()))
+    look = inbox.look(number)
+    assert look.key_state is KeyState.UNKNOWN
+    [own] = setting.world.service.signer.list_keys()
+    assert look.key_fingerprint == own.fingerprint
+    version = inbox.run(number, line_id=SAMPLE_LINE_ID, note=NOTE).version
+
+    def load() -> None:
+        other.service.check_load(
+            version.id, LoadPurpose.EVALUATION, base_digest=version.base.digest
+        )
+
+    with pytest.raises(RegistryError, match="key"):
+        load()
+    other.service.signer.decide_key(own.id, trust=True, reason="Compared by phone.", label="Dana")
+    load()
+
+
+def test_looking_changes_nothing_and_a_file_can_be_forgotten(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    inbox = receiver(other, tmp_path)
+    number = put(inbox, exported(setting, setting.add()))
+    look = inbox.look(number)
+    assert look.content.version.line_name == "Sample: Claims triage"
+    assert other.service.list_versions(SAMPLE_LINE_ID).items == ()
+    inbox.forget(number)
+    with pytest.raises(ImportGoneError):
+        inbox.look(number)
+
+
+def test_a_file_that_was_cut_off_is_refused_and_removed(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    data = exported(setting, setting.add())
+    inbox = receiver(other, tmp_path)
+    number = put(inbox, data[: len(data) // 2])
+    with pytest.raises(NotAnExportError, match="complete"):
+        inbox.look(number)
+    with pytest.raises(ImportGoneError):
+        inbox.look(number)
+
+
+def _other_weights(files: dict[str, bytes]) -> None:
+    name = "adapter/adapter_model.safetensors"
+    files[name] = files[name][:-1] + b"\1"
+
+
+def _no_list(files: dict[str, bytes]) -> None:
+    del files["export.json"]
+
+
+def _missing_file(files: dict[str, bytes]) -> None:
+    del files["adapter/adapter_config.json"]
+
+
+def _way_out(content: dict[str, Any]) -> None:
+    content["files"][0]["path"] = "../../evil.safetensors"
+
+
+def _bad_name(content: dict[str, Any]) -> None:
+    files = content["version"]["files"]
+    files["../run.sh"] = files.pop("adapter_config.json")
+
+
+def _twice(content: dict[str, Any]) -> None:
+    content["files"].append(content["files"][0])
+
+
+def _another_kind(content: dict[str, Any]) -> None:
+    content["format"] = "something/else"
+
+
+def _wrong_list(content: dict[str, Any]) -> None:
+    content["version"]["number"] = "three"
+
+
+def _not_listed(content: dict[str, Any]) -> None:
+    content["version"]["files"]["adapter_config.json"] = "adapter/other.json"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _other_weights,
+        _no_list,
+        _missing_file,
+        change_list(_way_out),
+        change_list(_bad_name),
+        change_list(_twice),
+        change_list(_another_kind),
+        change_list(_wrong_list),
+        change_list(_not_listed),
+    ],
+)
+def test_an_export_that_was_changed_brings_nothing_in(
+    setting: Setting,
+    other: World,
+    tmp_path: Path,
+    change: Callable[[dict[str, bytes]], None],
+) -> None:
+    data = changed(exported(setting, setting.add()), change)
+    inbox = receiver(other, tmp_path)
+    count = len(other.datasets.list_versions())
+    with pytest.raises(NotAnExportError):
+        inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    assert other.service.list_versions(SAMPLE_LINE_ID).items == ()
+    assert len(other.datasets.list_versions()) == count
+
+
+def test_other_weights_with_a_list_that_fits_do_not_have_the_signature(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    def swap(files: dict[str, bytes]) -> None:
+        _other_weights(files)
+        digest = hashlib.sha256(files["adapter/adapter_model.safetensors"]).hexdigest()
+        content = json.loads(files["export.json"])
+        for file in content["files"]:
+            if file["path"] == "adapter/adapter_model.safetensors":
+                file["sha256"] = digest
+        files["export.json"] = json.dumps(content).encode()
+
+    inbox = receiver(other, tmp_path)
+    data = changed(exported(setting, setting.add()), swap)
+    with pytest.raises(SignatureInvalidError):
+        inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    assert other.service.list_versions(SAMPLE_LINE_ID).items == ()
+
+
+def test_an_export_of_a_newer_app_says_so(setting: Setting, other: World, tmp_path: Path) -> None:
+    def newer(content: dict[str, Any]) -> None:
+        content["format"] = "nx.export/v2"
+
+    inbox = receiver(other, tmp_path)
+    data = changed(exported(setting, setting.add()), change_list(newer))
+    with pytest.raises(NewerExportError) as caught:
+        inbox.look(put(inbox, data))
+    assert "Update the app" in caught.value.next_step
+
+
+def test_a_row_that_cannot_be_read_leaves_no_half_dataset(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    dataset = frozen(setting.world)
+    ref = DatasetRef(dataset_version_id=dataset.id, digest=dataset.digest or "")
+    data = exported(setting, setting.add(datasets=[ref]))
+
+    def break_row(files: dict[str, bytes]) -> None:
+        [name] = [it for it in files if it.endswith("/train.jsonl")]
+        files[name] += b'{"kind": "poem"}\n'
+        content = json.loads(files["export.json"])
+        for file in content["files"]:
+            if file["path"] == name:
+                file["sha256"] = hashlib.sha256(files[name]).hexdigest()
+                file["size_bytes"] = len(files[name])
+        files["export.json"] = json.dumps(content).encode()
+
+    inbox = receiver(other, tmp_path)
+    count = len(other.datasets.list_versions())
+    done = inbox.run(put(inbox, changed(data, break_row)), line_id=SAMPLE_LINE_ID, note=NOTE)
+    [received] = done.datasets
+    assert received.version_id is None
+    assert received.problem is not None and "is not a row" in received.problem
+    assert len(other.datasets.list_versions()) == count
+    assert done.version.datasets[0].dataset_version_id == dataset.id
+
+
+def test_a_dataset_that_cannot_be_frozen_says_why(
+    setting: Setting, other: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = frozen(setting.world)
+    ref = DatasetRef(dataset_version_id=dataset.id, digest=dataset.digest or "")
+    data = exported(setting, setting.add(datasets=[ref]))
+
+    def refuse(version_id: str) -> DatasetVersion:
+        raise VersionNotReadyError("2 rows are also in the test set.", next_step="Remove them.")
+
+    monkeypatch.setattr(other.datasets, "freeze", refuse)
+    inbox = receiver(other, tmp_path)
+    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    assert [it.problem for it in done.datasets] == ["2 rows are also in the test set."]
+
+
+def test_without_the_datasets_only_the_version_comes(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    data = exported(setting, setting.add())
+    inbox = receiver(other, tmp_path)
+    count = len(other.datasets.list_versions())
+    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE, with_datasets=False)
+    assert done.datasets == ()
+    assert len(other.datasets.list_versions()) == count

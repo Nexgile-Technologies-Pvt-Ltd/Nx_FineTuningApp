@@ -21,6 +21,7 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-monty>=1.7",
     "pypdfium2>=5.16",
+    "python-multipart>=0.0.37",
     "pyyaml>=6.0",
     "secretstorage>=3.5; sys_platform == 'linux'",
     "sqlalchemy>=2.1",

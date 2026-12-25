@@ -6,7 +6,7 @@ start of the app puts in the real parts.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any, BinaryIO, Protocol, cast
@@ -45,6 +45,16 @@ def one_line(text: str) -> str:
     """The activity log takes one short line. The whole text stays in the table."""
     line = " ".join(text.split())
     return line if len(line) <= _MAX_IN_LOG else line[: _MAX_IN_LOG - 1] + "…"
+
+
+def is_plain_path(name: str) -> bool:
+    """A name, or a path below a folder, that every system allows. Never a way out of it."""
+    return (
+        0 < len(name) <= 255
+        and not any(c in name for c in '\\:*?"<>|')
+        and all(c.isprintable() for c in name)
+        and all(part.strip(" .") for part in name.split("/"))
+    )
 
 
 class FileStore(Protocol):
@@ -104,3 +114,15 @@ def line_names(projects: Projects) -> Callable[[str], str]:
         return known[line_id]
 
     return name_of
+
+
+class TestSetFiles(Protocol):
+    """What an export needs from ``evaluation`` beside its contract. Asked for on #16."""
+
+    def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
+        """JSON lines: a head with the version, then every case that may be shown."""
+        ...
+
+    def open_blind(self, test_set_id: str, version: int, *, reason: str) -> object:
+        """Shows the blind cases of a version. This cannot be taken back."""
+        ...

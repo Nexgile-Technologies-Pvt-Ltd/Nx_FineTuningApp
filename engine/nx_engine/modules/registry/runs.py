@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 
 from nx_engine.contracts import training as tr
@@ -17,11 +18,15 @@ from nx_engine.contracts.registry import (
     Method,
     NewVersion,
     Registry,
+    RegistryError,
     TeacherRef,
     Version,
     VersionFile,
     VersionOrigin,
 )
+from nx_engine.modules.registry.ports import FileStore
+
+_log = logging.getLogger(__name__)
 
 _ROLES = {
     "adapter_model.safetensors": FileRole.ADAPTER,
@@ -43,12 +48,14 @@ class RunRegistrar:
         projects: Projects,
         catalogue: Catalogue,
         datasets: Datasets,
+        files: FileStore,
     ) -> None:
         self._registry = registry
         self._runs = runs
         self._projects = projects
         self._catalogue = catalogue
         self._datasets = datasets
+        self._files = files
 
     def on_run_finished(self, data: Mapping[str, object]) -> Version | None:
         """Handles ``training.RUN_FINISHED``. Only a run that succeeded registers itself. The
@@ -61,11 +68,19 @@ class RunRegistrar:
     def catch_up(self, line_id: str) -> list[Version]:
         """Registers the runs that ended while nobody listened, for example because the app
         stopped between the end of a run and its registration."""
-        return [
-            self._register(run, VersionOrigin.RUN, None)
-            for run in reversed(self._runs.list_runs(line_id))
-            if run.state is tr.RunState.SUCCEEDED and self._registry.find_by_run(run.id) is None
-        ]
+        done = []
+        for run in reversed(self._runs.list_runs(line_id)):
+            if run.state is tr.RunState.SUCCEEDED and self._registry.find_by_run(run.id) is None:
+                try:
+                    done.append(self._register(run, VersionOrigin.RUN, None))
+                except RegistryError as error:
+                    _log.warning("The run %s got no version: %s", run.id, error.detail)
+        return done
+
+    def catch_up_everywhere(self) -> None:
+        for project in self._projects.list_projects():
+            for line in self._projects.list_lines(project.id):
+                self.catch_up(line.id)
 
     def register_by_hand(self, run_id: str, note: str) -> Version:
         """For a run that failed or was cancelled, and left a checkpoint."""
@@ -83,6 +98,12 @@ class RunRegistrar:
             raise InvalidVersionError(
                 "This run left no checkpoint that can be used.",
                 next_step="Start the run again, or continue it from an earlier checkpoint.",
+            )
+        # A version is made once for each run, so it must not be made from files that are not there.
+        if lost := [f.name for f in files if not self._files.exists(plain_digest(f.digest))]:
+            raise InvalidVersionError(
+                f"The files of this run are not in the workspace: {', '.join(lost)}.",
+                next_step="Restore the workspace from a backup, or start the run again.",
             )
         record = self._runs.record(run.id)
         spec = run.spec

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import threading
+import zipfile
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -26,8 +28,8 @@ from nx_engine.contracts.registry import (
     Version,
     VersionStatus,
 )
-from nx_engine.contracts.training import ResultFile, Run, RunState, Training
-from nx_engine.core import artifacts, host
+from nx_engine.contracts.training import RUN_FINISHED, ResultFile, Run, RunState, Training
+from nx_engine.core import artifacts, events, host
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
 from nx_engine.fakes.curation import FakeCuration
@@ -35,6 +37,7 @@ from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.training import Scenario
+from nx_engine.modules.registry import service as service_module
 from nx_engine.modules.registry.service import RegistryService
 from nx_engine.modules.registry.views import trace_csv
 
@@ -293,6 +296,73 @@ def test_a_cancelled_run_becomes_a_version_by_hand(client: TestClient) -> None:
     assert body["note"] == "The loss was already flat."
     assert (body["health"], body["signature"]["state"]) == ("ok", "signed")
     assert client.post(path, json={"reason": "Once more."}).json()["id"] == body["id"]
+
+
+def test_the_end_of_a_run_that_arrives_twice_makes_one_candidate(client: TestClient) -> None:
+    runs = StoredRuns()
+    modules.current().provide(Training, runs)
+    heard = threading.Event()
+
+    def listen(group: Sequence[events.Event]) -> None:
+        service_module._runs_finished(group)
+        if group[-1].data.get("last"):
+            heard.set()
+
+    stop = events.subscribe(RUN_FINISHED, listen)
+    run_id = runs.finish(Scenario.HEALTHY)
+    events.publish(RUN_FINISHED, {"run_id": "unknown"})
+    events.publish(RUN_FINISHED, {"run_id": run_id})
+    events.publish(RUN_FINISHED, {"run_id": run_id, "last": True})
+    assert heard.wait(10)
+    stop()
+    [body] = client.get(V).json()["items"]
+    assert (body["status"], body["origin"]) == ("candidate", "run")
+
+
+# Export
+
+UPLOAD = "/api/v1/registry/imports"
+
+
+def test_an_export_leaves_and_comes_back_through_the_api(
+    client: TestClient, version: Version
+) -> None:
+    choice = client.get(f"{V}/{version.id}/export").json()
+    assert [part["name"] for part in choice["model"]] == [f.name for f in version.files]
+    assert choice["base"]["reason"] is not None
+    made = client.post(f"{V}/{version.id}/export", json={})
+    assert made.status_code == 201
+    export = made.json()
+    assert export["is_signed"] is True
+    assert client.get(f"/api/v1/registry/exports/{export['id']}").json() == export
+    answer = client.get(f"/api/v1/registry/exports/{export['id']}/file")
+    assert answer.headers["content-type"] == "application/zip"
+    assert export["file_name"] in answer.headers["content-disposition"]
+    with zipfile.ZipFile(BytesIO(answer.content)) as archive:
+        assert set(archive.namelist()) == {f["path"] for f in export["files"]} | {"export.json"}
+    received = client.post(UPLOAD, files={"file": ("export.zip", answer.content)})
+    assert received.status_code == 201, received.text
+    body = received.json()
+    assert (body["line_name"], body["number"]) == ("Sample: Claims triage", 1)
+    assert body["key_state"] == "active"
+    request = {"line_id": version.line_id, "note": "Back again."}
+    # The adapter of this test is not real, so the check of the files refuses it.
+    refused = client.post(f"{UPLOAD}/{body['id']}", json=request)
+    assert (refused.status_code, refused.json()["code"]) == (422, "registry.unsafe_file")
+    assert client.delete(f"{UPLOAD}/{body['id']}").status_code == 204
+    assert client.get(f"{UPLOAD}/{body['id']}").status_code == 404
+
+
+def test_a_file_that_is_no_export_is_refused_and_not_kept(client: TestClient) -> None:
+    answer = client.post(UPLOAD, files={"file": ("photo.zip", b"not a zip file" * 1000)})
+    assert (answer.status_code, answer.json()["code"]) == (422, "registry.not_an_export")
+    assert list((host.workspace().temp / "imports").iterdir()) == []
+    answer = client.post(UPLOAD, content=b"x", headers={"content-type": "application/zip"})
+    assert answer.status_code == 422
+    head = {"content-type": "multipart/form-data; boundary=b"}
+    cut = b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.zip"\r\n\r\nPK'
+    answer = client.post(UPLOAD, content=cut, headers=head)
+    assert "incomplete" in answer.json()["detail"]
 
 
 # Lineage

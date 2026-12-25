@@ -87,6 +87,7 @@ def registrar(world: World, runs: SampleRuns) -> RunRegistrar:
         projects=world.projects,
         catalogue=FakeCatalogue(),
         datasets=FakeDatasets(),
+        files=world.files,
     )
 
 
@@ -178,3 +179,15 @@ def test_a_run_that_goes_on_from_another_one_names_its_parent(
     child = registrar.on_run_finished({"run_id": child_run})
     assert parent is not None and child is not None
     assert child.parent_version_id == parent.id
+
+
+def test_a_run_whose_files_are_gone_gets_no_version(
+    world: World, runs: SampleRuns, registrar: RunRegistrar
+) -> None:
+    lost, fine = runs.finish(), runs.finish()
+    world.files.lost.add(sample_digest(f"adapter_model.safetensors {lost}"))
+    with pytest.raises(InvalidVersionError, match="not in the workspace: adapter_model"):
+        registrar.on_run_finished({"run_id": lost})
+    assert [v.run_id for v in registrar.catch_up(SAMPLE_LINE_ID)] == [fine]
+    world.files.lost.clear()
+    assert [v.run_id for v in registrar.catch_up(SAMPLE_LINE_ID)] == [lost]
