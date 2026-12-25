@@ -101,7 +101,11 @@ function One({ alert, onChanged }: { alert: Alert; onChanged: () => void }) {
     setProblem(null);
     const params = { path: { alert_id: alert.id } };
     try {
-      await unwrap(engine.POST(`/api/v1/router/share-alerts/{alert_id}/${what}`, { params }));
+      await unwrap(
+        what === 'misuse'
+          ? engine.POST('/api/v1/router/share-alerts/{alert_id}/misuse', { params })
+          : engine.POST('/api/v1/router/share-alerts/{alert_id}/expected', { params }),
+      );
       onChanged();
     } catch (error) {
       setProblem(toProblem(error));
