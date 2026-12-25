@@ -17,9 +17,9 @@ KEY = "VLLM_API_KEY"
 WITHOUT_KEY = {("GET", "/health")}
 WITH_KEY = {
     ("GET", "/v1/models"),
-    ("POST", "/v1/chat/completions"),
-    ("POST", "/v1/completions"),
-    ("POST", "/v1/embeddings"),
+    ("POST", "/v1/chat/completions"),  # llm: the list of the guard, makes no call
+    ("POST", "/v1/completions"),  # llm: the list of the guard, makes no call
+    ("POST", "/v1/embeddings"),  # llm: the list of the guard, makes no call
     ("POST", "/tokenize"),
     # Only the controller has the key, and the door never passes these two on.
     ("POST", "/v1/load_lora_adapter"),
@@ -60,7 +60,7 @@ class Closed:
 if __name__ == "__main__":
     # Python leaves this folder out with `-I`. vLLM looks for the guard by its name.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from vllm.entrypoints.cli.main import main  # type: ignore[import-not-found]
+    from vllm.entrypoints.cli.main import main  # type: ignore[import-not-found]  # llm: starts the server
 
     sys.argv = ["vllm", *sys.argv[1:], "--middleware", "serve_vllm.Closed"]
     sys.exit(main())
