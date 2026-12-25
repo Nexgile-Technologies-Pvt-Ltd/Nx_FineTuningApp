@@ -18,24 +18,32 @@ import { saveFile } from '../../app/save-file';
 import { ApiFrame } from './ApiFrame';
 import { EXAMPLES, exampleText, GUIDE, guideText } from './files';
 import { Markdown } from './Markdown';
+import { saveablePackage } from './wheel';
 import { zipOf } from './zip';
 
+type Saveable = 'examples' | 'package';
+
+async function allExamples() {
+  const entries = await Promise.all(
+    EXAMPLES.map(async (name) => ({ name, text: (await exampleText(name)) ?? '' })),
+  );
+  return { name: 'nx-api-examples.zip', content: zipOf(entries) };
+}
+
 export function GuideScreen() {
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<Saveable | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
 
-  async function save() {
-    setBusy(true);
+  async function save(what: Saveable) {
+    setBusy(what);
     setProblem(null);
     try {
-      const entries = await Promise.all(
-        EXAMPLES.map(async (name) => ({ name, text: (await exampleText(name)) ?? '' })),
-      );
-      await saveFile('nx-api-examples.zip', zipOf(entries));
+      const { name, content } = await (what === 'package' ? saveablePackage() : allExamples());
+      await saveFile(name, content);
     } catch (error) {
       setProblem(toProblem(error));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -43,9 +51,14 @@ export function GuideScreen() {
     <ApiFrame
       active="/api/guide"
       actions={
-        <Button icon="download" busy={busy} onClick={save}>
-          Save the examples
-        </Button>
+        <>
+          <Button icon="download" busy={busy === 'examples'} onClick={() => save('examples')}>
+            Save the examples
+          </Button>
+          <Button icon="download" busy={busy === 'package'} onClick={() => save('package')}>
+            Save the Python package
+          </Button>
+        </>
       }
     >
       {problem && <ErrorState problem={problem} compact />}

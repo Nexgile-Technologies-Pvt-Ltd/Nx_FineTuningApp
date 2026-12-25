@@ -3,14 +3,16 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import about from '../../../../../../sdk/pyproject.toml?raw';
 import type { NxBridge } from '../../../preload/contract';
 import { AccessScreen, dayIn, keyState } from './AccessScreen';
-import { EXAMPLES, GUIDE, guideText } from './files';
+import { EXAMPLES, guideText, PAGES } from './files';
 import { FileScreen, GuideScreen } from './GuideScreen';
 import { blocksOf } from './Markdown';
 import { ReferenceScreen } from './ReferenceScreen';
 import { RouteScreen } from './RouteScreen';
 import { contentOf, type Description, routesOf, typeWords } from './reference';
+import { recordOf, wheel } from './wheel';
 import { zipOf } from './zip';
 
 // The simulated browser has no dialogs and no layout.
@@ -220,9 +222,19 @@ it('shows the whole guide, and nothing of it as raw marks', () => {
   expect(links).toContain('/api/guide/examples%2Fnx_api.py');
 });
 
+it.each(PAGES)('shows the page %s, and nothing of it as raw marks', async (page) => {
+  const { container } = show(<FileScreen params={{ file: page }} query={new URLSearchParams()} />);
+  await waitFor(() => expect(container.querySelector('h1')?.textContent).not.toBe(page));
+  const parts = [...container.querySelectorAll('p, li, h2, td')];
+  expect(parts.length).toBeGreaterThan(0);
+  for (const part of parts) expect(part.textContent).not.toMatch(/\*\*|\]\(|```|^#|^\|/);
+});
+
 it('leads from each link of the guide to a file that is there', async () => {
-  const targets = [...(guideText(GUIDE) ?? '').matchAll(/\]\(([^)]+\.\w+)\)/g)].map((it) => it[1]);
-  expect(targets.length).toBeGreaterThan(2);
+  const text = PAGES.map(guideText).join('\n');
+  const links = [...text.matchAll(/\]\(([^)]+\.\w+)\)/g)].map((it) => it[1] ?? '');
+  const targets = [...new Set(links)].filter((target) => !target.startsWith('https://'));
+  expect(targets).toContain('examples/sdk/file_to_tested_model.py');
   for (const target of targets) {
     const query = new URLSearchParams();
     show(<FileScreen params={{ file: target ?? '' }} query={query} />);
@@ -243,13 +255,14 @@ it('has every example that the guide needs', () => {
 
 it('reads the marks of the guide', () => {
   const text =
-    '# Title\n\nOne\ntwo.\n\n- a\n- b\n\n1. c\n2. d\n\n```\nx\n\ny\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n';
+    '# Title\n\nOne\ntwo.\n\n- a\n- b\n\n1. c\n2. d\n\n```\nx\n\ny\n```\n\n```python\nz = 1\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n';
   expect(blocksOf(text)).toEqual([
     { kind: 'heading', level: 1, text: 'Title' },
     { kind: 'text', text: 'One two.' },
     { kind: 'list', items: ['a', 'b'] },
     { kind: 'steps', items: ['c', 'd'] },
-    { kind: 'code', text: 'x\n\ny' },
+    { kind: 'code', language: '', text: 'x\n\ny' },
+    { kind: 'code', language: 'python', text: 'z = 1' },
     { kind: 'table', head: ['A', 'B'], rows: [['1', '2']] },
   ]);
 });
@@ -261,6 +274,31 @@ it('writes a ZIP file with the right checksum', async () => {
   // The check value of CRC-32 for these nine digits: https://reveng.sourceforge.io/crc-catalogue/
   expect(view.getUint32(14, true)).toBe(0xcbf43926);
   expect(view.getUint16(bytes.length - 12, true)).toBe(1);
+});
+
+it('makes the Python package as a file that pip takes', async () => {
+  const { name, entries } = await wheel();
+  const texts = new Map(entries.map((entry) => [entry.name, entry.text]));
+  const version = /^version = "(.*?)"/m.exec(about)?.[1];
+  expect(name).toBe(`nx_finetuning-${version}-py3-none-any.whl`);
+  const place = `nx_finetuning-${version}.dist-info`;
+  expect([...texts.keys()]).toEqual(
+    expect.arrayContaining(['nx_finetuning/__init__.py', 'nx_finetuning/py.typed']),
+  );
+  // What is said twice says the same.
+  const metadata = texts.get(`${place}/METADATA`);
+  expect(metadata).toContain(`Version: ${version}\n`);
+  expect(metadata).toContain(`Requires-Python: ${/requires-python = "(.*?)"/.exec(about)?.[1]}`);
+  expect(metadata).toContain(`Requires-Dist: ${/keyring = \["(.*?)"\]/.exec(about)?.[1]} ;`);
+  expect(texts.get(`${place}/entry_points.txt`)).toContain(
+    /^nxft = "(.*?)"/m.exec(about)?.[1] ?? 'nothing',
+  );
+  const lines = (texts.get(`${place}/RECORD`) ?? '').trim().split('\n');
+  expect(lines.map((line) => line.split(',')[0])).toEqual([...texts.keys()]);
+  expect(lines.at(-1)).toBe(`${place}/RECORD,,`);
+  // The example of FIPS 180-2 for SHA-256, written as a wheel wants it.
+  const digest = 'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0';
+  expect(await recordOf({ name: 'a.py', text: 'abc' })).toBe(`a.py,sha256=${digest},3`);
 });
 
 it('puts the types of the reference into words', () => {

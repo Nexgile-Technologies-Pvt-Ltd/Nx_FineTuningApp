@@ -6,7 +6,7 @@ The file has one example in each line, like `sample-claims.jsonl`.
 import time
 from pathlib import Path
 
-from nx_api import call, run, wait_for_job
+from nx_api import Refused, call, run, wait_for_job
 
 
 def main(project_id, line_id, file):
@@ -31,8 +31,21 @@ def main(project_id, line_id, file):
     call("POST", f"{place}/overlaps/check")
     while not call("GET", place)["overlap"]["complete"]:
         time.sleep(1)
-    call("POST", f"{place}/freeze")
+    freeze(place)
     print("DATASET_ID", version["id"])
+
+
+def freeze(place, tries=5):
+    try:
+        call("POST", f"{place}/freeze")
+    except Refused as error:
+        # For a moment after an import, the app still works on the dataset. When it names nothing
+        # that a person has to do, trying again is enough.
+        is_busy = error.code == "datasets.version_not_ready" and not call("GET", place)["blockers"]
+        if not is_busy or tries == 1:
+            raise
+        time.sleep(1)
+        freeze(place, tries - 1)
 
 
 run(main)

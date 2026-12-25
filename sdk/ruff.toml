@@ -1,0 +1,8 @@
+# Customers run this on their own Python, which may be older than the one of the app.
+extend = "../pyproject.toml"
+target-version = "py310"
+
+[lint.per-file-ignores]
+"nx_finetuning/cli.py" = ["T201"] # a command line tool prints
+"tools/**" = ["T201"]
+"tests/**" = ["S", "T20", "DTZ"]

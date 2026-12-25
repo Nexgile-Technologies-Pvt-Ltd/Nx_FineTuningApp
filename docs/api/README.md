@@ -66,6 +66,12 @@ python decide.py PROJECT_ID approve "It passed all tests"
 python export.py VERSION_ID claims-model.zip
 ```
 
+## With less code
+
+- [The Python package](sdk.md) waits, goes through long lists and knows the types.
+- [The command line](command-line.md) does the same steps in a terminal or on a build server.
+- [Webhooks](webhooks.md) tell a program of yours when somebody has to decide or something has failed.
+
 ## Your own scripts
 
 - **Addresses** start with `/api/v1/`. IDs are texts, and times are in UTC.

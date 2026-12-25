@@ -20,6 +20,9 @@ export function guideText(name: string): string | null {
   return guides[PLACE + name] ?? null;
 }
 
+/** The names of all pages of the guide. */
+export const PAGES = Object.keys(guides).map((path) => path.slice(PLACE.length));
+
 /** The paths of the examples, as the guide names them: "examples/upload.py". */
 export const EXAMPLES = Object.keys(examples).map((path) => path.slice(PLACE.length));
 

@@ -8,15 +8,17 @@ export type Block =
   | { kind: 'text'; text: string }
   | { kind: 'list'; items: string[] }
   | { kind: 'steps'; items: string[] }
-  | { kind: 'code'; text: string }
+  | { kind: 'code'; language: string; text: string }
   | { kind: 'table'; head: string[]; rows: string[][] };
 
 export function blocksOf(text: string): Block[] {
   const blocks: Block[] = [];
   // A block of code can hold empty lines. Everything else ends with one.
-  for (const part of text.split(/^(```\n[\s\S]*?^```)$/m)) {
+  for (const part of text.split(/^(```\w*\n[\s\S]*?^```)$/m)) {
     if (part.startsWith('```')) {
-      blocks.push({ kind: 'code', text: part.slice(4, -4) });
+      const [first = ''] = part.split('\n', 1);
+      const language = first.slice(3);
+      blocks.push({ kind: 'code', language, text: part.slice(first.length + 1, -4) });
       continue;
     }
     for (const paragraph of part.split(/\n{2,}/)) {
@@ -58,6 +60,13 @@ function inline(text: string): ReactNode {
     const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
     if (!link) return <Fragment key={key}>{part}</Fragment>;
     const [, words, target = ''] = link;
+    if (target.startsWith('https://')) {
+      return (
+        <a key={key} href={target} target="_blank" rel="noreferrer">
+          {words}
+        </a>
+      );
+    }
     const known = /^[\w./-]+\.(md|py|txt|jsonl)$/.test(target);
     // A folder has no page of its own, so its name stays plain text.
     return known ? (
@@ -69,6 +78,8 @@ function inline(text: string): ReactNode {
     );
   });
 }
+
+const LANGUAGES: Record<string, string> = { python: 'Python', json: 'JSON' };
 
 /** The title is not shown, because the page has it already. */
 export function Markdown({ text }: { text: string }) {
@@ -98,7 +109,9 @@ export function Markdown({ text }: { text: string }) {
           </ol>
         );
       case 'code':
-        return <CodeView key={key} label="Commands" text={block.text} />;
+        return (
+          <CodeView key={key} label={LANGUAGES[block.language] ?? 'Commands'} text={block.text} />
+        );
       case 'table':
         return (
           <DataTable

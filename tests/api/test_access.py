@@ -36,7 +36,7 @@ def door(engine: Engine) -> Engine:
 
 def ask(engine: Engine, method: str, path: str, **more: Any) -> httpx.Response:
     headers = {"Authorization": f"Bearer {engine.token}"}
-    return httpx.request(method, f"{engine.url}/api/v1{path}", headers=headers, **more)
+    return httpx.request(method, f"{engine.url}/api/v1{path}", headers=headers, timeout=60, **more)
 
 
 def newest_entries(engine: Engine, count: int) -> list[dict[str, Any]]:
