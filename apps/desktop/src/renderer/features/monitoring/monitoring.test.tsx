@@ -593,6 +593,23 @@ it('leads to the time axis of the model line, when the app has that page', async
   expect(link.getAttribute('href')).toBe(`/projects/lines/${LINE}?project=${PROJECT}&view=time`);
 });
 
+it('leads to the bad answers, when the app has that page and something was scored', async () => {
+  const link = () => screen.queryByRole('link', { name: 'See the bad answers' });
+  playEngine(trafficPage());
+  showTraffic();
+  await screen.findByText('How good the answers are');
+  expect(link()).toBeNull();
+  cleanup();
+  showTraffic('/traces/themes');
+  await screen.findByText('How good the answers are');
+  expect(link()?.getAttribute('href')).toBe(`/traces/themes?project=${PROJECT}&show=list`);
+  cleanup();
+  playEngine(trafficPage({ quality: [] }, { [`GET ${TRAFFIC}/points`]: [200, []] }));
+  showTraffic('/traces/themes');
+  await screen.findByText('How good the answers are');
+  expect(link()).toBeNull();
+});
+
 it('keeps a change in the questions and a change in the answers apart', async () => {
   playEngine(trafficPage());
   showTraffic();

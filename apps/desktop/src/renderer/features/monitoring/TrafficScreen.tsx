@@ -276,9 +276,17 @@ interface QualityProps {
 
 function QualityCard({ traffic, points, onSetUp }: QualityProps) {
   const { sample, quality, quality_start: start } = traffic;
-  const setUp = <Button onClick={onSetUp}>Set up the sample</Button>;
+  const failures = useFirstOpenPath()('/traces/themes');
+  const actions = (
+    <>
+      {failures && points.length > 0 && (
+        <Link to={`${failures}?project=${traffic.project_id}&show=list`}>See the bad answers</Link>
+      )}
+      <Button onClick={onSetUp}>Set up the sample</Button>
+    </>
+  );
   return (
-    <Card title="How good the answers are" actions={setUp}>
+    <Card title="How good the answers are" actions={actions}>
       {!sample.is_on && (
         <p>
           <StatusLabel tone="warn">Off</StatusLabel> No live answer is scored. The checks on the
