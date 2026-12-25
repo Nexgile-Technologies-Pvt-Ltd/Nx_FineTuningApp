@@ -6,4 +6,5 @@ enabled = false
 # Modules whose contract this one calls.
 depends_on = [
     "projects", "security", "catalogue", "datasets", "sources", "curation", "training", "evaluation",
+    "cost", "fit",
 ]

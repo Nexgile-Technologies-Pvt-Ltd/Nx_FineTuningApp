@@ -295,6 +295,7 @@ class DecisionRow(Base):
     override_ends_at: Mapped[datetime | None]
     is_automatic: Mapped[bool]
     ended_at: Mapped[datetime | None]
+    ended_by: Mapped[str | None]
     end_reason: Mapped[str | None]
 
 
@@ -335,3 +336,37 @@ class ExportRow(Base):
     """The path, digest, size and place of each file, in the order in which it is sent."""
     made_by: Mapped[str]
     made_at: Mapped[datetime]
+
+
+class PackRow(Base):
+    """The evidence pack of a release. It is stored in the same step as the decision, and
+    neither of them ever changes."""
+
+    __tablename__ = "registry_evidence_packs"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    decision_id: Mapped[str] = mapped_column(ForeignKey("registry_decisions.id"), unique=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
+    file_name: Mapped[str]
+    digest: Mapped[str]
+    size_bytes: Mapped[int]
+    key_id: Mapped[str]
+    missing: Mapped[list[str]] = mapped_column(JSON)
+    """The parts of the evidence that are not in it."""
+    made_at: Mapped[datetime]
+
+
+class ChartRow(Base):
+    """A chart that a person attached. It goes into the next evidence pack of the version."""
+
+    __tablename__ = "registry_charts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
+    chart_id: Mapped[str]
+    title: Mapped[str]
+    finding: Mapped[str]
+    picture_digest: Mapped[str]
+    table_csv: Mapped[str]
+    attached_by: Mapped[str]
+    attached_at: Mapped[datetime]

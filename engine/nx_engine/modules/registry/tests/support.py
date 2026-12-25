@@ -14,8 +14,11 @@ from nx_engine.contracts.registry import NewVersion, Registry, SignatureMissingE
 from nx_engine.core.artifacts import FileState
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
+from nx_engine.fakes.catalogue import FakeCatalogue
+from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
+from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
@@ -88,6 +91,9 @@ class World:
         self.security = FakeSecurity()
         self.events: list[tuple[str, dict[str, object]]] = []
         self.evaluation = FakeEvaluation()
+        self.catalogue = FakeCatalogue()
+        self.cost = FakeCost()
+        self.fit = FakeFit()
         self.service = RegistryService(
             session=self.database.session,
             read_session=self.database.read_session,
@@ -98,6 +104,9 @@ class World:
             audit=self.security.audit,
             publish=self.publish,
             evaluation=self.evaluation,
+            catalogue=self.catalogue,
+            cost=self.cost,
+            fit=self.fit,
             secrets=self.security.secrets,
             clock=clock,
             decider_rule=decider_rule,

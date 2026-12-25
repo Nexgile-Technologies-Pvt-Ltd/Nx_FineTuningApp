@@ -370,15 +370,26 @@ class Lineage:
     def _all_rows(self, walk: _Walk, dataset_version_ids: Iterable[str]) -> Iterator[TraceNode]:
         for dataset_version_id in dataset_version_ids:
             name = walk.datasets[dataset_version_id].label
-            for row in self._datasets.iter_rows(dataset_version_id):
-                if walk.is_from_root(row.citations):
-                    walk.rows_in[row.row_id] = dataset_version_id
-                    yield TraceNode(
-                        kind=NodeKind.ROW,
-                        id=row.row_id,
-                        label=f"Row {row.position + 1} of {name}",
-                        digest=row.content_digest,
+            try:
+                for row in self._datasets.iter_rows(dataset_version_id):
+                    if walk.is_from_root(row.citations):
+                        walk.rows_in[row.row_id] = dataset_version_id
+                        yield TraceNode(
+                            kind=NodeKind.ROW,
+                            id=row.row_id,
+                            label=f"Row {row.position + 1} of {name}",
+                            digest=row.content_digest,
+                        )
+            except (DatasetsError, NotAvailableError) as error:
+                # The links that were kept still say how many rows there were.
+                walk.gaps.append(
+                    TraceGap(
+                        kind=NodeKind.DATASET_VERSION,
+                        id=dataset_version_id,
+                        reason=f"Its rows cannot be read. {error.detail}",
+                        is_error=True,
                     )
+                )
 
     def _deleted_documents(self, nodes: Iterable[TraceNode]) -> set[str]:
         ids = tuple({n.id for n in nodes if n.kind is NodeKind.DOCUMENT})

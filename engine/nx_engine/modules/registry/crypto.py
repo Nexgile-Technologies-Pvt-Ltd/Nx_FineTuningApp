@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 #: of statement never counts for another kind.
 VERSION_STATEMENT = "nx.version-statement/v1"
 EVIDENCE_PACK = "nx.evidence-pack/v1"
+EVIDENCE_NOTES = "nx.evidence-notes/v1"
 
 
 def canonical(data: object) -> str:

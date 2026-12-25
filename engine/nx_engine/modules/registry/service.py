@@ -16,8 +16,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets, DatasetsError
 from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
@@ -90,6 +92,7 @@ from nx_engine.core.artifacts import FileMissingError, FileState
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
+from nx_engine.modules.registry.evidence import Collector
 from nx_engine.modules.registry.gates import GateService
 from nx_engine.modules.registry.lineage import Lineage
 from nx_engine.modules.registry.models import (
@@ -100,6 +103,7 @@ from nx_engine.modules.registry.models import (
     StatusChangeRow,
     VersionRow,
 )
+from nx_engine.modules.registry.packs import Packs
 from nx_engine.modules.registry.ports import (
     Clock,
     DeciderRule,
@@ -183,6 +187,9 @@ def _make() -> RegistryService:
         files=artifacts,
         audit=later(lambda: modules.get(Security).audit),
         evaluation=later(lambda: modules.get(Evaluation)),
+        catalogue=later(lambda: modules.get(Catalogue)),
+        cost=later(lambda: modules.get(Cost)),
+        fit=later(lambda: modules.get(Fit)),
         publish=_publish,
         secrets=later(lambda: modules.get(Security).secrets),
     )
@@ -217,6 +224,9 @@ class RegistryService:
         files: FileStore,
         audit: Audit,
         evaluation: Evaluation,
+        catalogue: Catalogue,
+        cost: Cost,
+        fit: Fit,
         publish: Publish,
         secrets: Secrets,
         decider_rule: DeciderRule = anyone_may_decide,
@@ -263,6 +273,27 @@ class RegistryService:
             clock=clock,
         )
         self.gates.provide_owner(GateKind.PROMOTION, self.releases)
+        self.packs = Packs(
+            session=session,
+            read_session=read_session,
+            files=files,
+            signer=self.signer,
+            collector=Collector(
+                read_session=read_session,
+                load_version=self.get,
+                lineage=self.lineage,
+                gate_settings=self.gates.gate_settings,
+                projects=projects,
+                evaluation=evaluation,
+                datasets=datasets,
+                catalogue=catalogue,
+                cost=cost,
+                fit=fit,
+            ),
+            audit=audit,
+            clock=clock,
+        )
+        self.gates.provide_witness(GateKind.PROMOTION, self.packs.witness)
 
     # Register
 

@@ -357,6 +357,18 @@ def test_a_trace_names_a_dataset_that_cannot_be_read(world: World) -> None:
     del world.datasets.versions[data.dataset_version_id]
     trace = world.service.trace(made.id, BACK)
     assert not trace.is_complete
+    [gap] = trace.gaps
+    assert (gap.kind, gap.id, gap.is_error) == (K.DATASET_VERSION, data.dataset_version_id, True)
+    [node] = [n for n in trace.nodes if n.kind is K.DATASET_VERSION]
+    assert node.label == "Claims, version 1", "its links were kept with the release"
+
+
+def test_a_trace_names_a_dataset_that_was_never_read(world: World) -> None:
+    data = dataset(world, "Claims", [[passage("policy", 1)]])
+    made = world.service.register(replace(sample_new_version("run-1"), datasets=(data,)))
+    del world.datasets.versions[data.dataset_version_id]
+    trace = world.service.trace(made.id, BACK)
+    assert not trace.is_complete
     [node] = [n for n in trace.nodes if n.kind is K.DATASET_VERSION]
     assert node.deleted
 

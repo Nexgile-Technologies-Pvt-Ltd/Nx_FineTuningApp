@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Check an evidence pack</title>
+<!--
+  Checks an evidence pack of Nx FineTuningApp. It runs in a browser, reads the file on this
+  computer, and sends nothing anywhere.
+
+  How a pack is signed: the ZIP file ends with a comment of three words,
+  "nx.evidence-pack/v1 <public key> <signature>", or "nx.evidence-notes/v1 ..." for notes.
+  The key has 32 bytes and the signature 64, both as small hexadecimal letters.
+  The signature is Ed25519 (RFC 8032) over the text "<first word>\n<SHA-256>", where the
+  SHA-256 is of all bytes of the file before the comment.
+-->
+<style>
+:root{color-scheme:light}
+body{margin:0 auto;max-width:44rem;padding:1.5rem;background:#fff;color:#191919;
+font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+h1{font-size:1.6rem;margin:0 0 .5rem}h2{font-size:1.15rem;margin:0 0 .5rem}
+label{display:block;font-weight:600;margin:1.25rem 0 .25rem}
+input{font:inherit;box-sizing:border-box;width:100%}
+input[type=text]{padding:.4rem .5rem;border:1px solid #8f8f87;border-radius:4px}
+.hint{color:#5a5a57;margin:.25rem 0}
+#result{margin-top:1.5rem;padding:1rem;border:1px solid #b9b9b3;border-inline-start-width:6px;
+overflow-wrap:anywhere}
+#result[hidden]{display:none}
+#result.good{border-color:#0b7a1e}#result.bad{border-color:#c02a2b}
+</style>
+</head>
+<body>
+<main>
+<h1>Check an evidence pack</h1>
+<p>This page says whether an evidence pack is exactly the file that was signed. It works without
+a network. Your file stays on this computer.</p>
+<label for="file">Evidence pack, or its notes (a ZIP file)</label>
+<input id="file" type="file" accept=".zip">
+<label for="key">Key that you expect</label>
+<input id="key" type="text" autocomplete="off" spellcheck="false" aria-describedby="key-hint">
+<p class="hint" id="key-hint">Ask the owner of the model for it in another way, for example on the
+phone. The app shows it under “Signing keys”. Without it you only know that the file was not
+changed, and not who signed it.</p>
+<div id="result" role="status" hidden></div>
+</main>
+<script>
+"use strict";
+const PATTERN = /(nx\.evidence-(?:pack|notes)\/v1) ([0-9a-f]{64}) ([0-9a-f]{128})$/;
+const hex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+const unhex = (text) => Uint8Array.from(text.match(/../g), (pair) => parseInt(pair, 16));
+const plain = (text) => text.replace(/[^0-9a-f]/gi, "").toLowerCase();
+
+/** Resolves to {kind, key} when every byte is as it was signed, and to null otherwise. */
+async function check(bytes) {
+  const tail = bytes.subarray(-256);
+  const found = PATTERN.exec(String.fromCharCode(...tail));
+  if (!found) return null;
+  const [comment, purpose, key, signature] = found;
+  const digest = hex(await crypto.subtle.digest("SHA-256", bytes.subarray(0, bytes.length - comment.length)));
+  const publicKey = await crypto.subtle.importKey("raw", unhex(key), { name: "Ed25519" }, false, ["verify"]);
+  const message = new TextEncoder().encode(purpose + "\n" + digest);
+  if (!(await crypto.subtle.verify({ name: "Ed25519" }, publicKey, unhex(signature), message))) return null;
+  const name = hex(await crypto.subtle.digest("SHA-256", unhex(key)));
+  return { kind: purpose.includes("notes") ? "notes" : "pack", key: name };
+}
+
+function show(good, title, lines) {
+  const box = document.getElementById("result");
+  box.className = good ? "good" : "bad";
+  const heading = document.createElement("h2");
+  heading.textContent = (good ? "✓ " : "✗ ") + title;
+  const list = lines.map((text) => {
+    const line = document.createElement("p");
+    line.textContent = text;
+    return line;
+  });
+  box.replaceChildren(heading, ...list);
+  box.hidden = false;
+}
+
+async function run() {
+  const [file] = document.getElementById("file").files;
+  if (!file) return;
+  if (!globalThis.crypto?.subtle) {
+    show(false, "This browser cannot check it", ["Nothing was checked. Open this page in a current Edge, Chrome, Firefox or Safari."]);
+    return;
+  }
+  let found;
+  try {
+    found = await check(new Uint8Array(await file.arrayBuffer()));
+  } catch (error) {
+    const cannot = error?.name === "NotSupportedError";
+    show(false, cannot ? "This browser cannot check it" : "The file could not be checked", [
+      cannot
+        ? "Nothing was checked. It does not know Ed25519 signatures. Use a current Edge, Chrome, Firefox or Safari."
+        : "Do not trust it. Choose the file again, or ask for a new copy.",
+    ]);
+    return;
+  }
+  if (!found) {
+    show(false, "This is not the file that was signed", [
+      `“${file.name}” was changed, is not complete, or is not an evidence pack. Do not trust it. Ask for a new copy.`,
+    ]);
+    return;
+  }
+  const what = found.kind === "notes" ? "These notes are" : "This evidence pack is";
+  const key = found.key.match(/.{4}/g).join(" ").toUpperCase();
+  const wanted = plain(document.getElementById("key").value);
+  if (wanted && wanted !== found.key) {
+    show(false, "It was signed with another key", [
+      `${what} not changed, but the key is not the one that you expect. Do not trust it before you know why.`,
+      `Key of the file: ${key}`,
+    ]);
+    return;
+  }
+  show(true, `${what} exactly as signed`, [
+    wanted ? "The key is the one that you expect." : "Compare this key with the one of the owner before you trust it:",
+    `Key: ${key}`,
+    "Unpack the ZIP file and open the page in it to read the content.",
+  ]);
+}
+
+document.getElementById("file").addEventListener("change", run);
+document.getElementById("key").addEventListener("input", run);
+</script>
+</body>
+</html>

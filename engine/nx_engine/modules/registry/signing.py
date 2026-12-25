@@ -130,6 +130,16 @@ class CheckedSignature:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Seal:
+    """Signs with the active key. It does not show the private part."""
+
+    key_id: str
+    public_key: str
+    sign: Callable[[str, str], str]
+    """Gets the purpose and the statement, and gives the signature."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SignatureInfo:
     """What a person sees about the signature of a version. It says nothing about its worth."""
 
@@ -517,6 +527,25 @@ class Signer:
             f"{version.name} has no signature.",
             next_step="If you made it here, open the version and sign it once.",
         )
+
+    # Other statements
+
+    def seal(self) -> Seal:
+        """The active key, to sign something else than a version. Raises SigningKeyMissingError
+        or SecretStoreLockedError. The secret store may ask the user something, so call it
+        while no session is open."""
+        identifier, private = self._private_key()
+        return Seal(
+            key_id=identifier,
+            public_key=crypto.public_key(private),
+            sign=lambda purpose, statement: crypto.sign(private, purpose, statement),
+        )
+
+    def is_own_key(self, key_id: str) -> bool:
+        """A key that this workspace signs with, or signed with before."""
+        with self._read() as session:
+            key = session.get(KeyRow, key_id)
+            return key is not None and key.is_own
 
     # The private key
 

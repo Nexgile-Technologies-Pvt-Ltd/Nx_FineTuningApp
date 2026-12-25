@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 from pydantic import TypeAdapter
@@ -73,6 +73,13 @@ _CLOSED = "This was decided or withdrawn already."
 _ATTEMPTS = 3
 
 
+type StoreRecord = Callable[[Session, GateDecision], None]
+type Witness = Callable[[GateRequest], StoreRecord]
+"""Makes the record of an approval. It is called before the decision, while no session is open.
+What it returns stores the record, in the transaction that also stores the decision. When one of
+the two raises, nothing was decided."""
+
+
 class GateService:
     """Implements ``Gates``."""
 
@@ -93,9 +100,18 @@ class GateService:
         self._decider_rule = decider_rule
         self._clock = clock
         self._owners: dict[GateKind, GateOwner] = {}
+        self._witnesses: dict[GateKind, Witness] = {}
 
     def provide_owner(self, kind: GateKind, owner: GateOwner) -> None:
         self._owners[kind] = owner
+
+    def provide_witness(self, kind: GateKind, witness: Witness) -> None:
+        """From now on an approval of this kind is stored only together with its record."""
+        self._witnesses[kind] = witness
+
+    def _witness(self, request: GateRequest) -> StoreRecord | None:
+        found = self._witnesses.get(request.kind)
+        return None if found is None else found(request)
 
     # Ask
 
@@ -105,7 +121,16 @@ class GateService:
             return check.decision
         gate = self.open_gate(request, actor=actor)
         if check.is_allowed:
-            return self._answer(gate.id, request.digest, True, check.reason, None, THE_APP, True)
+            return self._answer(
+                gate.id,
+                request.digest,
+                True,
+                check.reason,
+                None,
+                THE_APP,
+                store_record=self._witness(request),
+                is_automatic=True,
+            )
         raise GateOpenError(gate)
 
     def check_gate(self, request: GateRequest) -> GateCheck:
@@ -248,7 +273,17 @@ class GateService:
         gate = self.get_gate(gate_id)  # with the evidence of this moment
         if gate.state is not GateState.OPEN:
             raise GateClosedError(_CLOSED)
-        decision = self._answer(gate_id, seen, approve, reason, override, actor or LOCAL_USER)
+        who = actor or LOCAL_USER
+        store_record = None
+        if approve and seen == gate.request.digest:
+            check_answer(
+                gate.request, approve=True, reason=reason, override=override, now=self._clock()
+            )
+            # It asks other modules and the secret store, so no session is open here.
+            store_record = self._witness(gate.request)
+        decision = self._answer(
+            gate_id, seen, approve, reason, override, who, store_record=store_record
+        )
         owner = self._owners.get(decision.request.kind)
         if owner is not None:
             try:
@@ -266,6 +301,8 @@ class GateService:
         reason: str,
         override: GateOverride | None,
         actor: Actor,
+        *,
+        store_record: StoreRecord | None = None,
         is_automatic: bool = False,
     ) -> GateDecision:
         with self._session() as session:
@@ -297,6 +334,8 @@ class GateService:
                 is_automatic=is_automatic,
             )
             _store(session, row.subject_key, row.digest, decision)
+            if store_record is not None:
+                store_record(session, decision)
             row.state = GateState.APPROVED if approve else GateState.REFUSED
             subject = request.subjects[0]
             details: Details = {
@@ -352,6 +391,7 @@ class GateService:
         if row.ended_at is not None:
             return
         row.ended_at = self._clock()
+        row.ended_by = (actor or LOCAL_USER).name
         row.end_reason = reason.strip()
         gate = _load(session, row.gate_id)
         details: Details = {"decision_id": row.id, "reason": one_line(reason)}
