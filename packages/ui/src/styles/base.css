@@ -83,7 +83,9 @@ kbd {
   font-size: 0.95em;
 }
 
-:focus-visible {
+:focus-visible,
+/* The calendar button inside a date field takes the focus away from the field. */
+input:is([type='date'], [type='time'], [type='datetime-local']):focus-within {
   outline: var(--nx-focus-width) solid var(--nx-focus);
   outline-offset: 2px;
 }

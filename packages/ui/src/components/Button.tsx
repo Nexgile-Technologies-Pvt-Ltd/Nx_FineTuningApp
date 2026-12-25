@@ -18,6 +18,8 @@ export interface ButtonProps extends Omit<ComponentProps<'button'>, 'type' | 'di
    * There is no plain `disabled`, because it never says why.
    */
   blockedReason?: string | null | undefined;
+  /** In a dialog: this button gets the focus when the dialog opens. */
+  'data-autofocus'?: boolean | undefined;
 }
 
 export function Button({
