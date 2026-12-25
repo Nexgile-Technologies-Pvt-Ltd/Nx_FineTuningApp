@@ -50,3 +50,17 @@ Everything that changes your data has a route in the API. The window of the app 
 | `diagnostics.collect` | Collects what goes into this file | Do it in the app. A person has to read it before it is saved |
 | `diagnostics.lines` | Shows a part of it | See it in the app |
 | `diagnostics.save` | Saves the parts that you chose | Do it in the app |
+| `organisation.state` | Shows what your organisation has set for this computer | See it in the app |
+| `organisation.onState` | Hears when that changes | Not needed |
+| `servers.state` | Shows the team servers that the app knows, and whether you are signed in | See it in the app |
+| `servers.onState` | Hears when that changes | Not needed |
+| `servers.look` | Checks the certificate and the version of a team server | Your tool checks the certificate itself |
+| `servers.add` | Adds a team server to the list of the app | Use the address of the server in your script |
+| `servers.remove` | Takes it out of the list, and signs out there | Not needed |
+| `servers.use` | Works on this team server, or on this computer | Send the call to the address you want |
+| `servers.signIn` | Signs you in to a team server with your browser | Not needed. A script calls with a key |
+| `servers.giveCode` | Ends the sign-in with the code from the browser | Not needed |
+| `servers.giveKey` | Gives the key of a server with one key, or the code of the first setup | Send the key with each call |
+| `servers.enterInEmergency` | Signs an admin in when the login service of the company does not work | Do it in the app |
+| `servers.cancelSignIn` | Stops a sign-in | Not needed |
+| `servers.signOut` | Ends your session on the server | Not needed |
