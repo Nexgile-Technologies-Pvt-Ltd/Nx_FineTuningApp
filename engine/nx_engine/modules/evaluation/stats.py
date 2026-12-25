@@ -200,7 +200,8 @@ def score(
 
 
 def _group_note(worth: Effective, cases: int, passed: int) -> str:
-    text = f"The {cases} cases belong to {worth.groups} groups, such as documents."
+    groups = "one group" if worth.groups == 1 else f"{worth.groups} groups"
+    text = f"The {cases} cases belong to {groups}, such as one document or conversation."
     if worth.adjusted:
         return f"{text} Related cases say less, so they count like {worth.cases:.0f} cases."
     if passed == cases:

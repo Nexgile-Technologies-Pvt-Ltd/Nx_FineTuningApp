@@ -75,7 +75,6 @@ function InDocument({ passage }: { passage: Passage }) {
           It was deleted, or the documents of this project cannot be read now. The passage was
           copied when the test case was made, so it is still here.
         </p>
-        <p dir="auto">{text.problem.detail}</p>
         <blockquote className="ev-text" dir="auto">
           {passage.text}
         </blockquote>

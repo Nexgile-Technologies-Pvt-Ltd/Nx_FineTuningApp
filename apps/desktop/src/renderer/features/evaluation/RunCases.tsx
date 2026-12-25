@@ -13,7 +13,7 @@ import {
   Toolbar,
   useCursorRows,
 } from '@nexgile/ui';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { Run } from './run-words';
@@ -105,12 +105,20 @@ export function RunCases({
     live: run.against_live?.available ?? false,
   };
 
+  // The address changes a moment after a choice. A second choice in that moment must not undo
+  // the first, so it starts from the newest one.
+  const newest = useRef(query);
+  useEffect(() => {
+    newest.current = query;
+  }, [query]);
+
   function filter(change: Record<string, string | null>) {
-    const next = new URLSearchParams(query);
+    const next = new URLSearchParams(newest.current);
     for (const [name, value] of Object.entries(change)) {
       if (value === null) next.delete(name);
       else next.set(name, value);
     }
+    newest.current = next;
     setQuery(next, { replace: true });
   }
 
