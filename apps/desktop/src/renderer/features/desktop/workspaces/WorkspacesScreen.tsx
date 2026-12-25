@@ -19,6 +19,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../../app/engine';
+import { RestoreButton } from '../backup/Restore';
 import { forgetFolder, MoveForm, openFolder } from './NoWorkspace';
 import { NewWorkspaceForm } from './NewWorkspaceForm';
 import {
@@ -162,6 +163,7 @@ export function WorkspacesScreen() {
                 Open a folder
               </Button>
             )}
+            <RestoreButton onRestored={startAgain} />
             <Button icon="add" variant="primary" onClick={() => setTask({ kind: 'create' })}>
               Create workspace
             </Button>

@@ -13,6 +13,7 @@ import {
 } from '@nexgile/ui';
 import { type ReactNode, useState } from 'react';
 import { engine } from '../../../app/engine';
+import { RestoreButton } from '../backup/Restore';
 import { ComputerCheck } from './ComputerCheck';
 import { FolderChoice, useFolderCheck } from './FolderChoice';
 import { NewWorkspaceForm } from './NewWorkspaceForm';
@@ -53,7 +54,10 @@ export function NoWorkspace({ onSolved }: Props) {
                 onCreated={() => setCreated(true)}
               />
             </Card>
-            <OpenFolder onSolved={onSolved} label="Open a workspace that you have already" />
+            <div className="nx-row">
+              <OpenFolder onSolved={onSolved} label="Open a workspace that you have already" />
+              <RestoreButton onRestored={onSolved} />
+            </div>
           </Page>
         ) : (
           <Page title="Choose a workspace">
@@ -262,6 +266,7 @@ function Others(props: { workspaces: readonly Known[]; onSolved: () => void }) {
             Create a new workspace
           </Button>
           <OpenFolder onSolved={onSolved} label="Open a workspace in another folder" />
+          <RestoreButton onRestored={onSolved} />
         </div>
       )}
     </>

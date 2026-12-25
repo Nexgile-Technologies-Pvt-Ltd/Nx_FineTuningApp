@@ -14,7 +14,8 @@ export async function saveWhole(
     await write(partial);
     await rename(partial, target);
   } catch (error) {
-    await rm(partial, { force: true });
+    // On a disk that is gone, this fails as well, and the first mistake tells more.
+    await rm(partial, { force: true }).catch(() => undefined);
     throw error;
   }
 }

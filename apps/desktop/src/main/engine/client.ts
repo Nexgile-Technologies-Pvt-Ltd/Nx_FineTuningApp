@@ -42,6 +42,12 @@ export function checkApiPath(value: string): EnginePath | null {
   return value as EnginePath;
 }
 
+/** These routes answer the main process alone, for example with the key for a backup. */
+export function isForTheApp(value: string): boolean {
+  const checked = checkApiPath(value);
+  return checked !== null && decodeURIComponent(checked).startsWith('/api/v1/desktop/');
+}
+
 export function buildQuery(query: ApiRequest['query']): string {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query ?? {})) {

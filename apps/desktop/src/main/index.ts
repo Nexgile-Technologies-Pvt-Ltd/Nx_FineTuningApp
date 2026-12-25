@@ -12,6 +12,7 @@ import {
   powerMonitor,
   powerSaveBlocker,
   protocol,
+  safeStorage,
   session,
   shell,
 } from 'electron';
@@ -25,6 +26,7 @@ import {
   type UpdateState,
 } from '../preload/contract';
 import { createAppProtocol } from './app-protocol';
+import { Backups } from './backup/backups';
 import { connectBridge } from './bridge-handlers';
 import { detectCapabilities, type Capabilities } from './capabilities';
 import { AttachedEngine } from './engine/attached';
@@ -355,6 +357,26 @@ async function main(): Promise<void> {
     note,
   });
 
+  const backups = new Backups({
+    client,
+    version: app.getVersion(),
+    dataFolder,
+    notes: { get: () => settings.get('backups'), set: (value) => settings.set('backups', value) },
+    safe: {
+      // Without a password store, Electron on Linux hides a text behind a password that everybody knows.
+      works: () =>
+        safeStorage.isEncryptionAvailable() &&
+        (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+      lock: (text) => safeStorage.encryptString(text).toString('base64'),
+      unlock: (locked) => safeStorage.decryptString(Buffer.from(locked, 'base64')),
+    },
+    changed: (state) => {
+      mainWindow.current?.webContents.send(CHANNELS.backupsStateChanged, state);
+    },
+    notify: (title, body) => void notify({ title, body, route: '/settings' }),
+    note,
+  });
+
   const files = new FileHandles();
   connectBridge(bridge, {
     link: engine,
@@ -418,6 +440,7 @@ async function main(): Promise<void> {
       seen: () => settings.set('awaySince', ''),
     },
     updates: updater,
+    backups,
   });
   engine.onState((state) => {
     mainWindow.current?.webContents.send(CHANNELS.engineStateChanged, state);
@@ -453,6 +476,7 @@ async function main(): Promise<void> {
     jobs.close();
     tray.hide();
     smallWindow.close();
+    await backups.close();
     await supervisor.stop();
     stopped = true;
     note('Stopped.');
@@ -496,6 +520,7 @@ async function main(): Promise<void> {
   await updater.begin();
   void lookAfterWorkspaces(engine, realEngine, updater);
   updater.start();
+  backups.start();
   jobs.start();
   power.start();
   if (!attached) supervisor.start();

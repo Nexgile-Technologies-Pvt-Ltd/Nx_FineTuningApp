@@ -2,6 +2,7 @@
 import { unwrap } from '@nexgile/api-client';
 import { Icon, useRequest } from '@nexgile/ui';
 import { engine } from '../../app/engine';
+import { BackupNews } from './backup/BackupNews';
 import { ConnectionButton } from './connection/ConnectionPanel';
 import { WhileAway } from './jobs/WhileAway';
 import { VersionNews } from './updates/VersionNews';
@@ -21,6 +22,7 @@ export function TopBar() {
         </a>
       )}
       <ConnectionButton hasSecurity={hasSecurity} />
+      <BackupNews />
       <VersionNews />
       <WhileAway />
     </div>

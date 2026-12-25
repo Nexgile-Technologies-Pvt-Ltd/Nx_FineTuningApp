@@ -1,4 +1,5 @@
 import { defineFeature } from '../../app/feature';
+import { BackupCard } from './backup/BackupCard';
 import './desktop.css';
 import { BackgroundCard } from './jobs/BackgroundCard';
 import { TopBar } from './TopBar';
@@ -8,6 +9,7 @@ import { WorkspacesScreen } from './workspaces/WorkspacesScreen';
 
 const Settings = () => (
   <>
+    <BackupCard />
     <UpdatesCard />
     <BackgroundCard />
   </>

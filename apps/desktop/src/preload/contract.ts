@@ -52,6 +52,15 @@ export const CHANNELS = {
   updatesFromFile: 'nx:updates:from-file',
   updatesGoBack: 'nx:updates:go-back',
   updatesSeen: 'nx:updates:seen',
+  backupsState: 'nx:backups:state',
+  backupsStateChanged: 'nx:backups:state-changed',
+  backupsMake: 'nx:backups:make',
+  backupsSchedule: 'nx:backups:schedule',
+  backupsRemindLater: 'nx:backups:remind-later',
+  backupsCheck: 'nx:backups:check',
+  backupsRestore: 'nx:backups:restore',
+  backupsCancel: 'nx:backups:cancel',
+  backupsForget: 'nx:backups:forget',
 } as const;
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -292,6 +301,83 @@ export interface UpdateState {
   news: UpdateNews | null;
 }
 
+/** A base model of the workspace. */
+export interface BackupModel {
+  name: string;
+  bytes: number;
+  /** False when it did not come from a repository, so the app cannot load it again. */
+  canLoadAgain: boolean;
+}
+
+/** A password for backups has at least this many characters. */
+export const MIN_BACKUP_PASSWORD = 12;
+
+export interface BackupChoice {
+  password: string;
+  /** Put the base models into the file as well. */
+  withModels: boolean;
+}
+
+export interface ScheduleChoice extends BackupChoice {
+  every: 'day' | 'week';
+}
+
+/** Backups that the app makes by itself, into one folder. It keeps the last three. */
+export interface BackupSchedule {
+  every: 'day' | 'week';
+  withModels: boolean;
+  /** Only the name of the folder. */
+  folder: string;
+  /** Why the last one was not made. */
+  problem: Problem | null;
+}
+
+/** What a restore would bring, or has brought. */
+export interface BackupContent {
+  /** The version of the app that made the backup. */
+  app: string;
+  madeAt: string;
+  /** The name of the workspace. */
+  name: string;
+  bytes: number;
+  leftOut: BackupModel[];
+}
+
+export interface BackupState {
+  /** False when this version cannot make backups yet. Then no screen says anything about them. */
+  available: boolean;
+  /** The open workspace. Null when there is none, and then there is nothing to back up. */
+  workspace: { id: string; name: string } | null;
+  /** The base models that this workspace uses. */
+  models: BackupModel[];
+  /** The last backup that was finished. The app cannot know whether the file is still there. */
+  last: { at: string; name: string; bytes: number; leftOut: BackupModel[] } | null;
+  /** The last backup is more than 7 days old, and the user did not ask for quiet. */
+  remind: boolean;
+  /** False when this computer has no safe place for what the password became. */
+  canSchedule: boolean;
+  schedule: BackupSchedule | null;
+  work: {
+    step: 'saving' | 'checking' | 'restoring' | 'opening';
+    /** In bytes. */
+    progress: { done: number; total: number } | null;
+    /** What keeps the restored workspace from opening. It opens as soon as that is over. */
+    waitingFor: string | null;
+  } | null;
+  /** Why the last step did not work. */
+  problem: Problem | null;
+  /** The backup that was read as a whole, and can be restored now. */
+  checked: BackupContent | null;
+  restored: {
+    workspaceId: string;
+    /** Passwords and keys that are not on this computer. `route` is the screen to enter it on. */
+    secrets: { label: string; route: string | null }[];
+    /** This computer cannot keep the key of the workspace, and there is no recovery key yet. */
+    needsRecoveryKey: boolean;
+    leftOut: BackupModel[];
+  } | null;
+}
+
 export type Unsubscribe = () => void;
 
 /** `request` of the shared bridge carries text only. `api` also carries files, bytes and cancelling. */
@@ -373,5 +459,24 @@ export interface NxBridge extends Bridge {
     goBack(): Promise<UpdateState>;
     /** The user has seen the news. */
     seen(): Promise<UpdateState>;
+  };
+  /** Like `updates`: every call resolves to the state as it is then. One thing goes on at a time. */
+  backups: {
+    state(): Promise<BackupState>;
+    onState(listener: (state: BackupState) => void): Unsubscribe;
+    /** Saves a backup of the open workspace to a handle with `kind: 'save'`. */
+    make(handle: string, choice: BackupChoice): Promise<BackupState>;
+    /** Makes backups into a folder by itself from now on. Null stops it. */
+    schedule(handle: string | null, choice: ScheduleChoice | null): Promise<BackupState>;
+    /** No reminder for the next 7 days. */
+    remindLater(): Promise<BackupState>;
+    /** Reads a whole backup and changes nothing. Then `checked` says what is in it. */
+    check(handle: string, password: string): Promise<BackupState>;
+    /** Restores the backup that was checked as a new workspace, and opens it. Null for the usual place. */
+    restore(folder: { handle: string; child: string } | null): Promise<BackupState>;
+    /** Stops what is going on. What was unfinished is removed. */
+    cancel(): Promise<void>;
+    /** The user is done with the backup that was checked or restored. */
+    forget(): Promise<BackupState>;
   };
 }

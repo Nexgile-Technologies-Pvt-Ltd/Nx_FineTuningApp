@@ -5,6 +5,7 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 import type { KeepAwake, Theme, UpdateSettings } from '../preload/contract';
+import { areBackupNotes, type BackupNotes } from './backup/backups';
 import { isVersion } from './updates/release';
 import { checkUpdateAddress } from './updates/source';
 
@@ -22,6 +23,8 @@ export interface DesktopSettings {
   awaySince: string;
   /** Null until somebody changes them, so that a later version may bring other defaults. */
   updates: UpdateSettings | null;
+  /** By the ID of the workspace. */
+  backups: Record<string, BackupNotes>;
 }
 
 const DEFAULTS: DesktopSettings = {
@@ -32,6 +35,7 @@ const DEFAULTS: DesktopSettings = {
   goOn: [],
   awaySince: '',
   updates: null,
+  backups: {},
 };
 
 const text = (value: unknown): value is string => typeof value === 'string';
@@ -55,6 +59,8 @@ const CHECKS: { [K in keyof DesktopSettings]: (value: unknown) => boolean } = {
       (stayOn === '' || isVersion(stayOn))
     );
   },
+  backups: (value) =>
+    typeof value === 'object' && value !== null && Object.values(value).every(areBackupNotes),
 };
 
 export class SettingsFile {

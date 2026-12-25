@@ -2,14 +2,19 @@
 
 The app has no way to the network of its own. It asks here for the files of an update, so that they go
 through `security.egress` like every other connection. See docs/decisions/E03.6.md.
+
+It also asks here for what a backup needs beside the files of the workspace. See docs/decisions/E03.7.md.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from nx_engine.contracts.security import Secret
 from nx_engine.core.errors import InvalidError, NotAvailableError, NotFoundError, RefusedError
 
 
@@ -21,6 +26,25 @@ class UpdateFile:
     """The first byte that comes. 0 when the server cannot go on in the middle."""
     chunks: Iterator[bytes]
     """Close it, or read it to the end. Raises `httpx.TransportError` when the connection breaks off."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackupCopy:
+    """The parts of a backup that only the engine can make."""
+
+    folder: Path
+    """The folder of the workspace, with all its other files."""
+    name: str
+    created_at: datetime
+    database: Path
+    """A copy of the database, made while the workspace is in use. The caller removes it."""
+    made_at: datetime
+    recovery_key: Secret
+    """Opens the copy on another computer. Made for this backup, and unknown to everybody else."""
+    key_file: str
+    """The text of a `workspace-key.json` that this recovery key opens."""
+    own_key_file: str
+    """The one that the workspace has now. It takes its place back after the restore."""
 
 
 class UpdateAddressInvalidError(InvalidError):
@@ -83,6 +107,18 @@ class UpdateFileMissingError(NotFoundError):
         )
 
 
+class BackupNotReadyError(NotAvailableError):
+    """`core` or `security` does not have what a copy needs yet."""
+
+    code = "desktop.backup_not_ready"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This version of the app cannot make a backup yet.",
+            next_step="Copy the folder of the workspace while the app is closed, or wait for the next version.",
+        )
+
+
 @runtime_checkable
 class Desktop(Protocol):
     """What the desktop app asks for. No other module needs it."""
@@ -93,4 +129,15 @@ class Desktop(Protocol):
         Raises one of the errors above, or `EgressRefusedError` when the company or the offline mode
         forbids the connection.
         """
+        ...
+
+    def copy_for_backup(self) -> BackupCopy:
+        """Copy the database with SQLite's own backup function. Jobs may go on.
+
+        Raises `BackupNotReadyError`.
+        """
+        ...
+
+    def note_restored(self, made_at: datetime, app_version: str) -> None:
+        """Write into the activity log of the open workspace that it came from a backup."""
         ...

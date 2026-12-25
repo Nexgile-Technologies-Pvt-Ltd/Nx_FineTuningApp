@@ -9,6 +9,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
   CHANNELS,
   type AppCommand,
+  type BackupState,
   type EngineEvent,
   type EngineState,
   type UpdateState,
@@ -106,6 +107,17 @@ const bridge: NxBridge = {
     fromFile: (handle) => ipcRenderer.invoke(CHANNELS.updatesFromFile, handle),
     goBack: () => ipcRenderer.invoke(CHANNELS.updatesGoBack),
     seen: () => ipcRenderer.invoke(CHANNELS.updatesSeen),
+  },
+  backups: {
+    state: () => ipcRenderer.invoke(CHANNELS.backupsState),
+    onState: (listener) => listen<BackupState>(CHANNELS.backupsStateChanged, listener),
+    make: (handle, choice) => ipcRenderer.invoke(CHANNELS.backupsMake, { handle, choice }),
+    schedule: (handle, choice) => ipcRenderer.invoke(CHANNELS.backupsSchedule, { handle, choice }),
+    remindLater: () => ipcRenderer.invoke(CHANNELS.backupsRemindLater),
+    check: (handle, password) => ipcRenderer.invoke(CHANNELS.backupsCheck, { handle, password }),
+    restore: (folder) => ipcRenderer.invoke(CHANNELS.backupsRestore, folder),
+    cancel: () => ipcRenderer.invoke(CHANNELS.backupsCancel),
+    forget: () => ipcRenderer.invoke(CHANNELS.backupsForget),
   },
 };
 

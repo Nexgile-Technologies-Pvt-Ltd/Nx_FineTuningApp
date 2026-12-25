@@ -1,6 +1,7 @@
 /** Connects each message of the bridge to the part that does the work. */
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 
 import type { WebContents } from 'electron';
 
@@ -10,22 +11,26 @@ import {
   type ApiRequest,
   type ApiResponse,
   type AppInfo,
+  type BackupChoice,
+  type BackupState,
   type BackgroundSettings,
   type ChooseOptions,
   type ChooseSaveOptions,
   type EventBatch,
+  MIN_BACKUP_PASSWORD,
   type NotificationRequest,
   type OpenLinkResult,
+  type ScheduleChoice,
   type Theme,
   type UpdateSettings,
   type UpdateState,
 } from '../preload/contract';
 import { type EngineResponse, REQUEST_CHANNEL } from '../shared/bridge';
-import { problemResponse, type EngineClient } from './engine/client';
+import { isForTheApp, problemResponse, type EngineClient } from './engine/client';
 import { EventStream } from './engine/events';
 import type { EngineLink } from './engine/link';
 import type { FileHandles } from './file-handles';
-import { putPaths, putPathsInText, UnknownHandle } from './handle-paths';
+import { folderName, putPaths, putPathsInText, UnknownHandle } from './handle-paths';
 import type { Bridge } from './ipc';
 import { diskProblem, saveWhole } from './save-file';
 import { safeRoute } from './shell/pages';
@@ -82,6 +87,20 @@ const versionOrNothing: Check<string> = (value, where) => {
   return text;
 };
 
+const backupPassword = string(1000);
+const backupChoice = {
+  password: (value: unknown, where: string): string => {
+    const text = backupPassword(value, where);
+    if ([...text].length >= MIN_BACKUP_PASSWORD) return text;
+    throw new InvalidMessage(where, `a password with ${MIN_BACKUP_PASSWORD} characters`);
+  },
+  withModels: boolean,
+};
+const orNull =
+  <T>(check: Check<T>): Check<T | null> =>
+  (value, where) =>
+    value === null ? null : check(value, where);
+
 const METHOD = oneOf('GET', 'POST', 'PUT', 'PATCH', 'DELETE');
 const apiRequest = object({
   id: optional(id),
@@ -121,6 +140,18 @@ export interface HandlerParts {
     goBack(): Promise<UpdateState>;
     seen(): UpdateState;
   };
+  /** A path is null when the app no longer knows the handle. */
+  backups: {
+    state(): Promise<BackupState>;
+    make(target: string | null, choice: BackupChoice): Promise<BackupState>;
+    schedule(folder: string | null, choice: ScheduleChoice | null): Promise<BackupState>;
+    remindLater(): Promise<BackupState>;
+    check(file: string | null, password: string): Promise<BackupState>;
+    /** `folder` is null for the usual place. */
+    restore(place: { folder: string | null } | null): Promise<BackupState>;
+    cancel(): void;
+    forget(): BackupState;
+  };
 }
 
 function fileGone(): ApiResponse {
@@ -129,6 +160,15 @@ function fileGone(): ApiResponse {
     code: 'unknown_file',
     detail: 'The app no longer knows which file this is.',
     next_step: 'Choose the file again.',
+  });
+}
+
+function notForScreens(): ApiResponse {
+  return problemResponse({
+    status: 404,
+    code: 'not_for_screens',
+    detail: 'No screen may ask for this.',
+    next_step: 'Start the app again.',
   });
 }
 
@@ -143,6 +183,7 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   /** Sends a request after its handles became paths. */
   const send = async (request: ApiRequest, signal?: AbortSignal): Promise<ApiResponse> => {
     const { json, body: raw, ...rest } = request;
+    if (isForTheApp(rest.path)) return notForScreens();
     try {
       return await client.request(
         {
@@ -203,6 +244,7 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
       headers: optional(headers),
     }),
     async (request) => {
+      if (isForTheApp(request.path)) return notForScreens();
       const chosen: { field: string; file: string }[] = [];
       for (const { field, handle } of request.files) {
         const file = files.resolve(handle, 'file');
@@ -216,6 +258,7 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
     CHANNELS.apiDownload,
     object({ path: apiPath, query: optional(query), to: id }),
     async (request) => {
+      if (isForTheApp(request.path)) return notForScreens();
       const target = files.resolve(request.to, 'save');
       return target === null ? fileGone() : client.download(request.path, request.query, target);
     },
@@ -373,4 +416,40 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   });
   bridge.handle(CHANNELS.updatesGoBack, nothing, () => updates.goBack());
   bridge.handle(CHANNELS.updatesSeen, nothing, () => updates.seen());
+
+  // Backups
+  const { backups } = parts;
+  bridge.handle(CHANNELS.backupsState, nothing, () => backups.state());
+  bridge.handle(
+    CHANNELS.backupsMake,
+    object({ handle: id, choice: object(backupChoice) }),
+    ({ handle, choice }) => backups.make(files.resolve(handle, 'save'), choice),
+  );
+  bridge.handle(
+    CHANNELS.backupsSchedule,
+    object({
+      handle: orNull(id),
+      choice: orNull(object({ ...backupChoice, every: oneOf('day', 'week') })),
+    }),
+    ({ handle, choice }) =>
+      backups.schedule(handle === null ? null : files.resolve(handle, 'folder'), choice),
+  );
+  bridge.handle(CHANNELS.backupsRemindLater, nothing, () => backups.remindLater());
+  bridge.handle(
+    CHANNELS.backupsCheck,
+    object({ handle: id, password: backupPassword }),
+    ({ handle, password }) => backups.check(files.resolve(handle, 'file'), password),
+  );
+  bridge.handle(
+    CHANNELS.backupsRestore,
+    orNull(object({ handle: id, child: string(200) })),
+    (folder) => {
+      if (folder === null) return backups.restore({ folder: null });
+      const parent = files.resolve(folder.handle, 'folder');
+      const name = folderName(folder.child);
+      return backups.restore(parent === null ? null : { folder: path.join(parent, name) });
+    },
+  );
+  bridge.handle(CHANNELS.backupsCancel, nothing, () => backups.cancel());
+  bridge.handle(CHANNELS.backupsForget, nothing, () => backups.forget());
 }
