@@ -520,6 +520,8 @@ class EgressPurpose(StrEnum):
     """Fetch new prices, licence terms or retirement dates."""
     NOTIFICATION = "notification"
     """Send a message by email, Slack, Teams or webhook."""
+    TEAM_SERVER = "team_server"
+    """Work on a team server from the desktop app."""
     TICKETS = "tickets"
     """Ask for an approval in ServiceNow or Jira, and read the answer."""
     VAULT = "vault"
@@ -927,6 +929,29 @@ class Person:
     person, for example as an approver."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DirectoryGroup:
+    """A group at the login service of the company."""
+
+    login: str
+    """What a sign-in says about it: its ID, for example at Microsoft Entra, or else its name."""
+    name: str
+
+
+class Directory(Protocol):
+    """The people and groups that the app knows from the login service. It never asks the login
+    service, so somebody who has never signed in is missing when that sends no list (SCIM)."""
+
+    def find(self, logins: Collection[str]) -> Mapping[str, str]:
+        """The names of those who are there: people by email address in any case, groups by ID or
+        name. The keys are the logins as they were asked. Somebody who is switched off is missing."""
+        ...
+
+    def groups(self) -> Sequence[DirectoryGroup]:
+        """Every known group once, by name."""
+        ...
+
+
 @runtime_checkable
 class Identity(Protocol):
     def current(self) -> Actor:
@@ -981,6 +1006,10 @@ class Identity(Protocol):
     def person_can(self, person_id: str, right: Right, project_id: str | None = None) -> bool:
         """Whether they would have this right if they signed in now. Ask before the app does
         something for somebody who is not there, such as sending a message."""
+        ...
+
+    def login_directory(self) -> Directory | None:
+        """None in the desktop app, and while no login service is connected."""
         ...
 
     def server_address(self) -> str | None:
@@ -1168,6 +1197,8 @@ __all__ = [
     "DataKind",
     "DetailValue",
     "Details",
+    "Directory",
+    "DirectoryGroup",
     "Egress",
     "EgressConnection",
     "EgressPermit",

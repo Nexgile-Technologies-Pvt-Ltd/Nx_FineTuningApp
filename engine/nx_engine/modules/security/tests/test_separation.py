@@ -20,6 +20,9 @@ from nx_engine.core.db import Database
 from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
+from nx_engine.modules.security import service as security_service
+from nx_engine.modules.security.encryption.keys import WorkspaceKey
+from nx_engine.modules.security.encryption.workspace import PRIVATE, Files
 from nx_engine.modules.security.identity import events, job_caller, tables, who
 from nx_engine.modules.security.identity.rights import (
     API,
@@ -38,6 +41,7 @@ from nx_engine.modules.security.identity.separation import (
     whole_server,
 )
 from nx_engine.modules.security.identity.tables import NoRuleError, TableRule, read, rules
+from nx_engine.modules.security.secret_store.for_tests import MemoryStore
 from nx_engine.modules.security.tests import slow_job as slow_job
 from nx_engine.modules.security.tests.one_row_each import (
     MARK,
@@ -267,6 +271,11 @@ def server(
     # (#6, #14, #19). This is what they need.
     folder = property(lambda _: host.workspace().folder / "workspace.db")
     monkeypatch.setattr(Database, "path", folder)
+    # `as_server` only switches the login on. `fit` also needs the key of a team server.
+    key = WorkspaceKey.new().derive("files")
+    monkeypatch.setattr(
+        security_service, "_of_here", lambda folder: (MemoryStore(), Files(key, folder / PRIVATE))
+    )
     with running(as_server(settings, monkeypatch), monkeypatch) as opened:
         yield opened
 

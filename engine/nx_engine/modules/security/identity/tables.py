@@ -140,6 +140,9 @@ KNOWN: Final[Mapping[str, str]] = {
     "security_project_labels": "project_id",
     "security_role_rules": _ADMIN,
     "security_secrets": _ADMIN,
+    "security_server_secrets": _ADMIN,
+    "security_service_accounts": "shared: admins see them all, and everybody else only their own",
+    "security_service_keys": "shared: admins see them all, and everybody else only their own",
     "security_sessions": "shared: everybody sees only their own sessions",
     "security_settings": _ADMIN,
     "security_sign_ins": "shared: found only by a secret code",
@@ -153,6 +156,7 @@ KNOWN: Final[Mapping[str, str]] = {
     "serving_processes": _WHOLE,
     # sources
     "sources_preview": "source_id in sources_source.id",
+    "sources_reader_server": _WHOLE,
     "sources_reading": "shared: found only by the digest of the file",
     "sources_sync_entry": "sync_id in sources_sync.id",
     "sources_upload": "source_id in sources_source.id",

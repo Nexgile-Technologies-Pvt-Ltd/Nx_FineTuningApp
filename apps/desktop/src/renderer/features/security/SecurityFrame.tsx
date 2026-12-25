@@ -13,6 +13,8 @@ const TABS = [
   { id: '/security/console', label: 'Health', needs: 'manage' },
   { id: '/security/sign-in', label: 'Sign-in', needs: 'manage' },
   { id: '/security/people', label: 'People and roles', needs: 'manage' },
+  // Everybody sees those for which they answer.
+  { id: '/security/service-accounts', label: 'Service accounts', needs: null },
   // Everybody can use a code, whatever their roles are.
   { id: '/security/emergency', label: 'Emergency access', needs: null },
 ] as const;
@@ -21,6 +23,7 @@ const TABS = [
 const ONLY_WITH_LOGIN: readonly string[] = [
   '/security/sign-in',
   '/security/people',
+  '/security/service-accounts',
   '/security/emergency',
 ];
 

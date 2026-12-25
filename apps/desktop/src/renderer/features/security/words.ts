@@ -49,6 +49,7 @@ export const PURPOSES: Record<Purpose, string> = {
 /** The engine has them already. They move up when its description names them (#3). */
 const MORE_PURPOSES: Record<string, string> = {
   identity_provider: 'Sign people in',
+  team_server: 'Work on a team server',
   tickets: 'Ask for approvals in a ticket tool',
   vault: 'Read secrets from your vault',
 };
@@ -141,4 +142,16 @@ export function dayOf(moment: string): string {
 /** The engine wants a reason of three letters or more for everything about deletion. */
 export function whyProblem(why: string): string | null {
   return why.trim().length >= 3 ? null : 'Say why, in 3 letters or more.';
+}
+
+/** A day in the clock of this computer, as a date field has it. */
+export function dayIn(days: number, now = new Date()): string {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const two = (part: number) => String(part).padStart(2, '0');
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+}
+
+/** The last second of a day from a date field. */
+export function endOfDay(day: string): string {
+  return new Date(`${day}T23:59:59`).toISOString();
 }

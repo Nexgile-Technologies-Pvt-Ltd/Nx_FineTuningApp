@@ -36,13 +36,15 @@ class Caller:
 
     actor: Actor
     session_id: str | None
-    """None during the first setup, and for a login service."""
+    """None during the first setup, for a login service and for a program."""
     grants: Sequence[Grant]
     ends_at: datetime | None
     reach: Reach = NOWHERE
     """The projects in which they have the right that this request needs."""
     provider_id: str | None = None
     """Set for a login service that sends its people and groups. It may do nothing else."""
+    service_key: str | None = None
+    """The ID of the key with which a program comes in (`service_accounts.py`)."""
     emergency: str | None = None
     """The ID of this use of emergency access. The log marks everything with it (ADM-11)."""
 

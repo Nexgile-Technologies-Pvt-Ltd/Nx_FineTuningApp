@@ -7,6 +7,7 @@ import { LicencesCard } from './Licences';
 import { LogExportScreen } from './LogExportScreen';
 import { PeopleScreen } from './PeopleScreen';
 import { SecretsScreen } from './SecretsScreen';
+import { ServiceAccountsScreen } from './ServiceAccountsScreen';
 import { SignInScreen } from './SignInScreen';
 import { TimeLimitsScreen } from './TimeLimitsScreen';
 import { WorkspaceLockedScreen } from './WorkspaceKey';
@@ -23,6 +24,11 @@ export default defineFeature({
     { path: '/security/console', title: 'Health', screen: ConsoleScreen },
     { path: '/security/sign-in', title: 'Sign-in', screen: SignInScreen },
     { path: '/security/people', title: 'People and roles', screen: PeopleScreen },
+    {
+      path: '/security/service-accounts',
+      title: 'Service accounts',
+      screen: ServiceAccountsScreen,
+    },
     { path: '/security/emergency', title: 'Emergency access', screen: EmergencyScreen },
   ],
   about: LicencesCard,

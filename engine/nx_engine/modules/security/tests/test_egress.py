@@ -270,6 +270,19 @@ def test_a_wrong_certificate_is_refused(egress: EgressService, internet: Interne
     assert internet.requests == []
 
 
+def test_an_open_client_notices_other_certificates_in_both_directions(
+    egress: EgressService, internet: Internet
+) -> None:
+    egress.allow("models.example.com", 443, DOWNLOAD)
+    with egress.client(DOWNLOAD) as http:
+        assert http.get(URL).status_code == 200
+        egress.set_certificate_file(None)
+        with pytest.raises(httpx.ConnectError):
+            http.get(URL)
+        egress.set_certificate_file(str(internet.certificate_file))
+        assert http.get(URL).status_code == 200
+
+
 def test_a_permission_that_was_taken_back_stops_an_open_client(
     egress: EgressService, audit: FakeAudit
 ) -> None:

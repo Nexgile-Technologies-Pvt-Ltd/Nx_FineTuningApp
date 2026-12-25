@@ -22,14 +22,16 @@ from nx_engine.modules.security.alerts.service import Alerts
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.emergency.service import Emergency
-from nx_engine.modules.security.identity import separation, who
+from nx_engine.modules.security.identity import separation, service_accounts, who
 from nx_engine.modules.security.identity.custom_roles import CustomRoles
+from nx_engine.modules.security.identity.known_logins import KnownLogins
 from nx_engine.modules.security.identity.options import Options
 from nx_engine.modules.security.identity.people import People
 from nx_engine.modules.security.identity.providers import Providers
 from nx_engine.modules.security.identity.rights import EVERYWHERE, Need, reach_of
 from nx_engine.modules.security.identity.roles import Role, RoleRules
 from nx_engine.modules.security.identity.scim.directory import TOKEN_START, Directory
+from nx_engine.modules.security.identity.service_accounts import ServiceAccounts
 from nx_engine.modules.security.identity.sessions import OpenSessions, SignedOutError
 from nx_engine.modules.security.identity.sign_in import SignIns
 from nx_engine.modules.security.models import Sessions
@@ -74,6 +76,11 @@ class IdentityService:
             now,
         )
         self.known = People(sessions, audit, self.rules, self.directory, self.sessions)
+        self.service_accounts = ServiceAccounts(
+            sessions, audit, self.rules, self.known, alerts, now
+        )
+        self._logins = KnownLogins(sessions, self.directory)
+        self.custom_roles.also_used_by = self.service_accounts.with_role
         self.now = now
         self._audit = audit
         self._refused: dict[tuple[str, str], datetime] = {}
@@ -89,6 +96,11 @@ class IdentityService:
         me = who.current().id
         if me and me in made_by:
             raise OwnWorkError("You made this yourself, so another person has to approve it.")
+        if me and me in self.service_accounts.people_behind(made_by):
+            raise OwnWorkError(
+                "A program made this, and you answer for it or made a key for it. So another person "
+                "has to approve it."
+            )
 
     def whole_server(self, session: Session | None = None) -> AbstractContextManager[None]:
         return separation.whole_server(session)
@@ -104,6 +116,9 @@ class IdentityService:
 
     def person_can(self, person_id: str, right: Right, project_id: str | None = None) -> bool:
         return self.known.can(person_id, right, project_id)
+
+    def login_directory(self) -> KnownLogins | None:
+        return self._logins if self.providers.all() else None
 
     def server_address(self) -> str | None:
         return self.options.address()
@@ -148,6 +163,8 @@ class IdentityService:
                 "This token is not valid any more.",
                 next_step="Make a new token in this app, and enter it at your login service.",
             )
+        if token.startswith(service_accounts.TOKEN_START):
+            return self.service_accounts.find(token, counts_as_use=counts_as_use)
         return self.sessions.find(token, counts_as_use=counts_as_use)
 
 

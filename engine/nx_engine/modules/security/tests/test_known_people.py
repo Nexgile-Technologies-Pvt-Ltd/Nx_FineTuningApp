@@ -114,3 +114,28 @@ def test_a_program_may_do_no_more_than_whoever_is_acting(server: Server) -> None
             assert identity.current().name == "Ben", "another request is another actor"
     with job_caller.act_as(job):
         assert identity.current() == SCRIPT and not identity.can(Right.APPROVE)
+
+
+def test_which_people_and_groups_the_login_service_knows(office: Office) -> None:
+    identity = office.server.security.identity
+    directory = identity.login_directory()
+    assert directory
+    office.give("claims-team", "viewer")
+    office.server.sign_in(office.provider, "ben-2")
+    asked = ["Ana@Example.com", "ben@example.com", "nobody@example.com", "nx-owners", "no-group"]
+    assert directory.find(asked) == {
+        "Ana@Example.com": "Ana Diaz", "ben@example.com": "Ben Osei", "nx-owners": "nx-owners",
+    }  # fmt: skip
+    assert [it.login for it in directory.groups()] == ["claims-team", "nx-admins", "nx-owners"]
+    sender = Sender(office.server, office.provider, office.ana)
+    ben = sender.entra_adds("ben-2", "Ben Osei")
+    sender.entra_adds("kim-5", "Kim Roe")
+    asked = ["ben@example.com", "kim@example.com"]
+    found = directory.find(asked)
+    assert found["kim@example.com"] == "Kim Roe", "in the list, and never signed in"
+    sender.entra_switches(ben, on=False)
+    assert directory.find(asked) == {"kim@example.com": "Kim Roe"}
+
+
+def test_without_a_login_service_there_is_no_directory(server: Server) -> None:
+    assert server.security.identity.login_directory() is None

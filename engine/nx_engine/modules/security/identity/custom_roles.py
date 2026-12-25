@@ -9,7 +9,7 @@ label fits no limit for it.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 import sqlalchemy as sa
@@ -90,6 +90,8 @@ class CustomRoles:
     def __init__(self, sessions: Sessions, audit: AuditService) -> None:
         self._sessions = sessions
         self._audit = audit
+        self.also_used_by: Callable[[CustomRole], Sequence[str]] = lambda _: ()
+        """The names of the service accounts that have a role."""
 
     # -- the roles ------------------------------------------------------------------------- #
 
@@ -134,6 +136,11 @@ class CustomRoles:
                 raise CustomRoleInUseError(
                     f"{'One group has' if len(groups) == 1 else f'{len(groups)} groups have'} the "
                     f"role “{row.title}”: {_some(groups)}."
+                )
+            if accounts := self.also_used_by(_known(row).role):
+                raise CustomRoleInUseError(
+                    f"{'A service account has' if len(accounts) == 1 else 'Service accounts have'} "
+                    f"the role “{row.title}”: {_some(accounts)}."
                 )
             self._note(session, "security.custom_role_removed", row)
             session.delete(row)

@@ -29,7 +29,13 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.core.errors import NotFoundError
 from nx_engine.core.web import problem_from
-from nx_engine.modules.security.identity import events, places, rights, who
+from nx_engine.modules.security.identity import (
+    events,
+    places,
+    rights,
+    service_accounts,
+    who,
+)
 from nx_engine.modules.security.identity.providers import ROUTES as SIGN_IN
 from nx_engine.modules.security.identity.routes import SCIM_PLACE
 from nx_engine.modules.security.identity.scim import routes as scim_routes
@@ -124,7 +130,7 @@ class Gate:
             if not _is_within(path, SCIM_PLACE):
                 raise LoginServiceOnlyError("This token only sends people and groups.")
             return caller, path
-        if caller.session_id is None:
+        if caller.session_id is None and caller.service_key is None:
             if not _is_within(path, FOR_SETUP):
                 raise SetupOnlyError("The setup code only opens the settings of the login.")
             return caller, path
@@ -141,7 +147,14 @@ class Gate:
                 raise UnclearRightError("Nobody said who may use this part of the server.")
             try:
                 reach &= rights.check(need, caller.grants)
-            except (RightRequiredError, rights.DesktopOnlyError):
+                if (
+                    caller.service_key
+                    and f"{scope['method']} {route}" in service_accounts.FOR_PEOPLE
+                ):
+                    raise service_accounts.PersonNeededError("Only a person can decide this.")
+            except (
+                RightRequiredError, rights.DesktopOnlyError, service_accounts.PersonNeededError,
+            ):  # fmt: skip
                 with who.acting(caller):
                     self._identity().note_refusal(caller, scope["method"], route, need)
                 raise
@@ -170,7 +183,7 @@ class Gate:
         async def watched(message: Message) -> None:
             nonlocal looked, caller, ours
             if (
-                caller.session_id is not None
+                (caller.session_id is not None or caller.service_key is not None)
                 and message["type"] == "http.response.body"
                 and message.get("more_body")
                 and time.monotonic() - looked >= LOOK_AGAIN

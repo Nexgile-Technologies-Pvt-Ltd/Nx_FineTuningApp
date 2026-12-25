@@ -34,8 +34,14 @@ from nx_engine.modules.security.console import service as console
 from nx_engine.modules.security.courier import Courier
 from nx_engine.modules.security.egress import guard
 from nx_engine.modules.security.egress.service import EgressService
+from nx_engine.modules.security.encryption import server_key
 from nx_engine.modules.security.encryption.keys import WorkspaceKey
-from nx_engine.modules.security.encryption.workspace import Files, Unlocked, WorkspaceKeeper
+from nx_engine.modules.security.encryption.workspace import (
+    PRIVATE,
+    Files,
+    Unlocked,
+    WorkspaceKeeper,
+)
 from nx_engine.modules.security.identity import gate, job_caller, separation, who
 from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.log_export.service import LogExport
@@ -48,6 +54,7 @@ from nx_engine.modules.security.secret_store.base import OsStore
 from nx_engine.modules.security.secret_store.listed import DatabaseList
 from nx_engine.modules.security.secret_store.masking import Masker, mask_logs
 from nx_engine.modules.security.secret_store.select import choose_store
+from nx_engine.modules.security.secret_store.server import NoServerStore, ServerStore
 from nx_engine.modules.security.secret_store.service import SecretService
 
 _log = logging.getLogger(__name__)
@@ -93,6 +100,7 @@ class SecurityService:
             sessions, self.audit, self.alerts, self.log_export.safe_to_remove
         )
         self._files = files
+        self.encrypts_stored_files = files is not None
         self.scanner = FileScanner(self.audit)
 
     @property
@@ -180,15 +188,36 @@ def for_workspace() -> SecurityService:
             # restored folder does not bring its own.
             folder = host.workspace().folder
             hold_guard.protect(database.engine)
-            unlocked = _keeper.unlocked if _keeper and _keeper.folder == folder else None
+            store, files = (
+                _of_the_server(database, folder) if host.current().is_server else _of_here(folder)
+            )
             service = SecurityService(
-                database,
-                notes_folder=folder.parent,
-                store=_keeper.store if _keeper else choose_store(),
-                files=unlocked.files if unlocked else None,
+                database, notes_folder=folder.parent, store=store, files=files
             )
             _open = (database, service)
         return _open[1]
+
+
+def _of_here(folder: Path) -> tuple[OsStore, Files | None]:
+    """Where the secrets of the desktop app go, and what encrypts its files."""
+    unlocked = _keeper.unlocked if _keeper and _keeper.folder == folder else None
+    return (
+        _keeper.store if _keeper else choose_store(),
+        unlocked.files if unlocked else None,
+    )
+
+
+def _of_the_server(sessions: Sessions, folder: Path) -> tuple[OsStore, Files | None]:
+    """The same for a team server. Without a key both say no."""
+    audit = AuditService(sessions, who.current, who.mark)
+    key = server_key.open_key(sessions, audit, server_key.from_file())
+    if key is None:
+        _log.warning(
+            "This server has no key (`%s`). It saves no secrets, and does not write files that have "
+            "to be encrypted.", server_key.NAME,
+        )  # fmt: skip
+        return NoServerStore(), None
+    return ServerStore(sessions, key), Files(key.derive("files"), folder / PRIVATE)
 
 
 def start() -> None:
@@ -209,13 +238,21 @@ def start() -> None:
     outside.use_permit(guard.permit)
     service.last_seen.compare()
     if service.is_encrypted:
-        artifacts.use_cipher(service.files)
+        if host.current().is_server:
+            service.encrypts_stored_files = server_key.encrypts_stored_files(db.current())
+        artifacts.use_cipher(service.files if service.encrypts_stored_files else None)
     while _keeper and _keeper.news:
         service.audit.record(_keeper.news[0], "workspace", service.workspace_id)
         del _keeper.news[0]
     console.start()
     retention = service.retention
-    registry.get(Projects).register(Blocks(retention.holds, retention.forget_project))
+    accounts = service.identity.service_accounts
+
+    def forget_project(project_id: str) -> None:
+        retention.forget_project(project_id)
+        accounts.forget_project(project_id)
+
+    registry.get(Projects).register(Blocks(retention.holds, forget_project))
     _start_couriers(service)
 
 
@@ -247,7 +284,13 @@ def _start_couriers(service: SecurityService) -> None:
 
     people = Courier("security-alerts", look_after_people)
     entries = Courier("security-log-export", log_export.send_all)
-    old_data = Courier("security-time-limits", service.retention.work, every=LOOK_FOR_OLD_DATA)
+
+    def look_after_the_old() -> bool:
+        if who.on_server():
+            service.identity.service_accounts.look_for_owners()
+        return service.retention.work()
+
+    old_data = Courier("security-time-limits", look_after_the_old, every=LOOK_FOR_OLD_DATA)
     alerts.wake, log_export.wake = people.wake, entries.wake
     for courier in (people, entries, old_data):
         courier.start()

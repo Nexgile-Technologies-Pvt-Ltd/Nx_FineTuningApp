@@ -18,6 +18,7 @@ from nx_engine.core.types import MAX_PAGE_SIZE, PageRequest, utc_now
 from nx_engine.modules.security.console.capacity import Gpus, count
 from nx_engine.modules.security.console.watch import Answer, Check, PartState
 from nx_engine.modules.security.emergency.service import OFTEN, OFTEN_WITHIN
+from nx_engine.modules.security.encryption import server_key
 from nx_engine.modules.security.identity.provider import WARN_BEFORE
 
 if TYPE_CHECKING:
@@ -89,15 +90,31 @@ def _activity_log(security: SecurityService) -> Answer:
 
 
 def _encryption(security: SecurityService) -> Answer:
+    if host.current().is_server:
+        return _encryption_of_a_server(security)
     if security.is_encrypted:
         return Answer(WORKS, "The database and the stored files are encrypted.")
-    if db.current().file is None:  # PostgreSQL, so this is a server
+    return Answer(BROKEN, "This workspace is not encrypted.", "Restart the app.")
+
+
+def _encryption_of_a_server(security: SecurityService) -> Answer:
+    """The app cannot see whether the provider encrypts, so it says what it does itself."""
+    provider = "Switch on the encryption of the database at your provider."
+    if security.encrypts_stored_files:
+        return Answer(WORKS, "The stored files and the secrets are encrypted.", provider)
+    if security.is_encrypted:
         return Answer(
             CARE,
-            "This server does not encrypt by itself. It relies on the database and the storage.",
-            "Switch on the encryption of both at your provider.",
+            "The secrets are encrypted. The stored files are not, because this server had files before "
+            "it had a key.",
+            "Switch on the encryption of the storage at your provider.",
         )
-    return Answer(BROKEN, "This workspace is not encrypted.", "Restart the app.")
+    return Answer(
+        CARE,
+        "This server has no key, so it encrypts nothing. Parts that need encryption do not work.",
+        f"Make a key with `{server_key.MAKE_ONE}`, add it as `{server_key.NAME}` to the secret of this "
+        "server, and start the server again.",
+    )
 
 
 def _secrets(security: SecurityService) -> Answer:

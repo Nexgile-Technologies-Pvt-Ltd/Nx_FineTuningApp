@@ -89,6 +89,8 @@ class TeamServer:
     def __init__(self, client: TestClient) -> None:
         self.client = client
         self.people: dict[str, tuple[Grant, ...]] = {}
+        self.programs: set[str] = set()
+        """These came in with the key of a service account."""
 
     def add(self, name: str, *roles: tuple[Role, str]) -> str:
         """Somebody with these roles. Their name is also their token."""
@@ -110,7 +112,11 @@ class TeamServer:
     def _find(self, token: str, *, counts_as_use: bool = True) -> Caller:
         if token not in self.people:
             raise SignedOutError("Please sign in.")
-        return self.caller(token, self.people[token])
+        caller = self.caller(token, self.people[token])
+        if token in self.programs:
+            actor = replace(caller.actor, kind=ActorKind.AGENT)
+            return replace(caller, actor=actor, session_id=None, service_key="made-up")
+        return caller
 
     @staticmethod
     def caller(name: str, grants: Sequence[Grant]) -> Caller:

@@ -19,7 +19,7 @@ from nx_engine.core import jobs
 from nx_engine.core.api import create_app
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
-from nx_engine.modules.security.identity import places, roles_page, who
+from nx_engine.modules.security.identity import places, roles_page, service_accounts, who
 from nx_engine.modules.security.identity.gate import OPEN_PAGES
 from nx_engine.modules.security.identity.rights import (
     API,
@@ -178,6 +178,52 @@ def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths) 
                 got = answer.headers.get("x-reach") or answer.json()["code"]
                 assert (answer.status_code, got) == wanted, f"{name}: {method} {path}"
     assert tried > 3000
+
+
+# -- a program approves nothing (#192, ADM-3) ------------------------------------------------------ #
+
+DECIDES = re.compile(r"accept|allow|approv|confirm|decid|decision|dismiss|kept|release|waive")
+NO_DECISIONS = {
+    f"POST {API}catalogue/updates/items/{{item_id}}/check": "the app itself looks at the model again",
+    f"POST {API}curation/duplicates/groups/{{group_id}}/keep-all": "which copy stays in the data",
+    f"POST {API}curation/duplicates/keep": "which copy stays in the data",
+    f"POST {API}curation/versions/keep": "which version stays in the data",
+    f"POST {API}fit/checks": "the app itself decides here",
+    f"POST {API}fit/verdicts": "the app itself decides here",
+}
+
+
+def test_a_program_approves_nothing(behind_the_gate: TeamServer, paths: Paths) -> None:
+    """Even if a mistake gave it every role: what lets something through needs a person."""
+    server = behind_the_gate
+    server.everywhere("script", *Role)
+    server.programs.add("script")
+    refused = set()
+    for method, path, _ in needs(paths, written_down()):
+        answer = server.ask("script", method, filled(path))
+        if answer.status_code == 403 and "security.person_required" in answer.text:
+            refused.add(f"{method} {path}")
+    assert refused == service_accounts.FOR_PEOPLE
+
+
+def test_no_new_route_lets_a_program_decide(paths: Paths) -> None:
+    """The action in the activity log says what a route does."""
+    forgotten = []
+    for method, path, need in needs(paths, written_down()):
+        name = f"{method} {path}"
+        actions = paths[path][method.lower()].get("x-audit")
+        if name in service_accounts.FOR_PEOPLE or name in NO_DECISIONS or not need:
+            continue
+        for_programs = need.right is None or need.right in service_accounts.ALLOWED
+        if not for_programs or need.desktop_only or need.login_service:
+            continue
+        if isinstance(actions, list) and any(DECIDES.search(it.split(".", 1)[1]) for it in actions):
+            forgotten.append(f"{name}: {', '.join(actions)}")
+    assert not forgotten, (
+        "\nThe activity log says that these routes decide something, and a service account could call "
+        "them. Add them to FOR_PEOPLE in identity/service_accounts.py, or to NO_DECISIONS here with a "
+        "reason:\n" + "\n".join(forgotten)
+    )
 
 
 def test_nobody_gets_to_a_route_that_does_not_say_who_may_call_it(

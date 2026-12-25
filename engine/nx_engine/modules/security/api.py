@@ -43,7 +43,7 @@ from nx_engine.modules.security.audit.routes import leaves, leaves_none
 from nx_engine.modules.security.console import routes as console_routes
 from nx_engine.modules.security.egress.journal import Destination
 from nx_engine.modules.security.emergency import routes as emergency_routes
-from nx_engine.modules.security.identity import people_routes
+from nx_engine.modules.security.identity import people_routes, service_account_routes
 from nx_engine.modules.security.identity import routes as identity_routes
 from nx_engine.modules.security.identity.scim import routes as scim_routes
 from nx_engine.modules.security.log_export import routes as log_export_routes
@@ -54,6 +54,7 @@ router = APIRouter()
 router.include_router(identity_routes.router)
 router.include_router(scim_routes.router)
 router.include_router(people_routes.router)
+router.include_router(service_account_routes.router)
 router.include_router(console_routes.router)
 router.include_router(emergency_routes.router)
 router.include_router(alert_routes.router)
@@ -61,7 +62,12 @@ router.include_router(log_export_routes.router)
 router.include_router(retention_routes.router)
 
 
-_NOT_IN_THE_TABLE = {EgressPurpose.IDENTITY_PROVIDER, EgressPurpose.TICKETS, EgressPurpose.VAULT}
+_NOT_IN_THE_TABLE = {
+    EgressPurpose.IDENTITY_PROVIDER,
+    EgressPurpose.TEAM_SERVER,
+    EgressPurpose.TICKETS,
+    EgressPurpose.VAULT,
+}
 ShownPurpose = Annotated[
     EgressPurpose,
     WithJsonSchema(
@@ -454,6 +460,7 @@ def take_back_address(address_id: Id) -> None:
 
 @router.get("/network-settings")
 def get_network_settings() -> NetworkSettings:
+    """How the app reaches the internet: offline mode, proxy, and the certificates of the company."""
     egress = _service().egress
     return NetworkSettings(
         offline=egress.offline, proxy=egress.proxy_setting, certificate_file=egress.certificate_file
@@ -614,4 +621,5 @@ def list_licences() -> list[LicencePart]:
 
 @router.get("/licences/{number}")
 def get_licence_text(number: int) -> LicenceText:
+    """The whole text of one licence in the list under "About"."""
     return LicenceText(text=licences.notices().text_of(number))

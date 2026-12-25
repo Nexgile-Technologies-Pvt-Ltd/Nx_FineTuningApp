@@ -86,6 +86,21 @@ def close_ways_out() -> None:
     _system_proxies()
 
 
+type FileVersion = tuple[str, int, int] | None
+
+
+def version_of(certificate_file: str | None) -> FileVersion:
+    """Changes when somebody chooses another file, or replaces this one. A client that lives long
+    then builds its connections anew."""
+    if not certificate_file:
+        return None
+    try:
+        found = os.stat(certificate_file)
+    except OSError:
+        return certificate_file, 0, 0  # `trusted_certificates` says what is wrong
+    return certificate_file, found.st_mtime_ns, found.st_size
+
+
 def trusted_certificates(extra_file: str | None) -> ssl.SSLContext:
     """The certificates that the operating system trusts, which includes those that a
     company installed there, and one more file if the user chose one."""

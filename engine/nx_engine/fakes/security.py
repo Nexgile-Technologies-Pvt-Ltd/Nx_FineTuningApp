@@ -52,6 +52,8 @@ from nx_engine.contracts.security import (
     AuditUnavailableError,
     BackupKey,
     Details,
+    Directory,
+    DirectoryGroup,
     EgressConnection,
     EgressPermit,
     EgressPurpose,
@@ -112,6 +114,7 @@ class FakeIdentity:
         self.missing: set[Right] = set()
         """Rights that whoever is acting does not have. Like the local user, they have all."""
         self.known: dict[str, tuple[Person, frozenset[Right]]] = {}
+        self.known_groups: list[DirectoryGroup] = []
         """The people of a team server, by their ID, with their rights in every project."""
         self.address: str | None = None
 
@@ -155,8 +158,28 @@ class FakeIdentity:
         found = self.known.get(person_id)
         return found is not None and right in found[1]
 
+    def login_directory(self) -> Directory | None:
+        return FakeDirectory(self) if self.known else None
+
     def server_address(self) -> str | None:
         return self.address
+
+
+class FakeDirectory:
+    """Knows the people of `FakeIdentity.add`, and the groups that a test puts into `known_groups`."""
+
+    def __init__(self, identity: FakeIdentity | None = None) -> None:
+        self._identity = identity or FakeIdentity()
+
+    def find(self, logins: Collection[str]) -> Mapping[str, str]:
+        people = [person for person, _ in self._identity.known.values()]
+        known = {it.email.lower(): it.name for it in people if it.email}
+        groups = {key: it.name for it in self._identity.known_groups for key in (it.login, it.name)}
+        found = {it: known.get(it.lower()) or groups.get(it) for it in logins}
+        return {login: name for login, name in found.items() if name}
+
+    def groups(self) -> Sequence[DirectoryGroup]:
+        return sorted(self._identity.known_groups, key=lambda it: it.name.lower())
 
 
 class FakeAudit:

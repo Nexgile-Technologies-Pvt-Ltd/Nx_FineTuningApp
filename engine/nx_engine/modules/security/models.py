@@ -76,7 +76,8 @@ class AuditHeadRow(Base):
 
 
 class SecretRow(Base):
-    """The list of secrets. The values are in the store of the operating system."""
+    """The list of secrets. The values are in the store of the operating system, or on a team server
+    in `security_server_secrets`."""
 
     __tablename__ = "security_secrets"
 
@@ -86,6 +87,15 @@ class SecretRow(Base):
     version: Mapped[str | None]
     parts: Mapped[int]
     updated_at: Mapped[datetime]
+
+
+class ServerSecretRow(Base):
+    """A value of a secret on a team server, encrypted with a key that is not in the database."""
+
+    __tablename__ = "security_server_secrets"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    box: Mapped[bytes]
 
 
 class EgressRuleRow(Base):
@@ -221,6 +231,45 @@ class SessionRow(Base):
     started_at: Mapped[datetime]
     used_at: Mapped[datetime]
     ends_at: Mapped[datetime]
+
+
+class ServiceAccountRow(Base):
+    """A program that works in one project of the team server without a person (ADM-3)."""
+
+    __tablename__ = "security_service_accounts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    what_for: Mapped[str]
+    role: Mapped[str]
+    project_id: Mapped[str]
+    ends_at: Mapped[datetime]
+    owner_id: Mapped[str]
+    """The person who answers for it."""
+    without_owner_since: Mapped[datetime | None]
+    """When the app noticed that this person cannot sign in any more."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
+class ServiceKeyRow(Base):
+    """A key of a service account. The app shows it once, and keeps only its digest."""
+
+    __tablename__ = "security_service_keys"
+    __table_args__ = (Index(None, "account_id"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("security_service_accounts.id", ondelete="CASCADE")
+    )
+    digest: Mapped[str] = mapped_column(unique=True)
+    ending: Mapped[str]
+    """The last four letters, so that people can tell two keys apart."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    taken_back_at: Mapped[datetime | None]
+    used_at: Mapped[datetime | None]
 
 
 class SyncRow(Base):
