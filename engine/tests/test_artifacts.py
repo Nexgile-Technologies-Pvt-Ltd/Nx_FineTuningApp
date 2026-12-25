@@ -104,6 +104,20 @@ def test_a_file_can_be_read_from_any_place(store: Store) -> None:
         assert file.read(3) == content[7:10]
 
 
+def test_what_encrypts_the_files_of_one_workspace_is_not_used_in_the_next(store: Store) -> None:
+    class Unwanted:
+        def writer(self, target: BinaryIO) -> Any:
+            raise AssertionError("this cipher belongs to another workspace")
+
+        reader = writer
+
+    artifacts.use_cipher(Unwanted())  # type: ignore[arg-type]
+    artifacts.open_store(store, host.workspace().temp / "incoming")
+    digest = artifacts.put(io.BytesIO(b"made up"), "documents")
+    with artifacts.open(digest) as opened:
+        assert opened.read() == b"made up"
+
+
 def test_an_empty_file(store: Store) -> None:
     assert read(put(b"")) == b""
 

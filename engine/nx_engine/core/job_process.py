@@ -242,11 +242,11 @@ def _prepare(start: Start, engine: Engine) -> None:
     bridge.connect(engine.call)
     db.use(None, reason=NoDatabaseError())
     host.use(_HostOfJob(start))
-    artifacts.use_cipher(bridge.unpack(start.cipher))
     store: artifacts.Store = artifacts.FolderStore(start.workspace.artifacts)
     if start.settings.server:
         store = storage_of(start.settings.server)
     artifacts.open_store(store, start.folder)
+    artifacts.use_cipher(bridge.unpack(start.cipher))
     registry.use(_RegistryOfJob(start.enabled, allow_fakes=start.settings.allow_fakes))
 
 

@@ -292,7 +292,8 @@ _state: _State | None = None
 
 def open_store(store: Store, incoming: Path) -> None:
     """Use this store. The host calls it when a workspace opens. `incoming` is for files that are not finished."""
-    global _state
+    global _state, _cipher
+    _cipher = None  # It belongs to a workspace. `security` brings the one of this workspace.
     incoming.mkdir(parents=True, exist_ok=True)
     _state = _State(store, incoming)
 
