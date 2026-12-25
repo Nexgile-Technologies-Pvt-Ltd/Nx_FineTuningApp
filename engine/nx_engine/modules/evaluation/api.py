@@ -546,7 +546,11 @@ def list_runs(
     )
 
 
-@router.post("/runs", status_code=202)
+@router.post(
+    "/runs",
+    status_code=202,
+    openapi_extra={"x-audit": ["evaluation.run_started", "evaluation.blind_set_used"]},
+)
 def start_run(body: NewRunBody) -> EvaluationRun:
     """Start a run. It works in the background, so ask for it again to follow it."""
     return _service().run(
@@ -572,19 +576,19 @@ def get_run(run_id: Id) -> RunReport:
     )
 
 
-@router.post("/runs/{run_id}/pause")
+@router.post("/runs/{run_id}/pause", openapi_extra={"x-audit": ["evaluation.run_paused"]})
 def pause_run(run_id: Id) -> EvaluationRun:
     """Stop for now. Everything that is answered and graded stays."""
     return _service().runs.pause(run_id)
 
 
-@router.post("/runs/{run_id}/resume")
+@router.post("/runs/{run_id}/resume", openapi_extra={"x-audit": ["evaluation.run_resumed"]})
 def resume_run(run_id: Id) -> EvaluationRun:
     """Go on with a paused run, from where it stopped."""
     return _service().runs.resume(run_id)
 
 
-@router.post("/runs/{run_id}/cancel")
+@router.post("/runs/{run_id}/cancel", openapi_extra={"x-audit": ["evaluation.run_cancelled"]})
 def cancel_run(run_id: Id) -> EvaluationRun:
     """End a run without a result. A finished run stays as it is."""
     return _service().cancel_run(run_id)
@@ -635,7 +639,10 @@ def get_line_choices(line_id: Id) -> LineChoices:
     )
 
 
-@router.put("/lines/{line_id}/frontier")
+@router.put(
+    "/lines/{line_id}/frontier",
+    openapi_extra={"x-audit": ["evaluation.frontier_chosen"]},
+)
 def choose_frontier(line_id: Id, body: FrontierBody) -> LineSettings:
     """Choose the model that every run of this line is compared with (EVL-4)."""
     return _service().choose_frontier(
