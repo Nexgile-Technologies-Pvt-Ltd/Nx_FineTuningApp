@@ -6,7 +6,7 @@ from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Protocol
 
-from sqlalchemy import ForeignKey, Index, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, UniqueConstraint, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from nx_engine.core import db
@@ -162,6 +162,8 @@ class PersonRow(Base):
     signed_in_at: Mapped[datetime]
     groups: Mapped[str | None]
     """JSON list, from the last sign-in. For the page that says why somebody may do something."""
+    is_shared: Mapped[bool] = mapped_column(server_default=false())
+    """An admin said that several people use this account."""
 
 
 class RoleRuleRow(Base):

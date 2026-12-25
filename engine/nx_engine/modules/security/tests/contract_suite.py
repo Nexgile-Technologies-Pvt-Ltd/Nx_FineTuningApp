@@ -20,6 +20,8 @@ from nx_engine.contracts.security import (
     LOCAL_USER,
     MASK,
     THE_APP,
+    Actor,
+    ActorKind,
     Audit,
     AuditCategory,
     AuditDetailsError,
@@ -192,6 +194,18 @@ class AuditSuite:
         assert ids(since=datetime.now(UTC) + timedelta(hours=1)) == []
         assert ids(until=datetime.now(UTC) - timedelta(hours=1)) == []
         assert ids(text="100%") == []
+
+    def test_everybody_in_some_entries_comes_once(self, audit: Audit) -> None:
+        def person(name: str) -> Actor:
+            return Actor(kind=ActorKind.USER, name=name, id=name.split()[0])
+
+        script = Actor(kind=ActorKind.AGENT, name="Night upload", id="key-1")
+        for actor in (person("Ana"), script, person("Ana Diaz"), person("Ana Diaz"), LOCAL_USER):
+            audit.record("datasets.row_edited", "dataset_version", "d-1", actor=actor)
+        audit.record("datasets.row_edited", "dataset_version", "d-2", actor=person("Ben Osei"))
+        found = audit.people(AuditFilter(object_id="d-1"))
+        assert list(found) == [LOCAL_USER, person("Ana Diaz"), script], "with the newest name"
+        assert person("Ben Osei") in audit.people()
 
 
 class SecretsSuite:

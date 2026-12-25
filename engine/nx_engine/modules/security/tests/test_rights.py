@@ -20,6 +20,7 @@ from nx_engine.core.api import create_app
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
 from nx_engine.modules.security.identity import places, roles_page, who
+from nx_engine.modules.security.identity.gate import OPEN_PAGES
 from nx_engine.modules.security.identity.rights import (
     API,
     DESKTOP_ONLY,
@@ -156,6 +157,9 @@ def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths) 
         assert need is not None
         if path.startswith(f"{API}security/sign-in") or path == f"{API}core/health":
             continue  # these are open before anybody has signed in
+        if path in OPEN_PAGES:
+            assert server.ask("nobody", method, path).headers["x-reach"] == "none"
+            continue
         for role in Role:
             may = need.right is None or need.right.value in MAY[role]
             for name, reach in ((role.value, CLAIMS), (f"{role.value}-of-all", "every")):
@@ -342,6 +346,9 @@ NO_TRAINING_CONTENT = {
     "GET fit/verdicts": INSTRUCTION,
     "GET fit/verdicts/{verdict_id}": INSTRUCTION,
     "GET fit/verdicts/questions": REPORT,
+    "GET monitoring/lines/{line_id}/refresh": REPORT,
+    "GET monitoring/lines/{line_id}/refreshes": REPORT,
+    "GET monitoring/refreshes/{refresh_id}": REPORT,
     "GET pricing/import-template": "an empty table",
     "GET projects/home/value": REPORT,
     "GET cost/savings/{month}": "a rule of the method, and a note about a number",

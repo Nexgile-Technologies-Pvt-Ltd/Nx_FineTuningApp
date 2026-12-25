@@ -181,6 +181,22 @@ class AuditService:
         more = len(rows) > limit
         return AuditPage(entries=entries, next_cursor=str(entries[-1].number) if more else None)
 
+    def people(self, filter: AuditFilter | None = None) -> Sequence[Actor]:
+        who = (AuditRow.actor_kind, AuditRow.actor_id, AuditRow.actor_name)
+        wanted = (
+            _select(filter or AuditFilter())
+            .with_only_columns(*who)
+            .group_by(*who)
+            .order_by(sa.func.max(AuditRow.number).desc())
+        )
+        found: dict[tuple[str, str], Actor] = {}
+        with self._sessions.read_session() as session:
+            for kind, actor_id, name in session.execute(wanted):
+                # The newest name comes first, and the ID says that it is the same person.
+                actor = Actor(kind=ActorKind(kind), name=name, id=actor_id or "")
+                found.setdefault((kind, actor_id or f"name:{name}"), actor)
+        return list(found.values())
+
     def all(self, filter: AuditFilter | None = None) -> Iterator[AuditEntry]:
         """Every entry, the oldest first, for an export. It reads in steps, so that a long
         export does not keep one transaction open."""

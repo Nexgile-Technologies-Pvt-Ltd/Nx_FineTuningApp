@@ -13,6 +13,7 @@ from starlette.types import ASGIApp
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import (
     Audit,
+    BackupKey,
     Egress,
     EncryptionMissingError,
     Identity,
@@ -104,6 +105,9 @@ class SecurityService:
         if self._files is None:
             raise EncryptionMissingError("This workspace was opened without encryption.")
         return self._files
+
+    def key_for_backup(self) -> BackupKey:
+        return keeper().key_for_backup()
 
 
 _lock = threading.Lock()

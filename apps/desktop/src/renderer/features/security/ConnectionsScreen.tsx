@@ -38,13 +38,14 @@ import {
   type Destination,
   PURPOSES,
   type Purpose,
+  purposeWords,
   REFUSALS,
 } from './words';
 
 const purposeColumn = {
   id: 'purpose',
   header: 'Purpose',
-  cell: (row: { purpose: Purpose }) => PURPOSES[row.purpose],
+  cell: (row: { purpose: Purpose }) => purposeWords(row.purpose),
   minWidth: 13,
   grow: 2,
 };

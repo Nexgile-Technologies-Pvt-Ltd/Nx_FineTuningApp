@@ -34,14 +34,14 @@ _APP: Final = who.Caller(
 
 def read() -> str | None:
     """Who starts a job now. None is the app itself."""
-    caller = who.caller()
+    caller, actor = who.caller(), who.current()
     if caller is None:
         return None
     return json.dumps(
         {
-            "kind": caller.actor.kind,
-            "name": caller.actor.name,
-            "id": caller.actor.id,
+            "kind": actor.kind,
+            "name": actor.name,
+            "id": actor.id,
             "roles": [[_said(it.role), it.project_id] for it in caller.grants],
             "emergency": caller.emergency,
             "projects": None if caller.reach.everywhere else sorted(caller.reach.projects),

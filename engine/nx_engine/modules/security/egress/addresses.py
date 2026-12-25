@@ -15,6 +15,7 @@ DEFAULT_PORTS = {
     "sftp": 22,
     "smtps": 465,
     "smtp": 587,
+    "smb": 445,
     "tls": 6514,
     "tcp": 514,
 }

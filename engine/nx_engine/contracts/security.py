@@ -312,6 +312,11 @@ class Audit(Protocol):
         was exported earlier, also check that the log still holds that entry."""
         ...
 
+    def people(self, filter: AuditFilter | None = None) -> Sequence[Actor]:
+        """Everybody who is in one of these entries, each one once. For example, all who
+        changed a dataset. Compare them by `id`: a name can change."""
+        ...
+
 
 # --------------------------------------------------------------------------- #
 # Secrets
@@ -515,6 +520,10 @@ class EgressPurpose(StrEnum):
     """Fetch new prices, licence terms or retirement dates."""
     NOTIFICATION = "notification"
     """Send a message by email, Slack, Teams or webhook."""
+    TICKETS = "tickets"
+    """Ask for an approval in ServiceNow or Jira, and read the answer."""
+    VAULT = "vault"
+    """Read a password or a key from the vault of the customer (SRC-3)."""
     EXPORT = "export"
     """Send results to a system the user chose, such as MLflow."""
     IDENTITY_PROVIDER = "identity_provider"
@@ -903,6 +912,21 @@ class OwnWorkError(SecurityError):
     next_step = "Ask another person with the role Approver to decide."
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Person:
+    """Somebody who has signed in to the team server at least once."""
+
+    id: str
+    """The same as `Actor.id`."""
+    name: str
+    email: str | None
+    """For finding somebody who is known already. It is no proof of who somebody is, and two
+    people can have the same one."""
+    is_shared: bool = False
+    """An admin marked this account as one that several people use. It cannot stand for one
+    person, for example as an approver."""
+
+
 @runtime_checkable
 class Identity(Protocol):
     def current(self) -> Actor:
@@ -935,6 +959,33 @@ class Identity(Protocol):
         Use it for what the server has to do for all projects, such as deleting content that
         nothing uses any more, or adding up a budget. Never show what you find: say only "in
         use", or the sum. Give `session` to do it in a session that is already open."""
+        ...
+
+    def acting_as(self, actor: Actor) -> AbstractContextManager[None]:
+        """Within this block, `current()` and the activity log name this actor, also in the
+        threads of a request. Use it for a program that calls with a key of its own.
+
+        Only the name changes. What the program may do stays what whoever is acting may do."""
+        ...
+
+    def people_with(self, right: Right, project_id: str | None = None) -> Sequence[Person]:
+        """Everybody who has this right in the project now, or with None for what all projects
+        share. The answer comes from the list of the login service, or else from the groups of
+        their last sign-in. Empty in the desktop app."""
+        ...
+
+    def person(self, person_id: str) -> Person | None:
+        """None when nobody with this ID is known, or when they cannot sign in any more."""
+        ...
+
+    def person_can(self, person_id: str, right: Right, project_id: str | None = None) -> bool:
+        """Whether they would have this right if they signed in now. Ask before the app does
+        something for somebody who is not there, such as sending a message."""
+        ...
+
+    def server_address(self) -> str | None:
+        """What people type to open the team server, such as "https://models.example.com".
+        None in the desktop app, and until an admin has entered it."""
         ...
 
 
@@ -1053,6 +1104,21 @@ class Retention(Protocol):
 # --------------------------------------------------------------------------- #
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackupKey:
+    """Opens a backup of the workspace on a computer that has never seen it."""
+
+    recovery_key: Secret
+    """Made for one backup, and unknown to everybody else. The user's own one stays as it is."""
+
+    key_file: str
+    """The text of a `workspace-key.json` that this recovery key opens."""
+
+    own_key_file: str
+    """The one that the workspace has now. It takes its place back after the restore, so that
+    the recovery key of the user works there too."""
+
+
 @runtime_checkable
 class Security(Protocol):
     @property
@@ -1076,6 +1142,11 @@ class Security(Protocol):
     @property
     def retention(self) -> Retention: ...
 
+    def key_for_backup(self) -> BackupKey:
+        """For the encrypted backup file of the app, and nothing else. Whoever has the answer can
+        read the workspace. Raises `EncryptionMissingError`."""
+        ...
+
 
 __all__ = [
     "LOCAL_USER",
@@ -1093,6 +1164,7 @@ __all__ = [
     "AuditPage",
     "AuditResult",
     "AuditUnavailableError",
+    "BackupKey",
     "DataKind",
     "DetailValue",
     "Details",
@@ -1114,6 +1186,7 @@ __all__ = [
     "MalwareFoundError",
     "OpenConnection",
     "OwnWorkError",
+    "Person",
     "PrivateFolder",
     "Retention",
     "Right",

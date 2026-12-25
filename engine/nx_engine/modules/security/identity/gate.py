@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Collection
 from dataclasses import replace
+from typing import Final
 
 import anyio
 from fastapi import FastAPI
@@ -19,7 +20,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from nx_engine.contracts.security import Right, RightRequiredError, SecurityError
+from nx_engine.contracts.security import (
+    Actor,
+    ActorKind,
+    Right,
+    RightRequiredError,
+    SecurityError,
+)
 from nx_engine.core.errors import NotFoundError
 from nx_engine.core.web import problem_from
 from nx_engine.modules.security.identity import events, places, rights, who
@@ -39,6 +46,11 @@ BACKGROUND = "x-nx-background"
 signed out all the same."""
 DESCRIPTION = "/api/v1/openapi.json"
 """The list of all routes, which is not in the list itself."""
+OPEN_PAGES: Final = frozenset({"/api/v1/projects/messages/open"})
+"""Pages for a browser that nobody has signed in with. They show nothing of the server."""
+NOBODY: Final = who.Caller(
+    actor=Actor(kind=ActorKind.USER, name="Not signed in"), session_id=None, grants=(), ends_at=None
+)
 
 type FindService = Callable[[], IdentityService]
 
@@ -80,6 +92,10 @@ class Gate:
         path: str = scope["path"]
         if path in self._always_open or _is_within(path, SIGN_IN):
             await self._app(scope, receive, send)
+            return
+        if path in OPEN_PAGES and scope["method"] == "GET":
+            with who.acting(NOBODY):  # so it could not find anything of a project either
+                await self._app(scope, receive, send)
             return
         headers = Headers(scope=scope)
         token = _token(headers)

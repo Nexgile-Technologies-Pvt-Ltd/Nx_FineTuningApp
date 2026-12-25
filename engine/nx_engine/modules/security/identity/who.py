@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -60,6 +60,8 @@ class NotInEmergencyError(SecurityError):
 
 
 _caller: ContextVar[Caller | None] = ContextVar("security_caller", default=None)
+_named: ContextVar[Actor | None] = ContextVar("security_named", default=None)
+"""A program that calls with a key of its own (`acting_as`)."""
 
 
 def on_server() -> bool:
@@ -77,11 +79,22 @@ def caller() -> Caller | None:
 @contextmanager
 def acting(caller: Caller | None) -> Iterator[None]:
     """Everything inside happens in the name of this person."""
-    token = _caller.set(caller)
+    token, name = _caller.set(caller), _named.set(None)
     try:
         yield
     finally:
+        _named.reset(name)
         _caller.reset(token)
+
+
+@contextmanager
+def acting_as(actor: Actor) -> Iterator[None]:
+    """The log names this actor. What they may do stays the same."""
+    token = _named.set(actor)
+    try:
+        yield
+    finally:
+        _named.reset(token)
 
 
 def mark() -> Details:
@@ -114,8 +127,11 @@ def reach() -> Reach:
 @contextmanager
 def reaching(wanted: Reach) -> Iterator[None]:
     """The same person acts, in other projects."""
-    found = _caller.get()
-    with acting(replace(found, reach=wanted) if found else None):
+    found, name = _caller.get(), _named.get()
+    with (
+        acting(replace(found, reach=wanted) if found else None),
+        acting_as(name) if name else nullcontext(),
+    ):
         yield
 
 
@@ -133,6 +149,8 @@ def rights() -> tuple[list[Right], dict[str, list[Right]]]:
 
 
 def current() -> Actor:
+    if named := _named.get():
+        return named
     if found := _caller.get():
         return found.actor
     return THE_APP if on_server() else LOCAL_USER

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 
@@ -14,6 +14,7 @@ from nx_engine.contracts.security import (
     AuditCategory,
     AuditResult,
     OwnWorkError,
+    Person,
     Right,
 )
 from nx_engine.core.types import utc_now
@@ -72,7 +73,7 @@ class IdentityService:
             self.sessions,
             now,
         )
-        self.people = People(sessions, self.rules, self.directory, self.sessions)
+        self.known = People(sessions, audit, self.rules, self.directory, self.sessions)
         self.now = now
         self._audit = audit
         self._refused: dict[tuple[str, str], datetime] = {}
@@ -91,6 +92,21 @@ class IdentityService:
 
     def whole_server(self, session: Session | None = None) -> AbstractContextManager[None]:
         return separation.whole_server(session)
+
+    def acting_as(self, actor: Actor) -> AbstractContextManager[None]:
+        return who.acting_as(actor)
+
+    def people_with(self, right: Right, project_id: str | None = None) -> Sequence[Person]:
+        return self.known.with_right(right, project_id)
+
+    def person(self, person_id: str) -> Person | None:
+        return self.known.person(person_id)
+
+    def person_can(self, person_id: str, right: Right, project_id: str | None = None) -> bool:
+        return self.known.can(person_id, right, project_id)
+
+    def server_address(self) -> str | None:
+        return self.options.address()
 
     def manages(self, caller: who.Caller) -> bool:
         """Whether they may change what all projects share, and see the folders of the server."""

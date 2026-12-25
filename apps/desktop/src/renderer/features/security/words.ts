@@ -46,6 +46,16 @@ export const PURPOSES: Record<Purpose, string> = {
   not_declared: 'No purpose given',
 };
 
+/** The engine has them already. They move up when its description names them (#3). */
+const MORE_PURPOSES: Record<string, string> = {
+  identity_provider: 'Sign people in',
+  tickets: 'Ask for approvals in a ticket tool',
+  vault: 'Read secrets from your vault',
+};
+
+export const purposeWords = (purpose: string) =>
+  PURPOSES[purpose as Purpose] ?? MORE_PURPOSES[purpose] ?? purpose;
+
 /** Those that a person can allow an address for. */
 export const CHOICES = (Object.keys(PURPOSES) as Purpose[]).filter(
   (purpose) => purpose !== 'local_process' && purpose !== 'not_declared',

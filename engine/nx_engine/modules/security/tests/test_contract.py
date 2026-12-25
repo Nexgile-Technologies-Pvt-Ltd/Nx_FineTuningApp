@@ -11,10 +11,14 @@ import httpx
 import pytest
 
 from nx_engine.contracts.security import (
+    LOCAL_USER,
+    Actor,
+    ActorKind,
     EgressPurpose,
     EgressRefusal,
     EgressRefusedError,
     EgressState,
+    Right,
     SecretStoreState,
     Security,
 )
@@ -41,6 +45,22 @@ def test_the_fake_is_a_whole_security_module() -> None:
     security = FakeSecurity()
     assert isinstance(security, Security)
     assert security.is_fake
+
+
+def test_the_fake_knows_people() -> None:
+    identity = FakeSecurity().identity
+    ana = identity.add("Ana", Right.LOOK, Right.APPROVE, email="ana@example.com")
+    ben = identity.add("Ben", Right.LOOK)
+    assert identity.people_with(Right.LOOK) == [ana, ben] and identity.people_with(
+        Right.APPROVE
+    ) == [ana]
+    assert identity.person(ben.id) == ben and identity.person("nobody") is None
+    assert identity.person_can(ana.id, Right.APPROVE, "p-1")
+    assert not identity.person_can(ben.id, Right.APPROVE, "p-1")
+    script = Actor(kind=ActorKind.AGENT, name="Night upload", id="key-1")
+    with identity.acting_as(script):
+        assert identity.current() == script
+    assert identity.current() == LOCAL_USER
 
 
 class TestFakeAudit(AuditSuite):

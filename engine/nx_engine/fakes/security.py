@@ -50,6 +50,7 @@ from nx_engine.contracts.security import (
     AuditPage,
     AuditResult,
     AuditUnavailableError,
+    BackupKey,
     Details,
     EgressConnection,
     EgressPermit,
@@ -62,6 +63,7 @@ from nx_engine.contracts.security import (
     Keeper,
     MalwareFoundError,
     OwnWorkError,
+    Person,
     Right,
     ScanReport,
     Secret,
@@ -109,6 +111,17 @@ class FakeIdentity:
         self.acting = LOCAL_USER
         self.missing: set[Right] = set()
         """Rights that whoever is acting does not have. Like the local user, they have all."""
+        self.known: dict[str, tuple[Person, frozenset[Right]]] = {}
+        """The people of a team server, by their ID, with their rights in every project."""
+        self.address: str | None = None
+
+    def add(
+        self, name: str, *rights: Right, email: str | None = None, shared: bool = False
+    ) -> Person:
+        """For your tests: somebody who has signed in to a team server."""
+        person = Person(id=f"person-{name.lower()}", name=name, email=email, is_shared=shared)
+        self.known[person.id] = person, frozenset(rights)
+        return person
 
     def current(self) -> Actor:
         return self.acting
@@ -122,6 +135,28 @@ class FakeIdentity:
 
     def whole_server(self, session: Any = None) -> AbstractContextManager[None]:
         return nullcontext()
+
+    @contextmanager
+    def acting_as(self, actor: Actor) -> Iterator[None]:
+        before, self.acting = self.acting, actor
+        try:
+            yield
+        finally:
+            self.acting = before
+
+    def people_with(self, right: Right, project_id: str | None = None) -> Sequence[Person]:
+        return [person for person, rights in self.known.values() if right in rights]
+
+    def person(self, person_id: str) -> Person | None:
+        found = self.known.get(person_id)
+        return found[0] if found else None
+
+    def person_can(self, person_id: str, right: Right, project_id: str | None = None) -> bool:
+        found = self.known.get(person_id)
+        return found is not None and right in found[1]
+
+    def server_address(self) -> str | None:
+        return self.address
 
 
 class FakeAudit:
@@ -211,6 +246,14 @@ class FakeAudit:
         if not self.entries:
             return None
         return AuditHead(number=self.entries[-1].number, digest=self.entries[-1].digest)
+
+    def people(self, filter: AuditFilter | None = None) -> Sequence[Actor]:
+        found: dict[tuple[str, str], Actor] = {}
+        for entry in reversed(self.entries):
+            if _matches(entry, filter or AuditFilter()):
+                actor = entry.actor
+                found.setdefault((actor.kind, actor.id or f"name:{actor.name}"), actor)
+        return list(found.values())
 
     def verify(self, expected: AuditHead | None = None) -> AuditCheck:
         previous = _NO_DIGEST
@@ -748,6 +791,13 @@ class FakeSecurity:
         self.files = FakeWorkspaceFiles()
         self.scanner = FakeFileScanner()
         self.retention = FakeRetention()
+
+    def key_for_backup(self) -> BackupKey:
+        return BackupKey(
+            recovery_key=Secret("MADE-UP-RECOVERY-KEY"),
+            key_file='{"about": "A made-up key file for one backup"}',
+            own_key_file='{"about": "The made-up key file of the workspace"}',
+        )
 
 
 __all__ = [

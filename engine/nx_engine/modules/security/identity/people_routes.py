@@ -35,6 +35,8 @@ class PersonView(ContractModel):
     """In the list that the login service sends."""
     waits: bool
     """The login service switched them off once and on again. An admin has to say yes."""
+    is_shared: bool
+    """An admin said that several people use this account."""
 
     @classmethod
     def of(cls, person: Person) -> Self:
@@ -46,6 +48,7 @@ class PersonView(ContractModel):
             signed_in_at=person.signed_in_at,
             listed_id=person.listed_id,
             waits=person.paused,
+            is_shared=person.is_shared,
         )
 
 
@@ -129,18 +132,18 @@ class AccessView(ContractModel):
 @router.get("/people", openapi_extra=ADMINS)
 def list_people(service: Service, search: Annotated[str, Query(max_length=200)] = "") -> PeopleView:
     """Who has signed in here, and whom the login services have sent. 50 at most."""
-    people, more = service.people.find(search)
+    people, more = service.known.find(search)
     return PeopleView(
         people=[PersonView.of(it) for it in people],
         there_are_more=more,
-        waiting=[PersonView.of(it) for it in service.people.waiting()],
+        waiting=[PersonView.of(it) for it in service.known.waiting()],
     )
 
 
 @router.get("/people/{person_id}/access", openapi_extra=ADMINS)
 def get_access(service: Service, person_id: Id) -> AccessView:
     """What this person may do, and because of which groups and roles."""
-    return AccessView.of(service.people.access(person_id))
+    return AccessView.of(service.known.access(person_id))
 
 
 @router.delete(
@@ -150,7 +153,22 @@ def get_access(service: Service, person_id: Id) -> AccessView:
 )
 def sign_person_out(service: Service, person_id: Id) -> None:
     """End every session of this person. They can sign in again, if the login service lets them."""
-    service.people.sign_out(person_id)
+    service.known.sign_out(person_id)
+
+
+class SharedBody(ContractModel):
+    is_shared: bool
+
+
+@router.put(
+    "/people/{person_id}/shared",
+    status_code=204,
+    openapi_extra=ADMINS | leaves("security.person_marked"),
+)
+def mark_as_shared(service: Service, person_id: Id, body: SharedBody) -> None:
+    """Say whether several people use this account. The app then does not take it for one person, for
+    example as the second person who approves a model."""
+    service.known.mark_as_shared(person_id, body.is_shared)
 
 
 # -- custom roles --------------------------------------------------------------------------------- #
