@@ -305,7 +305,10 @@ describe('there and back', () => {
 describe('what goes wrong', () => {
   const choice = { password: PASSWORD, withModels: false };
 
-  test('a wrong password, a damaged file and another file change nothing', async () => {
+  // Each password is made slow to guess, so a computer that builds something else needs its time.
+  test('a wrong password, a damaged file and another file change nothing', {
+    timeout: 30_000,
+  }, async () => {
     await (await firstComputer()).backups.make(path.join(root, 'b.nxbackup'), choice);
     const other = new Computer('new', { hasKey: false });
     const codeOf = async (file: string, password = PASSWORD): Promise<string | undefined> =>
