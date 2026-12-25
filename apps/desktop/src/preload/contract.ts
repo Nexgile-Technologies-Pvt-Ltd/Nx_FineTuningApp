@@ -100,6 +100,12 @@ export interface FileHandle {
   name: string;
   /** In bytes. Only for `kind: 'file'`. */
   size?: number;
+  /**
+   * The free space at the place of a `kind: 'save'` when the user chose it, or nothing when
+   * the system does not say. A file that is replaced stays until the new one is complete, so
+   * the new one needs its full size.
+   */
+  freeBytes?: number;
 }
 
 export interface FileFilter {

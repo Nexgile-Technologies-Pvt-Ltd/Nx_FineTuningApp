@@ -35,3 +35,11 @@ it('forgets a file that was released, and knows no made-up name', async () => {
   expect(handles.resolve(chosen!.id, 'file')).toBeNull();
   expect(handles.resolve('../../etc/passwd', 'file')).toBeNull();
 });
+
+it('says how much space there is at the place for a new file', async () => {
+  const handles = new FileHandles();
+  const target = await handles.add(path.join(folder, 'new.csv'), 'save');
+  expect(target!.freeBytes).toBeGreaterThan(0);
+  const nowhere = await handles.add(path.join(folder, 'no such folder', 'new.csv'), 'save');
+  expect(nowhere).toEqual({ id: expect.any(String), kind: 'save', name: 'new.csv' });
+});

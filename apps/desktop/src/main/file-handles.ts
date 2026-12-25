@@ -5,7 +5,7 @@
  * for a file that the user did not pick.
  */
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { FileHandle } from '../preload/contract';
@@ -18,7 +18,7 @@ export class FileHandles {
   async add(file: string, kind?: 'save'): Promise<FileHandle | null> {
     let handle: Omit<FileHandle, 'id'>;
     if (kind === 'save') {
-      handle = { kind, name: path.basename(file) };
+      handle = { kind, name: path.basename(file), ...(await freeSpace(path.dirname(file))) };
     } else {
       try {
         const info = await stat(file);
@@ -49,5 +49,15 @@ export class FileHandles {
 
   release(ids: readonly string[]): void {
     for (const id of ids) this.paths.delete(id);
+  }
+}
+
+/** Empty when the system does not say it, for example for some network folders. */
+async function freeSpace(folder: string): Promise<{ freeBytes?: number }> {
+  try {
+    const { bavail, bsize } = await statfs(folder);
+    return { freeBytes: bavail * bsize };
+  } catch {
+    return {};
   }
 }
