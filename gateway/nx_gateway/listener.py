@@ -7,6 +7,7 @@ import contextlib
 import logging
 import socket
 import sys
+import time
 from collections.abc import Generator
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -14,11 +15,14 @@ from typing import Any
 
 import uvicorn
 
+from nx_gateway.certificate import Certificate
 from nx_gateway.settings import Listen
 
 logger = logging.getLogger(__name__)
 
 RETRY_SECONDS = 2.0
+CERTIFICATE_SECONDS = 60.0
+"""Kubernetes itself needs about a minute until a changed secret is in the pod."""
 
 
 class State(StrEnum):
@@ -48,10 +52,13 @@ class Server(uvicorn.Server):
         yield
 
 
-def make_server(app: Any, *, graceful_seconds: int | None = None) -> Server:
+def make_server(
+    app: Any, *, graceful_seconds: int | None = None, certificate: Certificate | None = None
+) -> Server:
     return Server(
         uvicorn.Config(
             app,
+            ssl_context_factory=(lambda *_: certificate.context) if certificate else None,
             log_config=None,
             access_log=False,
             server_header=False,
@@ -98,8 +105,9 @@ def _answers(port: int) -> bool:
 
 
 class Listener:
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, certificate: Certificate | None = None) -> None:
         self._app = app
+        self._certificate = certificate
         self._wanted: Listen | None = None
         self._changed = asyncio.Event()
         self._servers: set[asyncio.Task[None]] = set()
@@ -114,9 +122,13 @@ class Listener:
 
     async def run(self) -> None:
         """Hold the wanted port. When it is taken, try again until it is free."""
+        looked = time.monotonic()
         while True:
             self._changed.clear()
             wanted = self._wanted
+            if self._certificate and time.monotonic() - looked >= CERTIFICATE_SECONDS:
+                looked = time.monotonic()
+                await asyncio.to_thread(self._certificate.look_again)
             if wanted is not None and (self._current is None or self._current[0] != wanted):
                 await self._move(wanted)
             with contextlib.suppress(TimeoutError):
@@ -155,7 +167,7 @@ class Listener:
                 "choose another port, but then each agent needs its new address.",
             )
             return
-        server = make_server(self._app)
+        server = make_server(self._app, certificate=self._certificate)
         task = asyncio.create_task(server.serve(sockets=[sock]))
         self._servers.add(task)
         task.add_done_callback(self._servers.discard)
