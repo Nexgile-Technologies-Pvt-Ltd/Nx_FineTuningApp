@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable, Collection, Iterator
 from datetime import datetime
 
-from nx_engine.contracts.cost import BUDGET_ALERT, BudgetScope, Cost
+from nx_engine.contracts.cost import BUDGET_ALERT
 from nx_engine.contracts.monitoring import TOPIC_ALERT, Monitoring, WatchAlert
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_GATE_OPENED, Gate, Gates, GateState
@@ -106,7 +106,7 @@ def _from_job(event: Event) -> Happening | None:
     # Nearly every event is about a job that goes well, so this comes before any question to the database.
     if event.data.get("state") != "failed":
         return None
-    job = jobs.get(str(event.data["job_id"]))
+    job = jobs.get(str(event.data["id"]))
     return _job(job) if job.state is jobs.JobState.FAILED else None
 
 
@@ -154,9 +154,8 @@ def _alert(alert: WatchAlert) -> Happening:
 
 def _from_budget(event: Event) -> Happening | None:
     budget_id, percent = str(event.data["budget_id"]), int(event.data["percent"])
+    # Both are missing when the budget belongs to an agent, which can work for several projects.
     project_id, line_id = event.data.get("project_id"), event.data.get("line_id")
-    if project_id is None:
-        project_id, line_id = _owner_of(budget_id)
     sentence = what.budget(percent)
     return Happening(
         # The month is part of it, because most budgets begin again with each month.
@@ -169,22 +168,6 @@ def _from_budget(event: Event) -> Happening | None:
         project_id=project_id,
         line_id=line_id,
     )
-
-
-def _owner_of(budget_id: str) -> tuple[str | None, str | None]:
-    """The contract finds budgets only by what they belong to (asked for in #7)."""
-    projects, cost = registry.get(Projects), registry.get(Cost)
-
-    def is_here(scope: BudgetScope, scope_id: str) -> bool:
-        return any(budget.id == budget_id for budget, _ in cost.budgets(scope, scope_id))
-
-    for project in projects.list_projects(include_archived=True):
-        if is_here(BudgetScope.PROJECT, project.id):
-            return project.id, None
-        for line in projects.list_lines(project.id, include_archived=True):
-            if is_here(BudgetScope.LINE, line.id):
-                return project.id, line.id
-    return None, None
 
 
 def _project_of(line_id: str | None) -> str | None:

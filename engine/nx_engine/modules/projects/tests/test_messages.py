@@ -14,6 +14,7 @@ from datetime import time as at_time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -21,9 +22,14 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from nx_engine.contracts.cost import (
     BUDGET_ALERT,
+    Activity,
     Budget,
     BudgetScope,
     Cost,
+    CostEntry,
+    CostScope,
+    CostSource,
+    SourceKind,
 )
 from nx_engine.contracts.monitoring import TOPIC_ALERT, AlertKind, Monitoring
 from nx_engine.contracts.pricing import Money
@@ -36,16 +42,18 @@ from nx_engine.contracts.registry import (
     GateSubject,
 )
 from nx_engine.contracts.security import EgressPurpose, Identity, Right, Secret, Security
-from nx_engine.core import db, events, registry
+from nx_engine.core import db, events, jobs, registry
+from nx_engine.core.api import create_app
 from nx_engine.core.db import Database
 from nx_engine.core.events import Event
 from nx_engine.core.ids import new_id
 from nx_engine.core.models import JobRow
+from nx_engine.core.settings import Settings
 from nx_engine.core.types import PageRequest, utc_now
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeSecurity
-from nx_engine.modules.projects.messages import content, service, what
+from nx_engine.modules.projects.messages import collect, content, service, what
 from nx_engine.modules.projects.messages.people import LoginPeople, Person
 from nx_engine.modules.projects.messages.post import Post
 from nx_engine.modules.projects.messages.senders import (
@@ -65,6 +73,7 @@ from nx_engine.modules.projects.messages.timing import When, due, wait_after
 from nx_engine.modules.projects.messages.what import About, Happening
 from nx_engine.modules.projects.models import DeliveryRow, HappeningRow, MessageRow
 from nx_engine.modules.projects.service import ProjectsService
+from nx_engine.testing import BASE_URL
 
 from .mail_server import MailServer, make_certificate, running
 from .support import a_line, a_project
@@ -194,7 +203,9 @@ class World:
                 seconds=1.0, created_at=now, changed_at=now, finished_at=now, **(values | more),
             )  # fmt: skip
             session.add(row)
-        return self.event("jobs.changed", {"job_id": row.id, "kind": kind, "state": "failed"})
+        # The same as `jobs.tell_about` sends. Real jobs run in the tests further down.
+        data = {"id": row.id, "kind": kind, "state": "failed", "project_id": row.project_id}
+        return self.event("jobs.changed", data)
 
     def gate(self) -> tuple[Event, str]:
         gates = registry.get(Gates)
@@ -276,7 +287,8 @@ def _every_kind(world: World) -> list[tuple[About, Event, str]]:
         (About.FAILURE, world.failed_job(screen_path="/training/r1"),
          f"/training/r1?project={world.project_id}"),
         (About.DRIFT, world.event(TOPIC_ALERT, alert_event), f"/monitoring/lines/{world.line_id}?project={world.project_id}"),
-        (About.BUDGET, world.event(BUDGET_ALERT, {"budget_id": budget.id, "percent": 80}),
+        (About.BUDGET, world.event(BUDGET_ALERT, {"budget_id": budget.id, "percent": 80,
+                                                  "project_id": world.project_id}),
          f"/cost?project={world.project_id}"),
     ]  # fmt: skip
 
@@ -312,6 +324,84 @@ def test_each_kind_of_event_reaches_a_mailbox(
             text = _read(letter)
             assert f"open#{path}" in text, about
             assert "Dana (made up), you get this because of a rule" in text
+
+
+# --- The real events ---------------------------------------------------------------------------------
+
+WHERE = "Sample: Claims › Sample: Triage"
+
+
+@pytest.fixture
+def everything(settings: Settings) -> Iterator[World]:
+    """All modules that are switched on are real, so that their events are real as well."""
+    app = create_app(replace(settings, disable_modules=frozenset()))
+    with TestClient(app, BASE_URL, headers={"Authorization": f"Bearer {settings.token}"}):
+        world = World()
+        world.now.at = utc_now() - timedelta(seconds=1)
+        world.rule(world.channel(ChannelKind.WEBHOOK))
+        stop = events.subscribe(collect.TOPICS, world.post.hear)
+        yield world
+        stop()
+
+
+def _soon(world: World, topic: str, more: int = 1) -> None:
+    """Wait until the event was passed on, then until its message is due."""
+    deadline = clock.monotonic() + 10
+    while len(events.hub().since(world.number, [topic]) or []) < more:
+        assert clock.monotonic() < deadline, f"no event {topic}"
+        clock.sleep(0.02)
+    clock.sleep(0.2)
+    world.now.at = utc_now()
+    world.post.look()
+    world.later()
+
+
+def test_a_real_job_that_fails(everything: World) -> None:
+    payload = {"version_id": "not there", "model_id": "sample", "line_id": everything.line_id}
+    job_id = jobs.submit(
+        "projects.count_tokens", payload, everything.project_id, title="Sample", screen_path="/x"
+    )
+    assert jobs.wait(job_id).state is jobs.JobState.FAILED
+    _soon(everything, collect.JOBS)
+    (item,) = everything.bodies[0]["data"]["items"]
+    assert (item["about"], item["place"]) == ("failure", WHERE)
+    assert item["link"].endswith(quote(f"/x?project={everything.project_id}", safe=""))
+
+
+def test_a_real_budget(everything: World) -> None:
+    cost = registry.get(Cost)
+    line = CostScope(line_id=everything.line_id, activity=Activity.TRAINING)
+    limit = Money.from_decimal("5", "USD")
+    cost.set_budget(
+        Budget(name="Sample", scope=BudgetScope.LINE, scope_id=everything.line_id, limit=limit)
+    )
+    paid = Money.from_decimal("4.50", "USD")
+    cost.record(
+        CostEntry(
+            key="sample", occurred_at=utc_now(), scope=line, source=CostSource(SourceKind.JOB, "sample"),
+            measured_amount=paid,
+        )
+    )  # fmt: skip
+    _soon(everything, BUDGET_ALERT)
+    items = everything.bodies[0]["data"]["items"]
+    assert {(item["about"], item["place"]) for item in items} == {("budget", WHERE)}
+
+
+def test_a_real_approval(everything: World) -> None:
+    subject = GateSubject(type="version", id=new_id(), name="Sample 7B", version="1")
+    gate = registry.get(Gates).open_gate(
+        GateRequest(
+            kind=GateKind.DATASET,
+            project_id=everything.project_id,
+            line_id=everything.line_id,
+            title="Use “Sample 7B”",
+            subjects=(subject,),
+        )
+    )
+    _soon(everything, TOPIC_GATE_OPENED)
+    (item,) = everything.bodies[0]["data"]["items"]
+    assert item["about"] == "approval"
+    assert gate.id in item["link"]
 
 
 # --- Once, and not a hundred times ------------------------------------------------------------------
@@ -705,7 +795,7 @@ def test_a_slow_service_never_slows_down_the_work(played: FakeSecurity, client: 
                 finished_at=now + timedelta(seconds=5),
             )
         )  # fmt: skip
-        events.publish("jobs.changed", {"job_id": job_id, "state": "failed"})
+        jobs.tell_about(job_id, "training.train", "failed", None)
     deadline = clock.monotonic() + 10
     while not started and clock.monotonic() < deadline:
         clock.sleep(0.02)
