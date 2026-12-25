@@ -1,6 +1,9 @@
 /// <reference lib="dom" />
 import dgram from 'node:dgram';
+import { readFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { expect, test } from './app';
 
@@ -174,4 +177,18 @@ test('the window gets no camera, location, USB or notifications of its own', asy
     ),
   );
   expect(media).not.toBe('given');
+});
+
+test('the app itself contacts nobody when it starts', async ({ launch }) => {
+  // Chromium's own record of everything its network stack does, for all sessions.
+  const file = path.join(tmpdir(), `nx-network-${process.pid}.json`);
+  const { app, page } = await launch({ switches: [`--log-net-log=${file}`] });
+  await page.waitForTimeout(3000);
+  await app.close();
+  const record = readFileSync(file, 'utf8');
+  expect(record).toContain('"events"');
+  const addresses = [...record.matchAll(/"(?:url|host|host_and_port)":"([^"]+)"/g)].map(
+    (m) => m[1],
+  );
+  expect(addresses).toEqual([]);
 });

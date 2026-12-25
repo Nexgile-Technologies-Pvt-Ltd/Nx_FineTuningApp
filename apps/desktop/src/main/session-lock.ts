@@ -29,6 +29,12 @@ export function isAllowedRequest(address: string, developmentServer: URL | null)
 }
 
 export async function lockSession(session: Session, developmentServer: URL | null): Promise<void> {
+  // First of all: Chromium fetches a dictionary from Google for each new session. Turning the
+  // spell checker off is not enough, because the download waits for the disk only. Without a
+  // language nothing is left to fetch. macOS uses its own spell checker and has no such call.
+  if (process.platform !== 'darwin') session.setSpellCheckerLanguages([]);
+  session.setSpellCheckerEnabled(false);
+
   session.webRequest.onBeforeRequest((details, callback) => {
     callback({ cancel: !isAllowedRequest(details.url, developmentServer) });
   });
@@ -55,7 +61,6 @@ export async function lockSession(session: Session, developmentServer: URL | nul
 
   // Files are saved through the bridge, where the user picks the place.
   session.on('will-download', (event) => event.preventDefault());
-  session.setSpellCheckerEnabled(false);
 }
 
 export interface ContentsRules {
