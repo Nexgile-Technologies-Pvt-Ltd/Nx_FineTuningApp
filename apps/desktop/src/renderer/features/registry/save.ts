@@ -1,20 +1,25 @@
 /** Saves what the engine writes as a file, where the person chooses. */
 import type { NxBridge } from '../../../preload/contract';
-import { toProblem } from '@nexgile/ui';
+import { formatBytes, type Problem, toProblem } from '@nexgile/ui';
 
 /** Resolves to false when the person cancels. Throws the engine's problem. */
 export async function saveFile(
   path: string,
   query: Record<string, string>,
   suggestedName: string,
+  /** The size of the file in bytes, when it is known. Too little space is then found first. */
+  size?: number,
 ): Promise<boolean> {
   const bridge = window.nx as Partial<NxBridge> | undefined;
   if (bridge?.files && bridge.api) {
     const target = await bridge.files.chooseSave({ suggestedName });
     if (!target) return false;
     try {
+      if (size !== undefined && target.freeBytes !== undefined && target.freeBytes < size) {
+        throw noSpace(size, target.freeBytes);
+      }
       const answer = await bridge.api.download({ path, query, to: target.id });
-      if (!answer.ok) throw toProblem(JSON.parse(new TextDecoder().decode(answer.body)));
+      if (!answer.ok) throw readProblem(answer.body);
     } finally {
       await bridge.files.release([target.id]);
     }
@@ -26,4 +31,20 @@ export async function saveFile(
   link.download = suggestedName;
   link.click();
   return true;
+}
+
+export function readProblem(body: Uint8Array): Problem {
+  try {
+    return toProblem(JSON.parse(new TextDecoder().decode(body)));
+  } catch {
+    return toProblem(new Error('The engine gave an answer that the app cannot read.'));
+  }
+}
+
+function noSpace(needed: number, free: number): Problem {
+  return {
+    code: 'registry.no_space',
+    detail: `There is not enough space at this place. The file needs ${formatBytes(needed)}. Only ${formatBytes(free)} are free there.`,
+    next_step: 'Choose another drive, or leave out the base model or the datasets.',
+  };
 }

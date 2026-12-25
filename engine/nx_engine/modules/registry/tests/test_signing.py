@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import struct
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from nx_engine.contracts.registry import (
     VersionStatus,
 )
 from nx_engine.contracts.security import SecretStoreState
+from nx_engine.fakes.projects import FRAUD_LINE_ID
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_base, sample_digest
 from nx_engine.modules.registry import crypto
 from nx_engine.modules.registry.imports import Importer, ImportRequest, UnsafeFileError, check_file
@@ -352,6 +354,30 @@ def test_a_signature_of_another_workspace_counts_after_the_user_confirms_its_key
     world.service.signer.decide_key(key.id, trust=False, reason="It was stolen.")
     with pytest.raises(KeyNotTrustedError, match="not trusted any more"):
         load(world, version)
+
+
+def test_an_import_is_kept_and_signed_later_when_the_signing_key_is_not_here(
+    world: World, other_world: World, tmp_path: Path
+) -> None:
+    signed = exported(other_world, tmp_path / "a")
+    first = importer(world).run(request(tmp_path / "a", signed))
+    signer = world.service.signer
+    key = next(k for k in signer.list_keys() if not k.is_own)
+    signer.decide_key(key.id, trust=True, label="Sample team", reason="Compared.")
+
+    world.security.secrets.state = SecretStoreState.LOCKED
+    other = replace(request(tmp_path / "a", signed), line_id=FRAUD_LINE_ID)
+    version = importer(world).run(other)
+    assert version.id != first.id
+    info = signer.info(version.id)
+    assert info is not None
+    assert (info.signed_by, info.is_trusted) == (None, True)
+    with pytest.raises(SignatureMissingError, match="not signed here yet"):
+        signer.check(version)
+
+    world.security.secrets.state = SecretStoreState.READY
+    signer.sign_own(version.id, reason="The store is open again.")
+    assert signer.check(version).signed_by is SignedBy.TRUSTED_KEY
 
 
 def test_a_signature_for_other_files_or_with_a_wrong_key_is_refused_before_storing(

@@ -39,6 +39,7 @@ from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.registry import SAMPLE_LINE_ID
 from nx_engine.modules.registry.archive import NotAnExportError
 from nx_engine.modules.registry.exports import Wanted
+from nx_engine.modules.registry.imports import UnsafeFileError
 from nx_engine.modules.registry.receive import ImportGoneError, NewerExportError, Receiver
 from nx_engine.modules.registry.signing import KeyState
 
@@ -204,7 +205,7 @@ def test_it_loads_only_after_the_user_confirmed_the_key(
 ) -> None:
     inbox = receiver(other, tmp_path)
     number = put(inbox, exported(setting, setting.add()))
-    look = inbox.look(number)
+    look = inbox.check(number)
     assert look.key_state is KeyState.UNKNOWN
     [own] = setting.world.service.signer.list_keys()
     assert look.key_fingerprint == own.fingerprint
@@ -226,7 +227,7 @@ def test_looking_changes_nothing_and_a_file_can_be_forgotten(
 ) -> None:
     inbox = receiver(other, tmp_path)
     number = put(inbox, exported(setting, setting.add()))
-    look = inbox.look(number)
+    look = inbox.check(number)
     assert look.content.version.line_name == "Sample: Claims triage"
     assert other.service.list_versions(SAMPLE_LINE_ID).items == ()
     inbox.forget(number)
@@ -242,6 +243,25 @@ def test_a_file_that_was_cut_off_is_refused_and_removed(
     number = put(inbox, data[: len(data) // 2])
     with pytest.raises(NotAnExportError, match="complete"):
         inbox.look(number)
+    with pytest.raises(ImportGoneError):
+        inbox.look(number)
+
+
+def test_an_unsafe_file_is_refused_before_the_user_decides(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    config = b'{"r": 12, "auto_map": {"AutoModel": "code.Model"}}'
+    digest = setting.world.files.put(BytesIO(config), "model_config")
+    new = setting.new()
+    files = [
+        replace(it, digest=digest, size_bytes=len(config)) if it.name.endswith(".json") else it
+        for it in new.files
+    ]
+    data = exported(setting, setting.world.service.register(replace(new, files=files)))
+    inbox = receiver(other, tmp_path)
+    number = put(inbox, data)
+    with pytest.raises(UnsafeFileError, match=r"adapter_config\.json"):
+        inbox.check(number)
     with pytest.raises(ImportGoneError):
         inbox.look(number)
 

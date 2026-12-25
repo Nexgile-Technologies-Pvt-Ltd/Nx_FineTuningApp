@@ -123,8 +123,13 @@ class StatusChangeView(ContractModel):
     at: UtcDatetime
 
 
+SignatureState = Literal["signed", "waiting_for_key", "not_signed_yet", "missing"]
+
+
 class SignatureView(ContractModel):
-    state: Literal["signed", "waiting_for_key", "missing"]
+    state: SignatureState
+    """``waiting_for_key``: the user has not confirmed the key that it came with.
+    ``not_signed_yet``: that key is trusted, but the signing key was not there at the import."""
     signed_by: SignedBy | None = None
     key_id: str | None = None
     fingerprint: str | None = None
@@ -304,8 +309,12 @@ def _signature(service: RegistryService, version: Version) -> SignatureView:
     found = service.signer.info(version.id)
     if found is None:
         return SignatureView(state="missing")
+    if found.signed_by is not None:
+        state: SignatureState = "signed"
+    else:
+        state = "not_signed_yet" if found.is_trusted else "waiting_for_key"
     return SignatureView(
-        state="waiting_for_key" if found.signed_by is None else "signed",
+        state=state,
         signed_by=found.signed_by,
         key_id=found.key_id,
         fingerprint=found.fingerprint,

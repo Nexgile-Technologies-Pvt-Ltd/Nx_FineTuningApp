@@ -127,6 +127,7 @@ function Version({ loaded }: { loaded: VersionDetail }) {
         actions={
           <>
             <Link to={tracePath('version', version.id, 'backward')}>Trace to its sources</Link>
+            <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
             <Button busy={checking} onClick={checkFiles}>
               Check the files
             </Button>
@@ -222,8 +223,9 @@ function Version({ loaded }: { loaded: VersionDetail }) {
           onClose={close}
         >
           <p>
-            Your signature says that these files are the ones that were made here. Any later change
-            of a file is then found before the version is loaded.
+            Your signature says that these files are the ones that{' '}
+            {version.origin === 'import' ? 'came with the import' : 'were made here'}. Any later
+            change of a file is then found before the version is loaded.
           </p>
         </ReasonDialog>
       )}
@@ -287,6 +289,15 @@ function Warnings(props: {
           }
           nextStep="Compare this key with its owner, for example on the phone. Then confirm it."
           action={<Link to="/registry/keys">Open the signing keys</Link>}
+        />
+      )}
+      {signature.state === 'not_signed_yet' && (
+        <Refusal
+          title={`${version.name} is not signed here yet`}
+          rule="A version is loaded only with a valid signature of this workspace."
+          because="It came with a valid signature of a key that you trust, but the signing key of this workspace was not there at the import."
+          nextStep="Unlock the secret store, or make a new signing key. Then sign the version once."
+          action={<Button onClick={onSign}>Sign with a reason</Button>}
         />
       )}
       {signature.state === 'missing' && version.origin === 'import' && (

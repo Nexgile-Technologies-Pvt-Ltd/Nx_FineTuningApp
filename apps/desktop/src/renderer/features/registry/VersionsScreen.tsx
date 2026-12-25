@@ -80,7 +80,15 @@ export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
 
   return (
     <div className="nx-stack">
-      <PageHeader title="Model versions" actions={<Link to="/registry/keys">Signing keys</Link>}>
+      <PageHeader
+        title="Model versions"
+        actions={
+          <>
+            <Link to="/registry/keys">Signing keys</Link>
+            <Link to="/registry/import">Import a version</Link>
+          </>
+        }
+      >
         Every version that was trained or imported here, and what state it is in.
       </PageHeader>
       <Toolbar label="Filters">
@@ -128,7 +136,7 @@ export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
             />
           ) : (
             <EmptyState title="No model versions yet">
-              A version appears here when a training run finishes.
+              A version appears here when a training run finishes, or when you import one.
             </EmptyState>
           )
         }

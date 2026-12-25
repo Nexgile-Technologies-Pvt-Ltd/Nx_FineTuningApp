@@ -11,7 +11,7 @@ import json
 import logging
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from operator import itemgetter
@@ -53,6 +53,7 @@ _log = logging.getLogger(__name__)
 
 KEEP = timedelta(days=1)
 """How long a file waits for its decision (proposed)."""
+_NO_LINE = "not-chosen-yet"
 _NO_POSITION = 10**12
 _NEW_ROW: TypeAdapter[NewRow] = TypeAdapter(NewRow)
 
@@ -144,6 +145,19 @@ class Receiver:
             key_state=None if key_id is None else states.get(key_id, KeyState.UNKNOWN),
         )
 
+    def check(self, import_id: str) -> Received:
+        """Like ``look``, and every file of the version is checked too, so that nobody fills in
+        a form for a file that the import would refuse."""
+        received = self.look(import_id)
+        try:
+            with self._open(import_id) as (content, extract):
+                # The user chooses the line and writes the note later.
+                self._importer.check(_request(content, _NO_LINE, "Not decided yet.", extract))
+        except RegistryError:
+            self.forget(import_id)
+            raise
+        return received
+
     def forget(self, import_id: str) -> None:
         disks.remove(self._path(import_id))
 
@@ -160,21 +174,26 @@ class Receiver:
     ) -> Imported:
         """Registers the version as a candidate. The same export twice gives one version."""
         line = self._projects.require_writable(line_id)
+        with self._open(import_id) as (content, extract):
+            request = _request(content, line_id, note, extract)
+            self._importer.check(request)  # before the datasets are stored
+            datasets = []
+            if with_datasets:
+                datasets = [self._dataset(line, it, extract) for it in content.datasets]
+                request = _with_datasets(request, content.datasets, datasets)
+            version = self._importer.run(request)
+        self.forget(import_id)
+        return Imported(version=version, datasets=tuple(datasets))
+
+    @contextmanager
+    def _open(self, import_id: str) -> Iterator[tuple[ExportList, _Extract]]:
+        """The content, and a way to take files out of it for as long as it is open."""
         with Archive(self._path(import_id)) as archive:
             content = _read_list(archive)
             needed = sum(file.size_bytes for file in content.files)
             disks.need_space(self._folder, 2 * needed + disks.NEEDED_FREE)
             with tempfile.TemporaryDirectory(dir=self._folder) as name:
-                extract = _Extract(archive, content.files, Path(name))
-                request = _request(content, line_id, note, extract)
-                self._importer.check(request)  # before the datasets are stored
-                datasets = []
-                if with_datasets:
-                    datasets = [self._dataset(line, it, extract) for it in content.datasets]
-                    request = _with_datasets(request, content.datasets, datasets)
-                version = self._importer.run(request)
-        self.forget(import_id)
-        return Imported(version=version, datasets=tuple(datasets))
+                yield content, _Extract(archive, content.files, Path(name))
 
     def _dataset(
         self, line: ModelLine, listed: ListedDataset, extract: _Extract

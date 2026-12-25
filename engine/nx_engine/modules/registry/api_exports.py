@@ -200,7 +200,7 @@ async def receive_export(request: Request) -> ReceivedView:
     import_id, path = await anyio.to_thread.run_sync(service.new_file)
     try:
         await _save_file(request.headers.get("content-type", ""), request.stream(), path)
-        return _received(await anyio.to_thread.run_sync(service.look, import_id))
+        return _received(await anyio.to_thread.run_sync(service.check, import_id))
     except BaseException:
         path.unlink(missing_ok=True)
         raise

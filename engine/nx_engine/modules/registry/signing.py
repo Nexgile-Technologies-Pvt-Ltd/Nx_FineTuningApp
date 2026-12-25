@@ -8,6 +8,7 @@ user decided to accept it, and the signature then says so.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -34,6 +35,8 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.registry import crypto
 from nx_engine.modules.registry.models import KeyRow, SignatureRow, StatementRow
 from nx_engine.modules.registry.ports import Clock, OpenSession
+
+_log = logging.getLogger(__name__)
 
 _KEYS_SCREEN = "/registry/keys"
 
@@ -136,6 +139,8 @@ class SignatureInfo:
     """``None`` while the user has not confirmed the key that the version came with."""
     signed_at: datetime | None = None
     reason: str | None = None
+    is_trusted: bool = False
+    """Its key is trusted, but this workspace could not sign yet. The user signs it by hand."""
 
     @property
     def fingerprint(self) -> str:
@@ -264,9 +269,16 @@ class Signer:
 
     def sign_own(self, version_id: str, *, reason: str, actor: sec.Actor | None = None) -> None:
         """For a version that was made in this workspace: after its run, or later by hand
-        when it was made before signatures existed."""
+        when it was made before signatures existed. Also for an import with a valid signature
+        of a trusted key, when the signing key was not there at the import."""
         with self._read() as session:
             version = self._load_version(session, version_id)
+            source = _trusted_source(session, version_id)
+        if version.origin is VersionOrigin.IMPORT and source is not None:
+            self._sign(
+                version_id, SignedBy.TRUSTED_KEY, source_key_id=source, reason=reason, actor=actor
+            )
+            return
         if version.origin is VersionOrigin.IMPORT:
             raise CannotSignError(
                 f"{version.name} came from outside, so it is not signed as your own work.",
@@ -276,7 +288,8 @@ class Signer:
 
     def receive(self, version_id: str, received: SignedStatement) -> None:
         """Keeps the signature that came with an import. When its key is trusted already,
-        the version can be loaded at once. Raises SignatureInvalidError."""
+        the version can be loaded at once, or after the user signs it when the signing key of
+        this workspace is not there now. Raises SignatureInvalidError."""
         with self._session() as session:
             version = self._load_version(session, version_id)
             check_received_files(version.base, version.files, received)
@@ -301,7 +314,9 @@ class Signer:
             )
             session.flush()
             trusted = _is_trusted(row)
-        if trusted:
+        if not trusted:
+            return
+        try:
             self._sign(
                 version_id,
                 SignedBy.TRUSTED_KEY,
@@ -309,6 +324,8 @@ class Signer:
                 reason="The import has a valid signature of a trusted key.",
                 actor=sec.THE_APP,
             )
+        except (SigningKeyMissingError, SecretStoreLockedError) as error:
+            _log.warning("The import %s is not signed yet: %s", version_id, error.code)
 
     def accept_import(
         self, version_id: str, *, reason: str, actor: sec.Actor | None = None
@@ -405,7 +422,12 @@ class Signer:
                     reason=row.reason,
                 )
             received = session.get(StatementRow, version_id)
-            return None if received is None else SignatureInfo(key_id=received.key_id)
+            if received is None:
+                return None
+            return SignatureInfo(
+                key_id=received.key_id,
+                is_trusted=_trusted_source(session, version_id) is not None,
+            )
 
     def is_received(self, version_id: str) -> bool:
         with self._read() as session:
@@ -475,6 +497,11 @@ class Signer:
 
     def _unsigned(self, session: Session, version: Version) -> LoadRefusedError:
         received = session.get(StatementRow, version.id)
+        if _trusted_source(session, version.id) is not None:
+            return SignatureMissingError(
+                f"{version.name} came with a valid signature, but it is not signed here yet.",
+                next_step="Open the version and sign it once.",
+            )
         if received is not None:
             name = crypto.fingerprint(received.key_id)
             return KeyNotTrustedError(
@@ -602,6 +629,13 @@ def _secret_name(key_id: str) -> str:
 def _own(session: Session, state: KeyState) -> list[KeyRow]:
     query = select(KeyRow).where(KeyRow.is_own.is_(True), KeyRow.state == state)
     return list(session.scalars(query))
+
+
+def _trusted_source(session: Session, version_id: str) -> str | None:
+    """The key that signed an import, when the user trusts it."""
+    received = session.get(StatementRow, version_id)
+    key = None if received is None else session.get(KeyRow, received.key_id)
+    return key.id if key is not None and _is_trusted(key) else None
 
 
 def _is_trusted(key: KeyRow) -> bool:

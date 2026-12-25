@@ -1,6 +1,6 @@
 /** The words and labels that more than one registry screen shows. */
 import type { Schemas } from '@nexgile/api-client';
-import { formatShare, StatusLabel, type Tone } from '@nexgile/ui';
+import { Card, formatShare, StatusLabel, type Tone } from '@nexgile/ui';
 
 export type Version = Schemas['VersionSummary'];
 export type VersionDetail = Schemas['VersionDetail'];
@@ -119,4 +119,27 @@ export function GateStateLabel({ gate }: { gate: Schemas['GateSummary'] }) {
     return <StatusLabel tone="warn">Allowed for a limited time</StatusLabel>;
   }
   return <StatusLabel tone="good">Approved</StatusLabel>;
+}
+
+/** The terms that travel with a model. Whoever passes the files on has to pass them on too. */
+export function Licences({ licences }: { licences: readonly Schemas['ListedLicence'][] }) {
+  return (
+    <Card title="Licences that travel with it">
+      {licences.length === 0 ? (
+        <p>The catalogue does not know the terms of the base model. Look them up before use.</p>
+      ) : (
+        <ul>
+          {licences.map((it) => (
+            <li key={it.applies_to}>
+              {it.applies_to}:{' '}
+              <a href={it.url} target="_blank" rel="noreferrer">
+                {it.name} {it.version}
+              </a>
+              . {it.summary}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import threading
 import zipfile
 from collections.abc import Sequence
@@ -41,6 +42,7 @@ from nx_engine.modules.registry import service as service_module
 from nx_engine.modules.registry.service import RegistryService
 from nx_engine.modules.registry.views import trace_csv
 
+from .test_exports import safetensors
 from .test_runs import SampleRuns
 
 V = "/api/v1/registry/versions"
@@ -63,7 +65,11 @@ def version(service: RegistryService) -> Version:
 def with_files(new: NewVersion) -> NewVersion:
     files = []
     for file in new.files:
-        content = f"{new.run_id}, {file.name}".encode()
+        content = f"{new.run_id}, {file.name}".encode().ljust(64)
+        if file.name.endswith(".safetensors"):
+            content = safetensors(content)
+        elif file.name.endswith(".json"):
+            content = json.dumps({"r": 16, "made_for": new.run_id}).encode()
         digest = artifacts.put(BytesIO(content), "weights")
         files.append(replace(file, digest=digest, size_bytes=len(content)))
     return replace(new, files=files)
@@ -346,11 +352,19 @@ def test_an_export_leaves_and_comes_back_through_the_api(
     assert (body["line_name"], body["number"]) == ("Sample: Claims triage", 1)
     assert body["key_state"] == "active"
     request = {"line_id": version.line_id, "note": "Back again."}
-    # The adapter of this test is not real, so the check of the files refuses it.
-    refused = client.post(f"{UPLOAD}/{body['id']}", json=request)
-    assert (refused.status_code, refused.json()["code"]) == (422, "registry.unsafe_file")
-    assert client.delete(f"{UPLOAD}/{body['id']}").status_code == 204
+    done = client.post(f"{UPLOAD}/{body['id']}", json=request)
+    assert done.status_code == 200, done.text
+    assert done.json()["needs_decision"] is False
+    assert [it["name"] for it in done.json()["datasets"]] == ["Sample: Claims questions, version 1"]
+    back = client.get(f"{V}/{done.json()['version_id']}").json()
+    assert (back["origin"], back["note"], back["status"]) == ("import", "Back again.", "candidate")
+    assert {f["name"]: f["digest"] for f in back["files"]} == {
+        f.name: f.digest for f in version.files
+    }
     assert client.get(f"{UPLOAD}/{body['id']}").status_code == 404
+    again = client.post(UPLOAD, files={"file": ("export.zip", answer.content)}).json()["id"]
+    assert client.delete(f"{UPLOAD}/{again}").status_code == 204
+    assert client.get(f"{UPLOAD}/{again}").status_code == 404
 
 
 def test_a_file_that_is_no_export_is_refused_and_not_kept(client: TestClient) -> None:
