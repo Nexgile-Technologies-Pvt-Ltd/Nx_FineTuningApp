@@ -211,6 +211,8 @@ class Gpu:
     shares_system_memory: bool = False
     """True on Apple Silicon and on GPUs inside the processor."""
     driver_version: str | None = None
+    compute_capability: str | None = None
+    """NVIDIA only, for example "8.9". It decides whether PyTorch still supports the GPU."""
     can_train: bool = False
     can_serve: bool = False
     problem: str | None = None
@@ -287,6 +289,10 @@ class ModelShape:
     key_value_heads: int | None = None
     intermediate_size: int | None = None
     vocabulary_size: int | None = None
+    head_size: int | None = None
+    """Left out, it is hidden_size ÷ attention_heads."""
+    ties_embeddings: bool | None = None
+    """True when the input and the output share one table."""
     architecture: str | None = None
     """As in the model's config.json. Unknown types get a careful estimate."""
 
