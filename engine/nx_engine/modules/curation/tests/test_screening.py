@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import threading
 from pathlib import Path
 
 import pytest
@@ -22,7 +21,7 @@ from nx_engine.modules.curation.privacy.rules import (
     UnsupportedLanguage,
     WordList,
 )
-from nx_engine.modules.curation.runs import Progress, RunKind, RunState
+from nx_engine.modules.curation.runs import RunKind
 from nx_engine.modules.curation.screening import (
     DocumentHeldError,
     PrivacyStatus,
@@ -41,9 +40,7 @@ def set_rules(service: CurationService, rules: PrivacyRules) -> None:
 
 
 def check_all(service: CurationService) -> dict[str, int]:
-    run = service.runs.wait(service.start_privacy_check(PROJECT).id)
-    assert run.state == RunState.SUCCEEDED, run.error
-    return dict(run.result)
+    return dict(service.runs.now(RunKind.PRIVACY, PROJECT).counts)
 
 
 def statuses(service: CurationService) -> dict[str, str]:
@@ -287,54 +284,3 @@ def test_changes_are_in_the_activity_log(service: CurationService, add: AddDocum
     assert "curation.privacy_rules_changed" in actions
     assert "curation.documents_checked" in actions
     assert "curation.document_released" in actions
-
-
-# ---- Runs -----------------------------------------------------------------------------
-
-
-def test_a_run_can_be_stopped_and_only_one_runs_at_a_time(service: CurationService) -> None:
-    go_on = threading.Event()
-
-    def work(progress: Progress) -> None:
-        progress.total = 3
-        progress.step()
-        progress.counts["held"] = 1
-        go_on.wait(10)
-        progress.step()
-
-    run = service.runs.start(RunKind.PRIVACY, PROJECT, work)
-    with pytest.raises(ConflictError):
-        service.runs.start(RunKind.PRIVACY, PROJECT, work)
-    service.runs.cancel(run.id)
-    go_on.set()
-    ended = service.runs.wait(run.id)
-    assert (ended.state, ended.done, ended.total) == ("cancelled", 2, 3)
-    assert ended.result == {"held": 1}
-    assert ended.finished_at is not None
-
-
-def test_a_run_that_the_app_did_not_finish_says_so(service: CurationService) -> None:
-    release = threading.Event()
-
-    def work(_: Progress) -> None:
-        release.wait(10)
-
-    run = service.runs.start(RunKind.PRIVACY, PROJECT, work)
-    restarted = CurationService()
-    ended = restarted.runs.get(run.id)
-    assert ended.state == RunState.FAILED
-    assert ended.error_next_step
-    release.set()
-    service.runs.wait(run.id)
-
-
-def test_a_failed_run_carries_a_reason(service: CurationService) -> None:
-    def fails(_: Progress) -> None:
-        raise ConflictError("The disk is full.", next_step="Free some space.")
-
-    ended = service.runs.wait(service.runs.start(RunKind.PRIVACY, PROJECT, fails).id)
-    assert (ended.state, ended.error, ended.error_next_step) == (
-        "failed",
-        "The disk is full.",
-        "Free some space.",
-    )

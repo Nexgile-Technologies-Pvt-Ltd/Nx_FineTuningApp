@@ -87,10 +87,9 @@ function InUse(props: {
     reload();
     setRound((now) => now + 1);
   }, [reload]);
-  const { run, problem, start, stop } = useRun(overview.run, refresh);
+  const { run, active, problem, start, tell } = useRun(overview.run, refresh);
   const { current } = overview;
   const usable = overview.documents + overview.to_cut;
-  const running = run?.state === 'running';
 
   return (
     <div className="nx-stack">
@@ -101,7 +100,7 @@ function InUse(props: {
             <Button
               variant={overview.to_cut > 0 ? 'primary' : 'secondary'}
               icon="refresh"
-              busy={running}
+              busy={active}
               onClick={() =>
                 void start(() =>
                   unwrap(
@@ -121,7 +120,7 @@ function InUse(props: {
           run={run}
           problem={problem}
           label="Cutting documents"
-          onStop={() => void stop()}
+          onTell={(what) => void tell(what)}
         />
         {current ? (
           <>
@@ -163,7 +162,7 @@ function InUse(props: {
           key={JSON.stringify(overview.settings)}
           projectId={projectId}
           overview={overview}
-          running={running}
+          running={active}
           start={start}
         />
       )}

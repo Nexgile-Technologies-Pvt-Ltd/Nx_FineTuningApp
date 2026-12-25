@@ -16,7 +16,7 @@ from .categories import Categories
 from .chunks import Chunks
 from .classification import Classification
 from .duplicates import Duplicates
-from .models import AssignmentRow, RunRow
+from .models import AssignmentRow
 from .runs import RunKind, Runs
 from .samples import Samples
 from .screening import CleanDocument, DocumentHeldError, Screening
@@ -31,13 +31,21 @@ def create() -> CurationService:
 
 class CurationService:
     def __init__(self) -> None:
-        self.runs = Runs()
         self.screening = Screening()
         self.samples = Samples(self.screening)
         self.categories = Categories()
         self.classification = Classification(self.screening, self.categories)
         self.duplicates = Duplicates(self.screening, self.classification)
         self.chunks = Chunks(self.screening, self.categories, self.classification, self.duplicates)
+        self.runs = Runs(
+            {
+                RunKind.PRIVACY: self.screening.check_all,
+                RunKind.CLASSIFY: self.classification.run,
+                RunKind.SUGGEST: self.classification.suggest,
+                RunKind.DUPLICATES: self.duplicates.find,
+                RunKind.CHUNKS: self.chunks.cut_all,
+            }
+        )
 
     # ---- What other modules may use, see `contracts/curation.py` -----------------------
 
@@ -55,48 +63,6 @@ class CurationService:
 
     def record_use(self, use: DatasetUse) -> None:
         self.chunks.record_use(use)
-
-    # ---- Slow work ---------------------------------------------------------------------
-
-    def start_privacy_check(self, project_id: str) -> RunRow:
-        """Look for personal data in every document that was not checked with these rules."""
-        return self.runs.start(
-            RunKind.PRIVACY,
-            project_id,
-            lambda progress: self.screening.check_all(project_id, progress),
-        )
-
-    def start_classification(self, project_id: str) -> RunRow:
-        """Sort every document that no person has sorted."""
-        return self.runs.start(
-            RunKind.CLASSIFY,
-            project_id,
-            lambda progress: self.classification.run(project_id, progress),
-        )
-
-    def start_suggestions(self, project_id: str) -> RunRow:
-        """Ask the model for a list of categories."""
-        return self.runs.start(
-            RunKind.SUGGEST,
-            project_id,
-            lambda progress: self.classification.suggest(project_id, progress),
-        )
-
-    def start_duplicates(self, project_id: str) -> RunRow:
-        """Look for copies. This removes nothing."""
-        return self.runs.start(
-            RunKind.DUPLICATES,
-            project_id,
-            lambda progress: self.duplicates.find(project_id, progress),
-        )
-
-    def start_chunks(self, project_id: str) -> RunRow:
-        """Cut every document that may be used and has no chunks with these settings yet."""
-        return self.runs.start(
-            RunKind.CHUNKS,
-            project_id,
-            lambda progress: self.chunks.cut_all(project_id, progress),
-        )
 
     # ---- Views -------------------------------------------------------------------------
 

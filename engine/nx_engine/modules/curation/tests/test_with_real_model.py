@@ -36,7 +36,7 @@ from nx_engine.modules.curation.categories import NewCategory
 from nx_engine.modules.curation.classification import ClassifySettings
 from nx_engine.modules.curation.duplicates import DuplicateSettings
 from nx_engine.modules.curation.models import VectorRow
-from nx_engine.modules.curation.runs import RunState
+from nx_engine.modules.curation.runs import RunKind
 from nx_engine.modules.curation.service import CurationService
 
 from .conftest import PROJECT
@@ -95,13 +95,12 @@ def test_hit_rate(client: TestClient, service: CurationService, sources: FakeSou
 
     service.classification.save_settings(PROJECT, ClassifySettings(MODEL, 0.7))
     started = time.monotonic()
-    run = service.runs.wait(service.start_classification(PROJECT).id, seconds=3600)
-    assert run.state == RunState.SUCCEEDED, run.error
+    run = service.runs.now(RunKind.CLASSIFY, PROJECT)
     seconds = time.monotonic() - started
 
     page = service.classification.documents(PROJECT, PageRequest(limit=200))
     rows = {row.document_id: row for row in page.items}
-    print(f"\n{NAME}: {len(rows)} documents in {seconds:.0f} s, {run.result}")
+    print(f"\n{NAME}: {len(rows)} documents in {seconds:.0f} s, {run.counts}")
     for name in [*ids, None]:
         here = [key for key, item in truth.items() if item["category"] == name]
         said = [key for key, row in rows.items() if row.first_category_id == ids.get(name or "")]
@@ -135,8 +134,7 @@ def test_planted_copies(client: TestClient, service: CurationService, sources: F
         for pair in json.loads((COPIES / "pairs.json").read_text("utf-8"))
     }
     service.duplicates.save_settings(PROJECT, DuplicateSettings(across_languages=True))
-    run = service.runs.wait(service.start_duplicates(PROJECT).id, seconds=600)
-    assert run.state == RunState.SUCCEEDED, run.error
+    service.runs.now(RunKind.DUPLICATES, PROJECT)
     report = service.duplicates.report(PROJECT)
     assert report is not None and report.meaning_skipped is None, report
     print(f"\n{len(documents)} documents, {report}")

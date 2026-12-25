@@ -7,10 +7,9 @@ from typing import Any, cast
 from pydantic import Field
 
 from nx_engine.contracts.curation import Curation
-from nx_engine.core import registry
+from nx_engine.core import jobs, registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
-from .models import RunRow
 from .service import CurationService
 
 
@@ -30,33 +29,37 @@ class CurationProject(ContractModel):
 
 
 class CurationRun(ContractModel):
-    """A piece of slow work, such as checking all documents."""
+    """A piece of slow work, such as checking all documents. It is a job of `/api/v1/core/jobs`.
+
+    Pause it, go on with it or cancel it there, with the same ID.
+    """
 
     id: Id
     project_id: str
     kind: str
-    state: str
-    """`running`, `succeeded`, `failed` or `cancelled`."""
+    state: jobs.JobState
     done: int
     total: int
     result: dict[str, int]
+    """Counts for the user, such as how many documents are on hold. Empty until it has ended well."""
     error: str | None
     error_next_step: str | None
-    started_at: UtcDatetime
+    created_at: UtcDatetime
     finished_at: UtcDatetime | None
 
 
-def run_info(row: RunRow) -> CurationRun:
+def run_info(job: jobs.Job) -> CurationRun:
+    done = job.state is jobs.JobState.SUCCEEDED
     return CurationRun(
-        id=row.id,
-        project_id=row.project_id,
-        kind=row.kind,
-        state=row.state,
-        done=row.done,
-        total=row.total,
-        result=row.result,
-        error=row.error,
-        error_next_step=row.error_next_step,
-        started_at=row.started_at,
-        finished_at=row.finished_at,
+        id=job.id,
+        project_id=job.project_id or "",
+        kind=job.kind.removeprefix("curation."),
+        state=job.state,
+        done=job.done or 0,
+        total=job.total or 0,
+        result=job.result if done else {},
+        error=job.reason,
+        error_next_step=job.next_step,
+        created_at=job.created_at,
+        finished_at=job.finished_at,
     )

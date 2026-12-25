@@ -409,7 +409,7 @@ function Suggested(props: {
 }) {
   const { projectId, overview, suggestions, reload } = props;
   const refresh = useCallback(() => reload(), [reload]);
-  const { run, problem, start, stop } = useRun(overview.suggestion_run, refresh);
+  const { run, active, problem, start, tell } = useRun(overview.suggestion_run, refresh);
   const known = new Set(overview.categories.map((row) => row.name.toLowerCase()));
   const open = (rows: NewCategory[]) => rows.filter((row) => !known.has(row.name.toLowerCase()));
   const folders = open(suggestions.from_folders);
@@ -420,7 +420,7 @@ function Suggested(props: {
       actions={
         <Button
           icon="search"
-          busy={run?.state === 'running'}
+          busy={active}
           blockedReason={overview.settings.model_id ? null : 'Choose a model below first.'}
           onClick={() =>
             void start(() =>
@@ -440,7 +440,7 @@ function Suggested(props: {
         run={run}
         problem={problem}
         label="Reading a sample of the documents"
-        onStop={() => void stop()}
+        onTell={(what) => void tell(what)}
       />
       {folders.length + model.length === 0 && (
         <EmptyState title="There is no suggestion">

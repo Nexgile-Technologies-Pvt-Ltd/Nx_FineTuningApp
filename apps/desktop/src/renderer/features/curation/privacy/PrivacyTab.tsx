@@ -71,8 +71,7 @@ function Overview(props: {
     reload();
     setRound((now) => now + 1);
   }, [reload]);
-  const { run, problem, start, stop } = useRun(summary.run, refresh);
-  const running = run?.state === 'running';
+  const { run, active, problem, start, tell } = useRun(summary.run, refresh);
   const check = () =>
     start(() =>
       unwrap(engine.POST('/api/v1/curation/privacy/checks', { body: { project_id: projectId } })),
@@ -87,7 +86,7 @@ function Overview(props: {
           <>
             <Link to={pathTo('/privacy/rules', projectId)}>Rules</Link>
             <Link to={pathTo('/privacy/sample', projectId)}>Sample check</Link>
-            <Button variant="primary" icon="search" busy={running} onClick={() => void check()}>
+            <Button variant="primary" icon="search" busy={active} onClick={() => void check()}>
               {checked === 0 ? 'Check all documents' : 'Check new documents'}
             </Button>
           </>
@@ -97,7 +96,7 @@ function Overview(props: {
           run={run}
           problem={problem}
           label="Looking for personal data and secrets"
-          onStop={() => void stop()}
+          onTell={(what) => void tell(what)}
         />
         {checked === 0 ? (
           <EmptyState title="No document was checked yet">

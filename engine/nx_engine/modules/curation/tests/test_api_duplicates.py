@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.sources import DocumentState
-from nx_engine.core import registry
+from nx_engine.core import jobs, registry
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.curation.service import CurationService
 
@@ -29,7 +29,7 @@ def test_from_the_preview_to_the_undo(
     start = ok(client.get(URL, params=HERE))
     assert (start["report"], start["run"], start["groups"]) == (None, None, 0)
     run = ok(client.post(f"{URL}/runs", json=HERE), 202)
-    service.runs.wait(run["id"])
+    jobs.wait(run["id"])
 
     overview = ok(client.get(URL, params=HERE))
     assert (overview["groups"], overview["suggested"], overview["look"]) == (2, 1, 1)
@@ -84,7 +84,7 @@ def test_limits_and_template_parts(
     registry.current().provide(Llm, NoEmbeddings())
     for number in range(5):
         add(f"{number}.pdf", words(9, 300), words(20 + number, 15))
-    service.runs.wait(ok(client.post(f"{URL}/runs", json=HERE), 202)["id"])
+    jobs.wait(ok(client.post(f"{URL}/runs", json=HERE), 202)["id"])
     overview = ok(client.get(URL, params=HERE))
     assert [(e["limit"], e["copies"]) for e in overview["near_effects"]][-1] == (1.0, 0)
     limits = {**overview["limits"], "near": 1.0}

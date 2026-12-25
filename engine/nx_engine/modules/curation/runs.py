@@ -1,30 +1,24 @@
-"""Slow work in the background, with progress, cancel and a clear end.
+"""Slow work, such as checking all documents, as jobs of `core.jobs`.
 
-`core.jobs` (#28) will take this over. Until then one thread does the work inside the
-engine. What a run has finished is saved step by step, so a run that stopped can simply
-be started again.
+Every step of this work needs the database, and a job runs in a process without one (see
+`docs/decisions/E01.6.md`). So the job calls `do_work` in the engine, asks how far it is,
+and tells it to stop. Finished documents are saved one after the other and never done
+twice, so a job can be paused and goes on after a restart.
 """
 
 from __future__ import annotations
 
-import logging
 import threading
-import time
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import timedelta
 from enum import StrEnum
+from typing import Any, cast
 
-import sqlalchemy as sa
-
-from nx_engine.core import db
+from nx_engine.core import jobs, registry
 from nx_engine.core.errors import ConflictError, NotFoundError
-from nx_engine.core.ids import new_id
-from nx_engine.core.types import utc_now
-
-from .models import RunRow
-
-log = logging.getLogger(__name__)
+from nx_engine.core.types import PageRequest
 
 
 class RunKind(StrEnum):
@@ -39,28 +33,39 @@ class RunKind(StrEnum):
     #: Cut documents into chunks.
     CHUNKS = "chunks"
 
+    @property
+    def job(self) -> str:
+        """The kind of the job that does it."""
+        return f"curation.{self}"
 
-class RunState(StrEnum):
-    RUNNING = "running"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
+
+#: What the list of jobs calls each kind, and the tab that shows it.
+TITLES: Mapping[RunKind, tuple[str, str]] = {
+    RunKind.PRIVACY: ("Check documents for personal data", "privacy"),
+    RunKind.CLASSIFY: ("Sort documents into categories", "categories"),
+    RunKind.SUGGEST: ("Suggest a list of categories", "categories"),
+    RunKind.DUPLICATES: ("Look for duplicates", "duplicates"),
+    RunKind.CHUNKS: ("Cut documents into chunks", "chunks"),
+}
+
+LOOK_EVERY = 0.3
+"""Seconds between two looks at the work."""
 
 
 class Cancelled(Exception):
     """The user stopped the run."""
 
 
-@dataclass
 class Progress:
     """Handed to the work, so that it can report and stop."""
 
-    done: int = 0
-    total: int = 0
-    #: What to tell the user at the end, such as how many documents are on hold.
-    counts: Counter[str] = field(default_factory=Counter)
-    _stop: threading.Event = field(default_factory=threading.Event)
-    _on_stop: list[Callable[[], None]] = field(default_factory=list)
+    def __init__(self) -> None:
+        self.done = 0
+        self.total = 0
+        #: What to tell the user at the end, such as how many documents are on hold.
+        self.counts: Counter[str] = Counter()
+        self._stop = threading.Event()
+        self._on_stop: list[Callable[[], None]] = []
 
     def step(self, count: int = 1) -> None:
         """Count finished work. Raises `Cancelled` when the user stopped the run."""
@@ -68,7 +73,7 @@ class Progress:
         self.check()
 
     def check(self) -> None:
-        if self._stop.is_set():
+        if self._stop.is_set() or jobs.asked_to_stop():
             raise Cancelled
 
     def on_stop(self, callback: Callable[[], None]) -> None:
@@ -76,142 +81,134 @@ class Progress:
         self._on_stop.append(callback)
 
     def stop(self) -> None:
-        self._stop.set()
-        for callback in self._on_stop:
-            callback()
+        if not self._stop.is_set():
+            self._stop.set()
+            for callback in self._on_stop:
+                callback()
 
 
-type Work = Callable[[Progress], None]
+type Work = Callable[[str, Progress], None]
+"""Does the work for one project."""
 
 
 class Runs:
-    """Starts, watches and stops runs. Each kind runs once at a time in a project."""
+    """Starts and finds runs. Each kind runs once at a time in a project."""
 
-    def __init__(self) -> None:
+    def __init__(self, work: Mapping[RunKind, Work]) -> None:
+        self.work = dict(work)
         self._live: dict[str, Progress] = {}
-        self._threads: dict[str, threading.Thread] = {}
-        self._lock = threading.Lock()
+        self._starting = threading.Lock()
+        self._busy = {kind: threading.Lock() for kind in RunKind}
 
-    def start(self, kind: RunKind, project_id: str, work: Work) -> RunRow:
-        with self._lock:
-            running = self.latest(kind, project_id)
-            if running is not None and running.state == RunState.RUNNING:
+    def start(self, kind: RunKind, project_id: str) -> jobs.Job:
+        with self._starting:
+            latest = self.latest(kind, project_id)
+            if latest is not None and latest.state in jobs.ACTIVE:
                 raise ConflictError(
                     "This work is already running.",
                     next_step="Wait until it ends, or stop it first.",
                     code="curation.run_busy",
                 )
-            row = RunRow(
-                id=new_id(),
-                project_id=project_id,
-                kind=kind,
-                state=RunState.RUNNING,
-                done=0,
-                total=0,
-                result={},
-                error=None,
-                error_next_step=None,
-                started_at=utc_now(),
-                finished_at=None,
-            )
-            progress = Progress()
-            self._live[row.id] = progress
-            try:
-                with db.session() as session:
-                    session.add(row)
-            except BaseException:
-                del self._live[row.id]
-                raise
-            thread = threading.Thread(
-                target=self._run,
-                args=(row.id, work, progress),
-                name=f"curation-{kind}",
-                daemon=True,
-            )
-            self._threads[row.id] = thread
-            thread.start()
-        return row
+            path = f"/curation?tab={TITLES[kind][1]}&project={project_id}"
+            job_id = jobs.submit(kind.job, {"kind": kind}, project_id, screen_path=path)
+        return jobs.get(job_id)
 
-    def get(self, run_id: str) -> RunRow:
-        with db.read_session() as session:
-            row = session.get(RunRow, run_id)
-        if row is None:
+    def get(self, run_id: str) -> jobs.Job:
+        job = jobs.get(run_id)
+        if not job.kind.startswith("curation."):
             raise NotFoundError(
                 "This run is not known.", next_step="Start it again.", code="curation.run_not_found"
             )
-        return self._now(row)
+        return job
 
-    def latest(self, kind: RunKind, project_id: str) -> RunRow | None:
-        query = (
-            sa.select(RunRow)
-            .where(RunRow.project_id == project_id, RunRow.kind == kind)
-            .order_by(RunRow.id.desc())
-            .limit(1)
-        )
-        with db.read_session() as session:
-            row = session.scalar(query)
-        return None if row is None else self._now(row)
+    def latest(self, kind: RunKind, project_id: str) -> jobs.Job | None:
+        found = jobs.find(PageRequest(limit=1), project_id=project_id, kind=kind.job)
+        return next(iter(found.items), None)
 
-    def cancel(self, run_id: str) -> RunRow:
+    def now(self, kind: RunKind, project_id: str, run_id: str = "") -> Progress:
+        """Do the work here and now. Raises `Cancelled` when somebody stopped it."""
+        progress = Progress()
+        self._live[run_id] = progress
+        try:
+            # After a stop by force, the last step of the run before may take a moment longer.
+            with self._busy[kind]:
+                progress.check()
+                self.work[kind](project_id, progress)
+        finally:
+            self._live.pop(run_id, None)
+        return progress
+
+    def how_far(self, run_id: str) -> tuple[int, int]:
+        progress = self._live.get(run_id)
+        return (0, 0) if progress is None else (progress.done, progress.total)
+
+    def stop(self, run_id: str) -> None:
         """Stop after the document that is being worked on. Finished work stays."""
         progress = self._live.get(run_id)
         if progress is not None:
             progress.stop()
-        return self.get(run_id)
 
-    def wait(self, run_id: str, seconds: float = 30) -> RunRow:
-        """Wait for the end. For tests, and for work that builds on a run."""
-        thread = self._threads.get(run_id)
-        if thread is not None:
-            thread.join(seconds)
-        return self.get(run_id)
 
-    def _now(self, row: RunRow) -> RunRow:
-        """The row with the progress of this moment."""
-        if row.state != RunState.RUNNING:
-            return row
-        progress = self._live.get(row.id)
-        if progress is not None:
-            row.done, row.total = progress.done, progress.total
-            return row
-        # The engine ended while it ran. Read it again, in case it ended just now.
-        with db.session() as session:
-            stored = session.get_one(RunRow, row.id)
-            if stored.state == RunState.RUNNING:
-                stored.state = RunState.FAILED
-                stored.error = "The app was closed before this work was finished."
-                stored.error_next_step = "Start it again. Finished documents are not done twice."
-                stored.finished_at = utc_now()
-        return stored
+# ---- In the engine ---------------------------------------------------------------------
 
-    def _run(self, run_id: str, work: Work, progress: Progress) -> None:
-        state, error, next_step = RunState.SUCCEEDED, None, None
-        began = time.monotonic()
-        try:
-            work(progress)
-        except Cancelled:
-            state = RunState.CANCELLED
-        except Exception as problem:
-            state = RunState.FAILED
-            error = getattr(problem, "detail", None)
-            next_step = getattr(problem, "next_step", None)
-            if error is None:
-                log.exception("The run %s failed", run_id)
-                error = "Something unexpected went wrong."
-                next_step = "Start it again. If it fails again, look at the log."
-        try:
-            with db.session() as session:
-                row = session.get_one(RunRow, run_id)
-                row.state, row.error, row.error_next_step = state, error, next_step
-                row.done, row.total, row.result = (
-                    progress.done,
-                    progress.total,
-                    dict(progress.counts),
-                )
-                row.finished_at = utc_now()
-        except Exception:
-            log.exception("The end of the run %s could not be saved", run_id)
-        finally:
-            self._live.pop(run_id, None)
-            self._threads.pop(run_id, None)
-        log.info("Run %s: %s after %.1f s", run_id, state, time.monotonic() - began)
+
+def _runs() -> Runs:
+    from nx_engine.contracts.curation import Curation
+
+    from .service import CurationService
+
+    return cast(CurationService, registry.get(Curation)).runs
+
+
+def do_work(run_id: str, kind: str, project_id: str) -> tuple[int, int, dict[str, int]] | None:
+    """Returns how much was done and what to tell the user, or None when somebody stopped it."""
+    try:
+        progress = _runs().now(RunKind(kind), project_id, run_id)
+    except Cancelled:
+        return None
+    return progress.done, progress.total, dict(progress.counts)
+
+
+def how_far(run_id: str) -> tuple[int, int]:
+    return _runs().how_far(run_id)
+
+
+def stop_work(run_id: str) -> None:
+    _runs().stop(run_id)
+
+
+def _ended(job: jobs.Job) -> None:
+    # Also when the process of the job was ended by force and could not say so itself.
+    stop_work(job.id)
+
+
+# ---- In the process of the job ---------------------------------------------------------
+
+
+def follow(job: jobs.Running, payload: dict[str, Any]) -> dict[str, int]:
+    """Let the engine do the work, and say how far it is."""
+    assert job.project_id
+    while True:
+        with ThreadPoolExecutor(1) as helper:
+            work = helper.submit(job.in_engine, do_work, job.id, payload["kind"], job.project_id)
+            try:
+                while not wait([work], LOOK_EVERY).done:
+                    if job.stopping:
+                        job.in_engine(stop_work, job.id)
+                    else:
+                        job.progress(*job.in_engine(how_far, job.id))
+            finally:  # a cancelled job leaves the loop at its next call
+                job.in_engine(stop_work, job.id)
+        result = work.result()
+        if result is not None:
+            done, total, counts = result
+            job.progress(done, total)
+            return counts
+        # The job ends here, or goes on when the user has changed their mind.
+        job.save(None)
+
+
+for _kind, (_title, _) in TITLES.items():
+    jobs.handler(
+        _kind.job, title=_title, resumable=True, time_limit=timedelta(days=7), on_end=_ended
+    )(follow)

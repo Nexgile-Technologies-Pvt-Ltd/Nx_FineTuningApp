@@ -21,26 +21,6 @@ class Base(DeclarativeBase):
     type_annotation_map = db.TYPES
 
 
-class RunRow(Base):
-    """One piece of slow work, such as checking all documents of a project."""
-
-    __tablename__ = "curation_runs"
-    __table_args__ = (sa.Index(None, "project_id", "kind"),)
-
-    id: Mapped[str] = mapped_column(primary_key=True)
-    project_id: Mapped[str]
-    kind: Mapped[str]
-    state: Mapped[str]
-    done: Mapped[int] = mapped_column(default=0)
-    total: Mapped[int] = mapped_column(default=0)
-    #: Counts for the user, such as how many documents are on hold.
-    result: Mapped[dict[str, Any]] = mapped_column(sa.JSON, default=dict)
-    error: Mapped[str | None]
-    error_next_step: Mapped[str | None]
-    started_at: Mapped[datetime]
-    finished_at: Mapped[datetime | None]
-
-
 class PrivacyRulesRow(Base):
     """One version of the privacy rules of a project. Rows never change."""
 

@@ -3,6 +3,7 @@ import { type Schemas, unwrap } from '@nexgile/api-client';
 import { type Page, type Problem, toProblem } from '@nexgile/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { engine } from '../../app/engine';
+import { listen, MISSED } from '../../app/live';
 
 export type Run = Schemas['CurationRun'];
 
@@ -14,12 +15,12 @@ export async function asPage<Row>(
   return { items, nextCursor: next_cursor ?? null };
 }
 
-const POLL_MS = 1000;
+/** Not over yet: it works, waits for its turn, or is paused. */
+export function isActive(run: Run | null): run is Run {
+  return run !== null && ['queued', 'running', 'paused'].includes(run.state);
+}
 
-/**
- * Follows a piece of slow work until it ends, then calls `onEnd` once. The engine will
- * send events later (#28). Until then this asks once a second while something runs.
- */
+/** Follows a piece of slow work through the events of its job, and calls `onEnd` when it ends. */
 export function useRun(known: Run | null | undefined, onEnd: () => void) {
   const [run, setRun] = useState<Run | null>(known ?? null);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -28,38 +29,55 @@ export function useRun(known: Run | null | undefined, onEnd: () => void) {
 
   useEffect(() => setRun(known ?? null), [known]);
 
-  const running = run?.state === 'running' ? run.id : null;
+  const id = run?.id ?? null;
+  const active = isActive(run);
+  const wasActive = useRef(active);
   useEffect(() => {
-    if (running === null) return undefined;
+    if (wasActive.current && !active) end.current();
+    wasActive.current = active;
+  }, [active]);
+
+  useEffect(() => {
+    if (id === null) return undefined;
     const controller = new AbortController();
-    let timer = 0;
+    let asking = false;
+    let again = false;
     const ask = async () => {
+      if (asking) {
+        again = true;
+        return;
+      }
+      asking = true;
       try {
         const now = await unwrap(
           engine.GET('/api/v1/curation/runs/{run_id}', {
-            params: { path: { run_id: running } },
+            params: { path: { run_id: id } },
             signal: controller.signal,
           }),
         );
         if (controller.signal.aborted) return;
         setRun(now);
         setProblem(null);
-        if (now.state !== 'running') {
-          end.current();
-          return;
-        }
       } catch (error) {
-        if (controller.signal.aborted) return;
-        setProblem(toProblem(error));
+        if (!controller.signal.aborted) setProblem(toProblem(error));
+      } finally {
+        asking = false;
+        if (again && !controller.signal.aborted) {
+          again = false;
+          void ask();
+        }
       }
-      timer = window.setTimeout(ask, POLL_MS);
     };
-    timer = window.setTimeout(ask, POLL_MS);
+    const stopListening = listen(['jobs'], ({ topic, data }) => {
+      if (topic === MISSED || data.id === id) void ask();
+    });
+    // It may have ended before this screen began to listen.
+    if (active) void ask();
     return () => {
       controller.abort();
-      window.clearTimeout(timer);
+      stopListening();
     };
-  }, [running]);
+  }, [id, active]);
 
   const start = useCallback(async (begin: () => Promise<Run>) => {
     setProblem(null);
@@ -70,18 +88,22 @@ export function useRun(known: Run | null | undefined, onEnd: () => void) {
     }
   }, []);
 
-  const stop = useCallback(async () => {
-    if (running === null) return;
-    try {
-      await unwrap(
-        engine.POST('/api/v1/curation/runs/{run_id}/cancel', {
-          params: { path: { run_id: running } },
-        }),
-      );
-    } catch (error) {
-      setProblem(toProblem(error));
-    }
-  }, [running]);
+  const tell = useCallback(
+    async (what: 'cancel' | 'resume') => {
+      if (id === null) return;
+      const job = { params: { path: { job_id: id } } };
+      try {
+        await unwrap(
+          what === 'cancel'
+            ? engine.POST('/api/v1/core/jobs/{job_id}/cancel', job)
+            : engine.POST('/api/v1/core/jobs/{job_id}/resume', job),
+        );
+      } catch (error) {
+        setProblem(toProblem(error));
+      }
+    },
+    [id],
+  );
 
-  return { run, problem, start, stop };
+  return { run, active, problem, start, tell };
 }

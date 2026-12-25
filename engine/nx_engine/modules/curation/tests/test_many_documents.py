@@ -24,7 +24,7 @@ from nx_engine.core import registry
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.sources import FakeSources, Line
 from nx_engine.modules.curation.categories import NewCategory
-from nx_engine.modules.curation.runs import RunState
+from nx_engine.modules.curation.runs import RunKind
 from nx_engine.modules.curation.service import CurationService
 
 from .conftest import PROJECT
@@ -88,13 +88,12 @@ def test_time_and_completeness(service: CurationService) -> None:
 
     # The check for personal data comes before every other step, and has a time of its own.
     started = time.monotonic()
-    service.runs.wait(service.start_privacy_check(PROJECT).id, seconds=3600)
+    service.runs.now(RunKind.PRIVACY, PROJECT)
     print(f"\n{COUNT:,} documents checked for personal data in {time.monotonic() - started:.0f} s")
 
     started = time.monotonic()
-    run = service.runs.wait(service.start_duplicates(PROJECT).id, seconds=3600)
+    run = service.runs.now(RunKind.DUPLICATES, PROJECT)
     seconds = time.monotonic() - started
-    assert run.state == RunState.SUCCEEDED, run.error
     totals = service.duplicates.totals(PROJECT)
     report = service.duplicates.report(PROJECT)
     assert report is not None
@@ -111,13 +110,12 @@ def test_time_and_completeness(service: CurationService) -> None:
     (category,) = service.categories.add(PROJECT, [NewCategory("Everything")])
     service.categories.set_folder_rules(PROJECT, [("", category.id)])
     started = time.monotonic()
-    service.runs.wait(service.start_classification(PROJECT).id, seconds=3600)
+    service.runs.now(RunKind.CLASSIFY, PROJECT)
     print(f"Sorted by a folder rule in {time.monotonic() - started:.0f} s")
     for again in ("Cut", "Nothing new to cut"):
         started = time.monotonic()
-        run = service.runs.wait(service.start_chunks(PROJECT).id, seconds=3600)
-        assert run.state == RunState.SUCCEEDED, run.error
-        print(f"{again}: {run.result['chunks']:,} chunks in {time.monotonic() - started:.0f} s")
+        run = service.runs.now(RunKind.CHUNKS, PROJECT)
+        print(f"{again}: {run.counts['chunks']:,} chunks in {time.monotonic() - started:.0f} s")
     started = time.monotonic()
     state = service.chunks.state(PROJECT)
     assert (state.documents, state.to_cut) == (COUNT - copies, 0)

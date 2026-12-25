@@ -261,13 +261,13 @@ def start_chunks(body: ChunkRunStart) -> CurationRun:
     """Cut every document that has no chunks with these settings yet."""
     here = service()
     here.chunks.save_settings(body.project_id, read_settings(body.settings.model_dump()))
-    return run_info(here.start_chunks(body.project_id))
+    return run_info(here.runs.start(RunKind.CHUNKS, body.project_id))
 
 
 @router.post("/runs/repeat", status_code=202, openapi_extra=logs("curation.chunks_cut"))
 def repeat_chunks(body: CurationProject) -> CurationRun:
     """Bring the set in use up to date, with the settings that it has."""
-    return run_info(service().start_chunks(body.project_id))
+    return run_info(service().runs.start(RunKind.CHUNKS, body.project_id))
 
 
 @router.get("/items")

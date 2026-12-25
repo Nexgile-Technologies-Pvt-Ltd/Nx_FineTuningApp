@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.llm import Llm
-from nx_engine.core import registry
+from nx_engine.core import jobs, registry
 from nx_engine.fakes.catalogue import OPEN_TEACHER_ID, FakeCatalogue
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.modules.curation.service import CurationService
@@ -48,7 +48,7 @@ def test_from_an_empty_list_to_a_hit_rate(
         assert ok(client.put(f"{URL}/labels/{label['id']}", json=body))["labelled_at"]
 
     run = ok(client.post(f"{URL}/classification/runs", json=HERE), 202)
-    service.runs.wait(run["id"])
+    jobs.wait(run["id"])
     assert ok(client.get(f"{URL}/runs/{run['id']}"))["state"] == "succeeded"
 
     report = ok(client.get(f"{URL}/labels/quality", params=HERE))
@@ -125,6 +125,6 @@ def test_suggestions(client: TestClient, service: CurationService, add: AddDocum
         "from_model": [],
     }
     run = ok(client.post(f"{URL}/categories/suggestions", json=HERE), 202)
-    service.runs.wait(run["id"])
+    jobs.wait(run["id"])
     failed = ok(client.get(f"{URL}/runs/{run['id']}"))
     assert failed["state"] == "failed" and "No model is chosen" in failed["error"]

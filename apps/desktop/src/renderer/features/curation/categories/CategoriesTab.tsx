@@ -66,7 +66,7 @@ function Sorted(props: {
     reload();
     setRound((now) => now + 1);
   }, [reload]);
-  const { run, problem, start, stop } = useRun(overview.run, refresh);
+  const { run, active, problem, start, tell } = useRun(overview.run, refresh);
   const { categories, settings } = overview;
   const waiting = overview.review.reduce((sum, row) => sum + row.documents, 0);
   const total = overview.assigned + waiting;
@@ -93,7 +93,7 @@ function Sorted(props: {
             <Button
               variant="primary"
               icon="play"
-              busy={run?.state === 'running'}
+              busy={active}
               onClick={() =>
                 void start(() =>
                   unwrap(
@@ -113,7 +113,7 @@ function Sorted(props: {
           run={run}
           problem={problem}
           label="Sorting documents into categories"
-          onStop={() => void stop()}
+          onTell={(what) => void tell(what)}
         />
         {settings.model_id === null && (
           <Notice

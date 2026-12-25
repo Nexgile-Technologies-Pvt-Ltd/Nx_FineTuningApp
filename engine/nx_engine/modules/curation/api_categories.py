@@ -358,7 +358,7 @@ def get_suggestions(project_id: ProjectId) -> CategorySuggestions:
 )
 def start_suggestions(body: CurationProject) -> CurationRun:
     """Ask the model for categories, from a sample of the documents."""
-    return run_info(service().start_suggestions(body.project_id))
+    return run_info(service().runs.start(RunKind.SUGGEST, body.project_id))
 
 
 # Sort documents
@@ -393,7 +393,7 @@ def change_classification_settings(body: ClassificationSettingsChange) -> Classi
 )
 def start_classification(body: CurationProject) -> CurationRun:
     """Sort every document that no person has sorted."""
-    return run_info(service().start_classification(body.project_id))
+    return run_info(service().runs.start(RunKind.CLASSIFY, body.project_id))
 
 
 @router.get("/assignments")

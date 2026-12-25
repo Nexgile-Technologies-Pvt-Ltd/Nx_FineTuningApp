@@ -317,7 +317,7 @@ def try_rule(body: PrivacyPatternTrial) -> PrivacyPatternResult:
 @router.post("/checks", status_code=202)
 def start_check(body: CurationProject) -> CurationRun:
     """Look for personal data in every document that has no result yet."""
-    return run_info(service().start_privacy_check(body.project_id))
+    return run_info(service().runs.start(RunKind.PRIVACY, body.project_id))
 
 
 @router.get("/summary")

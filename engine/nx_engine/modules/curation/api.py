@@ -20,9 +20,3 @@ router.include_router(api_chunks.router, prefix="/chunks")
 def get_run(run_id: Id) -> CurationRun:
     """How far a piece of slow work is."""
     return run_info(service().runs.get(run_id))
-
-
-@router.post("/runs/{run_id}/cancel")
-def cancel_run(run_id: Id) -> CurationRun:
-    """Stop a piece of slow work. What is finished stays."""
-    return run_info(service().runs.cancel(run_id))

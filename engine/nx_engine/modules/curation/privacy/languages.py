@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 
 #: Languages with word lists for names, addresses, dates of birth and passwords.
@@ -18,6 +18,12 @@ TITLES = {
     "pt": "Portuguese",
     "nl": "Dutch",
     "pl": "Polish",
+    "da": "Danish",
+    "sv": "Swedish",
+    "cs": "Czech",
+    "ro": "Romanian",
+    "hu": "Hungarian",
+    "tr": "Turkish",
     "ja": "Japanese",
     "zh": "Chinese",
     "ko": "Korean",
@@ -34,14 +40,34 @@ TITLES = {
 # Words that are frequent in one language and rare in the others. The unsupported
 # languages are here so that their texts are not taken for a supported one.
 _WORDS = {
-    "en": "the and of to is that for with this are be by from not it as was which",
-    "de": "der die und das ist nicht mit den von für auf ein eine werden im dem sich zu",
-    "fr": "le les et des est une dans pour que qui sur par avec pas au du vous sont",
-    "es": "el los las del y en una por con para que es se su al como más está",
-    "it": "il di che è per una sono con non della gli nel alla dei le più anche",
-    "pt": "o os as do da em um uma para com não que é dos das ao mais são",
-    "nl": "de het een van en is dat op te zijn met voor niet aan er ook worden",
-    "pl": "w i na z do się nie że jest to o jak po przez od oraz dla są",
+    "en": "the and of to is that for with this are be by from not it as was which you your we "
+    "us our will can have has had at if or they their more all but been would there when "
+    "please dear about any no he she his her an i my one than who what also must may only",
+    "de": "der die und das ist nicht mit den von für auf ein eine werden im dem sich zu wir "
+    "sie ihr ihre ihren uns unsere haben hat wird bei als auch aus nach wenn oder kann bitte "
+    "am um es an dass des zum zur über einen einer ich in war sind nur noch so vom",
+    "fr": "le les et des est une dans pour que qui sur par avec pas au du vous sont nous votre "
+    "notre vos nos il elle ce cette ou mais plus en la un je se être avons merci aux si sans "
+    "de ne a été ces son leur",
+    "es": "el los las del y en una por con para que es se su al como más está la un lo no le "
+    "nos sus pero o si ya fue ha son usted muy sin sobre este esta de a entre también hay",
+    "it": "il di che è per una sono con non della gli nel alla dei le più anche la un lo si da "
+    "ha ci vi del i ma come questo questa nostro vostro o e se in a al sul nella nei "
+    "dal dalla delle",
+    "pt": "o os as do da em um uma para com não que é dos das ao mais são a e se por na no foi "
+    "seu sua como mas ou você nós está pelo pela de nos até",
+    "nl": "de het een van en is dat op te zijn met voor niet aan er ook worden we u uw wij ons "
+    "in bij als of maar om naar kan heeft hebben wordt deze dit die ik",
+    "pl": "w i na z do się nie że jest to o jak po przez od oraz dla są za ze czy ale być tego "
+    "będzie proszę a",
+    "da": "og i at det er en den til af for på med som de ikke har et om var fra han kan skal "
+    "vil vi du jeg der ved eller",
+    "sv": "och i att det som en på är av för med den till inte har de ett om var från kan ska "
+    "vi du jag eller vid",
+    "cs": "a v na je se to že s z do i o jako pro by ale však jsou",
+    "ro": "și în de la cu pe un o este nu care din pentru mai sunt",
+    "hu": "a az és hogy nem is egy ez meg van volt de csak",
+    "tr": "ve bir bu için ile da de değil olarak daha çok gibi",
 }
 _OWNERS: dict[str, list[str]] = {}
 for _code, _words in _WORDS.items():
@@ -93,13 +119,15 @@ def languages_of(text: str, declared: Sequence[str] = ()) -> tuple[str, ...]:
 
 
 def _guess_latin(text: str) -> str:
+    known: Counter[str] = Counter()
     votes: defaultdict[str, float] = defaultdict(float)
     for word in _WORD.findall(text.lower()):
         owners = _OWNERS.get(word, ())
         for code in owners:
+            known[code] += 1
             votes[code] += 1 / len(owners)
     best = sorted(votes.items(), key=lambda vote: -vote[1])[:2]
-    if not best or best[0][1] < _FEWEST_WORDS:
+    if not best or known[best[0][0]] < _FEWEST_WORDS:
         return "und"
     if len(best) > 1 and best[0][1] < best[1][1] * 1.2:
         return "und"

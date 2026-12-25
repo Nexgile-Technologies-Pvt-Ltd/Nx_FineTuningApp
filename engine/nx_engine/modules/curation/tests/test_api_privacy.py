@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from nx_engine.core import jobs
 from nx_engine.modules.curation.service import CurationService
 
 from .conftest import PROJECT, AddDocument
@@ -21,7 +22,7 @@ def ok(response: Any, status: int = 200) -> Any:
 
 def check_all(client: TestClient, service: CurationService) -> None:
     run = ok(client.post(f"{URL}/privacy/checks", json={"project_id": PROJECT}), 202)
-    service.runs.wait(run["id"])
+    jobs.wait(run["id"])
     assert ok(client.get(f"{URL}/runs/{run['id']}"))["state"] == "succeeded"
 
 

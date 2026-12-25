@@ -24,7 +24,7 @@ from nx_engine.modules.curation.categories import NewCategory
 from nx_engine.modules.curation.chunking.cut import ChunkSettings, CutMethod
 from nx_engine.modules.curation.chunks import ChunkSettingsNotValidError, Waiting, read_settings
 from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
-from nx_engine.modules.curation.runs import RunState
+from nx_engine.modules.curation.runs import RunKind
 from nx_engine.modules.curation.service import CurationService
 
 from .conftest import PROJECT, AddDocument, logged
@@ -49,9 +49,7 @@ def sort_all(service: CurationService, document_ids: Iterable[str], name: str = 
 def cut_all(service: CurationService, **changes: object) -> Mapping[str, int]:
     if changes:
         service.chunks.save_settings(PROJECT, ChunkSettings(**changes))  # type: ignore[arg-type]
-    run = service.runs.wait(service.start_chunks(PROJECT).id, seconds=60)
-    assert run.state == RunState.SUCCEEDED, run.error
-    return run.result
+    return service.runs.now(RunKind.CHUNKS, PROJECT).counts
 
 
 def chunks_of(service: CurationService, document_id: str | None = None) -> list[Chunk]:
@@ -75,7 +73,7 @@ def three(service: CurationService, add: AddDocument) -> list[str]:
         add("Trips (copy).pdf", heading("Trains"), "Second class only. " + words(3, 40)).id,
     ]
     sort_all(service, ids)
-    service.runs.wait(service.start_duplicates(PROJECT).id)
+    service.runs.now(RunKind.DUPLICATES, PROJECT)
     cut_all(service, size=60, overlap=0)
     return ids
 
@@ -159,7 +157,7 @@ def test_only_documents_that_may_be_used_give_chunks(
     sort_all(service, [held.id, empty.id, copy.id, kept.id, good.id])
     rules = PrivacyRules(actions={"payment_card": PrivacyAction.HOLD})
     service.screening.save_rules(PROJECT, rules, based_on=0)
-    service.runs.wait(service.start_duplicates(PROJECT).id)
+    service.runs.now(RunKind.DUPLICATES, PROJECT)
     service.duplicates.remove_suggested(PROJECT, service.duplicates.state(PROJECT))
 
     counts = cut_all(service)
@@ -303,8 +301,8 @@ def test_the_samples_belong_to_the_project_that_is_open(service: CurationService
     project_id = "01900000-0000-7000-8000-0000000000bb"
     (category,) = service.categories.add(project_id, [NewCategory("Everything")])
     service.categories.set_folder_rules(project_id, [("", category.id)])
-    service.runs.wait(service.start_classification(project_id).id)
-    service.runs.wait(service.start_chunks(project_id).id)
+    service.runs.now(RunKind.CLASSIFY, project_id)
+    service.runs.now(RunKind.CHUNKS, project_id)
     chunks = read_all(service, ChunkFilter(project_id))
     assert chunks and {chunk.project_id for chunk in chunks} == {project_id}
     assert service.get_stale_chunks([chunk.id for chunk in chunks]) == {}

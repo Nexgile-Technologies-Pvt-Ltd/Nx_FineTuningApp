@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from nx_engine.contracts.curation import DatasetUse
 from nx_engine.contracts.sources import DocumentState
+from nx_engine.core import jobs
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.curation.service import CurationService
 
@@ -48,7 +49,7 @@ def test_from_the_preview_to_a_chunk(
         )
 
     run = ok(client.post(f"{URL}/runs", json={**HERE, "settings": settings}), 202)
-    assert service.runs.wait(run["id"]).state == "succeeded"
+    assert jobs.wait(run["id"]).state == "succeeded"
     overview = ok(client.get(URL, params=HERE))
     assert (overview["documents"], overview["to_cut"], overview["no_headings"]) == (2, 0, 1)
     assert overview["settings"]["size"] == overview["current"]["settings"]["size"] == 100
@@ -88,6 +89,6 @@ def test_from_the_preview_to_a_chunk(
     # A document goes away, and "bring up to date" keeps the settings.
     sources.set_state(plain.id, DocumentState.DELETED)
     run = ok(client.post(f"{URL}/runs/repeat", json=HERE), 202)
-    service.runs.wait(run["id"])
+    jobs.wait(run["id"])
     overview = ok(client.get(URL, params=HERE))
     assert (overview["chunks"], overview["current"]["number"], overview["older"]) == (0, 1, [])

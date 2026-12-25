@@ -71,7 +71,7 @@ function Found(props: {
     reload();
     setRound((now) => now + 1);
   }, [reload]);
-  const { run, problem, start, stop } = useRun(overview.run, refresh);
+  const { run, active, problem, start, tell } = useRun(overview.run, refresh);
   const { report } = overview;
 
   return (
@@ -84,7 +84,7 @@ function Found(props: {
             <Button
               variant={report === null ? 'primary' : 'secondary'}
               icon="search"
-              busy={run?.state === 'running'}
+              busy={active}
               onClick={() =>
                 void start(() =>
                   unwrap(
@@ -104,7 +104,7 @@ function Found(props: {
           run={run}
           problem={problem}
           label="Comparing documents"
-          onStop={() => void stop()}
+          onTell={(what) => void tell(what)}
         />
         {report === null ? (
           <EmptyState title="Nobody has looked for duplicates yet">

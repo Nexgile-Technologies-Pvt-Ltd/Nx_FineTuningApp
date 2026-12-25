@@ -1,5 +1,5 @@
 import { Button, ErrorState, formatNumber, Notice, type Problem, Progress } from '@nexgile/ui';
-import type { Run } from './requests';
+import { isActive, type Run } from './requests';
 
 /** Shows slow work while it runs, and why it stopped when it did not finish. */
 export function RunNotice(props: {
@@ -7,24 +7,25 @@ export function RunNotice(props: {
   problem: Problem | null;
   /** What it does: "Looking for personal data". */
   label: string;
-  onStop: () => void;
+  onTell: (what: 'cancel' | 'resume') => void;
 }) {
-  const { run, problem, label, onStop } = props;
+  const { run, problem, label, onTell } = props;
   return (
     <>
       {problem && <ErrorState problem={problem} compact />}
-      {run?.state === 'running' && (
+      {isActive(run) && (
         <div className="cur-run">
           <Progress
-            label={label}
+            label={run.state === 'paused' ? `${label}: paused` : label}
             value={run.total > 0 ? run.done / run.total : null}
-            detail={
-              run.total > 0
-                ? `${formatNumber(run.done)} of ${formatNumber(run.total)} documents`
-                : 'Making a list of the documents'
-            }
+            detail={detailOf(run)}
           />
-          <Button size="small" onClick={onStop}>
+          {run.state === 'paused' && (
+            <Button size="small" onClick={() => onTell('resume')}>
+              Go on
+            </Button>
+          )}
+          <Button size="small" onClick={() => onTell('cancel')}>
             Stop
           </Button>
         </div>
@@ -41,4 +42,10 @@ export function RunNotice(props: {
       )}
     </>
   );
+}
+
+function detailOf(run: Run): string {
+  if (run.state === 'queued') return 'Waits for other work to finish';
+  if (run.total === 0) return 'Making a list of the documents';
+  return `${formatNumber(run.done)} of ${formatNumber(run.total)} documents`;
 }

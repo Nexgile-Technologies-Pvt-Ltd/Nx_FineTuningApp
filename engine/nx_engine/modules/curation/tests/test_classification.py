@@ -14,7 +14,7 @@ from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.llm import CallRefusedError, GenerateRequest, Llm, ResultStatus
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.core import registry
-from nx_engine.core.errors import ConflictError, InvalidError, RefusedError
+from nx_engine.core.errors import AppError, ConflictError, InvalidError, RefusedError
 from nx_engine.core.types import PageRequest
 from nx_engine.fakes.catalogue import (
     CONDITIONAL_ID,
@@ -35,7 +35,7 @@ from nx_engine.modules.curation.classification import (
 )
 from nx_engine.modules.curation.models import AssignmentRow
 from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
-from nx_engine.modules.curation.runs import RunState
+from nx_engine.modules.curation.runs import RunKind
 from nx_engine.modules.curation.service import CurationService
 
 from .conftest import PROJECT, AddDocument, logged
@@ -106,9 +106,7 @@ def use_model(service: CurationService, limit: float = 0.7) -> None:
 
 
 def sort_all(service: CurationService) -> Mapping[str, int]:
-    run = service.runs.wait(service.start_classification(PROJECT).id)
-    assert run.state == RunState.SUCCEEDED, run.error
-    return run.result
+    return service.runs.now(RunKind.CLASSIFY, PROJECT).counts
 
 
 def category(service: CurationService, name: str) -> str:
@@ -145,9 +143,8 @@ def test_every_document_is_in_the_review_list_when_the_model_fails(
 ) -> None:
     documents = [add(f"{n}.pdf", TRAVEL) for n in range(3)]
     llm.next_results(CallRefusedError("The model is not loaded.", next_step="Start it."))
-    run = ready.runs.wait(ready.start_classification(PROJECT).id)
-    assert run.state == RunState.FAILED
-    assert run.error is not None and "not loaded" in run.error
+    with pytest.raises(CallRefusedError, match="not loaded"):
+        ready.runs.now(RunKind.CLASSIFY, PROJECT)
     assert set(rows(ready)) == {document.id for document in documents}
     assert {row.status for row in rows(ready).values()} <= {
         AssignmentStatus.ASSIGNED,
@@ -539,8 +536,8 @@ def test_the_model_can_suggest_categories(
 ) -> None:
     for number in range(12):
         add(f"{number}.pdf", TRAVEL if number % 2 else COMPLAINT)
-    run = service.runs.wait(service.start_suggestions(PROJECT).id)
-    assert run.state == RunState.FAILED  # no model yet
+    with pytest.raises(AppError):  # no model yet
+        service.runs.now(RunKind.SUGGEST, PROJECT)
 
     use_model(service)
     joined: list[str] = []
@@ -555,8 +552,7 @@ def test_the_model_can_suggest_categories(
         return json.dumps({"categories": found})
 
     llm.answer = answer
-    run = service.runs.wait(service.start_suggestions(PROJECT).id)
-    assert run.state == RunState.SUCCEEDED, run.error
+    service.runs.now(RunKind.SUGGEST, PROJECT)
     assert len(joined) == 1
     assert [item.name for item in service.classification.suggestions(PROJECT)] == [
         "Travel",

@@ -3,15 +3,12 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 
-/**
- * The frame does not say yet which project is open, so the address names it:
- * `/curation?project=<id>`. The frame's own answer comes first as soon as it gives one.
- */
-export function projectOf(props: ScreenProps & { projectId?: string | null }): string | null {
+/** The project that is open. In a test, the address can name it. */
+export function projectOf(props: ScreenProps): string | null {
   return props.projectId ?? props.query.get('project');
 }
 
-/** An address of this module that keeps the project. */
+/** An address of this module. It names the project, so that a copied link opens the right one. */
 export function pathTo(path: string, projectId: string): string {
   return `/curation${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectId)}`;
 }

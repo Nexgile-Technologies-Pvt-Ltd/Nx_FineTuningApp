@@ -252,7 +252,7 @@ def get_duplicates(project_id: ProjectId) -> DuplicateOverview:
 @router.post("/runs", status_code=202, openapi_extra=logs("curation.settings_changed"))
 def start_duplicates(body: CurationProject) -> CurationRun:
     """Compare all documents. This removes nothing."""
-    return run_info(service().start_duplicates(body.project_id))
+    return run_info(service().runs.start(RunKind.DUPLICATES, body.project_id))
 
 
 @router.put("/limits", openapi_extra=logs("curation.settings_changed"))

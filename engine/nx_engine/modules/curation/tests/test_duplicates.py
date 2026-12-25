@@ -29,7 +29,7 @@ from nx_engine.modules.curation.duplicates import (
 )
 from nx_engine.modules.curation.models import DuplicateMemberRow
 from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
-from nx_engine.modules.curation.runs import RunState
+from nx_engine.modules.curation.runs import RunKind
 from nx_engine.modules.curation.service import CurationService
 
 from .conftest import PROJECT, AddDocument, logged
@@ -63,9 +63,7 @@ def words(seed: int, count: int = 200) -> str:
 
 
 def find(service: CurationService) -> Mapping[str, int]:
-    run = service.runs.wait(service.start_duplicates(PROJECT).id, seconds=60)
-    assert run.state == RunState.SUCCEEDED, run.error
-    return run.result
+    return service.runs.now(RunKind.DUPLICATES, PROJECT).counts
 
 
 def groups(service: CurationService) -> list[list[DuplicateMemberRow]]:

@@ -6,7 +6,7 @@ import { MarkScreen } from './privacy/MarkScreen';
 import { markedText, markFrom, marksOfValue, pieces, withMark } from './privacy/marks';
 import { RulesScreen } from './privacy/RulesScreen';
 import { SampleScreen } from './privacy/SampleScreen';
-import { API, AT, ID, PROJECT, playEngine, query, show } from './testing';
+import { API, AT, ID, PROJECT, playEngine, query, sayJobChanged, show } from './testing';
 
 /** Everything in this file is made up. */
 afterEach(() => {
@@ -85,7 +85,7 @@ describe('the overview', () => {
       result: {},
       error: null,
       error_next_step: null,
-      started_at: AT,
+      created_at: AT,
       finished_at: null,
     };
     const sent = playEngine({
@@ -99,10 +99,52 @@ describe('the overview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check all documents' }));
     await screen.findByText('5 of 20 documents');
     screen.getByRole('button', { name: 'Stop' });
-    expect(sent.at(-1)).toEqual({
+    expect(sent).toContainEqual({
       call: `POST ${API}/privacy/checks`,
       body: { project_id: PROJECT },
     });
+  });
+
+  it('follows the check through a wait and a pause to its end', async () => {
+    let run: Record<string, unknown> = {
+      id: ID,
+      project_id: PROJECT,
+      kind: 'privacy',
+      state: 'queued',
+      done: 0,
+      total: 0,
+      result: {},
+      error: null,
+      error_next_step: null,
+      created_at: AT,
+      finished_at: null,
+    };
+    let checked = 0;
+    const sent = playEngine({
+      [`GET ${API}/privacy/summary`]: () => ({ ...summary, checked, by_type: [], run }),
+      [`GET ${API}/privacy/measurements/latest`]: null,
+      [`GET ${API}/privacy/documents`]: { items: [], next_cursor: null },
+      [`GET ${API}/runs/${ID}`]: () => run,
+      [`POST /api/v1/core/jobs/${ID}/resume`]: {},
+    });
+    const change = (values: object) => {
+      run = { ...run, ...values };
+      sayJobChanged(ID);
+    };
+    show(<CurationScreen params={{}} query={query} />);
+    await screen.findByText('Waits for other work to finish');
+    change({ state: 'paused', done: 4, total: 10 });
+    await screen.findByText('Looking for personal data and secrets: paused');
+    screen.getByText('4 of 10 documents');
+    fireEvent.click(screen.getByRole('button', { name: 'Go on' }));
+    await waitFor(() => expect(sent.at(-1)?.call).toBe(`POST /api/v1/core/jobs/${ID}/resume`));
+    change({ state: 'running', done: 5 });
+    await screen.findByText('5 of 10 documents');
+    expect(screen.queryByRole('button', { name: 'Go on' })).toBeNull();
+    checked = 10;
+    change({ state: 'succeeded', done: 10 });
+    await waitFor(() => expect(screen.queryByText(/of 10 documents/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText('No document was checked yet')).toBeNull());
   });
 
   it('shows why a check failed, with the next step', async () => {
@@ -119,7 +161,7 @@ describe('the overview', () => {
           result: {},
           error: 'The app was closed before this work was finished.',
           error_next_step: 'Start it again.',
-          started_at: AT,
+          created_at: AT,
           finished_at: AT,
         },
       },
