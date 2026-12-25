@@ -197,6 +197,7 @@ it('starts a move with a plan and a reason, and offers only what may get the tas
 
   await press('Remove step 1');
   write('Share of step 1', '25');
+  await button(/Try again/); // This engine cannot work out limits, and the move starts without.
   await press('Start the move');
   expect(await button('Next step: 50%')).toBeTruthy();
   expect(sent(request, '')).toEqual([
@@ -232,7 +233,7 @@ it('asks which model gives the task away when several have it', async () => {
   expect(await screen.findByText('Choose the model that gives the task away.')).toBeTruthy();
   expect(screen.getByText(/Then the app proposes limits/)).toBeTruthy();
   write('Model that gives the task away', 't2');
-  expect(await screen.findByText(/had 1,240 requests/)).toBeTruthy();
+  expect(await screen.findByRole('checkbox', { name: 'Quality' })).toBeTruthy();
   await press('Start the move');
   await waitFor(() => expect(sent(request, '')[0]).toMatchObject({ from_target_id: 't2' }));
 });
@@ -251,6 +252,7 @@ it('keeps the form when the engine refuses the move', async () => {
   await screen.findByLabelText('New model');
   write('New model', 't4');
   write('Reason', 'Sample');
+  await button(/Try again/);
   await press('Start the move');
   expect(await screen.findByText('“Claims triage” moves already.')).toBeTruthy();
   expect(screen.getByLabelText<HTMLTextAreaElement>('Reason').value).toBe('Sample');
@@ -404,6 +406,7 @@ it('proposes limits from the old model, and sends those that a person has chosen
       '“Sample: Claims v3” had 1,240 requests of this task in the last 7 days: 1.5% of them without an answer, 95% within 1.23 s, $0.0014 for each.',
     ),
   ).toBeTruthy();
+  await screen.findByRole('checkbox', { name: 'Quality' });
   // The scores cost money, so nobody gets them by accident.
   expect(['Quality', 'Errors', 'Time', 'Cost'].map(isTicked)).toEqual([false, true, true, true]);
   tick('Cost');
@@ -425,7 +428,7 @@ it('proposes limits from the old model, and sends those that a person has chosen
 
 it('asks what the scores may cost before the quality has a limit', async () => {
   const request = await chooseNewModel(proposal);
-  await screen.findByText(/had 1,240 requests/);
+  await screen.findByRole('checkbox', { name: 'Quality' });
   tick('Quality');
   await press('Start the move');
   expect(await screen.findByText('Quality: enter what the scores may cost at most.')).toBeTruthy();
@@ -466,6 +469,7 @@ it('says why a value cannot have a limit, and goes on alone only with a limit', 
   expect(await screen.findByText('Nobody knows what “Sample: Claims v4” costs.')).toBeTruthy();
   expect(screen.getByText('The model line has no judge. Set up a judge first.')).toBeTruthy();
   expect(screen.getByText(/these numbers are only a start/)).toBeTruthy();
+  await screen.findByRole('checkbox', { name: 'Quality' });
   tick('Cost');
   tick('Quality');
   expect(['Quality', 'Errors', 'Time', 'Cost'].map(isTicked)).toEqual([false, true, true, false]);
@@ -495,6 +499,7 @@ it('starts no move without limits only because a person was quick', async () => 
   await waitFor(() =>
     expect(screen.queryByText('Wait until the limits are worked out.')).toBeNull(),
   );
+  await screen.findByRole('checkbox', { name: 'Quality' });
   await press('Start the move');
   await waitFor(() => expect(sent(request, '')[0]?.limits).toHaveLength(3));
 });
