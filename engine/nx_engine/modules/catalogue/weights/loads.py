@@ -74,7 +74,7 @@ class Task:
     name: str
     kind: LoadKind
     revision: str | None
-    """None for a folder: then the digest of the weights becomes the revision."""
+    """None for a folder: then the start of the digest of its weights becomes the revision."""
 
     came_from: str
     address_id: str | None = None

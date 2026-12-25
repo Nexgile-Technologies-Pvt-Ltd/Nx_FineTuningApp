@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from pydantic import TypeAdapter
 
 from nx_engine.contracts.catalogue import (
     LicenceClass,
@@ -20,6 +21,7 @@ from nx_engine.contracts.catalogue import (
     Purpose,
 )
 from nx_engine.contracts.registry import weights_digest
+from nx_engine.contracts.training import Commit
 from nx_engine.core import disks
 from nx_engine.core.jobs import JobState
 from nx_engine.modules.catalogue.records import RuleEffect, RuleField, Scope
@@ -602,7 +604,8 @@ def test_a_model_comes_from_a_folder(world: FilesWorld) -> None:
     assert entry.name == "My model"
     assert entry.repository is None
     local = world.catalogue.local_files(entry.id)
-    assert local.revision == local.weights_digest == entry.revision
+    assert local.revision == entry.revision == local.weights_digest[:40]
+    assert TypeAdapter(Commit).validate_python(entry.revision), "a run file takes it"
     assert "pytorch_model.bin" not in local.files
     # The copy is its own. The folder can go, or change.
     (folder / "model.safetensors").write_bytes(b"changed")

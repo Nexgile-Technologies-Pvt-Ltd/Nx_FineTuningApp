@@ -541,7 +541,8 @@ class ModelFiles:
         """Put a complete model on the shelf. Returns what has to be saved with it."""
         now = self._clock()
         weights = {n: f for n, f in loaded.files.items() if n.endswith(".safetensors")}
-        revision = task.revision or weights_digest({n: f.sha256 for n, f in weights.items()})
+        # A folder has no commit. Its digest gets the length of one, because a run file takes no other.
+        revision = task.revision or weights_digest({n: f.sha256 for n, f in weights.items()})[:40]
         kept = Kept(
             model_id=task.model_id,
             name=task.name,
