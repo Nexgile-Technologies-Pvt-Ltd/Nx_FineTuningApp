@@ -43,6 +43,8 @@ export interface LaunchOptions {
   env?: Record<string, string>;
   /** More switches for Chromium. */
   switches?: string[];
+  /** The one that somebody clicked to start the app. Electron refuses anything that comes after it. */
+  link?: string;
   /** Wait for the first screen. Turn it off when the start is meant to fail. */
   waitForScreen?: boolean;
 }
@@ -87,7 +89,11 @@ export const test = base.extend<{ launch: (options?: LaunchOptions) => Promise<R
       const dataFolder = options.dataFolder ?? mkdtempSync(path.join(tmpdir(), 'nx dätà '));
       folders.push(dataFolder);
       const app = await _electron.launch({
-        args: [...(options.switches ?? []), ...launchArguments(dataFolder)],
+        args: [
+          ...(options.switches ?? []),
+          ...launchArguments(dataFolder),
+          ...(options.link ? [options.link] : []),
+        ],
         cwd: appFolder,
         env: launchEnvironment(options),
         chromiumSandbox: withSandbox,

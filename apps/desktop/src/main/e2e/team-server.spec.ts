@@ -279,6 +279,39 @@ test('two servers never mix, and a project that was taken away is gone', async (
   }
 });
 
+test('a link in a message leads to the team server that it names', async ({ launch }) => {
+  const { app, page } = await launch(realApp());
+  const asked = await answerQuestions(app, 1);
+  await begin(page);
+  // The system gives the link to a second start of the app, which hands it over.
+  const click = (address: string) =>
+    app.evaluate(
+      ({ app: main }, link) => void main.emit('second-instance', {}, ['app', link]),
+      address,
+    );
+  const link = (to: string): string =>
+    `nx-finetuningapp://open?${new URLSearchParams({ path: '/projects/all', server: to })}`;
+  await click(link(server.address));
+  const { host } = new URL(server.address);
+  await expect
+    .poll(asked)
+    .toContain(`asked: You have not added the team server ${host} to this app.`);
+  await expect(isHere(page)).toBeVisible();
+
+  await answerQuestions(app, 1); // forgets the question
+  await addServer(page, 'Sample team');
+  await comeBack(app, 'ana');
+  await expect(onServer(page, 'Sample team')).toBeVisible();
+  await page.evaluate(() => window.nx.servers.use(null));
+  await expect(isHere(page)).toBeVisible();
+  await click(link(server.address));
+  await expect(onServer(page, 'Sample team')).toBeVisible();
+  await expect(page).toHaveURL('nx-app://app/#/projects/all');
+  expect(await asked()).toContain(
+    'asked: This belongs to the team server “Sample team”. Go there now?',
+  );
+});
+
 test('the first admin sets up the login of a new server', async ({ launch }) => {
   const fresh = await TeamServer.start('--new');
   try {

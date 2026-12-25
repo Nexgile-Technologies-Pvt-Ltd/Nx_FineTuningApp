@@ -57,6 +57,7 @@ import { managedUpdates } from './managed/updates';
 import { copyInstead, replaceOwnCopy, startInstead } from './managed/whole-computer';
 import { ScreenRequests } from './servers/screens';
 import { TeamServers } from './servers/servers';
+import { appLinkIn, readAppLink } from './app-links';
 import { computerFacts } from './diagnostics/computer';
 import { Diagnostics } from './diagnostics/diagnostics';
 import { DiagnosticsWindow } from './diagnostics/window';
@@ -109,11 +110,20 @@ protocol.registerSchemesAsPrivileged([
 // A second start only brings the first window to the front. With `--quit`, which the
 // installer uses, it asks the first one to stop.
 const onlyQuit = process.argv.includes(QUIT);
+// macOS sends a link as an event, and the first one before the app is ready.
+let openAppLink = (address: string): void => void linksBefore.push(address);
+const linksBefore: string[] = [];
+app.on('open-url', (event, address) => {
+  event.preventDefault();
+  openAppLink(address);
+});
 const thisCopy = { platform: process.platform, env: process.env, program: process.execPath };
 const instead = app.isPackaged && !onlyQuit ? copyInstead(thisCopy, app.getVersion()) : null;
 if (instead) {
   // The organisation has installed the app for all users, so that copy is the one that counts.
-  startInstead(instead, process.argv.slice(1).filter(isForTheNextStart), thisCopy);
+  const link = appLinkIn(process.argv);
+  const forIt = process.argv.slice(1).filter(isForTheNextStart);
+  startInstead(instead, link ? [...forIt, link] : forIt, thisCopy);
   app.quit();
 } else if (app.requestSingleInstanceLock() && !onlyQuit) void main();
 else app.quit();
@@ -301,6 +311,37 @@ async function main(): Promise<void> {
     }
     servers.use(server, route);
     if (!window) mainWindow.show(screenAddress(route));
+  };
+  /** Someone clicked a link in a message. It is text from outside, and only ever opens a screen. */
+  const openFromOutside = async (address: string): Promise<void> => {
+    const link = readAppLink(address);
+    if (!link) {
+      note('A link to the app was not understood.');
+      return void mainWindow.show();
+    }
+    const { route, server } = link;
+    if (server === null) {
+      if (engine.state().status === 'ready') return command({ command: 'navigate', route });
+      // The start screen goes on to this one.
+      mainWindow.show();
+      return mainWindow.open(screenAddress(route));
+    }
+    mainWindow.show();
+    // The engine has the list of the servers.
+    if (!(await ready)) return;
+    await servers.refresh();
+    const id = servers.idAt(server);
+    if (id !== undefined) return openAt(id, route);
+    const window = mainWindow.show();
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: `You have not added the team server ${new URL(server).host} to this app.`,
+      detail:
+        'The link that you opened leads there. If you know this server, add it in the settings under ' +
+        '“Team servers”, and open the link again.',
+      buttons: ['Close'],
+      noLink: true,
+    });
   };
   /** `server` says where the screen of the notification is. Left out, it is the same everywhere. */
   const notify = async (request: NotificationRequest, server?: string | null): Promise<boolean> => {
@@ -660,7 +701,9 @@ async function main(): Promise<void> {
   );
 
   app.on('second-instance', (_event, args) => {
+    const link = appLinkIn(args);
     if (args.includes(QUIT)) app.quit();
+    else if (link) openAppLink(link);
     else if (!startedAtLogin(args)) mainWindow.show();
   });
   app.on('activate', () => mainWindow.show());
@@ -727,7 +770,10 @@ async function main(): Promise<void> {
   power.start();
   if (!attached) supervisor.start();
   const withoutWindow = startedAtLogin(process.argv);
-  if (!withoutWindow) mainWindow.show();
+  const link = appLinkIn(process.argv) ?? linksBefore.at(-1);
+  openAppLink = (address) => void openFromOutside(address);
+  if (link) openAppLink(link);
+  else if (!withoutWindow) mainWindow.show();
   capabilities = await detectCapabilities();
   if (!withoutWindow) return;
   // At login. Without work there is no reason to stay.

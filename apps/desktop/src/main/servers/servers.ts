@@ -97,6 +97,11 @@ export class TeamServers {
     return server ? `the team server “${server.name}”` : 'this computer';
   }
 
+  /** Undefined when nobody has added this server here. */
+  idAt(address: string): string | undefined {
+    return this.servers.find((one) => new URL(one.address).origin === address)?.id;
+  }
+
   private get currentServer(): Listed | undefined {
     const chosen = this.parts.chosen.get();
     return this.servers.find((one) => one.id === chosen);
