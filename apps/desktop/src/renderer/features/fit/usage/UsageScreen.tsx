@@ -7,6 +7,7 @@ import {
   DataTable,
   EmptyState,
   formatCompact,
+  formatDate,
   formatNumber,
   Load,
   Notice,
@@ -28,7 +29,6 @@ import { linkTo, NoProject } from '../project';
 import { ChoosePrice } from './ChoosePrice';
 import { Files } from './Files';
 import {
-  formatDay,
   type Group,
   GROUPS,
   headline,
@@ -186,7 +186,7 @@ function Summary({ ranking }: { ranking: Ranking }) {
         {spendOf(total)} for {plural(Number(total.requests), 'request', 'requests')},{' '}
         {formatCompact(Number(total.input_tokens))} input tokens and{' '}
         {formatCompact(Number(total.output_tokens))} output tokens, from{' '}
-        {formatDay(total.first_day)} to {formatDay(total.last_day)}.
+        {formatDate(total.first_day)} to {formatDate(total.last_day)}.
         {isCalculated(total) && ' A part of the spend is calculated from the price book.'}
       </p>
     </Card>
@@ -328,7 +328,7 @@ function columns(group: Group): Array<Column<Item>> {
 }
 
 const ROW_COLUMNS: Array<Column<Row>> = [
-  { id: 'day', header: 'Day', cell: (row) => formatDay(row.day), minWidth: 8 },
+  { id: 'day', header: 'Day', cell: (row) => formatDate(row.day), minWidth: 8 },
   { id: 'task', header: 'Task', cell: (row) => nameOf('task', row.task), minWidth: 9, grow: 2 },
   { id: 'agent', header: 'Agent', cell: (row) => nameOf('agent', row.agent), minWidth: 8 },
   { id: 'model', header: 'Model', cell: (row) => nameOf('model', row.model), minWidth: 9, grow: 2 },

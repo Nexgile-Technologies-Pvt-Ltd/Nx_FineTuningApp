@@ -89,8 +89,6 @@ export function headline(ranking: Ranking): string | null {
 
 export const lines = (count: number): string => plural(count, 'line', 'lines');
 
-export { formatDay } from '../days';
-
 export function zones(): string[] {
   const all = Intl.supportedValuesOf('timeZone');
   return ['UTC', ...all.filter((zone) => zone !== 'UTC')];

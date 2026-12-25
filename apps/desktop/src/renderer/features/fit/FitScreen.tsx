@@ -1,10 +1,12 @@
 /** Is tuning worth it for this model line? The answer first, then what it rests on. */
 import { unwrap } from '@nexgile/api-client';
-import { Load, Notice, PageHeader, Refusal, useRequest } from '@nexgile/ui';
-import { useState } from 'react';
+import { Load, Notice, PageHeader, Refusal, type Tab, Tabs, useRequest } from '@nexgile/ui';
+import { useCallback, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { EstimateTab } from './estimate/EstimateTab';
+import { OptionsTab } from './options/OptionsTab';
 import { Overrides, OverruleButton } from './Overrides';
 import { type Line, WithLine } from './WithLine';
 import './fit.css';
@@ -22,16 +24,35 @@ export function FitScreen(props: ScreenProps) {
 
 function FitOfLine({ line }: { line: Line }) {
   const [round, setRound] = useState(0);
-  const changed = () => setRound(round + 1);
+  const changed = useCallback(() => setRound((old) => old + 1), []);
+  const [query, setQuery] = useSearchParams();
+  const part: Part = query.get('part') === 'cost' ? 'cost' : 'options';
+  const open = (next: Part) => {
+    const changedQuery = new URLSearchParams(query);
+    changedQuery.set('part', next);
+    setQuery(changedQuery, { replace: true });
+  };
   return (
     <div className="nx-stack">
       <Answer line={line} round={round} onChanged={changed} />
       <Overrides lineId={line.id} round={round} onChanged={changed} />
-      <h2>Cost and payback</h2>
-      <EstimateTab line={line} onSaved={changed} />
+      <Tabs<Part> label="Parts of the fit check" tabs={PARTS} active={part} onChange={open}>
+        {part === 'options' ? (
+          <OptionsTab line={line} onChanged={changed} />
+        ) : (
+          <EstimateTab line={line} onSaved={changed} />
+        )}
+      </Tabs>
     </div>
   );
 }
+
+/** The cheaper options come first, as they do in the rule: nobody tunes before they are tested. */
+type Part = 'options' | 'cost';
+const PARTS: ReadonlyArray<Tab<Part>> = [
+  { id: 'options', label: 'Cheaper options' },
+  { id: 'cost', label: 'Cost and payback' },
+];
 
 const RULES: Record<string, string> = {
   no_estimate: 'A run starts only after somebody has worked out what it costs and saves.',

@@ -203,7 +203,7 @@ afterEach(cleanup);
 function open(changes: Partial<Engine> = {}) {
   engine = { saved: false, overruled: false, sent: [], ...changes };
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/fit?part=cost']}>
       <FitScreen
         params={{}}
         query={new URLSearchParams({ project: PROJECT, line: LINE })}

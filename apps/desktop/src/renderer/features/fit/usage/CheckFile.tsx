@@ -7,6 +7,7 @@ import {
   type Column,
   DataTable,
   ErrorState,
+  formatDate,
   formatDateTime,
   formatNumber,
   Load,
@@ -25,7 +26,6 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { engine } from '../../../app/engine';
 import { SkippedList } from './ReportView';
 import {
-  formatDay,
   type Mapping,
   ownZone,
   type Preview,
@@ -454,6 +454,6 @@ const LINE_COLUMNS: Array<Column<Line>> = [
 
 function dayOf(line: Line): string | null {
   if (line.day === null) return null;
-  if (line.time === null) return formatDay(line.day);
+  if (line.time === null) return formatDate(line.day);
   return `${line.time.slice(0, 16).replace('T', ' ')} UTC`;
 }

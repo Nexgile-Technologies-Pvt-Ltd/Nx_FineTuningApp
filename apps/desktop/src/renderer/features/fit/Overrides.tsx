@@ -7,6 +7,7 @@ import {
   DataTable,
   Dialog,
   Form,
+  formatDate,
   formatDateTime,
   Load,
   SelectField,
@@ -18,7 +19,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import { dayIn, formatDay } from './days';
+import { dayIn } from './days';
 
 type Override = Schemas['FitOverrideView'];
 type Kind = Override['kind'];
@@ -121,7 +122,7 @@ const COLUMNS: ReadonlyArray<Column<Override>> = [
   { id: 'kind', header: 'Main reason', cell: (it) => kindOf(it.kind) },
   { id: 'reason', header: 'Why', cell: (it) => it.reason },
   { id: 'created', header: 'Recorded', cell: (it) => formatDateTime(it.created_at) },
-  { id: 'ends', header: 'Last day', cell: (it) => formatDay(it.ends_on) },
+  { id: 'ends', header: 'Last day', cell: (it) => formatDate(it.ends_on) },
   { id: 'closed', header: 'Closed because', cell: (it) => it.closed_because ?? '' },
 ];
 

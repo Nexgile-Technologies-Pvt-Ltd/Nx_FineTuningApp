@@ -329,7 +329,7 @@ def test_a_provider_that_costs_money_needs_a_look_at_the_cost_first(options: Opt
     plan = options.plan(**asked)
     assert int(plan["most_cost"]["amount_micros"]) > 0
     assert plan["most_cost"]["currency"] == "USD"
-    assert "At most" in plan["cost_note"]
+    assert "if every answer has the full length" in plan["cost_note"]
     refused = options.post(**asked)
     assert (refused.status_code, refused.json()["code"]) == (409, "fit.cost_not_seen")
     assert options.evaluation.runs == {}

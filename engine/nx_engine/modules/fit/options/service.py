@@ -425,8 +425,8 @@ class ComparisonService:
         for amount in amounts[1:]:
             total += amount
         note = (
-            f"At most {total.show()} for {test_set.open_cases:,} cases and each option, if every "
-            "answer has the full length. A model as judge costs extra."
+            f"This is for {test_set.open_cases:,} cases and each option, if every answer has the "
+            "full length. A model as judge costs extra."
         )
         return total, note
 
@@ -491,7 +491,7 @@ class ComparisonService:
         if plan.most_cost.total_picos and plan.most_cost != seen_cost:
             raise FitError(
                 "cost_not_seen",
-                f"This costs something at an outside provider. {plan.cost_note}",
+                f"This can cost {plan.most_cost.show()} at outside providers. {plan.cost_note}",
                 "Look at the cost, then start the test again.",
                 status=409,
             )

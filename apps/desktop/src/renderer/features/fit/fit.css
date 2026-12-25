@@ -6,7 +6,8 @@
   align-items: start;
 }
 
-.fit-estimate legend {
+.fit-estimate legend,
+.fit-fields legend {
   font-weight: 600;
   margin-block-end: var(--nx-2);
 }
@@ -19,4 +20,25 @@
   .fit-estimate {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* A prompt keeps its line breaks, and long lines wrap. */
+.fit-prompt {
+  font: inherit;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.fit-choices,
+.fit-option {
+  align-items: start;
+  display: grid;
+  gap: var(--nx-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+}
+
+.fit-option + .fit-option {
+  border-block-start: 1px solid var(--nx-line);
+  padding-block-start: var(--nx-4);
 }
