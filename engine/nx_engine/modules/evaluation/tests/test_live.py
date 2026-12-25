@@ -358,3 +358,28 @@ def test_a_cancel_ends_it(live: Live) -> None:
     with pytest.raises(EvaluationError):
         live.score(cancel=cancel)
     assert len(live.asked) == 1
+
+
+def test_two_answers_to_one_question_cost_one_question_to_the_reference(live: Live) -> None:
+    def score(*said: str) -> list[bool | None]:
+        live.world.llm.calls.clear()
+        found = live.world.service.score_live_answers(LINE, QUESTION, said, job_id=JOB)
+        assert len({one.reference_key for one in found if one.is_good is not None}) <= 1
+        return [one.is_good for one in found]
+
+    assert score(RIGHT, "Sample: a year") == [True, False]
+    assert [call.model_id for call in live.asked] == [FRONTIER, JUDGE, JUDGE]
+    assert score("Sample: a year", RIGHT, RIGHT) == [False, True, True]
+    assert len(live.asked) == 3, "the same answer is judged once"
+    assert score() == []
+    assert not live.asked
+
+
+def test_one_answer_without_a_result_leaves_the_other_its_score(live: Live) -> None:
+    too_long = TextTooLongError(tokens=9000, limit=8000, model_name="Sample")
+    live.world.llm.next_results(ResultStatus.COMPLETE, too_long)
+    found = live.world.service.score_live_answers(LINE, QUESTION, ["long", RIGHT], job_id=JOB)
+    assert [one.is_good for one in found] == [None, True]
+    live.world.llm.next_results(ResultStatus.CUT)
+    found = live.world.service.score_live_answers(LINE, QUESTION, ["short", RIGHT], job_id=JOB)
+    assert [one.is_good for one in found] == [None, None]

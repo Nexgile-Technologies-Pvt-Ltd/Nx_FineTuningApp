@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterator
 
@@ -94,6 +95,23 @@ def test_every_filter_shows_its_cases(world: World) -> None:
         SideName.FRONTIER: GradeStatus.FAILED,
         SideName.LIVE: GradeStatus.PASSED,
     }
+
+
+def test_the_bare_results_have_no_blind_case_and_no_guess_for_an_error(world: World) -> None:
+    def fail(request: GenerateRequest) -> None:
+        if "question 3?" in str(request.messages) and goes_to(request) == CANDIDATE:
+            world.llm.next_results(ResultStatus.ERROR)
+
+    world.llm.on_call = fail
+    world.llm.wrong = {CANDIDATE: {1}}
+    test_set = world.test_set([*(open_case(n) for n in range(4)), blind_case(4)])
+    run = world.run(test_set, include_blind=True)
+    found = world.service.case_results(run.id)
+    assert [one.passed for one in found] == [True, False, True, None]
+    _, *lines = world.service.export_test_set(test_set.id, test_set.version)
+    assert [one.key for one in found] == [json.loads(line)["key"] for line in lines]
+    world.service.open_blind(test_set.id, test_set.version, reason="Sample")
+    assert len(world.service.case_results(run.id)) == 5
 
 
 def test_pages(world: World) -> None:

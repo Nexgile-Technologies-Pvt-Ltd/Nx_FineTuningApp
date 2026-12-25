@@ -213,6 +213,18 @@ def test_two_runs_are_compared_case_by_case(make: Make) -> None:
     assert set(found.slices) == {part.name for part in first.slices}
 
 
+def test_the_results_of_a_run_fit_the_exported_cases(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    run = given.run(include_blind=True)
+    head, *lines = given.evaluation.export_test_set(run.test_set_id, run.test_set_version)
+    assert json.loads(head)["blind_cases_left_out"] > 0
+    cases = {case["key"]: case["slice"] for case in map(json.loads, lines)}
+    results = given.evaluation.case_results(run.id)
+    assert {one.key: one.slice for one in results} == cases
+    assert len(results) == len(cases)
+    assert {one.passed for one in results} <= {True, False, None}
+
+
 @pytest.mark.parametrize("other", [{"test_set_version": 1}, {"include_blind": True}])
 def test_runs_on_other_cases_are_not_compared(make: Make, other: dict[str, Any]) -> None:
     given = make(GateStatus.NOT_MEASURED)
@@ -358,6 +370,7 @@ def test_errors_say_what_to_do(make: Make) -> None:
         (RunNotFoundError, lambda: evaluation.get_run("nope")),
         (RunNotFoundError, lambda: evaluation.assess("nope")),
         (RunNotFoundError, lambda: evaluation.compare_runs("nope", "nope")),
+        (RunNotFoundError, lambda: evaluation.case_results("nope")),
         (
             SubjectNotUsableError,
             lambda: evaluation.run(
@@ -463,6 +476,11 @@ def test_a_live_answer_is_scored_or_the_reason_is_known_before(
         assert found == score()
         assert found.reference_key and found.reference_name
         assert found.judge_key and found.judge_name
+        question = Message(role="user", content="Sample question?")
+        both = given.evaluation.score_live_answers(
+            LINE, [question], ["Sample", "Another"], job_id="sample"
+        )
+        assert both[0] == found and len(both) == 2
     else:
         assert scorer.next_step
         with pytest.raises(EvaluationError) as stopped:

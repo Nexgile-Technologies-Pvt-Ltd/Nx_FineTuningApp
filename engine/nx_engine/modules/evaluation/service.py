@@ -16,6 +16,7 @@ from nx_engine.contracts.evaluation import (
     AnswerGrade,
     AnswerToGrade,
     Assessment,
+    CaseResult,
     Evaluation,
     EvaluationError,
     EvaluationRun,
@@ -348,6 +349,9 @@ class EvaluationService:
             self.runs.get(run_id), self.runs.get(reference_run_id), self.runs.subject_cases
         )
 
+    def case_results(self, run_id: str) -> Sequence[CaseResult]:
+        return self.reports.case_results(run_id)
+
     def cancel_run(self, run_id: str) -> EvaluationRun:
         return self.runs.cancel(run_id)
 
@@ -404,8 +408,23 @@ class EvaluationService:
         local_only: bool = False,
         cancel: CancelToken | None = None,
     ) -> LiveScore:
+        [score] = self.score_live_answers(
+            line_id, messages, [answer], job_id=job_id, local_only=local_only, cancel=cancel
+        )
+        return score
+
+    def score_live_answers(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answers: Sequence[str],
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> tuple[LiveScore, ...]:
         return self.live.score(
-            line_id, messages, answer, job_id=job_id, local_only=local_only, cancel=cancel
+            line_id, messages, answers, job_id=job_id, local_only=local_only, cancel=cancel
         )
 
     def hidden_dataset_rows(self) -> frozenset[str]:

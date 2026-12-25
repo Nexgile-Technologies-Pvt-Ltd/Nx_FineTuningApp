@@ -680,6 +680,18 @@ class CaseChange:
     """The name of the model that suggested the text. The case then says so."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseResult:
+    """What the tested model did on one case. It holds no text."""
+
+    key: str
+    """The key of the case, as in `export_test_set`."""
+    slice: str
+    passed: bool | None
+    """One result for all repeats, as the score counts it. None: nobody could grade the case.
+    The score counts such a case as not passed."""
+
+
 @runtime_checkable
 class Evaluation(Protocol):
     def run(
@@ -729,6 +741,12 @@ class Evaluation(Protocol):
         with the blind part or both without it. Otherwise `overall.difference` is
         `not_comparable`, and `detail` says why. Raises RunNotFoundError.
         """
+        ...
+
+    def case_results(self, run_id: str) -> Sequence[CaseResult]:
+        """The results of the open cases of a finished run, in the order of the test set. They
+        are the cases that `export_test_set` has for the version of the run. Blind cases are
+        left out. Raises RunNotFoundError, and EvaluationError while the run has no result."""
         ...
 
     def cancel_run(self, run_id: str) -> EvaluationRun:
@@ -858,6 +876,20 @@ class Evaluation(Protocol):
         Raises EvaluationError when no answer of this line can be scored now, and the
         `CallRefusedError` of `llm` as it is, for example for a budget that is used up.
         """
+        ...
+
+    def score_live_answers(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answers: Sequence[str],
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> tuple[LiveScore, ...]:
+        """As `score_live_answer`, for several answers to the same question, in their order.
+        The reference is asked once for all of them, and the judge once for each different one."""
         ...
 
     def hidden_dataset_rows(self) -> frozenset[str]:

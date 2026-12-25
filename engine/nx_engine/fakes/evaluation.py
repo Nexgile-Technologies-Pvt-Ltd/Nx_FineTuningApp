@@ -37,6 +37,7 @@ from nx_engine.contracts.evaluation import (
     BlindState,
     CaseChange,
     CasePassage,
+    CaseResult,
     Difference,
     EvaluationError,
     EvaluationRun,
@@ -606,6 +607,18 @@ class FakeEvaluation:
             },
         )
 
+    def case_results(self, run_id: str) -> list[CaseResult]:
+        """The three cases of `export_test_set`. Two of three pass, as long as the run has a score."""
+        run = self.get_run(run_id)
+        if run.score is None:
+            raise EvaluationError("The run has no result yet.", next_step="Wait for its end.")
+        _, *lines = self.export_test_set(run.test_set_id, run.test_set_version)
+        cases = [json.loads(line) for line in lines]
+        return [
+            CaseResult(key=case["key"], slice=case["slice"], passed=number % 3 != 0)
+            for number, case in enumerate(cases, 1)
+        ]
+
     def cancel_run(self, run_id: str) -> EvaluationRun:
         run = self.get_run(run_id)
         if not run.is_finished:
@@ -716,6 +729,7 @@ class FakeEvaluation:
         opened = test_set.blind_state is BlindState.OPENED
         cases = [
             {
+                "key": f"sample-case-{number}",
                 "question": f"Sample question {number}?",
                 "reference": "Sample answer",
                 "slice": "Sample: Motor",
@@ -875,6 +889,20 @@ class FakeEvaluation:
             reference_name="Sample: frontier model",
             judge_key="sample-judge",
             judge_name="Sample: judge",
+        )
+
+    def score_live_answers(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answers: Sequence[str],
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> tuple[LiveScore, ...]:
+        return tuple(
+            self.score_live_answer(line_id, messages, answer, job_id=job_id) for answer in answers
         )
 
     def hidden_dataset_rows(self) -> frozenset[str]:

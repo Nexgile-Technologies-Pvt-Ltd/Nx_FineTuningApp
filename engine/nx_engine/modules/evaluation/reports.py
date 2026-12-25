@@ -28,6 +28,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session, aliased
 
 from nx_engine.contracts.evaluation import (
+    CaseResult,
     EvaluationError,
     RunNotFoundError,
     RunState,
@@ -272,6 +273,26 @@ class Reports:
                 return
             yield from self._details(row, [case_id for case_id, _ in rows])
             after = rows[-1][1]
+
+    def case_results(self, run_id: str) -> list[CaseResult]:
+        """The same cases as `every_case`, without a text."""
+        with self._read() as db:
+            row = _finished(db, run_id)
+            found = db.execute(
+                select(CaseRow.key, RunCaseRow.slice, RunCaseRow.status)
+                .join(CaseRow, CaseRow.id == RunCaseRow.case_id)
+                .where(
+                    RunCaseRow.run_id == run_id,
+                    RunCaseRow.side == SideName.SUBJECT.value,
+                    self._test_sets.visible(db, row.test_set_id),
+                )
+                .order_by(RunCaseRow.position)
+            ).all()
+        graded = {GradeStatus.PASSED.value: True, GradeStatus.FAILED.value: False}
+        return [
+            CaseResult(key=key, slice=part, passed=graded.get(status))
+            for key, part, status in found
+        ]
 
     def _details(self, row: RunRow, case_ids: Sequence[str]) -> list[RunCaseDetail]:
         with self._read() as db:
