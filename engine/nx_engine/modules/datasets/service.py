@@ -32,6 +32,7 @@ from nx_engine.contracts.datasets import (
     Datasets,
     DatasetsError,
     DatasetVersion,
+    DatasetWork,
     DocumentUse,
     ExportFile,
     ExportFormat,
@@ -82,6 +83,7 @@ from nx_engine.contracts.sources import Sources
 from nx_engine.contracts.training import Training
 from nx_engine.core import artifacts, db, events, registry
 from nx_engine.core.ids import new_id
+from nx_engine.core.jobs import JobState
 from nx_engine.core.types import utc_now
 from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.comparing import Comparing
@@ -1476,6 +1478,21 @@ class DatasetsService:
 
     def start_support_check(self, version_id: str, *, model_id: str | None = None) -> str:
         return self.support.start(version_id, SupportSettings(model_id=model_id)).id
+
+    def start_pairs(
+        self, version_id: str, *, chunk_ids: Sequence[str], like_version_id: str
+    ) -> str:
+        return self.pairs.start_like(version_id, chunk_ids, like_version_id).id
+
+    def work(self, run_id: str) -> DatasetWork:
+        run = self.runs.get(run_id)
+        return DatasetWork(
+            state=JobState(run.state),
+            done=run.done,
+            total=run.total,
+            problem=run.reason,
+            next_step=run.next_step,
+        )
 
     def support_result(self, version_id: str) -> SupportCounts:
         status = self.support.status(version_id)

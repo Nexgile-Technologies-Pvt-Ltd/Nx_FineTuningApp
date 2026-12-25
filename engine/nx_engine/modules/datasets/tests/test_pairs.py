@@ -33,9 +33,11 @@ from nx_engine.fakes.catalogue import (
 from nx_engine.fakes.curation import FakeCuration, make_chunk
 from nx_engine.modules.datasets.documents import PassageState
 from nx_engine.modules.datasets.pairs import (
+    NoEarlierRunError,
     NoPassagesError,
     PairSettings,
 )
+from nx_engine.modules.datasets.prompts import QuestionKind
 from nx_engine.modules.datasets.runs import TRIES, Run, RunNotPossibleError, RunState
 from nx_engine.modules.datasets.service import DatasetsService, ModelNotAllowedError
 from nx_engine.modules.datasets.tests.conftest import World
@@ -462,3 +464,41 @@ def test_the_gate_is_asked_again_by_the_model_client(world: World) -> None:
     world.llm.next_results(LicenceRefusedError(decision))
     stopped = run(world, version)
     assert (stopped.state, stopped.made) == (RunState.FAILED, 0)
+
+
+def test_pairs_for_chosen_passages_as_the_last_run_of_an_earlier_version(world: World) -> None:
+    fill(world, TEXTS)
+    first = draft(world)
+    run(world, first)
+    kinds = (QuestionKind.FACT,)
+    chosen = PairSettings(model_id=OPEN_TEACHER_ID, kinds=kinds, per_passage=1, skip_used=False)
+    run(world, first, chosen)
+    chunks = list(world.curation.list_chunks(ChunkFilter(project_id=PROJECT)).items)
+    harmed = replace(chunks[3], flags=(ChunkFlag.REDACTION_HARMS_TEXT,))
+    foreign = make_chunk("elsewhere", project_id="another")
+    world.curation = FakeCuration([*chunks[:3], harmed, *chunks[4:], foreign])
+
+    later = world.service.create_draft(project_id=PROJECT, parent_version_id=first)
+    wanted = [chunks[5].id, harmed.id, chunks[2].id, foreign.id, chunks[5].id, "gone"]
+    world.llm.calls.clear()
+    run_id = world.service.start_pairs(later.id, chunk_ids=wanted, like_version_id=later.id)
+    done = world.service.runs.wait(run_id)
+    assert (done.state, done.done, done.made) == (RunState.SUCCEEDED, 2, 2)
+    assert (done.settings["kinds"], done.settings["per_passage"]) == (["fact"], 1)
+    assert {passage_of(call.request) for call in world.llm.calls} == {
+        chunks[5].text,
+        chunks[2].text,
+    }
+
+    # The licence gate asks again for each run.
+    world.catalogue.approve(LOCKED_TEACHER_ID, line_id=LINE)
+    run(world, first, chosen.model_copy(update={"model_id": LOCKED_TEACHER_ID}))
+    world.catalogue._approved.clear()
+    with pytest.raises(ModelNotAllowedError):
+        world.service.start_pairs(later.id, chunk_ids=wanted, like_version_id=first)
+
+    # Without the first version, nobody knows what was chosen then.
+    empty = world.service.create_draft(project_id=PROJECT, parent_version_id=later.id)
+    world.service.delete_version(later.id)
+    with pytest.raises(NoEarlierRunError):
+        world.service.start_pairs(empty.id, chunk_ids=wanted, like_version_id=empty.id)

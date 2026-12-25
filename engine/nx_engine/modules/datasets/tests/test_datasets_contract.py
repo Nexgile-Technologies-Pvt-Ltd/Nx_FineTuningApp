@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
 from nx_engine.contracts.datasets import (
@@ -31,8 +32,11 @@ from nx_engine.contracts.datasets import (
     VersionNotReadyError,
     VersionState,
 )
+from nx_engine.core.jobs import JobState
 from nx_engine.fakes import datasets as fake
-from nx_engine.fakes.curation import sample_chunks
+from nx_engine.fakes.catalogue import OPEN_TEACHER_ID
+from nx_engine.fakes.curation import FakeCuration, sample_chunks
+from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.service import DatasetsService
 from nx_engine.modules.datasets.support import SupportSettings
 from nx_engine.modules.datasets.tests.conftest import World
@@ -47,6 +51,7 @@ def make(request: pytest.FixtureRequest) -> Callable[[], Datasets]:
     if request.param == "fake":
         return fake.FakeDatasets
     world: World = request.getfixturevalue("world")
+    world.curation = FakeCuration(replace(it, project_id=PROJECT) for it in sample_chunks())
     return lambda: world.service
 
 
@@ -357,6 +362,34 @@ def test_another_module_can_start_the_check_of_answers(make: Callable[[], Datase
     assert sum(after.results.values()) == 1
     assert CheckResult.NOT_CHECKED not in after.results
     assert datasets.get_version(draft.id).row_count == 2
+
+
+def test_another_module_can_let_the_last_teacher_write_more_pairs(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    old = datasets.create_draft(name="Sample", project_id=PROJECT, line_id=LINE)
+    new = datasets.create_draft(name="Refreshed", project_id=PROJECT, line_id=LINE)
+    chunk_ids = [chunk.id for chunk in sample_chunks()[:2]]
+    with pytest.raises(DatasetsError):  # Nobody has chosen a teacher yet.
+        datasets.start_pairs(new.id, chunk_ids=chunk_ids, like_version_id=old.id)
+    if isinstance(datasets, DatasetsService):
+        settings = PairSettings(model_id=OPEN_TEACHER_ID, per_passage=1)
+        datasets.runs.wait(datasets.pairs.start(old.id, settings).id)
+    else:
+        datasets.add_rows(old.id, [chat(teacher=fake.SAMPLE_TEACHER)])
+    with pytest.raises(DatasetsError):
+        datasets.start_pairs(new.id, chunk_ids=["unknown"], like_version_id=old.id)
+
+    run_id = datasets.start_pairs(new.id, chunk_ids=chunk_ids, like_version_id=old.id)
+    if isinstance(datasets, DatasetsService):
+        datasets.runs.wait(run_id)
+    work = datasets.work(run_id)
+    assert (work.state, work.done, work.total) == (JobState.SUCCEEDED, 2, 2)
+    assert (work.problem, work.next_step) == (None, None)
+    assert {c.chunk_id for r in datasets.iter_rows(new.id) for c in r.citations} == set(chunk_ids)
+    with pytest.raises(DatasetsError):
+        datasets.work("unknown")
 
 
 def pair(name: str, better: str, worse: str) -> NewRow:

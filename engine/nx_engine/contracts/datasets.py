@@ -15,6 +15,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import BinaryIO, Protocol, runtime_checkable
 
+from nx_engine.core.jobs import JobState
+
 
 class VersionState(StrEnum):
     DRAFT = "draft"
@@ -429,6 +431,19 @@ class SupportCounts:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DatasetWork:
+    """How far a run on a draft is."""
+
+    state: JobState
+    # Steps, such as passages to write pairs from, or rows to check.
+    done: int
+    total: int
+    # Why it stopped before its end, and what to do about it.
+    problem: str | None = None
+    next_step: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PreferenceReport:
     """What the preference rows of a version can teach (DAT-2).
 
@@ -602,6 +617,28 @@ class Datasets(Protocol):
 
     def support_result(self, version_id: str) -> SupportCounts:
         """What the check found so far."""
+        ...
+
+    def start_pairs(
+        self, version_id: str, *, chunk_ids: Sequence[str], like_version_id: str
+    ) -> str:
+        """Write question and answer pairs from exactly these passages into a draft.
+
+        The teacher, the kinds of questions and the number of pairs are those of the last such
+        run of `like_version_id`, or else of the versions that it came from. Returns the run's ID.
+        `TOPIC_RUN_ENDED` says when it ended. The licence gate and the budget apply as always.
+
+        Raises `DatasetsError` when there was no such run, when the teacher is not allowed any
+        more, when none of the passages can be used, or when another run works on the draft.
+        Passages that the privacy check made unreadable are left out.
+        """
+        ...
+
+    def work(self, run_id: str) -> DatasetWork:
+        """How far a run of `start_pairs` or `start_support_check` is.
+
+        Raises `DatasetsError` for an unknown run.
+        """
         ...
 
     def preference_report(self, version_id: str) -> PreferenceReport:

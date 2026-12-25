@@ -23,6 +23,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import BinaryIO
 
+from nx_engine.contracts.curation import Chunk
 from nx_engine.contracts.datasets import (
     Audience,
     CheckResult,
@@ -31,6 +32,7 @@ from nx_engine.contracts.datasets import (
     DatasetRow,
     DatasetsError,
     DatasetVersion,
+    DatasetWork,
     DocumentUse,
     ExportFile,
     ExportFormat,
@@ -56,11 +58,13 @@ from nx_engine.contracts.datasets import (
     VersionNotReadyError,
     VersionState,
 )
+from nx_engine.core.jobs import JobState
+from nx_engine.fakes.curation import sample_chunks
 from nx_engine.modules.datasets.answers import text_of
 from nx_engine.modules.datasets.digest import content_digest, version_digest
 from nx_engine.modules.datasets.export import FILE_KINDS, JSON_LINES, write
 from nx_engine.modules.datasets.preference_report import Pair, make_report
-from nx_engine.modules.datasets.sources_of import models_of
+from nx_engine.modules.datasets.sources_of import citation_of, models_of
 from nx_engine.modules.datasets.validate import require_valid
 
 IS_FAKE = True
@@ -193,6 +197,9 @@ class FakeDatasets:
         self.overlapping: set[str] = set()
         # The check leaves a row out when its answer holds one of these texts.
         self.unsupported: set[str] = set()
+        # The passages that `start_pairs` can use. Add those of your test.
+        self.passages: dict[str, Chunk] = {it.id: it for it in sample_chunks()}
+        self.runs: dict[str, DatasetWork] = {}
         self._left_out: Counter[str] = Counter()
         self._cases: dict[str, tuple[str, list[TestCase]]] = {}
         for version_id, name, rows in (
@@ -502,6 +509,7 @@ class FakeDatasets:
         """Passes every row that cites a passage, except for the texts in `unsupported`."""
         self._draft(version_id)
         rows = self.rows[version_id]
+        waiting = sum(bool(r.citations) and r.check is CheckResult.NOT_CHECKED for r in rows)
         if not any(r.citations and r.check is CheckResult.NOT_CHECKED for r in rows):
             raise DatasetsError(
                 "There is no row to check.", next_step="Add rows that cite a passage."
@@ -517,7 +525,56 @@ class FakeDatasets:
                 kept.append(row)
         self.rows[version_id] = kept
         self._recount(version_id)
-        return self._new_id()
+        return self._ended(waiting)
+
+    def _ended(self, steps: int) -> str:
+        run_id = self._new_id()
+        self.runs[run_id] = DatasetWork(state=JobState.SUCCEEDED, done=steps, total=steps)
+        return run_id
+
+    def start_pairs(
+        self, version_id: str, *, chunk_ids: Sequence[str], like_version_id: str
+    ) -> str:
+        """Writes one row for each passage at once, by the last teacher of the other version."""
+        self._draft(version_id)
+        teachers = [
+            row.teacher
+            for row in self.rows[self.get_version(like_version_id).id]
+            if row.kind is RowKind.CHAT and row.teacher is not None
+        ]
+        if not teachers:
+            raise DatasetsError(
+                "No model has written questions and answers for this dataset yet.",
+                next_step="Open the draft and write the rows there.",
+            )
+        chunks = [self.passages[it] for it in dict.fromkeys(chunk_ids) if it in self.passages]
+        if not chunks:
+            raise DatasetsError(
+                "None of these passages can be used for pairs.", next_step="Choose other passages."
+            )
+        self.add_rows(
+            version_id,
+            [
+                NewRow(
+                    kind=RowKind.CHAT,
+                    messages=(
+                        Message(role="user", content=f"SAMPLE: What does passage {chunk.id} say?"),
+                        Message(role="assistant", content=chunk.text),
+                    ),
+                    origin=RowOrigin.TEACHER,
+                    category=chunk.category_name,
+                    citations=(citation_of(chunk, None),),
+                    teacher=teachers[-1],
+                )
+                for chunk in chunks
+            ],
+        )
+        return self._ended(len(chunks))
+
+    def work(self, run_id: str) -> DatasetWork:
+        if run_id not in self.runs:
+            raise DatasetsError("This run is not there.", next_step="Go back to the version.")
+        return self.runs[run_id]
 
     def support_result(self, version_id: str) -> SupportCounts:
         self.get_version(version_id)
