@@ -38,7 +38,7 @@ BACKUPS = "made-up-backups"
 
 def _settings(database: str, storage: Storage, modules: Sequence[str], folder: Path) -> Settings:
     names = environment(database, storage, modules, folder, backups=BACKUPS)
-    os.environ["NX_ENABLE_MODULES"] = names["NX_ENABLE_MODULES"]
+    os.environ.update(names)  # The module `security` reads the key of the server by itself.
     return server_settings.read(names)
 
 
