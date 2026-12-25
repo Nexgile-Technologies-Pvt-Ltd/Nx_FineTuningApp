@@ -36,6 +36,7 @@ from nx_engine.contracts.security import (
 from nx_engine.core import db, host
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
+from nx_engine.modules.security import licences
 from nx_engine.modules.security.audit import export
 from nx_engine.modules.security.audit.routes import leaves, leaves_none
 from nx_engine.modules.security.egress.journal import Destination
@@ -543,3 +544,44 @@ def confirm_recovery_key(body: RecoveryKeyEnd) -> WorkspaceKeyStatus:
 def _open_now() -> WorkspaceKeyStatus:
     host.current().open(keeper().folder)
     return read_workspace_key()
+
+
+# -- licences of the parts of the app, for "About" ---------------------------------------- #
+
+
+class LicencePart(ContractModel):
+    number: int
+    """Its place on the list. Asks for its text."""
+
+    name: str
+    version: str
+    licence: str
+    found_in: str
+    url: str
+    has_text: bool
+
+
+class LicenceText(ContractModel):
+    text: str
+
+
+@router.get("/licences")
+def list_licences() -> list[LicencePart]:
+    """All at once, because the list never grows while the app runs."""
+    return [
+        LicencePart(
+            number=number,
+            name=part.name,
+            version=part.version,
+            licence=part.licence,
+            found_in=part.found_in,
+            url=part.url,
+            has_text=bool(part.texts),
+        )
+        for number, part in enumerate(licences.notices().parts)
+    ]
+
+
+@router.get("/licences/{number}")
+def get_licence_text(number: int) -> LicenceText:
+    return LicenceText(text=licences.notices().text_of(number))

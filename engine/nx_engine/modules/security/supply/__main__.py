@@ -18,9 +18,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from nx_tasks import licences as rules
 
 from nx_engine.contracts.security import ScanFailedError, UnsafeFileError
+from nx_engine.modules.security import licences
 from nx_engine.modules.security.scanner.antivirus import ClamAv, Defender
 from nx_engine.modules.security.supply import check as checks
-from nx_engine.modules.security.supply import decisions, release, signing
+from nx_engine.modules.security.supply import collect, decisions, release, signing
+from nx_engine.modules.security.supply.collect import CollectError
 from nx_engine.modules.security.supply.parts import (
     CATALOGUE,
     ENGINE_BUILD,
@@ -67,6 +69,12 @@ def main(arguments: list[str] | None = None) -> int:
     one.add_argument("--test-build", action="store_true", help="accept one without a signature")
     one.set_defaults(run=lambda it: _verify(it.folder, it.test_build))
 
+    one = commands.add_parser(
+        "licences", help="write the licences for “About” into the engine folder of an installer"
+    )
+    one.add_argument("packages", type=Path, help="the folder `site-packages` of that engine")
+    one.set_defaults(run=lambda it: _licences(it.packages))
+
     one = commands.add_parser("sign-packs", help="sign the lists of the packs, before packaging")
     one.set_defaults(run=lambda _it: _sign_packs())
 
@@ -79,7 +87,13 @@ def main(arguments: list[str] | None = None) -> int:
     options = parser.parse_args(arguments)
     try:
         code: int = options.run(options)
-    except (SigningError, ReleaseError, UnsafeFileError, decisions.DecisionError) as error:
+    except (
+        CollectError,
+        SigningError,
+        ReleaseError,
+        UnsafeFileError,
+        decisions.DecisionError,
+    ) as error:
         _say(str(error))
         return FAILED
     return code
@@ -165,6 +179,16 @@ def _verify(folder: Path, test: bool) -> int:
     _say(f"  build run  {record['build_run'] or 'a developer’s computer'}")
     for name in found.files:
         _say(f"  unchanged  {name}")
+    return 0
+
+
+def _licences(packages: Path) -> int:
+    file = packages / licences.FILE.relative_to(Path(licences.__file__).parents[3])
+    if not file.parent.is_dir():
+        raise CollectError(f"The engine is not in {packages}. Install it there first.")
+    found = collect.notices(packages=packages)
+    licences.write(found, file)
+    _say(f"{file} names {len(found.parts)} parts with their licences.")
     return 0
 
 

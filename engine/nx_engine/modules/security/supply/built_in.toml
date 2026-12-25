@@ -1,0 +1,99 @@
+# Libraries that are built into another part, so that no list of packages names them.
+# The texts are in `notices/`, taken word by word from the sources below.
+# There are no versions here: nothing would tell us when they change.
+
+[[part]]
+name = "SQLCipher"
+licence = "BSD-3-Clause"
+inside = "sqlcipher3"
+text = "sqlcipher"
+url = "https://www.zetetic.net/sqlcipher/"
+source = "`vendor/sqlite3.c` in https://pypi.org/project/sqlcipher3/0.7.0/#files"
+
+[[part]]
+name = "OpenSSL"
+licence = "Apache-2.0"
+inside = "sqlcipher3, cryptography and Python"
+text = "openssl-3"
+url = "https://www.openssl.org/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.openssl-3.txt"
+
+[[part]]
+name = "SQLite"
+licence = "Public domain"
+inside = "sqlcipher3 and Python"
+text = "sqlite"
+url = "https://www.sqlite.org/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.sqlite.txt"
+
+[[part]]
+name = "Expat"
+licence = "MIT"
+inside = "Python"
+text = "expat"
+url = "https://libexpat.github.io/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.expat.txt"
+
+[[part]]
+name = "libffi"
+licence = "MIT"
+inside = "Python"
+text = "libffi"
+url = "https://sourceware.org/libffi/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.libffi.txt"
+
+[[part]]
+name = "liblzma"
+licence = "0BSD"
+inside = "Python"
+text = "liblzma"
+url = "https://tukaani.org/xz/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.liblzma.txt"
+
+[[part]]
+name = "bzip2"
+licence = "bzip2-1.0.6"
+inside = "Python"
+text = "bzip2"
+url = "https://sourceware.org/bzip2/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.bzip2.txt"
+
+[[part]]
+name = "zlib"
+licence = "Zlib"
+inside = "Python"
+text = "zlib"
+url = "https://zlib.net/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.zlib.txt"
+
+[[part]]
+name = "libedit"
+licence = "BSD-3-Clause"
+inside = "Python on Linux and macOS"
+text = "libedit"
+url = "https://thrysoee.dk/editline/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.libedit.txt"
+
+[[part]]
+name = "ncurses"
+licence = "MIT"
+inside = "Python on Linux and macOS"
+text = "ncurses"
+url = "https://invisible-island.net/ncurses/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.ncurses.txt"
+
+[[part]]
+name = "libuuid"
+licence = "BSD-3-Clause"
+inside = "Python on Linux"
+text = "libuuid"
+url = "https://sourceforge.net/projects/libuuid/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.libuuid.txt"
+
+[[part]]
+name = "mpdecimal"
+licence = "BSD-2-Clause"
+inside = "Python"
+text = "mpdecimal"
+url = "https://www.bytereef.org/mpdecimal/"
+source = "https://github.com/astral-sh/python-build-standalone/blob/20261215/LICENSE.mpdecimal.txt"

@@ -1,6 +1,7 @@
 import { defineFeature } from '../../app/feature';
 import { ActivityScreen } from './ActivityScreen';
 import { ConnectionsScreen } from './ConnectionsScreen';
+import { LicencesCard } from './Licences';
 import { SecretsScreen } from './SecretsScreen';
 import { WorkspaceLockedScreen } from './WorkspaceKey';
 
@@ -12,5 +13,6 @@ export default defineFeature({
     { path: '/security/connections', title: 'Outgoing connections', screen: ConnectionsScreen },
     { path: '/security/secrets', title: 'Passwords and keys', screen: SecretsScreen },
   ],
+  about: LicencesCard,
   problemScreens: { 'security.workspace_locked': WorkspaceLockedScreen },
 });
