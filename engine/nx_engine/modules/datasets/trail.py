@@ -3,32 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from enum import StrEnum
-from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.curation import ChunkNotFoundError
 from nx_engine.contracts.datasets import CheckResult, DatasetRow, ReviewState, RowOrigin
-from nx_engine.contracts.sources import DocumentFilter, DocumentState
 from nx_engine.modules.datasets import store
+from nx_engine.modules.datasets.documents import PassageState, state_of
 from nx_engine.modules.datasets.models import ImportRecord, RowRecord
 from nx_engine.modules.datasets.review import ReviewDetails, original_rev, scope_of
+from nx_engine.modules.datasets.sources_of import documents_of
 from nx_engine.modules.datasets.support import SupportDetails
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason
-
-
-class PassageState(StrEnum):
-    AVAILABLE = "available"
-    DELETED = "deleted"
-    """The document is gone at the source. Its stored text can still be opened."""
-    CHANGED = "changed"
-    """The document has a newer version than the one this row was made from."""
-    MISSING = "missing"
-    """The passage cannot be opened any more. Only the copied names are left."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -139,36 +128,19 @@ class Trails:
     def _steps(self, row: DatasetRow) -> tuple[TrailStep, ...]:
         if not row.citations:
             return ()
-        ids = tuple(dict.fromkeys(c.document_id for c in row.citations))
-        documents = {
-            d.id: d
-            for part in batched(ids, 50)
-            for d in self._datasets.sources.list_documents(
-                DocumentFilter(document_ids=part, states=())
-            ).items
-        }
+        documents = documents_of(self._datasets.sources, (c.document_id for c in row.citations))
         steps = []
         for citation in row.citations:
             try:
                 text: str | None = self._datasets.curation.get_chunk(citation.chunk_id).text
             except ChunkNotFoundError:
                 text = None
-            document = documents.get(citation.document_id)
-            if document is None or document.state is DocumentState.DELETED:
-                state = PassageState.DELETED if text is not None else PassageState.MISSING
-                note = (
-                    "This document was deleted. Its name, version and digest were copied "
-                    "when the row was made."
-                )
-            elif text is None:
+            state, note = state_of(documents.get(citation.document_id), citation.document_version)
+            if text is not None and state is PassageState.MISSING:
+                state = PassageState.DELETED
+            elif text is None and state is not PassageState.MISSING:
                 state = PassageState.MISSING
-                note = "The passage is not stored on this computer any more."
-            elif str(document.version) != citation.document_version:
-                state = PassageState.CHANGED
-                note = f"The document now has version {document.version}."
-            else:
-                state = PassageState.AVAILABLE
-                note = ""
+                note = f"The passage is not stored on this computer any more. {note}".strip()
             steps.append(TrailStep(**asdict(citation), chunk_text=text, state=state, note=note))
         return tuple(steps)
 

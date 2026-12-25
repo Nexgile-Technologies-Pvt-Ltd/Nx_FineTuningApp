@@ -9,6 +9,7 @@ import {
   EmptyState,
   ErrorState,
   Form,
+  Notice,
   plural,
   SearchField,
   SelectField,
@@ -19,14 +20,17 @@ import {
   Toolbar,
   useCursorRows,
   useForm,
+  useRequest,
 } from '@nexgile/ui';
 import { useEffect, useState } from 'react';
 import { engine } from '../../app/engine';
+import { useLiveReload } from '../../app/live';
 import { page, type Row, type Side, useAction, type VersionDetails } from './api';
 import {
   answer,
   CHECK,
   CheckLabel,
+  FLAG,
   LEFT_OUT,
   origin,
   question,
@@ -75,7 +79,19 @@ const columns: ReadonlyArray<Column<Row>> = [
     cell: (row) => (row.synthetic ? `Made up by ${origin(row)}` : origin(row)),
     minWidth: 9,
   },
-  { id: 'source', header: 'Document', cell: (row) => row.source ?? 'none', minWidth: 9 },
+  {
+    id: 'source',
+    header: 'Document',
+    cell: (row) =>
+      row.flag ? (
+        <>
+          {row.source} <StatusLabel tone="warn">{FLAG[row.flag]}</StatusLabel>
+        </>
+      ) : (
+        (row.source ?? 'none')
+      ),
+    minWidth: 9,
+  },
 ];
 
 /** `value` after it has not changed for a moment, so that a search does not run for each letter. */
@@ -143,7 +159,7 @@ export function RowsTab(props: {
   const [category, setCategory] = useState('');
   const [check, setCheck] = useState<Row['check'] | 'all'>(onlyRejected ? 'failed' : 'all');
   const [review, setReview] = useState<Row['review'] | 'all'>('all');
-  const [kind, setKind] = useState<'all' | 'synthetic' | 'left_out'>(
+  const [kind, setKind] = useState<'all' | 'synthetic' | 'left_out' | 'flagged'>(
     onlyRejected ? 'left_out' : 'all',
   );
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -172,6 +188,7 @@ export function RowsTab(props: {
               review: review === 'all' ? null : review,
               synthetic: kind === 'synthetic' ? true : null,
               left_out: kind === 'left_out' ? true : null,
+              flagged: kind === 'flagged',
               text: text || null,
             },
           },
@@ -180,6 +197,18 @@ export function RowsTab(props: {
       ),
     [version.id, side, category, check, review, kind, text, changes],
   );
+  const flagged = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/datasets/versions/{version_id}/documents/changed', {
+          params: { path: { version_id: version.id } },
+          signal,
+        }),
+      ),
+    [version.id, changes],
+  );
+  useLiveReload(['sources.document'], () => setChanges((old) => old + 1));
+  const flaggedRows = flagged.status === 'ready' ? flagged.data.row_count : 0;
   const changed = () => {
     setChanges((old) => old + 1);
     props.onChanged();
@@ -265,11 +294,25 @@ export function RowsTab(props: {
             { value: 'all', label: 'All rows' },
             { value: 'synthetic', label: 'Only made-up rows' },
             { value: 'left_out', label: 'Only rows left out' },
+            { value: 'flagged', label: 'Only rows whose document changed' },
           ]}
         />
         {add}
       </Toolbar>
       {action.problem && <ErrorState problem={action.problem} compact />}
+      {flaggedRows > 0 && kind !== 'flagged' && (
+        <Notice
+          tone="warn"
+          title={`${plural(flaggedRows, 'row comes', 'rows come')} from documents that have changed`}
+          action={
+            <Button size="small" onClick={() => setKind('flagged')}>
+              Show these rows
+            </Button>
+          }
+        >
+          The documents were deleted, excluded or changed since. The rows stay until you decide.
+        </Notice>
+      )}
       <DataTable
         label="Rows"
         columns={columns}

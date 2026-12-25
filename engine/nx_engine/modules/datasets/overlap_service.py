@@ -16,6 +16,7 @@ from nx_engine.contracts.datasets import (
     DatasetRow,
     DatasetsError,
     DatasetVersion,
+    NewRow,
     Overlap,
     OverlapCause,
     OverlapOpenError,
@@ -376,6 +377,11 @@ class OverlapService:
             rows_checked=checked,
             checked_at=self._datasets.now(),
         )
+
+    def find_test_overlaps(self, line_id: str, rows: Sequence[NewRow]) -> dict[int, OverlapCause]:
+        with self._datasets.reading() as session:
+            cases = overlap.stored_cases(session, line_id)
+        return overlap.new_rows_in_cases(rows, cases)
 
     def _remember(self, line_id: str, test_set_id: str, marks: Sequence[overlap.Case]) -> None:
         with self._datasets.session() as session:

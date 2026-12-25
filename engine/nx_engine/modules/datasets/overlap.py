@@ -20,8 +20,9 @@ from sqlalchemy import Select, func, select
 from sqlalchemy import case as case_when
 from sqlalchemy.orm import Session, join
 
-from nx_engine.contracts.datasets import OverlapCause, Split, TestCase, VersionState
+from nx_engine.contracts.datasets import NewRow, OverlapCause, Split, TestCase, VersionState
 from nx_engine.modules.datasets import similar
+from nx_engine.modules.datasets.codec import questions
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
     MemberRecord,
@@ -232,6 +233,38 @@ def against_cases(session: Session, rows: Select[int], cases: Sequence[Case]) ->
         ):
             for case in by_passage[digest]:
                 found.add(Hit(cause=OverlapCause.SAME_PASSAGE, similarity=1.0, rev=rev, case=case))
+    return found
+
+
+def new_rows_in_cases(rows: Sequence[NewRow], cases: Sequence[Case]) -> dict[int, OverlapCause]:
+    """The places of rows that are in no version yet and that overlap with a test case."""
+    found: dict[int, OverlapCause] = {}
+    if not rows or not cases:
+        return found
+    keys = {case.text_key for case in cases}
+    passages = {digest for case in cases for digest in case.chunk_digests}
+    asked = [questions(row.messages) for row in rows]
+    whole = ["\n".join(turns) for turns in asked]
+    for place, turns in enumerate(asked):
+        if any(similar.text_key(text) in keys for text in (*turns, whole[place])):
+            found[place] = OverlapCause.SAME_TEXT
+    finder = similar.Finder(
+        similar.Marks.of(
+            [c.sketch for c in cases], [c.numbers for c in cases], [c.words for c in cases]
+        )
+    )
+    for start in range(0, len(whole), _CHUNK):
+        texts = whole[start : start + _CHUNK]
+        marks = similar.Marks.of(
+            [similar.to_bytes(mark) for mark in similar.sketch(texts)],
+            [similar.numbers_key(text) for text in texts],
+            [similar.words_mark(text) for text in texts],
+        )
+        for _, other, _ in finder.near(marks):
+            found.setdefault(start + other, OverlapCause.NEAR_COPY)
+    for place, row in enumerate(rows):
+        if any(c.chunk_digest in passages for c in row.citations):
+            found.setdefault(place, OverlapCause.SAME_PASSAGE)
     return found
 
 

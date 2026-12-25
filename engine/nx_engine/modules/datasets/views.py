@@ -30,6 +30,7 @@ from nx_engine.core.jobs import JobState
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, RowChange
+from nx_engine.modules.datasets.documents import Flagged, PassageState
 from nx_engine.modules.datasets.facts import FactKind, FactState
 from nx_engine.modules.datasets.imports import Import, ImportSettings, Look, StoredFile
 from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
@@ -51,7 +52,7 @@ from nx_engine.modules.datasets.shapes import ColumnMap, Shape
 from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
 from nx_engine.modules.datasets.support import SampleRow, SupportDetails, SupportStatus
-from nx_engine.modules.datasets.trail import PassageState, RowDetails
+from nx_engine.modules.datasets.trail import RowDetails
 
 Text = Annotated[str, StringConstraints(max_length=1_000_000)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -263,10 +264,17 @@ class DatasetRowView(ContractModel):
     check: CheckResult
     review: ReviewState
     left_out: LeftOutReason | None = Field(description="Why the row does not go into the version")
+    flag: PassageState | None = Field(
+        default=None,
+        description="A document of the row was deleted, excluded or changed since. Only in lists",
+    )
 
 
 def row_view(
-    row: DatasetRow, hidden: frozenset[str], left_out: LeftOutReason | None = None
+    row: DatasetRow,
+    hidden: frozenset[str],
+    left_out: LeftOutReason | None = None,
+    flag: PassageState | None = None,
 ) -> DatasetRowView:
     blind = row.row_id in hidden
     return DatasetRowView(
@@ -290,6 +298,32 @@ def row_view(
         check=row.check,
         review=row.review,
         left_out=left_out,
+        flag=flag,
+    )
+
+
+class DatasetFlaggedDocument(ContractModel):
+    document_id: str
+    name: str
+    version: str = Field(description="The version that the rows were made from")
+    state: PassageState
+    note: str
+    row_count: int
+
+
+class DatasetFlaggedDocuments(ContractModel):
+    """Documents that were deleted, excluded or changed since the rows were made."""
+
+    row_count: int = Field(description="Rows with at least one such document")
+    document_count: int
+    documents: list[DatasetFlaggedDocument] = Field(description="At most the first 100")
+
+
+def flagged_view(found: Flagged) -> DatasetFlaggedDocuments:
+    return DatasetFlaggedDocuments(
+        row_count=found.row_count,
+        document_count=len(found.documents),
+        documents=[DatasetFlaggedDocument(**asdict(d)) for d in found.documents[:100]],
     )
 
 

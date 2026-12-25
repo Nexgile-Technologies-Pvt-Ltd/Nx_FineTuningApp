@@ -237,6 +237,9 @@ class TestCaseRecord(Base):
     The text itself is not kept here, because a test case can be blind.
     """
 
+    # Stops pytest from collecting this class because of its name.
+    __test__ = False
+
     __tablename__ = "datasets_test_case"
     __table_args__ = (Index("ix_datasets_test_case_line_id", "line_id"),)
 

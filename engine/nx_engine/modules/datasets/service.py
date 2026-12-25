@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session, aliased
 from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, Purpose
 from nx_engine.contracts.curation import ChunkNotFoundError, Curation, DatasetUse
 from nx_engine.contracts.datasets import (
+    TOPIC_VERSION_CHANGED,
     Audience,
     CheckResult,
     DatasetExport,
@@ -37,12 +38,14 @@ from nx_engine.contracts.datasets import (
     ExportFormat,
     Message,
     NewRow,
+    OverlapCause,
     OverlapReport,
     ReviewState,
     RowKind,
     RowNotFoundError,
     RowOrigin,
     Split,
+    SupportCounts,
     TeacherRecord,
     TestCase,
     VersionFrozenError,
@@ -53,7 +56,15 @@ from nx_engine.contracts.datasets import (
 )
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.llm import Llm
-from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.projects import (
+    LineEvent,
+    LineNotFoundError,
+    Outcome,
+    Projects,
+    Stage,
+    Trigger,
+    TriggerKind,
+)
 from nx_engine.contracts.registry import (
     GateChange,
     GateEvidence,
@@ -61,17 +72,21 @@ from nx_engine.contracts.registry import (
     GateRequest,
     Gates,
     GateSubject,
+    Registry,
 )
 from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Security
 from nx_engine.contracts.sources import Sources
-from nx_engine.core import artifacts, db, registry
+from nx_engine.contracts.training import Training
+from nx_engine.core import artifacts, db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.comparisons import Comparisons
 from nx_engine.modules.datasets.digest import version_digest
+from nx_engine.modules.datasets.documents import Documents
 from nx_engine.modules.datasets.export import FILE_KINDS, JSON_LINES, write
 from nx_engine.modules.datasets.imports import Imports, ImportSettings, StoredFile
+from nx_engine.modules.datasets.lines import DatasetsOfALine
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
     ImportNoteRecord,
@@ -96,9 +111,10 @@ from nx_engine.modules.datasets.models import (
 from nx_engine.modules.datasets.overlap_service import NEXT_STEP, OverlapService
 from nx_engine.modules.datasets.pairs import Pairs
 from nx_engine.modules.datasets.review import Reviews
+from nx_engine.modules.datasets.runs import ACTIVE as RUN_ACTIVE
 from nx_engine.modules.datasets.runs import RunKind, Runs
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
-from nx_engine.modules.datasets.support import Support
+from nx_engine.modules.datasets.support import Support, SupportSettings
 from nx_engine.modules.datasets.trail import Trails
 from nx_engine.modules.datasets.validate import require_valid
 
@@ -139,6 +155,8 @@ class RowFilter:
     check: CheckResult | None = None
     review: ReviewState | None = None
     synthetic: bool | None = None
+    # Only rows whose document was deleted, excluded or changed since they were made.
+    flagged: bool = False
     # True for rows that are left out, False for rows that are in.
     left_out: bool | None = None
     text: str | None = None
@@ -228,6 +246,7 @@ class DatasetsService:
         self.support = Support(self)
         self.reviews = Reviews(self)
         self.imports = Imports(self)
+        self.documents = Documents(self)
         self.runs.register(RunKind.PAIRS, self.pairs)
         self.runs.register(RunKind.SUPPORT, self.support)
         # The counts of drafts, with the `changes` they were counted at.
@@ -517,6 +536,7 @@ class DatasetsService:
                 project_id=dataset.project_id,
                 session=session,
             )
+            self.tell(version, dataset, "created")
             return self._version(session, version, dataset)
 
     def freeze(self, version_id: str) -> DatasetVersion:
@@ -661,6 +681,8 @@ class DatasetsService:
                 project_id=dataset.project_id,
                 session=session,
             )
+            self.tell(version, dataset, "frozen")
+            self.log_work(version, dataset, "Dataset frozen", Outcome.SUCCEEDED)
             return FreezeResult(
                 version=self._version(session, version, dataset), already_there=False
             )
@@ -750,32 +772,33 @@ class DatasetsService:
                     f"it is used by {', '.join(names)}.",
                     next_step="Keep the version, or delete what uses it first.",
                 )
-            for format in ExportFormat:
-                for split in Split:
-                    artifacts.release(_FILE_USE, f"{version_id} {format.value} {split.value}")
-            version.state = _DELETED
-            version.deleted_at = self.now()
-            # They hold pieces of the data.
-            session.execute(
-                delete(ImportNoteRecord).where(
-                    ImportNoteRecord.import_key.in_(
-                        select(ImportRecord.key).where(ImportRecord.version_key == version.key)
-                    )
+            self.remove(session, version, dataset)
+        self.clean_up()
+
+    def remove(self, session: Session, version: VersionRecord, dataset: DatasetRecord) -> None:
+        """Mark a version as deleted. Call `clean_up` after the session, which removes its rows."""
+        for format in ExportFormat:
+            for split in Split:
+                artifacts.release(_FILE_USE, f"{version.id} {format.value} {split.value}")
+        version.state = _DELETED
+        version.deleted_at = self.now()
+        # They hold pieces of the data.
+        session.execute(
+            delete(ImportNoteRecord).where(
+                ImportNoteRecord.import_key.in_(
+                    select(ImportRecord.key).where(ImportRecord.version_key == version.key)
                 )
             )
-            self.audit.record(
-                "datasets.version_deleted",
-                "dataset_version",
-                version_id,
-                {
-                    "dataset": dataset.name[:200],
-                    "number": version.number,
-                    "digest": version.digest,
-                },
-                project_id=dataset.project_id,
-                session=session,
-            )
-        self.clean_up()
+        )
+        self.audit.record(
+            "datasets.version_deleted",
+            "dataset_version",
+            version.id,
+            {"dataset": dataset.name[:200], "number": version.number, "digest": version.digest},
+            project_id=dataset.project_id,
+            session=session,
+        )
+        self.tell(version, dataset, "deleted")
 
     def clean_up(self) -> None:
         """Remove the rows of deleted versions that no other version uses.
@@ -928,6 +951,13 @@ class DatasetsService:
         with self.reading() as session:
             version, _ = self.find(session, version_id)
             query = query.where(m.version_key == version.key).order_by(m.position)
+            if wanted.flagged:
+                passages = self.documents.passages(session, version.key)
+                if not passages:
+                    return []
+                query = query.where(
+                    m.rev.in_(select(RowPassage.rev).where(RowPassage.passage_key.in_(passages)))
+                )
             while True:
                 found = session.execute(query.limit(limit)).all()
                 rows = store.load(session, found)
@@ -1273,7 +1303,72 @@ class DatasetsService:
             for i, name, number, count in found
         )
 
+    # What other modules ask
+
+    def start_support_check(self, version_id: str, *, model_id: str | None = None) -> str:
+        return self.support.start(version_id, SupportSettings(model_id=model_id)).id
+
+    def support_result(self, version_id: str) -> SupportCounts:
+        status = self.support.status(version_id)
+        runs = [r for r in self.runs.of_version(version_id) if r.kind is RunKind.SUPPORT]
+        last = runs[0] if runs else None
+        return SupportCounts(
+            version_id=version_id,
+            results=status.results,
+            waiting=status.waiting,
+            left_out=status.rejected,
+            without_passage=status.without_passage,
+            is_running=last is not None and last.state in RUN_ACTIVE,
+            problem=None if last is None else last.reason,
+            next_step=None if last is None else last.next_step,
+        )
+
+    def log_work(
+        self,
+        version: VersionRecord,
+        dataset: DatasetRecord,
+        what: str,
+        outcome: Outcome,
+        *,
+        run_id: str | None = None,
+        job_id: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Add an entry to the run log of the model line (WS-5)."""
+        if dataset.line_id is None:
+            return
+        # The line can be gone when the end of a run comes in.
+        with contextlib.suppress(LineNotFoundError):
+            self._projects().log(
+                dataset.line_id,
+                LineEvent(
+                    stage=Stage.BUILD_DATASET,
+                    summary=f"{what}: “{dataset.name[:200]}” version {version.number}",
+                    trigger=Trigger(kind=TriggerKind.USER, name=self.user()),
+                    outcome=outcome,
+                    run_id=run_id,
+                    job_id=job_id,
+                    result_path=f"/datasets/versions/{version.id}",
+                    reason=reason,
+                ),
+            )
+
+    def tell(self, version: VersionRecord, dataset: DatasetRecord, action: str) -> None:
+        """Let other modules and the screens know that a version changed."""
+        events.publish(
+            TOPIC_VERSION_CHANGED,
+            {
+                "version_id": version.id,
+                "project_id": dataset.project_id,
+                "line_id": dataset.line_id,
+                "action": action,
+            },
+        )
+
     # Overlap
+
+    def find_test_overlaps(self, line_id: str, rows: Sequence[NewRow]) -> dict[int, OverlapCause]:
+        return self.overlaps.find_test_overlaps(line_id, rows)
 
     def check_overlap(
         self, line_id: str, cases: Iterable[TestCase], *, test_set_id: str | None = None
@@ -1297,6 +1392,7 @@ class DatasetsService:
                 before = self.get_version(version.parent_version_id)
         name = f"“{version.dataset_name}”, version {version.number}"
         kept = len(version.accepted_overlaps)
+        flagged = self.documents.of_version(version.id).row_count
         return GateRequest(
             kind=GateKind.DATASET,
             project_id=version.project_id,
@@ -1337,6 +1433,11 @@ class DatasetsService:
                     label="Reasons given to keep an overlap of training and test data",
                     value=str(kept),
                     is_ok=kept == 0,
+                ),
+                GateEvidence(
+                    label="Rows whose document was deleted, excluded or changed since",
+                    value=str(flagged),
+                    is_ok=flagged == 0,
                 ),
                 GateEvidence(label="Made-up rows", value=f"{version.synthetic_count:,}"),
                 GateEvidence(
@@ -1556,6 +1657,13 @@ def start() -> None:
     """Called when the app opens. Runs that the last stop interrupted go on."""
     service = registry.get(Datasets)
     if isinstance(service, DatasetsService):
+        registry.get(Projects).register(
+            DatasetsOfALine(
+                service,
+                training=lambda: registry.get(Training),
+                models=lambda: registry.get(Registry),
+            )
+        )
         service.clean_up()
         service.runs.go_on()
 

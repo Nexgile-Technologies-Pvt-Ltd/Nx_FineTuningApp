@@ -9,7 +9,7 @@ Other modules import only this file, never `nx_engine.modules.datasets`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -370,6 +370,31 @@ class OverlapReport:
     checked_at: datetime
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SupportCounts:
+    """How far the check of a version's rows against their passages is (DAT-3)."""
+
+    version_id: str
+    # Rows of the version by their result, without the ones that were not checked.
+    results: Mapping[CheckResult, int]
+    waiting: int
+    # Rows that no passage supports. They stay in the draft and are left out of the version.
+    left_out: int
+    # Rows that cite no passage, so there is nothing to check.
+    without_passage: int
+    is_running: bool
+    # Why the last check stopped before its end, and what to do about it.
+    problem: str | None = None
+    next_step: str | None = None
+
+
+TOPIC_VERSION_CHANGED = "datasets.version.changed"
+"""An event with `version_id`, `project_id`, `line_id` and `action`: created, frozen or deleted."""
+TOPIC_RUN_ENDED = "datasets.run.ended"
+"""An event with `run_id`, `version_id`, `kind` (`support` for the check of answers) and `state`:
+succeeded, failed, cancelled or paused. A paused run can go on, and then ends again."""
+
+
 @runtime_checkable
 class Datasets(Protocol):
     """The calls of the module. Training may use only a version whose state is frozen."""
@@ -471,8 +496,32 @@ class Datasets(Protocol):
         """
         ...
 
+    def find_test_overlaps(
+        self, line_id: str, rows: Sequence[NewRow]
+    ) -> Mapping[int, OverlapCause]:
+        """Look for rows that are in the test data of a model line, before they are added.
+
+        The keys are places in `rows`. A place that is not there is clean. It uses the marks
+        that `check_overlap` keeps for each test set, and stores nothing. A row needs only its
+        messages and its citations, so this works for prompts without an answer.
+        """
+        ...
+
     def forget_test_set(self, test_set_id: str) -> None:
         """Call this when a test set is deleted."""
+        ...
+
+    def start_support_check(self, version_id: str, *, model_id: str | None = None) -> str:
+        """Check the rows of a draft against the passages that they cite. Returns the run's ID.
+
+        `model_id` is the judge. Without one, only numbers, dates and names are compared.
+        Raises `DatasetsError` when no row waits for a check or when another run works on the
+        draft. `TOPIC_RUN_ENDED` says when it ended.
+        """
+        ...
+
+    def support_result(self, version_id: str) -> SupportCounts:
+        """What the check found so far."""
         ...
 
     def require_trainable(self, version_id: str) -> DatasetVersion:

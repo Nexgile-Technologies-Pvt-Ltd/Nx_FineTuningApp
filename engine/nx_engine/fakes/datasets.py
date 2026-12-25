@@ -18,13 +18,14 @@ import hashlib
 import io
 import itertools
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import BinaryIO
 
 from nx_engine.contracts.datasets import (
     Audience,
+    CheckResult,
     Citation,
     DatasetExport,
     DatasetRow,
@@ -43,6 +44,7 @@ from nx_engine.contracts.datasets import (
     RowKind,
     RowOrigin,
     Split,
+    SupportCounts,
     TeacherRecord,
     TestCase,
     VersionFrozenError,
@@ -157,6 +159,14 @@ def _preference_rows() -> list[NewRow]:
     ]
 
 
+def _cause(row: NewRow | DatasetRow, case: TestCase) -> OverlapCause | None:
+    if any(m.role == "user" and m.content == case.question for m in row.messages):
+        return OverlapCause.SAME_TEXT
+    if any(c.chunk_digest in case.chunk_digests for c in row.citations):
+        return OverlapCause.SAME_PASSAGE
+    return None
+
+
 class FakeDatasets:
     """Keeps everything in memory. Nothing is saved."""
 
@@ -170,6 +180,10 @@ class FakeDatasets:
         self.files: dict[str, bytes] = {}
         # For your tests: add a version ID here, and `require_trainable` refuses it.
         self.overlapping: set[str] = set()
+        # The check leaves a row out when its answer holds one of these texts.
+        self.unsupported: set[str] = set()
+        self._left_out: Counter[str] = Counter()
+        self._cases: dict[str, tuple[str, list[TestCase]]] = {}
         for version_id, name, rows in (
             (CHAT_VERSION_ID, "Sample: Claims questions", _chat_rows(12, 10)),
             (PREFERENCE_VERSION_ID, "Sample: Claims preferences", _preference_rows()),
@@ -217,6 +231,7 @@ class FakeDatasets:
             kinds=tuple(sorted({r.kind for r in rows})),
             rows_by_split=dict(Counter(r.split for r in rows)),
             rows_by_category=dict(Counter(r.category for r in rows if r.category is not None)),
+            rows_by_check=dict(Counter(r.check for r in rows)),
             synthetic_count=sum(r.synthetic for r in rows),
             teachers=tuple(dict.fromkeys(r.teacher for r in rows if r.teacher is not None)),
         )
@@ -453,7 +468,53 @@ class FakeDatasets:
         return tuple(found)
 
     def forget_test_set(self, test_set_id: str) -> None:
-        """The fake keeps no test sets."""
+        self._cases.pop(test_set_id, None)
+
+    def find_test_overlaps(
+        self, line_id: str, rows: Sequence[NewRow]
+    ) -> Mapping[int, OverlapCause]:
+        """Finds the same question text and the same passage. It does not find near copies."""
+        cases = [c for line, some in self._cases.values() if line == line_id for c in some]
+        found = {}
+        for place, row in enumerate(rows):
+            causes = [cause for case in cases if (cause := _cause(row, case)) is not None]
+            if causes:
+                found[place] = min(causes, key=list(OverlapCause).index)
+        return found
+
+    def start_support_check(self, version_id: str, *, model_id: str | None = None) -> str:
+        """Passes every row that cites a passage, except for the texts in `unsupported`."""
+        self._draft(version_id)
+        rows = self.rows[version_id]
+        if not any(r.citations and r.check is CheckResult.NOT_CHECKED for r in rows):
+            raise DatasetsError(
+                "There is no row to check.", next_step="Add rows that cite a passage."
+            )
+        kept = []
+        for row in rows:
+            answer = (row.chosen or row.messages)[-1].content or ""
+            if row.citations and any(text in answer for text in self.unsupported):
+                self._left_out[version_id] += 1
+            elif row.citations and row.check is CheckResult.NOT_CHECKED:
+                kept.append(replace(row, check=CheckResult.PASSED))
+            else:
+                kept.append(row)
+        self.rows[version_id] = kept
+        self._recount(version_id)
+        return self._new_id()
+
+    def support_result(self, version_id: str) -> SupportCounts:
+        self.get_version(version_id)
+        rows = self.rows[version_id]
+        open_rows = [r for r in rows if r.check is CheckResult.NOT_CHECKED]
+        return SupportCounts(
+            version_id=version_id,
+            results=dict(Counter(r.check for r in rows if r.check is not CheckResult.NOT_CHECKED)),
+            waiting=sum(bool(r.citations) for r in open_rows),
+            left_out=self._left_out[version_id],
+            without_passage=sum(not r.citations for r in open_rows),
+            is_running=False,
+        )
 
     def require_trainable(self, version_id: str) -> DatasetVersion:
         version = self.get_version(version_id)
@@ -482,15 +543,12 @@ class FakeDatasets:
             if row.split is not Split.TEST
         ]
         overlaps = []
-        checked = 0
-        for case in cases:
-            checked += 1
+        wanted = list(cases)
+        if test_set_id is not None:
+            self._cases[test_set_id] = (line_id, wanted)
+        for case in wanted:
             for version_id, row in rows:
-                cause = None
-                if any(m.role == "user" and m.content == case.question for m in row.messages):
-                    cause = OverlapCause.SAME_TEXT
-                elif any(c.chunk_digest in case.chunk_digests for c in row.citations):
-                    cause = OverlapCause.SAME_PASSAGE
+                cause = _cause(row, case)
                 if cause is not None:
                     overlaps.append(
                         Overlap(
@@ -503,7 +561,7 @@ class FakeDatasets:
                     )
         return OverlapReport(
             overlaps=tuple(overlaps),
-            cases_checked=checked,
+            cases_checked=len(wanted),
             rows_checked=len(rows),
             checked_at=datetime.now(UTC),
         )

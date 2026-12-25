@@ -30,6 +30,7 @@ from nx_engine.fakes.catalogue import (
     UNKNOWN_TERMS_ID,
 )
 from nx_engine.fakes.curation import FakeCuration, make_chunk
+from nx_engine.modules.datasets.documents import PassageState
 from nx_engine.modules.datasets.pairs import (
     NoPassagesError,
     PairSettings,
@@ -38,7 +39,6 @@ from nx_engine.modules.datasets.runs import TRIES, Run, RunNotPossibleError, Run
 from nx_engine.modules.datasets.service import DatasetsService, ModelNotAllowedError
 from nx_engine.modules.datasets.tests.conftest import World
 from nx_engine.modules.datasets.tests.samples import LINE, PROJECT, chat, fill, pairs_json
-from nx_engine.modules.datasets.trail import PassageState
 
 TEXTS = [f"Rule {i}: the limit for sample case {i} is {i * 100} euros." for i in range(1, 11)]
 SETTINGS = PairSettings(model_id=OPEN_TEACHER_ID, per_passage=2)

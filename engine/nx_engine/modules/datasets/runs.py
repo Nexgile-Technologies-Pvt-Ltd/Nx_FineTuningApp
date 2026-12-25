@@ -32,8 +32,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts import projects
 from nx_engine.contracts.catalogue import Purpose
-from nx_engine.contracts.datasets import DatasetsError, VersionState
+from nx_engine.contracts.datasets import TOPIC_RUN_ENDED, DatasetsError, VersionState
 from nx_engine.contracts.llm import (
     CallRefusedError,
     CancelToken,
@@ -46,6 +47,7 @@ from nx_engine.contracts.llm import (
     TextTooLongError,
 )
 from nx_engine.contracts.security import AuditResult
+from nx_engine.core import events
 from nx_engine.core.ids import new_id
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
@@ -88,6 +90,15 @@ _RESULT = {RunState.FAILED: AuditResult.FAILED, RunState.CANCELLED: AuditResult.
 class RunKind(StrEnum):
     PAIRS = "pairs"
     SUPPORT = "support"
+
+
+WORK = {RunKind.PAIRS: "Writing questions and answers", RunKind.SUPPORT: "Checking answers"}
+# A paused run goes on later, so it has not ended for the run log.
+_OUTCOME = {
+    RunState.SUCCEEDED: projects.Outcome.SUCCEEDED,
+    RunState.FAILED: projects.Outcome.FAILED,
+    RunState.CANCELLED: projects.Outcome.CANCELLED,
+}
 
 
 class RunNotFoundError(DatasetsError):
@@ -275,6 +286,9 @@ class Runs:
                 project_id=dataset.project_id,
                 session=session,
             )
+            self._datasets.log_work(
+                version, dataset, WORK[kind], projects.Outcome.STARTED, run_id=run_id
+            )
         self._begin(run_id)
         return self.get(run_id)
 
@@ -436,6 +450,7 @@ class Runs:
                 run.state = state.value
                 run.finished_at = self._datasets.now()
                 self._note(session, run, state.value, _RESULT.get(state, AuditResult.SUCCEEDED))
+                self._tell(session, run)
             return self._view(session, run)
 
     def _begin(self, run_id: str) -> None:
@@ -527,6 +542,26 @@ class Runs:
                 state.value,
                 _RESULT.get(state, AuditResult.SUCCEEDED),
             )
+            self._tell(session, run)
+
+    def _tell(self, session: Session, run: RunRecord) -> None:
+        """Let the run log, other modules and the screens know that a run ended."""
+        version, dataset = self._find_place(session, run.version_key)
+        outcome = _OUTCOME.get(RunState(run.state))
+        if outcome is not None:
+            what = WORK[RunKind(run.kind)]
+            self._datasets.log_work(
+                version, dataset, what, outcome, run_id=run.id, reason=run.reason
+            )
+        events.publish(
+            TOPIC_RUN_ENDED,
+            {
+                "run_id": run.id,
+                "version_id": version.id,
+                "kind": run.kind,
+                "state": run.state,
+            },
+        )
 
     def _note(self, session: Session, run: RunRecord, what: str, result: AuditResult) -> None:
         _, dataset = self._find_place(session, run.version_key)

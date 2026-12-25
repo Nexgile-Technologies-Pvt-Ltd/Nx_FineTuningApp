@@ -499,3 +499,21 @@ it('shows why the check rejected a row', async () => {
   expect(panel.getByText('The judge checked its own work')).toBeDefined();
   expect(panel.getByRole('button', { name: 'Put back' })).toBeDefined();
 });
+
+it('flags the rows whose document was deleted, and shows only those', async () => {
+  const request = playEngine({
+    [`GET /versions/${ID}`]: [200, details],
+    [`GET /versions/${ID}/rows`]: [200, one({ ...row, flag: 'deleted' })],
+    [`GET /versions/${ID}/documents/changed`]: [
+      200,
+      { row_count: 1, document_count: 1, documents: [] },
+    ],
+  });
+  open(`/datasets/versions/${ID}`);
+  await screen.findByText('1 row comes from documents that have changed');
+  expect(await screen.findByText('Document was deleted')).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Show these rows' }));
+  await waitFor(() =>
+    expect(request.mock.calls.some(([call]) => call.path.includes('flagged=true'))).toBe(true),
+  );
+});

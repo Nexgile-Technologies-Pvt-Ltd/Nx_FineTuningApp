@@ -127,6 +127,7 @@ def list_dataset_rows(
     review: ReviewState | None = None,
     synthetic: bool | None = None,
     left_out: bool | None = None,
+    flagged: bool = False,
     text: Annotated[str | None, Query(max_length=500)] = None,
 ) -> Page[v.DatasetRowView]:
     """List the rows of a version in their fixed order."""
@@ -140,6 +141,7 @@ def list_dataset_rows(
             review=review,
             synthetic=synthetic,
             left_out=left_out,
+            flagged=flagged,
             text=text,
         ),
         after=_after(page.cursor),
@@ -147,10 +149,17 @@ def list_dataset_rows(
     )
     hidden = service.hidden_rows()
     shown = entries[: page.limit]
+    flags = service.documents.flags(e.row for e in shown)
     return Page[v.DatasetRowView](
-        items=[v.row_view(e.row, hidden, e.left_out) for e in shown],
+        items=[v.row_view(e.row, hidden, e.left_out, flags.get(e.row.row_id)) for e in shown],
         next_cursor=str(shown[-1].row.position) if len(entries) > page.limit else None,
     )
+
+
+@router.get("/versions/{version_id}/documents/changed")
+def list_changed_documents_of_dataset(version_id: Id) -> v.DatasetFlaggedDocuments:
+    """Documents that were deleted, excluded or changed since the rows were made from them."""
+    return v.flagged_view(_service().documents.of_version(version_id))
 
 
 @router.post("/versions/{version_id}/rows", status_code=201)

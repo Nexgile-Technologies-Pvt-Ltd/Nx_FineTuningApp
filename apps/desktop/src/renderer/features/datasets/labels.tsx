@@ -44,6 +44,14 @@ export const LEFT_OUT: Record<NonNullable<Row['left_out']>, { state: string; tit
   rejected: { state: 'Rejected', title: 'A reviewer rejected this row' },
 };
 
+export const FLAG: Record<NonNullable<Row['flag']>, string> = {
+  available: 'Document is there',
+  changed: 'Document has changed',
+  excluded: 'Document was excluded',
+  deleted: 'Document was deleted',
+  missing: 'Passage is gone',
+};
+
 export const DECISION: Record<Decision, string> = {
   accept: 'Accepted',
   edit: 'Edited',

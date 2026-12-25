@@ -30,10 +30,10 @@ from nx_engine.core import artifacts
 from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.modules.datasets.digest import version_digest
+from nx_engine.modules.datasets.documents import PassageState
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
 from nx_engine.modules.datasets.service import LeftOutReason, RowFilter
 from nx_engine.modules.datasets.tests.conftest import World
-from nx_engine.modules.datasets.trail import PassageState
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 

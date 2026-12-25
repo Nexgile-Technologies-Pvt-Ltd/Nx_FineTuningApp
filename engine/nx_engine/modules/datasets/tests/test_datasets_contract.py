@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 import pytest
 from nx_engine.contracts.datasets import (
+    CheckResult,
     Citation,
     Datasets,
     DatasetsError,
@@ -29,9 +30,11 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.fakes import datasets as fake
+from nx_engine.fakes.curation import sample_chunks
 from nx_engine.modules.datasets.service import DatasetsService
 from nx_engine.modules.datasets.support import SupportSettings
 from nx_engine.modules.datasets.tests.conftest import World
+from nx_engine.modules.datasets.tests.samples import cite
 
 PROJECT = "01900000-0000-7000-8000-000000000001"
 LINE = "01900000-0000-7000-8000-000000000011"
@@ -305,3 +308,50 @@ def test_the_rows_of_one_document_come_in_pages(make: Callable[[], Datasets]) ->
     assert list(later) == of_a[1:]
     assert list(datasets.iter_rows(version, after=every[3].position)) == every[4:]
     assert list(datasets.iter_rows(version, document_id="document-a", chunk_id="chunk-b")) == []
+
+
+def test_new_rows_are_compared_with_the_test_data_before_they_are_added(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    case = TestCase(case_id="1", question="How long?", chunk_digests=("chunk-digest-b",))
+    datasets.check_overlap(LINE, [case], test_set_id="set")
+    rows = [
+        # A prompt that has no answer yet.
+        chat("How long?", messages=(Message(role="user", content="How long?"),), citations=()),
+        chat("Something else?"),
+        chat("Another passage?", citations=(citation("a"), citation("b"))),
+    ]
+    assert datasets.find_test_overlaps(LINE, rows) == {
+        0: OverlapCause.SAME_TEXT,
+        2: OverlapCause.SAME_PASSAGE,
+    }
+    assert datasets.find_test_overlaps(LINE, []) == {}
+    assert datasets.find_test_overlaps("01900000-0000-7000-8000-000000000012", rows) == {}
+    datasets.forget_test_set("set")
+    assert datasets.find_test_overlaps(LINE, rows) == {}
+
+
+def test_another_module_can_start_the_check_of_answers(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT, line_id=LINE)
+    datasets.add_rows(draft.id, [chat("Typed by hand?", citations=())])
+    with pytest.raises(DatasetsError):
+        datasets.start_support_check(draft.id)
+    cited = (cite(sample_chunks()[0]),)
+    rows = [chat("What?", "A rule.", citations=cited), chat("How much?", "9,412.", citations=cited)]
+    datasets.add_rows(draft.id, rows)
+    before = datasets.support_result(draft.id)
+    assert (before.waiting, before.without_passage, before.left_out) == (2, 1, 0)
+    if isinstance(datasets, fake.FakeDatasets):
+        datasets.unsupported.add("9,412")
+
+    run_id = datasets.start_support_check(draft.id)
+    if isinstance(datasets, DatasetsService):
+        datasets.runs.wait(run_id)
+    after = datasets.support_result(draft.id)
+    assert (after.waiting, after.without_passage, after.left_out) == (0, 1, 1)
+    assert not after.is_running
+    assert sum(after.results.values()) == 1
+    assert CheckResult.NOT_CHECKED not in after.results
+    assert datasets.get_version(draft.id).row_count == 2

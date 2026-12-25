@@ -33,12 +33,18 @@ from nx_engine.contracts.datasets import (
     RowOrigin,
     TeacherRecord,
 )
+from nx_engine.contracts.projects import Outcome
 from nx_engine.contracts.security import AuditResult
 from nx_engine.core import artifacts, db, jobs, registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.datasets import reading, store
 from nx_engine.modules.datasets.export import CSV_HEADER, unprotect
-from nx_engine.modules.datasets.models import ImportNoteRecord, ImportRecord, VersionRecord
+from nx_engine.modules.datasets.models import (
+    DatasetRecord,
+    ImportNoteRecord,
+    ImportRecord,
+    VersionRecord,
+)
 from nx_engine.modules.datasets.reading import Container, Layout, Record
 from nx_engine.modules.datasets.shapes import (
     ColumnMap,
@@ -81,6 +87,13 @@ class ImportSettings(ShapeSettings):
         max_length=500,
         description="What allows you to use the data. Needed to start an import.",
     )
+
+
+WORK = "Reading a file"
+_OUTCOMES = {
+    jobs.JobState.SUCCEEDED: Outcome.SUCCEEDED,
+    jobs.JobState.CANCELLED: Outcome.CANCELLED,
+}
 
 
 class OriginUnknownError(DatasetsError):
@@ -334,6 +347,9 @@ class Imports:
                 project_id=dataset.project_id,
                 session=session,
             )
+            self._datasets.log_work(
+                found, dataset, WORK, Outcome.STARTED, run_id=import_id, job_id=record.job_id
+            )
         return self.get(import_id)
 
     def get(self, import_id: str) -> Import:
@@ -497,6 +513,15 @@ class Imports:
                 result=results.get(job.state, AuditResult.FAILED),
                 project_id=job.project_id,
                 session=session,
+            )
+            self._datasets.log_work(
+                version,
+                session.get_one(DatasetRecord, version.dataset_id),
+                WORK,
+                _OUTCOMES.get(job.state, Outcome.FAILED),
+                run_id=record.id,
+                job_id=job.id,
+                reason=job.reason,
             )
             if record.added:
                 version_id = version.id

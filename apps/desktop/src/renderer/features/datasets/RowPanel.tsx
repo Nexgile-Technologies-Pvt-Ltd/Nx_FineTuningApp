@@ -23,6 +23,7 @@ import {
   BLIND,
   CheckLabel,
   DECISION,
+  FLAG,
   LEFT_OUT,
   messageText,
   ReviewLabel,
@@ -34,10 +35,11 @@ import {
 type Passage = Schemas['DatasetPassage'];
 
 const PASSAGE_STATE = {
-  available: <StatusLabel tone="good">Document is there</StatusLabel>,
-  changed: <StatusLabel tone="warn">Document has changed</StatusLabel>,
-  deleted: <StatusLabel tone="warn">Document was deleted</StatusLabel>,
-  missing: <StatusLabel tone="bad">Passage is gone</StatusLabel>,
+  available: <StatusLabel tone="good">{FLAG.available}</StatusLabel>,
+  changed: <StatusLabel tone="warn">{FLAG.changed}</StatusLabel>,
+  excluded: <StatusLabel tone="warn">{FLAG.excluded}</StatusLabel>,
+  deleted: <StatusLabel tone="warn">{FLAG.deleted}</StatusLabel>,
+  missing: <StatusLabel tone="bad">{FLAG.missing}</StatusLabel>,
 } satisfies Record<Passage['state'], unknown>;
 
 export function Messages({ messages, prefix }: { messages: readonly Message[]; prefix?: string }) {
