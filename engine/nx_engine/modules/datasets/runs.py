@@ -647,7 +647,7 @@ class Runs:
                             stop = stop or _Stop(RunState.PAUSED, words, error.next_step)
                             batch.cancel()
                     case _:
-                        self._save(job, step, Outcome(failure=WORDS[answer.status]), answer)
+                        self._save(job, step, Outcome(failure=words_for(answer)), answer)
         finally:
             undo()
         if stop is not None:
@@ -719,4 +719,12 @@ WORDS = {
     ResultStatus.CUT: "The answer was longer than the limit, so its end was missing.",
     ResultStatus.EMPTY: "The model gave an empty answer.",
     ResultStatus.INVALID: "The answer did not have the asked form, also after new tries.",
+    ResultStatus.REFUSED: "The model declined to answer this text.",
 }
+
+
+def words_for(result: GenerateResult) -> str:
+    """Why a result holds no answer."""
+    if result.error is not None and result.error.detail:
+        return result.error.detail
+    return WORDS.get(result.status, "The service failed.")

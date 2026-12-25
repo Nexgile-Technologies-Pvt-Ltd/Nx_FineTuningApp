@@ -42,7 +42,7 @@ from nx_engine.core.types import ContractModel
 from nx_engine.modules.datasets import prompts, similar
 from nx_engine.modules.datasets.models import MemberRecord, PassageRow, RowPassage
 from nx_engine.modules.datasets.prompts import QuestionKind
-from nx_engine.modules.datasets.runs import WORDS, Job, Outcome, Run, RunKind, Step
+from nx_engine.modules.datasets.runs import WORDS, Job, Outcome, Run, RunKind, Step, words_for
 from nx_engine.modules.datasets.sources_of import citation_of, documents_of, teacher_of
 
 if TYPE_CHECKING:
@@ -343,8 +343,7 @@ class Pairs:
     ) -> tuple[list[NewRow], str | None]:
         """The pairs in an answer. An empty list is a good answer for a thin passage."""
         if result.status is not ResultStatus.COMPLETE:
-            words = WORDS.get(result.status, "The service failed.")
-            return [], words if result.error is None else result.error.detail
+            return [], words_for(result)
         written = result.data["pairs"]
         blank = NewRow(
             kind=RowKind.CHAT,

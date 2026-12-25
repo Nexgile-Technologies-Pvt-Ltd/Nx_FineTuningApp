@@ -149,13 +149,15 @@ def test_a_thin_passage_gives_no_pair_and_that_is_fine(world: World) -> None:
 
 
 def test_an_answer_in_the_wrong_form_counts_as_failed(world: World) -> None:
-    fill(world, TEXTS[:4])
-    world.llm.next_results(ResultStatus.INVALID, ResultStatus.CUT, ResultStatus.EMPTY)
+    fill(world, TEXTS[:5])
+    world.llm.next_results(
+        ResultStatus.INVALID, ResultStatus.CUT, ResultStatus.EMPTY, ResultStatus.REFUSED
+    )
     version = draft(world)
     done = run(world, version)
-    assert (done.state, done.done, done.failed, done.made) == (RunState.SUCCEEDED, 4, 3, 1)
+    assert (done.state, done.done, done.failed, done.made) == (RunState.SUCCEEDED, 5, 4, 1)
     failures = world.service.runs.failures(done.id)
-    assert len(failures) == 3
+    assert len(failures) == 4
     assert "asked form" in failures[0][1]
     # The model client asks again this many times before it says "invalid".
     assert world.llm.calls[0].request.schema_retries == 2

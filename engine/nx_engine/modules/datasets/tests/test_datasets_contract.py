@@ -277,3 +277,21 @@ def test_the_records_cannot_be_changed() -> None:
     version = fake.FakeDatasets().get_version(fake.CHAT_VERSION_ID)
     with pytest.raises(dataclasses.FrozenInstanceError):
         version.row_count = 1  # type: ignore[misc]
+
+
+def test_the_rows_of_one_document_come_in_pages(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    version = datasets.create_draft(name="Sample", project_id=PROJECT).id
+    names = ["a", "b", "a", "c", "a"]
+    datasets.add_rows(
+        version,
+        [chat(f"Question {i}?", citations=(citation(name),)) for i, name in enumerate(names)],
+    )
+    every = list(datasets.iter_rows(version))
+    of_a = [every[0], every[2], every[4]]
+    assert list(datasets.iter_rows(version, document_id="document-a")) == of_a
+    assert list(datasets.iter_rows(version, chunk_id="chunk-a")) == of_a
+    later = datasets.iter_rows(version, document_id="document-a", after=of_a[0].position)
+    assert list(later) == of_a[1:]
+    assert list(datasets.iter_rows(version, after=every[3].position)) == every[4:]
+    assert list(datasets.iter_rows(version, document_id="document-a", chunk_id="chunk-b")) == []

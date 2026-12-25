@@ -4,4 +4,4 @@ owner = "dev24"
 # `uv run nx dev --enable datasets` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm"]
+depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry"]

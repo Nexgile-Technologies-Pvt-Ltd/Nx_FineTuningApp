@@ -378,8 +378,21 @@ class Datasets(Protocol):
         """Return the versions of a project or a model line, newest first."""
         ...
 
-    def iter_rows(self, version_id: str, *, split: Split | None = None) -> Iterator[DatasetRow]:
-        """Yield the rows in their fixed order, without loading all of them."""
+    def iter_rows(
+        self,
+        version_id: str,
+        *,
+        split: Split | None = None,
+        document_id: str | None = None,
+        chunk_id: str | None = None,
+        after: int | None = None,
+    ) -> Iterator[DatasetRow]:
+        """Yield the rows in their fixed order, without loading all of them.
+
+        `document_id` and `chunk_id` leave only the rows that cite this document or passage.
+        For one page, take as many as you need, and give the `position` of the last one as
+        `after` for the next page.
+        """
         ...
 
     def export(
@@ -460,7 +473,9 @@ class Datasets(Protocol):
         """Return the version when training may start on it.
 
         Raises `VersionNotReadyError` for a draft, and `OverlapOpenError` while the version
-        overlaps with the test data and nobody gave a reason to keep that. Call it right
-        before a run starts, because a test set can change after a version was frozen.
+        overlaps with the test data and nobody gave a reason to keep that. Where the project
+        wants a decision before a dataset is used, `Gates.require` raises `GateOpenError`.
+        Call it outside of your own `db.session()`, and right before a run starts, because a
+        test set can change after a version was frozen.
         """
         ...

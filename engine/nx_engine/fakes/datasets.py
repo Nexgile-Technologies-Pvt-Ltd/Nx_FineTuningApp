@@ -252,9 +252,32 @@ class FakeDatasets:
         ]
         return tuple(sorted(found, key=lambda v: (v.created_at, v.id), reverse=True))
 
-    def iter_rows(self, version_id: str, *, split: Split | None = None) -> Iterator[DatasetRow]:
+    def iter_rows(
+        self,
+        version_id: str,
+        *,
+        split: Split | None = None,
+        document_id: str | None = None,
+        chunk_id: str | None = None,
+        after: int | None = None,
+    ) -> Iterator[DatasetRow]:
         self.get_version(version_id)
-        return iter([r for r in self.rows[version_id] if split is None or r.split is split])
+
+        def cites(row: DatasetRow) -> bool:
+            return any(
+                document_id in (None, c.document_id) and chunk_id in (None, c.chunk_id)
+                for c in row.citations
+            )
+
+        return iter(
+            [
+                r
+                for r in self.rows[version_id]
+                if (split is None or r.split is split)
+                and (after is None or r.position > after)
+                and ((document_id is None and chunk_id is None) or cites(r))
+            ]
+        )
 
     def export(
         self, version_id: str, format: ExportFormat, *, splits: Iterable[Split] | None = None

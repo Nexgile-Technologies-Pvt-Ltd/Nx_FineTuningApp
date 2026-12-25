@@ -142,6 +142,14 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
       )}
       <Card>
         <KeyValueList items={facts(version)} />
+        {uses.length > 0 && (
+          <p>
+            Used by {uses.map((use) => use.name).join(', ')}.{' '}
+            <Link to={`/registry/trace?kind=dataset_version&id=${version.id}&direction=forward`}>
+              Show every model that learned from this version
+            </Link>
+          </p>
+        )}
       </Card>
       <Tabs<TabId>
         label="Parts of this version"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
@@ -10,6 +11,7 @@ from nx_engine.contracts.curation import Chunk, ChunkFilter
 from nx_engine.contracts.datasets import (
     CheckResult,
     Citation,
+    ExportFormat,
     Message,
     NewRow,
     ReviewState,
@@ -21,9 +23,12 @@ from nx_engine.contracts.datasets import (
     VersionNotReadyError,
     VersionState,
 )
+from nx_engine.contracts.registry import GateKind, GateOpenError, GateState
 from nx_engine.contracts.security import AuditUnavailableError
 from nx_engine.contracts.sources import DocumentState
+from nx_engine.core import artifacts
 from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
+from nx_engine.fakes.registry import FakeGates
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
 from nx_engine.modules.datasets.service import LeftOut, RowFilter
@@ -33,6 +38,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 PROJECT = "01900000-0000-7000-8000-000000000001"
+LINE = "01900000-0000-7000-8000-000000000011"
 DIGEST = "nx_engine.modules.datasets.service.version_digest"
 
 
@@ -478,3 +484,51 @@ def test_every_change_is_in_the_activity_log(world: World) -> None:
         "datasets.rows_added",
         "datasets.version_deleted",
     ]
+
+
+def test_the_files_of_a_frozen_version_stay_as_long_as_the_version(world: World) -> None:
+    service = world.service
+    draft = service.create_draft(project_id=PROJECT, name="Claims").id
+    service.add_rows(draft, [chat("Who files a claim?")])
+    (of_draft,) = service.export(draft, ExportFormat.CHAT).files
+    assert artifacts.users(of_draft.digest) == ()
+
+    service.freeze(draft)
+    (file,) = service.export(draft, ExportFormat.CHAT).files
+    (use,) = artifacts.users(file.digest)
+    assert (use.label, use.file_name) == ("Claims, version 1", "train.jsonl")
+    with service.open_export(file.digest) as opened:
+        assert b"Who files a claim?" in opened.read()
+    service.delete_version(draft)
+    assert artifacts.users(file.digest) == ()
+
+
+def test_the_export_route_opens_no_other_file(world: World) -> None:
+    other = artifacts.put(io.BytesIO(b"A made-up document"), "documents")
+    with pytest.raises(artifacts.FileMissingError):
+        world.service.open_export(other)
+
+
+def test_a_version_waits_for_a_decision_before_it_is_trained_on(world: World) -> None:
+    world.gates = FakeGates(on=True)
+    service = world.service
+    draft = service.create_draft(project_id=PROJECT, line_id=LINE, name="Claims").id
+    service.add_rows(draft, [chat("Who files a claim?")])
+    first = service.freeze(draft)
+    with pytest.raises(GateOpenError):
+        service.require_trainable(first.id)
+    (gate,) = world.gates.list_gates().items
+    (subject,) = gate.request.subjects
+    assert (gate.request.kind, subject.version) == (GateKind.DATASET, first.digest)
+    assert gate.request.changes[0].after == "1"
+    world.gates.approve_all()
+    assert service.require_trainable(first.id) == first
+
+    # The decision holds for exactly these rows.
+    second = service.create_draft(project_id=PROJECT, parent_version_id=first.id).id
+    service.add_rows(second, [chat("Who pays?")])
+    service.freeze(second)
+    with pytest.raises(GateOpenError):
+        service.require_trainable(second)
+    changes = world.gates.list_gates(states=(GateState.OPEN,)).items[0].request.changes
+    assert (changes[0].before, changes[0].after) == ("1", "2")

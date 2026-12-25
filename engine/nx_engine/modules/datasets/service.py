@@ -12,9 +12,9 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import StrEnum
 from itertools import batched
-from typing import Any, BinaryIO, Protocol
+from typing import Any, BinaryIO, cast
 
-from sqlalchemy import and_, delete, exists, func, insert, literal, or_, select, update
+from sqlalchemy import Select, and_, delete, exists, func, insert, literal, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from nx_engine.contracts.catalogue import Catalogue
@@ -49,16 +49,23 @@ from nx_engine.contracts.datasets import (
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import (
+    GateChange,
+    GateEvidence,
+    GateKind,
+    GateRequest,
+    Gates,
+    GateSubject,
+)
 from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Security
 from nx_engine.contracts.sources import Sources
-from nx_engine.core import db, registry
+from nx_engine.core import artifacts, db, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.comparisons import Comparisons
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.export import jsonl_lines
-from nx_engine.modules.datasets.files import WorkspaceFiles
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
     MemberRecord,
@@ -83,17 +90,11 @@ from nx_engine.modules.datasets.validate import require_valid
 type SessionFactory = Callable[[], AbstractContextManager[Session]]
 
 _DELETED = "deleted"
+_FILE_USE = "datasets.export"
+_FILE_KIND = "datasets"
 # In a larger draft than this, an edit by hand does not wait for a new split and overlap check
 # (proposed). With this many rows both take about three seconds together.
 CHECK_AT_ONCE = 50_000
-
-
-class Artifacts(Protocol):
-    """The part of `core.artifacts` that this module uses."""
-
-    def put(self, stream: BinaryIO, kind: str) -> str: ...
-
-    def open(self, digest: str) -> BinaryIO: ...
 
 
 class LeftOut(StrEnum):
@@ -161,7 +162,6 @@ class DatasetsService:
         *,
         session: SessionFactory,
         reading: SessionFactory,
-        artifacts: Artifacts,
         audit: Callable[[], Audit],
         curation: Callable[[], Curation],
         sources: Callable[[], Sources],
@@ -169,13 +169,13 @@ class DatasetsService:
         projects: Callable[[], Projects],
         catalogue: Callable[[], Catalogue],
         llm: Callable[[], Llm],
+        gates: Callable[[], Gates],
         user: Callable[[], str] = lambda: LOCAL_USER.name,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
         # `session` writes, one at a time. `reading` only reads, any number at once.
         self.session = session
         self.reading = reading
-        self._artifacts = artifacts
         # Other modules are asked for when they are needed. Some of them need this one too.
         self._audit = audit
         self._curation = curation
@@ -184,6 +184,7 @@ class DatasetsService:
         self._projects = projects
         self._catalogue = catalogue
         self.llm = llm
+        self._gates = gates
         self.user = user
         self.now = now
         self.overlaps = OverlapService(self)
@@ -657,6 +658,9 @@ class DatasetsService:
                     f"it is used by {', '.join(names)}.",
                     next_step="Keep the version, or delete what uses it first.",
                 )
+            for format in ExportFormat:
+                for split in Split:
+                    artifacts.release(_FILE_USE, f"{version_id} {format.value} {split.value}")
             version.state = _DELETED
             version.deleted_at = self.now()
             self.audit.record(
@@ -722,17 +726,34 @@ class DatasetsService:
 
     # Rows
 
-    def iter_rows(self, version_id: str, *, split: Split | None = None) -> Iterator[DatasetRow]:
+    def iter_rows(
+        self,
+        version_id: str,
+        *,
+        split: Split | None = None,
+        document_id: str | None = None,
+        chunk_id: str | None = None,
+        after: int | None = None,
+    ) -> Iterator[DatasetRow]:
         with self.reading() as session:
             key = self.find(session, version_id)[0].key
-        return self._rows(key, split)
-
-    def _rows(self, version_key: int, split: Split | None) -> Iterator[DatasetRow]:
         m = MemberRecord
-        query = store.member_query().where(m.version_key == version_key, m.left_out.is_(None))
+        query = store.member_query().where(m.version_key == key, m.left_out.is_(None))
         if split is not None:
             query = query.where(m.split == split.value)
-        position = -1
+        if document_id is not None or chunk_id is not None:
+            cited = select(RowPassage.rev).join(
+                PassageRow, PassageRow.key == RowPassage.passage_key
+            )
+            if document_id is not None:
+                cited = cited.where(PassageRow.document_id == document_id)
+            if chunk_id is not None:
+                cited = cited.where(PassageRow.chunk_id == chunk_id)
+            query = query.where(m.rev.in_(cited))
+        return self._rows(query, -1 if after is None else after)
+
+    def _rows(self, query: Select[*tuple[Any, ...]], position: int) -> Iterator[DatasetRow]:
+        m = MemberRecord
         while True:
             # A session for each batch, so that a slow reader never blocks the database.
             with self.reading() as session:
@@ -1062,7 +1083,63 @@ class DatasetsService:
         self.overlaps.forget_test_set(test_set_id)
 
     def require_trainable(self, version_id: str) -> DatasetVersion:
-        return self.overlaps.require_trainable(version_id)
+        version = self.overlaps.require_trainable(version_id)
+        self._gates().require(self._question(version))
+        return version
+
+    def _question(self, version: DatasetVersion) -> GateRequest:
+        """What a person sees before a version may be used for training (REG-4)."""
+        before = None
+        if version.parent_version_id is not None:
+            # The version before can be deleted.
+            with contextlib.suppress(VersionNotFoundError):
+                before = self.get_version(version.parent_version_id)
+        name = f"“{version.dataset_name}”, version {version.number}"
+        kept = len(version.accepted_overlaps)
+        return GateRequest(
+            kind=GateKind.DATASET,
+            project_id=version.project_id,
+            line_id=version.line_id,
+            title=f"Use {name}, for training",
+            subjects=(
+                GateSubject(
+                    type="dataset_version",
+                    id=version.id,
+                    name=name,
+                    version=version.digest or "",
+                ),
+            ),
+            changes=(
+                GateChange(
+                    what="Rows",
+                    before=None if before is None else f"{before.row_count:,}",
+                    after=f"{version.row_count:,}",
+                ),
+                *(
+                    GateChange(
+                        what=f"{split.value.capitalize()} rows",
+                        before=None
+                        if before is None
+                        else f"{before.rows_by_split.get(split, 0):,}",
+                        after=f"{version.rows_by_split.get(split, 0):,}",
+                    )
+                    for split in Split
+                ),
+            ),
+            evidence=(
+                GateEvidence(
+                    label="Reasons given to keep an overlap of training and test data",
+                    value=str(kept),
+                    is_ok=kept == 0,
+                ),
+                GateEvidence(label="Made-up rows", value=f"{version.synthetic_count:,}"),
+                GateEvidence(
+                    label="Teacher models",
+                    value=", ".join(sorted({t.model_id for t in version.teachers})) or "none",
+                ),
+            ),
+            screen_path=f"/datasets/versions/{version.id}",
+        )
 
     # Export and audience
 
@@ -1094,7 +1171,7 @@ class DatasetsService:
                     continue
                 size = file.tell()
                 file.seek(0)
-                digest = self._artifacts.put(file, "dataset_export")  # type: ignore[arg-type]
+                digest = artifacts.put(cast(BinaryIO, file), _FILE_KIND, size=size)
             files.append(
                 ExportFile(
                     split=split,
@@ -1105,6 +1182,18 @@ class DatasetsService:
                     row_count=count,
                 )
             )
+        if version.state is VersionState.FROZEN:
+            # As long as the version is there. The files of a draft go away after some days,
+            # because the next export of the draft will have other rows.
+            with self.session():
+                for part in files:
+                    artifacts.use(
+                        part.digest,
+                        _FILE_USE,
+                        f"{version_id} {format.value} {part.split.value}",
+                        label=f"{version.dataset_name}, version {version.number}",
+                        file_name=part.name,
+                    )
         self.audit.record(
             "datasets.version_exported",
             "dataset_version",
@@ -1131,7 +1220,10 @@ class DatasetsService:
         )
 
     def open_export(self, digest: str) -> BinaryIO:
-        return self._artifacts.open(digest)
+        """Open an exported file, and no other file of the workspace."""
+        if artifacts.get(digest).kind != _FILE_KIND:
+            raise artifacts.FileMissingError(digest)
+        return artifacts.open(digest)
 
     def audience(self, version_id: str) -> Audience:
         """R1 records no permissions, so every document counts as restricted (E11.10, R2)."""
@@ -1163,7 +1255,6 @@ def create() -> DatasetsService:
     return DatasetsService(
         session=db.session,
         reading=db.read_session,
-        artifacts=WorkspaceFiles(),
         audit=lambda: registry.get(Security).audit,
         curation=lambda: registry.get(Curation),
         sources=lambda: registry.get(Sources),
@@ -1171,6 +1262,7 @@ def create() -> DatasetsService:
         projects=lambda: registry.get(Projects),
         catalogue=lambda: registry.get(Catalogue),
         llm=lambda: registry.get(Llm),
+        gates=lambda: registry.get(Gates),
     )
 
 

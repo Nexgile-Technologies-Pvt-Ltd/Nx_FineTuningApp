@@ -9,9 +9,9 @@ from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import FakeProjects
+from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.fakes.sources import FakeSources
-from nx_engine.modules.datasets.files import WorkspaceFiles
 from nx_engine.modules.datasets.service import DatasetsService
 from sqlalchemy import Engine
 
@@ -30,6 +30,7 @@ class World:
         self.projects = FakeProjects()
         self.catalogue = FakeCatalogue()
         self.llm = FakeLlm(self.catalogue)
+        self.gates = FakeGates()
         if like is not None:
             # The same surroundings, as after a new start of the app.
             self.curation, self.sources = like.curation, like.sources
@@ -37,7 +38,6 @@ class World:
         self.service = DatasetsService(
             session=db.session,
             reading=db.read_session,
-            artifacts=WorkspaceFiles(),
             audit=lambda: self.audit,
             curation=lambda: self.curation,
             sources=lambda: self.sources,
@@ -45,6 +45,7 @@ class World:
             projects=lambda: self.projects,
             catalogue=lambda: self.catalogue,
             llm=lambda: self.llm,
+            gates=lambda: self.gates,
         )
 
 
