@@ -113,6 +113,7 @@ def main() -> int:
     except OSError:
         print(f"couldn't bind HTTP server socket, hostname: {options.host}, port: {options.port}")
         return 1
+    print("ready", flush=True)
     with server:
         server.serve_forever()
     return 0

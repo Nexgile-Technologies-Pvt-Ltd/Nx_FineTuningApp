@@ -56,11 +56,18 @@ def weights(says: str, parameters: int = 1000) -> bytes:
 
 
 class World:
-    def __init__(self, database: Database, folder: Path, *, idle: float = 1800) -> None:
+    def __init__(
+        self,
+        database: Database,
+        folder: Path,
+        *,
+        idle: float = 1800,
+        compute: FakeCompute | None = None,
+    ) -> None:
         self.database = database
         self.folder = folder / "Modelle ä"
         tools = [sys.executable, str(HERE / "stand_in_tools.py")]
-        self.compute = FakeCompute(
+        self.compute = compute or FakeCompute(
             commands={
                 "python": tools,
                 "llama-quantize": tools,
@@ -136,7 +143,7 @@ class World:
             self.file("adapter_model.safetensors", weights(says), FileRole.ADAPTER),
             self.file("adapter_config.json", json.dumps(config).encode(), FileRole.ADAPTER_CONFIG),
         )
-        return self._register(says, replace(sample_new_version(says), files=files, **changes))
+        return self.add(says, replace(sample_new_version(says), files=files, **changes))
 
     def merged(self, says: str) -> Version:
         files = (
@@ -144,9 +151,9 @@ class World:
             self.file("config.json", json.dumps(CONFIG).encode(), FileRole.CONFIG),
             self.file("tokenizer.json", b"{}", FileRole.TOKENIZER),
         )
-        return self._register(says, replace(sample_new_version(says), files=files))
+        return self.add(says, replace(sample_new_version(says), files=files))
 
-    def _register(self, says: str, new: NewVersion) -> Version:
+    def add(self, says: str, new: NewVersion) -> Version:
         if new.base == sample_new_version(says).base:
             new = replace(new, base=self.base())
         version = self.registry.register(new)

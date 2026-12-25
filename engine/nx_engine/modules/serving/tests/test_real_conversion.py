@@ -1,49 +1,19 @@
-"""The real converter and the real llama.cpp server, with random mini models.
-
-    NX_PACK_TESTS=1 NX_PACK_FOLDER=<folder> uv run pytest <this file> -p no:xdist
-
-`NX_PACK_FOLDER` is the folder `packs` of an app that has the pack "Model server"
-installed. `test_real_model_server_pack.py` in `compute` installs one from its real
-addresses and leaves it there."""
+"""The real converter, with random mini models. See `real_pack.py` for how to run it."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
-from nx_engine.contracts.catalogue import LocalModel
-from nx_engine.contracts.compute import InstalledPack, PackKind
-from nx_engine.contracts.registry import weights_digest
 from nx_engine.contracts.serving import NotSupportedError, NotTrustedError
 from nx_engine.core.db import Database
-from nx_engine.fakes.compute import FakeCompute
 from nx_engine.modules.serving.conversion import AdapterSource, Converter, Precision
 
-FOLDER = Path(os.environ.get("NX_PACK_FOLDER", "missing")) / "model_server"
+from .real_pack import NEEDS_PACK, RealPack, local, make_models
 
-pytestmark = [
-    pytest.mark.skipif(os.environ.get("NX_PACK_TESTS") != "1", reason="set NX_PACK_TESTS=1"),
-    pytest.mark.timeout(600),
-]
-
-
-class RealPack(FakeCompute):
-    """The programs of an installed pack, started directly."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.root = max(p for p in FOLDER.iterdir() if (p / "pack.json").is_file())
-        listed = json.loads((self.root / "pack.json").read_bytes())["programs"]
-        self.paths = {name: self.root / path for name, path in listed.items()}
-        self.commands = {name: [str(path)] for name, path in self.paths.items()}
-
-    def require_pack(self, kind: PackKind, version: str | None = None) -> InstalledPack:
-        assert kind is PackKind.MODEL_SERVER
-        return InstalledPack(kind=kind, version=self.root.name, root=self.root, programs=self.paths)
+pytestmark = NEEDS_PACK
 
 
 @pytest.fixture(scope="module")
@@ -53,28 +23,13 @@ def compute() -> RealPack:
 
 @pytest.fixture(scope="module")
 def models(compute: RealPack, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    folder = tmp_path_factory.mktemp("Modelle ä")
-    script = Path(__file__).with_name("make_mini_models.py")
-    subprocess.run([str(compute.paths["python"]), "-I", str(script), str(folder)], check=True)
-    return folder
+    return make_models(compute, tmp_path_factory.mktemp("Modelle ä"))
 
 
 @pytest.fixture
 def converter(compute: RealPack, workspace: Database, tmp_path: Path) -> Converter:
     folder = tmp_path / "Dateien für Modelle"
     return Converter(lambda: compute, workspace.session, workspace.read_session, folder)
-
-
-def local(folder: Path) -> LocalModel:
-    files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.iterdir()}
-    weights = {n: d for n, d in files.items() if n.endswith(".safetensors")}
-    return LocalModel(
-        model_id=folder.name,
-        folder=folder,
-        revision="0" * 40,
-        files=files,
-        weights_digest=weights_digest(weights),
-    )
 
 
 def adapter(folder: Path) -> AdapterSource:

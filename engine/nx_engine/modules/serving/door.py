@@ -1,9 +1,9 @@
 """The only way to a model server (SRV-3).
 
 A model server listens on 127.0.0.1 and asks for a key that only this file knows. Callers
-get an address of the door, with a key of their own. The door lets three kinds of request
-through: chat, completions and embeddings. Everything else is closed, above all the routes
-that load or switch adapters.
+get an address of the door, with a key of their own. The door lets questions
+through, and requests to count tokens. Everything else is closed, above all the routes that
+load or switch adapters.
 
 The door also makes changes invisible. Its address stays the same when a server restarts or
 is replaced, and requests that arrive in between wait instead of failing.
@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable, Generator, MutableMapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -36,7 +37,14 @@ type Receive = Callable[[], Awaitable[Message]]
 type Send = Callable[[Message], Awaitable[None]]
 
 HOST = "127.0.0.1"
-OPEN = ("chat/completions", "completions", "embeddings")  # llm: passes requests on, makes none
+MODELS = "v1/models"
+COUNT = "tokenize"
+OPEN = {
+    "v1/chat/completions",  # llm: passes requests on, makes none
+    "v1/completions",
+    "v1/embeddings",
+    COUNT,
+}
 CONTROLS = ("lora", "lora_request", "id_slot", "slot_id")
 """Fields that choose adapters or the inner places of a server. Only the door sets them."""
 
@@ -226,7 +234,7 @@ class Door:
         headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope["headers"]}
         entrance, operation = self._find(scope["path"], headers)
         entrance.last_used = time.monotonic()
-        if operation == "models":
+        if operation == MODELS:
             if scope["method"] != "GET":
                 raise Refusal(405, "method", "Use GET to list the models.")
             model = {"id": entrance.model_name, "object": "model", "owned_by": "this computer"}
@@ -253,7 +261,7 @@ class Door:
         if headers.get("host") != f"{HOST}:{self.port}":
             raise Refusal(403, "host", "This address answers only to programs on this computer.")
         _, _, rest = path.partition("/e/")
-        endpoint_id, _, operation = rest.partition("/v1/")
+        endpoint_id, _, operation = rest.partition("/")
         entrance = self._entrances.get(endpoint_id)
         given = headers.get("authorization", "").removeprefix("Bearer ").encode()
         # The same answer for a wrong key and for an endpoint that is not there.
@@ -269,7 +277,9 @@ class Door:
         while True:
             upstream = await self._ready(entrance, until)
             adapter = entrance.adapter
-            async with upstream.turns.turn(adapter):
+            # Counting needs no turn, because the model does not calculate anything for it.
+            turn = nullcontext() if operation == COUNT else upstream.turns.turn(adapter)
+            async with turn:
                 if entrance.upstream is not upstream and entrance.upstream is not None:
                     continue  # It was replaced while this request waited for its turn.
                 try:
@@ -311,7 +321,7 @@ class Door:
         prepared = upstream.prepare({**body, "model": entrance.model_name}, adapter)
         async with self._client.stream(
             "POST",
-            f"{upstream.base_url}/v1/{operation}",
+            f"{upstream.base_url}/{operation}",
             json=prepared,
             headers={
                 "Authorization": f"Bearer {upstream.key}",

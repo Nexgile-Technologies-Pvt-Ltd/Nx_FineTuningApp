@@ -31,25 +31,23 @@ def start_server(tmp_path: Path) -> Iterator[StartServer]:
         (tmp_path / "base.gguf").write_text("a made-up model")
         for name, text in adapters.items():
             (tmp_path / f"{name}.gguf").write_text(f"made up, says: {text}")
-        port = free_port()
         scaled = ",".join(f"{name}.gguf:0.0" for name in adapters)
-        process = subprocess.Popen(
-            [
-                *(sys.executable, str(STAND_IN), "--host", "127.0.0.1", "--port", str(port)),
-                *("-m", "base.gguf", "-np", str(slots), "--lora-scaled", scaled),
-            ],
-            cwd=tmp_path,
-            env=os.environ | {"LLAMA_API_KEY": SERVER_KEY},
-        )
-        running.append(process)
-        url = f"http://127.0.0.1:{port}"
-        for _ in range(500):
-            try:
-                if httpx.get(f"{url}/health", trust_env=False).status_code == 200:
-                    break
-            except httpx.TransportError:
-                time.sleep(0.02)
-        return Upstream(url, SERVER_KEY, slots, prepare(tuple(adapters)))
+        while True:  # Another test can take the same free port.
+            port = free_port()
+            process = subprocess.Popen(
+                [
+                    *(sys.executable, str(STAND_IN), "--host", "127.0.0.1", "--port", str(port)),
+                    *("-m", "base.gguf", "-np", str(slots), "--lora-scaled", scaled),
+                ],
+                cwd=tmp_path,
+                env=os.environ | {"LLAMA_API_KEY": SERVER_KEY},
+                stdout=subprocess.PIPE,
+            )
+            running.append(process)
+            assert process.stdout is not None
+            if process.stdout.readline() == b"ready\n":
+                url = f"http://127.0.0.1:{port}"
+                return Upstream(url, SERVER_KEY, slots, prepare(tuple(adapters)))
 
     yield start
     for process in running:
@@ -171,6 +169,15 @@ def test_it_names_the_model(door: Door, start_server: StartServer) -> None:
     assert caller.ask().json()["model"] == "v3"
 
 
+def test_tokens_can_be_counted(door: Door, start_server: StartServer) -> None:
+    """The `llm` module asks for this before each question."""
+    caller = Caller(door, entrance(start_server()))
+    answer = caller.http.post(
+        f"{caller.url}/../tokenize", json={"content": "Hello"}, headers=caller.headers
+    )
+    assert answer.json() == {"path": "/tokenize"}
+
+
 def test_words_arrive_one_by_one(door: Door, start_server: StartServer) -> None:
     caller = Caller(door, entrance(start_server(first="one two three"), "first"))
     body = {"messages": [{"role": "user", "content": "on and on"}], "stream": True}
@@ -193,7 +200,8 @@ def test_the_model_stops_when_the_caller_hangs_up(
     with caller.http.stream(
         "POST", f"{caller.url}/chat/completions", json=body, headers=caller.headers
     ) as answer:
-        next(answer.iter_lines())
+        lines = answer.iter_lines()
+        assert "one" in next(lines), answer.status_code
         assert one.open_requests == 1
     assert caller.said("Hello") == "one two three"
     assert (tmp_path / "hung-up.txt").exists()

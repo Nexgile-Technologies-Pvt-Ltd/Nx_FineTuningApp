@@ -147,6 +147,7 @@ _DLL_MISSING = (0xC0000135, 0xC0000135 - 2**32)
 """STATUS_DLL_NOT_FOUND, as an unsigned and as a signed number."""
 _LIBRARY = re.compile(rb"error while loading shared libraries: ([\w.+-]+)")
 _OLD_SYSTEM = re.compile(rb"version `(GLIBC|GLIBCXX|CXXABI)_[\d.]+' not found")
+_ADAPTER = re.compile(rb"failed to (load|apply) lora adapter", re.I)
 _UNKNOWN = re.compile(rb"unknown (model architecture|pre-tokenizer type)", re.I)
 
 
@@ -175,6 +176,11 @@ def explain(exit_code: int | None, log: bytes) -> ServingError:
         )
     if _UNKNOWN.search(log):
         return NotSupportedError("The model server does not know this type of model.")
+    if _ADAPTER.search(log):
+        return NotSupportedError(
+            "The model server cannot put this adapter on its base model.",
+            next_step="Merge the adapter into its base model, and serve the merged weights.",
+        )
     return StartFailedError(f"The model server ended while it loaded the model (code {exit_code}).")
 
 

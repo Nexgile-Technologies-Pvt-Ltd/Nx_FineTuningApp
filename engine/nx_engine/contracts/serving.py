@@ -76,6 +76,7 @@ class ServingError(Exception):
     """Every error names a stable code, a plain sentence and a next step."""
 
     code = "serving.error"
+    status = 409
     next_step = "Try again. If it happens again, look at the list of model servers."
 
     def __init__(self, detail: str, *, next_step: str | None = None) -> None:
@@ -87,11 +88,13 @@ class ServingError(Exception):
 
 class EndpointNotFoundError(ServingError):
     code = "serving.endpoint_not_found"
+    status = 404
     next_step = "Go back to the list of model servers and choose one that is there."
 
 
 class SwitchNotFoundError(ServingError):
     code = "serving.switch_not_found"
+    status = 404
     next_step = "Go back to the model line and look at its log."
 
 
@@ -106,6 +109,7 @@ class NotTrustedError(ServingError):
     """A signature or a digest is wrong, or the adapter belongs to another base model."""
 
     code = "serving.not_trusted"
+    status = 403
     next_step = "Do not use this file. Restore it from a backup, or train it again."
 
 
@@ -113,6 +117,7 @@ class LicenceRefusedError(ServingError):
     """The licence gate of the catalogue does not allow this model."""
 
     code = "serving.licence_refused"
+    status = 403
     next_step = "Look at the licence of this model in the catalogue."
 
 
@@ -120,6 +125,7 @@ class ModelNotFoundError(ServingError):
     """There is no such version or model, or its files are not on this computer."""
 
     code = "serving.model_not_found"
+    status = 404
     next_step = "Load the model in the catalogue, then try again."
 
 
