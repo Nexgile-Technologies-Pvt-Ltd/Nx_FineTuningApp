@@ -12,7 +12,6 @@ your module before the real one is there:
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -241,7 +240,7 @@ class FakeCompute:
             warnings=("Sample data",),
             suggestion=Suggestion(
                 text="Sample: load the weights in 4 bits.",
-                changes={"precision.weight_bits": 4},
+                changes={"precision.weights_bits": 4},
                 memory_bytes=weights // 4 + rest,
             )
             if fit is FitResult.DOES_NOT_FIT
@@ -255,10 +254,11 @@ class FakeCompute:
         run_spec: RunSpec,
         target_id: str = LOCAL_TARGET_ID,
         *,
-        run_id: str | None = None,
+        run_id: str,
+        run_dir: Path,
+        model_dir: Path,
         override: Override | None = None,
     ) -> ComputeRun:
-        run_id = run_id or str(uuid.uuid4())
         if run_id in self.runs:
             return self.runs[run_id]
         estimate = self.estimate(run_spec, target_id)
@@ -269,7 +269,12 @@ class FakeCompute:
         self.run_specs[run_id] = run_spec
         self.run_events[run_id] = []
         self.runs[run_id] = ComputeRun(
-            id=run_id, target_id=target_id, state=RunState.RUNNING, created_at=_NOW, started_at=_NOW
+            id=run_id,
+            target_id=target_id,
+            state=RunState.RUNNING,
+            created_at=_NOW,
+            started_at=_NOW,
+            run_dir=run_dir,
         )
         if self.finish_runs:
             self.emit(run_id, *sample_events())
@@ -290,7 +295,6 @@ class FakeCompute:
         state: RunState = RunState.SUCCEEDED,
         *,
         reason: str | None = None,
-        result_dir: Path | None = None,
     ) -> ComputeRun:
         """For tests: the worker ends."""
         self.runs[run_id] = replace(
@@ -298,7 +302,6 @@ class FakeCompute:
             state=state,
             ended_at=_NOW,
             reason=reason,
-            result_dir=result_dir,
             gpu_seconds=60,
         )
         return self.runs[run_id]

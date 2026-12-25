@@ -4,6 +4,7 @@ once it is there: add it to the `make` fixture."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,7 @@ from nx_engine.contracts.compute import (
     Ability,
     Compute,
     ComputeError,
+    ComputeRun,
     DoesNotFitError,
     FitResult,
     ModelShape,
@@ -36,6 +38,16 @@ SMALL = Workload(model=ModelShape(parameters=500_000_000), weight_bits=16)
 def make(request: pytest.FixtureRequest) -> Callable[[], Compute]:
     factory: Callable[[], Compute] = request.param
     return factory
+
+
+def submit(compute: Compute, override: OverrideRequest | None = None) -> ComputeRun:
+    return compute.submit(
+        RUN_SPEC,
+        run_id="one",
+        run_dir=Path("/sample/run"),
+        model_dir=Path("/sample/model"),
+        override=override,
+    )
 
 
 def test_it_offers_every_call(make: Callable[[], Compute]) -> None:
@@ -90,11 +102,12 @@ def test_errors_have_a_code_a_sentence_and_a_next_step(error: type[ComputeError]
 def test_a_run_that_does_not_fit_needs_an_override() -> None:
     compute = fake.FakeCompute(fit=FitResult.DOES_NOT_FIT)
     with pytest.raises(DoesNotFitError) as refused:
-        compute.submit(RUN_SPEC)
+        submit(compute)
     assert refused.value.estimate is not None
     assert refused.value.estimate.suggestion is not None
 
-    run = compute.submit(RUN_SPEC, override=OverrideRequest(reason="A test", actor="Sample Owner"))
+    override = OverrideRequest(reason="A test", actor="Sample Owner")
+    run = submit(compute, override)
     assert run.state is RunState.SUCCEEDED
     assert compute.overrides[run.id].reason == "A test"
 
@@ -106,13 +119,14 @@ def test_a_model_that_is_too_large_does_not_fit() -> None:
 
 def test_the_same_run_twice_is_one_run() -> None:
     compute = fake.FakeCompute()
-    assert compute.submit(RUN_SPEC, run_id="one") == compute.submit(RUN_SPEC, run_id="one")
+    first = submit(compute)
+    assert submit(compute) == first
     assert len(compute.runs) == 1
 
 
 def test_a_run_can_be_followed_paused_and_ended() -> None:
     compute = fake.FakeCompute(finish_runs=False)
-    run = compute.submit(RUN_SPEC)
+    run = submit(compute)
     compute.emit(run.id, {"type": "step", "step": 1}, {"type": "step", "step": 2})
     assert [e.number for e in compute.events(run.id)] == [1, 2]
     assert [e.number for e in compute.events(run.id, after=1)] == [2]

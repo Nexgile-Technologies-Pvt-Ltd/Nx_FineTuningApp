@@ -4,7 +4,7 @@ Other modules mostly need these calls:
 
     compute.probe()                        what this computer has, and what it can run
     compute.estimate(run_spec)             memory, disk, time and cost before a start
-    compute.submit(run_spec, target_id)    start a run here or on a GPU server
+    compute.submit(run_spec, target_id, ...)  start a run here or on a GPU server
     compute.require_pack(kind)             the folder and the programs of an add-on pack
 
 `run_spec` is a parsed run file (`nx.run/v1`, owned by `training`). A module that
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 RunSpec = Mapping[str, object]
-"""A parsed `nx.run/v1` file."""
+"""A parsed `nx.run/v1` file: `training.RunSpec.model_dump(mode="json", by_alias=True)`."""
 
 LOCAL_TARGET_ID = "local"
 """The target that stands for this computer. It is always there."""
@@ -415,8 +415,8 @@ class ComputeRun:
     started_at: datetime | None = None
     ended_at: datetime | None = None
     job_id: str | None = None
-    result_dir: Path | None = None
-    """The folder with the result on this computer. Set when the run succeeded."""
+    run_dir: Path | None = None
+    """The folder of the run on this computer. The result is in its `adapter/`."""
     reason: str | None = None
     """Why it failed, waits or was stopped, in words a user can act on."""
     next_step: str | None = None
@@ -431,8 +431,9 @@ class RunEvent:
 
     run_id: str
     number: int
-    """Counts from 1 without gaps. Pass the last one you saw to `events`."""
+    """The `seq` of the event. Pass the last one you saw to `events`."""
     data: Mapping[str, object]
+    """The line as the worker wrote it. `training.parse_event` reads it."""
 
 
 # --- packs -----------------------------------------------------------------
@@ -478,12 +479,17 @@ class Compute(Protocol):
         run_spec: RunSpec,
         target_id: str = LOCAL_TARGET_ID,
         *,
-        run_id: str | None = None,
+        run_id: str,
+        run_dir: Path,
+        model_dir: Path,
         override: Override | None = None,
     ) -> ComputeRun:
-        """Queue a run. The same `run_id` twice returns the first run. Raises
-        DoesNotFitError without an override, RunSpecError, TargetNotFoundError
-        and PackMissingError."""
+        """Queue a run. `run_dir` is the prepared folder of `training.RunFolder`, and
+        `model_dir` holds the base model. For a server, both are copied there, and
+        what the worker writes comes back into `run_dir`.
+
+        The same `run_id` twice returns the first run. Raises DoesNotFitError without
+        an override, RunSpecError, TargetNotFoundError and PackMissingError."""
         ...
 
     def get_run(self, run_id: str) -> ComputeRun:
