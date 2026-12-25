@@ -1,0 +1,141 @@
+"""Gives out what is stored, and never a trace whose time is over."""
+
+from __future__ import annotations
+
+import base64
+import json
+from collections.abc import Mapping
+from datetime import UTC, datetime
+
+from sqlalchemy import ColumnElement, func, select, tuple_
+
+from nx_engine.contracts.traces import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    AgentTrace,
+    AnswerState,
+    ConsentBasis,
+    InvalidTraceFilterError,
+    LeftOut,
+    Origin,
+    TraceCounts,
+    TraceFilter,
+    TraceNotFoundError,
+    TracePage,
+)
+from nx_engine.modules.traces.forgetting import is_shown
+from nx_engine.modules.traces.models import LeftOutRow, TraceRow
+from nx_engine.modules.traces.ports import Ports
+from nx_engine.modules.traces.shape import from_row
+
+
+class Reading:
+    def __init__(self, ports: Ports) -> None:
+        self._ports = ports
+
+    def page(
+        self,
+        where: TraceFilter | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> TracePage:
+        if not 1 <= limit <= MAX_LIMIT:
+            raise InvalidTraceFilterError(f"A page can have from 1 to {MAX_LIMIT} traces.")
+        query = select(TraceRow).where(*self._fits(where or TraceFilter()))
+        if cursor is not None:
+            query = query.where(tuple_(TraceRow.at, TraceRow.id) < tuple_(*_place(cursor)))
+        query = query.order_by(TraceRow.at.desc(), TraceRow.id.desc()).limit(limit + 1)
+        with self._ports.read_session() as session:
+            rows = list(session.scalars(query))
+        items = [trace_of(row) for row in rows[:limit]]
+        return TracePage(items=items, next_cursor=_cursor(items[-1]) if len(rows) > limit else None)
+
+    def one(self, trace_id: str) -> AgentTrace:
+        return trace_of(self.row(trace_id))
+
+    def row(self, trace_id: str) -> TraceRow:
+        with self._ports.read_session() as session:
+            query = select(TraceRow).where(TraceRow.id == trace_id, is_shown(self._ports.now()))
+            row = session.scalar(query)
+        if row is None:
+            raise TraceNotFoundError("This trace is not here any more.")
+        return row
+
+    def counts(self, where: TraceFilter | None = None) -> TraceCounts:
+        wanted = where or TraceFilter()
+        query = select(LeftOutRow.reason, func.sum(LeftOutRow.count)).group_by(LeftOutRow.reason)
+        if wanted.project_id is not None:
+            query = query.where(LeftOutRow.project_id == wanted.project_id)
+        if wanted.agent_id is not None:
+            query = query.where(LeftOutRow.agent_id == wanted.agent_id)
+        if wanted.since is not None:
+            query = query.where(LeftOutRow.day >= wanted.since.astimezone(UTC).date())
+        if wanted.until is not None:
+            query = query.where(LeftOutRow.day <= wanted.until.astimezone(UTC).date())
+        with self._ports.read_session() as session:
+            stored = session.scalar(
+                select(func.count()).select_from(TraceRow).where(*self._fits(wanted))
+            )
+            left_out: Mapping[LeftOut, int] = {
+                LeftOut(reason): int(count) for reason, count in session.execute(query)
+            }
+        return TraceCounts(stored=stored or 0, left_out=left_out)
+
+    def _fits(self, where: TraceFilter) -> list[ColumnElement[bool]]:
+        found = [is_shown(self._ports.now())]
+        for name in ("project_id", "agent_id", "line_id", "version_id", "task"):
+            if (wanted := getattr(where, name)) is not None:
+                found.append(getattr(TraceRow, name) == wanted)
+        if where.since is not None:
+            found.append(TraceRow.at >= where.since)
+        if where.until is not None:
+            found.append(TraceRow.at < where.until)
+        if where.states:
+            found.append(TraceRow.state.in_(where.states))
+        if where.origins:
+            found.append(TraceRow.origin.in_(where.origins))
+        return found
+
+
+def trace_of(row: TraceRow) -> AgentTrace:
+    return AgentTrace(
+        id=row.id,
+        project_id=row.project_id,
+        agent_id=row.agent_id,
+        conversation_id=row.conversation_id,
+        at=row.at,
+        origin=Origin(row.origin),
+        messages=tuple(from_row(message) for message in row.messages),
+        answer=from_row(row.answer) if row.answer is not None else None,
+        state=AnswerState(row.state),
+        consent=ConsentBasis(row.consent),
+        local_only=row.local_only,
+        keep_until=row.keep_until,
+        task=row.task,
+        line_id=row.line_id,
+        version_id=row.version_id,
+        policy_version_id=row.policy_version_id,
+        model=row.model,
+        error_code=row.error_code,
+        input_tokens=row.input_tokens,
+        output_tokens=row.output_tokens,
+        total_ms=row.total_ms,
+        redactions=dict(row.redactions),
+        redaction_version=row.redaction_version,
+    )
+
+
+def _cursor(last: AgentTrace) -> str:
+    return base64.urlsafe_b64encode(json.dumps([last.at.isoformat(), last.id]).encode()).decode()
+
+
+def _place(cursor: str) -> tuple[datetime, str]:
+    try:
+        at, trace_id = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        moment = datetime.fromisoformat(at)
+        if moment.tzinfo is None or not isinstance(trace_id, str):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise InvalidTraceFilterError("The next page of the list cannot be found.") from None
+    return moment, trace_id

@@ -8,7 +8,13 @@ import pytest
 
 from nx_engine.contracts.traces import AnswerState, CaptureRule, TraceFilter, Traces
 from nx_engine.fakes.traces import FakeTraces
-from nx_engine.modules.traces.tests.contract_checks import AGENT, CONTRACT_CHECKS, OPEN_AGENT
+from nx_engine.modules.traces.tests.contract_checks import (
+    AGENT,
+    CONTRACT_CHECKS,
+    ONLY_REAL,
+    OPEN_AGENT,
+)
+from nx_engine.modules.traces.tests.standins import World
 
 RULES = (
     CaptureRule(agent_id=AGENT, needs_yes=True),
@@ -19,6 +25,11 @@ RULES = (
 @pytest.mark.parametrize("check", CONTRACT_CHECKS, ids=lambda check: check.__name__)
 def test_the_fake(check: Callable[[Traces], None]) -> None:
     check(FakeTraces((), rules=RULES, left_out={}))
+
+
+@pytest.mark.parametrize("check", [*CONTRACT_CHECKS, *ONLY_REAL], ids=lambda check: check.__name__)
+def test_the_real_module(check: Callable[[Traces], None]) -> None:
+    check(World.with_agents().traces)
 
 
 def test_the_samples_show_every_state() -> None:

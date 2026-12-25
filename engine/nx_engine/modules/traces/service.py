@@ -1,5 +1,89 @@
-"""What `traces` does.
+"""The real ``traces`` module: the contract for others, and the calls of its screens."""
 
-Add a function `create()` that returns the class behind this module's contract. The registry calls it once,
-when another part of the app asks for the contract. See `modules/hello/service.py`.
-"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+
+from nx_engine.contracts.traces import (
+    DEFAULT_LIMIT,
+    AgentTrace,
+    CaptureRule,
+    Delivery,
+    TraceCounts,
+    TraceFilter,
+    TracePage,
+)
+from nx_engine.modules.traces.capture import AgentCapture, Capture, CaptureChoice
+from nx_engine.modules.traces.digests import Digests
+from nx_engine.modules.traces.forgetting import Forgetting
+from nx_engine.modules.traces.ports import Ports
+from nx_engine.modules.traces.project import TraceKeeper, TracesOfAProject
+from nx_engine.modules.traces.reading import Reading
+from nx_engine.modules.traces.taking import Taker
+
+
+class TracesService:
+    def __init__(self, ports: Ports) -> None:
+        digests = Digests(ports.security)
+        self.capture = Capture(ports)
+        self.forgetting = Forgetting(ports)
+        self.reading = Reading(ports)
+        self._taker = Taker(ports, self.capture, digests, self.forgetting)
+        self.of_a_project = TracesOfAProject(self.reading, self.forgetting)
+        self.keeper = TraceKeeper(self.forgetting)
+
+    # The contract
+
+    def capture_rules(self) -> Mapping[str, CaptureRule]:
+        return self.capture.rules()
+
+    def take(self, delivery: Delivery) -> None:
+        self._taker.take(delivery)
+
+    def why_none(self, project_id: str) -> str | None:
+        return self.capture.why_none(project_id)
+
+    def list_traces(
+        self,
+        where: TraceFilter | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> TracePage:
+        return self.reading.page(where, cursor=cursor, limit=limit)
+
+    def get_trace(self, trace_id: str) -> AgentTrace:
+        return self.reading.one(trace_id)
+
+    def counts(self, where: TraceFilter | None = None) -> TraceCounts:
+        return self.reading.counts(where)
+
+    # The screens
+
+    def agents(self, project_id: str | None = None) -> Sequence[AgentCapture]:
+        return self.capture.agents(project_id)
+
+    def change_capture(self, agent_id: str, choice: CaptureChoice) -> None:
+        self.capture.change(agent_id, choice)
+
+    def delete_trace(self, trace_id: str) -> None:
+        self.forgetting.delete_one(trace_id)
+
+
+def create() -> TracesService:
+    """The registry calls it once, when another part asks for the contract."""
+    from nx_engine.modules.traces.wiring import connect
+
+    return connect()
+
+
+def start() -> None:
+    from nx_engine.modules.traces.wiring import begin
+
+    begin()
+
+
+def stop() -> None:
+    from nx_engine.modules.traces.wiring import disconnect
+
+    disconnect()
