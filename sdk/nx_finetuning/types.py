@@ -280,6 +280,7 @@ class DatasetFile(TypedDict):
 class DatasetFreezeResult(TypedDict):
     version: DatasetVersionView
     already_there: bool
+    left_out_for_testing: int
 
 
 class DatasetImport(TypedDict):
@@ -528,6 +529,7 @@ class Document(TypedDict):
     state_next_step: str | None
     held_version: int | None
     is_access_known: bool
+    original_dropped: bool
 
 
 class DocumentLocation(TypedDict):
@@ -809,6 +811,15 @@ class GraderBody(TypedDict):
     settings: NotRequired[dict[str, str | float | bool | None]]
 
 
+class GraderRef(TypedDict):
+    """The graders of a test set of `evaluation` (E16.2), which score each answer of
+    reinforcement tuning. A run may start only after they passed their own test (TRN-13)."""
+
+    test_set_id: str
+    test_set_version: int
+    test_id: str
+
+
 GraderRule = Literal["all", "any", "majority"]
 
 GroupStatus = Literal["ok", "dropped", "below_floor", "not_compared"]
@@ -999,6 +1010,7 @@ LeftOutReason = Literal[
     "prompt_limit",
     "copy",
     "contradicts",
+    "for_testing",
 ]
 
 
@@ -1081,7 +1093,7 @@ class MemoryPart(TypedDict):
     formula: str
 
 
-Method = Literal["sft", "dpo", "kto", "orpo", "continued_pretraining"]
+Method = Literal["sft", "dpo", "kto", "orpo", "continued_pretraining", "grpo"]
 
 
 class MethodAdvice(TypedDict):
@@ -1370,11 +1382,23 @@ RegistryMethod = Literal[
     "dpo",
     "kto",
     "orpo",
+    "grpo",
     "continued_pretraining",
     "distil_written",
     "distil_on_policy",
     "other",
 ]
+
+
+class Reinforcement(TypedDict):
+    """The settings that only reinforcement tuning has. docs/decisions/E14.11.md gives the
+    source of each default."""
+
+    answers_per_question: NotRequired[int]
+    max_answer_tokens: NotRequired[int]
+    temperature: NotRequired[float]
+    check_questions: NotRequired[int]
+    stop_after_falls: NotRequired[int]
 
 
 class ReleaseCheck(TypedDict):
@@ -1410,7 +1434,7 @@ RowKind = Literal["chat", "preference"]
 
 RowOrigin = Literal["teacher", "person", "import"]
 
-RowPurpose = Literal["answer", "not_in_documents", "refusal"]
+RowPurpose = Literal["answer", "not_in_documents", "refusal", "question"]
 
 Rule = Literal[
     "critical_cases",
@@ -1644,6 +1668,9 @@ class StageChoice(TypedDict):
     method: NotRequired[Method]
     dataset_version_id: str
     settings: NotRequired[Settings | None]
+    grader: NotRequired[GraderRef | None]
+    reinforcement: NotRequired[Reinforcement | None]
+    tools: NotRequired[ToolsRef | None]
 
 
 class StartFrom(TypedDict):
@@ -1793,7 +1820,16 @@ class ToolCall(TypedDict):
     values: str
 
 
-TrainingMethod = Literal["sft", "dpo", "kto", "orpo", "continued_pretraining"]
+class ToolsRef(TypedDict):
+    """Simulated tools for a tool-using agent (TRN-14). The model calls them over several turns,
+    and they answer from `nx.tools/v1`, never from a real system."""
+
+    tool_set_id: str
+    digest: str
+    max_turns: NotRequired[int]
+
+
+TrainingMethod = Literal["sft", "dpo", "kto", "orpo", "continued_pretraining", "grpo"]
 
 TrainingRunState = Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"]
 
@@ -1883,13 +1919,15 @@ class VersionDetail(TypedDict):
     can_serve: bool
     serve_reasons: list[str]
     serve_next_step: str | None
+    audience_reasons: list[str]
+    audience_next_step: str | None
     signature: SignatureView
     decisions: list[DecisionView]
     actions: list[ActionView]
     history: list[StatusChangeView]
 
 
-VersionOrigin = Literal["run", "failed_run", "import"]
+VersionOrigin = Literal["run", "failed_run", "import", "build"]
 
 VersionState = Literal["draft", "frozen"]
 
