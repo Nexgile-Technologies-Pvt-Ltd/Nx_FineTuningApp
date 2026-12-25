@@ -54,6 +54,7 @@ from . import (
     pipeline,
     run_log,
 )
+from .messages import service as messages
 from .models import LineRow, LogRow, ProjectRow, RunRow
 
 log = logging.getLogger(__name__)
@@ -118,11 +119,13 @@ def start() -> None:
     """Runs when a workspace opens."""
     global _session
     _session = run_log.app_opened()
+    messages.start()
 
 
 def stop() -> None:
     """Runs before a workspace closes."""
     global _session
+    messages.stop()
     if _session is not None:
         run_log.app_closes(_session)
         _session = None

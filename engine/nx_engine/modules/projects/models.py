@@ -172,3 +172,133 @@ class HomeRow(Base):
     rates: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
     """By currency: the rate as text, and the day on which a person read it."""
     changed_at: Mapped[datetime]
+
+
+# --- Messages by email, Slack, Teams and webhook (WS-7) ---------------------------------------------
+
+_FOR_ADMINS = {
+    "info": {"projects": "shared: only routes that need a role for every project show it"}
+}
+
+
+class ChannelRow(Base):
+    """A service that takes messages. Its password or secret address is in the secret store."""
+
+    __tablename__ = "projects_message_channels"
+    __table_args__ = _FOR_ADMINS
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    name: Mapped[str]
+    settings: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    """What everybody may see: the name of the server, and for email also the user and the sender."""
+    is_on: Mapped[bool]
+    failures: Mapped[int]
+    """How often in a row it did not work. Zero again after one that did."""
+    failing_since: Mapped[datetime | None]
+    is_stopped: Mapped[bool]
+    """It cannot work before somebody changes the settings, so nothing is tried any more."""
+    next_try_at: Mapped[datetime | None]
+    error: Mapped[str | None]
+    next_step: Mapped[str | None]
+    last_sent_at: Mapped[datetime | None]
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
+
+
+class RuleRow(Base):
+    """Who hears about what. Without a project it covers all of them."""
+
+    __tablename__ = "projects_message_rules"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    channel_id: Mapped[str] = mapped_column(sa.ForeignKey(ChannelRow.id, ondelete="CASCADE"))
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey(ProjectRow.id, ondelete="CASCADE"), index=True
+    )
+    person_id: Mapped[str | None]
+    """On the team server. Before each message, the app asks whether they are still in the project."""
+    person_name: Mapped[str]
+    address: Mapped[str]
+    """The email address. Empty for Slack, Teams and webhooks, which are one place each."""
+    about: Mapped[list[str]] = mapped_column(sa.JSON)
+    time_zone: Mapped[str]
+    quiet_from: Mapped[str | None]
+    quiet_until: Mapped[str | None]
+    summary_at: Mapped[str | None]
+    is_on: Mapped[bool]
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
+
+
+class HappeningRow(Base):
+    """Something that needs a person. The key makes sure that it is here only once."""
+
+    __tablename__ = "projects_happenings"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(unique=True)
+    about: Mapped[str]
+    title: Mapped[str]
+    reason: Mapped[str]
+    path: Mapped[str]
+    project_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey(ProjectRow.id, ondelete="CASCADE"), index=True
+    )
+    line_id: Mapped[str | None] = mapped_column(sa.ForeignKey(LineRow.id, ondelete="CASCADE"))
+    at: Mapped[datetime] = mapped_column(index=True)
+
+
+class MessageRow(Base):
+    """One message to one address, about one or more things."""
+
+    __tablename__ = "projects_messages"
+    __table_args__ = (sa.Index(None, "channel_id", "address", "state"), _FOR_ADMINS)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    channel_id: Mapped[str] = mapped_column(sa.ForeignKey(ChannelRow.id, ondelete="CASCADE"))
+    address: Mapped[str]
+    person_name: Mapped[str]
+    content: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    """Kept, so that a second try sends the same."""
+    count: Mapped[int]
+    state: Mapped[str]
+    error: Mapped[str | None]
+    next_step: Mapped[str | None]
+    created_at: Mapped[datetime]
+    first_tried_at: Mapped[datetime | None]
+    ended_at: Mapped[datetime | None]
+
+
+class DeliveryRow(Base):
+    """One thing for one address. The three columns together make sure that nobody hears it twice."""
+
+    __tablename__ = "projects_deliveries"
+    __table_args__ = (
+        sa.UniqueConstraint("happening_id", "channel_id", "address"),
+        sa.Index(None, "channel_id", "message_id"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    happening_id: Mapped[str] = mapped_column(sa.ForeignKey(HappeningRow.id, ondelete="CASCADE"))
+    channel_id: Mapped[str] = mapped_column(sa.ForeignKey(ChannelRow.id, ondelete="CASCADE"))
+    rule_id: Mapped[str] = mapped_column(sa.ForeignKey(RuleRow.id, ondelete="CASCADE"))
+    """Without its rule, nothing goes out any more."""
+    address: Mapped[str]
+    due_at: Mapped[datetime]
+    message_id: Mapped[str | None] = mapped_column(
+        sa.ForeignKey(MessageRow.id, ondelete="SET NULL")
+    )
+    left_out_because: Mapped[str | None]
+    """It is not needed any more, or the person is not in the project any more."""
+
+
+class HeardRow(Base):
+    """Up to which event of the engine everything was looked at. There is one row."""
+
+    __tablename__ = "projects_message_heard"
+    __table_args__ = {"info": {"projects": "shared: the number of the last event"}}  # noqa: RUF012
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[int] = mapped_column(sa.BigInteger)
+    at: Mapped[datetime]

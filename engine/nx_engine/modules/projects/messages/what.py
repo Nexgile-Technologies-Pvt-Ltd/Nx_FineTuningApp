@@ -1,0 +1,144 @@
+"""What a message can be about, in words of this app only.
+
+No text of a document, a prompt, an answer or an error ever gets in here. Each sentence stands in this file, and
+only the names of the project and the model line, numbers, and times are added. So a new kind of alert or job
+gets a general sentence until somebody writes one for it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+
+from nx_engine.contracts.monitoring import AlertKind
+from nx_engine.contracts.registry import GateKind
+
+
+class About(StrEnum):
+    """The four reasons for a message (WS-7)."""
+
+    APPROVAL = "approval"
+    FAILURE = "failure"
+    DRIFT = "drift"
+    BUDGET = "budget"
+
+
+@dataclass(frozen=True, slots=True)
+class Sentence:
+    title: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Happening:
+    """One thing that needs a person."""
+
+    key: str
+    """Always the same for the same thing, so that nobody hears of it twice."""
+    about: About
+    title: str
+    reason: str
+    path: str
+    """The screen in the app that shows it."""
+    at: datetime
+    project_id: str | None = None
+    line_id: str | None = None
+
+
+APPROVALS = {
+    GateKind.SOURCE: "A new source of documents waits for a decision",
+    GateKind.TEACHER: "The use of a model for training data waits for a decision",
+    GateKind.DATASET: "A dataset version waits for a decision",
+    GateKind.PROMOTION: "A model version waits for a decision before it goes live",
+    GateKind.ROUTING: "New rules for the routing of requests wait for a decision",
+    GateKind.REFRESH: "The rebuild of a model waits for a decision",
+}
+APPROVAL_REASON = "The step stands still until somebody with the right to approve decides."
+
+_DRIFT = {
+    AlertKind.WORSE: Sentence(
+        "A live model does worse in its tests",
+        "It is below a limit of its rules, or clearly worse than at its release.",
+    ),
+    AlertKind.INPUTS_CHANGED: Sentence(
+        "People ask a live model something else than before",
+        "This alone does not say that the answers got worse.",
+    ),
+    AlertKind.QUALITY_FELL: Sentence(
+        "The answers of a live model got worse",
+        "Fewer answers to real users are as good as those of the reference.",
+    ),
+}
+_ALERTS = {
+    AlertKind.NOT_RUN: Sentence(
+        "The check of a live model did not run", "So nobody knows whether it still does well."
+    ),
+    AlertKind.MAY_NOT_SERVE: Sentence(
+        "A live model may not answer real users", "Or it may soon not do so any more."
+    ),
+    AlertKind.BROKEN_LINKS: Sentence(
+        "The trace from models to documents has holes",
+        "The evidence for some versions is not complete.",
+    ),
+    AlertKind.INPUTS_NOT_READ: Sentence(
+        "The requests to a live model could not be read", "So nobody knows whether they changed."
+    ),
+    AlertKind.QUALITY_NOT_SCORED: Sentence(
+        "The answers of a live model could not be scored",
+        "So nobody knows whether they are still good.",
+    ),
+    AlertKind.STEPPED_BACK: Sentence(
+        "A live model clearly failed",
+        "The app stepped back to what worked before, or could not do so.",
+    ),
+    AlertKind.FAILURES_NOT_SEEN: Sentence(
+        "Nobody can see whether the live models fail",
+        "Until this is repaired, the app does not step back by itself.",
+    ),
+}
+_ANY_ALERT = Sentence("A live model needs attention", "The page behind the link says why.")
+
+
+def alert(kind: str) -> tuple[About, Sentence]:
+    """A model that got worse is drift. A check that did not run, or a model that broke, is a failure."""
+    known = AlertKind(kind) if kind in AlertKind else None
+    if known in _DRIFT:
+        return About.DRIFT, _DRIFT[known]
+    return About.FAILURE, _ALERTS.get(known, _ANY_ALERT) if known else _ANY_ALERT
+
+
+_JOBS = {
+    "catalogue": "Loading a model failed",
+    "compute": "Work on a GPU failed",
+    "curation": "Preparing documents failed",
+    "datasets": "Work on a dataset failed",
+    "distill": "Work of a teacher model failed",
+    "evaluation": "A test failed to run",
+    "fit": "A fit check failed",
+    "monitoring": "A live check failed to run",
+    "registry": "Work on a model version failed",
+    "serving": "A model could not be brought into service",
+    "sources": "Reading documents failed",
+    "training": "A training run failed",
+}
+_ANY_JOB = "A job failed"
+# Only errors of the core, whose meaning is fixed. A reason in words may repeat the name of a file.
+_WHY = {
+    "core.disk_full": "The disk is full.",
+    "core.job_interrupted": "The app or the computer stopped while it ran.",
+    "core.job_too_long": "It took longer than it may.",
+    "core.job_silent": "It gave no sign of life any more.",
+    "core.job_crashed": "The program behind it stopped without a reason.",
+}
+_NO_REASON = "The page behind the link says why."
+
+
+def job(kind: str, code: str | None) -> Sentence:
+    return Sentence(_JOBS.get(kind.split(".")[0], _ANY_JOB), _WHY.get(code or "", _NO_REASON))
+
+
+def budget(percent: int) -> Sentence:
+    if percent >= 100:
+        return Sentence("A budget is used up", "Paid work stops until the budget is raised.")
+    return Sentence(f"{percent}% of a budget is used", "At 100%, paid work stops.")
