@@ -2,7 +2,7 @@ import type { MarkTone } from './types';
 
 /**
  * The colours of the charts, for both themes. A canvas cannot read CSS, so they
- * are repeated here. palette.test.ts checks them against tokens.css and checks
+ * are repeated here. charts.test.ts checks them against tokens.css and checks
  * that neighbours stay apart for people who are colour-blind.
  */
 export interface Palette {
@@ -23,7 +23,7 @@ const LIGHT: Palette = {
   text2: '#5a5a57',
   grid: '#e2e2de',
   axis: '#b9b9b3',
-  series: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
+  series: ['#257de0', '#ee6d2a', '#00a784', '#cc8300', '#dd709d', '#008a17', '#6a4ce2', '#ec4647'],
   muted: '#8f8f87',
   tones: { good: '#0b7a1e', warn: '#8f5a00', bad: '#c02a2b' },
 };

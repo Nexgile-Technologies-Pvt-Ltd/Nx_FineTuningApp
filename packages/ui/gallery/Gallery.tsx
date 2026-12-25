@@ -32,6 +32,7 @@ import {
   KeyValueList,
   Load,
   LoadingState,
+  MenuButton,
   Notice,
   NumberField,
   PageHeader,
@@ -97,6 +98,22 @@ function Buttons() {
           <IconButton icon="close" label="Close" />
         </div>
         <p role="status">Pressed {presses} times</p>
+      </Example>
+      <Example name="A menu of actions">
+        <div className="nx-row">
+          <MenuButton
+            label={t('More actions')}
+            items={[
+              { label: t('Rename'), icon: 'edit', onSelect: () => setPresses((n) => n + 1) },
+              {
+                label: t('Archive'),
+                onSelect: () => setPresses((n) => n + 100),
+                blockedReason: t('This model line is live. Stop its release first.'),
+              },
+              { label: t('Copy the ID'), icon: 'copy', onSelect: () => setPresses((n) => n + 1) },
+            ]}
+          />
+        </div>
       </Example>
       <Example name="Busy, and blocked with a reason">
         <div className="nx-row">

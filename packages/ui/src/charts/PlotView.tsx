@@ -180,7 +180,7 @@ export function PlotView({ plot, label, onOpen, onNotes }: PlotViewProps) {
       setShowing(true);
       event.preventDefault();
     };
-    const now = found < 0 ? 0 : found;
+    const now = Math.max(found, 0);
     const along = (direction: 1 | -1): Placed | undefined => {
       if (!active) return ordered[0];
       // Stay on the same line when there is more than one.
@@ -266,7 +266,6 @@ export function PlotView({ plot, label, onOpen, onNotes }: PlotViewProps) {
   const tipLeft = active ? active.point.x > width / 2 : false;
 
   return (
-    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: a listbox takes aria-activedescendant
     <div
       ref={box}
       className="nx-chart-plot"

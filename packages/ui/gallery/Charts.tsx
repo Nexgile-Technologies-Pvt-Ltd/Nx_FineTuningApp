@@ -294,7 +294,7 @@ const cornerChart = (corner: Corner) =>
     headline: (data) => {
       const known = data.values.filter((v): v is number => v !== null);
       return {
-        finding: `The highest value is ${formatNumber(Math.max(...known))}`,
+        finding: `The highest value is ${formatNumber(known.reduce((a, b) => Math.max(a, b)))}`,
         action: null,
         tone: 'info',
       };

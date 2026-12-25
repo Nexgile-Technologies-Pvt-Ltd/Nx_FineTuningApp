@@ -30,8 +30,61 @@ To start a list screen, copy [`gallery/examples/ListScreen.tsx`](gallery/example
 | A question before something is lost | `ConfirmDialog`, with `typeToConfirm` when it cannot be undone |
 | A state | `StatusLabel`, `JobStatusLabel`, `Progress` |
 | A "no" | `Refusal`. It asks you for the rule, the number and the next step |
+| A few actions behind one button | `MenuButton` |
 | Something that is not real data | `SampleDataNotice` |
 | Numbers, money, times | `formatNumber`, `formatMoney`, `formatDateTime` and the others. Never your own |
+
+## Charts
+
+Every chart uses the kit in `@nexgile/ui/charts`. You describe what the chart says, and the kit draws it. It adds the keyboard, the tooltip, the table, and the exports as PNG, SVG and CSV.
+
+```tsx
+import { Chart, defineChart } from '@nexgile/ui/charts';
+
+const lengthChart = defineChart<Lengths>({
+  id: 'row-lengths',
+  question: 'Will long rows be cut off?',
+  headline: (data) => ({
+    finding: `${data.tooLong} of ${data.total} rows are too long`,
+    action: data.tooLong > 0 ? 'Raise the limit, or shorten these rows.' : null,
+    tone: data.tooLong > 0 ? 'warn' : 'good',
+  }),
+  source: (data) => ({
+    name: 'Training pairs',
+    datasetVersion: data.versionName,
+    timeRange: null,
+    sampleSize: data.total,
+    unit: ['row', 'rows'],
+  }),
+  plot: (data) => ({
+    kind: 'bar',
+    x: { label: 'Tokens per row', kind: 'category' },
+    y: { label: 'Rows', kind: 'number' },
+    series: [{ id: 'rows', name: 'Rows', marks: data.bins.map((bin) => ({ x: bin.name, y: bin.rows })) }],
+  }),
+  behind: ({ mark }, data) => <RowsOfLength bin={mark.x} version={data.versionId} />,
+});
+
+<Chart chart={lengthChart} data={lengths} />
+```
+
+| Kind | Use it for |
+| --- | --- |
+| `line` | Change over steps or time |
+| `bar` | Amounts. `stacked` for parts of one whole, `horizontal` for long names |
+| `interval` | A value with its uncertainty, against a gate |
+| `scatter` | Two measures of each thing |
+
+- **Headline:** the finding with its number, and what to do. `action: null` prints "Nobody needs to act."
+- **Comparing two things:** give the interval of the difference as `difference`. When it contains zero, the kit writes "No clear difference" for you. `shareDifference` and `shareInterval` compute intervals for shares.
+- **Rows:** `behind` gets the mark that was opened and returns its rows. The kit adds the dataset version, time range and sample size.
+- **Missing values:** pass `null`, never 0. The kit draws a gap.
+- **Meaning:** set `tone` and a short `note` on a mark. The kit changes the shape as well as the colour.
+- **Large data:** a line of more than 2,000 points is drawn with the lowest and highest point of each part, and the chart says so. Add up very large data in the engine, and say it in `sampleNote`.
+- **Made-up data:** set `madeUp: true`. The screen and every export then say so.
+- **Evidence pack:** `ChartServicesProvider` with `attach` turns on "Attach to evidence pack".
+
+[`gallery/Charts.tsx`](gallery/Charts.tsx) has a complete example of each kind.
 
 ## Rules
 

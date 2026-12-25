@@ -402,7 +402,7 @@ describe('the colours', () => {
       });
     }
 
-    it(`of texts and marks with a meaning can be read in the ${theme} theme`, () => {
+    it(`of texts and marks stand out from the surface in the ${theme} theme`, () => {
       const palette = getPalette(theme);
       const light = (hex: string) => times([[0.2126, 0.7152, 0.0722]], channels(hex))[0] as number;
       const contrast = (a: string, b: string) => {
@@ -412,7 +412,7 @@ describe('the colours', () => {
       for (const text of [palette.text, palette.text2]) {
         expect(contrast(text, palette.surface)).toBeGreaterThanOrEqual(4.5);
       }
-      for (const mark of [palette.muted, ...Object.values(palette.tones)]) {
+      for (const mark of [...palette.series, palette.muted, ...Object.values(palette.tones)]) {
         expect(contrast(mark, palette.surface)).toBeGreaterThanOrEqual(3);
       }
     });
