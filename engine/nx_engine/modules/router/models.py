@@ -361,6 +361,32 @@ class TrainingProfileRow(Base):
     problem: Mapped[str | None]
 
 
+class ConfidenceCheckRow(Base):
+    """A test of the confidence value of one model with the questions of one test set."""
+
+    __tablename__ = "router_confidence_checks"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    task: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str]
+    """The one that tests this task."""
+    target_id: Mapped[str]
+    target_name: Mapped[str]
+    test_set_id: Mapped[str]
+    test_set_version: Mapped[int]
+    job_id: Mapped[str | None]
+    state: Mapped[str]
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+    questions: Mapped[int]
+    without_answer: Mapped[int]
+    says_confidence: Mapped[bool | None]
+    answers: Mapped[str | None]
+    """JSON: the confidence of each answer, and whether it was right. No text."""
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+
+
 class LogGapRow(Base):
     """A place in the log where entries are missing, or can be missing."""
 

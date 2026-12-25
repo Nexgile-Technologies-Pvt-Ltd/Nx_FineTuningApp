@@ -30,6 +30,15 @@ OPERATIONS = (CHAT, EMBEDDINGS)
 _CALLER_CAN_CORRECT = (400, 409, 413, 415, 422)
 _MAX_ERROR_BYTES = 256 * 1024
 
+#: A service that refuses to say how sure it is of each token answers in one of these ways.
+REFUSES_CONFIDENCE = ("router.model_refused_request", "router.model_key_refused")
+
+
+def asked_way(target: Target, *, streamed: bool, has_tools: bool) -> tuple[object, ...]:
+    """Whether a service gives the confidence can depend on all of this."""
+    return target.id, target.base_url, target.upstream_model, streamed, has_tools
+
+
 #: For English text. Only used when the model does not count itself.
 CHARACTERS_PER_TOKEN = 4
 _NOT_TEXT = ("role", "id", "type", "index", "finish_reason", "logprobs")

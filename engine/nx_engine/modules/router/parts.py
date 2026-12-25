@@ -20,6 +20,7 @@ from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import Serving
+from nx_engine.core import jobs
 from nx_engine.core.types import utc_now
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
@@ -43,6 +44,7 @@ class Parts:
     folder: Callable[[], Path]
     """Where the gateway keeps its own files."""
     clock: Callable[[], datetime] = utc_now
+    submit: Callable[..., str] = jobs.submit
 
 
 class _Later:

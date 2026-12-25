@@ -23,7 +23,7 @@ import psutil
 from nx_gateway import __version__ as GATEWAY_VERSION
 from nx_gateway.settings import Bundle
 
-from nx_engine.contracts.router import GatewayState, GatewayStatus, PausedModel
+from nx_engine.contracts.router import GatewayState, GatewayStatus, PausedModel, RouterError
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,7 @@ logging.getLogger("httpx").addFilter(_not_our_own_calls)
 
 START_SECONDS = 20.0
 CALL_SECONDS = 5.0
+ASK_SECONDS = 7500.0
 #: While nothing happens, one call waits this long at the gateway for new entries.
 WAIT_SECONDS = 20.0
 #: Entries are fetched in groups, about once a second.
@@ -70,6 +71,24 @@ class LinkOptions:
 
 class GatewayUnreachableError(Exception):
     """The gateway does not run, or does not answer."""
+
+
+class NoGatewayError(RouterError):
+    """The same, for a person who waits for an answer."""
+
+    code = "router.gateway_unreachable"
+    status = 503
+    next_step = "Look at the state of the gateway on the router screen, then start again."
+
+
+class ModelGaveNoAnswerError(RouterError):
+    """The model may not answer, or it failed."""
+
+    status = 502
+
+    def __init__(self, code: str, detail: str, next_step: str) -> None:
+        super().__init__(detail, next_step=next_step)
+        self.code = code
 
 
 class GatewayLink:
@@ -202,6 +221,20 @@ class GatewayLink:
     def raw_status(self) -> dict[str, Any]:
         """What the gateway says about itself. Raises GatewayUnreachableError."""
         found: dict[str, Any] = self._request("GET", "/control/status")
+        return found
+
+    def ask(self, target_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Ask one model a question of the app itself. The text is not in the log. It can take
+        minutes. Raises ModelGaveNoAnswerError and GatewayUnreachableError."""
+        body = {"target_id": target_id, "payload": dict(payload)}
+        # The gateway has the time limit of the policy. This one only counts when it hangs.
+        answer = self._send("POST", "/control/ask", json=body, timeout=ASK_SECONDS)
+        found: dict[str, Any] = answer.json()
+        if isinstance(error := found.get("error"), dict):
+            words = str(error["message"]).removesuffix(f" {error['next_step']}")
+            raise ModelGaveNoAnswerError(error["code"], words, error["next_step"])
+        if answer.status_code != 200:
+            raise GatewayUnreachableError("The gateway belongs to another start of the app.")
         return found
 
     # In the background
@@ -342,21 +375,24 @@ class GatewayLink:
             log.warning("The gateway uses the new settings but could not store them")
 
     def _request(self, method: str, path: str, **options: Any) -> dict[str, Any]:
-        address = self._address
-        if address is None:
-            raise GatewayUnreachableError(self._problem or "The gateway is starting.")
-        headers = {"authorization": f"Bearer {self._options.token}"}
-        options.setdefault("timeout", CALL_SECONDS)
-        try:
-            answer = self._call.request(method, address + path, headers=headers, **options)
-        except (httpx.HTTPError, RuntimeError):
-            raise GatewayUnreachableError("The gateway does not answer.") from None
+        answer = self._send(method, path, **options)
         if answer.status_code == 422:
             raise SettingsNotTakenError(answer.json()["detail"])
         if answer.status_code != 200:
             raise GatewayUnreachableError("The gateway belongs to another start of the app.")
         found: dict[str, Any] = answer.json()
         return found
+
+    def _send(self, method: str, path: str, **options: Any) -> httpx.Response:
+        address = self._address
+        if address is None:
+            raise GatewayUnreachableError(self._problem or "The gateway is starting.")
+        headers = {"authorization": f"Bearer {self._options.token}"}
+        options.setdefault("timeout", CALL_SECONDS)
+        try:
+            return self._call.request(method, address + path, headers=headers, **options)
+        except (httpx.HTTPError, RuntimeError):
+            raise GatewayUnreachableError("The gateway does not answer.") from None
 
 
 class GatewayStartError(Exception):

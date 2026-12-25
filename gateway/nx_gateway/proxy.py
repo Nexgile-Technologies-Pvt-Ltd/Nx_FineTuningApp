@@ -12,7 +12,17 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from nx_gateway.attempt import CHAT, OPERATIONS, Attempt, Message, Reply, Send, count
+from nx_gateway.attempt import (
+    CHAT,
+    OPERATIONS,
+    REFUSES_CONFIDENCE,
+    Attempt,
+    Message,
+    Reply,
+    Send,
+    asked_way,
+    count,
+)
 from nx_gateway.behind import TASK_HEADER, named_agent
 from nx_gateway.budgets import first_answer
 from nx_gateway.conversations import Talk
@@ -92,8 +102,6 @@ PASSED_UP_HEADER = "x-nx-passed-up"
 NOT_PASSED_UP_HEADER = "x-nx-not-passed-up"
 #: The answer has begun, or a tool is at work. So the next question goes to the other model.
 NEXT_QUESTION = "router.next_question"
-#: A service that refuses to say how sure it is of each token answers in one of these ways.
-_REFUSES_CONFIDENCE = ("router.model_refused_request", "router.model_key_refused")
 
 CHECK_FAILED = "router.check_failed"
 _BUDGET_IS_USED = (BUDGET_REACHED, BUDGET_SWITCH)
@@ -807,14 +815,13 @@ class Exchange:
         if work.payload.get("logprobs") is True:  # The agent wants to see them itself.
             return await self._ask_once(work)
         target, payload = work.target, work.payload
-        kind = (self.entry.streamed, bool(payload.get("tools")))
-        way = (target.id, target.base_url, target.upstream_model, kind)
+        way = asked_way(target, streamed=self.entry.streamed, has_tools=bool(payload.get("tools")))
         if way in self.runtime.no_confidence:
             return await self._ask_once(work)
         try:
             return await self._ask_once(work, asks_confidence=True)
         except GatewayError as error:
-            if self.reply.started or error.code not in _REFUSES_CONFIDENCE:
+            if self.reply.started or error.code not in REFUSES_CONFIDENCE:
                 raise
         answered = await self._ask_once(work)
         self.runtime.no_confidence.add(way)

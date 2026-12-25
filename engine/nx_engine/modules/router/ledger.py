@@ -112,7 +112,7 @@ class LedgerLink:
     def _record(self, row: DecisionRow, models: dict[str, TargetRow]) -> LedgerEntry | None:
         if row.target_id is None or row.input_tokens is None or row.output_tokens is None:
             return None  # no model used anything, or nobody knows how much
-        item, path = _what_and_how(row, models.get(row.target_id))
+        item, path = what_and_how(row.target_id, row.version_id, models.get(row.target_id))
         cached = row.cached_input_tokens
         try:
             entry = CostEntry(
@@ -171,13 +171,15 @@ def _models_of(session: Session, rows: Sequence[DecisionRow]) -> dict[str, Targe
     return {row.id: row for row in found}
 
 
-def _what_and_how(row: DecisionRow, model: TargetRow | None) -> tuple[str | None, str | None]:
+def what_and_how(
+    target_id: str, version_id: str | None, model: TargetRow | None
+) -> tuple[str | None, str | None]:
     """The model and the way of paying, as in the price book. Without a way, the ledger
     keeps the entry as one whose price is unknown."""
-    if row.version_id is not None:
+    if version_id is not None:
         # A tuned version. The app runs it itself, so its GPU hours are what costs money.
-        return row.version_id, THIS_COMPUTER
-    return (model.model_id, model.price_path) if model is not None else (row.target_id, None)
+        return version_id, THIS_COMPUTER
+    return (model.model_id, model.price_path) if model is not None else (target_id, None)
 
 
 def _correct(session: Session, correction: LedgerEntry) -> None:

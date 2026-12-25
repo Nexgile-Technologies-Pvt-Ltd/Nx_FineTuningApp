@@ -21,6 +21,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from nx_gateway import __version__
+from nx_gateway.ask import ask
+from nx_gateway.errors import GatewayError
 from nx_gateway.listener import Listener
 from nx_gateway.runtime import Runtime, SettingsFile, SettingsRefusedError, read_bundle
 
@@ -47,6 +49,7 @@ class Control:
                 Route("/control/status", self._status, methods=["GET"]),
                 Route("/control/settings", self._settings, methods=["PUT"]),
                 Route("/control/entries", self._entries, methods=["GET"]),
+                Route("/control/ask", self._ask, methods=["POST"]),
                 Route("/control/stop", self._stop, methods=["POST"]),
             ]
         )
@@ -111,6 +114,23 @@ class Control:
             instance=query.get("instance"), after=after, limit=limit, wait_seconds=wait
         )
         return Response(batch.encode(), media_type="application/json")
+
+    async def _ask(self, request: Request) -> Response:
+        """The engine tests one model with a question of its own."""
+        if refused := self._refused(request):
+            return refused
+        try:
+            body = json.loads(await request.body())
+            target_id, payload = str(body["target_id"]), dict(body["payload"])
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return JSONResponse({"code": "gateway.query_not_valid"}, status_code=400)
+        try:
+            told = await ask(self.runtime, target_id, payload)
+        except GatewayError as error:
+            # What a service writes can hold its key.
+            data = self.runtime.masker.data(error.encode())
+            return Response(data, error.status, media_type="application/json")
+        return JSONResponse(asdict(told))
 
     async def _stop(self, request: Request) -> Response:
         if refused := self._refused(request):

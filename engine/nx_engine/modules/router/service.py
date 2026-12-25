@@ -65,7 +65,9 @@ from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
 from nx_engine.core import db
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
+from nx_engine.modules.router.asking import Asking
 from nx_engine.modules.router.budgets import GatewayBudgets
+from nx_engine.modules.router.confidence import ConfidenceChecks
 from nx_engine.modules.router.decision_log import DecisionLog
 from nx_engine.modules.router.hard_stats import TaskHardCases, task_hard_cases
 from nx_engine.modules.router.ledger import LedgerLink
@@ -73,6 +75,7 @@ from nx_engine.modules.router.link import (
     GatewayLink,
     GatewayUnreachableError,
     LinkOptions,
+    NoGatewayError,
     SettingsNotTakenError,
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
@@ -87,6 +90,9 @@ from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
 from nx_engine.modules.router.snapshot import Snapshot
 from nx_engine.modules.router.targets import Targets
+
+# The jobs have to be known before one of them can start.
+from nx_engine.modules.router import tasks as tasks  # isort: skip
 
 log = logging.getLogger(__name__)
 
@@ -174,6 +180,8 @@ class RouterService:
         self.log = DecisionLog(parts, self.rollout_store.count)
         self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
+        self.asking = Asking(parts, self.targets, self._ask)
+        self.confidence = ConfidenceChecks(parts, self.routing, self.asking)
         self._stopping = threading.Event()
         self._new_entries = threading.Event()
         self.ledger_problem: str | None = None
@@ -575,6 +583,16 @@ class RouterService:
         except (GatewayUnreachableError, SettingsNotTakenError):
             return None
         return found
+
+    def _ask(self, target_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """A question of the app itself, see ``Asking``."""
+        try:
+            if self._link is None:
+                raise GatewayUnreachableError("The gateway is not started yet.")
+            self._link.push()
+            return self._link.ask(target_id, payload)
+        except (GatewayUnreachableError, SettingsNotTakenError) as error:
+            raise NoGatewayError(f"The app could not ask the model. {error}") from None
 
     # The contract: decisions
 

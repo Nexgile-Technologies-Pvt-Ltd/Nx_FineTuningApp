@@ -270,6 +270,13 @@ class Routing:
                 return name, found
         raise RouterNotFoundError(f"Nothing names a model with the ID {target_id}.")
 
+    def named_now(self, target_id: str) -> Resolved | None:
+        """The model with this ID, when the policy or an agent names it now."""
+        try:
+            return self.named(target_id)[1]
+        except RouterNotFoundError:
+            return None
+
     def finish_move(self, move: Move, new_model: str) -> PolicyVersion | None:
         """The new model keeps the task for good. None when the active policy already says
         so, as it does for a new version of the same model line."""

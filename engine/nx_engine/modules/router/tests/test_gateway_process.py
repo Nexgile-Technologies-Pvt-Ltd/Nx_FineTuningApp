@@ -27,6 +27,7 @@ from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.router.agents import AgentValues, KeyValues
+from nx_engine.modules.router.link import ModelGaveNoAnswerError, NoGatewayError
 from nx_engine.modules.router.log_api import get_log_entry
 from nx_engine.modules.router.policy import (
     RoutingFallback,
@@ -527,3 +528,23 @@ def test_the_next_model_answers_while_the_first_is_off(
     assert len(world.router.list_decisions(by_fallback).items) == 7
     # They are answers, so they do not count as errors.
     assert sum(group.failed for group in world.router.usage()) == 0
+
+
+def test_the_app_asks_one_model_through_the_gateway(
+    world: World, models: tuple[ModelServer, ...], gateway_port: int
+) -> None:
+    """The way of a test of the confidence value. It leaves no entry in the log."""
+    model = world.add_model(models[0].base_url)
+    world.add_agent(model)
+    question = {"messages": [{"role": "user", "content": ASKED}], "max_tokens": 50}
+    with pytest.raises(NoGatewayError, match="not started"):
+        world.router._ask(model, question)
+    world.router.start()
+    running(world)
+    told = world.router._ask(model, question)
+    assert (told["text"], told["confidence"]) == (f"{models[0].name} {ANSWERED}", None)
+    assert (told["input_tokens"], told["output_tokens"]) == (1_000, 100)
+    assert models[0].asked[-1][1]["messages"] == question["messages"]
+    with pytest.raises(ModelGaveNoAnswerError):
+        world.router._ask("gone", question)
+    assert not world.router.list_decisions(DecisionFilter()).items

@@ -19,7 +19,14 @@ from nx_engine.contracts.router import (
     TargetSpec,
 )
 from nx_engine.core.types import ContractModel
-from nx_engine.modules.router import hard_case_api, key_api, log_api, price_api, rollout_api
+from nx_engine.modules.router import (
+    confidence_api,
+    hard_case_api,
+    key_api,
+    log_api,
+    price_api,
+    rollout_api,
+)
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
 from nx_engine.modules.router.policy import RoutingPolicy
@@ -40,6 +47,7 @@ router.include_router(log_api.router)
 router.include_router(rollout_api.router)
 router.include_router(price_api.router)
 router.include_router(hard_case_api.router)
+router.include_router(confidence_api.router)
 
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]
