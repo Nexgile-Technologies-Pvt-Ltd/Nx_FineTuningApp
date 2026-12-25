@@ -15,6 +15,9 @@ from nx_engine.contracts.datasets import Datasets, DatasetsError
 from nx_engine.modules.compute import memory, shapes
 from nx_engine.modules.compute.estimates.texts import ROWS_READ, Lengths, RowLengths
 
+SHORT_ANSWER = 0.25
+"""How long an answer is at least, as a share of the longest one that is allowed (proposed)."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StageLoad:
@@ -26,14 +29,40 @@ class StageLoad:
     epochs: float = 1.0
     max_steps: int | None = None
     has_reference: bool = True
-    """Only for preference tuning: it starts from an adapter and keeps a copy of it."""
+    """Only for a method that compares: it starts from an adapter and keeps a copy of it."""
+    learns: training.Method = training.Method.SFT
+    trains: training.AdapterType = training.AdapterType.LORA
+    answers: int = 1
+    """How many answers the model writes to each question, with reinforcement."""
+    longest_answer: int = 0
+    """The model writes answers of up to this many tokens itself, and learns from them."""
+
+    @property
+    def written_rows(self) -> int:
+        """The answers of a step, which TRL lets the model write at the same time."""
+        work = self.work
+        return work.batch_size * work.gradient_accumulation if self.longest_answer else 0
+
+    @property
+    def way(self) -> str:
+        """How the run learns, in one word for the measurements. Its bits stand beside it."""
+        known = (training.Method.SFT, training.Method.DPO, training.Method.CONTINUED_PRETRAINING)
+        base = self.work.method.value if self.learns in known else self.learns.value
+        ending = {training.AdapterType.DORA: "+dora", training.AdapterType.NONE: "+full"}
+        return base + ending.get(self.trains, "")
 
     def tokens(self) -> tuple[int, int] | None:
         """All tokens that this stage trains on, low and high. None when nobody knows."""
         work = self.work
         if self.lengths is not None:
-            rows = self.lengths.rows
-            low, high = self.lengths.total(work.longest_tokens)
+            rows = self.lengths.rows_at(work.longest_tokens)
+            low, high = self.lengths.total(max(work.longest_tokens - self.longest_answer, 1))
+            if self.longest_answer:
+                written = rows * self.answers * self.longest_answer
+                # Reinforcement learns only from the answers. A teacher scores the question too.
+                if self.learns is training.Method.GRPO:
+                    low = high = 0
+                low, high = low + round(written * SHORT_ANSWER), high + written
         elif work.rows is not None and work.average_tokens is not None:
             rows = work.rows
             low = high = rows * work.average_tokens
@@ -41,7 +70,7 @@ class StageLoad:
             return None
         share = self.epochs
         if self.max_steps is not None:
-            rows_in_a_step = work.batch_size * work.gradient_accumulation
+            rows_in_a_step = max(work.batch_size * work.gradient_accumulation // self.answers, 1)
             steps = math.ceil(rows / rows_in_a_step) * self.epochs
             if steps:
                 share *= min(1.0, self.max_steps / steps)
@@ -60,6 +89,8 @@ class Question:
     model_id: str | None = None
     model_is_here: bool | None = None
     download_bytes: int | None = None
+    teacher_download_bytes: int = 0
+    """The files of the teachers that are not on this computer yet."""
     checkpoints_kept: int = 2
     warnings: Sequence[str] = field(default_factory=tuple)
 
@@ -70,6 +101,11 @@ class Question:
     @property
     def is_chat(self) -> bool:
         return self.stages[0].work.method is Method.CHAT
+
+    @property
+    def writes(self) -> bool:
+        """Writing takes far longer for each token than reading."""
+        return any(stage.longest_answer for stage in self.stages)
 
 
 class Reader:
@@ -90,29 +126,47 @@ class Reader:
             warnings=_about(work.model),
         )
 
-    def of_run(self, spec: training.RunSpec, model_dir: Path | None = None) -> Question | None:
-        """None when nobody knows how large the model is."""
-        entry = self._entry(spec.base_model.id)
-        folder = model_dir or self._folder(spec.base_model.id)
-        shape = (_shape_in(folder) if folder else None) or (_shape_of(entry) if entry else None)
+    def of_run(
+        self,
+        spec: training.RunSpec,
+        model_dir: Path | None = None,
+        teacher_dirs: Sequence[Path] = (),
+    ) -> Question | None:
+        """None when nobody knows how large the model or its teacher is."""
+        entry, folder, shape = self._model(spec.base_model.id, model_dir)
         if shape is None:
             return None
         warnings = list(_about(shape))
+        dirs = dict(zip(spec.teachers, teacher_dirs, strict=False))
+        teachers: dict[training.BaseModelRef, ModelShape] = {}
+        to_load = 0
+        for model in spec.teachers:
+            its_entry, its_folder, its_shape = self._model(model.id, dirs.get(model))
+            if its_shape is None:
+                return None
+            teachers[model] = its_shape
+            if its_folder is None and model != spec.base_model:
+                size = its_entry.download_bytes.value if its_entry else None
+                to_load += size or its_shape.parameters * 2
         stages = []
         for number, stage in enumerate(spec.stages):
-            settings = stage.settings
-            lengths = self._row_lengths(stage.dataset.version_id)
-            longest = settings.max_length
+            settings, teacher = stage.settings, stage.teacher
+            reinforcement = stage.reinforcement_settings
+            answer = reinforcement.max_answer_tokens if reinforcement else 0
+            if teacher is not None:
+                answer = teacher.longest_answer
+            lengths = self._row_lengths(stage.dataset.version_id, stage.method)
+            longest = settings.max_length  # Also with tools: nobody knows how much they answer.
             if lengths is None:
                 warnings.append(
                     f"The rows of {_stage(spec, number)} could not be read, so the longest "
                     f"allowed row counts ({longest:,} tokens)."
                 )
-            elif lengths.is_complete:
-                longest = max(min(longest, lengths.longest), 1)
-            else:
+            elif lengths.is_complete and stage.tools is None:
+                longest = max(min(longest, lengths.longest + answer), 1)
+            elif not lengths.is_complete:
                 warnings.append(
-                    f"The dataset has {lengths.rows:,} rows, and only the first {ROWS_READ:,} "
+                    f"The dataset has {lengths.in_dataset:,} rows, and only the first {ROWS_READ:,} "
                     f"were read. So the longest allowed row counts ({longest:,} tokens)."
                 )
             stages.append(
@@ -127,11 +181,17 @@ class Reader:
                         longest_tokens=longest,
                         gradient_checkpointing=settings.gradient_checkpointing,
                         checkpoints_kept=spec.checkpoints.keep,
+                        teacher=teachers[teacher.model] if teacher else None,
+                        teacher_bits=teacher.weights_bits if teacher else 16,
                     ),
                     lengths=lengths,
                     epochs=settings.epochs,
                     max_steps=settings.max_steps,
                     has_reference=number > 0 or spec.start_from is not None,
+                    learns=stage.method,
+                    trains=spec.adapter.type,
+                    answers=reinforcement.answers_per_question if reinforcement else 1,
+                    longest_answer=answer,
                 )
             )
         return Question(
@@ -141,9 +201,18 @@ class Reader:
             model_id=spec.base_model.id,
             model_is_here=folder is not None,
             download_bytes=entry.download_bytes.value if entry else None,
+            teacher_download_bytes=to_load,
             checkpoints_kept=spec.checkpoints.keep,
             warnings=tuple(warnings),
         )
+
+    def _model(
+        self, model_id: str, folder: Path | None
+    ) -> tuple[ModelEntry | None, Path | None, ModelShape | None]:
+        """What the catalogue says, its files on this computer, and its size."""
+        entry, folder = self._entry(model_id), folder or self._folder(model_id)
+        shape = (_shape_in(folder) if folder else None) or (_shape_of(entry) if entry else None)
+        return entry, folder, shape
 
     def _entry(self, model_id: str) -> ModelEntry | None:
         try:
@@ -157,9 +226,9 @@ class Reader:
         except CatalogueError:
             return None
 
-    def _row_lengths(self, version_id: str) -> Lengths | None:
+    def _row_lengths(self, version_id: str, method: training.Method) -> Lengths | None:
         try:
-            return self._lengths.of(self._datasets(), version_id)
+            return self._lengths.of(self._datasets(), version_id, method)
         except DatasetsError:
             return None
 

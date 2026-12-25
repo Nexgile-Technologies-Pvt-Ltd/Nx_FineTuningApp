@@ -41,6 +41,16 @@ export const METHODS: Record<Verdict['method'], { name: string; note: string }> 
   dpo: { name: 'Preference tuning (DPO)', note: 'With weights in 4 bits' },
 };
 
+/** How a run learned: `lora`, `qlora_4bit`, `dpo`, or another method of the run file. A run that
+ * trained no usual adapter has `+dora` or `+full` behind it. */
+export function howItLearned(method: string): string {
+  const [learns = '', trains] = method.split('+');
+  const usual = learns.replace(/^q?lora.*$/, '');
+  const what = trains === 'full' ? 'all weights' : trains === 'dora' ? 'DoRA' : 'LoRA';
+  if (usual === 'distil_on_policy') return `On-policy distillation with ${what}`;
+  return usual ? `${usual.toUpperCase()} with ${what}` : what;
+}
+
 export const ABILITIES: Record<Verdict['ability'], { tone: Tone; word: string; short: string }> = {
   runs: { tone: 'good', word: 'Runs', short: 'Runs' },
   runs_slowly: { tone: 'warn', word: 'Runs slowly', short: 'Slowly' },

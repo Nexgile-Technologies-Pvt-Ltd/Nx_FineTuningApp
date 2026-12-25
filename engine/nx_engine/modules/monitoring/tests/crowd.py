@@ -204,6 +204,9 @@ class StoredRequests:
     def get(self, trace_id: str) -> LiveTrace | None:
         return self.kept.get(trace_id)
 
+    def count(self, project_id: str) -> int:
+        return len(self.kept)
+
     def note_grade(self, trace_id: str, score: LiveScore) -> None:
         self.graded[trace_id] = score
 

@@ -22,6 +22,7 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useEffect, useState } from 'react';
+import type { FileHandle } from '../../../preload/contract';
 import { engine } from '../../app/engine';
 import type { Pack, PackKind } from './words';
 
@@ -307,6 +308,10 @@ const FILE_QUESTIONS = {
   },
 };
 
+/** The app cuts longer names of new files, and the ending would be lost. */
+const LONGEST_NAME = 60;
+const PACK_FILES = [{ name: 'Pack', extensions: ['nxpack'] }];
+
 interface FileQuestionProps {
   pack: Pack;
   ask: keyof typeof FILE_QUESTIONS;
@@ -316,22 +321,44 @@ interface FileQuestionProps {
 
 function FileQuestion({ pack, ask, onClose, onStarted }: FileQuestionProps) {
   const words = FILE_QUESTIONS[ask];
+  // The app keeps the path of what the user chooses, and gives the window only this.
+  const [chosen, setChosen] = useState<FileHandle | null>(null);
+  const files = window.nx?.files;
   const form = useForm({
     initial: { path: '' },
-    validate: ({ path }) => ({
-      path: path.trim() ? null : 'Enter the folder and the name of the file.',
-    }),
+    validate: ({ path }) => {
+      if (!path.trim())
+        return { path: chosen ? 'Enter a name.' : 'Enter the folder and the name of the file.' };
+      const isLong = chosen?.kind === 'folder' && path.trim().length > LONGEST_NAME;
+      return { path: isLong ? `Use a name of at most ${LONGEST_NAME} letters.` : null };
+    },
     onSubmit: async ({ path }) => {
-      const request = { params: { path: { kind: pack.kind } }, body: { path: path.trim() } };
+      let place: unknown = path.trim();
+      if (chosen?.kind === 'folder') place = { $handle: chosen.id, child: path.trim() };
+      else if (chosen) place = { $handle: chosen.id };
+      const request = { params: { path: { kind: pack.kind } }, body: { path: place as string } };
       await unwrap(
         ask === 'file'
           ? engine.POST('/api/v1/compute/packs/{kind}/install-from-file', request)
           : engine.POST('/api/v1/compute/packs/{kind}/save-to-file', request),
       );
+      if (chosen) await files?.release([chosen.id]);
       announce(`${pack.name}: ${words.started}`);
       onStarted();
     },
   });
+  async function choose() {
+    const [found] =
+      (await files?.choose(
+        ask === 'file'
+          ? { kind: 'file', title: words.title(pack), filters: PACK_FILES }
+          : { kind: 'folder', title: words.title(pack) },
+      )) ?? [];
+    if (!found) return;
+    setChosen(found);
+    const name = `${pack.name} ${pack.newest_version ?? ''}`.trim();
+    form.set('path', ask === 'file' ? found.name : `${name}.nxpack`);
+  }
   return (
     <Dialog open title={words.title(pack)} onClose={onClose}>
       <p>{words.text}</p>
@@ -346,9 +373,25 @@ function FileQuestion({ pack, ask, onClose, onStarted }: FileQuestionProps) {
       <Form form={form} submitLabel={words.submit} onCancel={onClose}>
         <TextField
           label="File"
-          hint="With its folder. The name ends in .nxpack."
+          hint={
+            chosen?.kind === 'folder'
+              ? `In the folder ${chosen.name}. The name ends in .nxpack.`
+              : 'With its folder. The name ends in .nxpack.'
+          }
           {...form.field('path')}
+          onChange={(value) => {
+            // Another name in the chosen folder is fine. Other words for a chosen file are a path.
+            if (chosen?.kind === 'file') setChosen(null);
+            form.set('path', value);
+          }}
         />
+        {files && (
+          <div>
+            <Button icon="folder" onClick={choose}>
+              {ask === 'file' ? 'Choose the file' : 'Choose the folder'}
+            </Button>
+          </div>
+        )}
       </Form>
     </Dialog>
   );

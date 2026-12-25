@@ -12,6 +12,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from nx_engine.contracts.compute import Estimate
+from nx_engine.contracts.training import Method
 from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.estimates.questions import Question
 from nx_engine.modules.compute.models import EstimateRow
@@ -24,7 +25,13 @@ MIN_STEPS = 3
 SAME = 1.25
 """How far the speed of the same model may be from its last runs (proposed)."""
 OTHER = 2.5
-"""The same for another model, converted by its size (proposed)."""
+"""The same for another model or method, converted (proposed)."""
+_WRITE = {Method.GRPO.value, Method.DISTIL_ON_POLICY.value}
+_METHODS = {Method.DPO.value: 1.25, Method.KTO.value: 1.9}
+"""Learning from a token takes about as long as reading it four times. DPO reads each one once
+more, and KTO three times more."""
+_TRAINS = {"dora": 1.8, "full": 1.0}
+"""Timed on a processor by dev111."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -114,7 +121,7 @@ class Measurements:
                     device=device,
                     model_id=question.model_id or "",
                     parameters=question.shape.parameters,
-                    method=work.method.value,
+                    method=question.stages[0].way,
                     weight_bits=work.weight_bits,
                     gradient_checkpointing=work.gradient_checkpointing,
                     parts=json.dumps(parts, ensure_ascii=False),
@@ -163,19 +170,19 @@ class Measurements:
     def speed(self, question: Question, device: str) -> Speed | None:
         """From the last runs on this device. Runs of the same kind count alone if there are
         any, because the size of a model says only roughly how fast it is."""
+        work, way = question.stages[0].work, question.stages[0].way
         query = (
             sa.select(EstimateRow)
             .where(EstimateRow.device == device, EstimateRow.tokens_per_second.is_not(None))
             .order_by(EstimateRow.created_at.desc())
         )
         with self._read_session() as session:
-            rows = list(session.scalars(query))
-        work = question.stages[0].work
+            rows = [row for row in session.scalars(query) if _alike(row.method, way)]
         same = [
             row.tokens_per_second or 0.0
             for row in rows
             if (row.model_id, row.weight_bits, row.gradient_checkpointing, row.method)
-            == (question.model_id, work.weight_bits, work.gradient_checkpointing, work.method)
+            == (question.model_id, work.weight_bits, work.gradient_checkpointing, way)
         ][:RUNS_COUNTED]
         if same:
             middle, runs = median(same), "run" if len(same) == 1 else "runs"
@@ -186,7 +193,9 @@ class Measurements:
                 f"about {middle:,.0f} tokens per second.",
             )
         others = [
-            (row.tokens_per_second or 0.0) * row.parameters / question.shape.parameters
+            (row.tokens_per_second or 0.0)
+            * (row.parameters * _work_for_a_token(row.method))
+            / (question.shape.parameters * _work_for_a_token(way))
             for row in rows[:RUNS_COUNTED]
         ]
         if not others:
@@ -194,8 +203,8 @@ class Measurements:
         return Speed(
             low=min(others) / OTHER,
             high=max(others) * OTHER,
-            basis="From runs of other models on the same device, converted by the size of the "
-            "model. So the range is wide.",
+            basis="From other runs on the same device, converted by the size of the model and "
+            "by the method. So the range is wide.",
         )
 
     def report(self, limit: int = 100) -> list[Comparison]:
@@ -203,6 +212,19 @@ class Measurements:
         query = sa.select(EstimateRow).order_by(EstimateRow.created_at.desc()).limit(limit)
         with self._read_session() as session:
             return [_compare(row) for row in session.scalars(query)]
+
+
+def _alike(one: str, other: str) -> bool:
+    """A run that writes its answers itself takes far longer for each token. So it is compared
+    only with runs of the same method."""
+    methods = {way.partition("+")[0] for way in (one, other)}
+    return len(methods) == 1 or methods.isdisjoint(_WRITE)
+
+
+def _work_for_a_token(way: str) -> float:
+    """How much longer than LoRA with answers. The middle of each range in E15.4.md."""
+    method, _, trains = way.partition("+")
+    return _METHODS.get(method, 1.0) * _TRAINS.get(trains, 1.0)
 
 
 def read(events: Iterable[Mapping[str, Any]], *, used_before: int | None = None) -> Measurement:
@@ -246,7 +268,7 @@ def _own_parts(event: Mapping[str, Any], used_before: int | None) -> dict[str, i
         "optimiser": event["optimizer_bytes"],
         "activations": event["activations_bytes"],
         "overhead": event["cache_bytes"] + driver,
-    }
+    } | ({"teacher": event["teacher_bytes"]} if event.get("teacher_bytes") else {})
 
 
 def _compare(row: EstimateRow) -> Comparison:

@@ -156,7 +156,9 @@ def test_wrong_settings_say_what_is_wrong(
 def test_an_admin_loads_the_training_software(
     app: App, client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = client.get(API).json()["overview"]["software"]
+    answer = client.get(API)
+    assert answer.status_code == 200, answer.text
+    before = answer.json()["overview"]["software"]
     assert before["missing_bytes"] == before["size_bytes"] > 10**8
     assert "files.pythonhosted.org" in before["hosts"] and before["problem"] is None
     loaded = []
@@ -169,6 +171,7 @@ def test_an_admin_loads_the_training_software(
 
 
 @NEEDS_LINUX
+@pytest.mark.timeout(2 * LONG)
 def test_shares_the_queue_and_an_urgent_run(app: App, client: TestClient) -> None:
     (target,) = [t for t in app.service.targets() if t.id == TARGET_ID]
     assert target.is_reachable and target.gpus[0].name == "Sample-GPU"

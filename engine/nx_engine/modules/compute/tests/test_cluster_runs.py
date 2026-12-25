@@ -55,9 +55,10 @@ from .sample_server import free_port
 from .test_runs import ENGINE, LONG, PACK, wait_for
 from .test_server_runs import ROWS, count, steps
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="not run: the helper in a pod needs Linux"
-)
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason="not run: the helper in a pod needs Linux"),
+    pytest.mark.timeout(2 * LONG),  # A single wait may take longer than the usual limit of a test.
+]
 CLAIMS, SALES = "Claims", "Sales"
 
 

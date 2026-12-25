@@ -37,7 +37,7 @@ from nx_engine.modules.serving.guard.saved import GuardrailsChangedError
 from nx_engine.modules.serving.models import GuardHitRow, GuardrailsRow, GuardTimeRow
 from sqlalchemy import select, update
 
-from .support import BASE, eventually
+from .support import BASE, eventually, legal_hold
 from .test_chats import Desk
 from .test_chats import desk as desk  # A fixture.
 from .test_line_routes import ended
@@ -356,6 +356,19 @@ def test_old_entries_are_removed(town: Guarded) -> None:
     _, total = town.serving.guardrails.saved.times(
         town.version.id, utc_now() - HOUR, utc_now() + HOUR
     )
+    assert len(total) == 0
+
+
+def test_a_legal_hold_keeps_its_entries_and_all_others_go(town: Guarded) -> None:
+    """ADM-10. A hold on a version of another project must not stop the cleaning here."""
+    town.set(settings(rule(GuardAction.REDACT)))
+    town.stream()
+    town.hits(1)
+    saved = town.serving.guardrails.saved
+    with legal_hold(LINE):
+        saved.forget_before(utc_now() + HOUR)
+    town.hits(1)
+    _, total = saved.times(town.version.id, utc_now() - HOUR, utc_now() + HOUR)
     assert len(total) == 0
 
 

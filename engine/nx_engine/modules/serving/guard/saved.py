@@ -20,6 +20,7 @@ from nx_engine.modules.serving.conversion import Sessions
 from nx_engine.modules.serving.guard.check import Note
 from nx_engine.modules.serving.guard.rules import Guardrails
 from nx_engine.modules.serving.models import GuardHitRow, GuardrailsRow, GuardTimeRow
+from nx_engine.modules.serving.old import delete_old
 
 log = logging.getLogger(__name__)
 
@@ -181,14 +182,24 @@ class SavedGuardrails:
                 raise
 
     def forget_before(self, moment: datetime) -> None:
-        with self._session() as session:
-            for line_id in session.scalars(sa.select(GuardHitRow.line_id).distinct()).all():
-                old = sa.delete(GuardHitRow).where(GuardHitRow.line_id == line_id)
-                session.execute(old.where(GuardHitRow.at < moment))
+        with self._read_session() as session:
+            lines = session.scalars(sa.select(GuardHitRow.line_id).distinct()).all()
             versions = session.scalars(sa.select(GuardTimeRow.version_id).distinct()).all()
-            for version_id in versions:
-                late = sa.delete(GuardTimeRow).where(GuardTimeRow.version_id == version_id)
-                session.execute(late.where(GuardTimeRow.at < moment))
+        delete_old(
+            self._session,
+            [
+                sa.delete(GuardHitRow).where(
+                    GuardHitRow.line_id == line_id, GuardHitRow.at < moment
+                )
+                for line_id in lines
+            ]
+            + [
+                sa.delete(GuardTimeRow).where(
+                    GuardTimeRow.version_id == version_id, GuardTimeRow.at < moment
+                )
+                for version_id in versions
+            ],
+        )
 
     def counts(self, line_id: str, since: datetime, until: datetime) -> list[RuleCount]:
         """For each rule and what it did, the number of requests. The most frequent first."""

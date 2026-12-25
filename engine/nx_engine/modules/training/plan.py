@@ -64,11 +64,10 @@ from nx_engine.core import licence
 from nx_engine.core.errors import AppError
 from nx_engine.core.types import BigInt
 
-from .apple import DPO, MLX_ADAPTER, REINFORCEMENT, check_mac, is_apple, mlx_problem
+from .apple import DPO, MLX_ADAPTER, ON_POLICY, REINFORCEMENT, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
 from .data import contents_of, name_of
 from .downloads import with_downloads
-from .estimates import estimate
 from .facts import Begin, DataShape, ModelShape, Part, first_method, listed
 from .pairs import report_of, warnings_of
 from .prepare import check_dataset
@@ -546,7 +545,7 @@ class Planner:
 
     def estimate(self, spec: RunSpec, target_id: str) -> Estimate:
         """Memory, disk, time and cost, for every method."""
-        return estimate(self._compute, self._datasets, spec, target_id)
+        return self._compute.estimate(spec.model_dump(mode="json", by_alias=True), target_id)
 
     def _target_of(self, target: ComputeTarget, model: ModelEntry) -> Target:
         """What the run file says about the place. It has no names or addresses."""
@@ -741,6 +740,12 @@ def check_target(spec: RunSpec, model: ModelEntry, folder: Path | None) -> None:
             f"{listed(comparing)} does not work on a Mac. {DPO.reason}",
             code="training.dpo_needs_gpu_server",
             next_step="Choose a GPU server as the target, or train only the supervised part here.",
+        )
+    if spec.teachers:
+        raise TrainingError(
+            f"{ON_POLICY.name} does not work on a Mac. {ON_POLICY.reason}",
+            code="training.on_policy_needs_gpu_server",
+            next_step="Choose a GPU server as the target, or learn from written answers here.",
         )
     problem = mlx_problem(model, folder)
     if problem is not None:

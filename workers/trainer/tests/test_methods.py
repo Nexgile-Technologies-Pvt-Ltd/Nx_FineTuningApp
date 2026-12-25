@@ -24,6 +24,7 @@ from nx_engine.contracts.training import (
     RowsEvent,
     RunFolder,
     StepEvent,
+    Teacher,
     ValidationEvent,
     WarningEvent,
     file_digest,
@@ -31,7 +32,7 @@ from nx_engine.contracts.training import (
     write_control,
 )
 from nx_trainer.rows import IGNORED, PreferenceRow, QuestionRow, RatedRow
-from nx_trainer.testing import of, sample_pairs, sample_ratings, sample_rows
+from nx_trainer.testing import BASE, of, sample_pairs, sample_ratings, sample_rows
 from nx_trainer.testing.checkpoints import after_step
 
 MakeRun = Callable[..., RunFolder]
@@ -75,6 +76,7 @@ def test_the_experimental_methods_are_those_of_the_installed_version() -> None:
             validation=[],
             reinforcement=Reinforcement(),
             rewards=lambda **_: [],
+            teacher=(Teacher(model=BASE), None) if method is Method.DISTIL_ON_POLICY else None,
         )
         from_trl[method] = tools.settings.__module__
     assert {name for name, place in from_trl.items() if ".experimental." in place} == EXPERIMENTAL

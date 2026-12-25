@@ -37,7 +37,7 @@ from nx_engine.modules.serving.figures import KEPT, Figures
 from nx_engine.modules.serving.models import GpuUseRow, RequestRow, ServedRow
 from sqlalchemy import func, select
 
-from .support import GB, eventually
+from .support import GB, eventually, legal_hold
 from .test_chats import Desk
 from .test_chats import desk as desk  # A fixture.
 from .test_line_routes import ended
@@ -273,6 +273,22 @@ def test_old_figures_go(book: Book, workspace: Database) -> None:
         assert session.scalar(select(func.count()).select_from(RequestRow)) == 2
         assert session.scalar(select(func.count()).select_from(GpuUseRow)) == 0
         assert set(session.scalars(select(ServedRow.version_id))) == {"running", "new"}
+
+
+def test_a_legal_hold_keeps_its_figures_and_all_others_go(book: Book, workspace: Database) -> None:
+    """ADM-10: `security` refuses each deletion that touches a row under a hold."""
+    book.busy = [("held", "GPU-a"), ("old", "GPU-a")]
+    book.gpus = {"GPU-a": 50.0}
+    book.figures.look_at_gpus()
+    for version in ("held", "old"):
+        book.request(book.server(version))
+    book.busy = []
+    book.figures.write()
+    with legal_hold("held"):
+        book.figures.forget_before(FROM + HOUR)
+    for table in (RequestRow, GpuUseRow, ServedRow):
+        with workspace.read_session() as session:
+            assert set(session.scalars(select(table.version_id))) == {"held"}
 
 
 def test_the_threads_write_by_themselves(workspace: Database) -> None:

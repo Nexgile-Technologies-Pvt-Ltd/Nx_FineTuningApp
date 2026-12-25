@@ -52,6 +52,7 @@ class _Words(Fixed):
 
 
 METHODS: dict[Method, _Words] = {
+    # `DISTIL_ON_POLICY` is not here. It needs a teacher, and has a screen of its own.
     Method.SFT: _Words(
         name="Learn from answers (SFT)",
         when="You have conversations with the answers that you want. Guides say to begin with it.",
