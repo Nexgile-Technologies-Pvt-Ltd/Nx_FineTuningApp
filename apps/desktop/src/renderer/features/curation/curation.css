@@ -130,3 +130,40 @@
   padding: 0;
   font-weight: 600;
 }
+
+.cur-step,
+.cur-copy-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-2) var(--nx-4);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cur-copy {
+  display: grid;
+  gap: var(--nx-2);
+  padding: var(--nx-3);
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius-s);
+}
+
+.cur-copy p {
+  margin: 0;
+}
+
+/* Struck out and underlined, so that nobody has to tell the colours apart. */
+.cur-copy del {
+  background: var(--nx-warn-soft);
+  text-decoration: line-through;
+}
+
+.cur-copy ins {
+  background: var(--nx-info-soft);
+  text-decoration: underline;
+}
+
+.cur-copy .cur-matters {
+  font-weight: 700;
+  outline: 2px solid var(--nx-warn);
+}

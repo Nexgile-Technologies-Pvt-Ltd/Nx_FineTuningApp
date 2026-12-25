@@ -1,6 +1,7 @@
 import { defineFeature } from '../../app/feature';
 import { CheckScreen } from './categories/CheckScreen';
 import { ListScreen } from './categories/ListScreen';
+import { TemplatesScreen } from './copies/TemplatesScreen';
 import { CurationScreen } from './CurationScreen';
 import './curation.css';
 import { DocumentScreen } from './privacy/DocumentScreen';
@@ -19,5 +20,6 @@ export default defineFeature({
     { path: '/curation/privacy/documents/:id', title: 'Personal data', screen: DocumentScreen },
     { path: '/curation/categories', title: 'Categories and rules', screen: ListScreen },
     { path: '/curation/categories/check', title: 'How often is it right?', screen: CheckScreen },
+    { path: '/curation/duplicates/templates', title: 'Template parts', screen: TemplatesScreen },
   ],
 });

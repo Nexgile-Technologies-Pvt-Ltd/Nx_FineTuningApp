@@ -2,12 +2,14 @@ import { PageHeader, Tabs } from '@nexgile/ui';
 import { useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { CategoriesTab } from './categories/CategoriesTab';
+import { DuplicatesTab } from './copies/DuplicatesTab';
 import { PrivacyTab } from './privacy/PrivacyTab';
 import { NoProject, pathTo, projectOf } from './project';
 
 const TABS = [
   { id: 'privacy', label: 'Personal data' },
   { id: 'categories', label: 'Categories' },
+  { id: 'duplicates', label: 'Duplicates' },
 ] as const;
 
 type TabId = (typeof TABS)[number]['id'];
@@ -31,6 +33,7 @@ export function CurationScreen(props: ScreenProps) {
       >
         {active === 'privacy' && <PrivacyTab projectId={projectId} />}
         {active === 'categories' && <CategoriesTab projectId={projectId} />}
+        {active === 'duplicates' && <DuplicatesTab projectId={projectId} />}
       </Tabs>
     </div>
   );
