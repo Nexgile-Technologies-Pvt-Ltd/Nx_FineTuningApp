@@ -21,6 +21,11 @@ from nx_engine.modules.router.confidence import (
     ConfidenceChecks,
     Question,
 )
+from nx_engine.modules.router.learned import JOB as TRAIN
+from nx_engine.modules.router.learned import LearnedModels, learn_from
+from nx_engine.modules.router.learned_cases import TrainingCases
+from nx_engine.modules.router.learned_math import StoppedError
+from nx_engine.modules.router.learned_store import Trained
 from nx_engine.modules.router.link import ModelGaveNoAnswerError
 
 if TYPE_CHECKING:
@@ -120,3 +125,45 @@ def _finish(
     check_id: str, answered: Sequence[tuple[AnswerToGrade, float]], unanswered: int
 ) -> None:
     _checks().finish(check_id, answered, unanswered)
+
+
+# A router model
+
+
+def _learned() -> LearnedModels:
+    return _router().learned
+
+
+def _training_ended(job: jobs.Job) -> None:
+    if job.state is not jobs.JobState.SUCCEEDED:
+        _learned().job_ended(job)
+
+
+@jobs.handler(
+    TRAIN,
+    title="Train a router model",
+    time_limit=timedelta(hours=2),
+    on_end=_training_ended,
+)
+def train_router_model(job: jobs.Running, payload: dict[str, Any]) -> None:
+    learned_id = str(payload["learned_id"])
+    cases = job.in_engine(_cases, learned_id)
+
+    def on_step(share: float) -> bool:
+        job.progress(int(share * 100), 100)
+        return not job.stopping
+
+    try:
+        trained = learn_from(cases, on_step=on_step)
+    except StoppedError:
+        return
+    job.in_engine(_trained, learned_id, trained)
+    job.progress(100, 100)
+
+
+def _cases(learned_id: str) -> TrainingCases:
+    return _learned().cases(learned_id)
+
+
+def _trained(learned_id: str, trained: Trained) -> None:
+    _learned().finish(learned_id, trained)

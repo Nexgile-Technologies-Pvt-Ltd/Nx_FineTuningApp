@@ -33,6 +33,8 @@ AGAIN: Final = 3600.0
 by themselves, some of them every few seconds."""
 REMEMBERED: Final = 10_000
 EVERYTHING: Final = "all"
+_WATCHED: Final = "nx.reads"
+"""In the scope of a request that already goes through a `Reads`. The core and the gate can both put one there."""
 
 type Look = tuple[str, str, str, str]
 
@@ -56,9 +58,10 @@ class Reads:
         self._lock = threading.Lock()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] != "GET":
+        if scope["type"] != "http" or scope["method"] != "GET" or _WATCHED in scope:
             await self._app(scope, receive, send)
             return
+        scope[_WATCHED] = True
 
         async def noted(message: Message) -> None:
             """The entry comes before the first byte of the answer."""

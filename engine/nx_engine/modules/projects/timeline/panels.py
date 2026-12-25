@@ -295,11 +295,12 @@ def _money(picos: int, sums: Sums, currency: str | None) -> Money | None:
 # --- Where the numbers begin -----------------------------------------------------------------------
 
 
-def removed_by_rule(audit: Audit) -> Mapping[PanelName, DataBegins]:
-    """What a retention rule has removed, from the activity log. The newest entry counts."""
+def removed_by_rule(audit: Audit, project_id: str) -> Mapping[PanelName, DataBegins]:
+    """What a time limit has removed from this project. The newest entry counts."""
     found: dict[PanelName, DataBegins] = {}
     names: Sequence[PanelName] = ("quality", "drift", "traffic", "savings")
-    for entry in audit.search(AuditFilter(action=REMOVED), limit=200).entries:
+    of_project = AuditFilter(action=REMOVED, project_id=project_id)
+    for entry in audit.search(of_project, limit=200).entries:
         for name in names:
             before, days = entry.details.get("before"), entry.details.get("rule_days")
             if entry.details.get("what") == name and name not in found and before is not None:

@@ -26,6 +26,7 @@ from nx_engine.contracts.router import (
     Result,
 )
 from nx_engine.core.types import ContractModel, Money, UtcDatetime
+from nx_engine.modules.router.decision_log import ROUTER_MODEL
 from nx_engine.modules.router.service import RouterService
 from nx_engine.modules.router.web import (
     CandidateView,
@@ -145,6 +146,23 @@ class LogHardCase(ContractModel):
     first: LogFirstAnswer | None = Field(description="The answer that nobody got.")
 
 
+class LogChance(ContractModel):
+    target_id: str
+    target_name: str
+    percent: float
+
+
+class LogRouterModel(ContractModel):
+    """What a router model said about the question."""
+
+    id: str
+    target_name: str = Field(description="The model that it found the best one for its price.")
+    confidence: float = Field(description="From 0 to 1: how sure it was against the rule.")
+    is_familiar: bool = Field(description="False: the question is unlike the test cases.")
+    decided: bool = Field(description="False: the rule decided.")
+    chances: list[LogChance] = Field(description="How likely a good answer of each model is.")
+
+
 class LogEntryDetails(ContractModel):
     entry: LogEntryView
     candidates: list[CandidateView]
@@ -163,6 +181,7 @@ class LogEntryDetails(ContractModel):
     conversation: LogConversation | None
     hard_case: LogHardCase | None
     confidence: float | None = Field(description="The mean probability of the tokens.")
+    router_model: LogRouterModel | None = None
 
 
 class LogPage(ContractModel):
@@ -227,13 +246,14 @@ def get_log_entry(entry_id: str, service: Service) -> LogEntryDetails:
         rule_names=rules,
         limit_names=limits,
         price_id=entry.price_id,
-        details=dict(entry.details),
+        details={name: v for name, v in entry.details.items() if name != ROUTER_MODEL},
         unknown_details=list(decision.unknown_details),
         user_digest=entry.user_digest,
         conversation_digest=entry.conversation_digest,
         conversation=_conversation_view(entry, names),
         hard_case=_hard_case_view(entry, names),
         confidence=entry.confidence,
+        router_model=_router_model_view(entry, names),
     )
 
 
@@ -350,6 +370,23 @@ def _hard_case_view(entry: DecisionEntry, names: _Names) -> LogHardCase | None:
     )
 
 
+def _router_model_view(entry: DecisionEntry, names: _Names) -> LogRouterModel | None:
+    if (kept := entry.details.get(ROUTER_MODEL)) is None:
+        return None
+    said = json.loads(str(kept))
+    return LogRouterModel(
+        id=said["learned_id"],
+        target_name=names.model(entry, said["target_id"]),
+        confidence=said["confidence"],
+        is_familiar=said["is_familiar"],
+        decided=said["decided"],
+        chances=[
+            LogChance(target_id=name, target_name=names.model(entry, name), percent=100 * chance)
+            for name, chance in said["chances"].items()
+        ],
+    )
+
+
 def _first_view(entry: DecisionEntry, first: FirstAnswer, names: _Names) -> LogFirstAnswer:
     return LogFirstAnswer(
         target_id=first.target_id,
@@ -395,10 +432,11 @@ def _as_jsonl(entries: Iterable[DecisionEntry], names: _Names) -> Iterator[str]:
         row["cost"] = _exact_cost(entry.cost)
         row["policy_version_id"] = entry.decision.policy_version_id
         row["price_id"] = entry.price_id
-        row["details"] = dict(entry.details)
+        row["details"] = {n: value for n, value in entry.details.items() if n != ROUTER_MODEL}
         for name, part in (
             ("conversation", _conversation_view(entry, names)),
             ("hard_case", _hard_case_view(entry, names)),
+            (ROUTER_MODEL, _router_model_view(entry, names)),
         ):
             row[name] = part.model_dump(mode="json") if part is not None else None
         if (first := _first_of(entry)) is not None:

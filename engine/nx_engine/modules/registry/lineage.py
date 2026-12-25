@@ -638,7 +638,7 @@ class _Walk:
     def _add_version(self, row: VersionRow, *, with_origin: bool) -> None:
         """A version and its run. Backwards also everything that went into the run."""
         name = _version_name(row, self._name_of)
-        version, run = _version_node(row, name), _run_node(row, name)
+        version, run = _version_node(row, name), _run_node(row, name, self._name_of, self.session)
         if with_origin or not self._is_root(version):
             run = self._add(run)
             if not (with_origin and self._is_root(run)):
@@ -918,7 +918,9 @@ def _stored_node(
         return None if row is None else _version_node(row, _version_name(row, name_of))
     if kind is NodeKind.RUN:
         row = session.scalar(select(v).where(v.run_id == id))
-        return None if row is None else _run_node(row, _version_name(row, name_of))
+        if row is None:
+            return None
+        return _run_node(row, _version_name(row, name_of), name_of, session)
     if kind is NodeKind.BASE_MODEL:
         row = session.scalar(select(v).where(v.base_model_id == id).limit(1))
         return None if row is None else _base_node(row)
@@ -995,7 +997,14 @@ def _version_node(row: VersionRow, name: str) -> TraceNode:
     )
 
 
-def _run_node(row: VersionRow, name: str) -> TraceNode:
+def _run_node(
+    row: VersionRow, name: str, name_of: Callable[[str], str], session: Session
+) -> TraceNode:
+    if row.origin == VersionOrigin.BUILD:
+        original = session.get(VersionRow, row.parent_version_id)
+        of = name if original is None else _version_name(original, name_of)
+        path = f"/registry/versions/{row.parent_version_id}"
+        return TraceNode(kind=NodeKind.RUN, id=row.run_id, label=f"Build of {of}", screen_path=path)
     what = "Import" if row.origin == VersionOrigin.IMPORT else "Training run"
     return TraceNode(kind=NodeKind.RUN, id=row.run_id, label=f"{what} of {name}")
 

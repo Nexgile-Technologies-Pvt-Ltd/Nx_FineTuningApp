@@ -100,7 +100,12 @@ class RunRegistrar:
                 next_step="Start the run again, or continue it from an earlier checkpoint.",
             )
         # A version is made once for each run, so it must not be made from files that are not there.
-        if lost := [f.name for f in files if not self._files.exists(plain_digest(f.digest))]:
+        project_id = self._projects.get_line(run.line_id).project_id
+        if lost := [
+            f.name
+            for f in files
+            if not self._files.exists(plain_digest(f.digest), project_id=project_id)
+        ]:
             raise InvalidVersionError(
                 f"The files of this run are not in the workspace: {', '.join(lost)}.",
                 next_step="Restore the workspace from a backup, or start the run again.",

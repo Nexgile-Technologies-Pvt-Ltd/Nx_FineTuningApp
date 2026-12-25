@@ -108,9 +108,9 @@ def receiver(world: World, tmp_path: Path, evaluation: FakeEvaluation | None = N
 
 
 def put(inbox: Inbox, data: bytes) -> str:
-    number, path = inbox.new_file()
-    path.write_bytes(data)
-    return number
+    with inbox.arriving() as arriving:
+        arriving.target.write(data)
+    return arriving.import_id
 
 
 def exported(setting: Setting, version: Version) -> bytes:

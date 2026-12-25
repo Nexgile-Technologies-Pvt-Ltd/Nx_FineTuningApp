@@ -102,7 +102,7 @@ def _with_removed(shown: Timeline, asked: Asked, audit: Audit) -> Timeline:
     """What a rule removed says more than where the first number is."""
     panels_of: dict[str, object] = {
         name: getattr(shown, name).model_copy(update={"begins": begins})
-        for name, begins in panels.removed_by_rule(audit).items()
+        for name, begins in panels.removed_by_rule(audit, asked.project_id).items()
         if begins.at > asked.since
     }
     return shown.model_copy(update=panels_of)

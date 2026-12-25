@@ -126,7 +126,7 @@ function Both({ data, onRun }: { data: Taught; onRun: (id: string) => void }) {
       ) : (
         <Nothing why={data.no_cases} />
       )}
-      {data.steps.length > 0 ? (
+      {data.steps.length > 0 || data.token_steps.length > 0 ? (
         <ChartsOfVersion versionId={data.student_version_id}>
           <Chart chart={charts.steps} data={steps} />
         </ChartsOfVersion>
@@ -217,10 +217,13 @@ function AboutStep({ step, data }: { step: number; data: Taught }) {
             : []),
           ...(same ? [{ label: 'Same first choice', value: formatShare(same.same) }] : []),
           {
-            label: 'Held-back answers',
+            label: found ? 'Held-back answers' : 'Held-back questions',
             value: data.held_back_rows === null ? 'Not known' : formatNumber(data.held_back_rows),
           },
-          { label: 'Kept', value: found?.is_result ? 'The student of this step was kept' : 'No' },
+          {
+            label: 'Kept',
+            value: (found ?? same)?.is_result ? 'The student of this step was kept' : 'No',
+          },
         ]}
       />
       {data.training_run_id && (

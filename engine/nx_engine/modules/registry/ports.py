@@ -91,20 +91,35 @@ def is_plain_path(name: str) -> bool:
     )
 
 
-class FileStore(Protocol):
-    """The part of ``core.artifacts`` that the registry uses. The module itself fits."""
+EVIDENCE_PACK = "registry.evidence_pack"
+CHART = "registry.chart"
+"""How the file store names the objects of the registry that keep a file of their own."""
 
-    def exists(self, digest: str) -> bool:
+
+class FileStore(Protocol):
+    """The part of ``core.artifacts`` that the registry uses. The module itself fits.
+
+    On a team server each project has files of its own (NFR-4), so every call says the project.
+    Without one, a file is for everybody."""
+
+    def exists(self, digest: str, *, project_id: str | None = None) -> bool:
         """A quick look. It does not read the content."""
         ...
 
-    def check(self, digest: str) -> FileState:
+    def check(self, digest: str, *, project_id: str | None = None) -> FileState:
         """Reads the whole file and compares its digest."""
         ...
 
-    def open(self, digest: str) -> BinaryIO: ...
+    def open(self, digest: str, *, project_id: str | None = None) -> BinaryIO: ...
 
-    def put(self, stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
+    def put(
+        self,
+        stream: BinaryIO,
+        kind: str,
+        *,
+        size: int | None = None,
+        project_id: str | None = None,
+    ) -> str:
         """Stores a file and returns its digest."""
         ...
 
@@ -116,6 +131,7 @@ class FileStore(Protocol):
         *,
         label: str,
         file_name: str | None = None,
+        project_id: str | None = None,
     ) -> None:
         """Keeps a file for as long as this object needs it."""
         ...
@@ -124,11 +140,11 @@ class FileStore(Protocol):
         """This object does not need its files any more."""
         ...
 
-    def users(self, digest: str) -> Sequence[FileUse]:
+    def users(self, digest: str, *, project_id: str | None = None) -> Sequence[FileUse]:
         """Every object that needs a file."""
         ...
 
-    def delete(self, digest: str) -> None:
+    def delete(self, digest: str, *, project_id: str | None = None) -> None:
         """Removes a file at once. Refused while an object needs it."""
         ...
 

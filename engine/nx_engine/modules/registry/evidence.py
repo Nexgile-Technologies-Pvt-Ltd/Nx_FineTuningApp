@@ -47,6 +47,7 @@ from nx_engine.contracts.registry import (
     Version,
     VersionOrigin,
     VersionStatus,
+    trained_version,
 )
 from nx_engine.core.errors import AppError
 from nx_engine.core.registry import ModuleNotAvailableError
@@ -474,12 +475,12 @@ class Collector:
                 _log.exception("The evidence “%s” of %s is missing", part, version.id)
                 reason = "The app could not read it because of an error."
                 facts.missing.append(Missing(part=part, reason=reason))
-        if version.origin is VersionOrigin.IMPORT:
+        made = trained_version(version, self._load_version)
+        if made.origin is VersionOrigin.IMPORT:
             facts.risks.append(
                 Risk(
                     title="Made outside this workspace",
-                    detail="The app cannot confirm how this version was made. "
-                    + (version.note or ""),
+                    detail="The app cannot confirm how this version was made. " + (made.note or ""),
                 )
             )
         return facts

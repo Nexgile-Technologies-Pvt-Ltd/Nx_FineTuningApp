@@ -31,6 +31,7 @@ from nx_gateway.copies import Copy
 from nx_gateway.decide import (
     BUDGET_REACHED,
     BUDGET_SWITCH,
+    BYTES_PER_TOKEN,
     KEY_LIMIT,
     USUAL_OUTPUT_TOKENS,
     Book,
@@ -88,9 +89,6 @@ type Receive = Callable[[], Awaitable[Message]]
 
 #: The name to send as ``model``. The router then chooses.
 AUTO = "auto"
-
-#: For the price before the model has counted: an estimate, and it is only used to compare.
-BYTES_PER_TOKEN = 4
 
 #: How long the caller waits: for the whole answer, or for the next bytes. The OpenAI client
 #: sends the second one by itself.

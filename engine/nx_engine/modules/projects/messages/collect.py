@@ -7,10 +7,13 @@ import logging
 from collections.abc import Callable, Collection, Iterator
 from datetime import datetime
 
+from nx_engine.contracts.catalogue import TOPIC_RETEST, TOPIC_TERMS_CHANGED
 from nx_engine.contracts.cost import BUDGET_ALERT
 from nx_engine.contracts.monitoring import TOPIC_ALERT, Monitoring, WatchAlert
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_GATE_OPENED, Gate, Gates, GateState
+from nx_engine.contracts.router import TOPIC_ROLLOUT_CHANGED, TOPIC_SHARE_ALERT
+from nx_engine.contracts.serving import SCALING_TOPIC
 from nx_engine.core import jobs, registry
 from nx_engine.core.events import Event
 from nx_engine.core.types import PageRequest
@@ -20,9 +23,6 @@ from nx_engine.modules.projects.messages.what import About, Happening
 log = logging.getLogger(__name__)
 
 JOBS = "jobs.changed"
-EXPENSIVE_ALERT = "router.share.alert"
-TERMS_CHANGED = "catalogue.terms_changed"
-RETEST = "catalogue.retest"
 _MOST_ALERTS = 500
 
 
@@ -185,6 +185,40 @@ def _from_router(event: Event) -> Happening | None:
     )
 
 
+def _from_rollout(event: Event) -> Happening | None:
+    state = event.data.get("alert")
+    if not state:  # A person did it, or it went on as planned.
+        return None
+    sentence = what.stopped_move(str(state))
+    return Happening(
+        # One move can stop more than once.
+        key=f"rollout:{event.data['rollout_id']}:{event.at:%Y-%m-%dT%H:%M}",
+        about=About.FAILURE,
+        title=sentence.title,
+        reason=sentence.reason,
+        path="/router/moves",
+        at=event.at,
+    )
+
+
+def _from_scaling(event: Event) -> Happening | None:
+    if event.data.get("state") != "blocked":
+        return None
+    project_id, line_id = str(event.data["project_id"]), str(event.data["line_id"])
+    why = str(event.data["blocked_by"])
+    sentence = what.no_more_servers(why)
+    return Happening(
+        key=f"scaling:{line_id}:{why}:{event.at:%Y-%m-%d}",
+        about=About.BUDGET if why == "budget" else About.FAILURE,
+        title=sentence.title,
+        reason=sentence.reason,
+        path=_with_project(f"/serving/live/{line_id}", project_id),
+        at=event.at,
+        project_id=project_id,
+        line_id=line_id,
+    )
+
+
 def _from_terms(event: Event) -> Happening | None:
     # Without a project it is news for the page of the catalogue only. With `open` 0 all is decided.
     project_id = event.data.get("project_id")
@@ -238,8 +272,10 @@ _READ: dict[str, Callable[[Event], Happening | None]] = {
     JOBS: _from_job,
     TOPIC_ALERT: _from_alert,
     BUDGET_ALERT: _from_budget,
-    EXPENSIVE_ALERT: _from_router,
-    TERMS_CHANGED: _from_terms,
-    RETEST: _from_retest,
+    TOPIC_SHARE_ALERT: _from_router,
+    TOPIC_ROLLOUT_CHANGED: _from_rollout,
+    TOPIC_TERMS_CHANGED: _from_terms,
+    TOPIC_RETEST: _from_retest,
+    SCALING_TOPIC: _from_scaling,
 }
 TOPICS = tuple(_READ)

@@ -19,6 +19,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from nx_engine.contracts.catalogue import TOPIC_RETEST, TOPIC_TERMS_CHANGED
 from nx_engine.contracts.cost import (
     BUDGET_ALERT,
     Activity,
@@ -40,6 +41,7 @@ from nx_engine.contracts.registry import (
     Gates,
     GateSubject,
 )
+from nx_engine.contracts.router import TOPIC_ROLLOUT_CHANGED, TOPIC_SHARE_ALERT
 from nx_engine.contracts.security import (
     EgressPurpose,
     Identity,
@@ -48,6 +50,7 @@ from nx_engine.contracts.security import (
     Secret,
     Security,
 )
+from nx_engine.contracts.serving import SCALING_TOPIC
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.db import Database
@@ -273,6 +276,11 @@ def server(workspace: Database) -> World:
 # --- Each kind of event, on each channel ------------------------------------------------------------
 
 
+def _blocked(world: World, why: str) -> Event:
+    place = {"line_id": world.line_id, "project_id": world.project_id}
+    return world.event(SCALING_TOPIC, place | {"state": "blocked", "blocked_by": why, "servers": 1})
+
+
 def _every_kind(world: World) -> list[tuple[About, Event, str]]:
     gate, gate_id = world.gate()
     monitoring: Any = registry.get(Monitoring)
@@ -296,30 +304,37 @@ def _every_kind(world: World) -> list[tuple[About, Event, str]]:
         (About.BUDGET, world.event(BUDGET_ALERT, {"budget_id": budget.id, "percent": 80,
                                                   "project_id": world.project_id}),
          f"/cost?project={world.project_id}"),
-        (About.BUDGET, world.event(collect.EXPENSIVE_ALERT, {"alert_id": "a1", "kind": "passage"}),
+        (About.BUDGET, world.event(TOPIC_SHARE_ALERT, {"alert_id": "a1", "kind": "passage"}),
          "/router/alerts"),
-        (About.APPROVAL, world.event(collect.TERMS_CHANGED, {"change_id": "c1",
-                                                             "project_id": world.project_id}),
+        (About.APPROVAL, world.event(TOPIC_TERMS_CHANGED, {"change_id": "c1",
+                                                           "project_id": world.project_id}),
          f"/catalogue/changes?project={world.project_id}"),
-        (About.APPROVAL, world.event(collect.RETEST, {"retest_id": "t1", "state": "asks",
-                                                      "line_id": world.line_id,
-                                                      "project_id": world.project_id}),
+        (About.APPROVAL, world.event(TOPIC_RETEST, {"retest_id": "t1", "state": "asks",
+                                                    "line_id": world.line_id,
+                                                    "project_id": world.project_id}),
          f"/catalogue/retests/{world.line_id}?project={world.project_id}"),
+        (About.FAILURE, world.event(TOPIC_ROLLOUT_CHANGED, {"rollout_id": "m1", "task": "Sample",
+                                                            "alert": "taken_back"}),
+         "/router/moves"),
+        (About.BUDGET, _blocked(world, "budget"),
+         f"/serving/live/{world.line_id}?project={world.project_id}"),
+        (About.FAILURE, _blocked(world, "no_gpu"),
+         f"/serving/live/{world.line_id}?project={world.project_id}"),
     ]  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("topic", "data"),
     [
-        (collect.TERMS_CHANGED, {"change_id": "c1"}),
-        (collect.TERMS_CHANGED, {"change_id": "c1", "project_id": "p1", "open": 0}),
-        (collect.RETEST, {"retest_id": "t1", "line_id": "l1", "project_id": "p1", "state": "running"}),
+        (TOPIC_TERMS_CHANGED, {"change_id": "c1"}),
+        (TOPIC_TERMS_CHANGED, {"change_id": "c1", "project_id": "p1", "open": 0}),
+        (TOPIC_RETEST, {"retest_id": "t1", "line_id": "l1", "project_id": "p1", "state": "running"}),
+        (TOPIC_ROLLOUT_CHANGED, {"rollout_id": "m1", "task": "Sample"}),
+        (SCALING_TOPIC, {"line_id": "l1", "project_id": "p1", "state": "added", "blocked_by": None}),
     ],
-    ids=["news for nobody", "all is decided", "nobody is asked"],
+    ids=["for nobody", "all is decided", "nobody is asked", "a person moved it", "one more server"],
 )  # fmt: skip
-def test_news_of_the_catalogue_that_need_nobody(
-    server: World, topic: str, data: dict[str, object]
-) -> None:
+def test_news_that_need_nobody(server: World, topic: str, data: dict[str, object]) -> None:
     assert collect.from_event(server.event(topic, data)) is None
 
 

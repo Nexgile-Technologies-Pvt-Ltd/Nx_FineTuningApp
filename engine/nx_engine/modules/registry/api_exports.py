@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, BinaryIO
+from typing import TYPE_CHECKING, Annotated
 from urllib.parse import quote
 
 import anyio.to_thread
@@ -32,7 +31,7 @@ from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.registry import views
 from nx_engine.modules.registry.api_gates import Reason, real_registry
 from nx_engine.modules.registry.exports import exporter
-from nx_engine.modules.registry.receive import inbox
+from nx_engine.modules.registry.receive import Target, inbox
 
 if TYPE_CHECKING:
     from python_multipart.multipart import MultipartCallbacks
@@ -209,13 +208,14 @@ def get_export_file(export_id: Id) -> StreamingResponse:
 async def receive_export(request: Request) -> ReceivedView:
     """Send an export as a form with one file. Nothing is imported yet."""
     waiting = inbox()
-    import_id, path = await anyio.to_thread.run_sync(waiting.new_file)
+    with waiting.arriving() as arriving:
+        await _save_file(request.headers.get("content-type", ""), request.stream(), arriving.target)
     try:
-        await _save_file(request.headers.get("content-type", ""), request.stream(), path)
-        return _received(import_id, await anyio.to_thread.run_sync(waiting.look, import_id))
+        received = await anyio.to_thread.run_sync(waiting.look, arriving.import_id)
     except BaseException:
-        path.unlink(missing_ok=True)
+        waiting.drop(arriving.import_id)
         raise
+    return _received(arriving.import_id, received)
 
 
 @router.get("/imports/{import_id}")
@@ -268,26 +268,25 @@ def forget_import(import_id: Id) -> None:
     inbox().forget(import_id)
 
 
-async def _save_file(content_type: str, body: AsyncIterator[bytes], path: Path) -> None:
+async def _save_file(content_type: str, body: AsyncIterator[bytes], target: Target) -> None:
     """Writes the first file of a form to the disk while it arrives."""
     kind, options = parse_options_header(content_type)
     boundary = options.get(b"boundary")
     if kind != b"multipart/form-data" or not boundary:
         raise NotAnExportError("The upload is not in the form that the app expects.")
-    with path.open("xb") as target:
-        form = _FirstFile(target)
-        parser = MultipartParser(boundary, form.callbacks())
-        try:
-            async for block in body:
-                await anyio.to_thread.run_sync(parser.write, block)
-        except MultipartParseError as error:
-            raise NotAnExportError("The upload arrived incomplete.") from error
+    form = _FirstFile(target)
+    parser = MultipartParser(boundary, form.callbacks())
+    try:
+        async for block in body:
+            await anyio.to_thread.run_sync(parser.write, block)
+    except MultipartParseError as error:
+        raise NotAnExportError("The upload arrived incomplete.") from error
     if not form.is_complete:
         raise NotAnExportError("The upload arrived incomplete.")
 
 
 class _FirstFile:
-    def __init__(self, target: BinaryIO) -> None:
+    def __init__(self, target: Target) -> None:
         self._target = target
         self._parts = 0
         self.is_complete = False

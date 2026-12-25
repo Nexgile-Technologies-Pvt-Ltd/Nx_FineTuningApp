@@ -6,16 +6,19 @@ from collections.abc import Sequence
 from contextlib import suppress
 from typing import Any, Protocol, cast
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import Gates, Registry
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.traces import Traces
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.traces.ports import Cleaned, Ports
+from nx_engine.modules.traces.rewriting import Rewriting
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.ticker import Ticker
 
@@ -76,6 +79,7 @@ class _Jobs:
 
 _ticker: Ticker | None = None
 _comparing: Ticker | None = None
+_rewriting: Rewriting | None = None
 
 
 def _router() -> Router:
@@ -93,6 +97,9 @@ def connect() -> TracesService:
             router=lambda: _router(),
             versions=lambda: registry.get(Registry),
             datasets=lambda: registry.get(Datasets),
+            catalogue=lambda: registry.get(Catalogue),
+            llm=lambda: registry.get(Llm),
+            gates=lambda: registry.get(Gates),
             cleaner=CurationCleaner(),
             jobs=_Jobs(),
             now=utc_now,
@@ -109,10 +116,11 @@ def service() -> TracesService:
 
 def begin() -> None:
     """The workspace is open: the regular work begins, and the others learn what is kept here."""
-    global _ticker, _comparing
+    global _ticker, _comparing, _rewriting
     if not isinstance(registry.get(Traces), TracesService):
         return  # its stand-in plays this module
     here = service()
+    _rewriting = here.rewriting
     registry.get(Projects).register(here.of_a_project)
     registry.get(Security).retention.register(here.keeper)
     _ticker = Ticker(
@@ -130,7 +138,10 @@ def begin() -> None:
 
 
 def disconnect() -> None:
-    global _ticker, _comparing
+    global _ticker, _comparing, _rewriting
+    if _rewriting is not None:
+        _rewriting.close()
+    _rewriting = None
     for ticker in (_ticker, _comparing):
         if ticker is not None:
             ticker.close()

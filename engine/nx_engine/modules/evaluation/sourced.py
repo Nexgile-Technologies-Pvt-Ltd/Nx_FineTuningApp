@@ -22,6 +22,7 @@ from nx_engine.modules.evaluation.cases import (
     Passage,
     normalise,
 )
+from nx_engine.modules.evaluation.conversations import said
 from nx_engine.modules.evaluation.testsets import (
     CaseHiddenError,
     CasesNotValidError,
@@ -32,10 +33,18 @@ from nx_engine.modules.evaluation.testsets import (
 
 
 class SourcedCases:
-    def __init__(self, test_sets: TestSets, changed: Callable[[TestSet], None]) -> None:
-        """`changed` is called with each new version of a test set."""
+    def __init__(
+        self,
+        test_sets: TestSets,
+        changed: Callable[[TestSet], None],
+        *,
+        may_add: Callable[[str, Sequence[NewCase]], None],
+    ) -> None:
+        """`changed` is called with each new version of a test set. `may_add` gets the model line
+        and the cases with a new question, and raises when one of them may not be a test case."""
         self._test_sets = test_sets
         self._changed = changed
+        self._may_add = may_add
 
     def cases_from(
         self, line_id: str, document_ids: Collection[str], *, earlier: bool = False
@@ -132,20 +141,36 @@ class SourcedCases:
             case = cases.get(change.key) if change.key else None
             if case is not None and case.id in hidden:
                 raise CaseHiddenError("This case is blind. Open it before you change it.")
+        add = [_new(change) for change in changes if change.key is None]
+        update = [
+            testsets.CaseChange(key=change.key, case=_corrected(cases.get(change.key), change))
+            for change in changes
+            if change.key is not None and not change.remove
+        ]
+        new = [*add, *self.new_questions(test_set_id, now.version, update)]
+        self._may_add(now.line_id, new)
         made = self._test_sets.change(
             test_set_id,
             base_version=now.version,
             reason=reason,
-            add=[_new(change) for change in changes if change.key is None],
-            update=[
-                testsets.CaseChange(key=change.key, case=_corrected(cases.get(change.key), change))
-                for change in changes
-                if change.key is not None and not change.remove
-            ],
+            add=add,
+            update=update,
             remove=[change.key for change in changes if change.key is not None and change.remove],
         )
         self._changed(made)
         return made
+
+    def new_questions(
+        self, test_set_id: str, version: int, update: Sequence[testsets.CaseChange]
+    ) -> list[NewCase]:
+        """The corrected cases that ask something else than before."""
+        if not update:
+            return []
+        before = {
+            case.key: said(case.text)
+            for case in self._test_sets.cases_for_run(test_set_id, version, include_blind=True)
+        }
+        return [it.case for it in update if said(it.case.text) != before.get(it.key)]
 
 
 def _only_named(case: SourcedCase, document_ids: Collection[str]) -> SourcedCase:

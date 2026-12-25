@@ -145,6 +145,13 @@ def test_a_screen_that_asks_again_and_again(
     assert entries()[0].object_id == "all", "no text of an address gets into the log"
 
 
+def test_a_second_one_in_front_adds_nothing(client: TestClient) -> None:
+    """The core puts one in front of the routes, and the gate of a team server another one."""
+    twice = TestClient(Reads(client.app), "http://127.0.0.1:1", headers=dict(client.headers))
+    assert twice.get(f"{API}sources/documents").status_code == 200
+    assert len(entries()) == 1
+
+
 def test_the_log_cannot_be_written(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """Reading goes on, and the log says later how many looks are missing."""
     audit = for_workspace().audit

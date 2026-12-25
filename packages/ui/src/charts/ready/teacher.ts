@@ -192,9 +192,10 @@ export function teacherAgreementChart(
 export interface TeacherSteps {
   /** The training: "Sample distillation". */
   name: string;
+  /** Empty when the teacher scored the words of the student, and wrote no answers itself. */
   steps: readonly { step: number; likelihood: number; is_result: boolean }[];
   /** Only a teacher that gives token scores allows it. */
-  tokenSteps: readonly { step: number; same: number }[];
+  tokenSteps: readonly { step: number; same: number; is_result: boolean }[];
   /** How many answers each check used. */
   heldBackRows: number | null;
   /** Answers that people wrote are among them. */
@@ -202,26 +203,34 @@ export interface TeacherSteps {
   madeUp: boolean;
 }
 
+const keptNote = (it: { is_result: boolean }): Partial<Mark> =>
+  it.is_result ? { tone: 'good', note: 'this student was kept' } : {};
+
 /** So little is not called a change. */
 const NOTABLE = 0.01;
 
-function stepsHeadline({ steps }: TeacherSteps): Headline {
-  const all = steps.toSorted((a, b) => a.step - b.step);
+function stepsHeadline({ steps, tokenSteps }: TeacherSteps): Headline {
+  const isWritten = steps.length > 0;
+  const all = (
+    isWritten
+      ? steps.map(({ likelihood, ...step }) => ({ ...step, closeness: likelihood }))
+      : tokenSteps.map(({ same, ...step }) => ({ ...step, closeness: same }))
+  ).toSorted((a, b) => a.step - b.step);
   const [first, last] = [all[0], all.at(-1)];
-  const best = all.toSorted((a, b) => b.likelihood - a.likelihood)[0];
+  const best = all.toSorted((a, b) => b.closeness - a.closeness)[0];
   if (!first || !last || !best) {
     return { finding: 'The training has not checked the student yet', action: null, tone: 'quiet' };
   }
   const kept = all.find((it) => it.is_result);
-  const at = (step: { likelihood: number }) => formatShare(step.likelihood);
-  if (all.length > 1 && best.likelihood - first.likelihood < NOTABLE) {
+  const at = (step: { closeness: number }) => formatShare(step.closeness);
+  if (all.length > 1 && best.closeness - first.closeness < NOTABLE) {
     return {
       finding: `The student has not come closer to its teacher: ${at(first)} at step ${formatNumber(first.step)}, and ${at(last)} at step ${formatNumber(last.step)}`,
       action: 'Look at the training loss, and try a higher learning rate.',
       tone: 'warn',
     };
   }
-  if (best.likelihood - last.likelihood >= NOTABLE) {
+  if (best.closeness - last.closeness >= NOTABLE) {
     const isKept = kept?.step === best.step;
     return {
       finding: `The student came closest to its teacher at step ${formatNumber(best.step)} (${at(best)}), and then moved away again${isKept ? '. The student of this step was kept' : ''}`,
@@ -233,11 +242,13 @@ function stepsHeadline({ steps }: TeacherSteps): Headline {
     };
   }
   const before = all.at(-2);
-  const isRising = before !== undefined && last.likelihood - before.likelihood >= NOTABLE;
+  const isRising = before !== undefined && last.closeness - before.closeness >= NOTABLE;
   return {
     finding:
       all.length === 1
-        ? `The student finds each token of the teacher’s answers ${at(last)} likely`
+        ? isWritten
+          ? `The student finds each token of the teacher’s answers ${at(last)} likely`
+          : `The student and its teacher would write the same next token ${at(last)} of the time`
         : `The student came closer to its teacher, from ${at(first)} to ${at(last)}${isRising ? ', and it was still coming closer at the end' : ''}`,
     action: isRising ? 'Train for more steps.' : null,
     tone: 'info',
@@ -254,10 +265,13 @@ export function teacherStepsChart(behind: (step: number) => ReactNode): ChartSpe
       datasetVersion: null,
       timeRange: null,
       sampleSize: data.heldBackRows ?? 0,
-      unit: ['held-back answer', 'held-back answers'],
+      unit:
+        data.steps.length > 0
+          ? ['held-back answer', 'held-back answers']
+          : ['held-back question', 'held-back questions'],
       madeUp: data.madeUp,
       sampleNote: [
-        TEACHER_FOLLOWED.meaning,
+        ...(data.steps.length > 0 ? [TEACHER_FOLLOWED.meaning] : []),
         ...(data.tokenSteps.length > 0 ? [SAME_FIRST_CHOICE.meaning] : []),
         ...(data.hasExpertRows
           ? ['Some of the held-back answers may come from people, and not from the teacher']
@@ -277,24 +291,14 @@ export function teacherStepsChart(behind: (step: number) => ReactNode): ChartSpe
         {
           id: 'likelihood',
           name: TEACHER_FOLLOWED.name,
-          marks: data.steps.map(
-            (it): Mark => ({
-              x: it.step,
-              y: it.likelihood,
-              ...(it.is_result ? { tone: 'good', note: 'this student was kept' } : {}),
-            }),
-          ),
+          marks: data.steps.map((it): Mark => ({ x: it.step, y: it.likelihood, ...keptNote(it) })),
         },
-        ...(data.tokenSteps.length > 0
-          ? [
-              {
-                id: 'same-first-choice',
-                name: SAME_FIRST_CHOICE.name,
-                marks: data.tokenSteps.map((it): Mark => ({ x: it.step, y: it.same })),
-              },
-            ]
-          : []),
-      ],
+        {
+          id: 'same-first-choice',
+          name: SAME_FIRST_CHOICE.name,
+          marks: data.tokenSteps.map((it): Mark => ({ x: it.step, y: it.same, ...keptNote(it) })),
+        },
+      ].filter((one) => one.marks.length > 0),
     }),
     behind: ({ mark }) => behind(Number(mark.x)),
   });

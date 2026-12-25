@@ -21,12 +21,12 @@ from typing import Any
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
-from nx_engine.contracts.monitoring import RefreshState
+from nx_engine.contracts.monitoring import AlertKind, RefreshState
 from nx_engine.contracts.registry import Health, VersionStatus
 from nx_engine.contracts.security import THE_APP, Actor, Audit, AuditCategory, Security
 from nx_engine.contracts.training import Training
 from nx_engine.core.ids import new_id
-from nx_engine.modules.monitoring.alerts import Alerts
+from nx_engine.modules.monitoring.alerts import Alerts, Problem
 from nx_engine.modules.monitoring.eraser import Eraser
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import MAX_NAMES, SpellingKind
@@ -725,11 +725,23 @@ class Removals:
         return row
 
     def _alert(self, row: RemovalRow, text: str, next_step: str) -> None:
-        """Nothing yet. The alert needs a sentence in the messages of `projects` first (#4). Until
-        then, the page of the removals alone says that one waits for somebody."""
+        lines = self._parts.projects.list_lines(row.project_id, include_archived=True)
+        self._alerts.raise_alert(
+            Problem(
+                kind=AlertKind.REMOVAL_WAITS,
+                title="A removal waits for somebody",  # the log keeps this, so not its own title
+                detail=f"“{row.title}”: {text}",
+                next_step=next_step,
+                line_id=next(iter(row.lines), lines[0].id if lines else None),
+                removal_id=row.id,
+            )
+        )
 
     def _end_alert(self, removal_id: str, reason: str) -> None:
-        """Nothing yet, see `_alert`."""
+        subject = Problem(
+            kind=AlertKind.REMOVAL_WAITS, title="", detail="", next_step="", removal_id=removal_id
+        ).subject
+        self._alerts.end(subject, [AlertKind.REMOVAL_WAITS], reason)
 
     def _record(
         self,

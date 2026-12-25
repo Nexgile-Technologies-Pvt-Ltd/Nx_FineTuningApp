@@ -21,7 +21,9 @@ from nx_engine.modules.traces.models import (
     ConversationRow,
     FeedbackRow,
     ImportRow,
+    LeftInDatasetRow,
     LeftOutRow,
+    RewriteRow,
     SampleRow,
     SenderRow,
     TraceRow,
@@ -38,6 +40,8 @@ _OF_A_PROJECT = (
     FeedbackRow,
     SenderRow,
     BetterRow,
+    RewriteRow,
+    LeftInDatasetRow,
 )
 _AT_ONCE = 500
 """Traces that are deleted in one step, so that nobody waits long for the database."""
@@ -88,7 +92,7 @@ class Forgetting:
                 )
                 count: int = found.rowcount  # type: ignore[attr-defined]
             else:
-                count = _delete(session, mine)
+                count = _delete(session, mine, self._ports.now())
             if count:
                 self._ports.security.audit.record(
                     action,
@@ -127,7 +131,7 @@ class Forgetting:
                 ).all()
                 if not rows:
                     break
-                _delete(session, TraceRow.id.in_([row.id for row in rows]))
+                _delete(session, TraceRow.id.in_([row.id for row in rows]), now)
                 count = Counter(row.project_id for row in rows)
                 for project_id, number in count.items():
                     self._ports.security.audit.record(
@@ -169,7 +173,7 @@ class Forgetting:
 
     def delete_day(self, project_id: str, day: date) -> None:
         with self._ports.session() as session:
-            count = _delete(session, _on(project_id, day))
+            count = _delete(session, _on(project_id, day), self._ports.now())
             if count:
                 self._ports.security.audit.record(
                     "traces.time_over",
@@ -185,7 +189,7 @@ class Forgetting:
 
     def delete_project(self, project_id: str) -> None:
         with self._ports.session() as session:
-            count = _delete(session, TraceRow.project_id == project_id)
+            count = _delete(session, TraceRow.project_id == project_id, self._ports.now())
             forget_project(session, project_id)
             for table in _OF_A_PROJECT:
                 session.execute(delete(table).where(table.project_id == project_id))
@@ -228,10 +232,25 @@ def _has_feedback() -> ColumnElement[bool]:
     )
 
 
-def _delete(session: Session, which: ColumnElement[bool]) -> int:
+def _note_datasets(session: Session, which: ColumnElement[bool], now: datetime) -> None:
+    """Rows of these traces stay in the datasets, and a person has to hear of it."""
+    columns = (BetterRow.project_id, BetterRow.dataset_version_id, BetterRow.dataset_name)
+    found = select(*columns, func.count()).where(which, columns[1].is_not(None)).group_by(*columns)
+    for project_id, version_id, name, count in session.execute(found).all():
+        row = session.get(LeftInDatasetRow, (project_id, version_id))
+        if row is None:
+            row = LeftInDatasetRow(
+                project_id=project_id, dataset_version_id=version_id, traces=0, last_at=now
+            )
+            session.add(row)
+        row.dataset_name, row.traces, row.last_at = name or "", row.traces + count, now
+
+
+def _delete(session: Session, which: ColumnElement[bool], now: datetime) -> int:
     conversations = set(session.scalars(select(TraceRow.conversation_id).where(which).distinct()))
     # What people said about them can quote them.
     ids_of_them = select(TraceRow.id).where(which)
+    _note_datasets(session, BetterRow.trace_id.in_(ids_of_them), now)
     session.execute(delete(BetterRow).where(BetterRow.trace_id.in_(ids_of_them)))
     said = session.execute(delete(FeedbackRow).where(FeedbackRow.trace_id.in_(ids_of_them)))
     if said.rowcount:  # type: ignore[attr-defined]

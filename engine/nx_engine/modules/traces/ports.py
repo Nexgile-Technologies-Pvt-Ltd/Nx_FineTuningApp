@@ -10,9 +10,11 @@ from typing import Protocol
 
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import Gates, Registry
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import Security
 
@@ -48,6 +50,7 @@ class Cleaner(Protocol):
 
 
 JOB_IMPORT = "traces.import"
+JOB_REWRITE = "traces.rewrite"
 
 
 class Jobs(Protocol):
@@ -78,6 +81,9 @@ class Ports:
     router: Callable[[], Router]
     versions: Callable[[], Registry]
     datasets: Callable[[], Datasets]
+    catalogue: Callable[[], Catalogue]
+    llm: Callable[[], Llm]
+    gates: Callable[[], Gates]
     cleaner: Cleaner
     jobs: Jobs
     now: Callable[[], datetime]

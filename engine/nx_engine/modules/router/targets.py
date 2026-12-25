@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
 from nx_gateway import settings as gateway
+from nx_gateway.decide import price_at
 from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -446,12 +447,24 @@ class Targets:
         now = self._parts.clock().astimezone(UTC)
         return now, datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), UTC)
 
-    def _prices(self, row: TargetRow) -> tuple[gateway.Price, ...]:
+    def price_then(self, target: gateway.Target, at: datetime) -> gateway.Price | None:
+        """The price at some time in the past, or the one of today when nobody knows it. Nobody
+        keeps earlier prices of own GPUs."""
+        row = self.row(target.id)
+        if row is not None and not is_own_gpu(row.price_path):
+            found = self._prices(row, (at,))
+            if found:
+                return found[0]
+        return price_at(target, self._parts.clock())
+
+    def _prices(
+        self, row: TargetRow, times: Iterable[datetime] | None = None
+    ) -> tuple[gateway.Price, ...]:
         """The price of today, and the one of tomorrow if it is another one."""
         if row.price_path is None:
             return ()
         found: dict[str, gateway.Price] = {}
-        for at in self._now_and_tomorrow():
+        for at in times or self._now_and_tomorrow():
             try:
                 answer = self._parts.pricing.price(row.model_id, row.price_path, at)
             except PricingError:

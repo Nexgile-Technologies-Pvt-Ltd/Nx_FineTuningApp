@@ -335,8 +335,27 @@ describe('a student and its teacher, by step', () => {
 
   it('adds the first choice only when the teacher gives token scores', () => {
     expect(chart.plot(steps([0.3, 0.4])).series).toHaveLength(1);
-    const data = { ...steps([0.3, 0.4]), tokenSteps: [{ step: 10, same: 0.7 }] };
+    const data = { ...steps([0.3, 0.4]), tokenSteps: [{ step: 10, same: 0.7, is_result: true }] };
     expect(chart.plot(data).series.map((one) => one.name)).toContain('Same first choice');
     expect((chart.source(data).sampleNote as string[])[1]).toMatch(/^“Same first choice” is/);
+  });
+
+  it('works for a teacher that scored each word and wrote no answers', () => {
+    const same = [0.4, 0.6].map((share, at) => ({
+      step: (at + 1) * 10,
+      same: share,
+      is_result: at === 1,
+    }));
+    const data = { ...steps([]), tokenSteps: same };
+    expect(say(chart, data).finding).toMatch(/closer to its teacher, from 40% to 60%/);
+    expect(say(chart, { ...data, tokenSteps: same.slice(1) }).finding).toMatch(
+      /would write the same next token 60% of the time$/,
+    );
+    const { series } = chart.plot(data);
+    expect(series.map((one) => one.name)).toEqual(['Same first choice']);
+    expect(series[0]?.marks.map((mark) => mark.note)).toEqual([undefined, 'this student was kept']);
+    const { sampleNote, unit } = chart.source(data);
+    expect((sampleNote as string[])[0]).toMatch(/^“Same first choice” is/);
+    expect(unit).toEqual(['held-back question', 'held-back questions']);
   });
 });

@@ -226,6 +226,23 @@ it('names the rule, the reason and the next step when a version cannot be releas
   expect(screen.getByRole('heading', { name: 'Release check of Sample line v3' })).toBeTruthy();
 });
 
+it('offers the same question to a build pipeline, as a script', async () => {
+  let saved: Blob | null = null;
+  URL.createObjectURL = (content) => {
+    saved = content as Blob;
+    return 'blob:script';
+  };
+  URL.revokeObjectURL = () => undefined;
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockReturnValue(undefined);
+  playEngine({ [`GET ${BASE}/versions/${VERSION}/gate`]: () => [200, gateReport()] });
+  screenOf(ReleaseCheckScreen, { id: VERSION });
+  expect(await screen.findByText(`python3 release_check.py ${VERSION}`)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Save the script' }));
+  await waitFor(() => expect(saved).not.toBeNull());
+  expect(await (saved as unknown as Blob).text()).toContain('The exit code is 0 only when');
+  click.mockRestore();
+});
+
 it('shows every rule with value, limit and room left, the worst first', async () => {
   playEngine({ [`GET ${BASE}/versions/${VERSION}/gate`]: () => [200, gateReport()] });
   screenOf(ReleaseCheckScreen, { id: VERSION });

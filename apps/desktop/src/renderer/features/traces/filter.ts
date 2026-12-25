@@ -1,4 +1,5 @@
 /** Which traces somebody wants to see. It is part of the address, so that "back" finds it again. */
+import { OPINIONS } from './opinionWords';
 import type { Choices, Filter } from './requests';
 import { formatDay, ORIGINS, SIDES, STATES } from './words';
 
@@ -6,6 +7,7 @@ const LISTS = {
   states: Object.keys(STATES),
   origins: Object.keys(ORIGINS),
   sides: Object.keys(SIDES),
+  opinions: Object.keys(OPINIONS),
 } as const;
 const WORDS = [
   'agent_id',
@@ -71,6 +73,8 @@ export function inWords(
     filter.agent_id && (agents[filter.agent_id] ?? filter.agent_id),
     filter.states?.map((it) => STATES[it]).join(' or '),
     filter.origins?.map((it) => ORIGINS[it]).join(' or '),
+    filter.opinions?.length &&
+      `rated ${filter.opinions.map((it) => OPINIONS[it].toLowerCase()).join(' or ')}`,
     filter.model && `model ${filter.model}`,
     filter.version_id && `version ${nameIn(choices?.versions, filter.version_id)}`,
     filter.line_id && `line ${nameIn(choices?.lines, filter.line_id)}`,

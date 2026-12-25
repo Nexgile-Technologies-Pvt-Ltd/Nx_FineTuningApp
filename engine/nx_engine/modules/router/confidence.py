@@ -13,7 +13,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,7 +30,7 @@ from nx_engine.contracts.router import RouterError, RouterNotFoundError
 from nx_engine.contracts.security import THE_APP, Actor, Details
 from nx_engine.core.ids import new_id
 from nx_engine.core.jobs import Job, JobState
-from nx_engine.modules.router.asking import AskedFor, Asking, ModelAnswer
+from nx_engine.modules.router.asking import AskedFor, Asking, ModelAnswer, messages_of
 from nx_engine.modules.router.confidence_math import LIMITS, Measured, measure
 from nx_engine.modules.router.models import ConfidenceCheckRow
 from nx_engine.modules.router.parts import Parts
@@ -235,7 +235,11 @@ class ConfidenceChecks:
             )
         with self._parts.session() as session:
             _row(session, check_id).questions = len(chosen)
-        return [_question(head.get("system_prompt"), case) for case in chosen]
+        prompt = head.get("system_prompt")
+        return [
+            Question(messages=messages_of(prompt, case), reference=str(case["reference"]))
+            for case in chosen
+        ]
 
     def ask(self, check_id: str, number: int, messages: Sequence[Mapping[str, str]]) -> ModelAnswer:
         with self._parts.read_session() as session:
@@ -362,16 +366,6 @@ def _row(session: Session, check_id: str) -> ConfidenceCheckRow:
     if row is None:
         raise RouterNotFoundError("This test is not there any more.")
     return row
-
-
-def _question(prompt: str | None, case: Mapping[str, Any]) -> Question:
-    """What the model gets in a test run of `evaluation`: the instruction, the conversation
-    before, and the question."""
-    messages = [{"role": "system", "content": prompt}] if prompt else []
-    for turn in case.get("history") or ():
-        messages.append({"role": str(turn["role"]), "content": str(turn["content"])})
-    messages.append({"role": "user", "content": str(case["question"])})
-    return Question(messages=tuple(messages), reference=str(case["reference"]))
 
 
 def _check(row: ConfidenceCheckRow, limits: Sequence[float]) -> ConfidenceCheck:

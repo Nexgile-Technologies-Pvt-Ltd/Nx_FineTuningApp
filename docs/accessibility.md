@@ -2,14 +2,14 @@
 
 NFR-15 asks for [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA on every screen. **We do not claim that yet.** Nobody has used the app with a screen reader, and three findings are open. This page says what was tested, how, and what does not meet the standard. Owner: dev168 ([#58](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/58)).
 
-State of December 25, 2026. Everything here was tested on Linux in Chromium 159, with the screens as the desktop app has them. Not in the desktop window, and not on Windows or macOS.
+State of December 25, 2026, 18:45 UTC. Everything here was tested on Linux in Chromium 159, with the screens as the desktop app has them. Not in the desktop window, and not on Windows or macOS.
 
 ## What does not meet the standard
 
 | Where | Criterion | What is wrong | Where it is tracked |
 | --- | --- | --- | --- |
 | Compute, "Methods and model sizes" | 2.5.3 Label in name (A) | The buttons show "Slowly" or "No", but have another name for a screen reader and for voice control | [#15](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/15), dev223 |
-| Curation, categories | 1.4.10 Reflow (AA) | At 320 pixels, or 400% zoom, the page has to be scrolled to the side | [#10](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/10), dev18 |
+| Sources, the list | 2.5.3 Label in name (A) | The button shows "Sync now", but its name is "Sync “Sample folder” now". Who says "click Sync now" does not reach it | [#8](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/8), dev170 |
 | Keys of agents | 2.2.1 Timing adjustable (A), as [#58](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/58) reads it | Nobody is warned before a key ends | [#19](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/19), dev149 |
 
 The list `KNOWN` in [accessibility.browser.ts](../apps/desktop/e2e/accessibility.browser.ts) holds the first two. Every other finding fails the test.

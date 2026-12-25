@@ -443,6 +443,55 @@ class ConfidenceCheckRow(Base):
     next_step: Mapped[str | None]
 
 
+class LearnedRow(Base):
+    """A router model: small weights that were trained with the test results of one task, and
+    what it did on the cases that it had not seen (RTR-15)."""
+
+    __tablename__ = "router_learned"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    task: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str]
+    """The one that tests this task."""
+    test_set_id: Mapped[str]
+    test_set_version: Mapped[int]
+    wrong_micros: Mapped[int]
+    """What a wrong answer costs the customer. The person who started the training said it."""
+    currency: Mapped[str]
+    job_id: Mapped[str | None]
+    state: Mapped[str]
+    started_at: Mapped[datetime]
+    started_by: Mapped[str]
+    finished_at: Mapped[datetime | None]
+    models: Mapped[str]
+    """JSON: each model with its test run."""
+    cases: Mapped[int]
+    exam_cases: Mapped[int]
+    """Those of the cases that were kept back from the training."""
+    weights: Mapped[str | None]
+    """JSON for ``nx_gateway.settings.Learned``. No text, and no words of the cases."""
+    exam: Mapped[str | None]
+    """JSON: for each case of the exam its length, which models were right, and what the router
+    model says. No text."""
+    turned_on_at: Mapped[datetime | None]
+    turned_on_by: Mapped[str | None]
+    turned_off_at: Mapped[datetime | None]
+    """None as long as it is on, or when it never was."""
+    turned_off_by: Mapped[str | None]
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+
+    __table_args__ = (
+        Index(
+            "uq_router_learned_task",
+            "task",
+            unique=True,
+            sqlite_where=text("turned_on_at IS NOT NULL AND turned_off_at IS NULL"),
+            postgresql_where=text("turned_on_at IS NOT NULL AND turned_off_at IS NULL"),
+        ),
+    )
+
+
 class ShareCountRow(Base):
     """How many requests of ten minutes went to an expensive model, for one key and task.
     Kept for two weeks, to know what is usual."""

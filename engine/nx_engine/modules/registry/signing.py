@@ -273,6 +273,9 @@ class Signer:
         with self._read() as session:
             version = self._load_version(session, version_id)
             source = _trusted_source(session, version_id)
+        if version.origin is VersionOrigin.BUILD:
+            self._sign_build(version, reason, actor)
+            return
         if version.origin is VersionOrigin.IMPORT and source is not None:
             self._sign(
                 version_id, SignedBy.TRUSTED_KEY, source_key_id=source, reason=reason, actor=actor
@@ -284,6 +287,17 @@ class Signer:
                 next_step="Check where it came from, then accept it as an import.",
             )
         self._sign(version_id, SignedBy.THIS_WORKSPACE, reason=reason, actor=actor)
+
+    def _sign_build(self, version: Version, reason: str, actor: sec.Actor | None) -> None:
+        """A build is worth as much as its original. So it needs a valid signature there, and when
+        the key behind that is not trusted any more, the build is not either."""
+        with self._read() as session:
+            original = self._load_version(session, version.parent_version_id or "")
+        checked = self.check(original)
+        with self._read() as session:
+            newest = _newest(session, original.id)
+            source = newest.source_key_id if newest is not None else None
+        self._sign(version.id, checked.signed_by, source_key_id=source, reason=reason, actor=actor)
 
     def receive(self, version_id: str, received: SignedStatement) -> None:
         """Keeps the signature that came with an import. When its key is trusted already,

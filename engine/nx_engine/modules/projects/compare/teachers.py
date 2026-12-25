@@ -7,7 +7,8 @@ Two measures, and both work with a teacher that gives nothing but written answer
   its training. That is the loss of the check, put into words: `exp(-loss)`.
 
 A teacher that also says how likely it finds each token allows a third one: how often both have the
-same first choice. The training reports it as `same_token_share` (asked for in #117).
+same first choice. The training reports it as `same_token_share` (#117). A teacher that wrote no
+answers, and only scored the words of its student, allows nothing else by training step.
 """
 
 from __future__ import annotations
@@ -201,15 +202,17 @@ def _by_step(run: DistilRun) -> dict[str, object]:
         events = registry.get(Training).events(run.training_run_id)
     except TrainingError as problem:
         return {"no_steps": Missing(reason=str(problem), next_step=problem.next_step)}
-    checks = _checks(events)
+    checks, kept = _checks(events), _result(events)
+    is_on_policy = run.spec.distillation.is_on_policy
     steps = [
-        LearningStep(step=at, likelihood=math.exp(-check.loss), is_result=at == _result(events))
+        LearningStep(step=at, likelihood=math.exp(-check.loss), is_result=at == kept)
         for at, check in checks
-        # A loss that is not a number has no place on the axis.
-        if check.loss is not None
+        # A loss that is not a number has no place on the axis. And when the teacher scores the
+        # words of the student, the loss is the distance of the two models, and no likelihood.
+        if check.loss is not None and not is_on_policy
     ]
     tokens = [
-        TokenStep(step=at, same=same)
+        TokenStep(step=at, same=same, is_result=at == kept)
         for at, check in checks
         if (same := getattr(check, SAME_TOKENS, None)) is not None
     ]
@@ -221,11 +224,11 @@ def _by_step(run: DistilRun) -> dict[str, object]:
         "held_back_rows": rows[0] if rows else None,
         "has_expert_rows": run.spec.distillation.experts is not None,
         "no_steps": None
-        if steps
+        if steps or tokens
         else Missing(
-            reason="The training has not checked the student against answers that it did not "
-            "learn from.",
-            next_step="Use more prompts next time. When only few answers are left, all of them "
+            reason="The training has not checked the student against "
+            f"{'questions' if is_on_policy else 'answers'} that it did not learn from.",
+            next_step="Use more prompts next time. When only few are left, all of them "
             "are needed for the training.",
             screen_path=f"/training/runs/{run.training_run_id}",
         ),

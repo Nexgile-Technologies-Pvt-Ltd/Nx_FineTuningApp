@@ -50,6 +50,7 @@ from nx_engine.contracts.registry import (
     GateRequest,
     GateState,
     GateSubject,
+    VersionOrigin,
     VersionStatus,
 )
 from nx_engine.contracts.security import LOCAL_USER, THE_APP
@@ -197,6 +198,21 @@ def test_the_log_proves_that_it_was_no_full_rebuild(bench: Bench) -> None:
     assert "The training goes on from v3." in bench.notes()
     assert sum(bench.rows().values()) == 23
     assert len(bench.library.datasets.rows[CHAT_VERSION_ID]) == 120, "the first one stays"
+
+
+def test_a_live_build_is_refreshed_from_the_training_of_its_original(bench: Bench) -> None:
+    """No run made a version with fewer bits, so the app has to look at its original (SRV-8)."""
+    versions = bench.world.registry.versions
+    live = versions[LIVE_VERSION_ID]
+    versions["original"] = replace(live, id="original", status=VersionStatus.ROLLBACK_TARGET)
+    versions[LIVE_VERSION_ID] = replace(
+        live, origin=VersionOrigin.BUILD, parent_version_id="original", run_id="original-4"
+    )
+    bench.change_and_write()
+    assert bench.start().step is RefreshStep.TRAINING
+    start = bench.school.started[-1].spec.start_from
+    assert start is not None and start.run_id == live.run_id
+    assert "The dataset has 23 rows. 22 of the 110 earlier ones are in it" in bench.notes()
 
 
 def test_only_the_sample_of_the_earlier_rows_is_trained_again(bench: Bench) -> None:

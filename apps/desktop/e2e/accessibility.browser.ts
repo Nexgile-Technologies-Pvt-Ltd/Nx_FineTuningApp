@@ -30,8 +30,8 @@ const MODULES = readdirSync(new URL('../src/renderer/features', import.meta.url)
  * that is not in this list fails the test. Take a line out when it is repaired.
  */
 const KNOWN: ReadonlyArray<{ route: string; finding: RegExp; issue: number }> = [
-  { route: '/curation/categories', finding: /pixels wide in a window of 320/, issue: 10 },
   { route: '/compute', finding: /label-content-name-mismatch/, issue: 15 },
+  { route: '/sources', finding: /label-content-name-mismatch/, issue: 8 },
 ];
 
 const UNKNOWN = '01900000-0000-7000-8000-00000000dead';

@@ -1,6 +1,7 @@
 import { Button, SelectField, TextField, Toolbar } from '@nexgile/ui';
 import { useState } from 'react';
 import { dayOf, isEmpty, startOf } from './filter';
+import { OPINIONS } from './opinionWords';
 import type { Agent, Choices, Filter } from './requests';
 import { ORIGINS, SIDES, STATES } from './words';
 
@@ -11,7 +12,7 @@ interface Props {
   choices: Choices | null;
 }
 
-type Listed = 'states' | 'origins' | 'sides';
+type Listed = 'states' | 'origins' | 'sides' | 'opinions';
 
 /** What to look for. The four that are used least often are behind "More filters". */
 export function FilterBar({ filter, onChange, agents, choices }: Props) {
@@ -73,6 +74,7 @@ export function FilterBar({ filter, onChange, agents, choices }: Props) {
       )}
       {list('states', 'State', STATES)}
       {list('sides', 'Use', SIDES)}
+      {list('opinions', 'Rating', OPINIONS)}
       <TextField
         label="First day"
         type="date"

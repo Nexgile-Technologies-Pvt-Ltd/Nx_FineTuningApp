@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, cast
 
-from nx_engine.contracts.traces import AgentTrace, ConsentBasis, Origin, Traces
+from nx_engine.contracts.traces import AgentTrace, ConsentBasis, Opinion, Origin, Traces
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, UtcDatetime
 from nx_engine.modules.traces.service import TracesService
@@ -51,6 +51,8 @@ class TraceSummary(ContractModel):
     case_id: str
     """The conversation, which is used once."""
     side: TraceSide
+    opinion: Opinion | None
+    """What the people who gave feedback think of the answer, or who decided about it."""
 
 
 def shortened(text: str) -> str:
@@ -77,4 +79,5 @@ def summary_values(trace: AgentTrace) -> dict[str, Any]:
         "is_text_only": trace.is_text_only,
         "case_id": trace.conversation_id,
         "side": TraceSide(trace.side),
+        "opinion": trace.opinion,
     }

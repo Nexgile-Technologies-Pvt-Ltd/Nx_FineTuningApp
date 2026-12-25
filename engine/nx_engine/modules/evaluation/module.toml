@@ -13,4 +13,5 @@ depends_on = [
   "registry",
   "curation",
   "datasets",
+  "traces",
 ]

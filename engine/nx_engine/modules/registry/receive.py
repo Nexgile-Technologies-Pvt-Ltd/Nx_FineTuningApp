@@ -1,7 +1,10 @@
 """Reads an export back: the version, the datasets that it was trained on, and its test sets
 (REG-9).
 
-The ZIP file is kept for a short time, so that the user can look at it first and then decide.
+The ZIP file is kept for a short time, so that the user can look at it first and then decide. It
+waits encrypted, like every other file of the workspace. While its files are looked at or taken in,
+they lie readable in a folder that is removed at once afterwards, because the check of the weights
+and the reading of the rows need files.
 Every file is compared with the list before it is used.
 """
 
@@ -13,11 +16,12 @@ import logging
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
+from io import SEEK_END
 from operator import itemgetter
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Protocol
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -95,7 +99,7 @@ class Receiver:
         self._evaluation = evaluation
         self._folder = folder
 
-    def read(self, file: Path) -> ReceivedExport:
+    def read(self, file: Path | BinaryIO) -> ReceivedExport:
         """What the list of its content says. Quick, because no file in it is checked."""
         with Archive(file) as archive:
             content = _read_list(archive)
@@ -104,12 +108,12 @@ class Receiver:
         states = {key.id: key.state for key in self._registry.signer.list_keys()}
         return ReceivedExport(
             content=content,
-            size_bytes=file.stat().st_size,
+            size_bytes=_size(file),
             key_fingerprint=None if key_id is None else crypto.fingerprint(key_id),
             key_state=None if key_id is None else states.get(key_id, KeyState.UNKNOWN),
         )
 
-    def look(self, file: Path) -> ReceivedExport:
+    def look(self, file: Path | BinaryIO) -> ReceivedExport:
         """Like ``read``, and every file of the version is checked too, so that nobody fills in
         a form for a file that ``take_in`` would refuse."""
         received = self.read(file)
@@ -120,7 +124,7 @@ class Receiver:
 
     def take_in(
         self,
-        file: Path,
+        file: Path | BinaryIO,
         *,
         line_id: str,
         note: str,
@@ -144,7 +148,7 @@ class Receiver:
         return Imported(version=version, datasets=tuple(datasets), tests=tuple(tests))
 
     @contextmanager
-    def _open(self, file: Path) -> Iterator[tuple[ExportList, _Extract]]:
+    def _open(self, file: Path | BinaryIO) -> Iterator[tuple[ExportList, _Extract]]:
         """The content, and a way to take files out of it for as long as it is open."""
         self._folder.mkdir(parents=True, exist_ok=True)
         with Archive(file) as archive:
@@ -227,24 +231,59 @@ class Receiver:
             _log.warning("The draft %s of an import stays: %s", draft_id, error.detail)
 
 
+@dataclass(frozen=True, slots=True)
+class Arriving:
+    """A file that is on its way."""
+
+    import_id: str
+    target: Target
+
+
+class Target(Protocol):
+    def write(self, data: bytes, /) -> int: ...
+
+
 class Inbox:
     """The files that the page sent. Each one waits here for the decision of the user. One that
     is not a complete export, or that no import would take, is removed at once."""
 
-    def __init__(self, receiver: Receiver, folder: Path) -> None:
+    def __init__(
+        self,
+        receiver: Receiver,
+        folder: Path,
+        cipher: Callable[[], artifacts.Cipher | None] = artifacts.cipher,
+    ) -> None:
+        """``cipher``: what encrypts the files of the workspace. On a team server it is the one for
+        everybody, because the project is known only when somebody chooses the model line."""
         self._receiver = receiver
         self._folder = folder
+        self._cipher = cipher
 
-    def new_file(self) -> tuple[str, Path]:
-        """Where to write a file that arrives. Older ones that nobody wanted are removed."""
+    @contextmanager
+    def arriving(self) -> Iterator[Arriving]:
+        """Write a file into it while it arrives. It stays only when all of it was written. Older
+        ones that nobody wanted are removed."""
+        self._tidy()
+        number = new_id()
+        path = self._folder / f"{number}.zip"
+        try:
+            with path.open("xb") as raw:
+                locks = self._cipher()
+                sealed = None if locks is None else locks.writer(raw)
+                yield Arriving(number, sealed or raw)
+                if sealed is not None:
+                    sealed.finish(number)
+        except BaseException:
+            disks.remove(path)
+            raise
+
+    def _tidy(self) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)
         before = (utc_now() - KEEP).timestamp()
         for old in self._folder.glob("*.zip"):
             with suppress(OSError):  # another program may still read it
                 if old.stat().st_mtime < before:
                     old.unlink()
-        number = new_id()
-        return number, self._folder / f"{number}.zip"
 
     def read(self, import_id: str) -> ReceivedExport:
         with self._removed_when_refused(import_id, NotAnExportError) as file:
@@ -263,27 +302,50 @@ class Inbox:
         with_datasets: bool = True,
         with_tests: bool = True,
     ) -> Imported:
-        done = self._receiver.take_in(
-            self._path(import_id),
-            line_id=line_id,
-            note=note,
-            with_datasets=with_datasets,
-            with_tests=with_tests,
-        )
+        with self._opened(import_id) as file:
+            done = self._receiver.take_in(
+                file,
+                line_id=line_id,
+                note=note,
+                with_datasets=with_datasets,
+                with_tests=with_tests,
+            )
         self.forget(import_id)
         return done
 
     def forget(self, import_id: str) -> None:
         disks.remove(self._path(import_id))
 
+    def drop(self, import_id: str) -> None:
+        """Like ``forget``, and it is fine when the file is gone already."""
+        with suppress(ImportGoneError):
+            self.forget(import_id)
+
     @contextmanager
-    def _removed_when_refused(self, import_id: str, refusal: type[RegistryError]) -> Iterator[Path]:
-        file = self._path(import_id)
+    def _removed_when_refused(
+        self, import_id: str, refusal: type[RegistryError]
+    ) -> Iterator[BinaryIO]:
         try:
-            yield file
+            with self._opened(import_id) as file:
+                yield file
         except refusal:
-            disks.remove(file)
+            disks.remove(self._path(import_id))
             raise
+
+    @contextmanager
+    def _opened(self, import_id: str) -> Iterator[BinaryIO]:
+        path = self._path(import_id)
+        with path.open("rb") as raw:
+            locks = self._cipher()
+            if locks is None:
+                yield raw
+                return
+            try:
+                file = locks.reader(raw, path.stem)
+            except (OSError, ValueError) as error:
+                raise NotAnExportError("This file was changed after it arrived.") from error
+            with file:
+                yield file
 
     def _path(self, import_id: str) -> Path:
         path = self._folder / f"{UUID(import_id)}.zip"
@@ -311,6 +373,12 @@ class _Extract:
             self._archive.extract(path, listed.sha256, listed.size_bytes, target)
             self._done[path] = target
         return self._done[path]
+
+
+def _size(file: Path | BinaryIO) -> int:
+    if isinstance(file, Path):
+        return file.stat().st_size
+    return file.seek(0, SEEK_END)
 
 
 def _read_list(archive: Archive) -> ExportList:

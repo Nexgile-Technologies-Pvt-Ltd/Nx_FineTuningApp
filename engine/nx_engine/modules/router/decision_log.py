@@ -56,6 +56,9 @@ from nx_engine.modules.router.parts import Parts
 #: in US dollars. The same amount has to look the same on both screens.
 FREE_CURRENCY = "USD"
 
+#: The detail with what a router model said about the question, see ``decide.Advice``.
+ROUTER_MODEL = "router_model"
+
 
 class CursorError(RouterError):
     code = "router.bad_cursor"
@@ -367,6 +370,9 @@ def _entry(
     candidates = explanation.get("candidates", [])
     details = json.loads(row.details)
     conversation, hard = details.pop("conversation", None), details.pop("hard_case", None)
+    if ROUTER_MODEL in details:
+        # A detail is one value. ``log_api`` reads it again.
+        details[ROUTER_MODEL] = json.dumps(details[ROUTER_MODEL])
     return DecisionEntry(
         id=row.id,
         at=row.at,

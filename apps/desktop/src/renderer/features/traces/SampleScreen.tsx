@@ -1,4 +1,5 @@
 import {
+  Button,
   Card,
   type Column,
   DataTable,
@@ -13,6 +14,7 @@ import {
   useCursorRows,
   useRequest,
 } from '@nexgile/ui';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { useRights } from '../../app/rights';
@@ -20,6 +22,7 @@ import { inWords } from './filter';
 import { useNames } from './names';
 import { address, NoProject, projectOf } from './project';
 import { loadSample, loadSampledCases, type Sample, type SampledCase } from './requests';
+import { RewriteDialog } from './RewriteForm';
 import { BALANCE } from './SampleForm';
 import { useAssign } from './useAssign';
 import { SideLabel, StateLabel } from './words';
@@ -74,13 +77,21 @@ function Taken({ sample, projectId }: { sample: Sample; projectId: string }) {
   const can = useRights();
   const names = useNames(projectId);
   const rows = useCursorRows<SampledCase>((at) => loadSampledCases(sample.id, at), [sample.id]);
+  const [asking, setAsking] = useState(false);
   const assign = useAssign(projectId, () => ({ sample_id: sample.id }), rows.reload);
   return (
     <>
       <PageHeader
         title={`Sample of ${plural(sample.count, 'conversation', 'conversations')}`}
         trail={<Link to={address('/samples', projectId)}>Samples of traces</Link>}
-        actions={can('build', projectId) && assign.buttons()}
+        actions={
+          can('build', projectId) && (
+            <>
+              <Button onClick={() => setAsking(true)}>Ask a teacher</Button>
+              {assign.buttons()}
+            </>
+          )
+        }
       >
         Choose what all of them are for. Those that already have another use stay as they are.
       </PageHeader>
@@ -147,6 +158,14 @@ function Taken({ sample, projectId }: { sample: Sample; projectId: string }) {
         rows={rows}
         rowId={(row) => row.case_id}
         onOpenRow={({ trace }) => trace && navigate(address(`/items/${trace.id}`, projectId))}
+      />
+      <RewriteDialog
+        open={asking}
+        projectId={projectId}
+        chosen={{ sample_id: sample.id }}
+        count={sample.count}
+        onClose={() => setAsking(false)}
+        onStarted={(run) => navigate(address(`/rewrites/${run.id}`, projectId))}
       />
     </>
   );

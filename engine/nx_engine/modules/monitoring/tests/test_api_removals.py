@@ -70,6 +70,8 @@ def test_from_a_withdrawn_document_to_the_report(client: TestClient, library: Li
     decided = client.post(f"{URL}/{id}/decide", json={**decision, "lines": [choice]})
     assert decided.status_code == 200, decided.text
     until(lambda: bool(client.get(f"{URL}/{id}").json()["has_rest"]))
+    alerts = client.get("/api/v1/monitoring/alerts").json()
+    assert [(it["kind"], it["removal_id"]) for it in alerts] == [("removal_waits", id)]
     library.cut()
     client.post(f"{URL}/{id}/try-again")
     done = wait(client, id, "done")

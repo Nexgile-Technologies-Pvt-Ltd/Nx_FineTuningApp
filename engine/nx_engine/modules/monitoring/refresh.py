@@ -85,6 +85,7 @@ from nx_engine.contracts.registry import (
     GateSubject,
     Registry,
     Version,
+    trained_version,
 )
 from nx_engine.contracts.security import (
     THE_APP,
@@ -834,7 +835,7 @@ class Refreshes:
     def _spec(self, row: RefreshRow, dataset: DatasetVersion) -> RunSpec:
         """The same choices as for the version it refreshes, with the new rows."""
         version = self._parts.registry.get(row.from_version_id)
-        was = self._parts.training.get_run(version.run_id).spec
+        was = self._parts.training.get_run(self._run_of(version)).spec
         ref = DatasetRef(version_id=dataset.id, digest=dataset.digest or "")
         stages = tuple(
             stage.model_copy(update={"dataset": ref})
@@ -889,13 +890,18 @@ class Refreshes:
         whole = f"{version.name} is a whole model, and a training goes on only from an adapter."
         if not version.is_adapter:
             return None, whole
-        run = self._parts.training.get_run(version.run_id)
+        run_id = self._run_of(version)
+        run = self._parts.training.get_run(run_id)
         if run.spec.adapter.type is AdapterType.NONE:
             return None, whole
-        record = self._parts.training.record(version.run_id)
+        record = self._parts.training.record(run_id)
         if record is None or record.adapter is None:
             return None, f"the result of the training of {version.name} is not there any more."
-        return StartFrom(run_id=version.run_id, adapter_digest=record.adapter.digest), ""
+        return StartFrom(run_id=run_id, adapter_digest=record.adapter.digest), ""
+
+    def _run_of(self, version: Version) -> str:
+        """No run trained a build with fewer bits, so it is the one of its original."""
+        return trained_version(version, self._parts.registry.get).run_id
 
     def _test(self, row: RefreshRow) -> _Outcome:
         """The normal gate. First without the blind part, because a look at it is used up even by
@@ -1235,7 +1241,7 @@ class Refreshes:
                 line.id, "No version is live.", "Release a version. Until then train a new one."
             )
         try:
-            self._parts.training.get_run(version.run_id)
+            self._parts.training.get_run(self._run_of(version))
         except TrainingError:
             return _no_plan(
                 line.id,

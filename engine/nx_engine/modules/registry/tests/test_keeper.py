@@ -126,7 +126,7 @@ def test_a_deletion_that_stopped_in_the_middle_goes_on(
     version = world.add("run-1")
     (item,) = due(keeper, version)
 
-    def refuse(digest: str) -> None:
+    def refuse(digest: str, *, project_id: str | None = None) -> None:
         raise PermissionError("Another program reads the file.")
 
     with monkeypatch.context() as broken:

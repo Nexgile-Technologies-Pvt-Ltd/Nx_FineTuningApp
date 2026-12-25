@@ -88,9 +88,10 @@ def zip_stream(entries: Sequence[Entry], at: datetime) -> Iterator[bytes]:
 class Archive:
     """An export from outside. Nothing in it is trusted before it was compared with the list."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, file: Path | BinaryIO) -> None:
+        """Whoever gives an open file closes it afterwards."""
         try:
-            self._zip = zipfile.ZipFile(path)
+            self._zip = zipfile.ZipFile(file)
         except (zipfile.BadZipFile, OSError, ValueError) as error:
             raise NotAnExportError("This is not a complete ZIP file.") from error
         self._infos = {info.filename: info for info in self._zip.infolist()}
@@ -119,7 +120,7 @@ class Archive:
         try:
             with self._zip.open(info) as stream:
                 return stream.read(MAX_LIST_BYTES)
-        except (zipfile.BadZipFile, EOFError, OSError, RuntimeError) as error:
+        except (zipfile.BadZipFile, EOFError, OSError, RuntimeError, ValueError) as error:
             raise NotAnExportError("The list of the content cannot be read.") from error
 
     def require(self, path: str, size_bytes: int) -> None:
@@ -142,7 +143,14 @@ class Archive:
                         break
                     found.update(block)
                     out.write(block)
-        except (zipfile.BadZipFile, EOFError, RuntimeError, NotImplementedError) as error:
+        # A cipher raises a ValueError for a file that was changed on the disk.
+        except (
+            zipfile.BadZipFile,
+            EOFError,
+            RuntimeError,
+            NotImplementedError,
+            ValueError,
+        ) as error:
             raise NotAnExportError(f"The file “{path}” cannot be read.") from error
         if size != size_bytes or found.hexdigest() != digest:
             raise NotAnExportError(f"The file “{path}” is not the one that was exported.")

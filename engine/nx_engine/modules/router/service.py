@@ -74,6 +74,8 @@ from nx_engine.modules.router.confidence import ConfidenceChecks
 from nx_engine.modules.router.copies import delivery_of
 from nx_engine.modules.router.decision_log import DecisionLog
 from nx_engine.modules.router.hard_stats import TaskHardCases, task_hard_cases
+from nx_engine.modules.router.learned import LearnedModels
+from nx_engine.modules.router.learned_store import LearnedStore
 from nx_engine.modules.router.ledger import LedgerLink
 from nx_engine.modules.router.link import (
     GatewayLink,
@@ -191,6 +193,7 @@ class RouterService:
         self.shadow_store = ShadowStore(parts)
         self.servers = ModelServers(parts, self.targets, self._in_flight)
         self.ledger = LedgerLink(parts)
+        self.learned_store = LearnedStore(parts)
         self.routing = Routing(
             parts,
             self.agents,
@@ -198,6 +201,7 @@ class RouterService:
             self.rollout_store,
             self.shadow_store,
             GatewayBudgets(parts, self.ledger.counted),
+            self.learned_store,
         )
         rollout_watch = RolloutWatch(parts)
         self.rollouts = Rollouts(
@@ -234,6 +238,9 @@ class RouterService:
         self.log_keeper = LogKeeper(parts)
         self.asking = Asking(parts, self.targets, self._ask)
         self.confidence = ConfidenceChecks(parts, self.routing, self.asking)
+        self.learned = LearnedModels(
+            parts, self.learned_store, self.routing, self.targets, changed=self.changed
+        )
         self.replays = Replays(parts, self.routing, ModelResults(parts, self.targets))
         self._stopping = threading.Event()
         self._new_entries = threading.Event()

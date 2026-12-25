@@ -21,8 +21,10 @@ import { CasesCard } from './CasesCard';
 import { FilterBar } from './FilterBar';
 import { filterOf, inWords, withFilter } from './filter';
 import { useNames } from './names';
+import { OpinionLabel } from './opinionWords';
 import { address, NoProject, projectOf } from './project';
 import { type Filter, loadNumbers, loadTraces, type Numbers, type TraceSummary } from './requests';
+import { RewriteDialog } from './RewriteForm';
 import { SampleForm } from './SampleForm';
 import { useAssign } from './useAssign';
 import { Views } from './Views';
@@ -34,7 +36,7 @@ const columns: Array<Column<TraceSummary>> = [
     id: 'question',
     header: 'Question',
     cell: (row) => <span dir="auto">{row.question || 'No text'}</span>,
-    minWidth: 11,
+    minWidth: 9,
     grow: 3,
   },
   {
@@ -43,11 +45,17 @@ const columns: Array<Column<TraceSummary>> = [
     cell: (row) => (
       <span dir="auto">{row.answer || (row.state === 'failed' ? '' : 'Called a tool')}</span>
     ),
-    minWidth: 10,
+    minWidth: 8,
     grow: 3,
   },
   { id: 'state', header: 'State', cell: (row) => <StateLabel state={row.state} />, minWidth: 8 },
   { id: 'side', header: 'Use', cell: (row) => <SideLabel side={row.side} />, minWidth: 8 },
+  {
+    id: 'opinion',
+    header: 'Rating',
+    cell: (row) => row.opinion && <OpinionLabel opinion={row.opinion} />,
+    minWidth: 9,
+  },
   { id: 'at', header: 'When', cell: (row) => formatDateTime(row.at), minWidth: 12 },
 ];
 
@@ -80,6 +88,7 @@ function Traces({ projectId }: { projectId: string }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [round, setRound] = useState(0);
   const [sampling, setSampling] = useState(false);
+  const [asking, setAsking] = useState(false);
   const mayBuild = can('build', projectId);
   const assign = useAssign(
     projectId,
@@ -99,6 +108,7 @@ function Traces({ projectId }: { projectId: string }) {
             <Link to={address('/capture', projectId)}>Choose what is captured</Link>
             <Link to={address('/import', projectId)}>Import a file</Link>
             <Link to={address('/samples', projectId)}>Samples</Link>
+            <Link to={address('/review', projectId)}>Review</Link>
           </>
         }
       >
@@ -132,7 +142,14 @@ function Traces({ projectId }: { projectId: string }) {
           ? {
               selected,
               onSelectedChange: setSelected,
-              selectionActions: assign.buttons('small'),
+              selectionActions: (
+                <>
+                  {assign.buttons('small')}
+                  <Button size="small" onClick={() => setAsking(true)}>
+                    Ask a teacher
+                  </Button>
+                </>
+              ),
             }
           : {})}
         whenEmpty={
@@ -148,6 +165,14 @@ function Traces({ projectId }: { projectId: string }) {
             </EmptyState>
           )
         }
+      />
+      <RewriteDialog
+        open={asking}
+        projectId={projectId}
+        chosen={{ trace_ids: [...selected] }}
+        count={selected.size}
+        onClose={() => setAsking(false)}
+        onStarted={(run) => navigate(address(`/rewrites/${run.id}`, projectId))}
       />
       <Dialog open={sampling} title="Take a sample" onClose={() => setSampling(false)}>
         <SampleForm

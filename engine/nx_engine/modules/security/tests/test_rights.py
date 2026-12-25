@@ -200,11 +200,15 @@ def test_a_program_approves_nothing(behind_the_gate: TeamServer, paths: Paths) -
     server.everywhere("script", *Role)
     server.programs.add("script")
     refused = set()
-    for method, path, _ in needs(paths, written_down()):
+    every = [(method, path) for method, path, _ in needs(paths, written_down())]
+    for method, path in every:
         answer = server.ask("script", method, filled(path))
         if answer.status_code == 403 and "security.person_required" in answer.text:
             refused.add(f"{method} {path}")
-    assert refused == service_accounts.FOR_PEOPLE
+    assert {f"{method} {path}" for method, path in every} >= service_accounts.FOR_PEOPLE
+    app: Any = server.client.app
+    shown = {f"{method} {path}" for method, path, _ in needs(app.openapi()["paths"], {})}
+    assert refused == service_accounts.FOR_PEOPLE & shown, "the others belong to hidden modules"
 
 
 def test_no_new_route_lets_a_program_decide(paths: Paths) -> None:

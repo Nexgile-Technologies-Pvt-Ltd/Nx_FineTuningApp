@@ -66,6 +66,7 @@ export const summary = (id: string, question: string, more: object = {}) => ({
   is_text_only: true,
   case_id: `case-of-${id}`,
   side: 'free',
+  opinion: null,
   ...more,
 });
 
@@ -106,6 +107,7 @@ const ANY = {
   states: [],
   origins: [],
   sides: [],
+  opinions: [],
 };
 export const filter = (more: object = {}) => ({ ...ANY, ...more });
 
@@ -203,5 +205,80 @@ export const imported = (more: object = {}) => ({
   made_at: '2026-11-03T09:00:00Z',
   done_at: '2026-11-03T09:00:02Z',
   job_id: 'job-1',
+  ...more,
+});
+
+export const better = (more: object = {}) => ({
+  id: 'better-1',
+  trace_id: 'trace-1',
+  text: 'SAMPLE: The claim form and the bill.',
+  writer: 'person',
+  written_by: 'Sample Person',
+  made_at: '2026-11-04T09:00:00Z',
+  scores: null,
+  is_worse: false,
+  state: 'waiting',
+  decided_by: null,
+  decided_at: null,
+  reason: null,
+  dataset_version_id: null,
+  dataset_name: null,
+  ...more,
+});
+
+export const opinions = (more: object = {}) => ({
+  opinion: null,
+  decided_by: null,
+  decided_at: null,
+  feedback: [],
+  better_answers: [],
+  ...more,
+});
+
+export const review = (more: object = {}) => ({
+  traces: 0,
+  senders: [],
+  ready: 0,
+  left_in_datasets: [],
+  ...more,
+});
+
+export const rewrite = (more: object = {}) => ({
+  id: 'run-1',
+  project_id: PROJECT,
+  teacher_id: 'teacher-1',
+  judge_id: 'judge-1',
+  wishes: 'SAMPLE: Name the bill.',
+  state: 'done',
+  problem: null,
+  next_step: null,
+  done: 4,
+  total: 4,
+  outcomes: { written: 3, worse: 1, for_testing: 1 },
+  cost_micros: 120_000,
+  currency: 'USD',
+  job_id: 'job-1',
+  made_by: 'Sample Person',
+  made_at: '2026-11-04T09:00:00Z',
+  done_at: '2026-11-04T09:01:00Z',
+  ...more,
+});
+
+export const MODELS = {
+  items: [
+    { id: 'teacher-1', name: 'Sample teacher', sample_data: true },
+    { id: 'judge-1', name: 'Sample judge', sample_data: true },
+  ],
+  next_cursor: null,
+};
+
+export const licence = (more: object = {}) => ({
+  allowed: true,
+  reason: 'SAMPLE: These terms allow it.',
+  note: 'This is not legal advice.',
+  warnings: [],
+  next_step: '',
+  terms_name: 'Sample terms',
+  terms_version: '1',
   ...more,
 });

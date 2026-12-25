@@ -79,6 +79,7 @@ from nx_engine.contracts.registry import (
     VersionOrigin,
     VersionPage,
     VersionStatus,
+    check_build,
     explain_hold,
     explain_refusal,
     why_unusable,
@@ -488,15 +489,21 @@ class RegistryService:
         """The version stays when it cannot be signed now, for example because the secret
         store is locked. Then it cannot be loaded until the user signs it."""
         try:
-            self.signer.sign_own(version.id, reason="Signed after its run.", actor=THE_APP)
+            why = "Signed after its run."
+            if version.origin is VersionOrigin.BUILD:
+                why = "Signed after it was made from a version with a valid signature."
+            self.signer.sign_own(version.id, reason=why, actor=THE_APP)
         except RegistryError as error:
             _log.warning("%s was registered without a signature: %s", version.id, error.code)
 
     def _insert(
         self, session: Session, new: NewVersion, of_line: ModelLine, content: str
     ) -> VersionRow:
+        parent = None
         if new.parent_version_id is not None:
-            _load(session, new.parent_version_id)
+            parent = _version(_load(session, new.parent_version_id))
+        if new.origin is VersionOrigin.BUILD:
+            check_build(new, parent)
         line = _lock_line(session, new.line_id)
         if line is None:
             line = LineRow(line_id=new.line_id, project_id=of_line.project_id, last_number=0)
@@ -573,7 +580,7 @@ class RegistryService:
         missing = []
         for file in row.files:
             try:
-                if not self._files.exists(file.digest):
+                if not self._files.exists(file.digest, project_id=row.project_id):
                     raise FileMissingError(file.digest)
                 self._files.use(
                     file.digest,
@@ -581,6 +588,7 @@ class RegistryService:
                     row.id,
                     label=f"{line_name}, v{row.number}",
                     file_name=file.name,
+                    project_id=row.project_id,
                 )
             except FileMissingError:
                 missing.append(file.name)
@@ -651,6 +659,14 @@ class RegistryService:
             query = query.where(LineRow.project_id == project_id)
         with self._read() as session:
             return session.scalars(query).all()
+
+    def project_of(self, line_id: str) -> str:
+        """The project whose files the versions of this line are."""
+        with self._read() as session:
+            line = session.get(LineRow, line_id)
+            if line is not None:
+                return line.project_id
+        return self._projects.get_line(line_id).project_id
 
     def live(self, line_id: str) -> Version | None:
         with self._read() as session:
@@ -1080,7 +1096,9 @@ class RegistryService:
         before = self.get(version_id)
         if before.health is Health.DELETED:
             return before
-        states = {f.name: self._files.check(f.digest) for f in before.files}
+        states = {
+            f.name: self._files.check(f.digest, project_id=before.project_id) for f in before.files
+        }
         reason = _damage_reason(states)
         with self._session() as session:
             row = _load(session, version_id, lock=True)
@@ -1138,8 +1156,8 @@ class RegistryService:
         self._files.release("registry.version", version_id)
         digests = list(dict.fromkeys(file.digest for file in version.files))
         for digest in digests:
-            if not self._files.users(digest):
-                self._files.delete(digest)
+            if not self._files.users(digest, project_id=version.project_id):
+                self._files.delete(digest, project_id=version.project_id)
         self._publish(
             TOPIC_FILES_DELETED,
             version.as_dict() | {"run_id": version.run_id, "digests": digests},
@@ -1211,7 +1229,7 @@ def check_new_version(new: NewVersion) -> None:
     for field, digest in digests:
         if not _DIGEST.fullmatch(digest):
             raise InvalidVersionError(f"The digest in “{field}” is not a SHA-256 in small letters.")
-    if not new.datasets and new.origin is not VersionOrigin.IMPORT:
+    if not new.datasets and new.origin not in (VersionOrigin.IMPORT, VersionOrigin.BUILD):
         raise InvalidVersionError(
             "The field “datasets” is empty. A run has at least one dataset version."
         )
@@ -1395,13 +1413,15 @@ def _change(row: StatusChangeRow) -> StatusChange:
 
 def _content_digest(new: NewVersion) -> str:
     """What makes two registrations of one run the same."""
-    content = {
+    content: dict[str, object] = {
         "line": new.line_id,
         "base": new.base.digest,
         "method": new.method.value,
         "datasets": sorted((d.dataset_version_id, d.digest, d.role.value) for d in new.datasets),
         "files": sorted((f.name, f.digest) for f in new.files),
     }
+    if new.origin is VersionOrigin.BUILD:  # only these say what is new about it
+        content |= {"original": new.parent_version_id, "settings": dict(new.settings)}
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
