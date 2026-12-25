@@ -20,6 +20,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
+from nx_engine.fakes.traces import FakeTraces
 from nx_engine.modules.monitoring.alerts import Problem
 from nx_engine.modules.monitoring.failures import Finding
 from nx_engine.modules.monitoring.service import the_service
@@ -159,6 +160,7 @@ def test_scoring_is_not_turned_on_when_no_request_is_stored(
 
 
 def test_scoring_is_turned_on_with_a_budget(client: TestClient) -> None:
+    modules.current().provide(Traces, FakeTraces())  # The real one captures nothing at first.
     before = client.get(f"{LINE}/traffic").json()
     assert before["scoring_problem"] == "No budget is set for it."
     assert client.put(f"{LINE}/traffic/sample", json=SAMPLE | {"budget": None}).status_code == 422
