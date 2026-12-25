@@ -29,7 +29,7 @@ h3{font-size:1rem;margin:1.25rem 0 .25rem}
 table{border-collapse:collapse;width:100%;margin:.5rem 0}
 th,td{text-align:start;vertical-align:top;padding:.35rem .75rem .35rem 0;
 border-bottom:1px solid #e2e2de;overflow-wrap:anywhere}
-thead th{overflow-wrap:normal}
+thead th{overflow-wrap:normal}td{white-space:pre-line}
 td.number,th.number{text-align:end;font-variant-numeric:tabular-nums}
 caption{text-align:start;color:#5a5a57;padding-bottom:.25rem}
 .note{border:1px solid #b9b9b3;border-inline-start-width:4px;padding:.5rem .75rem;margin:.75rem 0}
@@ -37,6 +37,7 @@ caption{text-align:start;color:#5a5a57;padding-bottom:.25rem}
 img,svg{max-width:100%;height:auto}figure{margin:1rem 0}
 @media print{body{max-width:none;padding:0}h2,h3{break-after:avoid}tr,figure{break-inside:avoid}}
 """
+NOT_FILLED_IN = "Not filled in"
 _POLICY = "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
 _WORDS = {
     "passed": "Passed",
@@ -109,6 +110,15 @@ def _body(pack: EvidencePack, title: str) -> Iterator[str]:
     if decision.problems:
         yield "<h3>What stood against it</h3>"
         yield bullets(problem.reason for problem in decision.problems)
+
+    yield "<h2>What it is for</h2>"
+    yield facts(
+        ("Purpose", pack.card.purpose or NOT_FILLED_IN),
+        ("Limits", pack.card.limits or NOT_FILLED_IN),
+        ("Owner", pack.card.owner or NOT_FILLED_IN),
+        ("Risk class", pack.card.risk_class or NOT_FILLED_IN),
+    )
+    yield '<p class="quiet">From the model card. A person wrote these four texts.</p>'
 
     yield "<h2>What is missing</h2>"
     if pack.missing:

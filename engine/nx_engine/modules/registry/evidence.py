@@ -48,6 +48,7 @@ from nx_engine.contracts.registry import (
 )
 from nx_engine.core.errors import AppError
 from nx_engine.core.types import ContractModel
+from nx_engine.modules.registry.cards import CardTexts
 from nx_engine.modules.registry.lineage import Lineage
 from nx_engine.modules.registry.models import VersionRow
 from nx_engine.modules.registry.ports import OpenSession
@@ -236,6 +237,8 @@ class EvidencePack(ContractModel):
     sample_data: bool
     """True when a part of the evidence is made up."""
     subject: Subject
+    card: CardTexts
+    """What a person wrote on the model card before this release."""
     decision: DecisionPart
     seen: SeenPart
     tests: TestsPart | None
@@ -260,6 +263,7 @@ class Facts:
     base: BasePart
     teachers: list[TeacherPart]
     gates: list[GateSetting]
+    card: CardTexts = field(default_factory=CardTexts)
     tests: TestsPart | None = None
     cost: CostPart | None = None
     fit: FitPart | None = None
@@ -282,6 +286,7 @@ class Facts:
             clock=CLOCK,
             sample_data=self.sample_data,
             subject=self.subject,
+            card=self.card,
             decision=DecisionPart(
                 id=decision.id,
                 statement=who_decided(decision, self.subject.owner_name),

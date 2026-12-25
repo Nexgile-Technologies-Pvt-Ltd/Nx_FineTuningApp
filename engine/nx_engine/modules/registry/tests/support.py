@@ -61,6 +61,9 @@ class MemoryFiles:
     ) -> None:
         self.uses.append((digest, object_type, object_id, label))
 
+    def release(self, object_type: str, object_id: str) -> None:
+        self.uses = [it for it in self.uses if it[1:3] != (object_type, object_id)]
+
     def put(self, stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
         data = stream.read()
         digest = hashlib.sha256(data).hexdigest()

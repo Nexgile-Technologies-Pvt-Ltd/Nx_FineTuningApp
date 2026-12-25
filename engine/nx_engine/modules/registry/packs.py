@@ -36,6 +36,7 @@ from nx_engine.core.artifacts import FileState
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.registry import crypto
+from nx_engine.modules.registry.cards import CardTexts
 from nx_engine.modules.registry.evidence import CLOCK, ChartPart, Collector
 from nx_engine.modules.registry.evidence_page import (
     evidence_page,
@@ -219,11 +220,12 @@ class Packs:
 
     # Made with the decision
 
-    def witness(self, request: GateRequest) -> StoreRecord:
+    def witness(self, request: GateRequest, texts: CardTexts) -> StoreRecord:
         """Collects the evidence now, and stores the pack together with the decision."""
         version_id = request.subjects[0].id
         collected = self._collector.collect(request)
         collected.charts = self._chart_parts(version_id)
+        collected.card = texts
         seal = self._signer.seal()
 
         def store(session: Session, decision: GateDecision) -> None:

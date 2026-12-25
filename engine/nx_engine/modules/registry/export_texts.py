@@ -37,7 +37,7 @@ def guide(content: ExportList, *, has_base: bool, rank: int | None) -> str:
 def _guide(content: ExportList, has_base: bool, rank: int | None) -> Iterator[str]:
     version = content.version
     kinds = {file.kind for file in content.files}
-    yield f"# {_text(version.line_name)}, v{version.number}"
+    yield f"# {markdown_text(version.line_name)}, v{version.number}"
     yield ""
     yield f"Made on {content.made_at:%Y-%m-%d} with {content.made_with}. Every file has an open"
     yield "format, and nothing here needs that app."
@@ -71,7 +71,7 @@ def _guide(content: ExportList, has_base: bool, rank: int | None) -> Iterator[st
         yield "## What is not in here"
         yield ""
         for item in content.left_out:
-            yield f"- **{_text(item.what)}:** {_text(item.reason)}"
+            yield f"- **{markdown_text(item.what)}:** {markdown_text(item.reason)}"
         yield ""
     yield "## Check the files"
     yield ""
@@ -98,7 +98,7 @@ def _base_note(content: ExportList, has_base: bool) -> Iterator[str]:
         yield f"The base model is [{base.repository}](https://huggingface.co/{base.repository}/tree/{base.revision}),"
         yield f"at the commit `{base.revision}`. It is loaded from there at the first start."
     else:
-        yield f"The base model is {_text(base.name)}. It has no public address that we know. Its"
+        yield f"The base model is {markdown_text(base.name)}. It has no public address that we know. Its"
         yield f"safetensors files together have the digest `{base.digest}`."
     yield ""
 
@@ -171,34 +171,34 @@ def _licences(content: ExportList) -> Iterator[str]:
     base = content.version.base
     yield "# Licences that travel with this model"
     yield ""
-    yield f"The model was made from {_text(base.name)}. The terms of that model also apply to the"
+    yield f"The model was made from {markdown_text(base.name)}. The terms of that model also apply to the"
     yield "adapter and to every model that is made from it. Pass them on together with the files. If"
     yield "you pass on the base model itself, add the text of its licence from the address below."
     yield ""
     if not content.licences:
-        yield f"**The licence of {_text(base.name)} is not known.** Find it out before you use or pass"
+        yield f"**The licence of {markdown_text(base.name)} is not known.** Find it out before you use or pass"
         yield "on anything in here."
         yield ""
     for licence in content.licences:
-        yield f"## {_text(licence.applies_to)}"
+        yield f"## {markdown_text(licence.applies_to)}"
         yield ""
-        yield f"- **Licence:** {_text(licence.name)}, version: {_text(licence.version)}"
+        yield f"- **Licence:** {markdown_text(licence.name)}, version: {markdown_text(licence.version)}"
         yield f"- **Text:** <{licence.url}>, read on {licence.read_on}"
         if licence.summary:
-            yield f"- **Training with its answers:** {_text(licence.summary)}"
+            yield f"- **Training with its answers:** {markdown_text(licence.summary)}"
         for condition in licence.conditions:
-            yield f"- **Condition:** {_text(condition)}"
+            yield f"- **Condition:** {markdown_text(condition)}"
         yield ""
     if content.version.teachers:
         yield "## Models that wrote training data"
         yield ""
         for teacher in content.version.teachers:
             terms = teacher.terms_version or "not known"
-            yield f"- {_text(teacher.name)}, terms: {_text(terms)}"
+            yield f"- {markdown_text(teacher.name)}, terms: {markdown_text(terms)}"
         yield ""
     yield NOT_LEGAL_ADVICE
 
 
-def _text(value: str) -> str:
+def markdown_text(value: str) -> str:
     """Names come from people and from documents. They stay text, on one line."""
     return re.sub(r"([\\`*_\[\]<>|#])", r"\\\1", " ".join(value.split()))

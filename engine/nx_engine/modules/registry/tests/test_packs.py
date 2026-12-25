@@ -34,6 +34,7 @@ from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.registry import SAMPLE_PROJECT_ID, sample_new_version
 from nx_engine.modules.registry import crypto
+from nx_engine.modules.registry.cards import CardKind, CardTexts
 from nx_engine.modules.registry.models import DecisionRow, PackRow
 from nx_engine.modules.registry.packs import (
     CHECK_PAGE,
@@ -194,6 +195,23 @@ def test_the_reason_for_the_rules_in_use_is_in_the_pack(world: World, version: V
     world.evaluation.gates[version.id] = replace(gate, policy_change_reason=why)
     release(world, version)
     assert why in content(world, the_pack(world, version))[1]
+
+
+def test_the_texts_of_the_model_card_are_signed_with_the_release(
+    world: World, version: Version
+) -> None:
+    texts = CardTexts(purpose="Sample: sorts claims.", risk_class="High")
+    world.service.cards.change_texts(CardKind.MODEL, version.id, texts)
+    release(world, version)
+    found, page = content(world, the_pack(world, version))
+    assert found["card"] == {
+        "purpose": "Sample: sorts claims.",
+        "limits": None,
+        "owner": version.owner_name,
+        "risk_class": "High",
+    }
+    assert "Sample: sorts claims." in page
+    assert page.count("Not filled in") == 1
 
 
 def test_a_release_without_a_person_has_a_pack_too(world: World, version: Version) -> None:

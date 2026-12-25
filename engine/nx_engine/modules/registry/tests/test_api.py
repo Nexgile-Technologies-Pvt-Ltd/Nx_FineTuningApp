@@ -10,7 +10,8 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from io import BytesIO
+from io import BytesIO, StringIO
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -571,3 +572,106 @@ def test_a_chart_that_is_no_picture_is_refused(client: TestClient, version: Vers
     chart = {"chart_id": "x", "title": "x", "finding": "x", "png_base64": "", "table_csv": ""}
     refused = client.post(f"{V}/{version.id}/charts", json=chart)
     assert (refused.status_code, refused.json()["code"]) == (422, "registry.invalid_version")
+
+
+# Cards (REG-10)
+
+
+CARDS = "/api/v1/registry"
+
+
+def test_a_card_over_the_routes(client: TestClient, version: Version) -> None:
+    path = f"{V}/{version.id}/card"
+    card = client.get(path).json()
+    assert card["released"] == [] and card["texts_from"] is None
+    body = {"purpose": "Sample: sorts claims.", "risk_class": "High"}
+    changed = client.put(path, json=body)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["texts"] == {**body, "limits": None, "owner": "Sample Owner"}
+    fields = {
+        it["key"]: it for section in changed.json()["now"]["sections"] for it in section["fields"]
+    }
+    assert (fields["limits"]["value"], fields["limits"]["by_person"]) == (None, True)
+    # Nothing but the four texts can be sent, so no number on a card is typed.
+    assert client.put(path, json={**body, "scores": []}).status_code == 422
+
+    for ending, kind in (
+        ("html", "text/html"),
+        ("md", "text/markdown"),
+        ("json", "application/json"),
+    ):
+        file = client.get(f"{path}/file", params={"format": ending})
+        assert file.headers["content-type"].startswith(kind)
+        assert "model-card-sample-claims-triage-v1-" in file.headers["content-disposition"]
+        assert "Sample: sorts claims." in file.text
+    assert client.get(f"{V}/{new_id()}/card").status_code == 404
+    assert client.get(f"{path}/file", params={"decision_id": new_id()}).status_code == 404
+
+
+def test_the_card_of_a_dataset_over_the_routes(client: TestClient, version: Version) -> None:
+    dataset_id = version.datasets[0].dataset_version_id
+    path = f"{CARDS}/datasets/{dataset_id}/card"
+    assert client.get(path).status_code == 200
+    body = {"purpose": "Sample: training.", "owner": "Dana Sample"}
+    assert client.put(path, json=body).json()["texts"]["owner"] == "Dana Sample"
+    file = client.get(f"{path}/file", params={"format": "md"})
+    assert "dataset-card-" in file.headers["content-disposition"]
+    assert "Sample: training." in file.text
+    assert client.get(f"{CARDS}/datasets/{new_id()}/card").status_code == 404
+
+
+def test_the_list_of_all_models_over_the_routes(client: TestClient, version: Version) -> None:
+    assert client.get(f"{CARDS}/inventory").json() == {"rows": [], "not_filled_in": 0}
+    found = client.get(f"{CARDS}/inventory", params={"also_never_live": True}).json()
+    assert [it["version_id"] for it in found["rows"]] == [version.id]
+    assert found["not_filled_in"] == 1
+    file = client.get(f"{CARDS}/inventory/file", params={"also_never_live": True})
+    [line] = csv.DictReader(StringIO(file.content.decode("utf-8-sig")))
+    assert (line["Status"], line["Owner"], line["Last test"]) == (
+        "Candidate",
+        "Sample Owner",
+        "Never tested",
+    )
+    data = client.get(f"{CARDS}/inventory/file", params={"format": "json"}).json()
+    assert (data["format"], data["models"]) == ("nx.model-inventory/v1", [])
+
+
+def test_an_own_template_over_the_routes(client: TestClient, version: Version) -> None:
+    def new(kind: str, name: str, content: bytes) -> dict[str, Any]:
+        body = {
+            "kind": kind,
+            "file_name": name,
+            "content_base64": base64.b64encode(content).decode(),
+        }
+        answer = client.post(f"{CARDS}/card-templates", json=body)
+        assert answer.status_code == 201, answer.text
+        made: dict[str, Any] = answer.json()
+        return made
+
+    model = new("model", "Karte.txt", b"{{ Zweck }}: {{ Risk class }}")
+    assert model["places"] == [
+        {"place": "Zweck", "field": None},
+        {"place": "Risk class", "field": "risk_class"},
+    ]
+    path = f"{CARDS}/card-templates/{model['id']}"
+    matched = client.put(path, json={"places": [{"place": "Zweck", "field": "model_name"}]})
+    assert matched.status_code == 200, matched.text
+    file = client.get(f"{V}/{version.id}/card/file", params={"template_id": model["id"]})
+    assert file.text == "Sample: Claims triage: Not filled in"
+    assert ".txt" in file.headers["content-disposition"]
+
+    columns = new("inventory", "list.csv", b"Owner,Cost centre")
+    query = {"template_id": columns["id"], "also_never_live": True}
+    text = client.get(f"{CARDS}/inventory/file", params=query).content.decode("utf-8-sig")
+    assert text.splitlines() == ["Owner,Cost centre", "Sample Owner,"]
+    # A template of a card does not fit the list.
+    query["template_id"] = model["id"]
+    assert client.get(f"{CARDS}/inventory/file", params=query).status_code == 422
+
+    listed = client.get(f"{CARDS}/card-templates", params={"kind": "model"}).json()
+    assert [it["id"] for it in listed["templates"]] == [model["id"]]
+    assert {"key": "purpose", "label": "Purpose"} in listed["fields"]
+    assert client.delete(path).status_code == 204
+    assert client.put(path, json={"places": []}).status_code == 404
+    wrong = {"kind": "model", "file_name": "a.md", "content_base64": "%%%"}
+    assert client.post(f"{CARDS}/card-templates", json=wrong).status_code == 422

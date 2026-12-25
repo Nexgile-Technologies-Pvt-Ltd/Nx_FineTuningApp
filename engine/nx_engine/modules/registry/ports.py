@@ -86,6 +86,10 @@ class FileStore(Protocol):
         """Keeps a file for as long as this object needs it."""
         ...
 
+    def release(self, object_type: str, object_id: str) -> None:
+        """This object does not need its files any more."""
+        ...
+
 
 class _Later:
     def __init__(self, find: Callable[[], object]) -> None:

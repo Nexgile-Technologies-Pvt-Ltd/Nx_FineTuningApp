@@ -370,3 +370,48 @@ class ChartRow(Base):
     table_csv: Mapped[str]
     attached_by: Mapped[str]
     attached_at: Mapped[datetime]
+
+
+class CardTextRow(Base):
+    """What a person wrote on the card of a model version or of a dataset version. Everything
+    else on a card is read when somebody looks at it."""
+
+    __tablename__ = "registry_card_texts"
+
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    subject_id: Mapped[str] = mapped_column(primary_key=True)
+    purpose: Mapped[str | None]
+    limits: Mapped[str | None]
+    owner: Mapped[str | None]
+    risk_class: Mapped[str | None]
+    changed_by: Mapped[str]
+    changed_at: Mapped[datetime]
+
+
+class CardCopyRow(Base):
+    """The cards as they were at a release. Stored in the same step as the decision, and
+    never changed."""
+
+    __tablename__ = "registry_card_copies"
+
+    decision_id: Mapped[str] = mapped_column(ForeignKey("registry_decisions.id"), primary_key=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
+    content: Mapped[dict[str, Any]] = mapped_column(JSON)
+    made_at: Mapped[datetime]
+
+
+class CardTemplateRow(Base):
+    """A document of the customer with places for the fields of a card."""
+
+    __tablename__ = "registry_card_templates"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    file_name: Mapped[str]
+    format: Mapped[str]
+    digest: Mapped[str]
+    matches: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """Each place of the document, and the key of the field that goes there, or None."""
+    changed_by: Mapped[str]
+    changed_at: Mapped[datetime]
