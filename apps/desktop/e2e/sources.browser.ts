@@ -4,7 +4,7 @@
  * engine/nx_engine/modules/sources/tests/review_server.py starts it. All documents are made up.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -265,4 +265,62 @@ test('several documents at once, and the limit', async ({ page }) => {
   await expect(page.getByAltText('Page 1 of letter.pdf')).toBeVisible();
   await expect(button(page, 'Accept the text')).toHaveCount(0);
   await expect(button(page, 'Correct the text')).toHaveCount(0);
+});
+
+test('many changes at once wait, and are released as one batch', async ({ page }) => {
+  const { request } = page;
+  const place = join(folder, 'shared');
+  const write = (from: number, to: number) => {
+    mkdirSync(place, { recursive: true });
+    for (let at = from; at < to; at++) {
+      writeFileSync(join(place, `note-${at}.txt`), `Made-up note ${at}.`);
+    }
+  };
+  write(0, 3);
+  const project = await post<{ id: string }>(request, '/projects', {
+    name: 'Held back',
+    business_unit: 'Claims',
+    owner_name: 'Sample Person',
+  });
+  const source = await post<{ id: string }>(request, '/sources/connections', {
+    project_id: project.id,
+    name: 'Shared notes',
+    kind: 'local_folder',
+    settings: { folder: place },
+  });
+  const sync = `/sources/connections/${source.id}/syncs`;
+  // The first try asks for the decision of a person about this source.
+  await request.post(`${address}/api/v1${sync}`, { data: {}, headers: { Origin: address } });
+  const gates = `/registry/gates?project_id=${project.id}`;
+  const { items } = (await (await request.get(`${address}/api/v1${gates}`)).json()) as {
+    items: { id: string }[];
+  };
+  const gate = `/registry/gates/${items[0]?.id}`;
+  const { seen } = (await (await request.get(`${address}/api/v1${gate}`)).json()) as {
+    seen: string;
+  };
+  await post(request, `${gate}/decision`, { seen, approve: true, reason: 'A sample' });
+  const ready = async () => (await readyNames(page, project.id)).length;
+  await post(request, sync, {});
+  await expect.poll(ready).toBe(3);
+
+  write(3, 28);
+  await post(request, sync, {});
+  await page.goto(`${address}/#/sources/connections/${source.id}?project=${project.id}`);
+  await expect(page.getByText(/^25 documents of this source are held back/)).toBeVisible();
+  expect(await ready()).toBe(3);
+  await page.getByRole('link', { name: 'Look and decide' }).click();
+  await expect(waiting(page, '25 documents of “Shared notes”')).toBeVisible();
+  await expect(page.getByText('Many changes at once: 25 documents')).toBeVisible();
+
+  await page.getByRole('gridcell', { name: 'note-10.txt' }).click();
+  await expect(page.getByText(/More than 20 documents were new or changed/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await button(page, 'Release all 25 documents of “Shared notes”').click();
+  await page.getByRole('textbox', { name: 'Reason' }).fill('The notes of this year.');
+  await button(page, 'Release all 25 documents').click();
+  await expect(page.getByText('Nothing is held back')).toBeVisible();
+  await expect.poll(ready).toBe(28);
+  await page.getByRole('tab', { name: 'Decided' }).click();
+  await expect(page.getByText('The notes of this year.').first()).toBeVisible();
 });
