@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from nx_engine.contracts.compute import (
     ComputeError,
     InstalledPack,
+    OperatingSystem,
     PackError,
     PackKind,
     PackMissingError,
@@ -161,17 +162,14 @@ class Packs:
 
     def _why_not(self, kind: PackKind) -> tuple[str, str]:
         machine = self._probe().machine
-        system = f"{machine.os.value} on {architecture(machine) or 'an unknown processor'}"
+        name = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}.get(machine.os, "this")
+        system = f"{name} on {architecture(machine) or 'this processor'}"
         if kind is PackKind.TRAINER_MLX:
-            return (
-                "This pack is only for Macs with Apple Silicon.",
-                "Use the pack for NVIDIA GPUs, or a GPU server.",
-            )
+            return "This pack is only for Macs with Apple Silicon.", "Use a GPU server."
         if kind is PackKind.TRAINER:
-            return (
-                f"There is no training software for NVIDIA GPUs for {system}.",
-                "On a Mac, use the pack for Apple Silicon. Otherwise use a GPU server.",
-            )
+            if machine.os is OperatingSystem.MACOS:
+                return "Macs do not work with NVIDIA GPUs.", "Use the pack for Apple Silicon."
+            return f"There is no training software for {system}.", "Use a GPU server."
         return (
             f"This version of the app has no pack of this kind for {system}.",
             "Update the app, or install the pack from a file.",

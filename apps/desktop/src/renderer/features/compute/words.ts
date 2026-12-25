@@ -1,0 +1,92 @@
+/** Words and small sums that both parts of the screen use. */
+import type { Schemas } from '@nexgile/api-client';
+import { formatNumber, type Tone } from '@nexgile/ui';
+
+export type Report = Schemas['ProbeReport'];
+export type Verdict = Schemas['Verdict'];
+export type Gpu = Schemas['Gpu'];
+export type Pack = Schemas['PackStatus'];
+export type PackKind = Pack['kind'];
+
+const GIB = 1024 ** 3;
+
+/** Memory is sold in powers of 1,024: a 24 GB card has 24 × 1,024³ bytes. */
+export function formatMemory(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined) return 'unknown';
+  return `${formatNumber(bytes / GIB, { maximumFractionDigits: 1 })} GB`;
+}
+
+/** Free and total are both shown, because free is what counts. */
+export function freeOf(
+  free: number | null | undefined,
+  total: number | null | undefined,
+  format: (bytes: number | null | undefined) => string = formatMemory,
+): string {
+  if (free == null && total == null) return 'unknown';
+  return `${free == null ? 'unknown' : format(free)} free of ${total == null ? 'unknown' : format(total)}`;
+}
+
+export const METHODS: Record<Verdict['method'], { name: string; note: string }> = {
+  chat: { name: 'Chat', note: 'Talk to a model to test it' },
+  lora: { name: 'Train with LoRA', note: 'Weights in 16 bits' },
+  qlora_8bit: { name: 'Train with QLoRA, 8 bits', note: 'About half the memory' },
+  qlora_4bit: { name: 'Train with QLoRA, 4 bits', note: 'The least memory' },
+  dpo: { name: 'Preference tuning (DPO)', note: 'With weights in 4 bits' },
+};
+
+export const ABILITIES: Record<Verdict['ability'], { tone: Tone; word: string; short: string }> = {
+  runs: { tone: 'good', word: 'Runs', short: 'Runs' },
+  runs_slowly: { tone: 'warn', word: 'Runs slowly', short: 'Slowly' },
+  does_not_run: { tone: 'bad', word: 'Does not run', short: 'No' },
+  unknown: { tone: 'quiet', word: 'Unknown', short: 'Unknown' },
+};
+
+export const SYSTEMS: Record<Report['machine']['os'], string> = {
+  windows: 'Windows',
+  macos: 'macOS',
+  linux: 'Linux',
+  other: 'Other system',
+};
+
+const works = (verdict: Verdict) => verdict.ability === 'runs' || verdict.ability === 'runs_slowly';
+
+function largest(verdicts: readonly Verdict[], fits: (verdict: Verdict) => boolean) {
+  return verdicts
+    .filter((verdict) => works(verdict) && fits(verdict))
+    .sort((a, b) => b.parameters - a.parameters)[0];
+}
+
+export interface Summary {
+  tone: Tone;
+  title: string;
+  text: string;
+}
+
+/** The answer in two sentences, for the top of the screen. */
+export function summarise(report: Report): Summary {
+  const training = largest(report.verdicts, (verdict) => verdict.method !== 'chat');
+  const chat = largest(report.verdicts, (verdict) => verdict.method === 'chat');
+  const chatText = chat
+    ? `You can chat with models up to ${chat.model_size} here.`
+    : 'It has too little memory to chat with a model.';
+  if (training) {
+    return {
+      tone: 'good',
+      title: `This computer can train models up to ${training.model_size}.`,
+      text: `${METHODS[training.method].name} makes the largest size possible. ${chatText}`,
+    };
+  }
+  if (report.verdicts.some((verdict) => verdict.ability === 'unknown')) {
+    return {
+      tone: 'warn',
+      title: 'The app could not find out what this computer can train.',
+      text: `${chatText} The table below says which value is missing.`,
+    };
+  }
+  const gpu = report.machine.gpus.find((item) => item.id === report.chosen_gpu_id);
+  return {
+    tone: 'info',
+    title: 'Training needs another computer.',
+    text: `${gpu?.problem ?? 'This computer has no GPU that can train.'} Everything else works here: prepare data, start training on a GPU server, and look at results. ${chatText}`,
+  };
+}
