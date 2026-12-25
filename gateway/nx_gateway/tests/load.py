@@ -31,7 +31,14 @@ from nx_gateway.timing import percentile
 
 from .conftest import KEY, digest, free_port, request, target
 from .standin import StandIn
+from .test_learned import router_model
 
+#: About 1,500 tokens of text, so that reading and writing it is part of the figure.
+SAME_WORDS = "Sample text for the load test. " * 200
+#: A router model has more to do when every word is another one.
+OTHER_WORDS = " ".join(
+    f"{a}{b}{c}ing" for a in "bdfgklmnprst" for b in "aeiou" for c in "bdfgklmnprst"
+)
 TOKEN = "sample-control-token-for-the-load-test-0123456789"
 
 
@@ -44,13 +51,17 @@ async def serve_model(wait_seconds: float) -> None:
 
 
 async def one_run(
-    client: httpx2.AsyncClient, url: str, requests: int, per_second: float, stream: bool
+    client: httpx2.AsyncClient,
+    url: str,
+    requests: int,
+    per_second: float,
+    stream: bool,
+    text: str = SAME_WORDS,
 ) -> tuple[list[float], int]:
     """Start the requests at a steady rate, whether or not earlier ones have ended."""
     times: list[float] = []
     failed = 0
-    # About 1,500 tokens of text, so that reading and writing it is part of the figure.
-    messages = [{"role": "user", "content": "Sample text for the load test. " * 200}]
+    messages = [{"role": "user", "content": text}]
 
     async def ask() -> None:
         nonlocal failed
@@ -78,11 +89,12 @@ async def compare(options: argparse.Namespace, model_port: int, gateway_port: in
     limits = httpx2.Limits(max_connections=None, max_keepalive_connections=None)
     good = True
     headers = {"authorization": f"Bearer {KEY}", "x-nx-task": "triage"}
+    text = OTHER_WORDS if options.router_model else SAME_WORDS
     async with httpx2.AsyncClient(
         limits=limits, trust_env=False, timeout=60, headers=headers
     ) as client:
         for url in (model, gateway):
-            await one_run(client, url, WARM_UP, 50, False)
+            await one_run(client, url, WARM_UP, 50, False, text)
         for stream in (False, True):
             direct: list[float] = []
             through: list[float] = []
@@ -90,7 +102,7 @@ async def compare(options: argparse.Namespace, model_port: int, gateway_port: in
             for _ in range(options.rounds):
                 for url, times in ((model, direct), (gateway, through)):
                     found, failed = await one_run(
-                        client, url, options.requests // options.rounds, options.rate, stream
+                        client, url, options.requests // options.rounds, options.rate, stream, text
                     )
                     times += found
                     failures += failed
@@ -167,6 +179,9 @@ def main() -> int:
         type=float,
         help="each request gets a shadow, too, whose model waits this long",
     )
+    parser.add_argument(
+        "--router-model", action="store_true", help="a router model reads each question"
+    )
     parser.add_argument("--serve-model", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.serve_model:
@@ -186,6 +201,8 @@ def main() -> int:
         bundle = _bundle(
             port, int(model_port), hard_cases=options.hard_cases, shadow_port=in_shadow
         )
+        if options.router_model:
+            _add_router_model(bundle)
         control.put("/control/settings", json=bundle).raise_for_status()
         wait_until_it_runs(control)
         good = asyncio.run(compare(options, int(model_port), port))
@@ -199,6 +216,10 @@ def main() -> int:
             print(f"In shadow, with a model that waits {options.shadow_ms:g} ms: {dict(counts)}")
             good = good and counts["answered"] > 0
         good = good and sent == logged
+        if options.router_model:
+            read = sum("router_model" in entry["details"] for entry in entries.values())
+            print(f"A router model read {read:,} of the questions")
+            good = good and read == logged
         own = control.get("/control/status").json()
         print(
             f"\nThe gateway's own figure: p50 {own['added_ms_p50']:.1f} ms, "
@@ -222,7 +243,7 @@ def entries_of(control: httpx2.Client) -> dict[str, dict[str, Any]]:
 
 def _bundle(
     port: int, model_port: int, *, hard_cases: bool, shadow_port: int | None
-) -> dict[str, object]:
+) -> dict[str, dict[str, Any]]:
     agent = {
         "id": "agent-1",
         "slug": "claims",
@@ -288,6 +309,21 @@ def _bundle(
         "shadows": shadows,
     }
     return {"settings": settings}
+
+
+def _add_router_model(bundle: dict[str, dict[str, Any]]) -> None:
+    """It chooses between five models, with ten votes for each."""
+    settings, names = bundle["settings"], [f"model-{n}" for n in range(5)]
+    proofs = [{"task": "triage", "evaluation_id": "run"}]
+    model = settings["targets"][0]
+    settings["targets"] += [model | {"id": name, "proofs": proofs} for name in names]
+    settings["policy"] = (settings["policy"] or {"version_id": "policy-1", "number": 1}) | {
+        "tasks": ["triage"],
+        "rules": [{"id": "rule", "name": "Sample", "candidates": names}],
+    }
+    words = dict.fromkeys(OTHER_WORDS.split()[::7], 0.1)
+    known = [{"target_id": name, "version_id": "version-1"} for name in names]
+    settings["learned"] = [router_model(dict.fromkeys(names, words), models=known, votes=10)]
 
 
 if __name__ == "__main__":

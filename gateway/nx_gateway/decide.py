@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from nx_gateway.learned import Chances
 from nx_gateway.settings import (
     LOCAL_REGION,
     Agent,
@@ -24,6 +25,7 @@ from nx_gateway.settings import (
     HardCase,
     HardLimit,
     Key,
+    Learned,
     Match,
     ModelKind,
     Move,
@@ -147,6 +149,27 @@ class Stronger:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Advice:
+    """What the router model says about a question."""
+
+    learned_id: str
+    target_id: str
+    """The model with the lowest expected cost, with that of a wrong answer."""
+    confidence: float
+    """The share of its votes that say the same."""
+    is_familiar: bool
+    decided: bool
+    """False: it was not sure enough, so the rule decided."""
+    chances: Mapping[str, float]
+    """How likely a good answer is, for each model that it could choose."""
+
+    def as_dict(self) -> dict[str, Any]:
+        values = {**asdict(self), "confidence": round(self.confidence, 3)}
+        values["chances"] = {name: round(value, 3) for name, value in self.chances.items()}
+        return values
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
     policy_version_id: str | None
     policy_number: int | None
@@ -172,11 +195,14 @@ class Decision:
     """None for the first request of a conversation."""
     stronger: Stronger | None = None
     """None when no rule for hard cases fits, or when its model is the first one anyway."""
+    advice: Advice | None = None
+    """None when no router model was asked."""
 
     def as_dict(self, book: Book) -> dict[str, Any]:
         """For the log. The names go along, because a model can get another one later."""
         values = asdict(self)
-        del values["details"], values["moving"], values["step"], values["stronger"]
+        for name in ("details", "moving", "step", "stronger", "advice"):
+            del values[name]
         for candidate in values["candidates"]:
             target = book.targets[candidate["target_id"]]
             candidate["target_name"], candidate["kind"] = target.name, target.kind.value
@@ -216,6 +242,7 @@ def decide(
     expensive_later: bool = False,
     bond_for: Callable[[str | None], Bond] | None = None,
     signal: SignalKind | None = None,
+    chances_for: Callable[[Learned], Chances | None] | None = None,
 ) -> Decision:
     """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty.
 
@@ -223,7 +250,8 @@ def decide(
     settings count. ``expensive_later``: the key has used up its limit for the expensive
     models. ``bond_for`` is there from the second request of a conversation on, and
     says which model the conversation is with, for a task. ``signal`` says that this request
-    is a hard case. It never lifts a limit, a test or a budget.
+    is a hard case. It never lifts a limit, a test or a budget. ``chances_for`` lets a router
+    model read the question. It is only called when there is something to choose.
     """
     agent = book.agents[request.agent_id]
     request = _as_set_for(agent, request)
@@ -249,6 +277,11 @@ def decide(
     if rule is not None and rule.last is not None:
         # Behind every other model, also the usual one of the agent.
         candidates.sort(key=lambda c: c.target_id == rule.last)
+    learned, advice = _learned_for(book, rule, task), None
+    if learned is not None and rule is not None:
+        candidates = _without_results_last(book, learned, rule, candidates)
+        if chances_for is not None and (bond is None or bond.ended is not None):
+            candidates, advice = _advised(book, learned, candidates, chances_for)
     candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates, bond)
     first = next((c.target_id for c in candidates if c.verdict is not Verdict.REFUSED), None)
     limit = key.expensive_per_hour if key is not None and expensive_later else None
@@ -284,6 +317,9 @@ def decide(
         if bond is not None and allowed[0].target_id == bond.target_id != first:
             name = book.targets[bond.target_id].name
             reason += f" This conversation is with “{name}” already, so it stays there."
+        if advice is not None and not advice.decided:
+            why = "was not sure" if advice.is_familiar else "does not know such questions"
+            reason += f" The router model {why}, so the rule decided."
         chosen = replace(allowed[0], verdict=Verdict.CHOSEN)
         candidates[candidates.index(allowed[0])] = chosen
     return Decision(
@@ -303,6 +339,7 @@ def decide(
         if bond and allowed
         else None,
         stronger=stronger,
+        advice=advice,
     )
 
 
@@ -589,6 +626,99 @@ def _usual(target: Target, request: Request, task: str | None, limits: _Bounds) 
         reason_code="router.usual_model",
         reason="It is the usual model of this agent.",
     )
+
+
+# A router model
+
+LEARNED = "router.learned"
+
+
+def _learned_for(book: Book, rule: Rule | None, task: str | None) -> Learned | None:
+    """It rests while its task moves in steps, because the steps need their own shares."""
+    if rule is None or any(move.task == task for move in book.settings.moves):
+        return None
+    return next(
+        (one for one in book.settings.learned if one.task == task and rule.id in one.rule_ids),
+        None,
+    )
+
+
+def _has_results(book: Book, learned: Learned) -> dict[str, float]:
+    """The models that it was trained with and that are still the same, with the factor for
+    their cost."""
+    return {
+        model.target_id: model.cost_factor
+        for model in learned.models
+        if model.target_id in book.targets
+        and book.targets[model.target_id].version_id == model.version_id
+    }
+
+
+def _without_results_last(
+    book: Book, learned: Learned, rule: Rule, candidates: list[Candidate]
+) -> list[Candidate]:
+    """A model that joins the rule gets no request before the router model has results of it.
+    It only helps out when all others fail."""
+    known = _has_results(book, learned)
+    allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
+    if not any(c.target_id in known for c in allowed):
+        return candidates
+    is_new = {c.target_id for c in allowed if c.target_id in rule.candidates} - known.keys()
+    reason = "The router model has no test results of it yet, so it comes after all others."
+    return [
+        *(c for c in allowed if c.target_id not in is_new),
+        *(
+            replace(c, reason_code="router.no_results_yet", reason=reason)
+            for c in allowed
+            if c.target_id in is_new
+        ),
+        *(c for c in candidates if c.verdict is Verdict.REFUSED),
+    ]
+
+
+def _advised(
+    book: Book,
+    learned: Learned,
+    candidates: list[Candidate],
+    chances_for: Callable[[Learned], Chances | None],
+) -> tuple[list[Candidate], Advice | None]:
+    """The chosen model first, if the router model is sure of it. All others keep the order of
+    the rule. Only allowed models with a known price can be chosen."""
+    factors = _has_results(book, learned)
+    choice = {
+        c.target_id: factors[c.target_id] * c.cost_picos
+        for c in candidates
+        if c.verdict is not Verdict.REFUSED
+        and c.target_id in factors
+        and c.cost_picos is not None
+        and c.currency in (None, learned.currency)
+    }
+    found = chances_for(learned) if len(choice) > 1 else None
+    if found is None:
+        return candidates, None
+
+    def best(chances: Mapping[str, float]) -> str:
+        return min(choice, key=lambda t: choice[t] + (1 - chances[t]) * learned.wrong_picos)
+
+    means = {t: sum(found.of[t]) / learned.votes for t in choice}
+    chosen = best(means)
+    votes = [best({t: found.of[t][n] for t in choice}) for n in range(learned.votes)]
+    confidence = votes.count(chosen) / learned.votes
+    decided = found.is_familiar and confidence >= learned.least_confidence
+    advice = Advice(
+        learned_id=learned.id,
+        target_id=chosen,
+        confidence=confidence,
+        is_familiar=found.is_familiar,
+        decided=decided,
+        chances=means,
+    )
+    if not decided:
+        return candidates, advice
+    reason = "The router model expects the best answer for its price from it."
+    first = next(c for c in candidates if c.target_id == chosen)
+    others = [c for c in candidates if c is not first]
+    return [replace(first, reason_code=LEARNED, reason=reason), *others], advice
 
 
 # Conversations
@@ -1009,4 +1139,6 @@ def _summary(
         return f"“{name}” is the usual model of this agent, and {why}."
     also = f" {len(fitting) - 1} more fit." if len(fitting) > 1 else ""
     assert rule is not None
+    if first.reason_code == LEARNED:
+        return f"The router model chose “{name}” from the rule “{rule.name}”.{also} {first.reason}"
     return f"The rule “{rule.name}” decided for “{name}”.{also} {first.reason}"

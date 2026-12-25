@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from nx_gateway.familiar import LEAST_WORDS, MOST_WORDS_READ, unknown_share, words_of
+from nx_gateway.familiar import LEAST_WORDS, MOST_WORDS_READ, hashes_of, unknown_share, words_of
 from nx_gateway.settings import Check, Familiar, HardCase
 
 
@@ -48,6 +48,13 @@ def is_new_question(messages: object) -> bool:
 
 def unlike_training(profile: Familiar, question: str) -> Signal | None:
     words = words_of(question)
+    return unlike_known(profile, words, hashes_of(words))
+
+
+def unlike_known(
+    profile: Familiar, words: Sequence[str], hashes: Mapping[str, int]
+) -> Signal | None:
+    """The same for a question whose words were read already."""
     if len(words) < LEAST_WORDS:
         return None
     if len(words) > profile.most_words and profile.most_words < MOST_WORDS_READ:
@@ -57,7 +64,7 @@ def unlike_training(profile: Familiar, question: str) -> Signal | None:
             value=len(words),
             limit=profile.most_words,
         )
-    share = unknown_share(profile, words)
+    share = unknown_share(profile, words, hashes)
     if share <= profile.most_unknown:
         return None
     return Signal(

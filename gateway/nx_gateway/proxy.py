@@ -53,6 +53,7 @@ from nx_gateway.fallback import (
 )
 from nx_gateway.familiar import last_question
 from nx_gateway.ids import new_id
+from nx_gateway.learned import Chances, chances_for
 from nx_gateway.limits import Admission, too_many_expensive
 from nx_gateway.log import Entry, Result
 from nx_gateway.repeats import SharedAnswer
@@ -61,6 +62,7 @@ from nx_gateway.settings import (
     Agent,
     HardCase,
     Key,
+    Learned,
     Limits,
     Policy,
     Settings,
@@ -123,6 +125,20 @@ def caller_of(scope: Message) -> str:
     """The address of the computer that asks."""
     client = scope.get("client")
     return str(client[0]) if client else ""
+
+
+def _chances(learned: Learned, payload: dict[str, Any]) -> Chances | None:
+    """What the router model says about the question. When it cannot be read, the rule decides,
+    because only the rules hold the limits."""
+    question = last_question(payload.get("messages"))
+    if not question.strip():
+        return None
+    try:
+        return chances_for(learned, question)
+    except Exception as error:
+        # Its message could hold text.
+        logger.error("A router model could not read a question: %s", type(error).__name__)
+        return None
 
 
 def _known_by(task: str, request: Request, key: Key) -> str:
@@ -398,6 +414,14 @@ class Exchange:
 
         self._request = request
 
+        read: dict[str, Chances | None] = {}
+
+        def chances(learned: Learned) -> Chances | None:
+            """The question stays the same, however often somebody decides about it."""
+            if learned.id not in read:
+                read[learned.id] = _chances(learned, payload)
+            return read[learned.id]
+
         def choose(signal: Signal | None, counted_tokens: int | None = None) -> Decision:
             asked = request
             if counted_tokens is not None:
@@ -410,6 +434,7 @@ class Exchange:
                 expensive_later=self.runtime.limits.wait_for_expensive(key) > 0,
                 bond_for=self._talk.bond_for if self._talk is not None else None,
                 signal=signal.kind if signal is not None else None,
+                chances_for=chances,
             )
 
         self._choose = choose
@@ -441,9 +466,12 @@ class Exchange:
         }
         if decision.task is not None:
             self.entry.details["task_known_by"] = _known_by(decision.task, request, key)
+        if decision.advice is not None:
+            self.entry.details["router_model"] = decision.advice.as_dict()
         self._signal = signal
         self._note_hard_case(decision, signal)
-        if decision.stronger is not None and is_new_question(payload.get("messages")):
+        words_decide = decision.stronger is not None or decision.advice is not None
+        if words_decide and is_new_question(payload.get("messages")):
             self._question = (last_question(payload["messages"]), decision.task)
         if not decision.candidates:
             raise GatewayError(
@@ -553,6 +581,10 @@ class Exchange:
         """Only now, because the caller has the answer already and does not wait for it."""
         hard = self.entry.details.get("hard_case") or {}
         raised = "signal" in hard and not self._sign_is_old
+        advice = self._decision.advice if self._decision is not None else None
+        if advice is not None and advice.decided:
+            # Words can also make a router model choose an expensive model.
+            raised = raised or advice.target_id in self.runtime.settings.expensive
         answered = self.entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
         if self._question is None or self.entry.is_test or not (raised or answered):
             return
