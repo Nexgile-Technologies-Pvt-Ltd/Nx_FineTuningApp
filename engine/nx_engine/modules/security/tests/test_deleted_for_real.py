@@ -179,7 +179,7 @@ def test_checkpoints_and_model_files_are_gone_too(place: Place) -> None:
     assert "file of the kind sample" in there, "the weights of the model"
     gone = everything_goes(place)
     assert (gone[DataKind.CHECKPOINT], gone[DataKind.WEIGHTS]) == (run, version)
-    assert set(gone) == {it.value for it in EVERYTHING} - {DataKind.TRACE}
+    assert set(gone) == {DataKind.DOCUMENT, DataKind.DATASET, DataKind.CHECKPOINT, DataKind.WEIGHTS}
     assert where_is(WORD) == set()
 
 
@@ -188,8 +188,10 @@ def test_requests_to_an_agent_are_gone_too(place: Place, monkeypatch: pytest.Mon
     if not hasattr(curation, "clean_texts"):  # it comes with #10, and without it no request is kept
         monkeypatch.setattr(curation, "clean_texts", _nothing_to_clean, raising=False)
     a_request(place)
-    assert any(it.startswith("traces_") for it in where_is(WORD))
-    assert DataKind.TRACE in everything_goes(place)
+    a_decision_of_the_router(place)
+    there = where_is(WORD)
+    assert "router_decisions.task" in there and any(it.startswith("traces_") for it in there)
+    assert {DataKind.TRACE, DataKind.LOG} <= set(everything_goes(place))
     assert where_is(WORD) == set()
 
 
@@ -199,6 +201,7 @@ EVERYTHING = (
     DataKind.CHECKPOINT,
     DataKind.WEIGHTS,
     DataKind.TRACE,
+    DataKind.LOG,
 )
 
 
@@ -206,8 +209,8 @@ def everything_goes(place: Place) -> dict[str, str]:
     """One round after the time of every kind. Says what was deleted without a rest."""
     retention = place.security.retention
     for kind in EVERYTHING:
-        retention.set_limit(kind, place.project, 30, is_law=False, why="Rule 7 of our policy")
-    place.later(days=32)
+        retention.set_limit(kind, place.project, 90, is_law=False, why="Rule 7 of our policy")
+    place.later(days=130)  # the router deletes a whole month when its last day is too old
     items = retention.items(str(retention.run()))
     assert [(it.name, it.problem, it.left) for it in items if it.problem or it.left] == []
     return {it.kind: it.id for it in items if it.state == "deleted"}
@@ -259,8 +262,6 @@ def a_run_that_ended(place: Place) -> str:
 def a_request(place: Place) -> None:
     """Somebody asks an agent, and the app keeps the question and the answer."""
     body: dict[str, Any] = {"project_id": place.project, "name": "Service desk"}
-    if db.current().file is None:
-        pytest.skip("not run: `router` does not start on PostgreSQL yet (#19)")
     agent = place.ask("POST", "router/agents", 201, json=body)["agent"]["id"]
     body = {"is_on": True, "needs_yes": False, "keep_days": 90, "local_only": True}
     body["reason"] = "Everybody agreed in the contract."
@@ -279,6 +280,19 @@ def a_request(place: Place) -> None:
     traces = registry.get(Traces)
     traces.take(Delivery(requests=[request]))
     assert traces.counts().stored == 1, traces.counts()
+
+
+def a_decision_of_the_router(place: Place) -> None:
+    """One line of its log. The costs of it are in the ledger already, or the router would wait for them."""
+    filler = Filler(place.project)
+    row = filler.row("router_decisions") | {"at": datetime.now(UTC), "task": WORD}
+    done = {"ledger_position": row["position"]}
+    gateway = TABLES["router_gateway"]
+    with db.session() as session:
+        if not session.execute(sa.update(gateway).values(**done)).rowcount:  # type: ignore[attr-defined]
+            values = filler.row("router_gateway") | {"id": 1} | done
+            session.execute(sa.insert(gateway).values(**values))
+        session.execute(sa.insert(TABLES["router_decisions"]).values(**row))
 
 
 def test_no_route_deletes_what_is_under_a_hold(place: Place) -> None:
