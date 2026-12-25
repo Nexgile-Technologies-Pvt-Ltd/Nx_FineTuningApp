@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey, Index
+from sqlalchemy import JSON, ForeignKey, Index, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from . import db
@@ -37,6 +37,20 @@ class ServerRow(Base):
     """What the last test of a backup found. The next backup writes these pieces again."""
     latest_time: Mapped[datetime | None]
     """The latest time that this server has known. An earlier one means that the clock is wrong (E02.4)."""
+
+
+class StepRow(Base):
+    """What each step of a migration of a team server did (E02.5, `steps.py`). Empty in the desktop app."""
+
+    __tablename__ = "core_steps"
+    __table_args__ = (
+        {"info": {"projects": "shared: names of tables, and nothing from any project"}},
+    )
+
+    revision: Mapped[str] = mapped_column(primary_key=True)
+    module: Mapped[str]
+    breaks: Mapped[str] = mapped_column(Text)
+    """What the version before cannot live with. Empty: it can go on."""
 
 
 class FileRow(Base):

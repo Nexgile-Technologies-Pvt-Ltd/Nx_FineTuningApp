@@ -32,12 +32,13 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
@@ -357,21 +358,27 @@ class Database:
     # --- Tables ---
 
     def pending(self, modules: Iterable[ModuleInfo]) -> list[ModuleInfo]:
-        """Return the modules whose tables are not at the newest version. Raises `WorkspaceTooNewError`."""
-        with self._explained(), self.engine.connect() as connection:
-            versions = {
-                name.removeprefix(VERSION_TABLE): set(
-                    connection.scalars(sa.text(f'SELECT version_num FROM "{name}"'))  # noqa: S608
-                )
-                for name in sa.inspect(connection).get_table_names()
-                if name.startswith(VERSION_TABLE)
-            }
-        refuse_newer(versions)
-        waiting = []
-        wanted = {CORE.name, *(module.name for module in modules)}
+        """Return the modules whose tables are older than this version of the app. Raises `WorkspaceTooNewError`.
+
+        A team server can also use the tables of a newer version, as long as that one only added things.
+        """
         known = {module.name: module for module in (CORE, *all_modules())}
+        newer: dict[str, str] = {}
+        with self._explained(), self.engine.connect() as connection:
+            versions = _versions(connection)
+            if self.file is None:
+                from . import steps
+
+                ours = {name: _revisions(module) for name, module in known.items()}
+                newer = steps.that_break(versions, ours, connection)
+        for name, why in newer.items():
+            if why:
+                raise ServerTooNewError(name, why)
+        refuse_newer({name: found for name, found in versions.items() if name not in newer})
+        waiting = []
+        wanted = {CORE.name, *(module.name for module in modules)} - newer.keys()
         for name, module in known.items():
-            if name in wanted and versions.get(name, set()) != _newest(module):
+            if name in wanted and versions.get(name, set()) != newest_steps(module):
                 waiting.append(module)
         return waiting
 
@@ -383,9 +390,19 @@ class Database:
                     _migrate(module, connection)
 
     def migrate_together(self, modules: Iterable[ModuleInfo], connection: sa.Connection) -> None:
-        """Do the same in the transaction of this connection. PostgreSQL then takes all of it back when one fails."""
-        for module in (CORE, *modules):
-            _migrate(module, connection)
+        """Do the same in the transaction of this connection, for a team server.
+
+        PostgreSQL takes all of it back when one step fails. What each step did is noted for the version before.
+        """
+        from . import steps
+
+        versions = _versions(connection)
+        with steps.watched(connection) as (done, on_step):
+            for module in (CORE, *modules):
+                # What a newer version has added stays, see `pending`.
+                if versions.get(module.name, set()) <= _revisions(module):
+                    _migrate(module, connection, on_step)
+        steps.remember(done, connection)
 
     def close(self) -> None:
         """Close every connection. SQLite then folds the write-ahead log into the database."""
@@ -405,6 +422,19 @@ class WorkspaceTooNewError(ConflictError):
         )
 
 
+class ServerTooNewError(WorkspaceTooNewError):
+    """A newer version has changed the database of a team server so that this one cannot work with it (E02.5)."""
+
+    title = "The database needs a newer version of the server"
+
+    def __init__(self, part: str, change: str) -> None:
+        AppError.__init__(
+            self,
+            f"A newer version of the server has changed the tables of the part “{part}”: {change}",
+            next_step="Install the newer version again, or restore the last backup from before the upgrade.",
+        )
+
+
 def refuse_newer(versions: Mapping[str, set[str]]) -> None:
     """Raise `WorkspaceTooNewError` when a newer app made these tables. `versions` has the revisions by module."""
     known = {module.name: module for module in (CORE, *all_modules())}
@@ -420,9 +450,26 @@ def make_tables(versions: Mapping[str, Iterable[str]], connection: sa.Connection
             command.upgrade(alembic_config(module, connection), revision)
 
 
-def _migrate(module: ModuleInfo, connection: sa.Connection) -> None:
+def _versions(connection: sa.Connection) -> dict[str, set[str]]:
+    """The revisions of the tables in this database, by module."""
+    return {
+        name.removeprefix(VERSION_TABLE): set(
+            connection.scalars(sa.text(f'SELECT version_num FROM "{name}"'))  # noqa: S608
+        )
+        for name in sa.inspect(connection).get_table_names()
+        if name.startswith(VERSION_TABLE)
+    }
+
+
+def _migrate(
+    module: ModuleInfo,
+    connection: sa.Connection,
+    on_step: Callable[[str, str], None] | None = None,
+) -> None:
     if any(module.migrations.glob("*.py")):
-        command.upgrade(alembic_config(module, connection), "head")
+        config = alembic_config(module, connection)
+        config.attributes["on_step"] = on_step
+        command.upgrade(config, "head")
 
 
 def _revisions(module: ModuleInfo) -> set[str]:
@@ -432,7 +479,8 @@ def _revisions(module: ModuleInfo) -> set[str]:
     return {script.revision for script in scripts.walk_revisions()}
 
 
-def _newest(module: ModuleInfo) -> set[str]:
+def newest_steps(module: ModuleInfo) -> set[str]:
+    """The last step of the migrations of a module, or nothing when it has no tables."""
     if not any(module.migrations.glob("*.py")):
         return set()
     return set(ScriptDirectory.from_config(alembic_config(module)).get_heads())
@@ -519,6 +567,16 @@ def read_session() -> Iterator[Session]:
 def after_commit(action: Callable[[], None]) -> None:
     """Do something once the current `session()` block is saved. See `Database.after_commit`."""
     current().after_commit(action)
+
+
+def insert(table: Any) -> sqlite.Insert:
+    """An `INSERT` that also has `on_conflict_do_nothing()` and `on_conflict_do_update()`, for the open database.
+
+    SQLAlchemy keeps one for each kind of database, and the one for SQLite fails on a team server.
+    """
+    if current().engine.dialect.name == "postgresql":
+        return cast("sqlite.Insert", postgresql.insert(table))  # Both take the same arguments.
+    return sqlite.insert(table)
 
 
 # --- Lists ----------------------------------------------------------------------------------------------

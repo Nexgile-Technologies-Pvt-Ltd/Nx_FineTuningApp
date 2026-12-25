@@ -267,7 +267,7 @@ def test_a_failed_migration_changes_nothing(
 def _later_version(module: ModuleInfo, folder: Path, step: str) -> ModuleInfo:
     versions = folder / module.name / "migrations"
     shutil.copytree(module.migrations, versions, ignore=shutil.ignore_patterns("__pycache__"))
-    [newest] = db._newest(module)
+    [newest] = db.newest_steps(module)
     (versions / f"{module.name}_9999_step.py").write_text(
         f"from alembic import op\nrevision = '{module.name}_9999'\ndown_revision = {newest!r}\n"
         f"branch_labels = None\ndepends_on = None\ndef upgrade():\n    {step}\n"
