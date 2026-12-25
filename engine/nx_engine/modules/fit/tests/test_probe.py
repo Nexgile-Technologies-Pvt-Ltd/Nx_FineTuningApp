@@ -491,15 +491,14 @@ def test_a_row_that_left_a_draft_is_shown_without_its_text(probing: Probing) -> 
 def test_the_rows_come_in_pages(probing: Probing) -> None:
     version = probing.dataset(*many(30))
     found = probing.start(version, answers=2)
-    seen, after = [], -1
+    seen: list[str] = []
+    query: dict[str, Any] = {"limit": 12}
     while True:
-        page = probing.client.get(
-            f"{URL}/probes/{found['id']}/rows", params={"after": after, "limit": 12}
-        ).json()
+        page = probing.client.get(f"{URL}/probes/{found['id']}/rows", params=query).json()
         seen += [one["row_id"] for one in page["items"]]
-        if page["next_after"] is None:
+        if page["next_cursor"] is None:
             break
-        after = page["next_after"]
+        query["cursor"] = page["next_cursor"]
     assert len(seen) == len(set(seen)) == 30
 
 

@@ -19,6 +19,7 @@ import { ago } from './days';
 import { EstimateTab } from './estimate/EstimateTab';
 import { OptionsTab } from './options/OptionsTab';
 import { Overrides, OverruleButton } from './Overrides';
+import { FactsTab } from './probe/FactsTab';
 import { AnswerTab } from './verdict/AnswerTab';
 import { NextStep } from './verdict/NextStep';
 import { SaveVerdict } from './verdict/SaveVerdict';
@@ -47,6 +48,7 @@ const PARTS: ReadonlyArray<Tab<Part>> = [
   { id: 'answer', label: 'Answer' },
   { id: 'options', label: 'Cheaper options' },
   { id: 'cost', label: 'Cost and payback' },
+  { id: 'facts', label: 'What the model knows' },
   { id: 'watch', label: 'Baseline and changes' },
 ];
 
@@ -116,6 +118,8 @@ function FitOfLine({ line, projectId }: { line: Line; projectId: string }) {
                 <OptionsTab line={line} onChanged={changed} />
               ) : part === 'cost' ? (
                 <EstimateTab line={line} onSaved={changed} />
+              ) : part === 'facts' ? (
+                <FactsTab line={line} projectId={projectId} onOpenPart={lead} onChanged={changed} />
               ) : part === 'watch' ? (
                 <WatchTab line={line} projectId={projectId} onChanged={changed} />
               ) : (

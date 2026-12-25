@@ -86,7 +86,7 @@ export const QUESTIONS: ReadonlyArray<Question> = [
   },
 ];
 
-export type Part = 'answer' | 'options' | 'cost' | 'watch';
+export type Part = 'answer' | 'options' | 'cost' | 'facts' | 'watch';
 
 /** Where a next step leads: a part of this screen, or a screen of another module. */
 export type Place = { label: string } & ({ part: Part } | { path: string; route?: string });

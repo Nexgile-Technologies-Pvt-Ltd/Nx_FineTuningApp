@@ -283,7 +283,8 @@
             "reason": "Its terms say no."
           },
           "tuned": null,
-          "models": null
+          "models": null,
+          "new_facts": null
         },
         "limits": {
           "usable_examples": 100,
@@ -583,7 +584,8 @@
             "reason": "Its terms say no."
           },
           "tuned": null,
-          "models": null
+          "models": null,
+          "new_facts": null
         },
         "limits": {
           "usable_examples": 100,
@@ -883,7 +885,8 @@
             "reason": "Its terms say no."
           },
           "tuned": null,
-          "models": null
+          "models": null,
+          "new_facts": null
         },
         "limits": {
           "usable_examples": 100,
@@ -1189,7 +1192,8 @@
             "reason": "Its terms say no."
           },
           "tuned": null,
-          "models": null
+          "models": null,
+          "new_facts": null
         },
         "limits": {
           "usable_examples": 100,
@@ -1491,7 +1495,8 @@
             "reason": "Its terms say no."
           },
           "tuned": null,
-          "models": null
+          "models": null,
+          "new_facts": null
         },
         "limits": {
           "usable_examples": 100,
@@ -1791,7 +1796,8 @@
             "reason": "Its terms say no."
           },
           "tuned": null,
-          "models": null
+          "models": null,
+          "new_facts": null
         },
         "limits": {
           "usable_examples": 100,
@@ -2100,7 +2106,8 @@
             "reason": "Its terms say no."
           },
           "tuned": null,
-          "models": null
+          "models": null,
+          "new_facts": null
         },
         "limits": {
           "usable_examples": 100,

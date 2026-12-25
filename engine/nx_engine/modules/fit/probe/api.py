@@ -11,7 +11,7 @@ from nx_engine.contracts import pricing
 from nx_engine.contracts.datasets import VersionState
 from nx_engine.contracts.fit import Fit
 from nx_engine.core import registry
-from nx_engine.core.types import ContractModel, Id, Money, UtcDatetime
+from nx_engine.core.types import ContractModel, Id, Money, Page, UtcDatetime
 
 from ..service import FitService
 from .groups import FitFactGroup, FitFactResult, FitProbeAnswer
@@ -296,21 +296,19 @@ class FitProbeRow(ContractModel):
     answers: list[FitProbeRowAnswer]
 
 
-class FitProbeRows(ContractModel):
-    items: list[FitProbeRow]
-    next_after: int | None = Field(description="Give it as `after` for the next page.")
-
-
 @router.get("/probes/{probe_id}/rows")
 def list_probe_rows(
     probe_id: Id,
     group: FitFactGroup | None = None,
-    after: Annotated[int, Query(ge=-1)] = -1,
+    cursor: Annotated[int, Query(ge=0)] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = _PAGE,
-) -> FitProbeRows:
+) -> Page[FitProbeRow]:
     """Return the rows of one group or of all groups, with what the base model said."""
-    rows, next_after = _fit().probes.rows(probe_id, group, after=after, limit=limit)
-    return FitProbeRows(items=[_row(one) for one in rows], next_after=next_after)
+    start = -1 if cursor is None else cursor
+    rows, last = _fit().probes.rows(probe_id, group, after=start, limit=limit)
+    return Page[FitProbeRow](
+        items=[_row(one) for one in rows], next_cursor=None if last is None else str(last)
+    )
 
 
 def _row(one: AskedRow) -> FitProbeRow:
