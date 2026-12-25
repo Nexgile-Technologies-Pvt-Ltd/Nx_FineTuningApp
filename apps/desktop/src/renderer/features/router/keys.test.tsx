@@ -83,6 +83,7 @@ function agentWith(...keys: Key[]): Agent {
     data_class: null,
     region: null,
     user_group: null,
+    speaks_for: null,
     keys,
   };
 }

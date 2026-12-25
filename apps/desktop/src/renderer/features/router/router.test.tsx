@@ -75,6 +75,7 @@ const agent: Agent = {
   data_class: null,
   region: null,
   user_group: null,
+  speaks_for: null,
   keys: [],
 };
 const key = {
@@ -213,6 +214,32 @@ it('adds an agent, opens it, and shows a new key once', async () => {
   });
   fireEvent.click(screen.getByRole('button', { name: 'I have stored it' }));
   expect(screen.queryByText('nx-sample-key-wxyz')).toBeNull();
+});
+
+it('makes an agent a gateway, and says what it has to send', async () => {
+  const front: Agent = { ...agent, speaks_for: 'all' };
+  const agents = [agent];
+  const request = playEngine({
+    'GET /gateway': () => [200, running],
+    'GET /agents': () => [200, agents],
+    'GET /agents/a1/key-use': () => [200, []],
+    'GET /choices': () => [200, [choice]],
+    'GET /policy': () => [200, { active: { version: { policy } } }],
+    'PUT /agents/a1': () => {
+      agents[0] = front;
+      return [200, front];
+    },
+  });
+  open(AgentsScreen);
+  fireEvent.click(await screen.findByText('Sample: Claims agent'));
+  const field = await screen.findByLabelText('What this is');
+  expect(screen.queryByText(/^x-nx-signature/)).toBeNull();
+  fireEvent.change(field, { target: { value: 'all' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('This is a gateway. It names the agent of each request.');
+  screen.getByText(/^x-nx-signature/);
+  const sent = request.mock.calls.find(([call]) => call.method === 'PUT')?.[0].body;
+  expect(JSON.parse(sent ?? '{}')).toMatchObject({ speaks_for: 'all' });
 });
 
 it('says why no agent can be added without a project', async () => {

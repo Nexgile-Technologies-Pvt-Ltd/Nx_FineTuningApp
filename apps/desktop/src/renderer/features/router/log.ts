@@ -43,6 +43,11 @@ const ERRORS: Record<string, string> = {
   'router.request_too_slow': 'The request did not arrive in time.',
   'router.time_limit': 'The time for the whole request was over.',
   'router.time_limit_not_valid': 'The request named a time limit that is not a number.',
+  'router.agent_unknown': 'The gateway in front named an agent that it may not speak for.',
+  'router.agent_is_no_gateway': 'The agent named another agent, but it is no gateway.',
+  'router.signature_missing': 'The gateway in front named an agent without a signature.',
+  'router.signature_refused': 'The signature of the gateway in front did not fit.',
+  'router.signature_too_old': 'The clock of the gateway in front was too far away.',
   'router.budget_reached': 'A budget did not allow a request that costs money.',
   'router.request_above_token_limit':
     'The request alone was larger than the token limit of the key.',
@@ -65,6 +70,7 @@ export function timeWords(ms: number | null): string {
 
 /** The parts of a decision that come from the request. Texts are never among them. */
 export const DETAILS: Record<string, string> = {
+  passed_on_by: 'Passed on by',
   data_class: 'Data class',
   region: 'Region',
   user_group: 'User group',

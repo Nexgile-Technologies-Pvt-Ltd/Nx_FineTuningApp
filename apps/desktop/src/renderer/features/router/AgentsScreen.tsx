@@ -11,6 +11,7 @@ import {
   Form,
   KeyValueList,
   Load,
+  Notice,
   SelectField,
   SidePanel,
   StatusLabel,
@@ -26,7 +27,7 @@ import { GatewayCard } from './GatewayCard';
 import { KeysCard } from './KeysCard';
 import { EMPTY_POLICY } from './policy';
 import { projectOf, RouterFrame } from './RouterFrame';
-import type { Agent } from './words';
+import type { Agent, SpeaksFor } from './words';
 
 export function AgentsScreen(props: ScreenProps) {
   const projectId = projectOf(props);
@@ -169,6 +170,7 @@ function AgentForm(props: {
       data_class: agent?.data_class ?? '',
       region: agent?.region ?? '',
       user_group: agent?.user_group ?? '',
+      speaks_for: (agent?.speaks_for ?? '') as SpeaksFor | '',
     },
     validate: (values) => ({
       name: values.name.trim() ? null : 'Enter a name.',
@@ -181,6 +183,7 @@ function AgentForm(props: {
         data_class: values.data_class || null,
         region: values.region || null,
         user_group: values.user_group || null,
+        speaks_for: values.speaks_for || null,
       };
       const saved = agent
         ? engine.PUT('/api/v1/router/agents/{agent_id}', {
@@ -234,9 +237,45 @@ function AgentForm(props: {
             known={known.user_groups}
             {...form.field('user_group')}
           />
+          <SelectField<SpeaksFor | ''>
+            label="What this is"
+            hint="A gateway that you already have, such as LiteLLM or Kong, can pass on the requests of your agents."
+            options={[
+              { value: '', label: 'An agent' },
+              { value: 'project', label: 'A gateway for the agents of this project' },
+              { value: 'all', label: 'A gateway for the agents of all projects' },
+            ]}
+            {...form.field('speaks_for')}
+          />
         </Form>
       )}
     </Load>
+  );
+}
+
+/** What the customer's own gateway has to send with each request. */
+function GatewaySetup({ agent }: { agent: Agent }) {
+  return (
+    <Notice tone="info" title="This is a gateway. It names the agent of each request.">
+      <p>
+        Set the address above as the address of an OpenAI-compatible service, with a key from below.
+        With each request, the gateway sends these headers:
+      </p>
+      <CodeView
+        label="Headers"
+        text={[
+          'x-nx-agent: LAST PART OF THE ADDRESS OF THE AGENT, BEFORE /v1',
+          'x-nx-task: NAME OF THE TASK, OR LEAVE IT OUT',
+          'x-nx-signature: t=UNIX TIME IN SECONDS,v1=HMAC-SHA256 OF THESE THREE LINES, IN HEX',
+          'Idempotency-Key: THE SAME VALUE WHEN IT SENDS A REQUEST AGAIN',
+        ].join('\n')}
+      />
+      <p>
+        The signature is made with the key of {agent.agent.name}. The three lines are the time, the
+        agent and the task. The guide <code>gateway/guides/behind-another-gateway.md</code> has
+        setups for LiteLLM, Kong, Portkey and Databricks.
+      </p>
+    </Notice>
   );
 }
 
@@ -274,6 +313,7 @@ function AgentDetails(props: { agent: Agent; onChanged: () => void; onArchived: 
         The address never changes, also not with a new name or another model. Enter it in your
         program as the address of an OpenAI-compatible service, and use the model name “auto”.
       </p>
+      {agent.speaks_for && <GatewaySetup agent={agent} />}
       <CodeView
         label="Example with the OpenAI library for Python"
         text={[

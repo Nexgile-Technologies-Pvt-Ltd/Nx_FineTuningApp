@@ -10,6 +10,7 @@ from array import array
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from nx_gateway.timing import percentile
@@ -104,18 +105,19 @@ def usage(
     )
 
 
-def use_of_keys(session: Session, where: DecisionFilter) -> list[KeyUse]:
-    """What came with each key. Hours that were summed up before the app counted keys belong
-    to no key."""
+def use_of_keys(session: Session, key_ids: Sequence[str], since: datetime) -> list[KeyUse]:
+    """What came with each of these keys, tests included. Hours that were summed up before the
+    app counted keys belong to no key."""
+    where = DecisionFilter(since=since, include_tests=True)
     found: dict[str, list[UsageRow]] = defaultdict(list)
     refused: Counter[str] = Counter()
     for (key_id, result, currency), values in _added_up(
-        session, ["key_id", "result"], where
+        session, ["key_id", "result"], where, key_ids
     ).items():
-        if key_id is not None:
-            row = _usage_row((), (currency,), values)
-            found[key_id].append(row)
-            refused[key_id] += row.requests if result == Result.REFUSED else 0
+        assert key_id is not None
+        row = _usage_row((), (currency,), values)
+        found[key_id].append(row)
+        refused[key_id] += row.requests if result == Result.REFUSED else 0
     return [_key_use(key_id, rows, refused[key_id]) for key_id, rows in found.items()]
 
 
@@ -136,7 +138,10 @@ def _key_use(key_id: str, rows: Sequence[UsageRow], refused: int) -> KeyUse:
 
 
 def _added_up(
-    session: Session, names: Sequence[str], where: DecisionFilter | None
+    session: Session,
+    names: Sequence[str],
+    where: DecisionFilter | None,
+    key_ids: Sequence[str] | None = None,
 ) -> dict[tuple[str | None, ...], list[int]]:
     """The sums by the values of the columns ``names`` and by currency."""
     tables: list[Table] = [DecisionRow]
@@ -144,14 +149,19 @@ def _added_up(
         tables.append(LogHourRow)
     found: dict[tuple[str | None, ...], list[int]] = {}
     for table in tables:
-        for row in session.execute(_sums(table, names, where)):
+        for row in session.execute(_sums(table, names, where, key_ids)):
             key, values = tuple(row[: len(names) + 1]), row[len(names) + 1 :]
             before = found.get(key, [0] * len(values))
             found[key] = [a + int(b or 0) for a, b in zip(before, values, strict=True)]
     return found
 
 
-def _sums(table: Table, names: Sequence[str], where: DecisionFilter | None) -> Select[Any]:
+def _sums(
+    table: Table,
+    names: Sequence[str],
+    where: DecisionFilter | None,
+    key_ids: Sequence[str] | None,
+) -> Select[Any]:
     """One row for each group and currency. The order of the sums is that of _usage_row."""
     keys = [*names, "currency"]
     wanted = [getattr(table, name) for name in [*keys, "result", *ADDED_UP]]
@@ -162,7 +172,10 @@ def _sums(table: Table, names: Sequence[str], where: DecisionFilter | None) -> S
         wanted += [literal(1).label("requests"), without.label("requests_without_tokens")]
     # OFFSET 0 keeps the database from walking an index in the order of the groups. With a
     # million entries that takes ten times as long as reading the table once.
-    rows = narrow(select(*wanted), where, table).offset(0).subquery().c
+    query = narrow(select(*wanted), where, table)
+    if key_ids is not None:
+        query = query.where(table.key_id.in_(key_ids))
+    rows = query.offset(0).subquery().c
     failed = rows.result.in_([Result.FAILED, Result.INTERRUPTED])
     groups = [rows[name] for name in keys]
     return select(

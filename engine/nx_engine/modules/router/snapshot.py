@@ -15,6 +15,7 @@ from nx_gateway.settings import (
     Move,
     Policy,
     Settings,
+    SpeaksFor,
     Target,
 )
 from pydantic import SecretStr
@@ -72,6 +73,7 @@ def put_together(
                 data_class=row.data_class,
                 region=row.region,
                 user_group=row.user_group,
+                speaks_for=SpeaksFor(row.speaks_for) if row.speaks_for is not None else None,
             )
             for row in agents
         ),

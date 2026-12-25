@@ -169,6 +169,13 @@ class Target(_Frozen):
         return urlsplit(self.base_url or "").hostname in ("127.0.0.1", "::1", "localhost")
 
 
+class SpeaksFor(StrEnum):
+    """For whom a gateway of the customer passes on requests, see ``behind.py``."""
+
+    ITS_PROJECT = "project"
+    EVERY_AGENT = "all"
+
+
 class Agent(_Frozen):
     id: Id
     slug: Slug
@@ -182,6 +189,8 @@ class Agent(_Frozen):
     region: str | None = None
     user_group: str | None = None
     """When one of these is set, it counts, whatever the request says."""
+    speaks_for: SpeaksFor | None = None
+    """This one is a gateway that names the agent of each request. None: a plain agent."""
 
 
 class Key(_Frozen):

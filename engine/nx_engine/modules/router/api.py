@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Response
+from nx_gateway.settings import SpeaksFor
 from pydantic import Field
 
 from nx_engine.contracts.router import (
@@ -74,6 +75,11 @@ class AgentBody(ContractModel):
     data_class: str | None = None
     region: str | None = None
     user_group: str | None = None
+    speaks_for: SpeaksFor | None = Field(
+        default=None,
+        description="A gateway of yours that names the agent of each request: of its own "
+        "`project`, or of `all` projects. Leave it out for a plain agent.",
+    )
 
     def values(self) -> AgentValues:
         return AgentValues(
@@ -82,6 +88,7 @@ class AgentBody(ContractModel):
             data_class=self.data_class,
             region=self.region,
             user_group=self.user_group,
+            speaks_for=self.speaks_for,
         )
 
 
@@ -97,6 +104,7 @@ class AgentView(ContractModel):
     data_class: str | None
     region: str | None
     user_group: str | None
+    speaks_for: SpeaksFor | None
     keys: list[KeyInfo]
 
 
@@ -451,5 +459,6 @@ def _agent_view(service: RouterService, agent: Agent, keys: list[KeyInfo]) -> Ag
         data_class=row.data_class,
         region=row.region,
         user_group=row.user_group,
+        speaks_for=SpeaksFor(row.speaks_for) if row.speaks_for is not None else None,
         keys=keys,
     )

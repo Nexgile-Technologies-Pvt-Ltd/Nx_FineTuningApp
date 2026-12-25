@@ -28,6 +28,7 @@ from nx_gateway.ids import Digests
 from nx_gateway.limits import RateLimits
 from nx_gateway.log import EntryLog
 from nx_gateway.masking import Masker
+from nx_gateway.repeats import Repeats
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
 from nx_gateway.timing import AddedTimes
 
@@ -57,6 +58,7 @@ class Runtime:
         self.limits = RateLimits()
         self.tally = Tally(self.log.instance)
         self.guard = Guard(self.log.notice)
+        self.repeats = Repeats()
         self.masker = Masker()
         self.masker.know([token])
         self._token = token
@@ -116,10 +118,10 @@ class Runtime:
             raise
 
     def _authenticate(self, slug: str, authorization: str | None) -> tuple[Agent, Key]:
-        match = _BEARER.fullmatch(authorization or "")
-        if match is None:
+        given = key_in(authorization)
+        if given is None:
             raise KeyRefusedError(tried=False)
-        key = self._keys.get(hashlib.sha256(match[1].encode()).hexdigest())
+        key = self._keys.get(hashlib.sha256(given.encode()).hexdigest())
         agent = self._agents.get(slug)
         if key is None or agent is None or key.agent_id != agent.id:
             raise KeyRefusedError(tried=True, agent_id=agent.id if agent is not None else None)
@@ -193,6 +195,11 @@ class SettingsFile:
 
     def _code(self, text: str) -> str:
         return hmac.new(self._token, text.encode(), hashlib.sha256).hexdigest()
+
+
+def key_in(authorization: str | None) -> str | None:
+    match = _BEARER.fullmatch(authorization or "")
+    return match[1] if match is not None else None
 
 
 def read_bundle(data: bytes) -> Bundle:

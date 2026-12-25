@@ -3,6 +3,7 @@ import type { Schemas } from '@nexgile/api-client';
 import type { Tone } from '@nexgile/ui';
 
 export type Agent = Schemas['AgentView'];
+export type SpeaksFor = NonNullable<Agent['speaks_for']>;
 export type Gateway = Schemas['GatewayStatus'];
 export type Model = Schemas['RoutedModelView'];
 export type ModelKind = Model['target']['kind'];

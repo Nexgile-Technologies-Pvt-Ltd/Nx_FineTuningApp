@@ -64,6 +64,9 @@ class AgentRow(Base):
     data_class: Mapped[str | None]
     region: Mapped[str | None]
     user_group: Mapped[str | None]
+    speaks_for: Mapped[str | None]
+    """``project`` or ``all``: it is a gateway of the customer, and names the agent of each
+    request, see ``nx_gateway/behind.py``. None: a plain agent."""
     created_at: Mapped[datetime]
     archived_at: Mapped[datetime | None]
 

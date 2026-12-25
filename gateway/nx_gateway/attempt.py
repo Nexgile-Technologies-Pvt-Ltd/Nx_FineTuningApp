@@ -45,6 +45,9 @@ class Reply:
         self.status: int | None = None
         self.on_start: Callable[[], None] | None = None
 
+    def send_by(self, send: Send) -> None:
+        self._send = send
+
     @property
     def started(self) -> bool:
         """From now on, no other model can answer this request."""

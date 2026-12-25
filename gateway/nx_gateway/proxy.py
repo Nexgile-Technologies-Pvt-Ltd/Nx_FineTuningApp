@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nx_gateway.attempt import CHAT, OPERATIONS, Attempt, Message, Reply, Send, count
+from nx_gateway.behind import TASK_HEADER, named_agent
 from nx_gateway.decide import (
     BUDGET_REACHED,
     BUDGET_SWITCH,
@@ -37,7 +38,8 @@ from nx_gateway.fallback import (
 from nx_gateway.ids import new_id
 from nx_gateway.limits import Admission
 from nx_gateway.log import Entry, Result
-from nx_gateway.runtime import Runtime
+from nx_gateway.repeats import SharedAnswer
+from nx_gateway.runtime import Runtime, key_in
 from nx_gateway.settings import Agent, Key, Limits, Settings, Target, Timeouts
 from nx_gateway.timing import Stopwatch
 
@@ -68,6 +70,14 @@ CHECK_FAILED = "router.check_failed"
 _BUDGET_IS_USED = (BUDGET_REACHED, BUDGET_SWITCH)
 
 
+def _text(header: bytes) -> str:
+    """HTTP leaves open how a header writes "ü". Most programs send UTF-8."""
+    try:
+        return header.decode()
+    except UnicodeDecodeError:
+        return header.decode("latin-1")
+
+
 def caller_of(scope: Message) -> str:
     """The address of the computer that asks."""
     client = scope.get("client")
@@ -87,12 +97,17 @@ class Exchange:
         self.entry = Entry(id=new_id(), at=datetime.now(UTC), operation=operation)
         self.reply = Reply(send, self.entry.id, self.watch, runtime.masker)
         self._admission: Admission | None = None
+        self._shared: tuple[bytes, SharedAnswer] | None = None
+        """Others may get this answer, too."""
+        self._is_repeat = False
+        """This request got the answer of an earlier one, which the log has already."""
         self._target: Target | None = None
         self._scope = scope
+        self._send = send
         self._receive = receive
 
     async def run(self, slug: str) -> None:
-        headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in self._scope["headers"]}
+        headers = {k.decode("latin-1"): _text(v) for k, v in self._scope["headers"]}
         try:
             agent, key = await self.runtime.let_in(
                 slug, headers.get("authorization"), caller_of(self._scope)
@@ -135,14 +150,21 @@ class Exchange:
                 self._admission.end((entry.input_tokens or 0) + (entry.output_tokens or 0))
             if entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK):
                 self.runtime.added_times.add(entry.added_ms)
-            number = self.runtime.log.add(entry)
-            self.runtime.tally.add(entry, self._target, self.runtime.log.instance, number)
+            if self._shared is not None:
+                whole = entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
+                self.runtime.repeats.end(self._shared[0], is_whole=whole)
+            if not self._is_repeat:
+                number = self.runtime.log.add(entry)
+                self.runtime.tally.add(entry, self._target, self.runtime.log.instance, number)
 
     async def _handle(self, agent: Agent, key: Key, headers: dict[str, str]) -> None:
         # One request uses one set of settings, also when new ones arrive meanwhile.
         book = self.runtime.book
+        gateway, agent = agent, self._agent_named_by(agent, headers, book)
         body = await self._read_body(headers, book.settings.limits)
         payload = _parse(body)
+        if gateway.speaks_for is not None and await self._has_an_answer(gateway, headers, body):
+            return
         self.entry.streamed = payload.get("stream") is True
         if (user := _user(headers, payload)) is not None:
             self.entry.user_digest = self.runtime.digests.user(user)
@@ -177,6 +199,36 @@ class Exchange:
             self._answer(book, decision, payload, limits, repeatable=repeatable)
         )
 
+    def _agent_named_by(self, caller: Agent, headers: dict[str, str], book: Book) -> Agent:
+        """Whose request this is when a gateway in front passes it on."""
+        agent = named_agent(
+            book.settings.agents,
+            caller,
+            key_in(headers.get("authorization")) or "",
+            headers,
+            self.entry.at,
+        )
+        if agent is None:
+            return caller
+        self.entry.agent_id, self.entry.project_id = agent.id, agent.project_id
+        self.entry.details = {"passed_on_by": caller.name}
+        return agent
+
+    async def _has_an_answer(self, gateway: Agent, headers: dict[str, str], body: bytes) -> bool:
+        """True when this was asked already, and the caller has got the same answer."""
+        repeats, entry = self.runtime.repeats, self.entry
+        same = (gateway.id, entry.agent_id or "", entry.operation, headers.get(TASK_HEADER, ""))
+        name = repeats.name_of(headers, *same, body=body)
+        if name is None:
+            return False
+        if (answer := repeats.find(name)) is not None:
+            self._is_repeat = True
+            await answer.read(self._send, self._receive)
+            return True
+        self._shared = name, repeats.begin(name)
+        self.reply.send_by(self._shared[1].recording(self._send))
+        return False
+
     def _decide(
         self,
         book: Book,
@@ -187,7 +239,7 @@ class Exchange:
         input_tokens: int,
         max_output_tokens: int | None,
     ) -> Decision:
-        name = headers.get("x-nx-task") or payload["model"]
+        name = headers.get(TASK_HEADER) or payload["model"]
         request = Request(
             agent_id=agent.id,
             at=self.entry.at,
@@ -215,7 +267,7 @@ class Exchange:
         if (moving := decision.moving) is not None:
             self.entry.rollout_id, self.entry.rollout_step = moving.id, moving.step
             self.entry.rollout_new = moving.to_new
-        self.entry.details = {
+        self.entry.details |= {
             **decision.details,
             "has_tools": request.has_tools,
             "request_tokens": request.input_tokens,
@@ -307,7 +359,8 @@ class Exchange:
         left = asyncio.ensure_future(caller_left())
         try:
             await asyncio.wait({answer, left}, return_when=asyncio.FIRST_COMPLETED)
-            if not answer.done():
+            shared = self._shared[1] if self._shared is not None else None
+            if not answer.done() and not (shared and await shared.still_wanted(answer)):
                 raise CallerGoneError
             await answer
         finally:

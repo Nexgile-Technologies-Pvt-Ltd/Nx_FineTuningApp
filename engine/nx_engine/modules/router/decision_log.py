@@ -173,9 +173,9 @@ class DecisionLog:
         with self._parts.read_session() as session:
             return log_queries.usage(session, where, by)
 
-    def use_of_keys(self, where: DecisionFilter) -> list[KeyUse]:
+    def use_of_keys(self, key_ids: Sequence[str], since: datetime) -> list[KeyUse]:
         with self._parts.read_session() as session:
-            return log_queries.use_of_keys(session, where)
+            return log_queries.use_of_keys(session, key_ids, since)
 
     def latency(self, where: DecisionFilter | None) -> LatencySummary:
         with self._parts.read_session() as session:

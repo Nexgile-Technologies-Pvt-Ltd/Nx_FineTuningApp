@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from nx_gateway.settings import SpeaksFor
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -37,6 +38,8 @@ class AgentValues:
     data_class: str | None = None
     region: str | None = None
     user_group: str | None = None
+    speaks_for: SpeaksFor | None = None
+    """It is a gateway that the customer already has, and passes on requests of others."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -105,10 +108,12 @@ class Agents:
                 data_class=values.data_class or None,
                 region=values.region or None,
                 user_group=values.user_group or None,
+                speaks_for=values.speaks_for,
                 created_at=self._parts.clock(),
             )
             session.add(row)
-            self._record(session, "router.agent_added", row, {"address_part": row.slug})
+            details = {"address_part": row.slug, "speaks_for": row.speaks_for}
+            self._record(session, "router.agent_added", row, details)
         return row
 
     def change(self, agent_id: str, values: AgentValues) -> AgentRow:
@@ -120,6 +125,7 @@ class Agents:
             row.name, row.model = name, values.model
             row.data_class = values.data_class or None
             row.region, row.user_group = values.region or None, values.user_group or None
+            row.speaks_for = values.speaks_for
             changed = {k: v for k, v in _details(row).items() if v != before[k]}
             if changed:
                 earlier = {f"{k}_before": before[k] for k in changed}
@@ -323,6 +329,7 @@ def _details(row: AgentRow) -> dict[str, str | None]:
         "data_class": row.data_class,
         "region": row.region,
         "user_group": row.user_group,
+        "speaks_for": row.speaks_for,
     }
 
 

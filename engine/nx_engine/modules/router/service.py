@@ -573,9 +573,8 @@ class RouterService:
         """What came with each key of an agent in the last days, tests included."""
         agent = self.get_agent(agent_id)
         since = self._parts.clock() - timedelta(days=days)
-        return self.log.use_of_keys(
-            DecisionFilter(agent_id=agent.id, since=since, include_tests=True)
-        )
+        # Not by agent: a gateway in front uses its key for the requests of others.
+        return self.log.use_of_keys([key.id for key in self.agents.keys(agent.id)], since)
 
     def latency(self, where: DecisionFilter | None = None) -> LatencySummary:
         return self.log.latency(where)
