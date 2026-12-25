@@ -31,6 +31,8 @@ export interface Values {
   judge: string;
   /** Empty means no limit. */
   longer_than_experts: string;
+  /** What the student is compared with: `SUGGESTED`, `NO_ORDINARY`, or a dataset version. */
+  ordinary: string;
   target: string;
   bits: Bits;
   rank: string;
@@ -39,6 +41,11 @@ export interface Values {
   max_length: string;
   seed: string;
 }
+
+/** The app looks for a dataset with answers of people. */
+export const SUGGESTED = 'suggested';
+/** No ordinary fine-tune beside the student. */
+export const NO_ORDINARY = 'none';
 
 /** Answers to questions that the plan asked. They count for this start only. */
 export interface Answers {
@@ -74,6 +81,7 @@ export function startValues(options: Options): Values {
     expert_weight: '1',
     judge: '',
     longer_than_experts: text(defaults.longer_than_experts),
+    ordinary: SUGGESTED,
     target: options.targets[0]?.id ?? 'local',
     bits: text(defaults.precision.weights_bits ?? 16) as Bits,
     rank: text(defaults.adapter.rank ?? 16),
@@ -182,6 +190,10 @@ export function toChoices(
     longer_than_experts: values.longer_than_experts.trim()
       ? number(values.longer_than_experts)
       : null,
+    compare_with_ordinary: values.ordinary !== NO_ORDINARY,
+    ordinary_version_id: [SUGGESTED, NO_ORDINARY].includes(values.ordinary)
+      ? null
+      : values.ordinary,
     // The scale of the adapter stays the same when the rank changes.
     adapter: {
       ...defaults.adapter,

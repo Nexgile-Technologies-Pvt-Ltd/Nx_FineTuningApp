@@ -17,16 +17,34 @@ import time
 from pathlib import Path
 
 from nx_engine import __main__ as engine
+from nx_engine.contracts.cost import (
+    THIS_COMPUTER,
+    Activity,
+    Cost,
+    CostEntry,
+    CostScope,
+    CostSource,
+    SourceKind,
+)
 from nx_engine.contracts.datasets import Message, NewRow, RowKind, RowOrigin
+from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.llm import GenerateRequest
+from nx_engine.contracts.pricing import TokenUsage
+from nx_engine.contracts.registry import Version
+from nx_engine.contracts.training import RunState, Training
+from nx_engine.core import registry as parts
+from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
-from nx_engine.fakes import catalogue, curation, datasets, evaluation, llm, pricing
+from nx_engine.core.types import utc_now
+from nx_engine.fakes import catalogue, cost, curation, datasets, evaluation, llm, pricing, registry
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID, OTHER_STUDENT_ID
+from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.fakes.registry import FakeRegistry
 
 from .stand_ins import (
     HOSTED_ID,
@@ -34,6 +52,7 @@ from .stand_ins import (
     catalogue_with_files,
     made_up_price,
     sample_passages,
+    version_of,
 )
 
 REAL = ("distill", "training")
@@ -48,8 +67,63 @@ def tests_of_models() -> SampleEvaluation:
     return found
 
 
+class VersionsOfTrainings(FakeRegistry):
+    """Makes a version of a training that has succeeded, as the real registry does, and says how
+    it will do in its test."""
+
+    def __init__(self) -> None:
+        super().__init__(samples=False)
+        self._seen: set[str] = set()
+
+    def find_by_run(self, run_id: str) -> Version | None:
+        found = super().find_by_run(run_id)
+        if found is not None or run_id in self._seen:  # `register` asks this too
+            return found
+        run = parts.get(Training).get_run(run_id)
+        if run.state is not RunState.SUCCEEDED:
+            return None
+        self._seen.add(run_id)
+        version = self.register(version_of(run))
+        tests = parts.get(Evaluation)
+        assert isinstance(tests, SampleEvaluation)
+        tests.set_categories(
+            version.id,
+            {"Motor": (138, 200), "Travel": (149, 200)}
+            if run.spec.name.startswith("Ordinary")
+            else {"Motor": (176, 200), "Travel": (150, 200)},
+        )
+        return version
+
+
+def write_in_the_ledger(request: GenerateRequest, text: str) -> None:
+    """What the real `llm` does for each answer. The numbers of tokens are made up."""
+    context = request.context
+    parts.get(Cost).record(
+        CostEntry(
+            key=f"sample:{new_id()}",
+            occurred_at=utc_now(),
+            scope=CostScope(
+                activity=Activity.GENERATION,
+                project_id=context.project_id,
+                line_id=context.line_id,
+                job_id=context.job_id,
+            ),
+            source=CostSource(SourceKind.JOB, context.job_id or "sample"),
+            item=request.model_id,
+            path=THIS_COMPUTER if request.model_id == OPEN_TEACHER_ID else "direct:sample-provider",
+            usage=TokenUsage(len(request.messages[-1].content) // 4, len(text) // 4),
+        )
+    )
+
+
 def answer(request: GenerateRequest) -> str:
     """Every ninth question gets a refusal, and the answers become longer and longer."""
+    text = text_of(request)
+    write_in_the_ledger(request, text)
+    return text
+
+
+def text_of(request: GenerateRequest) -> str:
     question = request.messages[-1].content.rsplit("\n\n", 1)[-1]
     number = int(next(iter(re.findall(r"\d+", question)), "0"))
     time.sleep(0.01)
@@ -99,8 +173,11 @@ def main() -> int:
         teacher.answer = answer
         vars(llm)["FakeLlm"] = lambda: teacher
         vars(datasets)["FakeDatasets"] = lambda: rows
-        vars(pricing)["FakePricing"] = lambda: FakePricing(token_prices=[made_up_price()])
+        prices = FakePricing(token_prices=[made_up_price()])
+        vars(pricing)["FakePricing"] = lambda: prices
+        vars(cost)["FakeCost"] = lambda: FakeCost(prices)
         vars(evaluation)["FakeEvaluation"] = tests_of_models
+        vars(registry)["FakeRegistry"] = VersionsOfTrainings
         vars(curation)["FakeCuration"] = lambda: FakeCuration(sample_passages())
         return engine.main()
 

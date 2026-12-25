@@ -37,6 +37,7 @@ from nx_engine.contracts.fit import Fit, Verdict
 from nx_engine.contracts.projects import Outcome
 from nx_engine.contracts.registry import (
     TOPIC_GATE_DECIDED,
+    TOPIC_VERSION_REGISTERED,
     GateEvidence,
     GateKind,
     GateOpenError,
@@ -52,6 +53,7 @@ from nx_engine.contracts.training import RunState as TrainingState
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.types import utc_now
 
+from .comparison import TEST_FAILED
 from .dataset import CHECK_STOPPED
 from .gap import DistilTestResult, Side, decide
 from .models import RunRow
@@ -81,6 +83,7 @@ class Flow:
                 TOPIC_RUN_ENDED,
                 TOPIC_GATE_DECIDED,
                 TRAINING_FINISHED,
+                TOPIC_VERSION_REGISTERED,
                 "jobs.changed",
             ],
             self._something_has_ended,
@@ -106,11 +109,17 @@ class Flow:
                 elif event.topic == TOPIC_GATE_DECIDED:
                     if row.gate_id in about:
                         self._after_the_decision(row, str(event.data.get("state")))
+                elif event.topic == TOPIC_VERSION_REGISTERED:
+                    if row.step == DistilStep.REPORT and event.data.get("line_id") == row.line_id:
+                        self.advance(row.id)
                 elif about & {
                     row.teacher_test_id,
                     row.student_test_id,
                     row.dataset_version_id,
                     row.training_run_id,
+                    row.final_test_id,
+                    row.ordinary_run_id,
+                    row.ordinary_test_id,
                 }:
                     self.advance(row.id)
 
@@ -129,7 +138,7 @@ class Flow:
                 case DistilStep.TRAINING:
                     self._training(row)
                 case DistilStep.REPORT:
-                    pass  # TODO(#116): the comparison
+                    self._report(row)
 
     def wait_for_a_person(self, row: RunRow, why: Stopped, **values: Any) -> None:
         self._service.change(
@@ -154,9 +163,8 @@ class Flow:
             action="distill.run_resumed",
             state=DistilState.QUEUED,
             gate_id=None,
-            # A training that did not finish is not worth going on with. A new one starts.
-            training_run_id=None,
             **_NO_REASON,
+            **_start_again(row),
         )
         with self._one_at_a_time:
             if row.code == CHECK_STOPPED:
@@ -396,6 +404,23 @@ class Flow:
                 return None if ended else run
         return None
 
+    # --- the comparison ------------------------------------------------------------------
+
+    def _report(self, row: RunRow) -> None:
+        try:
+            why = self._service.comparison.advance(row)
+        except GateOpenError as gate:
+            self._wait_for_the_gate(row, gate)
+            return
+        if why is not None:
+            self.wait_for_a_person(row, why)
+
+    def without_the_ordinary_one(self, row: RunRow, reason: str) -> None:
+        """The report is made from the other three."""
+        self._service.comparison.do_without(row, reason)
+        self._service.change(row.id, state=DistilState.QUEUED, gate_id=None, **_NO_REASON)
+        self.advance(row.id)
+
     # --- jobs and gates --------------------------------------------------------------------
 
     def _submit(self, row: RunRow, kind: str, *, check_again: bool = False) -> None:
@@ -486,6 +511,8 @@ class Flow:
     def _after_the_decision(self, row: RunRow, state: str) -> None:
         if state == GateState.APPROVED:
             self.go_on(row.id)
+        elif state == GateState.REFUSED and row.step == DistilStep.REPORT:
+            self.without_the_ordinary_one(row, "The decision about its training was “no”.")
         elif state == GateState.REFUSED:
             self._service.change(
                 row.id,
@@ -509,6 +536,17 @@ class Flow:
 
 
 _NO_REASON = {"code": None, "reason": None, "next_step": None}
+
+
+def _start_again(row: RunRow) -> dict[str, Any]:
+    """What a paused step has to do once more, instead of going on with it."""
+    match DistilStep(row.step):
+        case DistilStep.TRAINING:  # One that did not finish is not worth going on with.
+            return {"training_run_id": None}
+        case DistilStep.REPORT if row.code == TEST_FAILED:
+            return {"final_test_id": None, "final_attempt": row.final_attempt + 1}
+        case _:
+            return {}
 
 
 def may_teach(row: RunRow) -> GateRequest:

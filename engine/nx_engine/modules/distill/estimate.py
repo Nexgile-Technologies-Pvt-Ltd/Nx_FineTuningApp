@@ -19,6 +19,7 @@ from nx_engine.contracts.llm import ModelRoute, Place
 from nx_engine.contracts.pricing import Money, Pricing, TokenUsage, token_cost
 
 from .experts import ExpertSummary
+from .ordinary import Labelled
 from .sets import Sizes
 from .teacher import REASONING_ROOM
 
@@ -121,10 +122,7 @@ def training_estimate(
     target_id: str,
 ) -> Estimate | None:
     """Memory, time and cost of the training on the answers. None when `compute` cannot say."""
-    shape = student.shape()
-    if shape is None:
-        return None
-    settings, choice = spec.run.stages[0].settings, spec.distillation
+    choice = spec.distillation
     answer = choice.longest_answer + (REASONING_ROOM if choice.keep_reasoning else 0)
     rows = sizes.count * choice.answers_per_prompt
     tokens = (sizes.tokens + sizes.count * answer) * choice.answers_per_prompt
@@ -133,6 +131,37 @@ def training_estimate(
         rows += experts.count * choice.experts.weight
         tokens += experts.tokens * choice.experts.weight
         longest = max(longest, experts.longest_tokens)
+    return _training(spec, student, rows, tokens, longest, compute, target_id)
+
+
+def ordinary_estimate(
+    spec: DistilSpec, student: ModelEntry, labelled: Labelled, compute: Compute, target_id: str
+) -> Estimate | None:
+    """The same for the ordinary fine-tune, on the answers of people."""
+    return _training(
+        spec,
+        student,
+        labelled.rows,
+        labelled.tokens,
+        labelled.longest_tokens,
+        compute,
+        target_id,
+    )
+
+
+def _training(
+    spec: DistilSpec,
+    student: ModelEntry,
+    rows: int,
+    tokens: int,
+    longest: int,
+    compute: Compute,
+    target_id: str,
+) -> Estimate | None:
+    shape = student.shape()
+    if shape is None:
+        return None
+    settings = spec.run.stages[0].settings
     longest = min(settings.max_length, longest)
     average = min(longest, tokens // max(rows, 1))
     methods = {16: Method.LORA, 8: Method.QLORA_8BIT, 4: Method.QLORA_4BIT}

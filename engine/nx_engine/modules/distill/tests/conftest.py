@@ -22,7 +22,7 @@ from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Gates
+from nx_engine.contracts.registry import Gates, Registry
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Sources
 from nx_engine.contracts.training import Training
@@ -40,7 +40,7 @@ from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FakeProjects
-from nx_engine.fakes.registry import FakeGates
+from nx_engine.fakes.registry import FakeGates, FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.fakes.training import FakeTraining
@@ -74,6 +74,7 @@ class Bench:
     projects: FakeProjects
     security: FakeSecurity
     training: FakeTraining
+    versions: FakeRegistry
     api: str = "/api/v1/distill"
 
     def score(self, model_id: str, passed: int, cases: int = 200) -> None:
@@ -144,6 +145,7 @@ def bench(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         projects=FakeProjects(),
         security=FakeSecurity(),
         training=FakeTraining(),
+        versions=FakeRegistry(samples=False),
     )
     for file in (flow, service):
         monkeypatch.setattr(file, "jobs", made.jobs)
@@ -163,6 +165,7 @@ def bench(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         (Llm, made.llm),
         (Pricing, pricing),
         (Projects, made.projects),
+        (Registry, made.versions),
         (Security, made.security),
         (Sources, FakeSources()),
         (Training, made.training),

@@ -65,3 +65,4 @@ distillation:
   checks:
     judge_id: null
     longer_than_experts: 3.0
+  ordinary: null

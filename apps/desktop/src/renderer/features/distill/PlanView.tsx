@@ -22,6 +22,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { big, type Cost, type Estimate, type Plan } from './data';
+import { NO_ORDINARY } from './values';
 import { aboutModel, costRange, promptsInWords, timeRange, whereItRuns } from './words';
 
 type Problem = Plan['problems'][number];
@@ -30,6 +31,7 @@ export interface PlanChange {
   teacher?: string;
   sample?: string;
   budget?: string;
+  ordinary?: string;
   acceptPart?: boolean;
   overrideReason?: string;
 }
@@ -70,6 +72,18 @@ export function PlanView(props: {
           {plan.experts.most_characters !== null &&
             ` Answers of the teacher with more than ${formatNumber(plan.experts.most_characters)} characters are left out.`}
         </p>
+      )}
+      {plan.ordinary && (
+        <p>
+          To compare, the same model is trained without a teacher too, on{' '}
+          {plural(plan.ordinary.rows, 'answer', 'answers')} that people wrote in “
+          {plan.ordinary.name}”.
+        </p>
+      )}
+      {plan.can_start && plan.ordinary === null && (
+        <Notice tone="info" title="There is no ordinary fine-tune to compare with">
+          {plan.why_no_ordinary} You will not see whether the same is possible without a teacher.
+        </Notice>
       )}
       {plan.problems.map((problem) => (
         <Stop
@@ -133,7 +147,13 @@ function Stop(props: {
   const aboutTeacher =
     problem.code.startsWith('distill.teacher_') || plan.teacher.blocked_reason === problem.detail;
   const aboutBudget = problem.code.startsWith('distill.budget_');
+  const aboutOrdinary = problem.code.startsWith('distill.ordinary_');
   const actions = [
+    aboutOrdinary && (
+      <Button key="no-ordinary" size="small" onClick={() => onChange({ ordinary: NO_ORDINARY })}>
+        Do without the ordinary fine-tune
+      </Button>
+    ),
     aboutBudget && budget.covers_prompts !== null && budget.covers_prompts > 0 && (
       <Button
         key="sample"
@@ -146,6 +166,11 @@ function Stop(props: {
     aboutBudget && budget.needed !== null && (
       <Button key="budget" size="small" onClick={() => onChange({ budget: budget.needed ?? '' })}>
         Raise the budget to {formatMoney(Number(budget.needed) * 1e6, budget.currency)}
+      </Button>
+    ),
+    aboutBudget && plan.ordinary !== null && (
+      <Button key="no-ordinary" size="small" onClick={() => onChange({ ordinary: NO_ORDINARY })}>
+        Do without the ordinary fine-tune
       </Button>
     ),
     aboutBudget && plan.can_accept_part && (
@@ -202,6 +227,8 @@ const RULES: Record<string, string> = {
   'catalogue.': 'The licence gate decides which model may be a teacher or a student.',
   'distill.budget_':
     'The app never spends more than your budget, for the teacher and the training.',
+  'distill.ordinary_':
+    'The ordinary fine-tune learns from answers of people only, and never from test cases.',
   'distill.price_': 'The app never spends more than your budget, for the teacher and the training.',
   'compute.does_not_fit': 'A run starts only when the estimate says that it fits into the memory.',
   'fit.': 'The fit check has to say that training is worth it, or a person has to overrule it.',
@@ -233,10 +260,20 @@ const columns: ReadonlyArray<Column<Row>> = [
   { id: 'cost', header: 'Cost', cell: (row) => costRange(row.cost), align: 'end', minWidth: 9 },
 ];
 
-export function EstimateView({ estimate }: { estimate: Estimate }) {
-  const { teacher, training, total, budget } = estimate;
+/** "400 rows, 9 GB of 22 GB of memory". */
+function rowsAndMemory(training: Estimate['training']): string {
   const memory = big(training.memory_bytes);
   const limit = big(training.memory_limit_bytes);
+  return [
+    plural(training.rows, 'row', 'rows'),
+    ...(memory === null
+      ? []
+      : [`${formatBytes(memory)}${limit === null ? '' : ` of ${formatBytes(limit)}`} of memory`]),
+  ].join(', ');
+}
+
+export function EstimateView({ estimate }: { estimate: Estimate }) {
+  const { teacher, training, ordinary, total, budget } = estimate;
   return (
     <>
       <DataTable
@@ -255,10 +292,21 @@ export function EstimateView({ estimate }: { estimate: Estimate }) {
           {
             id: 'training',
             part: 'Training',
-            what: `Up to ${formatNumber(training.rows)} rows${memory === null ? '' : `, ${formatBytes(memory)}${limit === null ? '' : ` of ${formatBytes(limit)}`} of memory`}`,
+            what: `Up to ${rowsAndMemory(training)}`,
             time: timeRange(training.low_seconds, training.high_seconds),
             cost: training.cost,
           },
+          ...(ordinary
+            ? [
+                {
+                  id: 'ordinary',
+                  part: 'Ordinary fine-tune',
+                  what: rowsAndMemory(ordinary),
+                  time: timeRange(ordinary.low_seconds, ordinary.high_seconds),
+                  cost: ordinary.cost,
+                },
+              ]
+            : []),
           {
             id: 'total',
             part: 'Together',
@@ -281,7 +329,7 @@ export function EstimateView({ estimate }: { estimate: Estimate }) {
                 ? 'not known, because a price is missing'
                 : budget.covers_all
                   ? 'everything, even when all answers are as long as you allow'
-                  : `${promptsInWords(budget.covers_prompts ?? 0)} and the training, when all answers are as long as you allow`,
+                  : `${promptsInWords(budget.covers_prompts ?? 0)} and ${ordinary ? 'both trainings' : 'the training'}, when all answers are as long as you allow`,
           },
         ]}
       />

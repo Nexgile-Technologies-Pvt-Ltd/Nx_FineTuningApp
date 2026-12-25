@@ -25,7 +25,7 @@ from nx_engine.contracts.catalogue import (
 from nx_engine.contracts.compute import LOCAL_TARGET_ID, Compute, Estimate
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.datasets import Datasets, DatasetsError
-from nx_engine.contracts.distill import Distillation, DistillError, DistilSpec
+from nx_engine.contracts.distill import Distillation, DistillError, DistilSpec, OrdinaryRun
 from nx_engine.contracts.evaluation import Evaluation, TestSet, TestSetKind
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.llm import Llm, Place
@@ -33,7 +33,7 @@ from nx_engine.contracts.pricing import Pricing
 from nx_engine.core.types import BigInt, Id, utc_now
 
 from .choices import DistilChoices, best_gpu, build_spec, target_id_of
-from .estimate import teacher_estimate, training_estimate
+from .estimate import ordinary_estimate, teacher_estimate, training_estimate
 from .experts import ENOUGH_FOR_A_LENGTH, Experts, ExpertsError, ExpertSummary
 from .money import (
     Answer,
@@ -43,8 +43,9 @@ from .money import (
     estimate_of,
     prompts_in_words,
 )
+from .ordinary import Labelled, LabelledData, OrdinaryError
 from .overrides import Overrides
-from .sets import PromptSets, Sizes
+from .sets import PromptSet, PromptSets, Sizes
 
 FEW_PROMPTS = 100
 """Below this the student sees too little of the task (proposed)."""
@@ -133,6 +134,15 @@ def experts_view(experts: ExpertSummary, choice: Distillation) -> DistilExperts:
     )
 
 
+class DistilOrdinary(Answer):
+    """The dataset for the ordinary fine-tune, which the student is compared with."""
+
+    version_id: Id
+    name: str
+    rows: int
+    """Its training rows with an answer that a person wrote or approved."""
+
+
 class DistilPlan(Answer):
     can_start: bool
     problems: list[DistilProblem]
@@ -154,6 +164,9 @@ class DistilPlan(Answer):
     target_name: str
     estimate: DistilEstimate
     experts: DistilExperts | None
+    ordinary: DistilOrdinary | None
+    why_no_ordinary: str | None
+    """Why there is nothing to compare the student with."""
     sample: bool
 
 
@@ -178,6 +191,7 @@ class Planner:
     prompts: PromptSets
     decisions: Overrides
     experts: Experts
+    labelled: LabelledData
     datasets: Datasets
     now: Callable[[], datetime] = utc_now
 
@@ -252,16 +266,18 @@ class Planner:
     # --- the plan -------------------------------------------------------------
 
     def plan(self, choices: DistilChoices) -> DistilPlan:
-        """Raises only when a model, the prompts or the target do not exist."""
+        """Raises only when a model, the prompts, a dataset or the target do not exist."""
+        prompts = self.prompts.get(choices.prompt_set_id)
         spec = build_spec(
             choices,
             teacher=self._model(choices.teacher_id),
             student=self._model(choices.student_id),
-            prompts=self.prompts.get(choices.prompt_set_id),
+            prompts=prompts,
             target=self._target(choices.target_id),
             experts=None
             if choices.expert_version_id is None
             else self.datasets.get_version(choices.expert_version_id),
+            ordinary=self._ordinary_choice(choices, prompts),
         )
         return self.check(
             spec,
@@ -270,6 +286,20 @@ class Planner:
             accept_part=choices.accept_part,
             override_reason=choices.override_reason,
         )
+
+    def _ordinary_choice(self, choices: DistilChoices, prompts: PromptSet) -> OrdinaryRun | None:
+        if not choices.compare_with_ordinary:
+            return None
+        if choices.ordinary_version_id is not None:
+            version = self.datasets.get_version(choices.ordinary_version_id)
+            # A draft has no digest. The plan says that it cannot be used.
+            return OrdinaryRun(version_id=version.id, digest=version.digest or "0" * 64)
+        found = self.labelled.suggest(
+            prompts, choices.expert_version_id, choices.line_id, self.test_set(choices.line_id)
+        ).found
+        if found is None:
+            return None
+        return OrdinaryRun(version_id=found.version_id, digest=found.digest)
 
     def check(
         self,
@@ -293,12 +323,13 @@ class Planner:
         problems = self._teacher_problems(spec, teacher, shown, project_id, line_id)
         teacher_can_answer = not problems
         experts, wrong = self._experts(choice, project_id)
-        problems += wrong + self._judge_problems(choice, project_id, line_id)
+        test_set = self.test_set(line_id)
+        labelled, not_ordinary = self._ordinary(choice, project_id, line_id, test_set)
+        problems += [*wrong, *not_ordinary, *self._judge_problems(choice, project_id, line_id)]
         training = training_estimate(spec, student, sizes, experts, self.compute, target.id)
         problems += self._student_problems(spec, student, project_id, line_id, target)
         if sizes.count == 0:
             problems.append(NO_PROMPT_LEFT)
-        test_set = self.test_set(line_id)
         if test_set is None:
             problems.append(NO_TEST_SET)
         may_start = self.fit.may_start(line_id, RunKind.DISTIL)
@@ -315,7 +346,17 @@ class Planner:
         )
         extra = 0 if experts is None or choice.experts is None else choice.experts.weight
         extra *= 0 if experts is None else experts.count
-        estimate = estimate_of(choice, sizes, costs, training, extra)
+        estimate = estimate_of(
+            choice,
+            sizes,
+            costs,
+            training,
+            extra,
+            ordinary=None
+            if labelled is None
+            else ordinary_estimate(spec, student, labelled, self.compute, target.id),
+            ordinary_rows=None if labelled is None else labelled.rows,
+        )
         budget = None
         if teacher_can_answer:
             budget = budget_problem(choice, costs, estimate, accept_part=accept_part)
@@ -362,6 +403,20 @@ class Planner:
             target_name=target.name,
             estimate=estimate,
             experts=None if experts is None else experts_view(experts, choice),
+            ordinary=None
+            if labelled is None
+            else DistilOrdinary(
+                version_id=labelled.version_id, name=labelled.name, rows=labelled.rows
+            ),
+            why_no_ordinary=None
+            if choice.ordinary is not None
+            else self.labelled.suggest(
+                prompts,
+                None if choice.experts is None else choice.experts.version_id,
+                line_id,
+                test_set,
+            ).why_not
+            or None,
             sample=teacher.sample_data or student.sample_data,
         )
 
@@ -452,6 +507,18 @@ class Planner:
                 next_step="Review some of its rows first, or say that experts wrote all of them.",
             )
         ]
+
+    def _ordinary(
+        self, choice: Distillation, project_id: str, line_id: str, test_set: TestSet | None
+    ) -> tuple[Labelled | None, list[DistilProblem]]:
+        if choice.ordinary is None:
+            return None, []
+        try:
+            return self.labelled.chosen(choice.ordinary, project_id, line_id, test_set), []
+        except (DatasetsError, OrdinaryError) as error:
+            problem = problem_of(error)
+            assert problem is not None
+            return None, [problem]
 
     def _judge_problems(
         self, choice: Distillation, project_id: str, line_id: str

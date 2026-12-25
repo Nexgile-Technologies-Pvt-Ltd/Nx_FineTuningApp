@@ -6,6 +6,9 @@ the hard limit for the teacher.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from functools import reduce
+
 from pydantic import BaseModel, ConfigDict
 
 from nx_engine.contracts.compute import LOCAL_TARGET_ID, Estimate
@@ -77,6 +80,8 @@ class DistilEstimate(Answer):
 
     teacher: TeacherPart
     training: TrainingPart
+    ordinary: TrainingPart | None = None
+    """The second training, for the comparison. None when there is none."""
     total: CostRange
     budget: BudgetPart
 
@@ -87,17 +92,25 @@ def estimate_of(
     costs: TeacherEstimate,
     training: Estimate | None,
     expert_rows: int = 0,
+    ordinary: Estimate | None = None,
+    ordinary_rows: int | None = None,
 ) -> DistilEstimate:
+    """`ordinary_rows` is set when there is an ordinary fine-tune beside the student."""
     budget = choice.budget.money
     train_low, train_high, basis = _training_money(training, budget.currency)
-    parts = (costs.high, train_high)
-    known = [part for part in parts if part is not None]
+    lows, highs = [costs.low, train_low], [costs.high, train_high]
+    second = None
+    if ordinary_rows is not None:
+        more_low, more_high, more_basis = _training_money(ordinary, budget.currency)
+        second = _training_part(ordinary, ordinary_rows, _range(more_low, more_high, more_basis))
+        lows.append(more_low)
+        highs.append(more_high)
+    known = [part for part in highs if part is not None]
     one_currency = len({part.currency for part in known if part.total_picos}) <= 1
     total_low = total_high = None
-    if len(known) == 2 and one_currency:
-        total_high = _add(costs.high, train_high)
-        total_low = _add(costs.low, train_low)
-    left = _left_for_the_teacher(budget, train_high)
+    if len(known) == len(highs) and one_currency:
+        total_high, total_low = reduce(_add, highs), reduce(_add, lows)
+    left = _left_for_the_teacher(budget, _paid_parts(highs[1:], budget.currency))
     comparable = costs.high is not None and (
         costs.high.currency == budget.currency or costs.high.total_picos == 0
     )
@@ -119,23 +132,22 @@ def estimate_of(
             high_output_tokens=costs.high_output_tokens,
             cost=_range(costs.low, costs.high, costs.basis),
         ),
-        training=TrainingPart(
-            rows=sizes.count * choice.answers_per_prompt + expert_rows,
-            fit=training.fit.value if training else None,
-            headline=training.headline if training else None,
-            memory_bytes=training.memory_bytes if training else None,
-            memory_limit_bytes=training.memory_limit_bytes if training else None,
-            low_seconds=training.time.low_seconds if training else None,
-            high_seconds=training.time.high_seconds if training else None,
-            time_basis=training.time.basis if training else "unknown",
-            cost=_range(train_low, train_high, basis),
+        training=_training_part(
+            training,
+            sizes.count * choice.answers_per_prompt + expert_rows,
+            _range(train_low, train_high, basis),
         ),
+        ordinary=second,
         total=_range(
             total_low,
             total_high,
-            "Teacher and training together. The test of both models comes on top."
+            (
+                "Teacher and training together. The test of both models comes on top."
+                if second is None
+                else "Teacher and both trainings together. The tests come on top."
+            )
             if total_high is not None
-            else "One of the two parts has no known price.",
+            else "One of the parts has no known price.",
         ),
         budget=BudgetPart(
             amount_micros=budget.micros,
@@ -145,6 +157,28 @@ def estimate_of(
             needed=needed,
         ),
     )
+
+
+def _training_part(training: Estimate | None, rows: int, cost: CostRange) -> TrainingPart:
+    return TrainingPart(
+        rows=rows,
+        fit=training.fit.value if training else None,
+        headline=training.headline if training else None,
+        memory_bytes=training.memory_bytes if training else None,
+        memory_limit_bytes=training.memory_limit_bytes if training else None,
+        low_seconds=training.time.low_seconds if training else None,
+        high_seconds=training.time.high_seconds if training else None,
+        time_basis=training.time.basis if training else "unknown",
+        cost=cost,
+    )
+
+
+def _paid_parts(parts: Iterable[Money | None], currency: str) -> Money | None:
+    """What the trainings cost together, as far as that is known. None when it is not."""
+    known = [part for part in parts if part is not None and part.total_picos]
+    if any(part.currency != currency for part in known):
+        return known[0]
+    return sum(known, start=Money.zero(currency))
 
 
 def _training_money(
@@ -242,10 +276,16 @@ def budget_problem(
 
 
 def _training_high(estimate: DistilEstimate) -> Money | None:
-    cost = estimate.training.cost
-    if cost.high_micros is None or cost.currency is None:
-        return Money.zero(estimate.budget.currency)
-    return Money(cost.high_micros, cost.currency)
+    """Both trainings."""
+    parts = [estimate.training, *([estimate.ordinary] if estimate.ordinary else [])]
+    return _paid_parts(
+        (
+            Money(part.cost.high_micros, part.cost.currency)
+            for part in parts
+            if part.cost.high_micros is not None and part.cost.currency is not None
+        ),
+        estimate.budget.currency,
+    )
 
 
 def prompts_in_words(count: int) -> str:
@@ -257,10 +297,4 @@ def teacher_limit(choice: Distillation, estimate: DistilEstimate) -> Money | Non
     cost = estimate.teacher.cost
     if cost.high_micros == 0:
         return None
-    training = estimate.training.cost
-    aside = (
-        Money(training.high_micros, training.currency)
-        if training.high_micros is not None and training.currency is not None
-        else None
-    )
-    return _left_for_the_teacher(choice.budget.money, aside)
+    return _left_for_the_teacher(choice.budget.money, _training_high(estimate))

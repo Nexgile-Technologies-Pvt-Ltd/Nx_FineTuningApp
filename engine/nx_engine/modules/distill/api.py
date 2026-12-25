@@ -52,8 +52,10 @@ from .models import RunRow
 from .money import DistilEstimate
 from .plan import DistilExperts, DistilModelOption, DistilPlan, experts_view
 from .prompts import MAX_FILE_BYTES, PromptsError, PromptSource, WhyLeftOut, as_line
+from .report import DistilReport
 from .service import service
 from .sets import PromptSet
+from .spent import DistilTeacherCost, teacher_cost
 
 router = APIRouter()
 
@@ -199,6 +201,10 @@ class DistilRunView(ContractModel):
     next_step: str | None
     dataset_version_id: Id | None
     training_run_id: Id | None
+    version_id: Id | None
+    """What the student became in the model registry."""
+    headline: str | None
+    """What the report says, when it is final."""
     estimate: DistilEstimate
     """What the plan said when the run was confirmed."""
     created_at: UtcDatetime
@@ -341,6 +347,16 @@ class DistilLostPrompt(ContractModel):
 class DistilLostPrompts(ContractModel):
     items: list[DistilLostPrompt]
     next_after: int | None
+
+
+class DistilReportView(ContractModel):
+    """The four models side by side, and what the teacher cost."""
+
+    report: DistilReport | None
+    """None before the student has been trained."""
+    teacher_cost: DistilTeacherCost
+    can_do_without_ordinary: bool
+    """The run waits for the ordinary fine-tune, and can end without it."""
 
 
 class DistilGoOn(Choices):
@@ -750,6 +766,31 @@ def use_answers_so_far(run_id: Id) -> DistilRunView:
     return get_distil_run(run_id)
 
 
+# --- the report --------------------------------------------------------------------------
+
+
+@router.get("/runs/{run_id}/report")
+def get_distil_report(run_id: Id) -> DistilReportView:
+    """Compare the student with the teacher, the untuned student and an ordinary fine-tune, on
+    the same test. Also return what the teacher itself cost."""
+    found = service()
+    row = found.row(run_id)
+    return DistilReportView(
+        report=found.comparison.report(row),
+        teacher_cost=teacher_cost(row),
+        can_do_without_ordinary=found.waits_for_the_ordinary_one(row),
+    )
+
+
+@router.post(
+    "/runs/{run_id}/without-ordinary", openapi_extra={"x-audit": ["distill.ordinary_left_out"]}
+)
+def do_without_ordinary_run(run_id: Id) -> DistilRunView:
+    """Do not wait for the ordinary fine-tune. The report compares the other three."""
+    service().without_the_ordinary_one(run_id)
+    return get_distil_run(run_id)
+
+
 # --- what the screens get --------------------------------------------------------
 
 
@@ -839,5 +880,9 @@ def _run_view(row: RunRow) -> DistilRunView:
         name: getattr(row, name) for name in DistilRunView.model_fields if hasattr(row, name)
     }
     return DistilRunView.model_validate(
-        {**values, "prompts": row.estimate["teacher"]["prompts"], "estimate": row.estimate}
+        {
+            **values,
+            "prompts": row.estimate["teacher"]["prompts"],
+            "headline": None if row.report is None else row.report["headline"],
+        }
     )

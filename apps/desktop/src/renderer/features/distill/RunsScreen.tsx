@@ -32,7 +32,9 @@ const columns: ReadonlyArray<Column<Run>> = [
     cell: (run) => (
       <>
         <JobStatusLabel state={run.state} />
-        {run.reason && <div className="nx-hint">{run.reason}</div>}
+        {(run.headline ?? run.reason) && (
+          <div className="nx-hint">{run.headline ?? run.reason}</div>
+        )}
       </>
     ),
     minWidth: 9,

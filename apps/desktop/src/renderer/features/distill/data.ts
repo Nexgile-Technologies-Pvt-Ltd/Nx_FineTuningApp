@@ -14,6 +14,9 @@ export type Run = Schemas['DistilRunView'];
 export type AnswersView = Schemas['DistilAnswers'];
 export type AnswerItem = Schemas['DistilAnswer'];
 export type LostPrompt = Schemas['DistilLostPrompt'];
+export type ReportView = Schemas['DistilReportView'];
+export type Report = Schemas['DistilReport'];
+export type ReportColumn = Schemas['DistilColumn'];
 /** Why an answer was left out. */
 export type Why = AnswersView['rejected'][number]['why'];
 
@@ -57,7 +60,7 @@ export function useAction(): Action {
 }
 
 /** A file as the engine takes it. */
-export async function toBase64(file: File): Promise<string> {
+export async function toBase64(file: Blob): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const parts: string[] = [];
   // In pieces, because a call cannot take millions of arguments.

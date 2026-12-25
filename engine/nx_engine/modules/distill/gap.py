@@ -117,8 +117,8 @@ class Side:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _Difference:
-    """The teacher minus the student, as shares from 0 to 1."""
+class Change:
+    """One share of passed cases minus another one, from -1 to 1."""
 
     change: float
     low: float
@@ -144,8 +144,8 @@ def decide(
 ) -> DistilTestResult:
     """`compared` is the teacher against the student, case by case, when somebody could do it."""
     minimum = minimum_points / 100
-    high, low = _score(teacher.run), _score(student.run)
-    difference = _from_pairs(compared) or unpaired(high, low)
+    high, low = score_of_run(teacher.run), score_of_run(student.run)
+    difference = difference_of(compared) or unpaired(high, low)
     categories = _categories(teacher, student, minimum, prompt_categories, compared_slices or {})
     offer = [
         one.name for one in categories if one.finding is CategoryFinding.BETTER and one.prompts
@@ -164,10 +164,10 @@ def decide(
         outcome = DistilTestOutcome.SOME_CATEGORIES
     missing = _more_cases(high.cases, difference, minimum)
     detail = (
-        f"{teacher.name} passed {_of(high)}, and the untuned {student.name} passed {_of(low)}. "
-        f"The gap is {_points(difference.change)}, and with 95% confidence it lies between "
-        f"{_number(difference.low)} and {_points(difference.high)}. This run asks for at least "
-        f"{_points(minimum)}."
+        f"{teacher.name} passed {in_words(high)}, and the untuned {student.name} passed {in_words(low)}. "
+        f"The gap is {points(difference.change)}, and with 95% confidence it lies between "
+        f"{number(difference.low)} and {points(difference.high)}. This run asks for at least "
+        f"{points(minimum)}."
     )
     headline, next_step = _words(
         outcome, teacher, student, high, low, worse=worse, more_cases=missing
@@ -195,7 +195,7 @@ def decide(
         teacher=high,
         student=low,
         gap=difference.gap,
-        paired=_from_pairs(compared) is not None,
+        paired=difference_of(compared) is not None,
         minimum_points=minimum_points,
         more_cases=missing if outcome is DistilTestOutcome.NOT_ENOUGH_CASES else None,
         categories=categories,
@@ -216,7 +216,7 @@ def _outcome(
     student: Side,
     high: DistilScore,
     low: DistilScore,
-    difference: _Difference,
+    difference: Change,
     minimum: float,
 ) -> DistilTestOutcome:
     if any(one.errors > MOST_ERRORS * one.cases for one in (high, low)):
@@ -275,7 +275,7 @@ def _shows(score: Score, floor: float) -> bool:
 
 
 def _is_below(score: DistilScore, floor: float) -> bool:
-    _, highest = wilson(score.passed, score.cases, _z(1))
+    _, highest = wilson_95(score)
     return score.rate < floor and (score.cases >= ENOUGH_FOR_A_FLOOR or highest < floor)
 
 
@@ -304,7 +304,7 @@ def _categories(
     found = []
     for mine, other in pairs:
         high, low = score_of(mine.score), score_of(other.score)
-        difference = _from_pairs(compared.get(mine.name)) or unpaired(high, low, looks=len(pairs))
+        difference = difference_of(compared.get(mine.name)) or unpaired(high, low, looks=len(pairs))
         found.append(
             DistilCategory(
                 name=mine.name,
@@ -321,7 +321,7 @@ def _categories(
 def _finding(
     part: SliceResult,
     score: DistilScore,
-    difference: _Difference,
+    difference: Change,
     minimum: float,
     floor: float | None,
 ) -> CategoryFinding:
@@ -339,7 +339,7 @@ def _finding(
 # --- numbers --------------------------------------------------------------------
 
 
-def _score(run: EvaluationRun) -> DistilScore:
+def score_of_run(run: EvaluationRun) -> DistilScore:
     if run.score is None or run.score.cases == 0:
         return DistilScore(cases=0, passed=0, errors=0, rate=0.0)
     return score_of(run.score)
@@ -354,10 +354,10 @@ def score_of(score: Score) -> DistilScore:
     )
 
 
-def _from_pairs(compared: PairedComparison | None) -> _Difference | None:
+def difference_of(compared: PairedComparison | None) -> Change | None:
     if compared is None or compared.change is None or compared.interval is None:
         return None
-    return _Difference(
+    return Change(
         change=compared.change,
         low=compared.interval.low,
         high=compared.interval.high,
@@ -383,7 +383,12 @@ def wilson(passed: int, cases: int, z: float) -> tuple[float, float]:
     return max(0.0, middle - half), min(1.0, middle + half)
 
 
-def unpaired(teacher: DistilScore, student: DistilScore, *, looks: int = 1) -> _Difference:
+def wilson_95(score: DistilScore) -> tuple[float, float]:
+    """Where the true share lies with 95% confidence."""
+    return wilson(score.passed, score.cases, _z(1))
+
+
+def unpaired(teacher: DistilScore, student: DistilScore, *, looks: int = 1) -> Change:
     """The difference of two shares with its interval: method 10 of R. G. Newcombe, Statistics in
     Medicine 17 (1998), 873-890.
 
@@ -396,12 +401,12 @@ def unpaired(teacher: DistilScore, student: DistilScore, *, looks: int = 1) -> _
     change = teacher.rate - student.rate
     low = change - math.hypot(teacher.rate - low_1, high_2 - student.rate)
     high = change + math.hypot(high_1 - teacher.rate, student.rate - low_2)
-    return _Difference(
+    return Change(
         change=change, low=max(-1.0, low), high=min(1.0, high), better=low > 0, worse=high < 0
     )
 
 
-def _more_cases(cases: int, found: _Difference, minimum: float) -> int | None:
+def _more_cases(cases: int, found: Change, minimum: float) -> int | None:
     """An interval gets half as wide with four times the cases."""
     if cases == 0:
         return None
@@ -474,21 +479,20 @@ def _words(
             )
 
 
-def _of(score: DistilScore) -> str:
-    return f"{score.passed:,} of {score.cases:,} test cases ({_number(score.rate)}%)"
+def in_words(score: DistilScore) -> str:
+    return f"{score.passed:,} of {score.cases:,} test cases ({number(score.rate)}%)"
 
 
 def _round(share: float) -> float:
-    return round(share * 100, 1)
+    return round(share * 100, 1) + 0.0  # never "-0"
 
 
-def _number(share: float) -> str:
-    value = _round(share)
-    return f"{value:g}" if value else "0"
+def number(share: float) -> str:
+    return f"{_round(share):g}"
 
 
-def _points(share: float) -> str:
-    text = _number(share)
+def points(share: float) -> str:
+    text = number(share)
     return f"{text} point" if text in ("1", "-1") else f"{text} points"
 
 

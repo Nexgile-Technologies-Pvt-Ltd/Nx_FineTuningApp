@@ -30,7 +30,16 @@ import { type Choices, type Options, type Plan, placeOf, type PromptSet, useActi
 import { ModelPicker } from './ModelPicker';
 import { type PlanChange, PlanView } from './PlanView';
 import { PromptsView } from './PromptsView';
-import { type Answers, type Bits, problemsOf, startValues, toChoices, type Values } from './values';
+import {
+  type Answers,
+  type Bits,
+  NO_ORDINARY,
+  problemsOf,
+  startValues,
+  SUGGESTED,
+  toChoices,
+  type Values,
+} from './values';
 import { WithLine } from './WithLine';
 import { leftOutWords, promptsInWords } from './words';
 import './distill.css';
@@ -247,10 +256,23 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               </div>
             </>
           )}
+          <SelectField
+            label="Compare with an ordinary fine-tune"
+            hint="The same model learns from answers that people wrote, without a teacher. This shows what the teacher was worth, and it costs a second training."
+            options={[
+              { value: SUGGESTED, label: 'Yes, on a dataset that the app suggests' },
+              ...options.datasets.map((it) => ({
+                value: it.version_id,
+                label: `Yes, on ${it.name}, ${formatNumber(it.rows)} rows`,
+              })),
+              { value: NO_ORDINARY, label: 'No' },
+            ]}
+            {...form.field('ordinary')}
+          />
           <div className="ds-budget">
             <NumberField
               label="Budget"
-              hint="For the teacher and the training together."
+              hint="For the teacher and all training together."
               {...form.field('budget')}
             />
             <TextField

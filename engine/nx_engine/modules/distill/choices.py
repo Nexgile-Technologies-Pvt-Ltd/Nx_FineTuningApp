@@ -24,6 +24,7 @@ from nx_engine.contracts.distill import (
     DistillError,
     DistilSpec,
     ExpertRows,
+    OrdinaryRun,
     PromptChoice,
     TeacherChoice,
 )
@@ -82,6 +83,13 @@ class DistilChoices(Choices):
     longer_than_experts: Annotated[float, Field(ge=1, le=100)] | None = 3.0
     """How many times as long as a long expert row an answer may be. None means no limit."""
 
+    compare_with_ordinary: bool = True
+    """Train the model a second time after the student, on answers that people wrote and without a
+    teacher. The report then says whether a teacher was needed."""
+    ordinary_version_id: Id | None = None
+    """The frozen dataset version for that. None takes the one of the prompts or of the expert
+    rows, when it has such answers."""
+
     adapter: Adapter = Adapter()
     precision: Precision = Precision()
     settings: Settings = Settings()
@@ -106,6 +114,7 @@ def build_spec(
     prompts: PromptSet,
     target: ComputeTarget,
     experts: DatasetVersion | None = None,
+    ordinary: OrdinaryRun | None = None,
 ) -> DistilSpec:
     if student.revision is None:
         raise DistillError(
@@ -144,6 +153,7 @@ def build_spec(
             checks=AnswerChecks(
                 judge_id=choices.judge_id, longer_than_experts=choices.longer_than_experts
             ),
+            ordinary=ordinary,
         ),
         name=f"{choices.name}: {student.name} from {teacher.name}"[:200],
         base_model={"id": student.id, "commit": student.revision},

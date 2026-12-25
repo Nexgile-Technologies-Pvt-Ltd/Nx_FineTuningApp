@@ -51,12 +51,14 @@ from nx_engine.core.types import utc_now
 
 from .answers import Answers
 from .choices import DistilChoices, target_id_of
+from .comparison import Comparison
 from .dataset import Assembly
 from .experts import Experts
 from .flow import Flow, must_wait_for_a_decision
 from .line import DistillationsOfALine
 from .models import RunRow
 from .money import DistilEstimate, teacher_limit
+from .ordinary import LabelledData
 from .overrides import Overrides
 from .plan import DistilPlan, Planner
 from .sets import PromptSets
@@ -99,6 +101,8 @@ class DistillService:
         self.answers = Answers()
         self.teacher = Teacher(self.prompts, self.answers, self.experts, self.row)
         self.assembly = Assembly(self.prompts, self.answers, self)
+        self.labelled = LabelledData()
+        self.comparison = Comparison(self)
         self.flow = Flow(self)
 
     @property
@@ -114,6 +118,7 @@ class DistillService:
             prompts=self.prompts,
             decisions=self.decisions,
             experts=self.experts,
+            labelled=self.labelled,
             datasets=registry.get(Datasets),
         )
 
@@ -466,6 +471,23 @@ class DistillService:
         self.flow.make_the_dataset(row, "distill.stopped_asking")
         return self.get_run(run_id)
 
+    @staticmethod
+    def waits_for_the_ordinary_one(row: RunRow) -> bool:
+        return (
+            row.step == DistilStep.REPORT
+            and not DistilState(row.state).is_final
+            and row.ordinary_end is None
+            and load_distil_file(row.run_file).distillation.ordinary is not None
+        )
+
+    def without_the_ordinary_one(self, run_id: str) -> DistilRun:
+        """Do not wait for the ordinary fine-tune, and make the report from the other three."""
+        row = self.row(run_id)
+        if not self.waits_for_the_ordinary_one(row):
+            raise _wrong_state("This distillation does not wait for an ordinary fine-tune.")
+        self.flow.without_the_ordinary_one(row, "Somebody did not want to wait for it.")
+        return self.get_run(run_id)
+
     # --- change ---------------------------------------------------------------
 
     def cancel(self, run_id: str) -> DistilRun:
@@ -501,6 +523,11 @@ class DistillService:
         if row.training_run_id is not None and row.step == DistilStep.TRAINING:
             with suppress(TrainingError):  # It has ended in the meantime.
                 registry.get(Training).cancel(row.training_run_id)
+        if row.step == DistilStep.REPORT:
+            if row.final_test_id is not None:
+                with suppress(EvaluationError):
+                    registry.get(Evaluation).cancel_run(row.final_test_id)
+            self.comparison.stop_the_ordinary_one(row)
         self.log(row.line_id, run_id, Outcome.CANCELLED, "The distillation was cancelled.")
         return self.get_run(run_id)
 
@@ -592,6 +619,9 @@ def run_of(row: RunRow) -> DistilRun:
         training_run_id=row.training_run_id,
         teacher_test_id=row.teacher_test_id,
         student_test_id=row.student_test_id,
+        version_id=row.version_id,
+        final_test_id=row.final_test_id,
+        ordinary_run_id=row.ordinary_run_id,
         test_outcome=DistilTestOutcome(row.test_result["outcome"]) if row.test_result else None,
         created_at=row.created_at,
         ended_at=row.ended_at,

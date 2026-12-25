@@ -93,7 +93,8 @@ export function WhatNow(props: { run: Run; answers: AnswersView; onChanged: () =
     ),
   ].filter(Boolean);
 
-  if (buttons.length === 0) return null;
+  // The report has its own buttons.
+  if (buttons.length === 0 || run.step === 'report') return null;
   return (
     <>
       <div className="ds-actions">{buttons}</div>

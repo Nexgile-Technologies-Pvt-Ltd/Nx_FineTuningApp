@@ -23,6 +23,7 @@ import { useLiveReload } from '../../app/live';
 import { AnswersPart } from './AnswersPart';
 import { placeOf, type Run } from './data';
 import { EstimateView } from './PlanView';
+import { ReportPart } from './ReportPart';
 import { TestPart } from './TestPart';
 import { promptsInWords, STEPS } from './words';
 import './distill.css';
@@ -92,6 +93,7 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
         </div>
         <Steps run={run} />
       </Card>
+      {run.step !== 'test' && <ReportPart run={run} onChanged={onChanged} />}
       {run.step !== 'test' && <AnswersPart run={run} onChanged={onChanged} />}
       <TestPart run={run} onChanged={onChanged} />
       <Card title="What was estimated before the start">

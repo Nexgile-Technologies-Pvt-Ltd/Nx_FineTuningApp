@@ -1,0 +1,1696 @@
+{
+  "gap_closed": {
+    "is_final": true,
+    "verdict": "gap_closed",
+    "headline": "The student closed 80% of the gap to Large model.",
+    "detail": "With 95% confidence, the true share is between 68% and 93%. It passed 164 of 200 test cases (82%), and before the training 100 of 200 test cases (50%). That is 32 points more, and with 95% confidence the true difference is between 25.4 and 38.6 points.",
+    "next_step": "Look at the categories below, the worst first. The student is a version of this model line, and goes through its rules before a release.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "better",
+        "student_lead": {
+          "points": 32.0,
+          "low": 25.4,
+          "high": 38.6
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 140,
+          "errors": 0,
+          "rate": 0.7
+        },
+        "low": 0.6332093162728074,
+        "high": 0.7592525531762859,
+        "student_is": "better",
+        "student_lead": {
+          "points": 12.0,
+          "low": 5.9,
+          "high": 18.1
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 164,
+          "errors": 0,
+          "rate": 0.82
+        },
+        "low": 0.7608852497127511,
+        "high": 0.8670537414057983,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -8.0,
+          "low": -13.5,
+          "high": -2.5
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": 80.0,
+      "low": 67.7,
+      "high": 93.3
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 74,
+            "errors": 0,
+            "rate": 0.74
+          },
+          "student": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "ordinary_better",
+        "behind": 24.0
+      },
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "student": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "better",
+        "behind": -8.0
+      }
+    ],
+    "notes": []
+  },
+  "student_worse": {
+    "is_final": true,
+    "verdict": "student_worse",
+    "headline": "The student got worse.",
+    "detail": "It passed 70 of 200 test cases (35%), and before the training 100 of 200 test cases (50%). That is 15 points less, and with 95% confidence the true difference is between -20 and -10 points.",
+    "next_step": "Do not release it. Look at the worst categories below, and read what the teacher wrote there: a student learns the mistakes of its teacher too.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -15.0,
+          "low": -20.0,
+          "high": -10.0
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 140,
+          "errors": 0,
+          "rate": 0.7
+        },
+        "low": 0.6332093162728074,
+        "high": 0.7592525531762859,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -35.0,
+          "low": -41.7,
+          "high": -28.3
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 70,
+          "errors": 0,
+          "rate": 0.35
+        },
+        "low": 0.28728824127358077,
+        "high": 0.4183653566395992,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -55.0,
+          "low": -62.0,
+          "high": -48.0
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": -37.5,
+      "low": -55.8,
+      "high": -23.0
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "student": {
+            "cases": 100,
+            "passed": 20,
+            "errors": 0,
+            "rate": 0.2
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "worse_than_before",
+        "behind": 70.0
+      },
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 74,
+            "errors": 0,
+            "rate": 0.74
+          },
+          "student": {
+            "cases": 100,
+            "passed": 50,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "worse_than_before",
+        "behind": 40.0
+      }
+    ],
+    "notes": []
+  },
+  "ordinary_better": {
+    "is_final": true,
+    "verdict": "ordinary_better",
+    "headline": "An ordinary fine-tune was better, and it needs no teacher.",
+    "detail": "It passed 190 of 200 test cases (95%), and the distilled student 164 of 200 test cases (82%). That is 13 points less, and with 95% confidence the true difference is between -17.8 and -8.2 points.",
+    "next_step": "Use the ordinary fine-tune. It is a version of this model line too.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "better",
+        "student_lead": {
+          "points": 32.0,
+          "low": 25.4,
+          "high": 38.6
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 190,
+          "errors": 0,
+          "rate": 0.95
+        },
+        "low": 0.9104218518612239,
+        "high": 0.972617354399236,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -13.0,
+          "low": -17.8,
+          "high": -8.2
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 164,
+          "errors": 0,
+          "rate": 0.82
+        },
+        "low": 0.7608852497127511,
+        "high": 0.8670537414057983,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -8.0,
+          "low": -11.8,
+          "high": -4.2
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": 80.0,
+      "low": 70.8,
+      "high": 89.2
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "student": {
+            "cases": 100,
+            "passed": 80,
+            "errors": 0,
+            "rate": 0.8
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "ordinary_better",
+        "behind": 18.0
+      },
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 92,
+            "errors": 0,
+            "rate": 0.92
+          },
+          "student": {
+            "cases": 100,
+            "passed": 84,
+            "errors": 0,
+            "rate": 0.84
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "ordinary_better",
+        "behind": 8.0
+      }
+    ],
+    "notes": []
+  },
+  "not_better": {
+    "is_final": true,
+    "verdict": "not_better",
+    "headline": "The student did not get better.",
+    "detail": "It passed 100 of 200 test cases (50%), and before the training 100 of 200 test cases (50%). There is no difference, and with 95% confidence it is between 0 and 0 points.",
+    "next_step": "Use the untuned model as it is, or tune it on answers that experts wrote.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "no_clear_difference",
+        "student_lead": {
+          "points": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "no_clear_difference",
+        "student_lead": {
+          "points": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -40.0,
+          "low": -46.9,
+          "high": -33.1
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": 0.0,
+      "low": -2.5,
+      "high": 2.5
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "student": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "behind_teacher",
+        "behind": 50.0
+      },
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "student": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "behind_teacher",
+        "behind": 30.0
+      }
+    ],
+    "notes": []
+  },
+  "ordinary_as_good": {
+    "is_final": true,
+    "verdict": "ordinary_as_good",
+    "headline": "An ordinary fine-tune was as good, and it needs no teacher.",
+    "detail": "It passed 163 of 200 test cases (81.5%), and the distilled student 164 of 200 test cases (82%). That is 0.5 points more, and with 95% confidence the true difference is between -0.5 and 1.5 points.",
+    "next_step": "Prefer the ordinary fine-tune, because the next one costs nothing for a teacher. It is a version of this model line too.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "better",
+        "student_lead": {
+          "points": 32.0,
+          "low": 25.4,
+          "high": 38.6
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 163,
+          "errors": 0,
+          "rate": 0.815
+        },
+        "low": 0.7554293723884824,
+        "high": 0.8626980719938395,
+        "student_is": "no_clear_difference",
+        "student_lead": {
+          "points": 0.5,
+          "low": -0.5,
+          "high": 1.5
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 164,
+          "errors": 0,
+          "rate": 0.82
+        },
+        "low": 0.7608852497127511,
+        "high": 0.8670537414057983,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -8.0,
+          "low": -13.5,
+          "high": -2.5
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": 80.0,
+      "low": 67.7,
+      "high": 93.3
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 65,
+            "errors": 0,
+            "rate": 0.65
+          },
+          "student": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "behind_teacher",
+        "behind": 24.0
+      },
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "student": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "better",
+        "behind": 0.0
+      }
+    ],
+    "notes": []
+  },
+  "better_than_teacher": {
+    "is_final": true,
+    "verdict": "better_than_teacher",
+    "headline": "The student passed more cases than its teacher: 112% of the gap is closed.",
+    "detail": "With 95% confidence, the true share is between 104% and 122%. It passed 190 of 200 test cases (95%), and before the training 100 of 200 test cases (50%). That is 45 points more, and with 95% confidence the true difference is between 38 and 52 points.",
+    "next_step": "Check the test before you trust this. Look for training rows that are close to test cases, and for graders that accept too much.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "better",
+        "student_lead": {
+          "points": 45.0,
+          "low": 38.0,
+          "high": 52.0
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 140,
+          "errors": 0,
+          "rate": 0.7
+        },
+        "low": 0.6332093162728074,
+        "high": 0.7592525531762859,
+        "student_is": "better",
+        "student_lead": {
+          "points": 25.0,
+          "low": 18.9,
+          "high": 31.1
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 190,
+          "errors": 0,
+          "rate": 0.95
+        },
+        "low": 0.9104218518612239,
+        "high": 0.972617354399236,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "better",
+        "student_lead": {
+          "points": 5.0,
+          "low": 1.9,
+          "high": 8.1
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": 112.5,
+      "low": 104.4,
+      "high": 121.9
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 74,
+            "errors": 0,
+            "rate": 0.74
+          },
+          "student": {
+            "cases": 100,
+            "passed": 92,
+            "errors": 0,
+            "rate": 0.92
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "better",
+        "behind": -2.0
+      },
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "student": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "better",
+        "behind": -8.0
+      }
+    ],
+    "notes": []
+  },
+  "better": {
+    "is_final": true,
+    "verdict": "better",
+    "headline": "The student got better.",
+    "detail": "It passed 164 of 200 test cases (82%), and before the training 100 of 200 test cases (50%). That is 32 points more, and with 95% confidence the true difference is between 25.4 and 38.6 points.",
+    "next_step": "Look at the categories below, the worst first. The student is a version of this model line, and goes through its rules before a release.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "better",
+        "student_lead": {
+          "points": 32.0,
+          "low": 25.4,
+          "high": 38.6
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 140,
+          "errors": 0,
+          "rate": 0.7
+        },
+        "low": 0.6332093162728074,
+        "high": 0.7592525531762859,
+        "student_is": "better",
+        "student_lead": {
+          "points": 12.0,
+          "low": 5.9,
+          "high": 18.1
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 164,
+          "errors": 0,
+          "rate": 0.82
+        },
+        "low": 0.7608852497127511,
+        "high": 0.8670537414057983,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 101,
+          "errors": 0,
+          "rate": 0.505
+        },
+        "low": 0.43627000033527485,
+        "high": 0.5735415464009526,
+        "student_is": "better",
+        "student_lead": {
+          "points": 31.5,
+          "low": 24.9,
+          "high": 38.1
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": null,
+    "why_no_ratio": "The gap between Large model and the untuned student is too close to zero in this test. A share of it would mean nothing.",
+    "categories": [
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 74,
+            "errors": 0,
+            "rate": 0.74
+          },
+          "student": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          }
+        },
+        "loss": "ordinary_better",
+        "behind": 8.0
+      },
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "student": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 41,
+            "errors": 0,
+            "rate": 0.41
+          }
+        },
+        "loss": "better",
+        "behind": -32.0
+      }
+    ],
+    "notes": []
+  },
+  "incomplete": {
+    "is_final": true,
+    "verdict": "incomplete",
+    "headline": "The test says nothing yet.",
+    "detail": "15 of 200 answers of Large model ended in an error.",
+    "next_step": "Open the test run under Evaluation, look at the reason, then test again.",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "better",
+        "student_lead": {
+          "points": 32.0,
+          "low": 25.4,
+          "high": 38.6
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 140,
+          "errors": 0,
+          "rate": 0.7
+        },
+        "low": 0.6332093162728074,
+        "high": 0.7592525531762859,
+        "student_is": "better",
+        "student_lead": {
+          "points": 12.0,
+          "low": 5.9,
+          "high": 18.1
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-ordinary",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 164,
+          "errors": 0,
+          "rate": 0.82
+        },
+        "low": 0.7608852497127511,
+        "high": 0.8670537414057983,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 15,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -8.0,
+          "low": -13.5,
+          "high": -2.5
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": 80.0,
+      "low": 67.7,
+      "high": 93.3
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 74,
+            "errors": 0,
+            "rate": 0.74
+          },
+          "student": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "ordinary_better",
+        "behind": 24.0
+      },
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "ordinary": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "student": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "better",
+        "behind": -8.0
+      }
+    ],
+    "notes": []
+  },
+  "under_way": {
+    "is_final": false,
+    "verdict": null,
+    "headline": "The ordinary fine-tune is trained now.",
+    "detail": "",
+    "next_step": "",
+    "test_set_id": "sample-test-set",
+    "test_set_name": "Sample: Claims",
+    "test_set_version": 3,
+    "columns": [
+      {
+        "role": "untuned",
+        "name": "Small model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 100,
+          "errors": 0,
+          "rate": 0.5
+        },
+        "low": 0.43136085960389187,
+        "high": 0.5686391403961081,
+        "student_is": "better",
+        "student_lead": {
+          "points": 32.0,
+          "low": 25.4,
+          "high": 38.6
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-untuned",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "ordinary",
+        "name": "Ordinary fine-tune",
+        "state": "working",
+        "reason": "The ordinary fine-tune is trained now.",
+        "next_step": null,
+        "score": null,
+        "low": null,
+        "high": null,
+        "student_is": null,
+        "student_lead": null,
+        "rows": 40,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": null,
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "student",
+        "name": "Distilled student",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 164,
+          "errors": 0,
+          "rate": 0.82
+        },
+        "low": 0.7608852497127511,
+        "high": 0.8670537414057983,
+        "student_is": null,
+        "student_lead": null,
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-student",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      },
+      {
+        "role": "teacher",
+        "name": "Large model",
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "score": {
+          "cases": 200,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.9
+        },
+        "low": 0.8505941875672827,
+        "high": 0.934329551330904,
+        "student_is": "worse",
+        "student_lead": {
+          "points": -8.0,
+          "low": -13.5,
+          "high": -2.5
+        },
+        "rows": null,
+        "version_id": null,
+        "training_run_id": null,
+        "test_run_id": "sample-teacher",
+        "cost_per_1000_micros": null,
+        "currency": null,
+        "latency_p50_ms": null
+      }
+    ],
+    "closed": {
+      "percent": 80.0,
+      "low": 67.7,
+      "high": 93.3
+    },
+    "why_no_ratio": null,
+    "categories": [
+      {
+        "name": "Travel",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 60,
+            "errors": 0,
+            "rate": 0.6
+          },
+          "student": {
+            "cases": 100,
+            "passed": 66,
+            "errors": 0,
+            "rate": 0.66
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "behind_teacher",
+        "behind": 24.0
+      },
+      {
+        "name": "Motor",
+        "scores": {
+          "untuned": {
+            "cases": 100,
+            "passed": 40,
+            "errors": 0,
+            "rate": 0.4
+          },
+          "student": {
+            "cases": 100,
+            "passed": 98,
+            "errors": 0,
+            "rate": 0.98
+          },
+          "teacher": {
+            "cases": 100,
+            "passed": 90,
+            "errors": 0,
+            "rate": 0.9
+          }
+        },
+        "loss": "better",
+        "behind": -8.0
+      }
+    ],
+    "notes": []
+  }
+}

@@ -215,3 +215,37 @@ test('from the first question to the training, with rows of experts and a pause'
   await page.getByRole('button', { name: 'Save as a file' }).press('Enter');
   expect((await file).suggestedFilename()).toBe('prompts-without-answer.jsonl');
 });
+
+test('to the end: four models on the same test, and what the teacher cost', async ({ page }) => {
+  test.setTimeout(100_000);
+  await page.goto(`${url}/distill/new?${LINE}`);
+  await addPrompts(page, questions(250));
+  await expect(page.getByText('250 prompts. Nothing was left out.')).toBeVisible();
+  await page
+    .getByLabel('Compare with an ordinary fine-tune')
+    .selectOption({ label: 'Yes, on Sample: Answers of experts, version 1, 40 rows' });
+  await page.getByLabel('Budget', { exact: true }).fill('25');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  await expect(page.getByText(/without a teacher too, on 40 answers/)).toBeVisible();
+  await page.getByRole('button', { name: 'Start the distillation' }).press('Enter');
+
+  // Two trainings by the sample worker and four tests, one after the other.
+  const step = page.locator('li', { hasText: 'The student is tested and compared' });
+  await expect(step).toContainText('Done', { timeout: 80_000 });
+  await expect(
+    page.getByText('The student closed 55% of the gap to Sample Open Teacher 30B', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const four = page.getByRole('grid', { name: 'The four models on the same test' });
+  await expect(four.getByRole('row', { name: /^Ordinary fine-tune/ })).toContainText(
+    '287 of 400 (71.8%)',
+  );
+  await expect(four.getByRole('row', { name: /^Teacher/ })).toContainText('Clearly worse');
+  const categories = page.getByRole('grid', { name: 'The four models by category' });
+  await expect(categories.getByRole('row').nth(1)).toContainText('Travel');
+  await expect(categories.getByRole('row').nth(1)).toContainText('Worse than before');
+  await expect(page.getByRole('grid', { name: 'Cost of the teacher' })).toContainText(
+    'Writing the training data',
+  );
+});

@@ -117,6 +117,19 @@ class RunRow(Base):
     """A `dataset.RowsAdded`. None until the draft has all of its rows."""
     dataset_version_id: Mapped[str | None]
     training_run_id: Mapped[str | None]
+    version_id: Mapped[str | None]
+    """What the student became in the registry."""
+    final_test_id: Mapped[str | None]
+    """The run of `evaluation` with the distilled student."""
+    final_attempt: Mapped[int] = mapped_column(default=1, server_default="1")
+    ordinary_run_id: Mapped[str | None]
+    """The training of the ordinary fine-tune."""
+    ordinary_version_id: Mapped[str | None]
+    ordinary_test_id: Mapped[str | None]
+    ordinary_end: Mapped[dict[str, Any] | None]
+    """Why there is no result of it: a `teacher.Stopped`."""
+    report: Mapped[dict[str, Any] | None]
+    """A `DistilReport`. None until everything has been tested."""
     sample: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]

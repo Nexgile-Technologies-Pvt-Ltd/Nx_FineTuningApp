@@ -160,6 +160,16 @@ class ExpertRows(_Part):
     the teacher is seen once."""
 
 
+class OrdinaryRun(_Part):
+    """An ordinary fine-tune to compare the student with: the same model and the same settings,
+    trained on answers that people wrote. It answers whether a teacher was needed at all."""
+
+    version_id: Text
+    """A frozen dataset version with such answers."""
+
+    digest: Digest
+
+
 class AnswerChecks(_Part):
     """What an answer has to pass besides the fixed checks: refusals, repeats and test data."""
 
@@ -201,6 +211,8 @@ class Distillation(_Part):
 
     experts: ExpertRows | None = None
     checks: AnswerChecks = AnswerChecks()
+    ordinary: OrdinaryRun | None = None
+    """None trains only the student, so the report cannot say whether it needed a teacher."""
 
     @model_validator(mode="after")
     def _samples_differ(self) -> Self:
@@ -302,6 +314,18 @@ class DistilSpec:
             # TODO(#14): dev111 adds this field, so that the file still names the teacher.
             changes["distillation"] = self.distillation.model_dump(mode="json")
         return self.run.model_copy(update=changes)
+
+
+def ordinary_run_of(spec: DistilSpec) -> RunSpec | None:
+    """The run file of the ordinary fine-tune. It differs from the one of the student only in its
+    dataset and its name."""
+    chosen = spec.distillation.ordinary
+    if chosen is None:
+        return None
+    dataset = DatasetRef(version_id=chosen.version_id, digest=chosen.digest)
+    stage = spec.run.stages[0].model_copy(update={"dataset": dataset})
+    name = f"Ordinary fine-tune beside {spec.run.name}"[:200]
+    return spec.run.model_copy(update={"stages": (stage,), "name": name})
 
 
 def load_distil_file(source: str | bytes | Path) -> DistilSpec:
@@ -455,6 +479,15 @@ class DistilRun:
     """The one that tested the student before any training."""
 
     test_outcome: DistilTestOutcome | None = None
+    version_id: str | None = None
+    """The version in the registry that the student became."""
+
+    final_test_id: str | None = None
+    """The run of `evaluation` that tested it, on the same cases as the first two tests."""
+
+    ordinary_run_id: str | None = None
+    """The training of the ordinary fine-tune that the student is compared with."""
+
     created_at: datetime
     ended_at: datetime | None = None
     sample: bool = False

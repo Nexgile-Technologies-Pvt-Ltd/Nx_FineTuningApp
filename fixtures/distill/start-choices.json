@@ -19,6 +19,8 @@
   "expert_weight": 1,
   "judge_id": null,
   "longer_than_experts": 3,
+  "compare_with_ordinary": true,
+  "ordinary_version_id": null,
   "adapter": {
     "type": "lora",
     "rank": 16,
