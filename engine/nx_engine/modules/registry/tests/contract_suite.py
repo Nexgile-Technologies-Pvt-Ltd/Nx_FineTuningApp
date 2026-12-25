@@ -90,11 +90,8 @@ class Harness:
         return self.registry.get(version.id)
 
 
-class RegistryContractSuite:
-    """Subclass it and give a fixture ``harness``."""
-
-    def test_satisfies_the_interface(self, harness: Harness) -> None:
-        assert isinstance(harness.registry, Registry)
+class VersionsSuite:
+    """Subclass each suite and give a fixture ``harness``."""
 
     # register
 
@@ -292,7 +289,7 @@ class RegistryContractSuite:
         shown = harness.registry.list_versions(SAMPLE_LINE_ID, statuses=(S.LIVE,))
         assert len(shown.items) == 1
 
-    # serving and loading
+    # can_serve
 
     @pytest.mark.parametrize("status", [S.SHADOW, S.CANARY, S.LIVE])
     def test_a_version_without_a_release_never_serves(
@@ -304,16 +301,41 @@ class RegistryContractSuite:
         assert check.reasons and check.next_step
         with pytest.raises(NotReleasedError):
             harness.move(version.id, status, traffic_percent=10 if status is S.CANARY else None)
-        with pytest.raises(NotReleasedError):
-            harness.registry.check_load(
-                version.id, LoadPurpose.PRODUCTION, base_digest=version.base.digest
-            )
 
     def test_a_release_that_ended_stops_a_live_version(self, harness: Harness) -> None:
         version = harness.bring_to("run-1", S.LIVE)
         assert harness.registry.can_serve(version.id).allowed
         harness.disallow(version.id)
         assert not harness.registry.can_serve(version.id).allowed
+
+    def test_a_damaged_version_is_never_served(self, harness: Harness) -> None:
+        version = harness.add("run-1")
+        harness.damage(version.id)
+        damaged = harness.registry.get(version.id)
+        assert damaged.health is Health.DAMAGED
+        assert damaged.health_reason
+        assert not harness.registry.can_serve(version.id).allowed
+        with pytest.raises(VersionDamagedError):
+            harness.move(version.id, S.LIVE)
+
+    def test_a_damaged_version_is_no_rollback_target(self, harness: Harness) -> None:
+        first = harness.bring_to("run-1", S.LIVE)
+        second = harness.add("run-2")
+        third = harness.add("run-3")
+        harness.move(second.id, S.LIVE, replaces=first.id)
+        harness.move(third.id, S.LIVE, replaces=second.id)
+        harness.damage(second.id)
+        target = harness.registry.rollback_target(SAMPLE_LINE_ID)
+        assert target is not None and target.id == first.id
+
+
+class LoadSuite:
+    def test_production_needs_a_release(self, harness: Harness) -> None:
+        version = harness.add("run-1", released=False)
+        with pytest.raises(NotReleasedError):
+            harness.registry.check_load(
+                version.id, LoadPurpose.PRODUCTION, base_digest=version.base.digest
+            )
 
     @pytest.mark.parametrize("purpose", [LoadPurpose.CHAT, LoadPurpose.EVALUATION])
     def test_a_candidate_can_be_loaded_for_a_test(
@@ -334,31 +356,17 @@ class RegistryContractSuite:
         with pytest.raises(BaseModelMismatchError, match="trained on"):
             harness.registry.check_load(version.id, purpose, base_digest=base_digest)
 
-    def test_a_damaged_version_is_never_served_or_loaded(self, harness: Harness) -> None:
+    @pytest.mark.parametrize("purpose", LoadPurpose)
+    def test_a_damaged_version_is_never_loaded(
+        self, harness: Harness, purpose: LoadPurpose
+    ) -> None:
         version = harness.add("run-1")
         harness.damage(version.id)
-        damaged = harness.registry.get(version.id)
-        assert damaged.health is Health.DAMAGED
-        assert damaged.health_reason
-        assert not harness.registry.can_serve(version.id).allowed
         with pytest.raises(VersionDamagedError):
-            harness.move(version.id, S.LIVE)
-        for purpose in LoadPurpose:
-            with pytest.raises(VersionDamagedError):
-                harness.registry.check_load(version.id, purpose, base_digest=version.base.digest)
+            harness.registry.check_load(version.id, purpose, base_digest=version.base.digest)
 
-    def test_a_damaged_version_is_no_rollback_target(self, harness: Harness) -> None:
-        first = harness.bring_to("run-1", S.LIVE)
-        second = harness.add("run-2")
-        third = harness.add("run-3")
-        harness.move(second.id, S.LIVE, replaces=first.id)
-        harness.move(third.id, S.LIVE, replaces=second.id)
-        harness.damage(second.id)
-        target = harness.registry.rollback_target(SAMPLE_LINE_ID)
-        assert target is not None and target.id == first.id
 
-    # trace
-
+class TraceSuite:
     def test_a_version_leads_back_to_its_run_base_and_data(self, harness: Harness) -> None:
         version = harness.add("run-1")
         trace = harness.registry.trace(version.id, Direction.BACKWARD)
@@ -390,6 +398,11 @@ class RegistryContractSuite:
     def test_an_unknown_object_has_no_trace(self, harness: Harness) -> None:
         with pytest.raises(TraceNotFoundError, match="nope"):
             harness.registry.trace("nope", Direction.FORWARD)
+
+
+class RegistryContractSuite(VersionsSuite, LoadSuite, TraceSuite):
+    def test_satisfies_the_interface(self, harness: Harness) -> None:
+        assert isinstance(harness.registry, Registry)
 
 
 def _score() -> Score:

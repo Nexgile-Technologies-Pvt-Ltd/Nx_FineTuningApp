@@ -1,0 +1,746 @@
+"""The registry: which versions exist, what they are made of, and their state."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import asdict
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    TAKES_TRAFFIC,
+    TOPIC_STATUS_CHANGED,
+    TOPIC_VERSION_DAMAGED,
+    TOPIC_VERSION_REGISTERED,
+    BaseModel,
+    DatasetRef,
+    DatasetRole,
+    FileRole,
+    Health,
+    InvalidCursorError,
+    InvalidVersionError,
+    Method,
+    NewVersion,
+    NotReleasedError,
+    RunAlreadyRegisteredError,
+    Score,
+    ScoreAgainst,
+    ServeCheck,
+    StatusChange,
+    StatusChangeRefusedError,
+    StatusConflictError,
+    TeacherRef,
+    Version,
+    VersionDamagedError,
+    VersionFile,
+    VersionNotFoundError,
+    VersionOrigin,
+    VersionPage,
+    VersionStatus,
+    explain_refusal,
+)
+from nx_engine.contracts.security import (
+    LOCAL_USER,
+    Actor,
+    ActorKind,
+    Audit,
+    AuditCategory,
+    Details,
+)
+from nx_engine.modules.registry.models import (
+    DatasetLinkRow,
+    FileRow,
+    LineRow,
+    ScoreRow,
+    StatusChangeRow,
+    VersionRow,
+)
+from nx_engine.modules.registry.ports import (
+    Clock,
+    FileState,
+    FileStore,
+    OpenSession,
+    Publish,
+    new_id,
+    now,
+)
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_MOVING_REVISIONS = frozenset({"", "main", "master", "head", "latest"})
+_UNSAFE_FILE_TYPES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle", ".joblib")
+_MAX_REASON_IN_LOG = 300
+_ATTEMPTS = 5
+
+type ReleaseCheck = Callable[[Session, VersionRow], Sequence[str]]
+"""Gives every reason why a version has no valid release. Empty means that it has one."""
+
+
+class RegistryService:
+    def __init__(
+        self,
+        *,
+        session: OpenSession,
+        projects: Projects,
+        files: FileStore,
+        audit: Audit,
+        publish: Publish,
+        release_check: ReleaseCheck,
+        clock: Clock = now,
+    ) -> None:
+        self._session = session
+        self._projects = projects
+        self._files = files
+        self._audit = audit
+        self._publish = publish
+        self._release_check = release_check
+        self._clock = clock
+
+    # Register
+
+    def register(self, new: NewVersion) -> Version:
+        line = self._projects.require_writable(new.line_id)
+        _validate(new)
+        content = _content_digest(new)
+        for attempt in range(_ATTEMPTS):
+            try:
+                with self._session() as session:
+                    row = session.scalar(select(VersionRow).where(VersionRow.run_id == new.run_id))
+                    if row is not None:
+                        return _same_run(row, content)
+                    row = self._insert(session, new, line.project_id, content)
+                    version = _version(row)
+                break
+            except IntegrityError:
+                # Somebody registered the same run, or used the same number, just now.
+                if attempt == _ATTEMPTS - 1:
+                    raise
+        self._publish(TOPIC_VERSION_REGISTERED, version.as_dict())
+        if version.health is Health.DAMAGED:
+            self._publish(TOPIC_VERSION_DAMAGED, version.as_dict())
+        return version
+
+    def _insert(
+        self, session: Session, new: NewVersion, project_id: str, content: str
+    ) -> VersionRow:
+        if new.parent_version_id is not None:
+            _load(session, new.parent_version_id)
+        line = _lock_line(session, new.line_id)
+        if line is None:
+            line = LineRow(line_id=new.line_id, project_id=project_id, last_number=0)
+            session.add(line)
+        line.last_number += 1
+        missing = [f.name for f in new.files if not self._files.exists(f.digest)]
+        at = self._clock()
+        row = VersionRow(
+            id=new_id(),
+            line_id=new.line_id,
+            project_id=project_id,
+            number=line.last_number,
+            run_id=new.run_id,
+            content_digest=content,
+            origin=new.origin,
+            base_model_id=new.base.model_id,
+            base_name=new.base.name,
+            base_revision=new.base.revision,
+            base_digest=new.base.digest,
+            base_licence=new.base.licence,
+            method=new.method,
+            owner_name=new.owner_name,
+            status=VersionStatus.CANDIDATE,
+            traffic_percent=0,
+            revision=1,
+            registered_at=at,
+            status_changed_at=at,
+            trained_at=new.trained_at,
+            parent_version_id=new.parent_version_id,
+            settings=dict(new.settings),
+            teachers=[asdict(teacher) for teacher in new.teachers],
+            precision=new.precision,
+            note=new.note,
+            health=Health.DAMAGED if missing else Health.OK,
+            health_reason=_missing_reason(missing) if missing else None,
+            files=[
+                FileRow(
+                    position=n, name=f.name, digest=f.digest, size_bytes=f.size_bytes, role=f.role
+                )
+                for n, f in enumerate(new.files)
+            ],
+            datasets=[
+                DatasetLinkRow(
+                    position=n,
+                    dataset_version_id=d.dataset_version_id,
+                    digest=d.digest,
+                    role=d.role,
+                )
+                for n, d in enumerate(new.datasets)
+            ],
+        )
+        session.add(row)
+        session.flush()
+        self._record(
+            session,
+            "registry.version_registered",
+            row,
+            {
+                "line_id": row.line_id,
+                "number": row.number,
+                "run_id": row.run_id,
+                "origin": row.origin,
+                "base_model_id": row.base_model_id,
+                "file_count": len(row.files),
+                "health": row.health,
+            },
+        )
+        return row
+
+    # Read
+
+    def get(self, version_id: str) -> Version:
+        with self._session() as session:
+            return _version(_load(session, version_id))
+
+    def find_by_run(self, run_id: str) -> Version | None:
+        with self._session() as session:
+            row = session.scalar(select(VersionRow).where(VersionRow.run_id == run_id))
+            return None if row is None else _version(row)
+
+    def list_versions(
+        self,
+        line_id: str,
+        *,
+        statuses: Sequence[VersionStatus] = (),
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> VersionPage:
+        if not 1 <= limit <= MAX_LIMIT:
+            raise ValueError(f"limit must be from 1 to {MAX_LIMIT}")
+        query = select(VersionRow).where(VersionRow.line_id == line_id)
+        if statuses:
+            query = query.where(VersionRow.status.in_(list(statuses)))
+        if cursor is not None:
+            if not (cursor.isascii() and cursor.isdigit() and len(cursor) <= 9):
+                raise InvalidCursorError("This place in the list is not valid.")
+            query = query.where(VersionRow.number < int(cursor))
+        with self._session() as session:
+            rows = session.scalars(query.order_by(VersionRow.number.desc()).limit(limit + 1)).all()
+            items = tuple(_version(row) for row in rows[:limit])
+        return VersionPage(
+            items=items, next_cursor=str(items[-1].number) if len(rows) > limit else None
+        )
+
+    def live(self, line_id: str) -> Version | None:
+        with self._session() as session:
+            row = _in_status(session, line_id, VersionStatus.LIVE)
+            return None if row is None else _version(row)
+
+    def rollback_target(self, line_id: str) -> Version | None:
+        with self._session() as session:
+            row = session.scalar(
+                select(VersionRow)
+                .where(
+                    VersionRow.line_id == line_id,
+                    VersionRow.status == VersionStatus.ROLLBACK_TARGET,
+                    VersionRow.health == Health.OK,
+                )
+                .order_by(VersionRow.status_changed_at.desc(), VersionRow.number.desc())
+                .limit(1)
+            )
+            return None if row is None else _version(row)
+
+    def history(self, version_id: str) -> tuple[StatusChange, ...]:
+        """Every change of state of one version, oldest first."""
+        with self._session() as session:
+            _load(session, version_id)
+            rows = session.scalars(
+                select(StatusChangeRow)
+                .where(StatusChangeRow.version_id == version_id)
+                .order_by(StatusChangeRow.id)
+            )
+            return tuple(_change(row) for row in rows)
+
+    # Change
+
+    def add_scores(self, version_id: str, scores: Sequence[Score]) -> Version:
+        with self._session() as session:
+            row = _load(session, version_id, lock=True)
+            for score in scores:
+                key = _score_key(score)
+                old = next((s for s in row.scores if _score_key(_score(s)) == key), None)
+                if old is not None:
+                    row.scores.remove(old)
+                row.scores.append(
+                    ScoreRow(
+                        evaluation_id=score.evaluation_id,
+                        test_set_version_id=score.test_set_version_id,
+                        against=score.against,
+                        slice_name=score.slice_name,
+                        value=score.value,
+                        low=score.low,
+                        high=score.high,
+                        cases=score.cases,
+                        measured_at=score.measured_at,
+                    )
+                )
+            row.revision += 1
+            session.flush()
+            self._record(
+                session,
+                "registry.scores_added",
+                row,
+                {
+                    "score_count": len(scores),
+                    "evaluation_id": _one([s.evaluation_id for s in scores]),
+                },
+                category=AuditCategory.TEST,
+            )
+            return _version(row)
+
+    def set_status(
+        self,
+        version_id: str,
+        status: VersionStatus,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+        traffic_percent: int | None = None,
+        replaces: str | None = None,
+        expected_revision: int | None = None,
+    ) -> StatusChange:
+        reason = reason.strip()
+        if not reason:
+            raise StatusChangeRefusedError(
+                "A change of state needs a reason.", next_step="Write one sentence that says why."
+            )
+        who = actor or LOCAL_USER
+        try:
+            with self._session() as session:
+                row = _load(session, version_id, lock=True)
+                if expected_revision is not None and expected_revision != row.revision:
+                    raise StatusConflictError(
+                        f"v{row.number} was changed in the meantime. It is now in the state "
+                        f"“{row.status.replace('_', ' ')}”."
+                    )
+                share = _new_share(row, status, traffic_percent)
+                if status in TAKES_TRAFFIC or status is VersionStatus.SHADOW:
+                    self._require_servable(session, row)
+                changes = self._apply(session, row, status, share, replaces, who, reason)
+        except IntegrityError as error:
+            raise StatusConflictError(
+                "Another change in this model line was faster, so nothing was changed."
+            ) from error
+        for change in changes:
+            self._publish(TOPIC_STATUS_CHANGED, change.as_dict())
+        return next(c for c in changes if c.version_id == version_id)
+
+    def _apply(
+        self,
+        session: Session,
+        row: VersionRow,
+        status: VersionStatus,
+        share: int,
+        replaces: str | None,
+        actor: Actor,
+        reason: str,
+    ) -> list[StatusChange]:
+        live = _in_status(session, row.line_id, VersionStatus.LIVE)
+        canary = _in_status(session, row.line_id, VersionStatus.CANARY)
+        changes: list[StatusChange] = []
+
+        def write(target: VersionRow, after: VersionStatus, percent: int, why: str) -> None:
+            changes.append(self._write(session, target, after, percent, actor, why))
+
+        if status is VersionStatus.CANARY and canary is not None and canary is not row:
+            raise StatusConflictError(
+                f"v{canary.number} is already the canary of this line, with "
+                f"{canary.traffic_percent}% of the traffic.",
+                next_step="Finish or stop that rollout first.",
+            )
+        if status is VersionStatus.LIVE:
+            if live is not None and replaces != live.id:
+                raise StatusConflictError(
+                    f"v{live.number} is live in this line. Only one version can be live.",
+                    next_step=f"Look at v{live.number}, then say that this version replaces it.",
+                )
+            if live is None and replaces is not None:
+                raise StatusConflictError("The version to be replaced is not live any more.")
+            if live is not None:
+                step_back = row.status == VersionStatus.ROLLBACK_TARGET
+                after = VersionStatus.CANDIDATE if step_back else VersionStatus.ROLLBACK_TARGET
+                write(live, after, 0, f"Replaced by v{row.number}. {reason}")
+            share = 100 - (
+                canary.traffic_percent if canary is not None and canary is not row else 0
+            )
+        write(row, status, share, reason)
+
+        # The live version takes what the canary leaves.
+        live = _in_status(session, row.line_id, VersionStatus.LIVE)
+        canary = _in_status(session, row.line_id, VersionStatus.CANARY)
+        if live is not None:
+            rest = 100 - (canary.traffic_percent if canary is not None else 0)
+            if rest != live.traffic_percent:
+                write(live, VersionStatus.LIVE, rest, reason)
+        return changes
+
+    def _write(
+        self,
+        session: Session,
+        row: VersionRow,
+        status: VersionStatus,
+        share: int,
+        actor: Actor,
+        reason: str,
+    ) -> StatusChange:
+        change = StatusChange(
+            version_id=row.id,
+            line_id=row.line_id,
+            before=VersionStatus(row.status),
+            after=status,
+            traffic_before=row.traffic_percent,
+            traffic_after=share,
+            actor=actor,
+            reason=reason,
+            at=self._clock(),
+        )
+        row.status = status
+        row.traffic_percent = share
+        row.revision += 1
+        row.status_changed_at = change.at
+        session.add(
+            StatusChangeRow(
+                version_id=change.version_id,
+                line_id=change.line_id,
+                before=change.before,
+                after=change.after,
+                traffic_before=change.traffic_before,
+                traffic_after=change.traffic_after,
+                actor_kind=actor.kind,
+                actor_name=actor.name,
+                reason=reason,
+                at=change.at,
+            )
+        )
+        # The old live version has to be out of the way before the new one is written.
+        session.flush()
+        self._record(
+            session,
+            "registry.status_changed",
+            row,
+            {
+                "line_id": row.line_id,
+                "number": row.number,
+                "before": change.before.value,
+                "after": change.after.value,
+                "traffic_before": change.traffic_before,
+                "traffic_after": change.traffic_after,
+                "reason": _one_line(reason),
+            },
+            category=AuditCategory.DEPLOYMENT,
+            actor=actor,
+        )
+        return change
+
+    # Serve
+
+    def can_serve(self, version_id: str) -> ServeCheck:
+        with self._session() as session:
+            row = _load(session, version_id)
+            reasons = []
+            if row.health == Health.DAMAGED:
+                reasons.append(f"v{row.number} is damaged: {row.health_reason}")
+            not_released = self._release_check(session, row)
+            next_step = None
+            if reasons:
+                next_step = VersionDamagedError.next_step
+            elif not_released:
+                next_step = NotReleasedError.next_step
+            return ServeCheck(
+                version_id=version_id,
+                allowed=not reasons and not not_released,
+                reasons=(*reasons, *not_released),
+                next_step=next_step,
+            )
+
+    def _require_servable(self, session: Session, row: VersionRow) -> None:
+        if row.health == Health.DAMAGED:
+            raise VersionDamagedError(f"v{row.number} is damaged: {row.health_reason}")
+        reasons = self._release_check(session, row)
+        if reasons:
+            raise NotReleasedError(" ".join(reasons))
+
+    def check_files(self, version_id: str) -> Version:
+        before = self.get(version_id)
+        states = {f.name: self._files.check(f.digest) for f in before.files}
+        reason = _damage_reason(states)
+        with self._session() as session:
+            row = _load(session, version_id, lock=True)
+            health = Health.DAMAGED if reason else Health.OK
+            changed = (row.health, row.health_reason) != (health, reason)
+            if changed:
+                row.health = health
+                row.health_reason = reason
+                row.revision += 1
+                session.flush()
+                self._record(
+                    session,
+                    "registry.version_damaged" if reason else "registry.version_repaired",
+                    row,
+                    {"number": row.number, "reason": _one_line(reason or "")},
+                )
+            version = _version(row)
+        if changed and reason:
+            self._publish(TOPIC_VERSION_DAMAGED, version.as_dict())
+        return version
+
+    def _record(
+        self,
+        session: Session,
+        action: str,
+        row: VersionRow,
+        details: Details,
+        *,
+        category: AuditCategory = AuditCategory.CHANGE,
+        actor: Actor | None = None,
+    ) -> None:
+        """Saved together with the change. When the log refuses, nothing is changed."""
+        self._audit.record(
+            action,
+            "model_version",
+            row.id,
+            details,
+            category=category,
+            project_id=row.project_id,
+            actor=actor,
+            session=session,
+        )
+
+
+# Checks
+
+
+def _validate(new: NewVersion) -> None:
+    if not new.run_id.strip():
+        raise InvalidVersionError("The field “run_id” is empty.")
+    if not new.owner_name.strip():
+        raise InvalidVersionError("The field “owner_name” is empty. Every version needs an owner.")
+    if not new.files:
+        raise InvalidVersionError("The field “files” is empty. A version needs its files.")
+    if not any(f.role in (FileRole.ADAPTER, FileRole.WEIGHTS) for f in new.files):
+        raise InvalidVersionError("The field “files” has neither an adapter nor weights.")
+    if new.base.revision.strip().lower() in _MOVING_REVISIONS:
+        raise InvalidVersionError(
+            f"The field “base.revision” is “{new.base.revision}”, which can change. "
+            "Name the exact commit."
+        )
+    names = set()
+    for file in new.files:
+        if not _is_plain_name(file.name) or file.name.casefold() in names:
+            raise InvalidVersionError(
+                f"The file name “{file.name}” is not allowed, or is there twice."
+            )
+        names.add(file.name.casefold())
+        if file.name.lower().endswith(_UNSAFE_FILE_TYPES):
+            raise InvalidVersionError(
+                f"The file “{file.name}” has a type that can run code when it is opened. "
+                "Only safetensors are allowed."
+            )
+        if file.role in (FileRole.ADAPTER, FileRole.WEIGHTS) and not file.name.endswith(
+            ".safetensors"
+        ):
+            raise InvalidVersionError(f"The weights “{file.name}” are not a safetensors file.")
+        if file.size_bytes < 0:
+            raise InvalidVersionError(f"The size of “{file.name}” is less than zero.")
+    digests = [("base.digest", new.base.digest)]
+    digests += [(f"files, {f.name}", f.digest) for f in new.files]
+    digests += [(f"datasets, {d.dataset_version_id}", d.digest) for d in new.datasets]
+    for field, digest in digests:
+        if not _DIGEST.fullmatch(digest):
+            raise InvalidVersionError(f"The digest in “{field}” is not a SHA-256 in small letters.")
+    if not new.datasets and new.origin is not VersionOrigin.IMPORT:
+        raise InvalidVersionError(
+            "The field “datasets” is empty. A run has at least one dataset version."
+        )
+    if new.origin is VersionOrigin.FAILED_RUN and not (new.note or "").strip():
+        raise InvalidVersionError(
+            "The field “note” is empty. Say why the checkpoint of a failed run is worth keeping."
+        )
+
+
+def _is_plain_name(name: str) -> bool:
+    """A name, or a path below the folder of the version. Never a way out of it."""
+    parts = name.split("/")
+    return (
+        0 < len(name) <= 255
+        and not any(c in name for c in '\\:*?"<>|')
+        and all(c.isprintable() for c in name)
+        and all(part.strip(" .") for part in parts)
+    )
+
+
+def _same_run(row: VersionRow, content: str) -> Version:
+    if row.content_digest != content:
+        raise RunAlreadyRegisteredError(
+            f"The run {row.run_id} is already registered as v{row.number}, with different content."
+        )
+    return _version(row)
+
+
+def _new_share(row: VersionRow, status: VersionStatus, wanted: int | None) -> int:
+    """Check the change against the table of states, and return the new share."""
+    current = VersionStatus(row.status)
+    if status is VersionStatus.CANARY:
+        if wanted is None or not 1 <= wanted <= 99:
+            raise StatusChangeRefusedError(
+                "A canary needs a share of the traffic from 1 to 99 percent.",
+                next_step="Choose a share, for example 10.",
+            )
+        if current is VersionStatus.CANARY and wanted != row.traffic_percent:
+            return wanted
+    refusal = explain_refusal(current, status)
+    if refusal is not None:
+        raise StatusChangeRefusedError(f"v{row.number}: {refusal[0]}", next_step=refusal[1])
+    return wanted or 0 if status is VersionStatus.CANARY else 0
+
+
+def _missing_reason(names: Sequence[str]) -> str:
+    return _damage_reason(dict.fromkeys(names, FileState.MISSING)) or ""
+
+
+def _damage_reason(states: dict[str, FileState]) -> str | None:
+    parts = []
+    for state, words in ((FileState.MISSING, "missing"), (FileState.CHANGED, "changed")):
+        names = [name for name, found in states.items() if found is state]
+        if names:
+            shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if names[3:] else "")
+            parts.append(f"{shown} {'is' if len(names) == 1 else 'are'} {words}.")
+    return " ".join(parts) or None
+
+
+# Rows
+
+
+def _lock_line(session: Session, line_id: str) -> LineRow | None:
+    return session.scalar(select(LineRow).where(LineRow.line_id == line_id).with_for_update())
+
+
+def _load(session: Session, version_id: str, *, lock: bool = False) -> VersionRow:
+    row = session.get(VersionRow, version_id)
+    if row is None:
+        raise VersionNotFoundError(f"There is no model version with the ID {version_id}.")
+    if lock:
+        _lock_line(session, row.line_id)
+        session.refresh(row)
+    return row
+
+
+def _in_status(session: Session, line_id: str, status: VersionStatus) -> VersionRow | None:
+    return session.scalar(
+        select(VersionRow).where(VersionRow.line_id == line_id, VersionRow.status == status)
+    )
+
+
+def _version(row: VersionRow) -> Version:
+    return Version(
+        id=row.id,
+        line_id=row.line_id,
+        project_id=row.project_id,
+        number=row.number,
+        run_id=row.run_id,
+        origin=VersionOrigin(row.origin),
+        base=BaseModel(
+            model_id=row.base_model_id,
+            name=row.base_name,
+            revision=row.base_revision,
+            digest=row.base_digest,
+            licence=row.base_licence,
+        ),
+        method=Method(row.method),
+        datasets=tuple(
+            DatasetRef(
+                dataset_version_id=d.dataset_version_id, digest=d.digest, role=DatasetRole(d.role)
+            )
+            for d in row.datasets
+        ),
+        teachers=tuple(TeacherRef(**teacher) for teacher in row.teachers),
+        files=tuple(
+            VersionFile(
+                name=f.name, digest=f.digest, size_bytes=f.size_bytes, role=FileRole(f.role)
+            )
+            for f in row.files
+        ),
+        owner_name=row.owner_name,
+        status=VersionStatus(row.status),
+        traffic_percent=row.traffic_percent,
+        revision=row.revision,
+        registered_at=row.registered_at,
+        status_changed_at=row.status_changed_at,
+        scores=tuple(_score(s) for s in row.scores),
+        parent_version_id=row.parent_version_id,
+        settings=row.settings,
+        precision=row.precision,
+        trained_at=row.trained_at,
+        note=row.note,
+        health=Health(row.health),
+        health_reason=row.health_reason,
+    )
+
+
+def _score(row: ScoreRow) -> Score:
+    return Score(
+        evaluation_id=row.evaluation_id,
+        test_set_version_id=row.test_set_version_id,
+        against=ScoreAgainst(row.against),
+        value=row.value,
+        low=row.low,
+        high=row.high,
+        cases=row.cases,
+        measured_at=row.measured_at,
+        slice_name=row.slice_name,
+    )
+
+
+def _score_key(score: Score) -> tuple[str, str, ScoreAgainst, str | None]:
+    return score.evaluation_id, score.test_set_version_id, score.against, score.slice_name
+
+
+def _change(row: StatusChangeRow) -> StatusChange:
+    return StatusChange(
+        version_id=row.version_id,
+        line_id=row.line_id,
+        before=VersionStatus(row.before),
+        after=VersionStatus(row.after),
+        traffic_before=row.traffic_before,
+        traffic_after=row.traffic_after,
+        actor=Actor(kind=ActorKind(row.actor_kind), name=row.actor_name),
+        reason=row.reason,
+        at=row.at,
+    )
+
+
+def _content_digest(new: NewVersion) -> str:
+    """What makes two registrations of one run the same."""
+    content = {
+        "line": new.line_id,
+        "base": new.base.digest,
+        "method": new.method.value,
+        "datasets": sorted((d.dataset_version_id, d.digest, d.role.value) for d in new.datasets),
+        "files": sorted((f.name, f.digest) for f in new.files),
+    }
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def _one(values: Sequence[str]) -> str | None:
+    return values[0] if len(set(values)) == 1 else None
+
+
+def _one_line(text: str) -> str:
+    """The activity log takes one short line. The whole reason stays in the history."""
+    line = " ".join(text.split())
+    return line if len(line) <= _MAX_REASON_IN_LOG else line[: _MAX_REASON_IN_LOG - 1] + "…"
