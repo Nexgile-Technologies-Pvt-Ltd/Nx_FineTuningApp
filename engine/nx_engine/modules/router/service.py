@@ -65,7 +65,7 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
 from nx_engine.contracts.traces import Traces
-from nx_engine.core import db, events, host
+from nx_engine.core import db, events, gateways, host
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
 from nx_engine.modules.router.asking import Asking
@@ -254,7 +254,7 @@ class RouterService:
 
     def start_if_used(self) -> None:
         """Without an agent nobody can ask the gateway. Then the app opens no port."""
-        if self._link is not None or self.agents.rows():
+        if gateways.door() is not None or self._link is not None or self.agents.rows():
             self.start()
 
     def start(self) -> None:
