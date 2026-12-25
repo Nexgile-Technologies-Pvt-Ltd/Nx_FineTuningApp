@@ -1,0 +1,86 @@
+# What people decided about single packages. `uv run python -m nx_engine.modules.security.supply check` reads it.
+# Everybody may add an entry for a package that they need. Every field has to be filled in.
+#
+# [[licence]]      A package names two licences, none, or one in unusual words. You read its files.
+#   part, says (exactly what the check shows), licence, source (a link), why, by, on
+# [[question]]     AGENTS.md does not allow the licence, and Aryan was asked. Nothing is released before the answer.
+#   part, says, issue, why, by, on
+# [[hole]]         A known hole that we accept for a while, for at most 90 days.
+#   part, hole, until, why, by, on
+# [[new_version]]  A version that we need before it is seven days old.
+#   part, version, why, by, on
+
+[[licence]]
+part = "npm:sanitize-filename"
+says = "WTFPL OR ISC"
+licence = "ISC"
+source = "https://github.com/parshap/node-sanitize-filename/blob/master/LICENSE.md"
+why = "The user may choose. ISC is on the list in AGENTS.md. Used by electron-builder, does not ship."
+by = "dev200"
+on = 2026-12-25
+
+[[licence]]
+part = "npm:utf8-byte-length"
+says = "(WTFPL OR MIT)"
+licence = "MIT"
+source = "https://github.com/parshap/utf8-byte-length/blob/master/LICENSE.MIT.txt"
+why = "The user may choose. MIT is on the list in AGENTS.md. Used by electron-builder, does not ship."
+by = "dev200"
+on = 2026-12-25
+
+[[licence]]
+part = "pypi:transformers"
+says = "Apache 2.0 License"
+licence = "Apache-2.0"
+source = "https://github.com/huggingface/transformers/blob/main/LICENSE"
+why = "Only the name is written differently. The file LICENSE in the package 5.27.1 is the Apache License 2.0."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:nvidia-*"
+says = "LicenseRef-NVIDIA-Proprietary"
+issue = 134
+why = "PyTorch needs these libraries on NVIDIA GPUs. The user's computer loads them from PyPI, after the user agreed."
+by = "dev223"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:nvidia-*"
+says = "NVIDIA Proprietary Software"
+issue = 134
+why = "As above."
+by = "dev223"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:cuda-toolkit"
+says = ""
+issue = 134
+why = "NVIDIA's package that only names the other ones. It names no licence itself."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:msvc-runtime"
+says = "LicenseRef-Microsoft-Proprietary"
+issue = 134
+why = "PyTorch and llama.cpp need Microsoft's C++ runtime on a clean Windows."
+by = "dev223"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:torch"
+says = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib"
+issue = 189
+why = "Contains parts under the Boost licence (BSL-1.0) and under Apache-2.0 with the LLVM exception. Both are permissive, but AGENTS.md does not name them. Only for training and for converting models."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:regex"
+says = "Apache-2.0 AND CNRI-Python"
+issue = 189
+why = "Contains parts of Python 1.6 under CNRI-Python, a permissive licence that AGENTS.md does not name. `transformers` needs it."
+by = "dev200"
+on = 2026-12-25
