@@ -170,7 +170,7 @@ def test_thin_categories_unanswered_questions_and_refusals(
         said = {
             "made-up-1": {"pairs": [{"question": f"Case {next(numbers)}?", "answer": "A rule."}]},
             "unanswered-1": {"questions": [{"question": f"Gap {next(numbers)}?", "words": []}]},
-            "refusals-1": {"messages": [{"message": f"Tax {next(numbers)}?"}]},
+            "refusals-2": {"messages": [{"message": f"Tax {next(numbers)}?"}]},
         }
         return json.dumps(said[request.context.prompt_version or ""])
 

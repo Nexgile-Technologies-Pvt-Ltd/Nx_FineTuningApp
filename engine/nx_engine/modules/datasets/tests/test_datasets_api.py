@@ -125,6 +125,14 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         ("post", f"/versions/{version}/unanswered/preview"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/unanswered/look-again"): None,
         ("post", f"/versions/{version}/refusals"): {},
+        ("post", f"/versions/{version}/copies/merge"): {},
+        ("post", f"/versions/{version}/copies/unmerge"): {"names": ["a"]},
+        ("post", f"/versions/{version}/copies/groups/a/decide"): {
+            "answers": [{"answer": 1, "keep": True}, {"answer": 2, "keep": False}]
+        },
+        ("post", f"/versions/{version}/copies/dismiss"): {"names": ["a"]},
+        ("post", f"/versions/{version}/copies/decisions/{row}/undo"): None,
+        ("post", f"/versions/{version}/copies/compare"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/refusals/preview"): {},
     }
     for (method, path), body in changes.items():
@@ -139,6 +147,9 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         "/overlaps/check",
         "/overlaps/keep",
         "/overlaps/reopen",
+        # They change nothing in a frozen version.
+        "/copies/check",
+        "/copies/note",
         "/exports",
         "/package",
         "",
@@ -147,7 +158,14 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
     app = client.app
     assert isinstance(app, FastAPI)
     routes = {
-        (method, path.removeprefix(start).replace("{row_id}", row).replace("{sample_id}", row))
+        (
+            method,
+            path.removeprefix(start)
+            .replace("{row_id}", row)
+            .replace("{sample_id}", row)
+            .replace("{ruling_id}", row)
+            .replace("{name}", "a"),
+        )
         for path, methods in app.openapi()["paths"].items()
         if path.startswith(start)
         for method in methods
@@ -255,8 +273,8 @@ def test_split_overlap_and_comparison(client: TestClient, service: DatasetsServi
     assert client.post(f"{BASE}/versions/{draft}/split", json=wrong).status_code == 422
 
     # A copy of a test question goes to the test side by itself.
-    question = rows(client, draft, split="test")[0]["messages"][0]["content"]
-    write(client, draft, question, "The same question again.")
+    asked, said = rows(client, draft, split="test")[0]["messages"]
+    write(client, draft, asked["content"], said["content"])
     assert rows(client, draft)[-1]["split"] == "test"
 
     # A test set that asks what the training data already says stops the freezing.

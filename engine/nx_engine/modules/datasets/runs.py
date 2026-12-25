@@ -94,6 +94,7 @@ class RunKind(StrEnum):
     MADE_UP = "made_up"
     UNANSWERED = "unanswered"
     REFUSALS = "refusals"
+    COMPARE = "compare"
 
 
 WORK = {
@@ -103,6 +104,7 @@ WORK = {
     RunKind.MADE_UP: "Making up rows for thin categories",
     RunKind.UNANSWERED: "Writing questions without an answer in the documents",
     RunKind.REFUSALS: "Writing messages to refuse",
+    RunKind.COMPARE: "Comparing answers",
 }
 # A paused run goes on later, so it has not ended for the run log.
 _OUTCOME = {

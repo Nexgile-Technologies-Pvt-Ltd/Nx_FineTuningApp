@@ -102,7 +102,7 @@ class Plan:
     only_made_up: bool = False
 
 
-class _Union:
+class Union:
     """Joins everything that is tied together."""
 
     def __init__(self) -> None:
@@ -131,7 +131,7 @@ def group(
 
     `tied` joins two ties, such as documents that are copies. `alike` joins two rows by key.
     """
-    union = _Union()
+    union = Union()
     rows: list[Item] = []
     for item in items:
         rows.append(item)

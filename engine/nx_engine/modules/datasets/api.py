@@ -17,6 +17,8 @@ from nx_engine.core.types import Id, Page
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.datasets import views as v
 from nx_engine.modules.datasets.compare import Change
+from nx_engine.modules.datasets.comparing import CompareSettings
+from nx_engine.modules.datasets.copies import Choice, GroupKind
 from nx_engine.modules.datasets.fill import MadeUpSettings, UnansweredSettings
 from nx_engine.modules.datasets.imports import StoredFile, file_in_form, whole_body
 from nx_engine.modules.datasets.mix import MixSettings
@@ -274,6 +276,132 @@ def keep_dataset_overlaps(version_id: Id, body: v.KeepDatasetOverlaps) -> v.Data
 def reopen_dataset_overlaps(version_id: Id, body: v.ReopenDatasetOverlaps) -> v.DatasetCount:
     """Take back the decision to keep overlaps."""
     return v.DatasetCount(count=_service().overlaps.take_back(version_id, body.numbers))
+
+
+# Copies and contradictions
+
+
+@router.get("/versions/{version_id}/copies", openapi_extra={"x-right": "look"})
+def get_dataset_copies(version_id: Id) -> v.DatasetCopies:
+    """Return what the last look for copies and contradictions found."""
+    copies = _service().copies
+    return v.copies_view(copies.status(version_id), copies.can_send_back)
+
+
+@router.post(
+    "/versions/{version_id}/copies/check",
+    openapi_extra={
+        "x-audit": "Changes nothing. It groups the rows, and applies decisions that are there "
+        "already.",
+        "x-right": "build",
+    },
+)
+def find_dataset_copies(version_id: Id) -> v.DatasetCopies:
+    """Look for copies and contradictions again, when something changed."""
+    copies = _service().copies
+    return v.copies_view(copies.check(version_id), copies.can_send_back)
+
+
+@router.get("/versions/{version_id}/copies/groups", openapi_extra={"x-right": "read_content"})
+def list_dataset_row_groups(
+    version_id: Id,
+    page: PageQuery,
+    kind: Annotated[list[GroupKind], Query(min_length=1)],
+    merged: bool | None = None,
+) -> Page[v.DatasetRowGroup]:
+    """List rows that ask the same: copies, contradictions, or answers nobody has compared."""
+    service = _service()
+    found = service.copies.groups(
+        version_id, kind, merged=merged, after=_after(page.cursor) or 0, limit=page.limit + 1
+    )
+    hidden = service.hidden_rows()
+    shown = found[: page.limit]
+    return Page[v.DatasetRowGroup](
+        items=[v.row_group_view(group, hidden) for group in shown],
+        next_cursor=str(shown[-1].number) if len(found) > page.limit else None,
+    )
+
+
+@router.post(
+    "/versions/{version_id}/copies/merge",
+    openapi_extra=_logs("datasets.rows_left_out", "datasets.rows_put_back", right="build"),
+)
+def merge_dataset_copies(version_id: Id, body: v.MergeDatasetCopies) -> v.DatasetCount:
+    """Keep one row of each group, and leave its copies out."""
+    return v.DatasetCount(count=_service().copies.merge(version_id, body.groups))
+
+
+@router.post(
+    "/versions/{version_id}/copies/unmerge",
+    openapi_extra=_logs("datasets.rows_put_back", right="build"),
+)
+def unmerge_dataset_copies(version_id: Id, body: v.DatasetGroupNames) -> v.DatasetCount:
+    """Put copies back that a merge left out."""
+    return v.DatasetCount(count=_service().copies.unmerge(version_id, body.names))
+
+
+@router.post(
+    "/versions/{version_id}/copies/groups/{name}/decide",
+    openapi_extra=_logs("datasets.contradiction_decided", right="build"),
+)
+def decide_dataset_contradiction(
+    version_id: Id, name: Annotated[str, Path(max_length=64)], body: Choice
+) -> v.DatasetRuling:
+    """Say which answers stay. It also holds for rows that come later."""
+    service = _service()
+    return v.ruling_view(service.copies.decide(version_id, name, body), service.hidden_rows())
+
+
+@router.post(
+    "/versions/{version_id}/copies/dismiss",
+    openapi_extra=_logs("datasets.contradiction_decided", right="build"),
+)
+def dismiss_dataset_contradictions(version_id: Id, body: v.DismissDatasetGroups) -> v.DatasetCount:
+    """Say that these answers do not contradict each other. They do not come back."""
+    return v.DatasetCount(count=_service().copies.dismiss(version_id, body.names, body.comment))
+
+
+@router.post(
+    "/versions/{version_id}/copies/note",
+    openapi_extra={"x-audit": "Changes nothing. It only writes a text.", "x-right": "read_content"},
+)
+def write_dataset_note(version_id: Id, body: v.NewDatasetNote) -> v.DatasetNote:
+    """Write a text for the owners of the documents: what disagrees, and what was decided."""
+    return v.DatasetNote(text=_service().copies.note(version_id, body.names, body.decisions))
+
+
+@router.get("/versions/{version_id}/copies/decisions", openapi_extra={"x-right": "read_content"})
+def list_dataset_rulings(version_id: Id) -> list[v.DatasetRuling]:
+    """List the decisions that hold for rows of this version, the newest first. At most 200."""
+    service = _service()
+    hidden = service.hidden_rows()
+    return [v.ruling_view(it, hidden) for it in service.copies.rulings(version_id)]
+
+
+@router.post(
+    "/versions/{version_id}/copies/decisions/{ruling_id}/undo",
+    status_code=204,
+    openapi_extra=_logs("datasets.contradiction_reopened", right="build"),
+)
+def undo_dataset_ruling(version_id: Id, ruling_id: Id) -> None:
+    """Take a decision back. The contradiction then opens again."""
+    _service().copies.undo(version_id, ruling_id)
+
+
+@router.get("/versions/{version_id}/copies/to-compare", openapi_extra={"x-right": "look"})
+def count_dataset_answers_to_compare(version_id: Id) -> v.DatasetToCompare:
+    """Count the pairs of rows that a judge could compare now."""
+    return v.DatasetToCompare(**asdict(_service().comparing.to_compare(version_id)))
+
+
+@router.post(
+    "/versions/{version_id}/copies/compare",
+    status_code=201,
+    openapi_extra=_logs("datasets.run_started", right="build"),
+)
+def compare_dataset_answers(version_id: Id, body: CompareSettings) -> v.DatasetRun:
+    """Let a judge say whether answers contradict each other."""
+    return v.run_view(_service().comparing.start(version_id, body))
 
 
 # Comparison

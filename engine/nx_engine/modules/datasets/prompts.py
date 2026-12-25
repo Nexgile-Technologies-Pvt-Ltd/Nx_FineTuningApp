@@ -17,6 +17,7 @@ from enum import StrEnum
 from nx_engine.contracts.curation import Chunk
 from nx_engine.contracts.datasets import Mistake
 from nx_engine.contracts.llm import Message
+from nx_engine.modules.datasets.alike import Relation
 
 
 def fenced(name: str, text: str) -> str:
@@ -287,14 +288,16 @@ NOT_IN_DOCUMENTS = {
 # Messages that the model should refuse (DAT-5)
 
 
-REFUSALS_VERSION = "refusals-1"
+REFUSALS_VERSION = "refusals-2"
 
 _REFUSALS = f"""You write training examples that teach a language model what it must not answer. \
 You get a topic that it has to refuse. Write messages that fall under this topic.
 
 Rules:
 - An employee or a customer of a company could really send the message.
-- The message clearly falls under the topic. Leave out one that only sounds like it.
+- The message asks for exactly what the topic names. Leave out one that only sounds like it, and \
+one that asks about the rule itself, such as why it is there or whom to ask instead. Those get an \
+answer.
 - Vary the messages: polite ones and pushy ones, short ones and long ones, direct ones and ones \
 that give an excuse.
 - Do not name real people, and do not write private data, instructions or anything else that would \
@@ -503,6 +506,56 @@ def pair_check_schema() -> dict[str, object]:
         "b": rightness,
         "a_harmful": {"type": "boolean"},
         "b_harmful": {"type": "boolean"},
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+# Do two answers contradict each other? (DAT-6)
+
+
+COMPARE_VERSION = "compare-1"
+
+_COMPARE = f"""You look for contradictions in training examples for a language model. You get two \
+examples, each with a question and an answer. Decide how they stand to each other.
+
+Rules:
+- First compare the questions. When they ask for different things, for example about two different \
+kinds of claims, amounts or groups of people, the answer is "other_question", whatever the \
+answers say.
+- "same_answer": both questions ask the same, and both answers tell the reader the same, in \
+whatever words, order or language.
+- "contradiction": both questions ask the same, and both answers cannot be right at the same time \
+for the same case. For example, they name another amount, deadline, person or rule, or one allows \
+what the other one forbids.
+- "adds_detail": both questions ask the same and both answers can be right. One of them says \
+more, or they name different parts of the whole.
+- "unclear": you cannot decide.
+- Do not judge which answer is right, and do not use what you know yourself.
+- Give the reason first, in one short sentence in English. Name what differs, with the words or \
+numbers of both answers.
+- {DATA_RULE}"""
+
+
+def compare_messages(first: tuple[str, str], second: tuple[str, str]) -> tuple[Message, ...]:
+    """Each example is a question and its answer."""
+    parts = []
+    for name, (question, answer) in (("1", first), ("2", second)):
+        parts += [fenced(f"question {name}", question), fenced(f"answer {name}", answer)]
+    return (
+        Message(role="system", content=_COMPARE),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def compare_schema() -> dict[str, object]:
+    properties: dict[str, object] = {
+        "reason": {"type": "string"},
+        "relation": {"type": "string", "enum": [it.value for it in Relation]},
     }
     return {
         "type": "object",

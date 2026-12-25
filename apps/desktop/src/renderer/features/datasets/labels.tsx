@@ -52,6 +52,11 @@ export const LEFT_OUT: Record<NonNullable<Row['left_out']>, { state: string; tit
     state: 'Answered',
     title: 'This row was rejected, because a document answers the question',
   },
+  copy: { state: 'Copy', title: 'Another row asks and answers the same' },
+  contradicts: {
+    state: 'Contradicts',
+    title: 'A person decided that another answer to this question is right',
+  },
 };
 
 export const MISTAKE: Record<Mistake, string> = {
@@ -210,6 +215,7 @@ export const RUN_KIND: Record<Run['kind'], string> = {
   made_up: 'Made-up rows for thin categories',
   unanswered: 'Questions without an answer in the documents',
   refusals: 'Messages to refuse',
+  compare: 'Comparison of answers',
 };
 
 /** What the steps and the results of a run are called. Without `empty`, a run has no such steps. */
@@ -247,6 +253,12 @@ export const RUN_RESULT: Record<
     steps: 'requests',
     made: 'Messages made',
     empty: 'Requests that gave no new message',
+  },
+  compare: {
+    step: 'pair',
+    steps: 'pairs',
+    made: 'Contradictions found',
+    empty: 'Pairs without a contradiction',
   },
 };
 

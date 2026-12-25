@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import groupby, product
 from operator import itemgetter
@@ -161,7 +161,7 @@ def _parts[T](items: Sequence[T], size: int = _IN) -> Iterator[Sequence[T]]:
         yield items[start : start + size]
 
 
-def _sketch_batches(
+def marks_of_rows(
     session: Session, rows: Select[int]
 ) -> Iterator[tuple[NDArray[np.int64], similar.Marks]]:
     """The row numbers and the marks of rows, in batches."""
@@ -213,7 +213,7 @@ def against_cases(session: Session, rows: Select[int], cases: Sequence[Case]) ->
             [c.sketch for c in cases], [c.numbers for c in cases], [c.words for c in cases]
         )
     )
-    for revs, batch in _sketch_batches(session, rows):
+    for revs, batch in marks_of_rows(session, rows):
         for own, other, share in finder.near(batch):
             found.add(
                 Hit(
@@ -322,9 +322,9 @@ def inside_version(session: Session, version_key: int) -> Found:
     tests = select(m.rev).where(
         m.version_key == version_key, m.left_out.is_(None), m.split == Split.TEST.value
     )
-    for test_revs, tested in _sketch_batches(session, tests):
+    for test_revs, tested in marks_of_rows(session, tests):
         finder = similar.Finder(tested)
-        for revs, batch in _sketch_batches(session, training_of_version(version_key)):
+        for revs, batch in marks_of_rows(session, training_of_version(version_key)):
             for own, other, share in finder.near(batch):
                 found.add(
                     Hit(
@@ -368,32 +368,46 @@ def digests_of(session: Session, revs: Iterable[int]) -> dict[int, tuple[int, st
     return out
 
 
-def near_pairs(session: Session, version_key: int) -> Iterator[tuple[int, int]]:
-    """Pairs of rows of a version, by row number, that ask the same or nearly the same.
-
-    Used to keep copies on one side of a split. Rows with the same text come as a chain, so
-    that 1,000 copies give 999 pairs and not half a million.
-    """
+def rows_of(version_key: int) -> Select[int]:
+    """The rows that go into a version, by row number."""
     m = MemberRecord
-    rows = select(m.rev).where(m.version_key == version_key, m.left_out.is_(None))
-    previous: tuple[bytes, int] | None = None
+    return select(m.rev).where(m.version_key == version_key, m.left_out.is_(None))
+
+
+def near_pairs(
+    session: Session, rows: Select[int], kind: Callable[[int], object | None] = lambda _: ()
+) -> Iterator[tuple[int, int]]:
+    """Pairs of rows, by row number, that ask the same or nearly the same.
+
+    Used to keep copies on one side of a split, and to find copies. Rows with the same text come
+    as a chain, so that 1,000 copies give 999 pairs and not half a million. Each `kind` of rows
+    has a chain of its own, and rows for which it is None take no part.
+    """
+    previous: bytes | None = None
+    ends: dict[object, int] = {}
     for key, rev in session.execute(
         select(TextKeyRecord.key, TextKeyRecord.rev)
         .where(TextKeyRecord.rev.in_(rows))
         .order_by(TextKeyRecord.key, TextKeyRecord.rev)
         .execution_options(yield_per=10_000)
     ):
-        if previous is not None and previous[0] == key:
-            yield previous[1], rev
-        previous = (key, rev)
+        if key != previous:
+            previous, ends = key, {}
+        if (own := kind(rev)) is None:
+            continue
+        if own in ends:
+            yield ends[own], rev
+        ends[own] = rev
 
     # Of rows with the same marks only one takes part. The chain above holds the others.
-    first: dict[tuple[bytes, bytes, bytes], int] = {}
+    first: dict[tuple[object, bytes, bytes, bytes], int] = {}
     parts = []
-    for revs, batch in _sketch_batches(session, rows):
+    for revs, batch in marks_of_rows(session, rows):
         new = []
         for index, rev in enumerate(revs.tolist()):
-            same = (batch.sketches[index].tobytes(), batch.numbers[index], batch.words[index])
+            if (own := kind(rev)) is None:
+                continue
+            same = (own, batch.sketches[index].tobytes(), batch.numbers[index], batch.words[index])
             if first.setdefault(same, rev) == rev:
                 new.append(index)
         parts.append((revs[new], batch.take(new)))

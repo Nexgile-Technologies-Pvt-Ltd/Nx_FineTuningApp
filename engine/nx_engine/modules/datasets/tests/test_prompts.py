@@ -22,6 +22,11 @@ PINNED = {
     "support-1": "4cf80cb0926e1462",
     "worse-1": "9f835ad10f22a059",
     "pair-check-1": "30ca8b6f568eb5fb",
+    "made-up-1": "2cfea1c913020a6f",
+    "unanswered-1": "9214a3e986eeda57",
+    "answered-check-1": "52860c47125eddef",
+    "refusals-2": "1a30b5c68ccd9d91",
+    "compare-1": "74ca91fed69f9310",
 }
 
 
@@ -47,6 +52,23 @@ def current() -> dict[str, str]:
         prompts.PAIR_CHECK_VERSION: digest(
             prompts.pair_check_messages("A question?", "One.", "Two.", ["A passage."]),
             prompts.pair_check_schema(),
+        ),
+        prompts.MADE_UP_VERSION: digest(
+            prompts.made_up_messages(CHUNK, 3, ["A question?"]), prompts.made_up_schema()
+        ),
+        prompts.UNANSWERED_VERSION: digest(
+            prompts.unanswered_messages(CHUNK, 2, ["A question?"]), prompts.unanswered_schema()
+        ),
+        prompts.ANSWERED_CHECK_VERSION: digest(
+            prompts.answered_check_messages("A question?", ["A passage."]),
+            prompts.answered_check_schema(),
+        ),
+        prompts.REFUSALS_VERSION: digest(
+            prompts.refusal_messages("A topic", 10, ["A message."]), prompts.refusal_schema()
+        ),
+        prompts.COMPARE_VERSION: digest(
+            prompts.compare_messages(("A question?", "One."), ("Another?", "Two.")),
+            prompts.compare_schema(),
         ),
     }
 

@@ -20,6 +20,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useAction, type Version, type VersionDetails } from './api';
 import { CheckTab } from './CheckTab';
+import { CopiesTab } from './CopiesTab';
 import './datasets.css';
 import { FilesTab } from './FilesTab';
 import { SIDE, SIDES, VersionState, versionName } from './labels';
@@ -29,7 +30,7 @@ import { ReviewTab } from './ReviewTab';
 import { RowsTab } from './RowsTab';
 import { SplitTab } from './SplitTab';
 
-const TABS = ['rows', 'mix', 'make', 'files', 'check', 'review', 'split'] as const;
+const TABS = ['rows', 'mix', 'make', 'files', 'check', 'copies', 'review', 'split'] as const;
 type TabId = (typeof TABS)[number];
 
 function facts(version: Version) {
@@ -185,6 +186,7 @@ function Details(props: {
           { id: 'make', label: 'Make rows' },
           { id: 'files', label: 'Import and export' },
           { id: 'check', label: 'Checks' },
+          { id: 'copies', label: 'Copies' },
           { id: 'review', label: 'Review' },
           {
             id: 'split',
@@ -224,6 +226,7 @@ function Details(props: {
         {tab === 'check' && (
           <CheckTab details={details} onChanged={reload} onShowRejected={showRejected} />
         )}
+        {tab === 'copies' && <CopiesTab details={details} onChanged={reload} />}
         {tab === 'review' && <ReviewTab details={details} onShowRejected={showRejected} />}
         {tab === 'split' && <SplitTab details={details} onChanged={reload} />}
       </Tabs>

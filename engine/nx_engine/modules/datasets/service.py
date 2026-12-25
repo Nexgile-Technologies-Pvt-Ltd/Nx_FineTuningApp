@@ -15,7 +15,6 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from enum import StrEnum
 from itertools import batched
 from typing import Any, BinaryIO, cast
 
@@ -85,7 +84,9 @@ from nx_engine.core import artifacts, db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.datasets import store
+from nx_engine.modules.datasets.comparing import Comparing
 from nx_engine.modules.datasets.comparisons import Comparisons
+from nx_engine.modules.datasets.copies import CopiesService
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.documents import Documents
 from nx_engine.modules.datasets.export import EXPORTED, FILE_KINDS, JSON_LINES, write
@@ -95,6 +96,7 @@ from nx_engine.modules.datasets.lines import DatasetsOfALine
 from nx_engine.modules.datasets.lookup import Lookup
 from nx_engine.modules.datasets.mix import MixService, percent, share
 from nx_engine.modules.datasets.models import (
+    AnswerMarkRecord,
     DatasetRecord,
     ImportNoteRecord,
     ImportRecord,
@@ -126,6 +128,7 @@ from nx_engine.modules.datasets.review import Reviews
 from nx_engine.modules.datasets.runs import ACTIVE as RUN_ACTIVE
 from nx_engine.modules.datasets.runs import RunKind, Runs
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
+from nx_engine.modules.datasets.store import LeftOutReason as LeftOutReason
 from nx_engine.modules.datasets.support import BY_CHECK, Support, SupportSettings
 from nx_engine.modules.datasets.trail import Trails
 from nx_engine.modules.datasets.validate import require_valid
@@ -138,24 +141,8 @@ type SessionFactory = Callable[[], AbstractContextManager[Session]]
 _DELETED = "deleted"
 _FILE_USE = "datasets.export"
 # In a larger draft than this, an edit by hand does not wait for a new split and overlap check
-# (proposed). With this many rows both take about three seconds together.
-CHECK_AT_ONCE = 50_000
-
-
-class LeftOutReason(StrEnum):
-    """Why a row of a draft does not go into the frozen version."""
-
-    BY_USER = "by_user"
-    NOT_SUPPORTED = "not_supported"
-    """The check found that no passage supports the answer (DAT-3)."""
-    REJECTED = "rejected"
-    """A reviewer rejected it (DAT-7)."""
-    NOT_BETTER = "not_better"
-    """The better answer of a pair is not better than the worse one (DAT-2)."""
-    ANSWERED = "answered"
-    """A document has the answer to a question that should have none there (DAT-5)."""
-    PROMPT_LIMIT = "prompt_limit"
-    """The same prompt has enough pairs without this one (DAT-2)."""
+# (proposed). With this many rows, they take about three seconds together with the look for copies.
+CHECK_AT_ONCE = 20_000
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -273,12 +260,15 @@ class DatasetsService:
         self.documents = Documents(self)
         self.worse = WorseAnswers(self)
         self.preferences = Preferences(self)
+        self.copies = CopiesService(self)
+        self.comparing = Comparing(self)
         self.runs.register(RunKind.PAIRS, self.pairs)
         self.runs.register(RunKind.SUPPORT, self.support)
         self.runs.register(RunKind.WORSE, self.worse)
         self.runs.register(RunKind.MADE_UP, self.made_up)
         self.runs.register(RunKind.UNANSWERED, self.unanswered)
         self.runs.register(RunKind.REFUSALS, self.refusals)
+        self.runs.register(RunKind.COMPARE, self.comparing)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
         # Large drafts whose check was asked for and has not begun.
@@ -649,6 +639,28 @@ class DatasetsService:
             Blocker(code=code, detail=detail, next_step=next_step)
             for code, detail, next_step in self.mixes.problems(session, version)
         ]
+        contradictions, unclear = self.copies.open_count(session, version.key)
+        if contradictions:
+            found.append(
+                Blocker(
+                    code="datasets.open_contradictions",
+                    detail="1 question has answers that contradict each other."
+                    if contradictions == 1
+                    else f"{contradictions:,} questions have answers that contradict each other.",
+                    next_step="Decide on “Copies” which answer stays.",
+                )
+            )
+        if unclear:
+            found.append(
+                Blocker(
+                    code="datasets.answers_differ",
+                    detail="1 question has different answers, and nobody has compared them."
+                    if unclear == 1
+                    else f"{unclear:,} questions have different answers, and nobody has compared "
+                    "them.",
+                    next_step="Let a judge compare them on “Copies”, or decide yourself.",
+                )
+            )
         last = session.get(OverlapCheckRecord, version.key)
         if last is not None and (
             count := self.overlaps.open_count(session, version.key, last.found)
@@ -686,6 +698,7 @@ class DatasetsService:
         The slow part only reads. The change itself is one short write at the end, so a
         stop at any moment leaves a draft.
         """
+        self.copies.check(version_id)
         self.overlaps.check(version_id)
         self.lookup.forget_old(version_id)
         with self.reading() as session:
@@ -917,6 +930,7 @@ class DatasetsService:
             session.execute(
                 delete(MadeUpInTestRecord).where(MadeUpInTestRecord.version_key == version_key)
             )
+            self.copies.forget(session, version_key)
             session.execute(
                 delete(m).where(m.version_key == version_key, m.position <= found[-1].position)
             )
@@ -936,6 +950,7 @@ class DatasetsService:
                 for table in (
                     RowPassage,
                     SketchRecord,
+                    AnswerMarkRecord,
                     TextKeyRecord,
                     SupportRecord,
                     SupportLabelRecord,
@@ -1119,18 +1134,22 @@ class DatasetsService:
         return numbered
 
     def after_change(self, version_id: str) -> None:
-        """Limit the pairs of a prompt, give new rows a side, and look for overlap (DAT-8, DAT-9).
+        """Bring a draft in order after its rows changed (DAT-2, DAT-6, DAT-8, DAT-9).
+
+        It limits the pairs of a prompt, applies the decisions about contradictions, gives new
+        rows a side, and looks for copies and overlap.
 
         A split that is not possible any more is not an error here: the rows stay on the
         training side, and the overlap check then says what is wrong.
         """
         self.preferences.apply_limit(version_id)
+        self.copies.check(version_id)
         if self.splits.settings(version_id) is not None:
             with contextlib.suppress(SplitNotPossibleError):
                 self.splits.split(version_id)
         self.overlaps.check(version_id)
 
-    def _after_edit(self, version_id: str) -> None:
+    def after_edit(self, version_id: str) -> None:
         """The same after a change by hand, but nobody waits for it in a very large draft.
 
         The check then runs in the background. A freeze waits for its result.
@@ -1261,7 +1280,7 @@ class DatasetsService:
                 session=session,
             )
             edited = store.load(session, [self.member(session, version.key, row_id)])[0]
-        self._after_edit(version_id)
+        self.after_edit(version_id)
         return edited
 
     def write_edit(
@@ -1353,20 +1372,33 @@ class DatasetsService:
 
     def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOutReason) -> int:
         """Keep rows out of the version. They stay in the draft and can be put back."""
-        return self._set_left_out(version_id, row_ids, reason.value, "datasets.rows_left_out")
+        changed = self.set_left_out(version_id, row_ids, reason, by_person=True)
+        if changed:
+            self.after_edit(version_id)
+        return changed
 
     def put_back(self, version_id: str, row_ids: Sequence[str]) -> int:
         """Take rows into the version again.
 
-        For a row that the check or the limit for a prompt left out, this is the decision of a
-        person that it is good. Neither of them leaves it out again. A row that a reviewer rejected can be reviewed
-        again.
+        For a row that a check, the limit for a prompt or a decision left out, this is the
+        decision of a person that it is good. None of them leaves it out again. A row that a
+        reviewer rejected can be reviewed again.
         """
-        return self._set_left_out(version_id, row_ids, None, "datasets.rows_put_back")
+        changed = self.set_left_out(version_id, row_ids, None, by_person=True)
+        if changed:
+            self.after_edit(version_id)
+        return changed
 
-    def _set_left_out(
-        self, version_id: str, row_ids: Sequence[str], reason: str | None, action: str
+    def set_left_out(
+        self,
+        version_id: str,
+        row_ids: Sequence[str],
+        reason: LeftOutReason | None,
+        *,
+        by_person: bool = False,
     ) -> int:
+        """Leave rows out, or put them back when `reason` is None. Call `after_edit` when all is
+        done. `by_person` means that no check leaves a row out again that comes back."""
         with self.session() as session:
             version, dataset = self.find_draft(session, version_id)
             changed = 0
@@ -1377,13 +1409,14 @@ class DatasetsService:
                         select(RowRecord.row_key).where(RowRecord.row_id.in_(batch))
                     ),
                 )
-                if reason is None:
+                if reason is None and by_person:
                     m = MemberRecord
                     for was, values in (
                         (LeftOutReason.NOT_SUPPORTED, {"kept": True}),
                         (LeftOutReason.NOT_BETTER, {"kept": True}),
                         (LeftOutReason.ANSWERED, {"kept": True}),
                         (LeftOutReason.PROMPT_LIMIT, {"kept": True}),
+                        (LeftOutReason.CONTRADICTS, {"kept": True}),
                         # It waits for another decision.
                         (LeftOutReason.REJECTED, {"review": "unreviewed", "review_key": None}),
                     ):
@@ -1396,22 +1429,20 @@ class DatasetsService:
                 result = session.execute(
                     update(MemberRecord)
                     .where(*these)
-                    .values(left_out=reason)
+                    .values(left_out=None if reason is None else reason.value)
                     .execution_options(synchronize_session=False)
                 )
                 changed += store.rowcount(result)
             if changed:
                 store.touch(session, version.key)
                 self.audit.record(
-                    action,
+                    "datasets.rows_put_back" if reason is None else "datasets.rows_left_out",
                     "dataset_version",
                     version_id,
                     {"row_count": changed, "reason": reason},
                     project_id=dataset.project_id,
                     session=session,
                 )
-        if changed:
-            self._after_edit(version_id)
         return changed
 
     def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:

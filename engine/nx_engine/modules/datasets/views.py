@@ -35,6 +35,15 @@ from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.datasets import answers
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, RowChange
+from nx_engine.modules.datasets.copies import (
+    CopiesStatus,
+    GroupKind,
+    GroupRow,
+    MergeOne,
+    RowGroup,
+    Ruling,
+    RulingState,
+)
 from nx_engine.modules.datasets.documents import Flagged, PassageState
 from nx_engine.modules.datasets.facts import FactKind, FactState
 from nx_engine.modules.datasets.imports import Import, ImportSettings, Look, StoredFile
@@ -581,6 +590,179 @@ def split_view(result: SplitResult) -> DatasetSplitResult:
         rows=result.rows,
         groups=result.groups,
         warnings=list(result.warnings),
+    )
+
+
+# Copies and contradictions (DAT-6)
+
+# A screen shows so many rows of one answer. The counts cover all of them.
+_SHOWN_ROWS = 10
+
+
+class DatasetCopies(ContractModel):
+    rows_checked: int
+    copies: int = Field(description="Groups of copies that are not merged")
+    spare_rows: int = Field(description="Rows that a merge of all groups leaves out")
+    merged: int
+    contradictions: int
+    unclear: int = Field(description="Questions whose different answers nobody has compared")
+    decisions: int
+    complete: bool
+    checked_at: UtcDatetime | None
+    out_of_date: bool
+    can_send_back: bool = Field(description="Whether a document can go back to the review queue")
+
+
+def copies_view(status: CopiesStatus, can_send_back: bool) -> DatasetCopies:
+    return DatasetCopies(**asdict(status), can_send_back=can_send_back)
+
+
+class DatasetSource(ContractModel):
+    document_id: str
+    name: str
+    folder: str
+    version: str
+    page: int | None
+    last_page: int | None
+    heading: str | None
+
+
+class DatasetGroupRow(ContractModel):
+    row: DatasetRowView
+    sources: list[DatasetSource]
+
+
+class DatasetGroupAnswer(ContractModel):
+    number: int
+    row_count: int
+    rows: list[DatasetGroupRow] = Field(description=f"The first {_SHOWN_ROWS} rows")
+
+
+class DatasetRowGroup(ContractModel):
+    name: str
+    number: int
+    kind: GroupKind
+    merged: bool
+    reason: str = Field(description="What a rule or a judge said. Empty for copies")
+    answers: list[DatasetGroupAnswer]
+    suggested: str | None = Field(description="Of copies, the row that is worth keeping most")
+
+
+class DatasetRuledAnswer(DatasetGroupAnswer):
+    keep: bool
+    condition: str | None
+
+
+class DatasetRuling(ContractModel):
+    id: str
+    state: RulingState
+    dismissed: bool = Field(description="A person said that these answers do not contradict")
+    sent_back: bool
+    comment: str
+    decided_by: str
+    decided_at: UtcDatetime
+    ended: str | None = Field(description="Why the decision does not hold any more")
+    answers: list[DatasetRuledAnswer]
+
+
+class DatasetToCompare(ContractModel):
+    in_groups: int = Field(description="Pairs of answers to the same question")
+    alike: int = Field(description="Pairs of rows whose questions have many words in common")
+    complete: bool = Field(description="False: too many rows to look for questions in other words")
+
+
+class MergeDatasetCopies(ContractModel):
+    groups: Annotated[list[MergeOne], Field(min_length=1, max_length=1000)] | None = Field(
+        default=None, description="Empty: every group, with the suggested row"
+    )
+
+
+class DatasetGroupNames(ContractModel):
+    names: Annotated[list[Name], Field(min_length=1, max_length=1000)]
+
+
+class DismissDatasetGroups(ContractModel):
+    names: Annotated[list[Name], Field(min_length=1, max_length=1000)] | None = Field(
+        default=None, description="Empty: all answers that nobody has compared"
+    )
+    comment: str = Field(default="", max_length=2000)
+
+
+class NewDatasetNote(ContractModel):
+    names: Annotated[list[Name], Field(max_length=1000)] | None = Field(
+        default=None, description="Open contradictions. Empty: all, and all decisions"
+    )
+    decisions: Annotated[list[Id], Field(max_length=1000)] = Field(default_factory=list)
+
+
+class DatasetNote(ContractModel):
+    text: str = Field(description="Markdown")
+
+
+def _group_rows(rows: Sequence[GroupRow], hidden: frozenset[str]) -> list[DatasetGroupRow]:
+    return [
+        DatasetGroupRow(
+            row=row_view(
+                it.row, hidden, None if it.left_out is None else LeftOutReason(it.left_out)
+            ),
+            sources=[]
+            if it.row.row_id in hidden
+            else [
+                DatasetSource(
+                    document_id=c.document_id,
+                    name=c.document_name,
+                    folder=c.folder,
+                    version=c.document_version,
+                    page=c.page,
+                    last_page=c.last_page,
+                    heading=c.heading,
+                )
+                for c in it.row.citations
+            ],
+        )
+        for it in rows[:_SHOWN_ROWS]
+    ]
+
+
+def row_group_view(group: RowGroup, hidden: frozenset[str]) -> DatasetRowGroup:
+    rows = [r for a in group.answers for r in a.rows]
+    return DatasetRowGroup(
+        name=group.name,
+        number=group.number,
+        kind=group.kind,
+        merged=group.merged,
+        # It can quote an answer.
+        reason="" if any(r.row.row_id in hidden for r in rows) else group.reason,
+        answers=[
+            DatasetGroupAnswer(
+                number=a.number, row_count=len(a.rows), rows=_group_rows(a.rows, hidden)
+            )
+            for a in group.answers
+        ],
+        suggested=group.suggested,
+    )
+
+
+def ruling_view(ruling: Ruling, hidden: frozenset[str]) -> DatasetRuling:
+    return DatasetRuling(
+        id=ruling.id,
+        state=ruling.state,
+        dismissed=ruling.dismissed,
+        sent_back=ruling.sent_back,
+        comment=ruling.comment,
+        decided_by=ruling.decided_by,
+        decided_at=ruling.decided_at,
+        ended=ruling.ended,
+        answers=[
+            DatasetRuledAnswer(
+                number=a.number,
+                keep=a.keep,
+                condition=a.condition,
+                row_count=len(a.rows),
+                rows=_group_rows(a.rows, hidden),
+            )
+            for a in ruling.answers
+        ],
     )
 
 

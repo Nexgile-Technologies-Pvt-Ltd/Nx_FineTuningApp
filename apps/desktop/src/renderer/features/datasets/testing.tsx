@@ -151,6 +151,14 @@ export function playEngine(answers: Record<string, Answer | (() => Answer)>) {
   return request;
 }
 
+/** What the screen sent last with a method to a path with this end. */
+export function sent(request: ReturnType<typeof playEngine>, method: string, end: string) {
+  const call = request.mock.calls.findLast(
+    ([it]) => it.method === method && it.path.endsWith(end),
+  )?.[0];
+  return call && JSON.parse(String(call.body));
+}
+
 function Screen({ route }: { route: FeatureRoute }) {
   const params = useParams() as Record<string, string>;
   const [query] = useSearchParams();

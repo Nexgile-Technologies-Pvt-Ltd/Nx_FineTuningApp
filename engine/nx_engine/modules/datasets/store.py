@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import astuple
 from datetime import datetime
+from enum import StrEnum
 from itertools import batched
 from typing import Any, cast
 
@@ -60,6 +61,26 @@ FRESH = {
 def _fingerprint(values: Sequence[object]) -> str:
     text = json.dumps(values, separators=(",", ":"))
     return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+class LeftOutReason(StrEnum):
+    """Why a row of a draft does not go into the frozen version."""
+
+    BY_USER = "by_user"
+    NOT_SUPPORTED = "not_supported"
+    """The check found that no passage supports the answer (DAT-3)."""
+    REJECTED = "rejected"
+    """A reviewer rejected it (DAT-7)."""
+    NOT_BETTER = "not_better"
+    """The better answer of a pair is not better than the worse one (DAT-2)."""
+    ANSWERED = "answered"
+    """A document has the answer to a question that should have none there (DAT-5)."""
+    PROMPT_LIMIT = "prompt_limit"
+    """The same prompt has enough pairs without this one (DAT-2)."""
+    COPY = "copy"
+    """Another row asks and answers the same (DAT-6)."""
+    CONTRADICTS = "contradicts"
+    """A person decided that another answer is the right one (DAT-6)."""
 
 
 def count_up(session: Session, name: str, by: int = 1) -> int:

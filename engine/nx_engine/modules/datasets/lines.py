@@ -53,6 +53,8 @@ _REASONS = {
     "not_better": "The better answer is not better than the worse one",
     "answered": "A document has the answer that should be in none",
     "prompt_limit": "The same question has enough pairs already",
+    "copy": "Another row asks and answers the same",
+    "contradicts": "A person decided that another answer is right",
 }
 _NAME = 200
 
@@ -262,6 +264,7 @@ class DatasetsOfALine:
                     dataset.line_id = None
             for table in (RubricRecord, MixRecord):
                 session.execute(delete(table).where(table.scope == scope))
+            self._datasets.copies.forget_scope(session, scope)
             if line_id is not None:
                 session.execute(delete(TestCaseRecord).where(TestCaseRecord.line_id == line_id))
         self._datasets.clean_up()

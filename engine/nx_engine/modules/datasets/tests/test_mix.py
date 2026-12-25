@@ -733,7 +733,7 @@ def test_refusals_come_from_the_list_of_the_user(world: World) -> None:
     assert [row.messages[0].content for row in typed] == list(TAXES.examples)
     assert all(row.written_by for row in typed)
     written = [row for row in refusals if row.origin is RowOrigin.TEACHER]
-    assert {row.teacher and row.teacher.prompt_version for row in written} == {"refusals-1"}
+    assert {row.teacher and row.teacher.prompt_version for row in written} == {"refusals-2"}
     # The teacher sees the examples, and every entry has its rows now.
     assert TAXES.examples[0] in between(
         world.llm.calls[0].request, "messages that are there already"

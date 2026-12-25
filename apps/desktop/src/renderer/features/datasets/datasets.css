@@ -87,3 +87,11 @@
   gap: var(--nx-4);
   align-items: start;
 }
+
+.ds-plain {
+  display: grid;
+  gap: var(--nx-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

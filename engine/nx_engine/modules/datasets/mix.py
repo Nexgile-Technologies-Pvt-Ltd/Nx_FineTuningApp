@@ -44,6 +44,7 @@ from nx_engine.modules.datasets.models import (
     VersionRecord,
 )
 from nx_engine.modules.datasets.review import scope_of
+from nx_engine.modules.datasets.store import LeftOutReason
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
@@ -489,7 +490,6 @@ class MixService:
 
         Rows that a person accepted go last, then rows that the check passed.
         """
-        from nx_engine.modules.datasets.service import LeftOutReason
 
         m, r = MemberRecord, RowRecord
         with self._datasets.reading() as session:

@@ -1,0 +1,57 @@
+{
+  "note": "Made-up sample data for tests. The company, its rules and its numbers do not exist. `rows` holds planted copies and contradictions. `copies` lists the rows that ask and answer the same. `contradictions` lists the answers that a rule finds, and `to_compare` those that only a judge or a person can compare. A judge that works well gives the relation in `judge`. All other rows belong to no group.",
+  "documents": {
+    "travel": { "name": "SAMPLE travel policy.pdf", "text": "A hotel may cost up to 140 euros a night. First class is allowed for journeys of more than four hours. The team lead approves a business trip." },
+    "assistants": { "name": "SAMPLE guide for assistants.pdf", "text": "Book hotels for up to 120 euros a night. First class is not allowed. The travel office approves a business trip." },
+    "holiday": { "name": "SAMPLE works agreement Bavaria.pdf", "text": "Employees get 30 days of holiday a year." },
+    "holiday-north": { "name": "SAMPLE works agreement Hamburg.pdf", "text": "Employees get 28 days of holiday a year." },
+    "handbook": { "name": "SAMPLE old handbook.pdf", "text": "Employees get 26 days of holiday a year." },
+    "claims": { "name": "SAMPLE claims guide.pdf", "text": "To report a claim, give the policy number and the date of the damage. Water damage is reported within seven days, fire damage within three days." }
+  },
+  "rows": [
+    { "id": "hotel-1", "document": "travel", "question": "How much may a hotel cost per night?", "answer": "A hotel may cost up to 140 euros a night." },
+    { "id": "hotel-2", "document": "travel", "question": "how much may a hotel cost per night", "answer": "A hotel may cost up to 140 euros a night" },
+    { "id": "hotel-3", "document": "travel", "question": "How much may a hotel cost per night?", "answer": "A hotel may cost up to  140 euros a night." },
+    { "id": "hotel-4", "document": "assistants", "question": "How much may a hotel cost per night?", "answer": "Up to 120 euros a night." },
+    { "id": "hotel-5", "document": "assistants", "question": "How much may a hotel cost per night?", "answer": "The limit is 120 euros." },
+    { "id": "class-1", "document": "travel", "question": "May I travel first class by train?", "answer": "Yes, for journeys of more than four hours." },
+    { "id": "class-2", "document": "assistants", "question": "May I travel first class by train?", "answer": "No, first class is not allowed." },
+    { "id": "holiday-1", "document": "holiday", "question": "How many days of holiday do employees get?", "answer": "30 days a year." },
+    { "id": "holiday-2", "document": "holiday-north", "question": "How many days of holiday do employees get?", "answer": "28 days a year." },
+    { "id": "holiday-3", "document": "handbook", "question": "How many days of holiday do employees get?", "answer": "26 days a year." },
+    { "id": "approve-1", "document": "travel", "question": "Who approves a business trip?", "answer": "The team lead approves it." },
+    { "id": "approve-2", "document": "assistants", "question": "Who approves a business trip?", "answer": "The travel office approves it." },
+    { "id": "claim-1", "document": "claims", "question": "What do I need to report a claim?", "answer": "The policy number." },
+    { "id": "claim-2", "document": "claims", "question": "What do I need to report a claim?", "answer": "The policy number and the date of the damage." },
+    { "id": "claim-3", "document": "claims", "question": "What do I need to report a claim?", "answer": "The date of the damage, and also the policy number." },
+    { "id": "water-1", "document": "claims", "question": "How soon must I report water damage?", "answer": "Within seven days." },
+    { "id": "fire-1", "document": "claims", "question": "How soon must I report fire damage?", "answer": "Within three days." },
+    { "id": "other-words-1", "document": "assistants", "question": "Per night, how much may one hotel cost at most?", "answer": "At most 120 euros." }
+  ],
+  "copies": [["hotel-1", "hotel-2", "hotel-3"]],
+  "contradictions": [
+    [["hotel-1", "hotel-2", "hotel-3"], ["hotel-4"], ["hotel-5"]],
+    [["class-1"], ["class-2"]],
+    [["holiday-1"], ["holiday-2"], ["holiday-3"]]
+  ],
+  "to_compare": [
+    [["approve-1"], ["approve-2"]],
+    [["claim-1"], ["claim-2"], ["claim-3"]]
+  ],
+  "judge": [
+    { "rows": ["hotel-1", "hotel-4"], "relation": "contradiction" },
+    { "rows": ["hotel-1", "hotel-5"], "relation": "contradiction" },
+    { "rows": ["class-1", "class-2"], "relation": "contradiction" },
+    { "rows": ["holiday-1", "holiday-2"], "relation": "contradiction" },
+    { "rows": ["holiday-1", "holiday-3"], "relation": "contradiction" },
+    { "rows": ["holiday-2", "holiday-3"], "relation": "contradiction" },
+    { "rows": ["hotel-4", "hotel-5"], "relation": "same_answer" },
+    { "rows": ["approve-1", "approve-2"], "relation": "contradiction" },
+    { "rows": ["claim-1", "claim-2"], "relation": "adds_detail" },
+    { "rows": ["claim-1", "claim-3"], "relation": "adds_detail" },
+    { "rows": ["claim-2", "claim-3"], "relation": "same_answer" },
+    { "rows": ["hotel-1", "other-words-1"], "relation": "contradiction" },
+    { "rows": ["hotel-4", "other-words-1"], "relation": "same_answer" },
+    { "rows": ["water-1", "fire-1"], "relation": "other_question" }
+  ]
+}

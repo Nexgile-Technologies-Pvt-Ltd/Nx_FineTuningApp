@@ -136,7 +136,11 @@ class SplitService:
         tied: list[tuple[Hashable, Hashable]] = [
             (("document", document), ("cluster", cluster)) for document, cluster in clusters.items()
         ]
-        return plan(group(items, tied, overlap.near_pairs(session, version.key)), shares, seed)
+        return plan(
+            group(items, tied, overlap.near_pairs(session, overlap.rows_of(version.key))),
+            shares,
+            seed,
+        )
 
     def _refuse(self, session: Session, made: Plan) -> None:
         if not made.sides:

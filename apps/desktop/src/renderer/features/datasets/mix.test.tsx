@@ -12,6 +12,7 @@ import {
   ROW,
   row,
   rowDetails,
+  sent,
   teacher,
   version,
 } from './testing';
@@ -112,14 +113,6 @@ function play(more: Record<string, Answer | (() => Answer)> = {}, found = mix) {
     [`GET /versions/${ID}/mix`]: [200, found],
     ...more,
   });
-}
-
-/** What the screen sent last with a method to a path with this end. */
-function sent(request: ReturnType<typeof playEngine>, method: string, end: string) {
-  const call = request.mock.calls.findLast(
-    ([it]) => it.method === method && it.path.endsWith(end),
-  )?.[0];
-  return call && JSON.parse(String(call.body));
 }
 
 const rowOf = (table: HTMLElement, name: string) => {

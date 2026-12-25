@@ -24,6 +24,7 @@ from sqlalchemy import (
     Boolean,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -622,3 +623,154 @@ class ReviewItemRecord(Base):
     position: Mapped[int] = mapped_column(Integer, primary_key=True)
     row_key: Mapped[int] = mapped_column(BigInt)
     skipped: Mapped[bool] = mapped_column(Boolean)
+
+
+class AnswerMarkRecord(Base):
+    """Marks of a row to see which rows ask and answer the same. See `alike.py`.
+
+    They are made when a check needs them. A row without a question or with several has empty ones,
+    and takes no part.
+    """
+
+    __tablename__ = "datasets_answer_mark"
+
+    rev: Mapped[int] = mapped_column(
+        ForeignKey("datasets_row.rev"), primary_key=True, autoincrement=False
+    )
+    content: Mapped[bytes | None] = mapped_column(LargeBinary(16))
+    answer: Mapped[bytes | None] = mapped_column(LargeBinary(16))
+    context: Mapped[bytes | None] = mapped_column(LargeBinary(16))
+
+
+class ComparedRecord(Base):
+    """What a judge said about two answers. It holds for every row with the same texts."""
+
+    __tablename__ = "datasets_compared"
+    __table_args__ = ({"info": {"projects": "scope or scope in projects_lines.id"}},)
+
+    # The ID of the line, or of the project when there is none.
+    scope: Mapped[str] = mapped_column(String(36), primary_key=True)
+    # See `alike.pair_key`.
+    pair: Mapped[bytes] = mapped_column(LargeBinary(16), primary_key=True)
+    # The two texts, see `alike.content_key`.
+    first: Mapped[bytes] = mapped_column(LargeBinary(16))
+    second: Mapped[bytes] = mapped_column(LargeBinary(16))
+    # See `alike.Relation`.
+    relation: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str]
+    judge: Mapped[str]
+    prompt_version: Mapped[str]
+    compared_at: Mapped[datetime]
+
+
+class RulingRecord(Base):
+    """What a person decided about answers that contradict each other.
+
+    It belongs to the model line, so it also holds for rows that come later.
+    """
+
+    __tablename__ = "datasets_ruling"
+    __table_args__ = (
+        Index("ix_datasets_ruling_scope", "scope"),
+        {"info": {"projects": "scope or scope in projects_lines.id"}},
+    )
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True)
+    scope: Mapped[str] = mapped_column(String(36))
+    # active, undone, replaced, or outdated when a document changed after the decision
+    state: Mapped[str] = mapped_column(String(8))
+    # A person said that this is no contradiction.
+    dismissed: Mapped[bool] = mapped_column(Boolean)
+    # The documents were sent back, because they were read badly.
+    sent_back: Mapped[bool] = mapped_column(Boolean)
+    comment: Mapped[str]
+    decided_by: Mapped[str]
+    decided_at: Mapped[datetime]
+    # Why it does not hold any more.
+    ended: Mapped[str | None]
+
+
+class RulingAnswerRecord(Base):
+    """One of the answers that a decision is about. It holds marks and no text."""
+
+    __tablename__ = "datasets_ruling_answer"
+
+    ruling_key: Mapped[int] = mapped_column(ForeignKey("datasets_ruling.key"), primary_key=True)
+    place: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # Which answer it is, from 1. Rows with the same answer in other words have the same number.
+    number: Mapped[int] = mapped_column(Integer)
+    # False: every row with this answer, or from its documents, is left out.
+    keep: Mapped[bool] = mapped_column(Boolean)
+    # When the answer is right, such as “in Bavaria”. It is written behind the question.
+    condition: Mapped[str | None]
+    context: Mapped[bytes] = mapped_column(LargeBinary(16))
+    answer: Mapped[bytes] = mapped_column(LargeBinary(16))
+    # The marks of the question, as in `SketchRecord`.
+    numbers: Mapped[bytes] = mapped_column(LargeBinary(8))
+    words: Mapped[bytes] = mapped_column(LargeBinary)
+    sketch: Mapped[bytes] = mapped_column(LargeBinary(128))
+    # JSON list of the documents: id, name, the version that the row cites, and the version that
+    # the document had when the decision was made.
+    sources: Mapped[str]
+
+
+class RuledRecord(Base):
+    """A row that a decision applies to, as the last check found it."""
+
+    __tablename__ = "datasets_ruled"
+    __table_args__ = (Index("ix_datasets_ruled_ruling_key", "ruling_key"),)
+
+    version_key: Mapped[int] = mapped_column(ForeignKey("datasets_version.key"), primary_key=True)
+    row_key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=False)
+    ruling_key: Mapped[int] = mapped_column(ForeignKey("datasets_ruling.key"))
+    # The number of the answer in the decision.
+    number: Mapped[int] = mapped_column(Integer)
+
+
+class GroupRecord(Base):
+    """Rows of a version that ask the same, as the last check found them."""
+
+    __tablename__ = "datasets_group"
+
+    version_key: Mapped[int] = mapped_column(ForeignKey("datasets_version.key"), primary_key=True)
+    # Made from its rows, so it stays the same while they do.
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer)
+    # copies, contradiction, or unclear when nobody has compared the answers yet
+    kind: Mapped[str] = mapped_column(String(13))
+    # Copies only: all but one are left out.
+    merged: Mapped[bool] = mapped_column(Boolean)
+    reason: Mapped[str]
+
+
+class GroupRowRecord(Base):
+    __tablename__ = "datasets_group_row"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["version_key", "name"], ["datasets_group.version_key", "datasets_group.name"]
+        ),
+    )
+
+    version_key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=False)
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    row_key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=False)
+    # Rows with the same number answer the same. Counted from 1.
+    answer: Mapped[int] = mapped_column(Integer)
+
+
+class GroupCheckRecord(Base):
+    """When the rows of a version were last grouped, and what was found."""
+
+    __tablename__ = "datasets_group_check"
+
+    version_key: Mapped[int] = mapped_column(
+        ForeignKey("datasets_version.key"), primary_key=True, autoincrement=False
+    )
+    # The changes of the version, and the decisions and comparisons of the line, at that time.
+    changes: Mapped[int] = mapped_column(Integer)
+    decisions: Mapped[int] = mapped_column(Integer)
+    rows_checked: Mapped[int] = mapped_column(Integer)
+    # False when a question had too many different answers to compare all of them.
+    complete: Mapped[bool] = mapped_column(Boolean)
+    checked_at: Mapped[datetime]
