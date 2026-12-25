@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from sqlalchemy import JSON
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -31,6 +32,8 @@ class ModelFileRow(Base):
     source_digest: Mapped[str]
     """`registry.weights_digest` of a model, or the SHA-256 of an adapter."""
     base_digest: Mapped[str | None]
+    trained: Mapped[list[str]] = mapped_column(JSON, server_default="[]")
+    """The SHA-256 of each file with weights of the user that is in it. Empty for a base model."""
     precision: Mapped[str]
     converter: Mapped[str]
     sha256: Mapped[str]

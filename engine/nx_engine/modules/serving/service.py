@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -18,7 +19,7 @@ from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Registry
 from nx_engine.contracts.security import THE_APP, Actor, EgressPurpose, Security
 from nx_engine.contracts.serving import (
     Endpoint,
@@ -55,6 +56,11 @@ from nx_engine.modules.serving.sources import Sources
 from nx_engine.modules.serving.vllm import Vllm
 
 log = logging.getLogger(__name__)
+
+SERVER_KEY = "security.server_key"
+"""With `locked`: the customer took the key of the team server back, or gave it again."""
+LOCK_PATIENCE = 60.0
+"""Seconds until this module ends what `security` has not ended (proposed)."""
 
 
 def create() -> ServingService:
@@ -120,8 +126,15 @@ def create() -> ServingService:
     )
 
     def tidy() -> None:
-        converter.clean_up()
+        converter.clean_up(artifacts.exists)
         vllm.clean_up()
+
+    def forget(digests: Collection[str] | None) -> None:
+        vllm.forget(digests)
+        if digests is None:
+            converter.forget_trained()
+        else:
+            converter.forget(digests)
 
     def lines(servers: ServingService) -> Lines:
         return Lines(
@@ -160,6 +173,7 @@ def create() -> ServingService:
     service = ServingService(
         controller,
         tidy,
+        forget,
         processes,
         security,
         lines,
@@ -236,6 +250,7 @@ class ServingService:
         self,
         controller: Controller,
         clean_up: Callable[[], None],
+        forget: Callable[[Collection[str] | None], None],
         processes: SavedProcesses,
         security: Callable[[], Security],
         lines: Callable[[ServingService], Lines],
@@ -247,6 +262,10 @@ class ServingService:
     ) -> None:
         self._controller = controller
         self._clean_up = clean_up
+        self._forget = forget
+        """Deletes what was made from these files of versions. None means: from all versions."""
+        self._stop_listening: Callable[[], None] | None = None
+        self._is_locked = False
         self._processes = processes
         self._security = security
         self.figures = figures
@@ -284,13 +303,58 @@ class ServingService:
                 log.exception("The live versions could not be started.")
 
         threading.Thread(target=begin, name="serving-start", daemon=True).start()
+        self._stop_listening = events.subscribe([TOPIC_FILES_DELETED, SERVER_KEY], self._heard)
 
     def close(self) -> None:
+        if self._stop_listening:
+            self._stop_listening()
         self.lines.close()
         self.chats.end()
         self._controller.close()
         self.guardrails.close()
         self.figures.close()
+
+    def _heard(self, found: Sequence[events.Event]) -> None:
+        def work() -> None:
+            for event in found:
+                try:
+                    if event.topic == TOPIC_FILES_DELETED:
+                        self.files_deleted(str(event.data["id"]), event.data["digests"])
+                    else:
+                        self._is_locked = bool(event.data.get("locked"))
+                        if self._is_locked:
+                            self.key_is_locked()
+                except Exception:
+                    log.exception("What a version left behind could not be deleted.")
+
+        # Ending a model server takes seconds, and others wait for their events.
+        threading.Thread(target=work, name="serving-forgets", daemon=True).start()
+
+    def files_deleted(self, version_id: str, digests: Collection[str]) -> None:
+        """Somebody deleted the weights of a version. No copy of them stays, neither in the
+        memory nor on the disk."""
+        reason = "The files of this version were deleted."
+        for route in self.lines.routes():
+            if route.version_id == version_id:
+                self.lines.take_down(route.line_id, reason=reason)
+        for endpoint in self._controller.endpoints():
+            if endpoint.model.version_id == version_id:
+                self.end(endpoint.id, reason)
+        self._forget(digests)
+
+    def key_is_locked(self, patience: float = LOCK_PATIENCE) -> None:
+        """The customer took the key of the team server back (NFR-11). `security` takes every
+        model out of use, and remembers which ones. Here go the open chats, and after the models
+        the copies that a model server reads."""
+        self.chats.end()
+        until = time.monotonic() + patience
+        while self._controller.endpoints() and time.monotonic() < until:
+            time.sleep(0.2)
+            if not self._is_locked:
+                return
+        for endpoint in self._controller.endpoints():
+            self._controller.stop(endpoint.id, "The key of this server is locked.")
+        self._forget(None)
 
     # --- model servers ---
 

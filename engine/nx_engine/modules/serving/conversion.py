@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -16,7 +17,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import LocalModel
@@ -32,6 +34,8 @@ from nx_engine.contracts.serving import NotSupportedError, NotTrustedError, Serv
 from nx_engine.modules.serving import from_mlx
 from nx_engine.modules.serving.models import ModelFileRow
 from nx_engine.modules.serving.tools import convert as tool
+
+log = logging.getLogger(__name__)
 
 Sessions = Callable[[], AbstractContextManager[Session]]
 
@@ -81,6 +85,15 @@ class AdapterSource:
     config: Mapping[str, object]
     """The settings as PEFT writes them, also for an adapter from a Mac."""
     is_from_mlx: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrainedModel(LocalModel):
+    """Merged weights of a version. A base model can be loaded again by everybody, these cannot."""
+
+
+TRAINED = "trained"
+"""The folder for what holds weights of the user, so that it can go at once."""
 
 
 class Converter:
@@ -138,8 +151,19 @@ class Converter:
                 arguments = [str(first), str(result), _ENDING[precision]]
                 self._run(pack, "llama-quantize", arguments, work, is_cancelled)
 
+        weights = [source.files[name] for name in _weights(source.files)]
         return self._file(
-            key, "model", source.weights_digest, None, precision, pack, make, is_cancelled
+            ModelFileRow(
+                id=key,
+                kind="model",
+                source_digest=source.weights_digest,
+                base_digest=None,
+                trained=weights if isinstance(source, TrainedModel) else [],
+                precision=precision.value,
+                converter=_converter(pack),
+            ),
+            make,
+            is_cancelled,
         )
 
     def known_model(
@@ -183,32 +207,55 @@ class Converter:
             )
 
         return self._file(
-            key,
-            "adapter",
-            source.digest,
-            base.weights_digest,
-            Precision.FULL,
-            pack,
+            ModelFileRow(
+                id=key,
+                kind="adapter",
+                source_digest=source.digest,
+                base_digest=base.weights_digest,
+                trained=[source.digest],
+                precision=Precision.FULL.value,
+                converter=_converter(pack),
+            ),
             make,
             is_cancelled,
         )
 
-    def clean_up(self) -> None:
-        """At the start: remove what a conversion left behind when it was cut off."""
-        if self.folder.is_dir():
-            for place in self.folder.glob("work-*"):
-                shutil.rmtree(place, ignore_errors=True)
+    def clean_up(self, exists: Callable[[str], bool] = lambda digest: True) -> None:
+        """At the start: remove what a conversion left behind when it was cut off, and what was
+        made from files that are not there any more."""
+        for place in self.folder.glob("work-*"):
+            shutil.rmtree(place, ignore_errors=True)
+        with self._read_session() as session:
+            digests = {
+                digest for row in session.scalars(select(ModelFileRow)) for digest in row.trained
+            }
+        self.forget({digest for digest in digests if not exists(digest)})
+        with self._read_session() as session:
+            known = {self._place(row) for row in session.scalars(select(ModelFileRow))}
+        for file in self.folder.rglob("*.gguf"):
+            if file not in known:
+                _remove(file)
+
+    def forget(self, digests: Collection[str]) -> None:
+        """The files with these weights were deleted, so what was made from them goes as well."""
+        if not digests:
+            return
+        with self._lock, self._session() as session:
+            for row in session.scalars(select(ModelFileRow)).all():
+                # A file that a program still holds open on Windows goes at the next start.
+                if not set(digests).isdisjoint(row.trained) and _remove(self._place(row)):
+                    session.delete(row)
+
+    def forget_trained(self) -> None:
+        """Nothing with weights of the user stays on the disk in a readable form. This also works
+        when the database is closed. Each file is made again when somebody needs it."""
+        shutil.rmtree(self.folder / TRAINED, ignore_errors=True)
 
     # --- files ---
 
     def _file(
         self,
-        key: str,
-        kind: str,
-        source_digest: str,
-        base_digest: str | None,
-        precision: Precision,
-        pack: InstalledPack,
+        row: ModelFileRow,
         make: Callable[[Path, Path], None],
         is_cancelled: Callable[[], bool],
     ) -> ModelFile:
@@ -216,30 +263,22 @@ class Converter:
             if is_cancelled():
                 raise CancelledError
         try:
-            if found := self._known(key, is_cancelled):
+            if found := self._known(row.id, is_cancelled):
                 return found
             self.folder.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix="work-", dir=self.folder))
             try:
                 result = work / "result.gguf"
                 make(work, result)
-                target = self._place(key)
+                target = self._place(row)
+                target.parent.mkdir(exist_ok=True)
                 _patiently(lambda: result.replace(target))
             except OSError as error:
                 raise disk_error(error) from None
             finally:
                 shutil.rmtree(work, ignore_errors=True)
-            row = ModelFileRow(
-                id=key,
-                kind=kind,
-                source_digest=source_digest,
-                base_digest=base_digest,
-                precision=precision.value,
-                converter=_converter(pack),
-                sha256=_sha256(target),
-                size_bytes=target.stat().st_size,
-                created_at=self._clock(),
-            )
+            row.sha256, row.size_bytes = _sha256(target), target.stat().st_size
+            row.created_at = self._clock()
             with self._session() as session:
                 session.merge(row)
             return self._as_file(row)
@@ -255,7 +294,7 @@ class Converter:
         if row is None:
             return None
         try:
-            place = self._place(key)
+            place = self._place(row)
             if place.stat().st_size != row.size_bytes:
                 return None
             if _sha256(place, is_cancelled) != row.sha256:
@@ -266,14 +305,15 @@ class Converter:
 
     def _as_file(self, row: ModelFileRow) -> ModelFile:
         return ModelFile(
-            path=self._place(row.id),
+            path=self._place(row),
             sha256=row.sha256,
             size_bytes=row.size_bytes,
             precision=Precision(row.precision),
         )
 
-    def _place(self, key: str) -> Path:
-        return self.folder / f"{key[:32]}.gguf"
+    def _place(self, row: ModelFileRow) -> Path:
+        folder = self.folder / TRAINED if row.trained else self.folder
+        return folder / f"{row.id[:32]}.gguf"
 
     def _need_space(self, needed: int) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -301,15 +341,15 @@ class Converter:
         work: Path,
         is_cancelled: Callable[[], bool],
     ) -> None:
-        log = work / "log.txt"
-        log.unlink(missing_ok=True)
+        output = work / "log.txt"
+        output.unlink(missing_ok=True)
         try:
             running = self._compute().start_program(
                 pack.kind,
                 program,
                 arguments,
                 folder=work,
-                log=log,
+                log=output,
                 used_by="the preparation of a model",
                 environment={"HF_HOME": str(work), "HF_HUB_OFFLINE": "1"},
             )
@@ -321,7 +361,7 @@ class Converter:
                 raise CancelledError
             time.sleep(self._look_every)
         if running.exit_code != 0:
-            raise explain(running.exit_code, tail(log))
+            raise explain(running.exit_code, tail(output))
 
 
 def check_source(
@@ -511,6 +551,15 @@ def tail(log: Path) -> bytes:
             return file.read()
     except OSError:
         return b""
+
+
+def _remove(file: Path) -> bool:
+    try:
+        file.unlink(missing_ok=True)
+    except OSError:
+        log.warning("A file of a model that was deleted is still in use.")
+        return False
+    return True
 
 
 def _patiently(action: Callable[[], object]) -> None:

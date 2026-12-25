@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.serving import (
@@ -145,10 +146,22 @@ class Figures:
                 return
             try:
                 self._write(found)
+            except IntegrityError:
+                self._write_one_by_one(found)
             except Exception:
                 with self._hand:  # Nothing is lost: the next try takes them too.
                     self._waiting = [*found, *self._waiting][-MOST_WAITING:]
                 raise
+
+    def _write_one_by_one(self, found: Sequence[RequestRecord]) -> None:
+        """One record that the database refuses must not stop the figures of all others."""
+        refused = 0
+        for record in found:
+            try:
+                self._write([record])
+            except IntegrityError:
+                refused += 1
+        log.error("%d requests with a wrong record are not counted.", refused)
 
     def _write(self, found: Sequence[RequestRecord]) -> None:
         ids = {record.endpoint_id for record in found}

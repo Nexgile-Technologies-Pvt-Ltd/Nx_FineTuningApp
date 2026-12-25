@@ -225,6 +225,19 @@ def test_a_database_that_is_full_for_a_moment(book: Book, monkeypatch: pytest.Mo
     assert book.figures.stats("v1", FROM, FROM + HOUR).requests == 2
 
 
+def test_one_wrong_record_does_not_stop_the_others(
+    book: Book, caplog: pytest.LogCaptureFixture
+) -> None:
+    server = book.server()
+    book.request(server)
+    book.request(server, None)  # type: ignore[arg-type]
+    book.request(server)
+    assert book.figures.stats("v1", FROM, FROM + HOUR).requests == 2
+    assert "1 requests with a wrong record" in caplog.text
+    book.request(server)
+    assert book.figures.stats("v1", FROM, FROM + HOUR).requests == 3
+
+
 def test_gpu_use(book: Book) -> None:
     book.busy = [("v1", "GPU-a"), ("v2", "GPU-a"), ("v3", "GPU-b"), ("v4", None)]
     book.gpus = {"GPU-a": 100.0, "GPU-b": None}

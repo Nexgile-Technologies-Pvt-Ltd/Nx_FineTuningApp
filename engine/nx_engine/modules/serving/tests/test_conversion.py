@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import fields
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,7 @@ from nx_engine.modules.serving.conversion import (
     CancelledError,
     Converter,
     Precision,
+    TrainedModel,
     explain,
     settings_for_llama_cpp,
 )
@@ -228,5 +230,32 @@ def test_the_disk_is_too_small(setup: Setup, monkeypatch: pytest.MonkeyPatch) ->
 
 def test_leftovers_are_removed_at_the_start(setup: Setup) -> None:
     (setup.converter.folder / "work-old").mkdir(parents=True)
+    (setup.converter.folder / "nobody-knows-it.gguf").write_bytes(b"GGUF")
     setup.converter.clean_up()
     assert list(setup.converter.folder.iterdir()) == []
+
+
+def test_nothing_is_left_of_weights_that_were_deleted(setup: Setup, tmp_path: Path) -> None:
+    """The registry can delete the files of a version (#197, #170)."""
+    make = setup.converter
+    local = local_model(tmp_path / "merged", model__safetensors=b"merged weights")
+    merged = TrainedModel(**{f.name: getattr(local, f.name) for f in fields(local)})
+    kept, gone = adapter(b"kept"), adapter(b"gone")
+    of_base, of_kept = make.model(setup.source), make.adapter(kept, setup.source)
+    deleted = [make.adapter(gone, setup.source), make.model(merged)]
+    deleted.append(make.model(merged, Precision.Q8))
+    make.forget({gone.digest, local.files["model.safetensors"], local.files["config.json"]})
+    assert of_base.path.exists() and of_kept.path.exists()
+    assert not any(file.path.exists() for file in deleted)
+    assert make.known_model(local.weights_digest, Precision.Q8) is None
+    # The app was closed in the middle of a deletion.
+    make.clean_up(lambda digest: digest != kept.digest)
+    assert of_base.path.exists() and not of_kept.path.exists()
+
+
+def test_a_locked_key_leaves_only_base_models(setup: Setup) -> None:
+    base, own = setup.converter.model(setup.source), adapter()
+    made = setup.converter.adapter(own, setup.source)
+    setup.converter.forget_trained()
+    assert base.path.exists() and not made.path.exists()
+    assert setup.converter.adapter(own, setup.source).path.exists()  # The key came back.

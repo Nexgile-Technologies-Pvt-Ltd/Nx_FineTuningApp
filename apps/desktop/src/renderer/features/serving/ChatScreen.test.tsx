@@ -308,11 +308,17 @@ it('lets the person choose a version when none is named', async () => {
   replies['GET /api/v1/registry/versions'] = () => ({
     body: {
       items: [
-        { id: VERSION, name: 'v3', line_name: 'Expenses', base_name: 'Base', health: 'healthy' },
+        { id: VERSION, name: 'v3', line_name: 'Expenses', base_name: 'Base', health: 'ok' },
+        { id: 'v2', name: 'v2', line_name: 'Expenses', base_name: 'Base', health: 'damaged' },
+        { id: 'v1', name: 'v1', line_name: 'Expenses', base_name: 'Base', health: 'deleted' },
       ],
     },
   });
   open('');
-  expect(await screen.findByRole('option', { name: 'Expenses, v3 (Base)' })).toBeTruthy();
+  const usable = await screen.findByRole('option', { name: 'Expenses, v3 (Base)' });
+  expect((usable as HTMLOptionElement).disabled).toBe(false);
+  for (const name of [/v2 \(Base\).*damaged/, /v1 \(Base\).*its files were deleted/]) {
+    expect((screen.getByRole('option', { name }) as HTMLOptionElement).disabled).toBe(true);
+  }
   expect(calls.every((call) => call.method === 'GET')).toBe(true);
 });

@@ -128,11 +128,12 @@ class LlamaCpp:
 
 
 def arguments(load: Load, port: int, device: str | None = None) -> list[str]:
-    """Adapters are named without a folder, because "," and ":" separate them there."""
+    """Adapters are named from the folder of the model, because "," and ":" separate them there."""
+    here = load.model.path.parent
     more: list[str] = []
     if load.adapters:
         # "Off" until a request asks for it. `--lora-init-without-apply` does not do that.
-        more += ["--lora-scaled", ",".join(f"{a.path.name}:0.0" for a in load.adapters)]
+        more += ["--lora-scaled", ",".join(f"{_from(here, a.path)}:0.0" for a in load.adapters)]
     if device:
         more += ["--device", device]
     if not load.on_gpu:
@@ -146,6 +147,10 @@ def arguments(load: Load, port: int, device: str | None = None) -> list[str]:
         *("-c", str(load.context_tokens * load.slots), "-np", str(load.slots)),
         *more,
     ]
+
+
+def _from(folder: Path, file: Path) -> str:
+    return Path(os.path.relpath(file, folder)).as_posix()
 
 
 def prepare(adapters: Sequence[str]) -> Prepare:

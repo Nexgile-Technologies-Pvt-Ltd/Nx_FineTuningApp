@@ -105,7 +105,7 @@ class World:
         self.processes = SavedProcesses(
             database.session, database.read_session, lambda: self.compute
         )
-        converter = Converter(
+        self.converter = converter = Converter(
             lambda: self.compute,
             database.session,
             database.read_session,
@@ -120,14 +120,15 @@ class World:
             lambda: self.free_port(),
             look_every=0.02,
         )
+        self.vllm = Vllm(
+            lambda: self.compute,
+            lambda: httpx.Client(trust_env=False),
+            launcher,
+            self.folder / "vllm",
+        )
         engines: dict[Engine, ServerEngine] = {
             Engine.LLAMA_CPP: LlamaCpp(lambda: self.compute, converter, launcher),
-            Engine.VLLM: Vllm(
-                lambda: self.compute,
-                lambda: httpx.Client(trust_env=False),
-                launcher,
-                self.folder / "vllm",
-            ),
+            Engine.VLLM: self.vllm,
         }
         self.controller = Controller(
             lambda plan, gpu: engines[engine],

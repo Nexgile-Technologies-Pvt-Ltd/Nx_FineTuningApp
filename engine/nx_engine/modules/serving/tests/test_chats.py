@@ -23,6 +23,7 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.datasets import Datasets, RowOrigin
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.registry import (
+    TOPIC_FILES_DELETED,
     BaseModel,
     FileRole,
     Registry,
@@ -31,7 +32,7 @@ from nx_engine.contracts.registry import (
 )
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import Serving
-from nx_engine.core import artifacts, registry
+from nx_engine.core import artifacts, events, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.settings import Settings
 from nx_engine.core.types import utc_now
@@ -42,7 +43,7 @@ from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.registry import FakeRegistry, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
-from nx_engine.modules.serving.service import ServingService
+from nx_engine.modules.serving.service import SERVER_KEY, ServingService
 from nx_engine.testing import BASE_URL
 
 from .support import CONFIG, HERE, LORA, SERVER, SmallComputer, eventually, weights
@@ -486,3 +487,25 @@ def test_a_saved_case_that_is_also_training_data_is_found(
     finally:
         desk.service.close()
         registry.current().provide(Compute, real[0])
+
+
+def test_the_chat_ends_with_the_files_of_its_version(desk: Desk) -> None:
+    """The registry says so with an event."""
+    version = desk.version()
+    chat = desk.open(version)
+    desk.answers(chat, "Hello")
+    events.publish(
+        TOPIC_FILES_DELETED,
+        {"id": version.id, "digests": [file.digest for file in version.files]},
+    )
+    eventually(lambda: desk.look(chat)["tuned"]["state"] == "stopped", 20)
+    assert desk.look(chat)["base"]["state"] == "ready"
+
+
+def test_a_locked_key_ends_the_chats(desk: Desk) -> None:
+    chat = desk.open(desk.version())
+    desk.answers(chat, "Hello")
+    for server in desk.call("GET", "/servers")["items"]:  # `security` does this.
+        desk.call("POST", f"/servers/{server['id']}/stop")
+    events.publish(SERVER_KEY, {"locked": True})
+    eventually(lambda: desk.http.get(f"{API}/chats/{chat}").status_code == 404, 20)

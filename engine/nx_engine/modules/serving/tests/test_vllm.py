@@ -129,6 +129,20 @@ def test_merged_weights_leave_no_copy_behind(world: World) -> None:
     assert (left / "model.safetensors").stat().st_nlink > 1
 
 
+def test_nothing_is_left_of_weights_that_were_deleted(world: World) -> None:
+    one, two = world.adapter("I am one"), world.adapter("I am two")
+    merged = world.merged("I am merged")
+    for made in (one, two, merged):
+        endpoint = world.ready(world.controller.start(ModelRef.version(made.id), CHAT))
+        assert endpoint.id
+    folder = world.folder / "vllm"
+    assert (len(list(folder.glob("adapter-*"))), len(list(folder.glob("model-*")))) == (2, 2)
+    world.vllm.forget({file.digest for file in (*one.files, *merged.files)})
+    assert (len(list(folder.glob("adapter-*"))), len(list(folder.glob("model-*")))) == (1, 1)
+    world.vllm.forget()
+    assert (len(list(folder.glob("adapter-*"))), len(list(folder.glob("model-*")))) == (0, 1)
+
+
 def test_a_changed_file_is_not_loaded(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     local = world.catalogue.local_files(BASE)
     monkeypatch.setattr(world.catalogue, "local_files", lambda model_id: local)
