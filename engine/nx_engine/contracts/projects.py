@@ -1,0 +1,292 @@
+"""What the `projects` module offers the other modules.
+
+Other modules mostly need three calls:
+
+    projects.get(project_id)          the project, or ProjectNotFoundError
+    projects.get_line(line_id)        the model line, or LineNotFoundError
+    projects.log(line_id, event)      one entry in the run log of that line
+
+A module that owns a stage, or that keeps anything for a model line, also
+registers a `LineParticipant`. The pipeline screen asks the participants for the
+state of their stage each time it is shown. It never stores a copy, so the
+diagram and the module cannot disagree.
+
+Times are UTC. Money is whole millionths of the currency unit.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Protocol, runtime_checkable
+
+
+class Stage(StrEnum):
+    """The eight steps in docs/images/model-line-lifecycle.png, in order."""
+
+    CONNECT = "connect"
+    CURATE = "curate"
+    BUILD_DATASET = "build_dataset"
+    TRAIN = "train"
+    EVALUATE = "evaluate"
+    APPROVE = "approve"
+    SERVE = "serve"
+    MONITOR = "monitor"
+
+
+class StageState(StrEnum):
+    NOT_STARTED = "not_started"
+    WAITING = "waiting"
+    """Something has to happen first. `StageStatus.reason` says what."""
+    RUNNING = "running"
+    NEEDS_ATTENTION = "needs_attention"
+    FAILED = "failed"
+    DONE = "done"
+    OUT_OF_DATE = "out_of_date"
+    """It was done, and then an earlier stage changed."""
+    NOT_AVAILABLE = "not_available"
+    """The module behind this stage is turned off. This is not a failure."""
+
+
+class TriggerKind(StrEnum):
+    """What started a run (WS-5)."""
+
+    USER = "user"
+    SCHEDULE = "schedule"
+    DOCUMENT_CHANGE = "document_change"
+    API = "api"
+
+
+class Outcome(StrEnum):
+    STARTED = "started"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+    """The app or the computer stopped while this ran."""
+    INFO = "info"
+    """Something worth knowing that is not a run, such as a rename."""
+
+
+class LineAction(StrEnum):
+    ARCHIVE = "archive"
+    DELETE = "delete"
+
+
+class ProjectsError(Exception):
+    """Every error names a stable code, a plain sentence and a next step."""
+
+    code = "projects.error"
+    next_step = "Try again. If it happens again, look at the run log."
+
+    def __init__(self, detail: str, *, next_step: str | None = None) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        if next_step is not None:
+            self.next_step = next_step
+
+
+class ProjectNotFoundError(ProjectsError):
+    code = "projects.project_not_found"
+    next_step = "Go back to the list of projects and choose one that is there."
+
+
+class LineNotFoundError(ProjectsError):
+    code = "projects.line_not_found"
+    next_step = "Go back to the project and choose a model line that is there."
+
+
+class LineArchivedError(ProjectsError):
+    """An archived line is read-only."""
+
+    code = "projects.line_archived"
+    next_step = "Restore the model line first, then try again."
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Budget:
+    amount_micros: int
+    currency: str
+    """ISO 4217 code, for example USD."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Project:
+    id: str
+    name: str
+    business_unit: str
+    owner_name: str
+    """Plain text. There is no login and no member list in R1."""
+    cost_centre: str | None = None
+    budget: Budget | None = None
+    data_folder: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None = None
+
+    @property
+    def is_archived(self) -> bool:
+        return self.archived_at is not None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelLine:
+    id: str
+    project_id: str
+    name: str
+    task_description: str
+    owner_name: str
+    stage: Stage
+    """The stage the line has reached. The state inside it is in `StageStatus`."""
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None = None
+
+    @property
+    def is_archived(self) -> bool:
+        """True when the line itself is archived. A line in an archived project is
+        read-only too, so ask `require_writable` before you change something."""
+        return self.archived_at is not None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Trigger:
+    kind: TriggerKind
+    name: str
+    """Who or what, in words: "Dana", "Every Monday 02:00", "claims-policy.pdf changed"."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LineEvent:
+    """What a module passes to `log`.
+
+    Send one event when a run starts and one when it ends, with the same
+    `run_id`. The run log shows them as one run.
+    """
+
+    stage: Stage
+    summary: str
+    """One plain sentence. No document text, prompts or secrets."""
+    trigger: Trigger
+    outcome: Outcome = Outcome.INFO
+    run_id: str | None = None
+    """Your own ID for the run. It ties the start and the end together."""
+    job_id: str | None = None
+    result_path: str | None = None
+    """The screen that shows the result, for example "/evaluation/runs/<id>"."""
+    reason: str | None = None
+    """Why it failed, was cancelled or was interrupted, in words a user can act on."""
+    details: Mapping[str, str | int | bool | None] = field(default_factory=dict)
+    at: datetime | None = None
+    """When it happened, in UTC. Left out, it is the time of the call."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LogEntry:
+    id: str
+    line_id: str
+    project_id: str
+    event: LineEvent
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ActiveRun:
+    run_id: str
+    name: str
+    job_id: str | None = None
+    started_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StageStatus:
+    """The state of one stage of one line, straight from the module that owns it."""
+
+    stage: Stage
+    state: StageState
+    reason: str
+    """Why it is in this state, in one sentence."""
+    next_step: str | None = None
+    screen_path: str | None = None
+    """The screen of this stage, for example "/datasets?line=<id>"."""
+    changed_at: datetime | None = None
+    """The last time the result of this stage changed. A later stage with an
+    older result is shown as out of date."""
+    active_runs: Sequence[ActiveRun] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LineBlocker:
+    """A reason why a line cannot be archived or deleted now."""
+
+    reason: str
+    next_step: str
+    job_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LineHolding:
+    """Something a module keeps for a line. Shown before a line is deleted."""
+
+    kind: str
+    """In words and in the plural, for example "dataset versions"."""
+    count: int
+    kept_because: str | None = None
+    """Set when it stays after the line is deleted, for example because another
+    line uses the dataset. None means that it will be deleted."""
+
+
+@runtime_checkable
+class LineParticipant(Protocol):
+    """Registered by every module that owns a stage or keeps data for a line."""
+
+    @property
+    def module(self) -> str: ...
+
+    @property
+    def stages(self) -> Sequence[Stage]:
+        """The stages this module answers for. Empty if it only keeps data."""
+        ...
+
+    def stage_status(self, line_id: str, stage: Stage) -> StageStatus: ...
+
+    def blockers(self, line_id: str, action: LineAction) -> Sequence[LineBlocker]:
+        """For example a running job, or a live endpoint that must be stopped first."""
+        ...
+
+    def holdings(self, line_id: str) -> Sequence[LineHolding]: ...
+
+    def delete_line(self, line_id: str) -> None:
+        """Delete what this module keeps for the line, except what `holdings` said stays."""
+        ...
+
+
+@runtime_checkable
+class Projects(Protocol):
+    def get(self, project_id: str) -> Project:
+        """Raises ProjectNotFoundError."""
+        ...
+
+    def get_line(self, line_id: str) -> ModelLine:
+        """Raises LineNotFoundError. Archived lines are returned too."""
+        ...
+
+    def log(self, line_id: str, event: LineEvent) -> LogEntry:
+        """Add one entry to the run log. Allowed on an archived line, so that the
+        end of a run is never lost. Raises LineNotFoundError."""
+        ...
+
+    def list_lines(self, project_id: str, *, include_archived: bool = False) -> Sequence[ModelLine]:
+        """The lines of one project, and never those of another. Raises ProjectNotFoundError."""
+        ...
+
+    def require_writable(self, line_id: str) -> ModelLine:
+        """Call this before you change anything for a line. Raises LineArchivedError
+        when the line or its project is archived, and LineNotFoundError."""
+        ...
+
+    def register(self, participant: LineParticipant) -> None:
+        """Call once when your module starts. A second call replaces the first."""
+        ...
