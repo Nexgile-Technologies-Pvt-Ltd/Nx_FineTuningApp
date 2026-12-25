@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import pipes
+from . import outside, pipes
 from .settings import GatewaySettings
 
 log = logging.getLogger(__name__)
@@ -89,12 +89,14 @@ class Gateways:
         public_address: str = "",
         address: str = pipes.EVERYWHERE,
         tell: Callable[[str, Sequence[Mapping[str, Any]]], None] = lambda _instance, _entries: None,
+        is_used: bool = True,
     ) -> None:
         """`host` is the name that leads to all of them. `address` is where the engine listens.
 
-        `tell` hears of every log entry before `router` stores it, and may hear of one twice.
+        `tell` hears of every log entry before `router` stores it, and may hear of one twice. `is_used` is false when
+        this version has no `router`. The pods are ready then without any settings, and answer nobody.
         """
-        self._tell = tell
+        self._tell, self._is_used = tell, is_used
         self._public_address = public_address or f"http://{host}:{public_port}"
         self._key, self._host, self._public_port = key, host, public_port
         self._context = key.context(listens=False)
@@ -231,21 +233,26 @@ class Gateways:
         return list(self._pods.values())
 
     def _keep_looking(self) -> None:
+        problem = ""
         while not self._stop.is_set():
             try:
                 with self._lock:
-                    pods = [pod for pod in self._look() if self._wanted]
+                    pods = [pod for pod in self._look() if self._wanted or not self._is_used]
                     list(self._calls.map(self._give, pods))
+                problem = ""
             except RuntimeError:
                 return  # The engine ends
-            except Exception:
-                log.exception("The gateways could not be looked at")
+            except Exception as error:
+                if problem != repr(error):  # Not again each second.
+                    log.exception("The gateways could not be looked at")
+                problem = repr(error)
             self._stop.wait(LOOK_SECONDS)
 
     def _look(self) -> list[_Pod]:
         """Find the gateways of now, and ask each one how it is."""
         try:
-            addresses = addresses_of(self._host)
+            with outside.connecting(self._host):
+                addresses = addresses_of(self._host)
         except OSError:
             addresses = []
         with self._lock:
@@ -268,7 +275,12 @@ class Gateways:
         if pod.holds == holds:
             return True
         try:
-            self._open_ports(pod)
+            if not self._is_used:
+                self._tell_pod(pod, "idle")
+                pod.holds = holds
+                return True
+            # The gateway needs a way to the model servers before it sends the first request.
+            self._tell_pod(pod, "ports " + ",".join(map(str, sorted(self._ports))))
             code, answer = self._ask(pod, "PUT", "/control/settings", self._wanted)
         except NoGatewayError:
             return False
@@ -276,9 +288,8 @@ class Gateways:
         pod.holds = holds
         return True
 
-    def _open_ports(self, pod: _Pod) -> None:
-        """The gateway needs a way to the model servers before it sends the first request."""
-        wants = "ports " + ",".join(map(str, sorted(self._ports)))
+    def _tell_pod(self, pod: _Pod, wants: str) -> None:
+        """Say something to the program that looks after the gateway in its pod."""
         connection = pipes.Connection(
             pod.address, CONTROL_PORT, self._context, wants, within=CALL_SECONDS
         )
@@ -422,8 +433,10 @@ _now: Gateways | None = None
 def open_door(
     settings: GatewaySettings | None,
     tell: Callable[[str, Sequence[Mapping[str, Any]]], None] = lambda _instance, _entries: None,
+    *,
+    is_used: bool = True,
 ) -> None:
-    """Called when a team server opens, before `router` starts. For `tell`, see `Gateways`."""
+    """Called when a team server opens, before `router` starts. For `tell` and `is_used`, see `Gateways`."""
     global _now
     if settings:
         _now = Gateways(
@@ -432,6 +445,7 @@ def open_door(
             public_port=settings.port,
             public_address=settings.address,
             tell=tell,
+            is_used=is_used,
         )
         _now.start()
 

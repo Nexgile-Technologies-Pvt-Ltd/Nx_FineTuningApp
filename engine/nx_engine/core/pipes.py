@@ -24,6 +24,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.x509.oid import NameOID
 
+from . import outside
+
 NAME = "nx-gateway"
 EVERYWHERE = "0.0.0.0"  # noqa: S104 - a pod. Without the key nobody gets further than the first message
 BLOCK = 64 * 1024
@@ -100,7 +102,8 @@ class Connection(http.client.HTTPConnection):
 
     def connect(self) -> None:
         """Connect, and say what the connection is for."""
-        plain = socket.create_connection((self.host, self.port), CONNECT_SECONDS)
+        with outside.connecting(self.host):
+            plain = socket.create_connection((self.host, self.port), CONNECT_SECONDS)
         self.sock = self._context.wrap_socket(plain, server_hostname=NAME)
         self.sock.sendall(f"{self._wants}\n".encode())
         self.sock.settimeout(self.timeout)

@@ -98,6 +98,8 @@ class GatewayPod:
         self._to_engine = settings.key.context(listens=False)
         self._ports: dict[int, asyncio.Server] = {}
         self._listening: asyncio.Task[None] | None = None
+        self._is_idle = False
+        """This version of the engine has no work for a gateway."""
 
     async def run(self) -> None:
         """Work until the pod has to stop, and then until everything is done."""
@@ -230,7 +232,8 @@ class GatewayPod:
                 "127.0.0.1", self._control, limit=pipes.BLOCK
             )
             await pipes.join((reader, writer), door)
-        elif what == "ports":
+        elif what in ("ports", "idle"):
+            self._is_idle = what == "idle"
             await self._open_ports({int(port) for port in rest.split(",") if port})
             writer.write(b"ok\n")
             await writer.drain()
@@ -276,6 +279,8 @@ class GatewayPod:
         """Whether agents may send requests here."""
         if self._stopping.is_set():
             return False
+        if self._is_idle:
+            return True
         state = await self._ask("GET", "/control/status") or {}
         return state.get("state") == "running" and bool(state["network_access"])
 
