@@ -1,0 +1,529 @@
+"""A stand-in for the `evaluation` module, with made-up results.
+
+Every name and number here is invented. Use it to build and test your module
+before the real one is there:
+
+    from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, PASSED_VERSION_ID, FakeEvaluation
+
+    evaluation = FakeEvaluation()
+    evaluation.gate(PASSED_VERSION_ID).passed                                # True
+    evaluation.gate("anything else").passed                                  # False
+    evaluation.run(CLAIMS_TEST_SET_ID, Subject.stock_model("small")).score   # 176 of 200
+
+There is one version for each answer of the gate, see the `*_VERSION_ID` names
+below. Set your own results with `set_result` and `set_gate`. A run is finished
+as soon as it is started, unless you make the fake with `finish_at_once=False`
+and then call `finish`.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+
+from nx_engine.contracts.evaluation import (
+    Assessment,
+    BlindLimitReachedError,
+    BlindState,
+    Difference,
+    EvaluationRun,
+    GateNotPassedError,
+    GateResult,
+    GateStatus,
+    Interval,
+    PairedComparison,
+    PassageProvider,
+    Performance,
+    ReferenceKind,
+    ReferenceResult,
+    Rule,
+    RuleResult,
+    RuleStatus,
+    RunNotFoundError,
+    RunState,
+    Score,
+    SliceInfo,
+    SliceResult,
+    Subject,
+    SubjectKind,
+    SubjectNotUsableError,
+    TestSet,
+    TestSetNotFoundError,
+)
+
+IS_FAKE = True
+
+CLAIMS_LINE_ID = "01900000-0000-7000-8000-000000000011"
+"""The same line as in `nx_engine.fakes.projects`."""
+
+CLAIMS_TEST_SET_ID = "01900000-0000-7000-8000-000000001601"
+SMALL_TEST_SET_ID = "01900000-0000-7000-8000-000000001602"
+"""Only 12 cases: every result is "not enough cases"."""
+
+PASSED_VERSION_ID = "01900000-0000-7000-8000-000000001611"
+FAILED_CRITICAL_VERSION_ID = "01900000-0000-7000-8000-000000001612"
+TOO_FEW_CASES_VERSION_ID = "01900000-0000-7000-8000-000000001613"
+NOT_MEASURED_VERSION_ID = "01900000-0000-7000-8000-000000001614"
+OUT_OF_DATE_VERSION_ID = "01900000-0000-7000-8000-000000001615"
+
+_NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+_FLOOR = 0.8
+
+
+@dataclass(frozen=True, slots=True)
+class _Scripted:
+    passed: int
+    cases: int
+    latency_p95_ms: int | None
+    cost_micros: int | None
+
+
+def _at_most(k: int, n: int, p: float) -> float:
+    """The chance of k or fewer hits in n tries."""
+    if p <= 0:
+        return 1.0
+    if p >= 1:
+        return 1.0 if k >= n else 0.0
+    return math.fsum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(k + 1))
+
+
+def _upper(k: int, n: int, alpha: float) -> float:
+    """The Clopper-Pearson upper limit for a rate, found by halving."""
+    if k >= n:
+        return 1.0
+    low, high = k / n, 1.0
+    for _ in range(50):
+        middle = (low + high) / 2
+        low, high = (middle, high) if _at_most(k, n, middle) > alpha else (low, middle)
+    return high
+
+
+def make_score(passed: int, cases: int, *, errors: int = 0) -> Score:
+    """A `Score` with the same kind of interval as the real module gives."""
+    if cases == 0:
+        return Score(cases=0, passed=0, failed=0, errors=0, rate=None, interval=None)
+    missed = cases - passed
+    return Score(
+        cases=cases,
+        passed=passed,
+        failed=missed - errors,
+        errors=errors,
+        rate=passed / cases,
+        interval=Interval(
+            low=1 - _upper(missed, cases, 0.025),
+            high=_upper(passed, cases, 0.025),
+            confidence=0.95,
+            method="Clopper-Pearson",
+        ),
+        failure_limit=_upper(missed, cases, 0.05),
+    )
+
+
+def _test_sets() -> list[TestSet]:
+    claims = TestSet(
+        id=CLAIMS_TEST_SET_ID,
+        line_id=CLAIMS_LINE_ID,
+        name="Sample: Claims triage cases",
+        version=2,
+        created_at=_NOW,
+        open_cases=200,
+        blind_cases=100,
+        critical_cases=8,
+        blind_state=BlindState.BLIND,
+        blind_runs_used=1,
+        blind_run_limit=10,
+        slices=(
+            SliceInfo(name="Sample: Motor", cases=150),
+            SliceInfo(name="Sample: Household", cases=130),
+            SliceInfo(
+                name="Sample: Travel",
+                cases=20,
+                warning="Only 20 cases. Fewer than 30 say little about a category.",
+            ),
+        ),
+    )
+    small = replace(
+        claims,
+        id=SMALL_TEST_SET_ID,
+        name="Sample: A test set that is too small",
+        version=1,
+        open_cases=12,
+        blind_cases=0,
+        critical_cases=0,
+        blind_state=BlindState.NONE,
+        blind_runs_used=0,
+        slices=(
+            SliceInfo(
+                name="Sample: Motor",
+                cases=12,
+                warning="Only 12 cases. Fewer than 30 say little about a category.",
+            ),
+        ),
+    )
+    return [claims, small]
+
+
+def _rule(rule: Rule, status: RuleStatus, title: str, detail: str, **more: object) -> RuleResult:
+    return RuleResult(rule=rule, status=status, title=title, detail=detail, **more)  # type: ignore[arg-type]
+
+
+def _gates() -> list[GateResult]:
+    critical_ok = _rule(
+        Rule.CRITICAL_CASES,
+        RuleStatus.PASSED,
+        "No critical case fails",
+        "Sample: 8 of 8 critical cases passed.",
+        value=0,
+        limit=0,
+        unit="cases",
+        distance=0,
+    )
+    floor_ok = _rule(
+        Rule.SLICE_FLOOR,
+        RuleStatus.PASSED,
+        "Motor passes at least 80%",
+        "Sample: 147 of 150 cases passed. The true rate is at least 94.9%.",
+        value=0.949,
+        limit=_FLOOR,
+        unit="rate",
+        distance=0.149,
+        slice="Sample: Motor",
+    )
+    passed = GateResult(
+        id="01900000-0000-7000-8000-000000001621",
+        version_id=PASSED_VERSION_ID,
+        line_id=CLAIMS_LINE_ID,
+        status=GateStatus.PASSED,
+        summary="Sample: this version passed every rule and can be released.",
+        next_step="Release it, with a reason.",
+        decided_at=_NOW,
+        rules=(critical_ok, floor_ok),
+        run_id="01900000-0000-7000-8000-000000001631",
+        test_set_id=CLAIMS_TEST_SET_ID,
+        test_set_version=2,
+        policy_version=1,
+    )
+    return [
+        passed,
+        replace(
+            passed,
+            id="01900000-0000-7000-8000-000000001622",
+            version_id=FAILED_CRITICAL_VERSION_ID,
+            status=GateStatus.NOT_PASSED,
+            summary="Sample: not released, because 1 of 8 critical cases failed.",
+            next_step="Open the failed case, add better examples and train a new candidate.",
+            rules=(
+                replace(
+                    critical_ok,
+                    status=RuleStatus.FAILED,
+                    detail="Sample: 1 of 8 critical cases failed. None may fail.",
+                    value=1,
+                    distance=-1,
+                ),
+                floor_ok,
+            ),
+        ),
+        replace(
+            passed,
+            id="01900000-0000-7000-8000-000000001623",
+            version_id=TOO_FEW_CASES_VERSION_ID,
+            status=GateStatus.NOT_PASSED,
+            summary="Sample: not released, because “Travel” has too few cases.",
+            next_step="Add at least 2 cases to “Travel”.",
+            rules=(
+                critical_ok,
+                replace(
+                    floor_ok,
+                    status=RuleStatus.NOT_ENOUGH_CASES,
+                    title="Travel passes at least 80%",
+                    detail="Sample: 12 of 12 cases passed. That shows only that the true rate "
+                    "is at least 77.9%.",
+                    value=0.779,
+                    distance=-0.021,
+                    slice="Sample: Travel",
+                    next_step="Add at least 2 cases to “Travel”.",
+                ),
+            ),
+        ),
+        _not_measured(NOT_MEASURED_VERSION_ID, CLAIMS_LINE_ID),
+        replace(
+            passed,
+            id="01900000-0000-7000-8000-000000001625",
+            version_id=OUT_OF_DATE_VERSION_ID,
+            status=GateStatus.OUT_OF_DATE,
+            summary="Sample: this version passed, but the test set has changed since then.",
+            next_step="Run the test again with the new version of the test set.",
+            test_set_version=1,
+        ),
+    ]
+
+
+def _not_measured(version_id: str, line_id: str | None = None) -> GateResult:
+    return GateResult(
+        id="01900000-0000-7000-8000-000000001624",
+        version_id=version_id,
+        line_id=line_id,
+        status=GateStatus.NOT_MEASURED,
+        summary="Sample: this version was never tested, so it cannot be released.",
+        next_step="Start a test run for this version.",
+        decided_at=_NOW,
+    )
+
+
+class FakeEvaluation:
+    """Keeps everything in memory. Nothing is saved, and no model is called."""
+
+    is_fake = True
+
+    def __init__(self, *, finish_at_once: bool = True) -> None:
+        self.finish_at_once = finish_at_once
+        self.test_sets = {t.id: t for t in _test_sets()}
+        self.gates = {g.version_id: g for g in _gates()}
+        self.runs: dict[str, EvaluationRun] = {}
+        self.providers: dict[str, PassageProvider] = {}
+        self._scripted: dict[str, _Scripted] = {}
+        self._keys: dict[str, str] = {}
+        self._numbers = itertools.count(1)
+
+    # --- Set your own results ---
+
+    def set_result(
+        self,
+        model_or_version_id: str,
+        *,
+        passed: int,
+        cases: int = 200,
+        latency_p95_ms: int | None = 900,
+        cost_micros: int | None = 40_000,
+    ) -> None:
+        """What the next runs of this model or version give."""
+        self._scripted[model_or_version_id] = _Scripted(passed, cases, latency_p95_ms, cost_micros)
+
+    def set_gate(self, version_id: str, status: GateStatus) -> GateResult:
+        """Give a version of your own the sample answer with this status."""
+        sample = {
+            GateStatus.PASSED: PASSED_VERSION_ID,
+            GateStatus.NOT_PASSED: FAILED_CRITICAL_VERSION_ID,
+            GateStatus.NOT_MEASURED: NOT_MEASURED_VERSION_ID,
+            GateStatus.OUT_OF_DATE: OUT_OF_DATE_VERSION_ID,
+        }[status]
+        result = replace(next(g for g in _gates() if g.version_id == sample), version_id=version_id)
+        self.gates[version_id] = result
+        return result
+
+    def finish(self, run_id: str, *, failure_reason: str | None = None) -> EvaluationRun:
+        """End a run that is still queued, for `finish_at_once=False`."""
+        run = self.get_run(run_id)
+        if run.is_finished:
+            return run
+        if failure_reason is not None:
+            run = replace(
+                run, state=RunState.FAILED, failure_reason=failure_reason, finished_at=_NOW
+            )
+        else:
+            run = self._finished(run)
+        self.runs[run_id] = run
+        return run
+
+    # --- The contract ---
+
+    def run(
+        self,
+        test_set_id: str,
+        subject: Subject,
+        *,
+        test_set_version: int | None = None,
+        include_blind: bool = False,
+        trigger: str = "",
+        idempotency_key: str | None = None,
+    ) -> EvaluationRun:
+        if idempotency_key is not None and idempotency_key in self._keys:
+            return self.runs[self._keys[idempotency_key]]
+        test_set = self.get_test_set(test_set_id, version=test_set_version)
+        if subject.kind is SubjectKind.RETRIEVAL and subject.passage_provider not in self.providers:
+            raise SubjectNotUsableError(
+                f"No module registered passages under the name “{subject.passage_provider}”."
+            )
+        include_blind = include_blind and test_set.blind_cases > 0
+        if include_blind:
+            if test_set.blind_runs_used >= test_set.blind_run_limit:
+                raise BlindLimitReachedError(
+                    f"The blind part of “{test_set.name}” was used "
+                    f"{test_set.blind_runs_used} times, and {test_set.blind_run_limit} are allowed."
+                )
+            test_set = replace(test_set, blind_runs_used=test_set.blind_runs_used + 1)
+            self.test_sets[test_set.id] = test_set
+        total = test_set.open_cases + (test_set.blind_cases if include_blind else 0)
+        run = EvaluationRun(
+            id=f"01900000-0000-7000-9000-{next(self._numbers):012d}",
+            line_id=test_set.line_id,
+            test_set_id=test_set.id,
+            test_set_version=test_set.version,
+            subject=subject,
+            state=RunState.QUEUED,
+            included_blind=include_blind,
+            created_at=_NOW,
+            cases_total=total,
+        )
+        if self.finish_at_once:
+            run = self._finished(run)
+        self.runs[run.id] = run
+        if idempotency_key is not None:
+            self._keys[idempotency_key] = run.id
+        return run
+
+    def _finished(self, run: EvaluationRun) -> EvaluationRun:
+        total = run.cases_total
+        key = run.subject.version_id or run.subject.model_id or ""
+        scripted = self._scripted.get(key, _Scripted(round(total * 0.88), total, 900, 40_000))
+        score = make_score(scripted.passed, scripted.cases)
+        enough = scripted.cases >= 30
+        return replace(
+            run,
+            state=RunState.SUCCEEDED,
+            started_at=_NOW,
+            finished_at=_NOW,
+            cases_done=scripted.cases,
+            cases_total=scripted.cases,
+            score=score,
+            slices=(SliceResult(name="Sample: Motor", score=score, enough_cases=enough),),
+            against_frontier=self._against_frontier(score),
+            against_live=ReferenceResult(
+                reference=ReferenceKind.LIVE,
+                available=False,
+                unavailable_reason="Sample: there is no live version yet.",
+            ),
+            performance=Performance(
+                latency_p50_ms=None
+                if scripted.latency_p95_ms is None
+                else scripted.latency_p95_ms // 2,
+                latency_p95_ms=scripted.latency_p95_ms,
+                cost_micros=scripted.cost_micros,
+                cost_per_1000_cases_micros=None
+                if scripted.cost_micros is None or scripted.cases == 0
+                else scripted.cost_micros * 1000 // scripted.cases,
+                currency=None if scripted.cost_micros is None else "USD",
+            ),
+            warnings=("Sample data: these results are made up.",),
+        )
+
+    def _against_frontier(self, score: Score) -> ReferenceResult:
+        """The made-up frontier model passes one case that the subject misses, if there is one."""
+        broken = min(1, score.cases - score.passed)
+        reference = make_score(score.passed + broken, score.cases)
+        enough = score.cases >= 30
+        return ReferenceResult(
+            reference=ReferenceKind.FRONTIER,
+            available=True,
+            label="Sample: frontier model",
+            model_version="sample-frontier-2026-12-01",
+            answered_from=_NOW,
+            answered_until=_NOW,
+            answers_reused=score.cases,
+            reference_score=reference,
+            comparison=PairedComparison(
+                difference=Difference.NO_CLEAR_DIFFERENCE
+                if enough
+                else Difference.NOT_ENOUGH_CASES,
+                cases=score.cases,
+                fixed=0,
+                broken=broken,
+                both_passed=score.passed,
+                both_failed=score.cases - score.passed - broken,
+                change=None if score.cases == 0 else -broken / score.cases,
+                interval=None,
+                detail="Sample: no clear difference from the frontier model."
+                if enough
+                else "Sample: there are not enough cases for a comparison.",
+            ),
+        )
+
+    def get_run(self, run_id: str) -> EvaluationRun:
+        try:
+            return self.runs[run_id]
+        except KeyError:
+            raise RunNotFoundError(f"There is no test run with the ID {run_id}.") from None
+
+    def list_runs(
+        self, line_id: str, *, version_id: str | None = None, limit: int = 50
+    ) -> list[EvaluationRun]:
+        found = [
+            run
+            for run in reversed(self.runs.values())
+            if run.line_id == line_id and version_id in (None, run.subject.version_id)
+        ]
+        return found[:limit]
+
+    def cancel_run(self, run_id: str) -> EvaluationRun:
+        run = self.get_run(run_id)
+        if not run.is_finished:
+            run = replace(
+                run,
+                state=RunState.CANCELLED,
+                finished_at=_NOW,
+                failure_reason="Sample: the run was cancelled.",
+            )
+            self.runs[run_id] = run
+        return run
+
+    def gate(self, version_id: str) -> GateResult:
+        return self.gates.get(version_id) or _not_measured(version_id)
+
+    def require_passed(self, version_id: str) -> GateResult:
+        result = self.gate(version_id)
+        if not result.passed:
+            raise GateNotPassedError(result)
+        return result
+
+    def assess(self, run_id: str) -> Assessment:
+        run = self.get_run(run_id)
+        if run.state is not RunState.SUCCEEDED or run.score is None:
+            return Assessment(
+                run_id=run_id,
+                status=GateStatus.NOT_MEASURED,
+                summary="Sample: this run has no result, so nothing passed.",
+                rules=(),
+                policy_version=1,
+            )
+        score = run.score
+        shown = 0.0 if score.failure_limit is None else 1 - score.failure_limit
+        if score.rate is not None and score.rate < _FLOOR:
+            status, summary = RuleStatus.FAILED, "Sample: too many cases failed."
+        elif shown < _FLOOR:
+            status, summary = RuleStatus.NOT_ENOUGH_CASES, "Sample: there are too few cases."
+        else:
+            status, summary = RuleStatus.PASSED, "Sample: every rule passed."
+        return Assessment(
+            run_id=run_id,
+            status=GateStatus.PASSED if status is RuleStatus.PASSED else GateStatus.NOT_PASSED,
+            summary=summary,
+            rules=(
+                _rule(
+                    Rule.SLICE_FLOOR,
+                    status,
+                    "Motor passes at least 80%",
+                    f"Sample: {score.passed} of {score.cases} cases passed.",
+                    value=shown,
+                    limit=_FLOOR,
+                    unit="rate",
+                    distance=shown - _FLOOR,
+                    slice="Sample: Motor",
+                ),
+            ),
+            policy_version=1,
+        )
+
+    def get_test_set(self, test_set_id: str, *, version: int | None = None) -> TestSet:
+        test_set = self.test_sets.get(test_set_id)
+        if test_set is None or not 1 <= (version or test_set.version) <= test_set.version:
+            raise TestSetNotFoundError(f"There is no test set with the ID {test_set_id}.")
+        return test_set if version is None else replace(test_set, version=version)
+
+    def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
+        return [t for t in self.test_sets.values() if t.line_id == line_id]
+
+    def register_passage_provider(self, name: str, provider: PassageProvider) -> None:
+        self.providers[name] = provider
