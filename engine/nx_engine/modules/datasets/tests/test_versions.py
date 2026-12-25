@@ -26,8 +26,9 @@ from nx_engine.contracts.sources import DocumentState
 from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
-from nx_engine.modules.datasets.service import LeftOut, PassageState, RowFilter
+from nx_engine.modules.datasets.service import LeftOut, RowFilter
 from nx_engine.modules.datasets.tests.conftest import World
+from nx_engine.modules.datasets.trail import PassageState
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -301,7 +302,7 @@ def test_an_edit_keeps_the_original_and_starts_the_check_again(world: World) -> 
     assert edited.row_id == row_id
     assert edited.check is CheckResult.NOT_CHECKED
     assert edited.review is ReviewState.UNREVIEWED
-    details = world.service.row_details(version_id, row_id)
+    details = world.service.trails.details(version_id, row_id)
     assert details.original is not None
     assert details.original.messages[1].content == "Ten days."
     today = datetime.now(UTC).date().isoformat()
@@ -370,13 +371,13 @@ def test_a_row_shows_its_trail(world: World) -> None:
     world.service.freeze(version_id)
     (row_id,) = row_ids(world, version_id)
 
-    (step,) = world.service.row_details(version_id, row_id).steps
+    (step,) = world.service.trails.details(version_id, row_id).steps
     assert step.state is PassageState.AVAILABLE
     assert step.chunk_text == chunk.text
     assert (step.document_name, step.folder, step.page) == (document.name, document.folder, 2)
 
     world.sources.set_state(document.id, DocumentState.DELETED, "Gone at the source.")
-    (step,) = world.service.row_details(version_id, row_id).steps
+    (step,) = world.service.trails.details(version_id, row_id).steps
     assert step.state is PassageState.DELETED
     assert (step.document_name, step.document_version, step.document_digest) == (
         document.name,
@@ -397,7 +398,7 @@ def test_the_trail_survives_when_document_and_chunk_are_unknown(world: World) ->
     )
     version_id = draft(world, chat(citations=(citation,)))
     (row_id,) = row_ids(world, version_id)
-    (step,) = world.service.row_details(version_id, row_id).steps
+    (step,) = world.service.trails.details(version_id, row_id).steps
     assert step.state is PassageState.MISSING
     assert (step.document_name, step.document_version, step.document_digest) == (
         "Old policy.pdf",
@@ -416,7 +417,7 @@ def test_a_row_written_by_hand_names_its_writer(world: World) -> None:
         ),
     )
     (row_id,) = row_ids(world, version_id)
-    details = world.service.row_details(version_id, row_id)
+    details = world.service.trails.details(version_id, row_id)
     today = datetime.now(UTC).date().isoformat()
     assert details.written == f"Written by Local user on {today}"
     assert details.steps == ()

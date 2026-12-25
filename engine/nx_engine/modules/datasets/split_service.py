@@ -53,7 +53,7 @@ class SplitService:
 
     def settings(self, version_id: str) -> tuple[int, Shares] | None:
         """The seed and the shares that this version was split with."""
-        with self._datasets.session() as session:
+        with self._datasets.reading() as session:
             version, _ = self._datasets.find(session, version_id)
             saved = session.get(SplitRecord, version.key)
             if saved is None:
@@ -79,7 +79,7 @@ class SplitService:
             shares = Shares() if saved is None else saved[1]
         if seed is None:
             seed = random.randrange(1_000_000) if saved is None else saved[0]
-        with self._datasets.session() as session:
+        with self._datasets.reading() as session:
             version, _ = self._datasets.find_draft(session, version_id)
             changes = version.changes
             made = self._plan(session, version, shares, seed, keep=not start_over)

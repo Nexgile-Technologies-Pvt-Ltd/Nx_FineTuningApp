@@ -35,10 +35,11 @@ LINE = "01900000-0000-7000-8000-000000000011"
 
 
 @pytest.fixture(params=["fake", "real"])
-def make(request: pytest.FixtureRequest, make_world: Callable[[], World]) -> Callable[[], Datasets]:
+def make(request: pytest.FixtureRequest) -> Callable[[], Datasets]:
     if request.param == "fake":
         return fake.FakeDatasets
-    return lambda: make_world().service
+    world: World = request.getfixturevalue("world")
+    return lambda: world.service
 
 
 def citation(name: str = "a") -> Citation:

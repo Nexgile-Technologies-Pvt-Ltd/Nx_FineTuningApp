@@ -87,6 +87,8 @@ class DatasetsError(Exception):
     """An error with a stable code, a plain sentence and a next step."""
 
     code = "datasets.error"
+    # The HTTP status of the API's answer.
+    status = 422
 
     def __init__(self, detail: str, *, next_step: str) -> None:
         super().__init__(detail)
@@ -96,24 +98,28 @@ class DatasetsError(Exception):
 
 class VersionNotFoundError(DatasetsError):
     code = "datasets.version_not_found"
+    status = 404
 
 
 class VersionFrozenError(DatasetsError):
     """Someone tried to change a frozen version."""
 
     code = "datasets.version_frozen"
+    status = 409
 
 
 class VersionInUseError(DatasetsError):
     """A model was trained on this version, so it cannot be deleted."""
 
     code = "datasets.version_in_use"
+    status = 409
 
 
 class VersionNotReadyError(DatasetsError):
     """The draft cannot be frozen yet, for example because of an overlap."""
 
     code = "datasets.version_not_ready"
+    status = 409
 
 
 class OverlapOpenError(VersionNotReadyError):
@@ -124,6 +130,7 @@ class OverlapOpenError(VersionNotReadyError):
 
 class RowNotFoundError(DatasetsError):
     code = "datasets.row_not_found"
+    status = 404
 
 
 class RowNotValidError(DatasetsError):

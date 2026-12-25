@@ -101,7 +101,7 @@ class OverlapService:
         Nothing happens when the last check still holds.
         """
         while True:
-            with self._datasets.session() as session:
+            with self._datasets.reading() as session:
                 version, dataset = self._datasets.find(session, version_id)
                 changes = version.changes
                 test_changes = self._test_changes(session, dataset.line_id)
@@ -173,7 +173,7 @@ class OverlapService:
         return self.status(version_id)
 
     def status(self, version_id: str) -> OverlapStatus:
-        with self._datasets.session() as session:
+        with self._datasets.reading() as session:
             version, dataset = self._datasets.find(session, version_id)
             last = session.get(OverlapCheckRecord, version.key)
             if last is None:
@@ -191,7 +191,7 @@ class OverlapService:
                 cases_checked=last.cases_checked,
                 found=last.found,
                 open=self.open_count(session, version.key, last.found),
-                checked_at=store.utc(last.checked_at),
+                checked_at=last.checked_at,
                 out_of_date=now != (last.changes, last.test_changes),
             )
 
@@ -223,7 +223,7 @@ class OverlapService:
         self, version_id: str, *, only_open: bool = False, after: int = 0, limit: int = 50
     ) -> list[OverlapEntry]:
         o, d = OverlapRecord, OverlapDecisionRecord
-        with self._datasets.session() as session:
+        with self._datasets.reading() as session:
             version, _ = self._datasets.find(session, version_id)
             query = (
                 select(o, d.reason, d.decided_by)
@@ -339,7 +339,7 @@ class OverlapService:
         if test_set_id is not None:
             self._remember(line_id, test_set_id, marks)
         rows = overlap.training_of_line(line_id)
-        with self._datasets.session() as session:
+        with self._datasets.reading() as session:
             hits = list(overlap.against_cases(session, rows, marks).hits.values())
             checked = session.scalar(select(func.count()).select_from(rows.subquery())) or 0
             places: dict[int, tuple[str, str]] = {}

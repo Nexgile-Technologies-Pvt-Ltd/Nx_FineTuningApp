@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import astuple
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, Row, Select, func, insert, select, update
@@ -24,10 +24,10 @@ from nx_engine.contracts.datasets import (
     Split,
     TeacherRecord,
 )
+from nx_engine.core.ids import new_id
 from nx_engine.modules.datasets import similar
 from nx_engine.modules.datasets.codec import decode, encode, questions
 from nx_engine.modules.datasets.digest import content_digest
-from nx_engine.modules.datasets.ids import new_id
 from nx_engine.modules.datasets.models import (
     CounterRecord,
     MemberRecord,
@@ -41,11 +41,6 @@ from nx_engine.modules.datasets.models import (
 )
 
 BATCH = 1_000
-
-
-def utc(value: datetime) -> datetime:
-    """SQLite gives times back without a zone. They are always UTC."""
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def _fingerprint(values: Sequence[object]) -> str:
@@ -295,7 +290,7 @@ def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:
             citations=tuple(citations.get(f.rev, ())),
             teacher=None if f.teacher_key is None else teachers[f.teacher_key],
             written_by=f.written_by,
-            written_at=None if f.written_at is None else utc(f.written_at),
+            written_at=f.written_at,
             check=CheckResult(f.check),
             review=ReviewState(f.review),
             content_digest=f.digest,
