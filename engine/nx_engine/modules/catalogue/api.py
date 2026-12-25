@@ -49,6 +49,7 @@ from nx_engine.modules.catalogue.records import (
     Scope,
     ScopeKind,
 )
+from nx_engine.modules.catalogue.retests_api import router as retests_router
 from nx_engine.modules.catalogue.search import (
     ModelFilter,
     facets,
@@ -62,6 +63,7 @@ from nx_engine.modules.catalogue.weights.service import FilesState
 router = APIRouter()
 router.include_router(files_router)
 router.include_router(updates_router)
+router.include_router(retests_router)
 
 
 # --- what the screens get --------------------------------------------------

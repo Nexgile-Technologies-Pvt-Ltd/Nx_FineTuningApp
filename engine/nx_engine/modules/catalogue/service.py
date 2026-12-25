@@ -26,11 +26,15 @@ from nx_engine.contracts.catalogue import (
     UnknownModelError,
 )
 from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import LOCAL_USER, AuditCategory, Security
+from nx_engine.contracts.training import Training
 from nx_engine.core import db, events, host, jobs, registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.catalogue import search, store
@@ -56,6 +60,8 @@ from nx_engine.modules.catalogue.records import (
     ScopeKind,
     Use,
 )
+from nx_engine.modules.catalogue.retests.plan import Neighbours
+from nx_engine.modules.catalogue.retests.service import Retests
 from nx_engine.modules.catalogue.store import OpenSession
 from nx_engine.modules.catalogue.updates.clock import Clock
 from nx_engine.modules.catalogue.updates.reach import Reach
@@ -69,7 +75,7 @@ from nx_engine.modules.catalogue.updates.signed import (
 )
 from nx_engine.modules.catalogue.updates.terms import put
 from nx_engine.modules.catalogue.updates.watch import TermsWatch
-from nx_engine.modules.catalogue.weights.loads import Jobs
+from nx_engine.modules.catalogue.weights.loads import Jobs, Load
 from nx_engine.modules.catalogue.weights.service import ModelFiles, NotAllowedError
 
 MAX_CHAIN = 20
@@ -94,7 +100,10 @@ class ConditionNotFoundError(CatalogueError):
     next_step = "Open the model again and read the conditions of its licence."
 
 
-_clock: Clock | None = None
+RETEST_SECONDS = 20.0
+"""So often the app looks how far the tests of new base models are (proposed)."""
+
+_clocks: list[Clock] = []
 
 
 def create() -> Catalogue:
@@ -109,21 +118,25 @@ def create() -> Catalogue:
 
 def start() -> None:
     """The engine calls this when the workspace is open."""
-    global _clock
     service = registry.get(Catalogue)
     if isinstance(service, CatalogueService):
         service.files.shelf.clean_up()
         service.updates.open()
-        _clock = Clock(service.updates.look_if_due)
-        _clock.start()
+        registry.get(Projects).register(service.retests)
+        lists = Clock(service.updates.look_if_due, name="catalogue-lists")
+        tests = Clock(
+            service.retests.tick, name="catalogue-retests", first=5.0, every=RETEST_SECONDS
+        )
+        service.retests.wake = tests.wake
+        _clocks.extend((lists, tests))
+        for clock in _clocks:
+            clock.start()
 
 
 def stop() -> None:
     """Called before the workspace closes."""
-    global _clock
-    if _clock is not None:
-        _clock.close()
-        _clock = None
+    while _clocks:
+        _clocks.pop().close()
     service = registry.get(Catalogue)
     if isinstance(service, CatalogueService):
         service.files.loads.close()
@@ -135,6 +148,19 @@ def _if_real[C](module: str, contract: type[C]) -> C | None:
     needed, and are not in `module.toml`."""
     active = registry.current()
     return active.get(contract) if active.source(module) == "real" else None
+
+
+def _neighbours() -> Neighbours:
+    """Asked for lazily, for the same reason."""
+    return Neighbours(
+        registry=lambda: registry.get(Registry),
+        evaluation=lambda: registry.get(Evaluation),
+        training=lambda: registry.get(Training),
+        datasets=lambda: registry.get(Datasets),
+        compute=lambda: registry.get(Compute),
+        cost=lambda: registry.get(Cost),
+        fit=lambda: registry.get(Fit),
+    )
 
 
 def keys_of_this_app() -> TrustedKeys:
@@ -174,6 +200,7 @@ class CatalogueService:
         routes: Callable[[], Router | None] = lambda: _if_real("router", Router),
         keys: Callable[[], TrustedKeys] = keys_of_this_app,
         publish: Callable[[str, Mapping[str, object]], None] = events.publish,
+        neighbours: Neighbours | None = None,
     ) -> None:
         self.installed = installed or load_installed()
         """The models of the app, with the terms of the newest list that this workspace took."""
@@ -223,6 +250,18 @@ class CatalogueService:
             keys=keys,
             publish=publish,
             clock=clock,
+        )
+
+        self.retests = Retests(
+            models=self,
+            others=neighbours or _neighbours(),
+            session=session,
+            read_session=read_session,
+            security=security,
+            projects=projects,
+            publish=publish,
+            clock=clock,
+            as_the_app=lambda: jobs.as_caller(None),
         )
 
     def _use_list(self, found: InstalledCatalogue) -> None:
@@ -582,6 +621,16 @@ class CatalogueService:
             on_progress=on_progress,
             is_cancelled=is_cancelled,
         )
+
+    def start_download(self, model_id: str) -> Load:
+        """In the background, where the screens show it."""
+        return self.files.download(self.get_model(model_id))
+
+    def download(self, load_id: str) -> Load:
+        return self.files.loads.get(load_id)
+
+    def cancel_download(self, load_id: str) -> Load:
+        return self.files.loads.cancel(load_id)
 
     def fetch_estimate(self, model_id: str) -> FetchEstimate:
         return self.files.estimate(self.get_model(model_id))

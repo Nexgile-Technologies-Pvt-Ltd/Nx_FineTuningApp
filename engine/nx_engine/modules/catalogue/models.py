@@ -209,3 +209,30 @@ class UpdateAddressRow(Base):
     url: Mapped[str]
     looked_at: Mapped[datetime | None]
     problem: Mapped[str | None]
+
+
+class RetestRow(Base):
+    """A test of new base models for a model line."""
+
+    __tablename__ = "catalogue_retests"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    state: Mapped[str] = mapped_column(index=True)
+    created_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    body: Mapped[str]
+    """JSON: `retests.records.Retest`."""
+
+
+class RetestScheduleRow(Base):
+    """When the app looks for new base models for a model line."""
+
+    __tablename__ = "catalogue_retest_schedules"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    next_at: Mapped[datetime | None] = mapped_column(index=True)
+    body: Mapped[str]
+    """JSON: `retests.records.RetestSchedule`."""
