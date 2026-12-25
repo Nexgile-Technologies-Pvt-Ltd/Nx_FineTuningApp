@@ -449,6 +449,36 @@ def test_a_law_that_demands_deletion_and_a_rule_that_keeps_ask_a_person(
     assert names_in(retention, retention.run()) == ["third"], "then both rules want it gone"
 
 
+def test_a_chart_gets_to_know_since_when_its_numbers_are_gone(
+    security: SecurityService, retention: RetentionService, store: Store, clock: Clock
+) -> None:
+    """The timeline of a model line (#56) reads these entries: `projects/timeline/panels.py`."""
+
+    def told() -> list[tuple[str | None, dict[str, Any]]]:
+        found = security.audit.search(AuditFilter(action="security.data_removed_by_rule")).entries
+        return [(it.project_id, dict(it.details)) for it in found]
+
+    router = Store(DataKind.LOG)
+    router.module = "router"
+    retention.register(router)
+    first, second = NOON - timedelta(days=60), NOON - timedelta(days=30)
+    for at in (first, second, NOON):
+        router.put(DataKind.LOG, f"A month until {at:%Y-%m-%d}", at)
+    store.put(DataKind.LOG, "a log without a chart", NOON - timedelta(days=60), SERVICE)
+    limit(retention, 100, DataKind.LOG)
+    clock.go_on(75)
+    retention.run()
+    assert len(router.items) == 1 and not store.items
+    gone = {"what": "traffic", "before": second.isoformat(), "rule_days": 100}
+    assert told() == [(CLAIMS, gone)]
+    clock.go_on(1)
+    retention.run()
+    assert told() == [(CLAIMS, gone)], "nothing went, so there is nothing to tell"
+    clock.go_on(40)
+    retention.run()
+    assert told()[0] == (CLAIMS, gone | {"before": NOON.isoformat()})
+
+
 def test_a_decision_made_before_the_law_counts_is_not_forgotten(
     retention: RetentionService, store: Store, clock: Clock
 ) -> None:

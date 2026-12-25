@@ -203,6 +203,8 @@ def test_requests_to_an_agent_are_gone_too(place: Place, monkeypatch: pytest.Mon
     assert "router_decisions.task" in there and any(it.startswith("traces_") for it in there)
     assert {DataKind.TRACE, DataKind.LOG} <= set(everything_goes(place))
     assert where_is(WORD) == set()
+    said = place.ask("GET", f"projects/lines/{place.line}/timeline")["traffic"]["begins"]
+    assert said["was_removed"] and "after 90 days" in said["reason"], "the chart says so (#56)"
 
 
 EVERYTHING = (

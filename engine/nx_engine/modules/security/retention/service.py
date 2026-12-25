@@ -68,6 +68,9 @@ _IN_USE: Final = "Somebody has confirmed it, although something still needed it.
 _NOBODY_GOES_ON: Final = timedelta(hours=1)
 """After this time the daily round ends a deletion that somebody has asked for (proposed). Until then it may
 still go on, perhaps in the process of a job."""
+_NUMBERS: Final = {("router", DataKind.LOG): "traffic"}
+"""Data from which the charts of a model line count something for each day, and the name of that chart (#56).
+The costs stay in the ledger, and `monitoring` keeps its numbers when the answers go."""
 
 
 class DeletionNotFoundError(NotFoundError):
@@ -304,8 +307,10 @@ class RetentionService:
                     if self._stopping.is_set():
                         return open_round
                     open_round = self._take(open_round, keeper, found, item)
-            if open_round is not None and not self._finish(open_round):
-                open_round = None
+            if open_round is not None:
+                self._note_removed_numbers(open_round, plans)
+                if not self._finish(open_round):
+                    open_round = None
             with self._sessions.session() as session:
                 session.merge(SettingRow(name=_LAST_ROUND, value=now.isoformat()))
             return open_round
@@ -340,15 +345,42 @@ class RetentionService:
     ) -> str | None:
         question = self.questions.about_item(item)
         decided = question if question and question.choice is Choice.DELETE else None
-        by_law = self.questions.ask_about_law(found) if found.law else None
-        limit = found.limit
-        if found.law and by_law and by_law.choice is Choice.DELETE:
-            limit, decided = found.law, decided or by_law
+        limit, by_law = self._limit_of(found)
+        decided = decided or by_law
         open_round, position = self._note(
             open_round, keeper, item, limit.in_words(), decided.in_words() if decided else None
         )
         self._delete(open_round, position, keeper, item, although_in_use=question is not None)
         return open_round
+
+    def _limit_of(self, found: Plan) -> tuple[Limit, Question | None]:
+        """The rule that counts, and the decision for it when a law wants the data gone earlier."""
+        by_law = self.questions.ask_about_law(found) if found.law else None
+        if found.law and by_law and by_law.choice is Choice.DELETE:
+            return found.law, by_law
+        return found.limit, None
+
+    def _note_removed_numbers(self, round_id: str, plans: Sequence[Plan]) -> None:
+        """A chart begins later when a rule has removed its first days. It finds here since when, and why."""
+        for (module, kind), chart in _NUMBERS.items():
+            for found in (it for it in plans if it.kind is kind):
+                newest = sa.select(sa.func.max(DeletedItemRow.since)).where(
+                    DeletedItemRow.deletion_id == round_id,
+                    DeletedItemRow.module == module,
+                    DeletedItemRow.kind == kind.value,
+                    DeletedItemRow.project_id == found.project_id,
+                    DeletedItemRow.state == _DELETED,
+                )
+                with self._sessions.read_session() as session:
+                    before = session.scalar(newest)
+                if before is None:
+                    continue
+                limit, _ = self._limit_of(found)
+                self._audit.record(
+                    "security.data_removed_by_rule", "time_limit", limit.id,
+                    {"what": chart, "before": before.isoformat(), "rule_days": limit.days},
+                    category=AuditCategory.SECURITY, actor=THE_APP, project_id=found.project_id,
+                )  # fmt: skip
 
     def _note(
         self,
