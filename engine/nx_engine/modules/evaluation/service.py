@@ -7,10 +7,12 @@ from datetime import datetime
 from types import EllipsisType
 from typing import cast
 
-from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind, ModelUse
+from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind, ModelUse, Purpose
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import (
     RUN_FINISHED_TOPIC,
+    AnswerGrade,
+    AnswerToGrade,
     Assessment,
     Evaluation,
     EvaluationError,
@@ -75,6 +77,7 @@ from nx_engine.modules.evaluation.runs import Publish, RunNotFinishedError, Runs
 from nx_engine.modules.evaluation.safety import SafetyReport
 from nx_engine.modules.evaluation.sealing import Sealer
 from nx_engine.modules.evaluation.servers import Servers
+from nx_engine.modules.evaluation.single import SingleAnswers
 from nx_engine.modules.evaluation.testsets import (
     BLIND_RUN_LIMIT,
     DEFAULT_GRADERS,
@@ -198,6 +201,9 @@ class EvaluationService:
             llm=llm,
         )
 
+        self.single = SingleAnswers(
+            test_sets=self.test_sets, judges=self.judges, servers=servers, sandbox=sandbox, llm=llm
+        )
         self.gatekeeper = Worker("nx-gates", lambda line_id: self.gates.refresh(line_id))
         self._listen = listen
         self._stop_listening: Callable[[], None] = lambda: None
@@ -299,6 +305,28 @@ class EvaluationService:
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
         return self.test_sets.for_line(line_id)
+
+    def judge_models(self, test_set_id: str, *, version: int | None = None) -> Sequence[str]:
+        return self.single.judge_models(test_set_id, version)
+
+    def grade_answers(
+        self,
+        test_set_id: str,
+        answers: Sequence[AnswerToGrade],
+        *,
+        version: int | None = None,
+        purpose: Purpose = Purpose.JUDGE_REPORTING,
+        context: CallContext | None = None,
+        cancel: CancelToken | None = None,
+    ) -> Sequence[AnswerGrade]:
+        return self.single.grade(
+            test_set_id,
+            answers,
+            version=version,
+            purpose=purpose,
+            context=context or CallContext(),
+            cancel=cancel or CancelToken(),
+        )
 
     def live_scorer(self, line_id: str) -> LiveScorer:
         return self.live.scorer(line_id)

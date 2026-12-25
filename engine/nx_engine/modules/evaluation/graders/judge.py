@@ -132,6 +132,7 @@ class JudgeGrader:
         cancel: CancelToken | None = None,
         use_cache: bool = True,
         local_only: bool = False,
+        purpose: Purpose = Purpose.JUDGE_REPORTING,
     ) -> None:
         self._values = self.about.read(settings)
         self._llm = llm
@@ -139,6 +140,7 @@ class JudgeGrader:
         self._cancel = cancel
         self._use_cache = use_cache
         self._local_only = local_only
+        self._purpose = purpose
         self._scored = self._values["scale"] == "one_to_five"
         settings_text = json.dumps(self._values, sort_keys=True, ensure_ascii=False)
         self.identity = JudgeIdentity(
@@ -209,7 +211,7 @@ class JudgeGrader:
         try:
             result = self._llm.generate(
                 self.request(item, other_order=other_order),
-                Purpose.JUDGE_REPORTING,
+                self._purpose,
                 cancel=self._cancel,
             )
         except ModelNotReadyError as refused:

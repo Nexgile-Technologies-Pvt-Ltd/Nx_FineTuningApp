@@ -49,7 +49,7 @@ def settings(tmp_path: Path) -> Settings:
         allow_fakes=True,
         enable_modules=frozenset({"evaluation"}),
         disable_modules=frozenset(
-            {"catalogue", "datasets", "llm", "projects", "registry", "monitoring"}
+            {"catalogue", "datasets", "llm", "projects", "registry", "monitoring", "serving"}
         ),
     )
 

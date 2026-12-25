@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
+from nx_engine.contracts.catalogue import Purpose
 from nx_engine.contracts.llm import CallContext, CancelToken, Llm
 from nx_engine.modules.evaluation.cases import GraderConfig, GraderRule
 from nx_engine.modules.evaluation.graders.base import (
@@ -65,6 +66,8 @@ class Tools:
     context: CallContext = field(default_factory=CallContext)
     cancel: CancelToken | None = None
     use_cache: bool = True
+    purpose: Purpose = Purpose.JUDGE_REPORTING
+    """What the licence of a judge has to allow."""
 
 
 def make_grader(config: GraderConfig, tools: Tools) -> Grader:
@@ -90,6 +93,7 @@ def make_grader(config: GraderConfig, tools: Tools) -> Grader:
                 context=tools.context,
                 cancel=tools.cancel,
                 use_cache=tools.use_cache,
+                purpose=tools.purpose,
             )
         case "safety":
             return SafetyGrader(settings)

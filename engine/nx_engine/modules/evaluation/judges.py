@@ -567,7 +567,7 @@ class Judges:
         new = [label for label in job.labels if Form.AS_IS not in have.get(label.id, {})]
         label = (new or job.labels)[0]
         grade = self._ask(job, label.id, Form.AS_IS)
-        version = _version(grade) or ""
+        version = version_of(grade) or ""
         self._keep(job, label.id, Form.AS_IS, version, grade)
         return version
 
@@ -598,7 +598,7 @@ class Judges:
             label_id, form = waiting[task]
             try:
                 grade = task.result()
-                said = _version(grade)
+                said = version_of(grade)
                 self._keep(job, label_id, form, version if said is None else said, grade)
                 if said not in (None, version):
                     raise _VersionChangedError(said or "")
@@ -905,7 +905,7 @@ def _count(number: int, what: str) -> str:
     return f"{number:,} {what}" if number == 1 else f"{number:,} {what}s"
 
 
-def _version(grade: Grade) -> str | None:
+def version_of(grade: Grade) -> str | None:
     """None when the judge was not asked at all, for example because the text is too long."""
     if "judge_model_version" not in grade.details:
         return None

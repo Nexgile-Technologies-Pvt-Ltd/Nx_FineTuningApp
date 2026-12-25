@@ -81,6 +81,14 @@ class SubjectNotUsableError(EvaluationError):
     next_step = "Check the model or the version, then start the run again."
 
 
+class AnswersNotGradedError(EvaluationError):
+    """The graders of this test set cannot decide about single answers now, for example because
+    nobody compared the judge with people. Another answer would not help."""
+
+    code = "evaluation.answers_not_graded"
+    next_step = "Open the test set and look at its graders."
+
+
 class GateNotPassedError(EvaluationError):
     """Raised by `require_passed`. `result` holds every rule with its value and limit."""
 
@@ -562,6 +570,30 @@ class Assessment:
     @property
     def passed(self) -> bool:
         return self.status is GateStatus.PASSED
+
+
+# --- Single answers -------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AnswerToGrade:
+    """An answer that belongs to no test case.
+
+    The module grades it with `grade_answers`, and `judge_models` names the models that this
+    asks. Both calls join `Evaluation` below when the tests of the fit check no longer expect
+    that the fake has no graders (#6)."""
+
+    question: str
+    answer: str
+    reference: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AnswerGrade:
+    passed: bool | None
+    """None when the graders could not decide about this one answer."""
+    reason: str
+    """One or two plain sentences. It may quote the answer."""
 
 
 # --- Answers of real users ------------------------------------------------
