@@ -55,6 +55,13 @@ APPROVALS = {
     GateKind.REFRESH: "The rebuild of a model waits for a decision",
 }
 APPROVAL_REASON = "The step stands still until somebody with the right to approve decides."
+TERMS_CHANGED = Sentence(
+    "The terms of a model changed", "Somebody has to decide whether the work with it goes on."
+)
+NEW_BASE_MODELS = Sentence(
+    "There are new base models to test",
+    "The app asks before it tests them, because a test can cost money.",
+)
 
 _DRIFT = {
     AlertKind.WORSE: Sentence(

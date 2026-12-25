@@ -298,7 +298,29 @@ def _every_kind(world: World) -> list[tuple[About, Event, str]]:
          f"/cost?project={world.project_id}"),
         (About.BUDGET, world.event(collect.EXPENSIVE_ALERT, {"alert_id": "a1", "kind": "passage"}),
          "/router/alerts"),
+        (About.APPROVAL, world.event(collect.TERMS_CHANGED, {"change_id": "c1",
+                                                             "project_id": world.project_id}),
+         f"/catalogue/changes?project={world.project_id}"),
+        (About.APPROVAL, world.event(collect.RETEST, {"retest_id": "t1", "state": "asks",
+                                                      "line_id": world.line_id,
+                                                      "project_id": world.project_id}),
+         f"/catalogue/retests/{world.line_id}?project={world.project_id}"),
     ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("topic", "data"),
+    [
+        (collect.TERMS_CHANGED, {"change_id": "c1"}),
+        (collect.TERMS_CHANGED, {"change_id": "c1", "project_id": "p1", "open": 0}),
+        (collect.RETEST, {"retest_id": "t1", "line_id": "l1", "project_id": "p1", "state": "running"}),
+    ],
+    ids=["news for nobody", "all is decided", "nobody is asked"],
+)  # fmt: skip
+def test_news_of_the_catalogue_that_need_nobody(
+    server: World, topic: str, data: dict[str, object]
+) -> None:
+    assert collect.from_event(server.event(topic, data)) is None
 
 
 @pytest.mark.parametrize("kind", [ChannelKind.SLACK, ChannelKind.TEAMS, ChannelKind.WEBHOOK])

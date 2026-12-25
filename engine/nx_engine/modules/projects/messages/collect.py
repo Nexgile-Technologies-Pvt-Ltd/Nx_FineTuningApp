@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 
 JOBS = "jobs.changed"
 EXPENSIVE_ALERT = "router.share.alert"
+TERMS_CHANGED = "catalogue.terms_changed"
+RETEST = "catalogue.retest"
 _MOST_ALERTS = 500
 
 
@@ -183,6 +185,38 @@ def _from_router(event: Event) -> Happening | None:
     )
 
 
+def _from_terms(event: Event) -> Happening | None:
+    # Without a project it is news for the page of the catalogue only. With `open` 0 all is decided.
+    project_id = event.data.get("project_id")
+    if not project_id or event.data.get("open") == 0:
+        return None
+    return Happening(
+        key=f"terms:{event.data['change_id']}:{project_id}",
+        about=About.APPROVAL,
+        title=what.TERMS_CHANGED.title,
+        reason=what.TERMS_CHANGED.reason,
+        path=_with_project("/catalogue/changes", project_id),
+        at=event.at,
+        project_id=project_id,
+    )
+
+
+def _from_retest(event: Event) -> Happening | None:
+    if event.data.get("state") != "asks":
+        return None
+    project_id, line_id = str(event.data["project_id"]), str(event.data["line_id"])
+    return Happening(
+        key=f"retest:{event.data['retest_id']}",
+        about=About.APPROVAL,
+        title=what.NEW_BASE_MODELS.title,
+        reason=what.NEW_BASE_MODELS.reason,
+        path=_with_project(f"/catalogue/retests/{line_id}", project_id),
+        at=event.at,
+        project_id=project_id,
+        line_id=line_id,
+    )
+
+
 def _project_of(line_id: str | None) -> str | None:
     if line_id is None:
         return None
@@ -205,5 +239,7 @@ _READ: dict[str, Callable[[Event], Happening | None]] = {
     TOPIC_ALERT: _from_alert,
     BUDGET_ALERT: _from_budget,
     EXPENSIVE_ALERT: _from_router,
+    TERMS_CHANGED: _from_terms,
+    RETEST: _from_retest,
 }
 TOPICS = tuple(_READ)
