@@ -141,7 +141,7 @@ class EvaluationService:
             clock=clock,
         )
         self.policies = Policies(session, audit, read=read, projects=projects, clock=clock)
-        servers = Servers(catalogue, serving)
+        servers = Servers(catalogue, serving, llm)
         self.worker = Worker("nx-evaluation", lambda run_id: self.runs.work(run_id))
         self.checker = Worker("nx-judges", self._check_judge)
         self.counter = Worker("nx-labels", lambda run_id: self.runs.count_again(run_id))

@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select, text
 
 from nx_engine.contracts.evaluation import EvaluationRun, RunNotFoundError
-from nx_engine.contracts.llm import ResultStatus
+from nx_engine.contracts.llm import GenerateRequest, ResultStatus
 from nx_engine.core.errors import InvalidError
 from nx_engine.core.types import PageRequest
 from nx_engine.modules.evaluation.cases import GraderConfig, GraderRule, Importance
@@ -25,7 +25,14 @@ from nx_engine.modules.evaluation.reports import (
 )
 from nx_engine.modules.evaluation.runs import RunNotFinishedError
 from nx_engine.modules.evaluation.tests.helpers import MARKER, blind_case, open_case
-from nx_engine.modules.evaluation.tests.world import CANDIDATE, FRONTIER, JUDGE, LIVE, World
+from nx_engine.modules.evaluation.tests.world import (
+    CANDIDATE,
+    FRONTIER,
+    JUDGE,
+    LIVE,
+    World,
+    goes_to,
+)
 from nx_engine.modules.evaluation.testsets import CaseChange, CaseHiddenError
 
 
@@ -58,10 +65,8 @@ def numbers(page: RunCasePage) -> list[int]:
 
 
 def test_every_filter_shows_its_cases(world: World) -> None:
-    def fail(request: object) -> None:
-        if "question 9?" in str(getattr(request, "messages", "")) and (
-            getattr(request, "model_id", None) == CANDIDATE
-        ):
+    def fail(request: GenerateRequest) -> None:
+        if "question 9?" in str(request.messages) and (goes_to(request) == CANDIDATE):
             world.llm.next_results(ResultStatus.ERROR)
 
     world.llm.on_call = fail

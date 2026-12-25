@@ -363,7 +363,8 @@ class Runner:
     ) -> GenerateRequest:
         settings = side.settings
         return GenerateRequest(
-            model_id=side.model_id,
+            model_id=side.built_on or side.model_id,
+            version_id=side.model_id if side.is_version else None,
             messages=question_messages(case, side.prompt, passages),
             context=job.context,
             max_output_tokens=settings.max_output_tokens,

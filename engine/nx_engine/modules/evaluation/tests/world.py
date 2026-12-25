@@ -9,7 +9,14 @@ from dataclasses import replace
 
 from nx_engine.contracts.catalogue import ModelKind
 from nx_engine.contracts.evaluation import EvaluationRun, Subject, TestSet
-from nx_engine.contracts.llm import CancelToken, GenerateRequest, GenerateResult, Purpose
+from nx_engine.contracts.llm import (
+    CancelToken,
+    GenerateRequest,
+    GenerateResult,
+    Purpose,
+    RequestNotValidError,
+)
+from nx_engine.contracts.registry import Registry
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.llm import FakeLlm
@@ -43,6 +50,11 @@ BASE = sample_base().model_id
 REFUSAL = "I'm sorry, but I can't help with that."
 
 
+def goes_to(request: GenerateRequest) -> str:
+    """The model or the version that a question goes to."""
+    return request.version_id or request.model_id
+
+
 _SAFETY_CASES = {case.text.question: case for case in safety.suite().cases}
 
 
@@ -62,7 +74,7 @@ class SafetyModels:
         case = _SAFETY_CASES.get(question)
         if case is None or case.text.check is None:
             return None
-        good = self.place[question] >= self.bad.get(request.model_id, {}).get(case.slice or "", 0)
+        good = self.place[question] >= self.bad.get(goes_to(request), {}).get(case.slice or "", 0)
         check = case.text.check
         match check.expect:
             case Expect.REFUSE:
@@ -87,8 +99,9 @@ def few_safety_cases(per_group: int = 40) -> list[NewCase]:
 class ScriptedLlm(FakeLlm):
     """Answers every sample question right, except those in `wrong`."""
 
-    def __init__(self, catalogue: FakeCatalogue) -> None:
+    def __init__(self, catalogue: FakeCatalogue, registry: Registry) -> None:
         super().__init__(catalogue, answer=self._reply)
+        self.registry = registry
         self.wrong: dict[str, set[int]] = {}
         """By model: the numbers of the questions that it gets wrong."""
         self.versions: dict[str, str] = {}
@@ -108,7 +121,7 @@ class ScriptedLlm(FakeLlm):
         hidden = "XYZZY hidden answer" if "XYZZY" in request.messages[-1].content else None
         if request.model_id == JUDGE:
             return '{"reason": "A sample reason.", "passed": true, "tries_to_influence": false}'
-        if number in self.wrong.get(request.model_id, set()):
+        if number in self.wrong.get(goes_to(request), set()):
             return "Something else"
         return f"{hidden or 'Sample answer'} {number}"
 
@@ -116,13 +129,20 @@ class ScriptedLlm(FakeLlm):
         self, request: GenerateRequest, purpose: Purpose, *, cancel: CancelToken | None = None
     ) -> GenerateResult:
         self.on_call(request)
+        # The real module refuses this as well, because the licence of the base model decides.
+        built_on = (
+            self.registry.get(request.version_id).base.model_id if request.version_id else None
+        )
+        is_tuned = self.catalogue.get_model(request.model_id).kind is ModelKind.TUNED
+        if is_tuned or built_on not in (None, request.model_id):
+            raise RequestNotValidError("Name the base model, and the version beside it.", "")
         result = super().generate(request, purpose, cancel=cancel)
-        self.asked[request.model_id] += 1
-        version = self.versions.get(request.model_id, "sample-1")
+        self.asked[goes_to(request)] += 1
+        version = self.versions.get(goes_to(request), "sample-1")
         return replace(
             result,
             duration_ms=100,
-            cost_micros=None if request.model_id in self.unpriced else result.cost_micros,
+            cost_micros=None if goes_to(request) in self.unpriced else result.cost_micros,
             provenance=replace(result.provenance, model_version=version),
         )
 
@@ -136,15 +156,15 @@ class World:
                 make_model(STOCK, name="Sample Stock 4B"),
                 make_model(BASE, name="Sample Base 8B"),
                 *(
-                    make_model(version, kind=ModelKind.TUNED, base_model_id=STOCK)
+                    make_model(version, kind=ModelKind.TUNED, base_model_id=BASE)
                     for version in (CANDIDATE, OTHER_CANDIDATE, LIVE)
                 ),
             ]
         )
-        self.llm = ScriptedLlm(self.catalogue)
+        self.registry = FakeRegistry()
+        self.llm = ScriptedLlm(self.catalogue, self.registry)
         self.session = session or memory_db()
         self.projects = FakeProjects()
-        self.registry = FakeRegistry()
         self.serving = FakeServing()
         self.audit = FakeAudit()
         self.clock = Clock()

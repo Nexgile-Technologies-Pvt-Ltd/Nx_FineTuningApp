@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -25,7 +26,10 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.contracts.llm import (
     BudgetRefusedError,
     EgressRefusedError,
+    GenerateRequest,
     ModelNotReadyError,
+    ModelRoute,
+    Place,
     ResultStatus,
     TextTooLongError,
 )
@@ -39,6 +43,7 @@ from nx_engine.modules.evaluation.models import AnswerRow, GradeRow
 from nx_engine.modules.evaluation.runner import BATCH, TRIES
 from nx_engine.modules.evaluation.tests.helpers import MARKER, blind_case, file_db, open_case
 from nx_engine.modules.evaluation.tests.world import (
+    BASE,
     CANDIDATE,
     FRONTIER,
     JUDGE,
@@ -46,6 +51,7 @@ from nx_engine.modules.evaluation.tests.world import (
     OTHER_CANDIDATE,
     STOCK,
     World,
+    goes_to,
 )
 from nx_engine.modules.evaluation.testsets import CaseChange
 
@@ -133,8 +139,8 @@ def test_the_frontier_model_cannot_be_called(world: World, why: str) -> None:
         world.catalogue.block(FRONTIER, "A sample rule blocks this model.")
     else:
 
-        def refuse(request: object) -> None:
-            if getattr(request, "model_id", None) == FRONTIER:
+        def refuse(request: GenerateRequest) -> None:
+            if goes_to(request) == FRONTIER:
                 if why == "offline":
                     raise EgressRefusedError("This workspace is offline.", "Allow the connection.")
                 world.llm.next_results(ResultStatus.ERROR)
@@ -244,8 +250,8 @@ def test_a_check_of_a_live_version_asks_every_case_again(world: World) -> None:
 def test_a_model_that_changes_during_the_run_gives_a_warning(world: World) -> None:
     calls = {"count": 0}
 
-    def change(request: object) -> None:
-        if getattr(request, "model_id", None) == FRONTIER:
+    def change(request: GenerateRequest) -> None:
+        if goes_to(request) == FRONTIER:
             calls["count"] += 1
             world.llm.versions[FRONTIER] = "sample-1" if calls["count"] <= 32 else "sample-2"
 
@@ -277,10 +283,8 @@ def test_a_failed_case_is_tried_again(world: World) -> None:
 
 
 def test_a_case_that_keeps_failing_is_shown_as_an_error(world: World) -> None:
-    def fail(request: object) -> None:
-        if "question 3?" in str(getattr(request, "messages", "")) and (
-            getattr(request, "model_id", None) == CANDIDATE
-        ):
+    def fail(request: GenerateRequest) -> None:
+        if "question 3?" in str(request.messages) and (goes_to(request) == CANDIDATE):
             world.llm.next_results(ResultStatus.ERROR)
 
     world.llm.on_call = fail
@@ -298,8 +302,8 @@ def test_a_case_that_keeps_failing_is_shown_as_an_error(world: World) -> None:
 
 
 def _away(world: World, model_id: str) -> None:
-    def fail(request: object) -> None:
-        if getattr(request, "model_id", None) == model_id:
+    def fail(request: GenerateRequest) -> None:
+        if goes_to(request) == model_id:
             world.llm.next_results(ResultStatus.ERROR)
 
     world.llm.on_call = fail
@@ -331,10 +335,8 @@ def test_a_model_that_is_away_is_noticed_after_a_few_questions(
 
 
 def test_a_case_without_a_reference_answer_is_left_out_of_that_comparison(world: World) -> None:
-    def fail(request: object) -> None:
-        if "question 3?" in str(getattr(request, "messages", "")) and (
-            getattr(request, "model_id", None) == FRONTIER
-        ):
+    def fail(request: GenerateRequest) -> None:
+        if "question 3?" in str(request.messages) and (goes_to(request) == FRONTIER):
             world.llm.next_results(ResultStatus.ERROR)
 
     world.llm.on_call = fail
@@ -404,7 +406,7 @@ def test_an_interrupted_run_goes_on_without_doing_anything_twice(stop_at: int) -
     run_id = world.begin(test_set)
     calls = {"count": 0}
 
-    def close_the_app(request: object) -> None:
+    def close_the_app(request: GenerateRequest) -> None:
         calls["count"] += 1
         if calls["count"] == stop_at:
             world.service.runs.stop_all()
@@ -430,7 +432,7 @@ def test_an_interrupted_run_goes_on_without_doing_anything_twice(stop_at: int) -
 def test_pause_and_resume(world: World) -> None:
     run_id = world.begin(world.test_set(40))
 
-    def pause(request: object) -> None:
+    def pause(request: GenerateRequest) -> None:
         if world.llm.asked.total() == 50:
             world.service.runs.pause(run_id)
 
@@ -545,9 +547,16 @@ def test_a_judge_that_is_away_pauses_the_run_and_no_case_counts_as_an_error(worl
     assert (score.passed, score.errors) == (40, 0)
 
 
+def test_a_version_that_was_trained_here_cannot_judge(world: World) -> None:
+    judged = replace(JUDGED, settings={**JUDGED.settings, "model_id": LIVE})
+    run = world.run(world.test_set(2, graders=[judged]))
+    assert run.state is RunState.PAUSED
+    assert "trained here cannot judge" in (run.failure_reason or "")
+
+
 def test_a_judge_that_fails_on_one_case_gives_one_error(world: World) -> None:
-    def fail(request: object) -> None:
-        if getattr(request, "model_id", None) == JUDGE and "question 0?" in str(request):
+    def fail(request: GenerateRequest) -> None:
+        if goes_to(request) == JUDGE and "question 0?" in str(request):
             world.llm.next_results(ResultStatus.ERROR)
 
     world.llm.on_call = fail
@@ -572,7 +581,7 @@ def test_grades_of_an_older_judge_are_not_mixed_with_new_ones(world: World) -> N
 
 
 def test_a_judge_that_changes_during_the_run_gives_a_warning(world: World) -> None:
-    def change(request: object) -> None:
+    def change(request: GenerateRequest) -> None:
         if world.llm.asked[JUDGE] == 5:
             world.llm.versions[JUDGE] = "sample-2"
 
@@ -612,6 +621,24 @@ def test_a_version_that_does_not_load(world: World) -> None:
 
 
 # --- Other subjects -------------------------------------------------------
+
+
+def test_a_version_is_asked_together_with_its_base_model(world: World) -> None:
+    """The licence of the base decides, and `llm` finds the server by the version."""
+    world.run(world.test_set(1))
+    calls = {(call.request.model_id, call.request.version_id) for call in world.llm.calls}
+    assert calls == {(BASE, CANDIDATE), (BASE, LIVE), (FRONTIER, None)}
+
+
+def test_a_model_that_a_program_of_the_user_runs_needs_no_server(world: World) -> None:
+    world.llm.routes[STOCK] = ModelRoute(place=Place.CONNECTION, detail="Sample connection.")
+    run_id = world.service.run(world.test_set(2).id, Subject.stock_model(STOCK)).id
+    world.service.runs.work(run_id)
+    score = world.service.get_run(run_id).score
+    assert score is not None
+    assert score.passed == 2
+    started = {endpoint.model.id for endpoint in world.serving.servers.values()}
+    assert started == {LIVE}
 
 
 def test_a_stock_model_and_a_prompt(world: World) -> None:
@@ -672,7 +699,7 @@ def test_repeats_and_settings_are_recorded(world: World) -> None:
     run = world.service.run(test_set.id, Subject.version(CANDIDATE, settings=settings))
     calls = {"count": 0}
 
-    def sometimes_wrong(request: object) -> None:
+    def sometimes_wrong(request: GenerateRequest) -> None:
         # Question 0 gets one wrong answer of three, and question 1 two of three.
         text, sample = str(request.messages[-1].content), request.sample  # type: ignore[attr-defined]
         wrong = ("question 0?" in text and sample == 0) or ("question 1?" in text and sample < 2)

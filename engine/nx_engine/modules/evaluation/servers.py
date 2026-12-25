@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from nx_engine.contracts.catalogue import Catalogue, CatalogueError, ModelKind
 from nx_engine.contracts.catalogue import Purpose as LicencePurpose
-from nx_engine.contracts.llm import CallContext, CancelToken
+from nx_engine.contracts.llm import CallContext, CancelToken, Llm, Place
 from nx_engine.contracts.serving import (
     Endpoint,
     EndpointState,
@@ -40,9 +40,10 @@ class NotUsableError(Exception):
 
 
 class Servers:
-    def __init__(self, catalogue: Catalogue, serving: Serving) -> None:
+    def __init__(self, catalogue: Catalogue, serving: Serving, llm: Llm) -> None:
         self._catalogue = catalogue
         self._serving = serving
+        self._llm = llm
 
     def is_hosted(self, model_id: str) -> bool:
         """An unknown model counts as hosted, because nobody can say that it stays the same."""
@@ -77,6 +78,9 @@ class Servers:
         )
         if not decision.allowed:
             raise NotUsableError(f"{decision.reason} {decision.next_step}".strip())
+        if not is_version and self._llm.find_route(model_id).place is Place.CONNECTION:
+            yield  # A program of the user runs it, and `llm` asks that one first.
+            return
         ref = ModelRef.version(model_id) if is_version else ModelRef.base(model_id)
         started: str | None = None
 
@@ -117,14 +121,12 @@ class Servers:
         """Raises PauseError, because a judge that is not there says nothing about the answers."""
         try:
             kind = self._catalogue.get_model(model_id).kind
-            server = self.ready(
-                model_id,
-                context,
-                cancel,
-                is_version=kind is ModelKind.TUNED,
-                hosted=kind is ModelKind.HOSTED,
-            )
-            with server:
+            if kind is ModelKind.TUNED:
+                raise PauseError(
+                    "A version that was trained here cannot judge. Choose another model."
+                )
+            hosted = kind is ModelKind.HOSTED
+            with self.ready(model_id, context, cancel, is_version=False, hosted=hosted):
                 yield
         except CatalogueError as problem:
             raise PauseError(f"The judge cannot be used. {problem.detail}") from None

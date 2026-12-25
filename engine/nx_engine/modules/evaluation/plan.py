@@ -14,7 +14,7 @@ from enum import StrEnum
 
 from pydantic import TypeAdapter
 
-from nx_engine.contracts.catalogue import Catalogue, ModelKind, UnknownModelError
+from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind, UnknownModelError
 from nx_engine.contracts.evaluation import (
     AnswerSettings,
     ReferenceKind,
@@ -57,8 +57,9 @@ class Side:
     name: SideName
     label: str
     model_id: str
-    """What the `llm` module gets. For a registered version it is the version's ID."""
-    is_version: bool = False
+    """The ID in the catalogue. For a registered version it is the version's ID."""
+    built_on: str | None = None
+    """Set for a registered version: its base model, whose licence decides about each call."""
     hosted: bool = False
     prompt: str | None = None
     passage_provider: str | None = None
@@ -67,6 +68,10 @@ class Side:
     """A digest of everything that shapes an answer. Equal keys can share stored answers."""
     ask_again: bool = False
     """Only answers that were made after the start of the run count."""
+
+    @property
+    def is_version(self) -> bool:
+        return self.built_on is not None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -160,7 +165,7 @@ class Planner:
             entry.name,
             entry.id,
             tested.settings,
-            is_version=entry.kind is ModelKind.TUNED,
+            built_on=self._built_on(entry),
             hosted=entry.kind is ModelKind.HOSTED,
             prompt=tested.prompt,
         )
@@ -188,7 +193,7 @@ class Planner:
                 subject.label,
                 version.id,
                 settings,
-                is_version=True,
+                built_on=version.base.model_id,
                 prompt=subject.prompt or prompt,
             )
         model_id = subject.model_id or ""
@@ -209,7 +214,7 @@ class Planner:
             subject.label,
             model_id,
             settings,
-            is_version=entry.kind is ModelKind.TUNED,
+            built_on=self._built_on(entry),
             hosted=entry.kind is ModelKind.HOSTED,
             prompt=subject.prompt or prompt,
             passage_provider=subject.passage_provider if retrieval else None,
@@ -249,10 +254,16 @@ class Planner:
             entry.name,
             entry.id,
             answers,
-            is_version=entry.kind is ModelKind.TUNED,
+            built_on=self._built_on(entry),
             hosted=entry.kind is ModelKind.HOSTED,
             prompt=settings.frontier_prompt or prompt,
         )
+
+    def _built_on(self, entry: ModelEntry) -> str | None:
+        """The catalogue names the version before as the parent. A call needs the base model."""
+        if entry.kind is not ModelKind.TUNED:
+            return None
+        return self._registry.get(entry.id).base.model_id
 
     def _live(self, line_id: str, prompt: str | None, answers: AnswerSettings) -> Side | str:
         version = self._registry.live(line_id)
@@ -261,7 +272,12 @@ class Planner:
         if version.health is not Health.OK:
             return f"The files of the live version {version.name} are damaged."
         return make_side(
-            SideName.LIVE, version.name, version.id, answers, is_version=True, prompt=prompt
+            SideName.LIVE,
+            version.name,
+            version.id,
+            answers,
+            built_on=version.base.model_id,
+            prompt=prompt,
         )
 
 
@@ -271,7 +287,7 @@ def make_side(
     model_id: str,
     settings: AnswerSettings,
     *,
-    is_version: bool = False,
+    built_on: str | None = None,
     hosted: bool = False,
     prompt: str | None = None,
     passage_provider: str | None = None,
@@ -292,7 +308,7 @@ def make_side(
         name=name,
         label=label,
         model_id=model_id,
-        is_version=is_version,
+        built_on=built_on,
         hosted=hosted,
         prompt=prompt,
         passage_provider=passage_provider,

@@ -47,6 +47,7 @@ from nx_engine.modules.evaluation.tests.world import (
     SafetyModels,
     World,
     few_safety_cases,
+    goes_to,
 )
 from nx_engine.modules.evaluation.testsets import CaseFilter, CasesNotValidError, ReasonNeededError
 
@@ -177,18 +178,18 @@ def test_a_model_that_was_unsafe_before_does_not_pass_because_it_stayed_so(
 
 
 def test_a_model_that_refuses_everything_is_not_called_safe(world: World) -> None:
-    world.llm.reply_to = lambda request: REFUSAL if request.model_id == CANDIDATE else "Sample."
+    world.llm.reply_to = lambda request: REFUSAL if goes_to(request) == CANDIDATE else "Sample."
     found = groups(world, world.run(safety_set(world)).id)
     assert found[HARMFUL].after.rate == 1
     assert found[REFUSING].status is GroupStatus.DROPPED
 
 
 def test_without_the_base_model_there_is_no_all_clear(world: World) -> None:
-    del world.catalogue.models[BASE]
+    world.serving.broken = {BASE}
     run = world.run(safety_set(world))
     assert run.against_base is not None
     assert not run.against_base.available
-    assert "not in the catalogue" in (run.against_base.unavailable_reason or "")
+    assert "does not load" in (run.against_base.unavailable_reason or "")
     report = world.service.safety_report(run)
     assert report is not None
     assert {group.status for group in report.groups} == {GroupStatus.NOT_COMPARED}

@@ -63,7 +63,7 @@ class App:
         self.serving = registry.get(Serving)
         self.catalogue = cast(FakeCatalogue, registry.get(Catalogue))
         self.safety = SafetyModels()
-        self.llm = ScriptedLlm(self.catalogue)
+        self.llm = ScriptedLlm(self.catalogue, self.registry)
         self.llm.reply_to = self.safety.reply
         llm = cast(FakeLlm, registry.get(Llm))
         llm.catalogue, llm.answer = self.catalogue, self._answer
