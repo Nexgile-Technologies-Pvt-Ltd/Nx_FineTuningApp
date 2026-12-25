@@ -23,7 +23,7 @@ from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
-from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.catalogue import Catalogue, LocalModel
 from nx_engine.contracts.compute import Compute, PackKind
 from nx_engine.contracts.datasets import Datasets, DatasetVersion, NewRow
 from nx_engine.contracts.evaluation import (
@@ -139,14 +139,26 @@ def folder(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
     return Path(REAL_MODEL) if REAL_MODEL else make_models(RealPack(), tmp_path / MINI) / "base"
 
 
+class ReadOnce(FakeCatalogue):
+    """The stand-in reads all files again for each question. With a model of 3 GB and four questions
+    at a time, that filled the memory of a computer with 16 GB."""
+
+    def __init__(self, model_id: str, folder: Path) -> None:
+        super().__init__([make_model(model_id, name=folder.name)])
+        self.put_local_files(model_id, folder)
+        self._read = {model_id: super().local_files(model_id)}
+
+    def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
+        return self._read.get(model_id) or super().local_files(model_id, to_train=to_train)
+
+
 @pytest.fixture
 def app(client: TestClient, folder: Path) -> Iterator[EvaluationService]:
     pack = RealPack()
     pack.machine = replace(workstation(), gpus=())  # So that llama.cpp is chosen everywhere.
     security = FakeSecurity()
     security.egress = registry.get(Security).egress  # type: ignore[assignment]
-    catalogue = FakeCatalogue([make_model(MODEL, name=folder.name)])
-    catalogue.put_local_files(MODEL, folder)
+    catalogue = ReadOnce(MODEL, folder)
     services = registry.current()
     before = services.get(Compute)
     for contract, stand_in in ((Security, security), (Compute, pack), (Catalogue, catalogue)):
