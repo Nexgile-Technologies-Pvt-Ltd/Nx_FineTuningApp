@@ -363,6 +363,9 @@ def test_a_teacher_that_is_also_the_judge(bench: Bench, choices: Make) -> None:
     bench.evaluation.judge_with(CLAIMS_TEST_SET_ID, HOSTED_ID)
     assert not any("also a judge" in one for one in bench.plan(body)["warnings"])
 
+    bench.evaluation.grading_problem = "Sample: a person decides about each answer."
+    assert bench.plan(body)["can_start"]
+
 
 def test_a_test_that_fails_can_be_done_again(bench: Bench, choices: Make) -> None:
     bench.evaluation.finish_at_once = False
