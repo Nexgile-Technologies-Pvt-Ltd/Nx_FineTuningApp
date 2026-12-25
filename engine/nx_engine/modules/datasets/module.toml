@@ -1,5 +1,7 @@
 title = "Datasets"
 owner = "dev24"
-enabled = true
+# Off until the tests of the registry bring their own stand-in for this module (asked on #17).
+# `uv run nx dev --enable datasets` starts it on your computer only.
+enabled = false
 # Modules whose contract this one calls.
 depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry", "evaluation"]
