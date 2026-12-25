@@ -144,7 +144,7 @@ def connector(server: ServerSettings) -> Callable[[], Any]:
             for name, value in (("TCP_KEEPIDLE", 15), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3)):
                 if option := getattr(socket, name, None):
                     link.setsockopt(socket.IPPROTO_TCP, option, value)
-            return pg8000.dbapi.connect(
+            return pg8000.dbapi.connect(  # egress: only the database that the admin of the server names, see `outside.py`
                 wanted.user,
                 host=wanted.host,
                 port=wanted.port,
@@ -294,7 +294,7 @@ def migrate(settings: Settings, modules: Sequence[ModuleInfo]) -> None:
     server = _server(settings)
     database = open_database(server)
     try:
-        with explained(), database.engine.connect() as connection:
+        with explained(), database.engine.connect() as connection:  # egress: see `connector`
             connection.scalar(sa.select(sa.func.pg_advisory_lock(MIGRATION_LOCK)))
             connection.commit()  # the lock stays until this connection ends
             _look_at_owner(connection, server)
@@ -359,7 +359,7 @@ def check(settings: Settings) -> list[Finding]:
 def _check_database(server: ServerSettings) -> None:
     database = open_database(server)
     try:
-        with explained(), database.engine.connect() as connection:
+        with explained(), database.engine.connect() as connection:  # egress: see `connector`
             version = int(connection.scalar(sa.text("SHOW server_version_num")) or 0) // 10000
             if version < OLDEST_POSTGRES:
                 raise DatabaseUnreachableError(
