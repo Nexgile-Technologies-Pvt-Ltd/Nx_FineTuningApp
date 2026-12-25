@@ -1,0 +1,44 @@
+"""What makes a row usable at all. Other checks, such as source support, come later."""
+
+from __future__ import annotations
+
+from nx_engine.contracts.datasets import DatasetRow, Message, NewRow, RowKind, RowNotValidError
+
+ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
+
+
+def _is_answer(message: Message) -> bool:
+    return message.role == "assistant" and bool(
+        (message.content or "").strip() or message.tool_calls
+    )
+
+
+def problem(row: NewRow | DatasetRow) -> tuple[str, str] | None:
+    """Say what is wrong with a row and what to do, or None when it is usable."""
+    for message in (*row.messages, *row.chosen, *row.rejected):
+        if message.role not in ROLES:
+            return (
+                f"The role “{message.role}” is not known.",
+                "Use system, developer, user, assistant or tool.",
+            )
+    if row.kind is RowKind.CHAT:
+        if row.chosen or row.rejected:
+            return (
+                "A chat row has one answer, and this one also has a better or worse answer.",
+                "Add it as a preference row.",
+            )
+        if not any(_is_answer(m) for m in row.messages):
+            return ("The row has no answer to learn from.", "Add an answer from the assistant.")
+        return None
+    if not row.messages:
+        return ("The row has no prompt.", "Add the question that both answers belong to.")
+    for name, answers in (("better", row.chosen), ("worse", row.rejected)):
+        if not any(_is_answer(m) for m in answers):
+            return (f"The {name} answer is empty.", f"Add a {name} answer.")
+    return None
+
+
+def require_valid(row: NewRow | DatasetRow) -> None:
+    found = problem(row)
+    if found is not None:
+        raise RowNotValidError(found[0], next_step=found[1])

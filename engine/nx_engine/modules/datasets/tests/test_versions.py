@@ -1,0 +1,480 @@
+"""Frozen versions, trails and the store (E11.1)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from nx_engine.contracts.curation import Chunk, ChunkFilter
+from nx_engine.contracts.datasets import (
+    CheckResult,
+    Citation,
+    Message,
+    NewRow,
+    ReviewState,
+    RowKind,
+    RowOrigin,
+    Split,
+    TeacherRecord,
+    VersionFrozenError,
+    VersionNotReadyError,
+    VersionState,
+)
+from nx_engine.contracts.security import AuditUnavailableError
+from nx_engine.contracts.sources import DocumentState
+from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
+from nx_engine.modules.datasets.digest import version_digest
+from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
+from nx_engine.modules.datasets.service import LeftOut, PassageState, RowFilter
+from nx_engine.modules.datasets.tests.conftest import World
+
+PROJECT = "01900000-0000-7000-8000-000000000001"
+DIGEST = "nx_engine.modules.datasets.service.version_digest"
+
+
+def chat(question: str = "How long?", answer: str = "Ten days.", **changes: object) -> NewRow:
+    values: dict[str, object] = {
+        "kind": RowKind.CHAT,
+        "messages": (
+            Message(role="user", content=question),
+            Message(role="assistant", content=answer),
+        ),
+        "origin": RowOrigin.TEACHER,
+        "teacher": TeacherRecord(
+            model_id="sample/teacher",
+            provider="Sample Provider",
+            terms_version="1",
+            prompt_version="qa-1",
+        ),
+    }
+    return NewRow(**(values | changes))  # type: ignore[arg-type]
+
+
+def many(count: int) -> Iterator[NewRow]:
+    return (chat(f"Question {i}?", f"Answer {i}.") for i in range(count))
+
+
+def draft(world: World, *rows: NewRow) -> str:
+    version = world.service.create_draft(name="Sample", project_id=PROJECT)
+    if rows:
+        world.service.add_rows(version.id, rows)
+    return version.id
+
+
+def cite(chunk: Chunk, version: str | None = None) -> Citation:
+    return Citation(
+        chunk_id=chunk.id,
+        chunk_digest="sample-digest",
+        document_id=chunk.document_id,
+        document_name=chunk.document_name,
+        document_version=version or chunk.document_version,
+        document_digest="sample-document-digest",
+        folder="/Sample",
+        page=chunk.position.first_page,
+    )
+
+
+def a_chunk(world: World) -> Chunk:
+    return world.curation.list_chunks(ChunkFilter(project_id=SAMPLE_PROJECT_ID)).items[0]
+
+
+def row_ids(world: World, version_id: str) -> list[str]:
+    return [r.row_id for r in world.service.iter_rows(version_id)]
+
+
+# A frozen version never changes
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE datasets_member SET split = 'test'",
+        "UPDATE datasets_member SET check_result = 'passed'",
+        "UPDATE datasets_member SET left_out = 'by_user'",
+        "DELETE FROM datasets_member",
+        "INSERT INTO datasets_member SELECT version_key, 99, rev, 99, split, check_result, "
+        "review, left_out FROM datasets_member LIMIT 1",
+        "UPDATE datasets_version SET state = 'draft'",
+        "UPDATE datasets_version SET digest = 'x'",
+        "UPDATE datasets_version SET digest = NULL",
+        "UPDATE datasets_version SET number = 7",
+        "DELETE FROM datasets_version",
+        "UPDATE datasets_row SET messages = '[]'",
+        "UPDATE datasets_row SET category = 'x'",
+        "DELETE FROM datasets_row_passage",
+        "UPDATE datasets_row_passage SET ordinal = 5",
+        "UPDATE datasets_passage SET document_name = 'x'",
+        "UPDATE datasets_teacher SET approver = 'x'",
+    ],
+)
+def test_the_database_refuses_to_change_a_frozen_version(world: World, statement: str) -> None:
+    chunk = a_chunk(world)
+    version_id = draft(world, chat(citations=(cite(chunk),)))
+    world.service.freeze(version_id)
+    before = list(world.service.iter_rows(version_id))
+    with pytest.raises(IntegrityError, match="datasets:"), world.engine.begin() as connection:
+        connection.execute(text(statement))
+    assert list(world.service.iter_rows(version_id)) == before
+    assert world.service.verify(version_id)
+
+
+def test_no_call_changes_a_frozen_version(world: World) -> None:
+    version_id = draft(world, chat())
+    world.service.freeze(version_id)
+    (row_id,) = row_ids(world, version_id)
+    service = world.service
+    answer = (Message(role="user", content="?"), Message(role="assistant", content="New."))
+    for call in (
+        lambda: service.add_rows(version_id, [chat()]),
+        lambda: service.write_row(version_id, messages=answer),
+        lambda: service.edit_row(version_id, row_id, messages=answer),
+        lambda: service.leave_out(version_id, [row_id], LeftOut.BY_USER),
+        lambda: service.put_back(version_id, [row_id]),
+        lambda: service.freeze(version_id),
+    ):
+        with pytest.raises(VersionFrozenError):
+            call()
+
+
+def test_a_later_draft_does_not_change_the_version_it_came_from(world: World) -> None:
+    first = draft(world, *many(5))
+    digest = world.service.freeze(first).digest
+    rows = list(world.service.iter_rows(first))
+
+    second = world.service.create_draft(project_id=PROJECT, parent_version_id=first).id
+    world.service.edit_row(second, rows[0].row_id, category="Other")
+    world.service.leave_out(second, [rows[1].row_id], LeftOut.BY_USER)
+    world.service.add_rows(second, [chat("New?", "Yes.")])
+    world.service.freeze(second)
+
+    assert list(world.service.iter_rows(first)) == rows
+    assert world.service.get_version(first).digest == digest
+    assert world.service.verify(first)
+    assert world.service.get_version(second).row_count == 5
+
+
+def test_a_change_behind_our_back_is_found(world: World) -> None:
+    version_id = draft(world, *many(3))
+    world.service.freeze(version_id)
+    with world.engine.begin() as connection:
+        connection.execute(text("DROP TRIGGER datasets_member_update"))
+        connection.execute(text("UPDATE datasets_member SET split = 'test' WHERE position = 1"))
+    assert not world.service.verify(version_id)
+
+
+# Freezing
+
+
+def test_an_interrupted_freeze_leaves_a_draft(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version_id = draft(world, *many(10))
+
+    def stop(_rows: object) -> str:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DIGEST, stop)
+        with pytest.raises(KeyboardInterrupt):
+            world.service.freeze(version_id)
+    version = world.service.get_version(version_id)
+    assert (version.state, version.digest) == (VersionState.DRAFT, None)
+    assert world.service.freeze(version_id).state is VersionState.FROZEN
+
+
+def test_a_freeze_that_cannot_be_logged_leaves_a_draft(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version_id = draft(world, chat())
+
+    def refuse(*_args: object, **_more: object) -> None:
+        raise AuditUnavailableError("The log cannot be written.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.audit, "record", refuse)
+        with pytest.raises(AuditUnavailableError):
+            world.service.freeze(version_id)
+    assert world.service.get_version(version_id).state is VersionState.DRAFT
+
+
+def test_a_draft_that_changes_during_the_freeze_stays_a_draft(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version_id = draft(world, chat())
+
+    def slow(rows: Iterator[tuple[str, str]]) -> str:
+        digest = version_digest(rows)
+        world.service.add_rows(version_id, [chat("Late?", "Yes.")])
+        return digest
+
+    monkeypatch.setattr(DIGEST, slow)
+    with pytest.raises(VersionNotReadyError, match="was changed while"):
+        world.service.freeze(version_id)
+    assert world.service.get_version(version_id).state is VersionState.DRAFT
+
+
+def test_the_same_content_points_to_the_existing_version(world: World) -> None:
+    first = draft(world, *many(3))
+    world.service.freeze(first)
+    second = draft(world, *many(3))
+    result = world.service.freeze_or_find(second)
+    assert (result.version.id, result.already_there) == (first, True)
+    assert world.service.get_version(second).state is VersionState.DRAFT
+
+
+def test_freezing_tells_curation_which_chunks_are_used(world: World) -> None:
+    chunk = a_chunk(world)
+    elsewhere = Citation(
+        chunk_id="from-another-workspace",
+        chunk_digest="x",
+        document_id="d",
+        document_name="Sample.pdf",
+        document_version="1",
+        document_digest="y",
+        folder="/",
+    )
+    version_id = draft(world, chat(citations=(cite(chunk), elsewhere)))
+    world.service.freeze(version_id)
+    assert world.curation.uses[version_id].chunk_ids == (chunk.id,)
+
+
+# Rows
+
+
+def test_rows_survive_the_round_trip(world: World) -> None:
+    strange = 'Quote " and \\, tab\t, null \x00, emoji 🧾, broken \ud800, ＝1+1, عربي'
+    rows = [
+        chat(strange, strange, category="Grüße"),
+        NewRow(
+            kind=RowKind.PREFERENCE,
+            messages=(Message(role="user", content="Which?"),),
+            chosen=(Message(role="assistant", content="This."),),
+            rejected=(Message(role="assistant", content="That."),),
+            origin=RowOrigin.IMPORT,
+            tools='[{"type": "function"}]',
+            split=Split.VALIDATION,
+            synthetic=True,
+        ),
+    ]
+    version_id = draft(world, *rows)
+    for new, stored in zip(rows, world.service.iter_rows(version_id), strict=True):
+        for name in ("messages", "chosen", "rejected", "tools", "category", "split", "synthetic"):
+            assert getattr(stored, name) == getattr(new, name)
+        assert stored.teacher == new.teacher
+
+
+def test_more_rows_than_one_batch_keep_their_order(world: World) -> None:
+    version_id = draft(world)
+    assert world.service.add_rows(version_id, many(2_500)) == 2_500
+    questions = [r.messages[0].content for r in world.service.iter_rows(version_id)]
+    assert questions == [f"Question {i}?" for i in range(2_500)]
+    assert world.audit.actions().count("datasets.rows_added") == 2
+
+
+def test_a_source_that_fails_halfway_leaves_whole_batches(world: World) -> None:
+    def broken() -> Iterator[NewRow]:
+        yield from many(2_200)
+        raise RuntimeError("the file ended early")
+
+    version_id = draft(world)
+    with pytest.raises(RuntimeError):
+        world.service.add_rows(version_id, broken())
+    assert world.service.get_version(version_id).row_count == 1_000
+
+
+def test_an_edit_keeps_the_original_and_starts_the_check_again(world: World) -> None:
+    version_id = draft(world, chat())
+    (row_id,) = row_ids(world, version_id)
+    with world.engine.begin() as connection:
+        connection.execute(text("UPDATE datasets_member SET check_result = 'passed'"))
+    edited = world.service.edit_row(
+        version_id,
+        row_id,
+        messages=(
+            Message(role="user", content="How long?"),
+            Message(role="assistant", content="Twelve days."),
+        ),
+    )
+    assert edited.row_id == row_id
+    assert edited.check is CheckResult.NOT_CHECKED
+    assert edited.review is ReviewState.UNREVIEWED
+    details = world.service.row_details(version_id, row_id)
+    assert details.original is not None
+    assert details.original.messages[1].content == "Ten days."
+    today = datetime.now(UTC).date().isoformat()
+    assert details.written == (
+        f"Written by the model sample/teacher, edited by Local user on {today}"
+    )
+
+
+def test_an_edit_that_changes_nothing_writes_nothing(world: World) -> None:
+    version_id = draft(world, chat())
+    (row_id,) = row_ids(world, version_id)
+    world.service.edit_row(version_id, row_id, category=None)
+    assert "datasets.row_edited" not in world.audit.actions()
+
+
+def test_a_row_that_is_left_out_can_be_put_back(world: World) -> None:
+    version_id = draft(world, *many(3))
+    second = row_ids(world, version_id)[1]
+    assert world.service.leave_out(version_id, [second], LeftOut.BY_USER) == 1
+    assert second not in row_ids(world, version_id)
+    (entry,) = world.service.list_rows(version_id, RowFilter(left_out=True))
+    assert (entry.row.row_id, entry.left_out) == (second, "by_user")
+    world.service.put_back(version_id, [second])
+    assert row_ids(world, version_id)[1] == second
+
+
+def test_the_table_of_rows_can_be_filtered_and_paged(world: World) -> None:
+    version_id = draft(
+        world,
+        *many(5),
+        chat('Is "Müller" covered?', "Yes.", category="Cover", split=Split.TEST, synthetic=True),
+    )
+    service = world.service
+    page = service.list_rows(version_id, limit=2)
+    assert [e.row.position for e in page] == [0, 1]
+    assert [e.row.position for e in service.list_rows(version_id, after=1, limit=2)] == [2, 3]
+    for wanted in (
+        RowFilter(split=Split.TEST),
+        RowFilter(category="Cover"),
+        RowFilter(synthetic=True),
+        RowFilter(text='"Müller"'),
+    ):
+        assert [e.row.position for e in service.list_rows(version_id, wanted)] == [5]
+    assert len(service.list_rows(version_id, RowFilter(check=CheckResult.NOT_CHECKED))) == 6
+    # A percent sign is text here, not a wildcard.
+    assert service.list_rows(version_id, RowFilter(text="%")) == []
+
+
+# The trail
+
+
+def test_a_row_shows_its_trail(world: World) -> None:
+    document = world.sources.list_documents().items[0]
+    chunk = a_chunk(world)
+    citation = Citation(
+        chunk_id=chunk.id,
+        chunk_digest="sample-digest",
+        document_id=document.id,
+        document_name=document.name,
+        document_version=str(document.version),
+        document_digest=document.digest or "",
+        folder=document.folder,
+        page=2,
+    )
+    version_id = draft(world, chat(citations=(citation,)))
+    world.service.freeze(version_id)
+    (row_id,) = row_ids(world, version_id)
+
+    (step,) = world.service.row_details(version_id, row_id).steps
+    assert step.state is PassageState.AVAILABLE
+    assert step.chunk_text == chunk.text
+    assert (step.document_name, step.folder, step.page) == (document.name, document.folder, 2)
+
+    world.sources.set_state(document.id, DocumentState.DELETED, "Gone at the source.")
+    (step,) = world.service.row_details(version_id, row_id).steps
+    assert step.state is PassageState.DELETED
+    assert (step.document_name, step.document_version, step.document_digest) == (
+        document.name,
+        str(document.version),
+        document.digest,
+    )
+
+
+def test_the_trail_survives_when_document_and_chunk_are_unknown(world: World) -> None:
+    citation = Citation(
+        chunk_id="gone",
+        chunk_digest="x",
+        document_id="gone",
+        document_name="Old policy.pdf",
+        document_version="3",
+        document_digest="abc",
+        folder="/Old",
+    )
+    version_id = draft(world, chat(citations=(citation,)))
+    (row_id,) = row_ids(world, version_id)
+    (step,) = world.service.row_details(version_id, row_id).steps
+    assert step.state is PassageState.MISSING
+    assert (step.document_name, step.document_version, step.document_digest) == (
+        "Old policy.pdf",
+        "3",
+        "abc",
+    )
+
+
+def test_a_row_written_by_hand_names_its_writer(world: World) -> None:
+    version_id = draft(world)
+    world.service.write_row(
+        version_id,
+        messages=(
+            Message(role="user", content="Who decides?"),
+            Message(role="assistant", content="The team lead."),
+        ),
+    )
+    (row_id,) = row_ids(world, version_id)
+    details = world.service.row_details(version_id, row_id)
+    today = datetime.now(UTC).date().isoformat()
+    assert details.written == f"Written by Local user on {today}"
+    assert details.steps == ()
+
+
+# Deleting
+
+
+def test_deleting_a_version_keeps_the_rows_that_another_one_uses(world: World) -> None:
+    first = draft(world, *many(4))
+    world.service.freeze(first)
+    second = world.service.create_draft(project_id=PROJECT, parent_version_id=first).id
+    kept = row_ids(world, second)
+    world.service.edit_row(second, kept[0], category="Edited")
+    world.service.add_rows(second, [chat("Only here?", "Yes.")])
+
+    world.service.delete_version(second)
+    assert row_ids(world, first) == kept
+    with world.session() as session:
+        assert session.query(RowRecord).count() == 4
+        assert session.query(MemberRecord).count() == 4
+
+    world.service.delete_version(first)
+    with world.session() as session:
+        assert session.query(RowRecord).count() == 0
+        # What is left is the note that this version existed.
+        assert {v.state for v in session.query(VersionRecord)} == {"deleted"}
+
+
+def test_a_number_is_never_used_twice(world: World) -> None:
+    first = draft(world, chat())
+    world.service.freeze(first)
+    second = world.service.create_draft(project_id=PROJECT, parent_version_id=first)
+    world.service.delete_version(second.id)
+    third = world.service.create_draft(project_id=PROJECT, parent_version_id=first)
+    assert (second.number, third.number) == (2, 3)
+
+
+def test_every_change_is_in_the_activity_log(world: World) -> None:
+    version_id = draft(world, *many(2))
+    ids = row_ids(world, version_id)
+    world.service.edit_row(version_id, ids[0], category="New")
+    world.service.leave_out(version_id, ids[1:], LeftOut.BY_USER)
+    world.service.put_back(version_id, ids[1:])
+    world.service.freeze(version_id)
+    world.service.record_use(version_id, user_kind="run", user_id="r", user_name="Sample run")
+    other = draft(world, chat())
+    world.service.delete_version(other)
+    assert world.audit.actions() == [
+        "datasets.draft_created",
+        "datasets.rows_added",
+        "datasets.row_edited",
+        "datasets.rows_left_out",
+        "datasets.rows_put_back",
+        "datasets.version_frozen",
+        "datasets.use_recorded",
+        "datasets.draft_created",
+        "datasets.rows_added",
+        "datasets.version_deleted",
+    ]

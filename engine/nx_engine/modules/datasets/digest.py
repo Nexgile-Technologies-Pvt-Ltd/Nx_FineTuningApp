@@ -13,26 +13,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 
-from nx_engine.contracts.datasets import DatasetRow, Message, NewRow
+from nx_engine.contracts.datasets import DatasetRow, NewRow
+from nx_engine.modules.datasets.codec import message_record
 
 SCHEMA = "nx.rows/v1"
-
-
-def _message(message: Message) -> dict[str, object]:
-    out: dict[str, object] = {"role": message.role, "content": message.content}
-    if message.name is not None:
-        out["name"] = message.name
-    if message.tool_calls:
-        out["tool_calls"] = [[c.id, c.name, c.arguments] for c in message.tool_calls]
-    if message.tool_call_id is not None:
-        out["tool_call_id"] = message.tool_call_id
-    return out
-
-
-def _messages(messages: Sequence[Message]) -> list[dict[str, object]]:
-    return [_message(m) for m in messages]
 
 
 def row_content(row: DatasetRow | NewRow) -> dict[str, object]:
@@ -40,9 +26,9 @@ def row_content(row: DatasetRow | NewRow) -> dict[str, object]:
     teacher = row.teacher
     return {
         "kind": row.kind.value,
-        "messages": _messages(row.messages),
-        "chosen": _messages(row.chosen),
-        "rejected": _messages(row.rejected),
+        "messages": [message_record(m) for m in row.messages],
+        "chosen": [message_record(m) for m in row.chosen],
+        "rejected": [message_record(m) for m in row.rejected],
         "tools": row.tools,
         "category": row.category,
         "origin": row.origin.value,

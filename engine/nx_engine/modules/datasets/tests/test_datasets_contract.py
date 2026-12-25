@@ -1,5 +1,4 @@
-"""The contract tests. They run against the fake, and against the real module once it is
-there: add it to the `make` fixture."""
+"""The contract tests. They run against the fake and against the real module."""
 
 from __future__ import annotations
 
@@ -19,6 +18,7 @@ from nx_engine.contracts.datasets import (
     NewRow,
     OverlapCause,
     RowKind,
+    RowNotValidError,
     RowOrigin,
     Split,
     TestCase,
@@ -29,15 +29,17 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.fakes import datasets as fake
+from nx_engine.modules.datasets.tests.conftest import World
 
 PROJECT = "01900000-0000-7000-8000-000000000001"
 LINE = "01900000-0000-7000-8000-000000000011"
 
 
-@pytest.fixture(params=[fake.FakeDatasets], ids=["fake"])
-def make(request: pytest.FixtureRequest) -> Callable[[], Datasets]:
-    factory: Callable[[], Datasets] = request.param
-    return factory
+@pytest.fixture(params=["fake", "real"])
+def make(request: pytest.FixtureRequest, make_world: Callable[[], World]) -> Callable[[], Datasets]:
+    if request.param == "fake":
+        return fake.FakeDatasets
+    return lambda: make_world().service
 
 
 def citation(name: str = "a") -> Citation:
@@ -105,8 +107,9 @@ def test_a_new_draft_starts_with_the_rows_of_its_parent(make: Callable[[], Datas
     first = datasets.create_draft(name="Sample", project_id=PROJECT)
     datasets.add_rows(first.id, [chat()])
     datasets.freeze(first.id)
-    second = datasets.create_draft(name="Sample", project_id=PROJECT, parent_version_id=first.id)
+    second = datasets.create_draft(project_id=PROJECT, parent_version_id=first.id)
     assert (second.number, second.dataset_id) == (2, first.dataset_id)
+    assert second.dataset_name == "Sample"
     assert second.parent_version_id == first.id
     assert [r.row_id for r in datasets.iter_rows(second.id)] == [
         r.row_id for r in datasets.iter_rows(first.id)
@@ -125,6 +128,19 @@ def test_freezing_the_same_content_points_to_the_existing_version(
     assert datasets.freeze(second.id).id == first.id
 
 
+def test_a_new_dataset_needs_a_name(make: Callable[[], Datasets]) -> None:
+    with pytest.raises(DatasetsError):
+        make().create_draft(project_id=PROJECT)
+
+
+def test_a_row_without_an_answer_is_refused(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    with pytest.raises(RowNotValidError):
+        datasets.add_rows(draft.id, [chat(answer=" ")])
+    assert datasets.get_version(draft.id).row_count == 0
+
+
 def test_an_empty_draft_is_not_frozen(make: Callable[[], Datasets]) -> None:
     datasets = make()
     draft = datasets.create_draft(name="Sample", project_id=PROJECT)
@@ -136,6 +152,8 @@ def test_a_version_that_a_model_uses_is_not_deleted(make: Callable[[], Datasets]
     datasets = make()
     draft = datasets.create_draft(name="Sample", project_id=PROJECT)
     datasets.add_rows(draft.id, [chat()])
+    with pytest.raises(VersionNotReadyError):
+        datasets.record_use(draft.id, user_kind="run", user_id="r1", user_name="Sample run")
     datasets.freeze(draft.id)
     datasets.record_use(draft.id, user_kind="model", user_id="m1", user_name="Sample model 3")
     with pytest.raises(VersionInUseError, match="Sample model 3"):

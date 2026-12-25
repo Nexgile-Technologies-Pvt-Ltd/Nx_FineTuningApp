@@ -114,6 +114,16 @@ class VersionNotReadyError(DatasetsError):
     code = "datasets.version_not_ready"
 
 
+class RowNotFoundError(DatasetsError):
+    code = "datasets.row_not_found"
+
+
+class RowNotValidError(DatasetsError):
+    """A row cannot be used at all, for example because it has no answer."""
+
+    code = "datasets.row_not_valid"
+
+
 class FormatNotPossibleError(DatasetsError):
     """The chosen format cannot hold these rows."""
 
@@ -373,12 +383,16 @@ class Datasets(Protocol):
     def create_draft(
         self,
         *,
-        name: str,
         project_id: str,
+        name: str | None = None,
         line_id: str | None = None,
         parent_version_id: str | None = None,
     ) -> DatasetVersion:
-        """Start a draft. With a parent, the draft begins with the parent's rows."""
+        """Start a draft.
+
+        Without a parent this is version 1 of a new dataset, which needs a `name`. With a
+        parent it is the next version of the same dataset, and begins with its rows.
+        """
         ...
 
     def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
@@ -401,7 +415,10 @@ class Datasets(Protocol):
         ...
 
     def record_use(self, version_id: str, *, user_kind: str, user_id: str, user_name: str) -> None:
-        """Say that a run or a model uses this version, so that it cannot be deleted."""
+        """Say that a run or a model uses this version, so that it cannot be deleted.
+
+        Raises `VersionNotReadyError` for a draft, because nothing may be built on one.
+        """
         ...
 
     def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:

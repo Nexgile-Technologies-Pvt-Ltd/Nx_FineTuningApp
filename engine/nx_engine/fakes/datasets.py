@@ -28,6 +28,7 @@ from nx_engine.contracts.datasets import (
     Citation,
     DatasetExport,
     DatasetRow,
+    DatasetsError,
     DatasetVersion,
     DocumentUse,
     ExportFile,
@@ -50,6 +51,7 @@ from nx_engine.contracts.datasets import (
 )
 from nx_engine.modules.datasets.digest import content_digest, version_digest
 from nx_engine.modules.datasets.export import jsonl_lines
+from nx_engine.modules.datasets.validate import require_valid
 
 IS_FAKE = True
 
@@ -306,12 +308,18 @@ class FakeDatasets:
     def create_draft(
         self,
         *,
-        name: str,
         project_id: str,
+        name: str | None = None,
         line_id: str | None = None,
         parent_version_id: str | None = None,
     ) -> DatasetVersion:
         parent = None if parent_version_id is None else self.get_version(parent_version_id)
+        if parent is not None:
+            name, project_id, line_id = parent.dataset_name, parent.project_id, parent.line_id
+        if name is None or not name.strip():
+            raise DatasetsError(
+                "A new dataset needs a name.", next_step="Give it a name and try again."
+            )
         return self._add_version(
             self._new_id(), name, project_id, line_id, parent, datetime.now(UTC)
         )
@@ -321,6 +329,7 @@ class FakeDatasets:
         target = self.rows[version_id]
         before = len(target)
         for new in rows:
+            require_valid(new)
             target.append(
                 DatasetRow(
                     row_id=self._new_id(),
@@ -377,7 +386,13 @@ class FakeDatasets:
         del self.versions[version_id], self.rows[version_id]
 
     def record_use(self, version_id: str, *, user_kind: str, user_id: str, user_name: str) -> None:
-        self.get_version(version_id)
+        version = self.get_version(version_id)
+        if version.state is not VersionState.FROZEN:
+            raise VersionNotReadyError(
+                f"Version {version.number} of “{version.dataset_name}” is still a draft, so "
+                "nothing can be built on it.",
+                next_step="Freeze it first.",
+            )
         use = (user_kind, user_id, user_name)
         uses = self.uses.setdefault(version_id, [])
         if use not in uses:
