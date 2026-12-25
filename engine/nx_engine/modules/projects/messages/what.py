@@ -103,9 +103,13 @@ _ALERTS: dict[str, Sentence] = {
         "Nobody can see whether the live models fail",
         "Until this is repaired, the app does not step back by itself.",
     ),
-    "refresh_failed": Sentence(
+    AlertKind.REFRESH_FAILED: Sentence(
         "The refresh of a model gave no better version",
         "It failed, or its new version did worse in the tests. The live version stays.",
+    ),
+    "removal_waits": Sentence(
+        "The removal of a document or a person waits for somebody",
+        "It cannot go on alone, or the time of an accepted risk is over.",
     ),
 }
 _ANY_ALERT = Sentence("A live model needs attention", "The page behind the link says why.")
@@ -170,3 +174,29 @@ _EXPENSIVE = {
 def expensive(kind: str) -> Sentence:
     """The router watches how many requests go to the expensive models (RTR-17)."""
     return _EXPENSIVE.get(kind, _EXPENSIVE["share"])
+
+
+_STOPPED_MOVES = {
+    "held": "A move of requests to another model was stopped",
+    "taken_back": "A move of requests to another model was taken back",
+}
+
+
+def stopped_move(state: str) -> Sentence:
+    """The app did it by itself, because the new model passed a limit (RTR-13)."""
+    title = _STOPPED_MOVES.get(state, _STOPPED_MOVES["held"])
+    return Sentence(title, "The new model passed a limit. Look at what the app did.")
+
+
+_NO_SERVER = {
+    "no_gpu": "No GPU is free.",
+    "at_most": "The largest number of servers is reached.",
+    "budget": "The budget is reached.",
+    "failed": "A server did not start.",
+}
+
+
+def no_more_servers(blocked_by: str) -> Sentence:
+    why = _NO_SERVER.get(blocked_by, "")
+    waits = "Questions wait longer than they should, or go to another model."
+    return Sentence("A live model needs one more server", f"{why} {waits}".strip())

@@ -98,8 +98,9 @@ def test_a_module_that_is_off_is_not_available_and_not_failed(
 
 
 def test_a_module_that_does_not_answer_yet_still_leads_to_its_screen(
-    client: TestClient, line_id: str
+    client: TestClient, projects: ProjectsService, line_id: str
 ) -> None:
+    part(projects, "sources")  # in place of the real one, and without a stage
     connect = stages(client, line_id)["connect"]
     assert (connect["state"], connect["screen_path"]) == ("not_available", "/sources")
     assert connect["reason"] == "The part “Sources” does not say yet how far it is."
