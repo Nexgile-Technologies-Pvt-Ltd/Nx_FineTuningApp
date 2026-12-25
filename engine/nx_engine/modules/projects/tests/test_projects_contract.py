@@ -66,6 +66,11 @@ def test_unknown_ids_say_what_to_do(make: Callable[[], Projects]) -> None:
         assert error.next_step
 
 
+def test_projects_are_listed_oldest_first(make: Callable[[], Projects]) -> None:
+    listed = [project.id for project in make().list_projects()]
+    assert listed == [fake.CLAIMS_PROJECT_ID, fake.SERVICE_PROJECT_ID]
+
+
 def test_lines_of_two_projects_never_mix(make: Callable[[], Projects]) -> None:
     projects = make()
     claims = projects.list_lines(fake.CLAIMS_PROJECT_ID, include_archived=True)

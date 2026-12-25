@@ -1,0 +1,38 @@
+import { unwrap } from '@nexgile/api-client';
+import { engine } from '../../app/engine';
+import { defineFeature } from '../../app/feature';
+import { LineScreen } from './LineScreen';
+import { ProjectScreen } from './ProjectScreen';
+import { ProjectsScreen } from './ProjectsScreen';
+import { linePath } from './words';
+
+export default defineFeature({
+  module: 'projects',
+  menu: [
+    { label: 'Model lines', icon: 'folder', path: '/projects', group: 'home', order: 20 },
+    { label: 'All projects', icon: 'archive', path: '/projects/all', group: 'home', order: 30 },
+  ],
+  routes: [
+    { path: '/projects', title: 'Model lines', screen: ProjectScreen },
+    { path: '/projects/all', title: 'All projects', screen: ProjectsScreen },
+    { path: '/projects/lines/:id', title: 'Model line', screen: LineScreen },
+  ],
+  search: async (query, { projectId, signal }) => {
+    if (!projectId) return [];
+    const found = await unwrap(
+      engine.GET('/api/v1/projects/{project_id}/lines', {
+        params: {
+          path: { project_id: projectId },
+          query: { text: query, archived: true, limit: 10 },
+        },
+        signal,
+      }),
+    );
+    return found.items.map((line) => ({
+      kind: 'Model line',
+      label: line.name,
+      note: line.archived_at ? 'Archived' : line.task_description,
+      path: linePath(line),
+    }));
+  },
+});

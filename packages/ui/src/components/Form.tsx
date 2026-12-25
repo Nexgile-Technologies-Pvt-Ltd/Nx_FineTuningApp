@@ -134,7 +134,8 @@ export interface FormProps<V> {
 export function Form<V>(props: FormProps<V>) {
   const { form, children, submitLabel, onCancel, cancelLabel = 'Cancel', blockedReason } = props;
   const ref = useRef<HTMLFormElement>(null);
-  useUnsavedChanges(form.dirty);
+  // Not while it saves, so that `onSubmit` may open the next screen itself.
+  useUnsavedChanges(form.dirty && !form.busy);
   const wrong = Object.values(form.errors).filter(Boolean).length;
 
   async function handleSubmit(event: FormEvent) {

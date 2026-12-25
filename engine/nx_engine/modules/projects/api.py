@@ -63,7 +63,7 @@ class LineInput(ContractModel):
     owner_name: Name
 
 
-class LineView(ContractModel):
+class ModelLineView(ContractModel):
     """A model line: everything for one capability."""
 
     id: Id
@@ -116,25 +116,25 @@ def _service() -> ProjectsService:
 
 
 @router.get("/lines/{line_id}")
-def get_line(line_id: Id) -> LineView:
+def get_line(line_id: Id) -> ModelLineView:
     """Return one model line, archived or not."""
     return _line(_service().get_line(line_id))
 
 
 @router.put("/lines/{line_id}", openapi_extra={"x-audit": ["projects.line_changed"]})
-def change_line(line_id: Id, body: LineInput) -> LineView:
+def change_line(line_id: Id, body: LineInput) -> ModelLineView:
     """Change the name, the task or the owner."""
     return _line(_service().change_line(line_id, _line_draft(body)))
 
 
 @router.post("/lines/{line_id}/archive", openapi_extra={"x-audit": ["projects.line_archived"]})
-def archive_line(line_id: Id) -> LineView:
+def archive_line(line_id: Id) -> ModelLineView:
     """Make a line read-only. Refused while a job runs or an endpoint is live."""
     return _line(_service().archive_line(line_id))
 
 
 @router.post("/lines/{line_id}/restore", openapi_extra={"x-audit": ["projects.line_restored"]})
-def restore_line(line_id: Id) -> LineView:
+def restore_line(line_id: Id) -> ModelLineView:
     """Make an archived line writable again."""
     return _line(_service().restore_line(line_id))
 
@@ -159,7 +159,7 @@ def delete_line(line_id: Id, confirm_name: str) -> None:
 @router.get("")
 def list_projects(page: PageQuery, archived: Archived = False) -> Page[ProjectView]:
     """List the projects, newest first."""
-    found = _service().list_projects(page, include_archived=archived)
+    found = _service().page_of_projects(page, include_archived=archived)
     return Page(items=[_project(one) for one in found.items], next_cursor=found.next_cursor)
 
 
@@ -210,7 +210,7 @@ def delete_project(project_id: Id, confirm_name: str) -> None:
 @router.get("/{project_id}/lines")
 def list_lines(
     project_id: Id, page: PageQuery, archived: Archived = False, text: str | None = None
-) -> Page[LineView]:
+) -> Page[ModelLineView]:
     """List the model lines of one project, newest first. `text` looks in names and tasks."""
     project = _service().get(project_id)
     found = _service().page_of_lines(project_id, page, include_archived=archived, text=text)
@@ -220,7 +220,7 @@ def list_lines(
 @router.post(
     "/{project_id}/lines", status_code=201, openapi_extra={"x-audit": ["projects.line_created"]}
 )
-def create_line(project_id: Id, body: LineInput) -> LineView:
+def create_line(project_id: Id, body: LineInput) -> ModelLineView:
     """Create a model line for one capability."""
     return _line(_service().create_line(project_id, _line_draft(body)))
 
@@ -266,7 +266,7 @@ def _project(project: Project) -> ProjectView:
     )
 
 
-def _line(line: ModelLine, project: Project | None = None) -> LineView:
+def _line(line: ModelLine, project: Project | None = None) -> ModelLineView:
     project = project or _service().get(line.project_id)
     reason = None
     if line.is_archived:
@@ -275,7 +275,7 @@ def _line(line: ModelLine, project: Project | None = None) -> LineView:
         reason = (
             f"The project “{project.name}” is archived. Restore the project to change something."
         )
-    return LineView(
+    return ModelLineView(
         id=line.id,
         project_id=line.project_id,
         name=line.name,

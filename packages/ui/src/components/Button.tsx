@@ -65,13 +65,16 @@ export function Button({
       <span>{children}</span>
     </button>
   );
-  if (!blocked) return button;
+  // With null the frame stays, so that the button keeps the focus when the reason goes away.
+  if (blockedReason === undefined) return button;
   return (
     <span className="nx-blocked">
       {button}
-      <span id={reasonId} className="nx-blocked-why">
-        {blockedReason}
-      </span>
+      {blocked && (
+        <span id={reasonId} className="nx-blocked-why">
+          {blockedReason}
+        </span>
+      )}
     </span>
   );
 }

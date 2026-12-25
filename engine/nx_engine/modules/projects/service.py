@@ -112,6 +112,13 @@ class ProjectsService:
         with db.read_session() as session:
             return _line(_line_row(session, line_id))
 
+    def list_projects(self, *, include_archived: bool = False) -> list[Project]:
+        query = select(ProjectRow).order_by(ProjectRow.id)
+        if not include_archived:
+            query = query.where(ProjectRow.archived_at.is_(None))
+        with db.read_session() as session:
+            return [_project(row) for row in session.scalars(query)]
+
     def list_lines(self, project_id: str, *, include_archived: bool = False) -> list[ModelLine]:
         with db.read_session() as session:
             _project_row(session, project_id)
@@ -160,7 +167,9 @@ class ProjectsService:
 
     # --- Projects ------------------------------------------------------------------------------
 
-    def list_projects(self, page: PageRequest, *, include_archived: bool = False) -> Page[Project]:
+    def page_of_projects(
+        self, page: PageRequest, *, include_archived: bool = False
+    ) -> Page[Project]:
         query = select(ProjectRow)
         if not include_archived:
             query = query.where(ProjectRow.archived_at.is_(None))

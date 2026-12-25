@@ -27,6 +27,8 @@ import type { Feature, FeatureRoute } from './feature';
 import { allFeatures } from './features';
 import type { JobSource } from './JobTray';
 import { Layout } from './Layout';
+import { OpenPathsContext } from './open-paths';
+import { useProjectList } from './project-list';
 import { OpenProjectProvider, type ProjectChoice, useOpenProject } from './projects';
 import { SettingsScreen } from './SettingsScreen';
 import { saveFile } from './save-file';
@@ -95,8 +97,9 @@ function Frame({ status, engineState }: { status: Status; engineState: EngineSta
     return allFeatures.filter((feature) => on.has(feature.module));
   }, [key]);
   const router = useMemo(() => createHashRouter(frameRoutes(features)), [features]);
+  const projects = useProjectList(names.includes('projects'));
   return (
-    <FrameProvider state={{ status, engineState, features, jobs: null, projects: null }}>
+    <FrameProvider state={{ status, engineState, features, jobs: null, projects }}>
       <RouterProvider router={router} />
     </FrameProvider>
   );
@@ -104,11 +107,18 @@ function Frame({ status, engineState }: { status: Status; engineState: EngineSta
 
 /** Everything around the router. Tests use it with made-up modules. */
 export function FrameProvider(props: { state: FrameState; children: React.ReactNode }) {
+  const { features } = props.state;
+  const paths = useMemo(
+    () => new Set(features.flatMap((feature) => feature.routes.map((route) => route.path))),
+    [features],
+  );
   return (
     <FrameContext value={props.state}>
-      <OpenProjectProvider projects={props.state.projects}>
-        <ChartServicesProvider services={CHART_SERVICES}>{props.children}</ChartServicesProvider>
-      </OpenProjectProvider>
+      <OpenPathsContext value={paths}>
+        <OpenProjectProvider projects={props.state.projects}>
+          <ChartServicesProvider services={CHART_SERVICES}>{props.children}</ChartServicesProvider>
+        </OpenProjectProvider>
+      </OpenPathsContext>
     </FrameContext>
   );
 }

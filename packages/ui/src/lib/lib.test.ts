@@ -9,6 +9,7 @@ import { diffLines } from './diff';
 import {
   formatBytes,
   formatCompact,
+  formatDate,
   formatDateTime,
   formatDuration,
   formatMoney,
@@ -26,6 +27,12 @@ describe('formatting', () => {
     expect(formatMoney(null, 'USD')).toBe('no data');
     expect(formatDateTime(null)).toBe('no data');
     expect(formatDuration(undefined)).toBe('no data');
+  });
+
+  it('shows a day as that day, in every time zone', () => {
+    expect(formatDate('2026-12-25', 'en-US')).toBe('Dec 25, 2026');
+    expect(formatDate(null)).toBe('no data');
+    expect(formatDate('2026-12-25T09:00:00Z')).toBe('no data');
   });
 
   it('shows money from whole micro-units, and small prices in full', () => {

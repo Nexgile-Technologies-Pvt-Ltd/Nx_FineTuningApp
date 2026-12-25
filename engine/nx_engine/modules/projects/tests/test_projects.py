@@ -180,7 +180,7 @@ def test_without_an_activity_log_nothing_is_changed(
     with pytest.raises(Exception, match="log"):
         projects.create_project(a_project())
     audit.available = True
-    assert projects.list_projects(ALL).items == []
+    assert projects.list_projects(include_archived=True) == []
 
 
 # --- Archiving -----------------------------------------------------------------------------------

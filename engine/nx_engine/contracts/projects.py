@@ -328,6 +328,10 @@ class Projects(Protocol):
         end of a run is never lost. Raises LineNotFoundError."""
         ...
 
+    def list_projects(self, *, include_archived: bool = False) -> Sequence[Project]:
+        """All projects, oldest first. Screens use `GET /api/v1/projects`, which has pages."""
+        ...
+
     def list_lines(self, project_id: str, *, include_archived: bool = False) -> Sequence[ModelLine]:
         """The lines of one project, and never those of another. Raises ProjectNotFoundError."""
         ...

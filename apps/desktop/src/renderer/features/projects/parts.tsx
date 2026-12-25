@@ -1,0 +1,76 @@
+/** The screens that hold the data, runs, versions, tests, policy and endpoint of a line. */
+import { Card } from '@nexgile/ui';
+import { Link } from 'react-router';
+import { useFirstOpenPath } from '../../app/open-paths';
+import type { Line } from './words';
+
+interface Part {
+  title: string;
+  words: string;
+  link: string;
+  /** The first one that this version of the app has. Each takes `?project=` and `?line=`. */
+  paths: readonly string[];
+}
+
+const PARTS: readonly Part[] = [
+  {
+    title: 'Data',
+    words: 'The versions of the dataset that this model learns from.',
+    link: 'Open the datasets',
+    paths: ['/datasets'],
+  },
+  {
+    title: 'Runs',
+    words: 'Every training run, with its settings and its curves.',
+    link: 'Open the runs',
+    paths: ['/training'],
+  },
+  {
+    title: 'Versions',
+    words: 'The trained models, and which one is live.',
+    link: 'Open the versions',
+    paths: ['/registry'],
+  },
+  {
+    title: 'Tests',
+    words: 'The questions with known answers that each version has to pass.',
+    link: 'Open the tests',
+    paths: ['/evaluation'],
+  },
+  {
+    title: 'Policy',
+    words: 'What a version must reach before it may go live.',
+    link: 'Open the policy',
+    paths: ['/evaluation/policy'],
+  },
+  {
+    title: 'Endpoint',
+    words: 'The address that answers with the live version.',
+    link: 'Open the endpoint',
+    paths: ['/serving'],
+  },
+];
+
+export function LineParts({ line }: { line: Line }) {
+  const firstOpen = useFirstOpenPath();
+  const query = new URLSearchParams({ project: line.project_id, line: line.id });
+  return (
+    <ul className="projects-parts">
+      {PARTS.map((part) => {
+        const path = firstOpen(...part.paths);
+        return (
+          <li key={part.title}>
+            <Card title={part.title}>
+              <p>{part.words}</p>
+              {path ? (
+                <Link to={`${path}?${query}`}>{part.link}</Link>
+              ) : (
+                <p className="nx-hint">Not in this version of the app yet.</p>
+              )}
+            </Card>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

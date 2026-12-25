@@ -1,0 +1,20 @@
+/* Only what the shared components do not cover. */
+.projects-parts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.projects-parts > li {
+  display: grid;
+}
+
+.projects-task {
+  max-inline-size: 60rem;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -143,6 +143,13 @@ class FakeProjects:
         except KeyError:
             raise LineNotFoundError(f"There is no model line with the ID {line_id}.") from None
 
+    def list_projects(self, *, include_archived: bool = False) -> list[Project]:
+        return [
+            project
+            for project in self.projects.values()
+            if include_archived or not project.is_archived
+        ]
+
     def list_lines(self, project_id: str, *, include_archived: bool = False) -> list[ModelLine]:
         self.get(project_id)
         return [

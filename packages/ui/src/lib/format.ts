@@ -76,6 +76,14 @@ export function formatDateTime(
   }).format(date);
 }
 
+/** A day without a time, such as "2026-12-25". It is the same day in every time zone. */
+export function formatDate(day: string | null | undefined, locale?: Locale): string {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day ?? '');
+  if (!parts) return NO_VALUE;
+  const date = new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3])));
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(date);
+}
+
 /** 95 seconds become "1 min 35 s". */
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return NO_VALUE;
