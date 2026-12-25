@@ -47,7 +47,7 @@ from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
-from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Registry
+from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Gates, Registry
 from nx_engine.contracts.security import (
     LOCAL_USER,
     THE_APP,
@@ -208,7 +208,11 @@ class TrainingService:
         self.searches = Searches(self)
         self.scripts = Scripts(folder)
         self.graders = GraderTests(
-            lambda: registry.get(Evaluation), lambda: self._datasets, lambda: self._security
+            lambda: registry.get(Evaluation),
+            lambda: self._datasets,
+            lambda: self._security,
+            lambda: self._catalogue,
+            lambda: registry.get(Gates),
         )
         self.rewards = RewardDesk(self.folder, lambda: registry.get(Evaluation))
         self.tools = ToolSets(lambda: self._datasets, lambda: self._security)
