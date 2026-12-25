@@ -106,6 +106,24 @@ def check_pages(sources: Sources) -> None:
                 sources.get_page(doc.id, number)
 
 
+def check_page_images(sources: Sources) -> None:
+    with_picture = 0
+    for doc in iter_documents(sources):
+        has_layout = any(
+            position.box
+            for passage in sources.get_text(doc.id).passages
+            for position in passage.positions
+        )
+        image = sources.get_page_image(doc.id, 1, width=200)
+        assert (image is not None) or not has_layout
+        if image is not None:
+            with_picture += 1
+            assert image.media_type in ("image/png", "image/jpeg", "image/webp")
+            assert image.data
+            assert abs(image.width - 200) <= 1
+    assert with_picture
+
+
 def check_not_ready_is_refused(sources: Sources) -> None:
     states = (DocumentState.NEEDS_REVIEW, DocumentState.SKIPPED, DocumentState.DELETED)
     for state in states:
@@ -172,6 +190,7 @@ CONTRACT_CHECKS = [
     check_text_and_positions,
     check_locate,
     check_pages,
+    check_page_images,
     check_not_ready_is_refused,
     check_deleted_version_stays_readable,
     check_unknown_ids,

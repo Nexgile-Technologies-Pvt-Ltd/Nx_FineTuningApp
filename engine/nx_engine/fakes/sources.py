@@ -12,6 +12,8 @@ Every name and text here is invented. Every document name starts with
 from __future__ import annotations
 
 import hashlib
+import struct
+import zlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -30,6 +32,7 @@ from nx_engine.contracts.sources import (
     DocumentText,
     FormField,
     InvalidCursorError,
+    PageImage,
     PageMethod,
     PageNotFoundError,
     PagePosition,
@@ -159,6 +162,18 @@ class FakeSources:
             method=method,
             confidence=document.confidence,
         )
+
+    def get_page_image(
+        self, document_id: str, n: int, *, version: int | None = None, width: int = 1200
+    ) -> PageImage | None:
+        """A white page of the right shape, because the samples have no real pages."""
+        _, text, _ = self._entry(document_id, version)
+        if not any(position.box for passage in text.passages for position in passage.positions):
+            return None
+        if not 1 <= n <= text.page_count:
+            raise PageNotFoundError("This page does not exist.", "Choose another page.")
+        height = round(width * _HEIGHT / _WIDTH)
+        return PageImage(_white_png(width, height), "image/png", width, height)
 
     # For tests
 
@@ -404,6 +419,17 @@ def _build_text(
         page_count=max((line.page for line in lines), default=0) if has_layout else 1,
         parser="made-up sample",
     )
+
+
+def _white_png(width: int, height: int) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    rows = zlib.compress((b"\0" + b"\xff" * width) * height)
+    signature = b"\x89PNG\r\n\x1a\n"
+    return signature + chunk(b"IHDR", header) + chunk(b"IDAT", rows) + chunk(b"IEND", b"")
 
 
 def _build_table(rows: Sequence[Sequence[str]]) -> Table:

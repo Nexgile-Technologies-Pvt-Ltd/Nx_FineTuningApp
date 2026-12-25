@@ -253,9 +253,17 @@ class DocumentPage:
     """Every passage with at least one position on this page."""
     method: PageMethod
     confidence: float | None = None
-    image_digest: str | None = None
-    """A picture of the page in ``core.artifacts``, or ``None`` without a layout."""
-    image_media_type: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PageImage:
+    """A picture of one page, as a reader sees it."""
+
+    data: bytes
+    media_type: str
+    width: int
+    """In pixels."""
+    height: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +405,17 @@ class Sources(Protocol):
         """Page ``n``, counted from 1. Raises ``PageNotFoundError``."""
         ...
 
+    def get_page_image(
+        self, document_id: str, n: int, *, version: int | None = None, width: int = 1200
+    ) -> PageImage | None:
+        """The picture beside the text, about ``width`` pixels wide.
+
+        ``None`` when the file type has no fixed layout, such as HTML or Word.
+        Then show the passages of ``get_page`` instead. This call never checks the
+        state, because a person needs the picture to decide about a doubtful page.
+        """
+        ...
+
 
 def iter_documents(sources: Sources, filter: DocumentFilter | None = None) -> Iterator[Document]:
     """Every document that matches, fetched page by page."""
@@ -450,6 +469,7 @@ __all__ = [
     "DocumentText",
     "FormField",
     "InvalidCursorError",
+    "PageImage",
     "PageMethod",
     "PageNotFoundError",
     "PagePosition",
