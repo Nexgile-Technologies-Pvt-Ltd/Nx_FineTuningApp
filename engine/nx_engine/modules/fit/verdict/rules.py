@@ -390,7 +390,7 @@ def _costs_more(option: FitOptionFact, facts: FitFacts) -> bool:
     ours, theirs = option.cost_per_1000, today.cost_per_1000 if today else None
     if ours is None or theirs is None or ours.currency != theirs.currency:
         return False
-    return int(ours.amount_micros) >= int(theirs.amount_micros)
+    return int(ours.amount_micros) > int(theirs.amount_micros)
 
 
 def _price_order(option: FitOptionFact) -> tuple[bool, int, str]:

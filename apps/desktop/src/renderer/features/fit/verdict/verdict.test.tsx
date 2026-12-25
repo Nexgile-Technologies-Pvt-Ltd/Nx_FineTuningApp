@@ -166,7 +166,7 @@ function open(more: Partial<Engine> = {}) {
   };
   window.nx = { request, api: {}, files: {} } as unknown as Bridge;
   render(
-    <OpenPathsContext.Provider value={new Set(['/datasets'])}>
+    <OpenPathsContext.Provider value={new Set(['/datasets', '/training'])}>
       <MemoryRouter>
         <FitScreen params={{}} query={new URLSearchParams()} projectId={PROJECT} />
       </MemoryRouter>
@@ -238,6 +238,7 @@ it('says yes, what has changed since, and keeps the earlier answers', async () =
     }),
   });
   expect(await screen.findByText(yes.headline)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Open the training runs' })).toBeTruthy();
   expect(screen.getByText('This answer is out of date')).toBeTruthy();
   const earlier = screen.getByRole('grid', { name: 'Earlier answers' });
   expect(within(earlier).getByText('Not yet')).toBeTruthy();

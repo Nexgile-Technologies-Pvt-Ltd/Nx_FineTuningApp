@@ -214,6 +214,12 @@ function Answer(props: {
       <Notice
         tone={overruled ? 'warn' : 'good'}
         title={overruled ? 'A run may start, because somebody overruled the “no”' : start.reason}
+        action={
+          !overruled &&
+          verdict && (
+            <NextStep action={verdict.next_step.action} lineId={line.id} onOpenPart={onOpenPart} />
+          )
+        }
       >
         {[...(overruled ? [] : ['A run may start.']), ...start.notes].map((it) => (
           <p key={it}>{it}</p>

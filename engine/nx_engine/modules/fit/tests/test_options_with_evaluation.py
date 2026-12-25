@@ -86,8 +86,8 @@ def test_four_options_run_to_the_end_on_one_test_set(
     assert passed == {"current_prompt": 0, "improved_prompt": 0, "small_model": 0, "retrieval": 3}
     assert {one["score"]["cases"] for one in found["results"]} == {3}
     assert HIDDEN not in repr(llm.calls)
-    # the rules for passing are not built yet (#151), so nobody says that it is good enough
-    assert {one["passes"] for one in found["results"]} == {None}
+    # three cases are too few for the rules (#151), so nobody says that it is good enough
+    assert True not in {one["passes"] for one in found["results"]}
     assert "with retrieval has the best result, with 3 of 3 cases" in found["headline"]
 
 

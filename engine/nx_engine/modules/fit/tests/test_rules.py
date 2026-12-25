@@ -396,6 +396,14 @@ def test_a_larger_model_is_no_smaller_model() -> None:
     assert "costs more than the model that is in use" in shown["smaller_model_fails"].detail
 
 
+def test_a_smaller_model_that_costs_the_same_is_enough() -> None:
+    """Both run on this computer, where an answer costs nothing."""
+    free = Money(amount_micros=0, currency="USD")
+    facts = with_option(good(), CURRENT, 184, cost_per_1000=free)
+    found = decide(with_option(facts, SMALL, 190, cost_per_1000=free), LIMITS)
+    assert found.verdict is Verdict.USE_SMALLER_MODEL
+
+
 def test_a_better_prompt_is_no_answer_when_the_current_one_passes() -> None:
     facts = with_option(with_option(good(), IMPROVED, 195), RETRIEVAL, 195)
     assert decide(facts, LIMITS).verdict is Verdict.FINE_TUNE
