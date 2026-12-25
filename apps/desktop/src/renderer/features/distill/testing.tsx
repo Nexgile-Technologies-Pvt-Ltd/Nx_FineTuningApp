@@ -165,6 +165,7 @@ export function plan(values: Partial<Plan> = {}): Plan {
     test_set_id: '01900000-0000-7000-8000-000000000301',
     test_set_name: 'Sample: Claims triage cases',
     target_name: 'Sample: this computer',
+    experts: null,
     estimate,
     sample: true,
     ...values,

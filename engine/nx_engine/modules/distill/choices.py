@@ -14,12 +14,16 @@ from nx_engine.contracts.catalogue import ModelEntry, ModelKind
 from nx_engine.contracts.compute import LOCAL_TARGET_ID, Gpu, GpuVendor
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
+from nx_engine.contracts.datasets import DatasetVersion
 from nx_engine.contracts.distill import (
     MAX_ANSWERS_PER_PROMPT,
+    MAX_EXPERT_WEIGHT,
+    AnswerChecks,
     BudgetChoice,
     Distillation,
     DistillError,
     DistilSpec,
+    ExpertRows,
     PromptChoice,
     TeacherChoice,
 )
@@ -67,6 +71,17 @@ class DistilChoices(Choices):
     minimum_gap: Annotated[float, Field(ge=0, le=100)] = 5.0
     """Points. The run stops after its first test when the teacher is not so much better."""
 
+    expert_version_id: Id | None = None
+    """A frozen dataset version with rows of experts, to learn from beside the answers."""
+    every_expert_row: bool = False
+    """Also rows that nobody wrote, edited or accepted in the app."""
+    expert_weight: Annotated[int, Field(ge=1, le=MAX_EXPERT_WEIGHT)] = 1
+    judge_id: str | None = None
+    """The model that compares the answers with their passages. None compares only numbers, dates
+    and names."""
+    longer_than_experts: Annotated[float, Field(ge=1, le=100)] | None = 3.0
+    """How many times as long as a long expert row an answer may be. None means no limit."""
+
     adapter: Adapter = Adapter()
     precision: Precision = Precision()
     settings: Settings = Settings()
@@ -90,6 +105,7 @@ def build_spec(
     student: ModelEntry,
     prompts: PromptSet,
     target: ComputeTarget,
+    experts: DatasetVersion | None = None,
 ) -> DistilSpec:
     if student.revision is None:
         raise DistillError(
@@ -116,6 +132,18 @@ def build_spec(
             keep_reasoning=choices.keep_reasoning,
             show_passages=choices.show_passages,
             minimum_gap=choices.minimum_gap,
+            experts=None
+            if experts is None
+            else ExpertRows(
+                version_id=experts.id,
+                # A draft has no digest. The plan says that it cannot be used.
+                digest=experts.digest or "0" * 64,
+                every_row=choices.every_expert_row,
+                weight=choices.expert_weight,
+            ),
+            checks=AnswerChecks(
+                judge_id=choices.judge_id, longer_than_experts=choices.longer_than_experts
+            ),
         ),
         name=f"{choices.name}: {student.name} from {teacher.name}"[:200],
         base_model={"id": student.id, "commit": student.revision},

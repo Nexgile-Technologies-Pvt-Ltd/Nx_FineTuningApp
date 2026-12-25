@@ -165,16 +165,17 @@ def dollars(cost: dict[str, Any]) -> tuple[int, int]:
 
 
 def test_one_estimate_with_teacher_and_training(bench: Bench, choices: Make) -> None:
-    """400 prompts of 18 tokens at 1.00, and answers of up to 1,024 tokens at 10.00 a million.
-    The stand-in says 1 to 2 dollars for the training."""
+    """400 prompts of 18 tokens at 1.00, and answers of up to 1,024 tokens at 10.00 a million, with
+    up to 4,096 for the reasoning steps that a hosted model may need. The stand-in says 1 to 2
+    dollars for the training."""
     bench.catalogue.approve(HOSTED_ID)
     estimate = bench.plan(hosted(choices(prompts=400)))["estimate"]
     teacher = estimate["teacher"]
     assert (teacher["prompts"], teacher["answers"]) == (400, 400)
     asked = 400 * (len("Sample question 00000 about a claim?") // 4 + 8)
     assert int(teacher["input_tokens"]) == asked
-    assert int(teacher["high_output_tokens"]) == 400 * 1024
-    low, high = asked + 400 * 1024 * 10 // 8, asked + 400 * 1024 * 10
+    assert int(teacher["high_output_tokens"]) == 400 * (1024 + 4096)
+    low, high = asked + 400 * 1024 * 10 // 8, asked + 400 * (1024 + 4096) * 10
     assert dollars(teacher["cost"]) == (low, high)
     assert dollars(estimate["training"]["cost"]) == (DOLLAR, 2 * DOLLAR)
     assert dollars(estimate["total"]) == (low + DOLLAR, high + 2 * DOLLAR)
@@ -190,7 +191,7 @@ def test_a_teacher_on_this_computer_costs_nothing(bench: Bench, choices: Make) -
 def test_a_budget_for_a_part_offers_a_sample_or_a_higher_budget(
     bench: Bench, choices: Make
 ) -> None:
-    """The training needs up to 2.00, so 1.00 of the 3.00 is left, and the teacher needs 4.10."""
+    """The training needs up to 2.00, so 1.00 of the 3.00 is left, and the teacher needs 20.49."""
     bench.catalogue.approve(HOSTED_ID)
     body = hosted(choices(prompts=400), "3.00")
     plan = bench.plan(body)

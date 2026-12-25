@@ -17,7 +17,15 @@ from nx_engine.modules.llm.services import (
     OpenAiService,
     read_embeddings,
 )
-from nx_engine.modules.llm.wire import Answer, Ask, Finish, Service, Trouble, read_pieces
+from nx_engine.modules.llm.wire import (
+    Answer,
+    Ask,
+    Finish,
+    Service,
+    Trouble,
+    read_pieces,
+    take_out_reasoning,
+)
 
 from .stand_in import Reply, anthropic_says, google_says, openai_says
 
@@ -364,3 +372,21 @@ def test_a_piece_that_is_no_json_object(data: bytes) -> None:
     with pytest.raises(Trouble) as error:
         pieces_of(data, 100)
     assert error.value.code == "answer_not_readable"
+
+
+@pytest.mark.parametrize(
+    ("text", "answer", "steps"),
+    [
+        ("<think>\nTwo steps.\n</think>\n\nThe answer.", "The answer.", "Two steps."),
+        ("Two steps.\n</think>\n\nThe answer.", "The answer.", "Two steps."),
+        ("<think>Cut off in the mid", "", "Cut off in the mid"),
+        ("<think>\n\n</think>\n\nThe answer.", "The answer.", ""),
+        ("Close <think> with </think>.", "Close <think> with </think>.", ""),
+        ("No steps at all.", "No steps at all.", ""),
+    ],
+)
+def test_reasoning_steps_inside_the_text(text: str, answer: str, steps: str) -> None:
+    """From a server that does not know the marks of its model."""
+    found = Answer(text=text)
+    take_out_reasoning(found)
+    assert (found.text, found.reasoning) == (answer, steps)

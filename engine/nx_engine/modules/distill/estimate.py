@@ -11,14 +11,16 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 
-from nx_engine.contracts.catalogue import ModelEntry
+from nx_engine.contracts.catalogue import ModelEntry, ModelKind
 from nx_engine.contracts.compute import Compute, ComputeError, Estimate, Method, Workload
 from nx_engine.contracts.cost import THIS_COMPUTER
 from nx_engine.contracts.distill import Distillation, DistilSpec
 from nx_engine.contracts.llm import ModelRoute, Place
 from nx_engine.contracts.pricing import Money, Pricing, TokenUsage, token_cost
 
+from .experts import ExpertSummary
 from .sets import Sizes
+from .teacher import REASONING_ROOM
 
 SHORT_ANSWER = 8
 """The lower end counts with answers of one eighth of the longest one (proposed)."""
@@ -44,14 +46,27 @@ class TeacherEstimate:
         return max(0, money.total_picos * self.prompts // self.high.total_picos)
 
 
+HOSTED_REASONING = 4096
+"""Tokens that `llm` allows a hosted model for reasoning steps when nobody asks for them."""
+
+
 def teacher_estimate(
-    choice: Distillation, sizes: Sizes, route: ModelRoute, pricing: Pricing, now: datetime
+    choice: Distillation,
+    sizes: Sizes,
+    kind: ModelKind,
+    route: ModelRoute,
+    pricing: Pricing,
+    now: datetime,
 ) -> TeacherEstimate:
     answers = sizes.count * choice.answers_per_prompt
     shown = sizes.tokens + (sizes.passage_tokens if choice.show_passages else 0)
     tokens_in = shown * choice.answers_per_prompt
-    high_out = answers * choice.longest_answer
-    low_out = math.ceil(high_out / SHORT_ANSWER)
+    low_out = math.ceil(answers * choice.longest_answer / SHORT_ANSWER)
+    # A teacher is paid for its reasoning steps too, whether somebody keeps them or not.
+    steps = REASONING_ROOM if choice.keep_reasoning else 0
+    if kind is ModelKind.HOSTED:
+        steps = max(steps, HOSTED_REASONING)
+    high_out = answers * (choice.longest_answer + steps)
     low, high, basis = _price(
         choice.teacher.id, route, answers, tokens_in, low_out, high_out, pricing, now
     )
@@ -98,16 +113,28 @@ def _price(
 
 
 def training_estimate(
-    spec: DistilSpec, student: ModelEntry, sizes: Sizes, compute: Compute, target_id: str
+    spec: DistilSpec,
+    student: ModelEntry,
+    sizes: Sizes,
+    experts: ExpertSummary | None,
+    compute: Compute,
+    target_id: str,
 ) -> Estimate | None:
     """Memory, time and cost of the training on the answers. None when `compute` cannot say."""
     shape = student.shape()
     if shape is None:
         return None
     settings, choice = spec.run.stages[0].settings, spec.distillation
+    answer = choice.longest_answer + (REASONING_ROOM if choice.keep_reasoning else 0)
     rows = sizes.count * choice.answers_per_prompt
-    longest = min(settings.max_length, sizes.longest_tokens + choice.longest_answer)
-    average = min(longest, (sizes.tokens // max(sizes.count, 1)) + choice.longest_answer)
+    tokens = (sizes.tokens + sizes.count * answer) * choice.answers_per_prompt
+    longest = sizes.longest_tokens + answer
+    if experts is not None and choice.experts is not None:
+        rows += experts.count * choice.experts.weight
+        tokens += experts.tokens * choice.experts.weight
+        longest = max(longest, experts.longest_tokens)
+    longest = min(settings.max_length, longest)
+    average = min(longest, tokens // max(rows, 1))
     methods = {16: Method.LORA, 8: Method.QLORA_8BIT, 4: Method.QLORA_4BIT}
     try:
         return compute.estimate(

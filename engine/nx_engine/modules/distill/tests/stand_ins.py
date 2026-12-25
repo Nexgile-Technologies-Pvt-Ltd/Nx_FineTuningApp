@@ -12,10 +12,15 @@ from typing import Any
 from nx_engine.contracts.curation import Chunk
 from nx_engine.contracts.evaluation import EvaluationRun, SliceResult, TestSet
 from nx_engine.contracts.pricing import PurchasePath, TokenPrice, TokenRates
+from nx_engine.core import jobs
+from nx_engine.core.errors import AppError
+from nx_engine.core.ids import new_id
+from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, FakeCatalogue
 from nx_engine.fakes.curation import make_chunk
 from nx_engine.fakes.evaluation import FakeEvaluation, make_score
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
+from nx_engine.testing import run_job
 
 #: A hosted teacher. In these tests it has a made-up approval and a made-up price.
 HOSTED_ID = LOCKED_TEACHER_ID
@@ -105,3 +110,92 @@ class SampleEvaluation(FakeEvaluation):
                 for name, counts in parts.items()
             ),
         )
+
+
+class HeldJobs:
+    """Takes the place of `core.jobs` in this module. Nothing runs until a test says so, and then
+    in this process, so that a test sees every step. `test_real_jobs.py` uses the real ones."""
+
+    def __init__(self) -> None:
+        self.all: dict[str, jobs.Job] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(jobs, name)
+
+    def submit(
+        self,
+        kind: str,
+        payload: Mapping[str, object],
+        project_id: str | None = None,
+        *,
+        title: str = "",
+        screen_path: str | None = None,
+    ) -> str:
+        now = utc_now()
+        job = jobs.Job(
+            id=new_id(),
+            kind=kind,
+            title=title,
+            state=jobs.JobState.QUEUED,
+            project_id=project_id,
+            screen_path=screen_path,
+            payload=dict(payload),
+            attempt=0,
+            done=None,
+            total=None,
+            note=None,
+            checkpoint=None,
+            result=None,
+            code=None,
+            reason=None,
+            next_step=None,
+            seconds=0,
+            created_at=now,
+            started_at=None,
+            finished_at=None,
+            changed_at=now,
+        )
+        self.all[job.id] = job
+        return job.id
+
+    def get(self, job_id: str) -> jobs.Job:
+        return self.all[job_id]
+
+    def pause(self, job_id: str) -> jobs.Job:
+        return self._change(job_id, jobs.JobState.PAUSED)
+
+    def resume(self, job_id: str) -> jobs.Job:
+        return self._change(job_id, jobs.JobState.QUEUED)
+
+    def cancel(self, job_id: str) -> jobs.Job:
+        return self._end(job_id, jobs.JobState.CANCELLED)
+
+    @property
+    def waiting(self) -> list[jobs.Job]:
+        return [job for job in self.all.values() if job.state is jobs.JobState.QUEUED]
+
+    def run_next(self) -> jobs.Job:
+        job = self.waiting[0]
+        self._change(job.id, jobs.JobState.RUNNING)
+        try:
+            result, _ = run_job(job.kind, job.payload)
+        except AppError as error:
+            return self._end(
+                job.id, jobs.JobState.FAILED, reason=error.detail, next_step=error.next_step
+            )
+        return self._end(job.id, jobs.JobState.SUCCEEDED, result=result)
+
+    def run_all(self) -> None:
+        while self.waiting:
+            self.run_next()
+
+    def _change(self, job_id: str, state: jobs.JobState, **values: Any) -> jobs.Job:
+        self.all[job_id] = replace(self.all[job_id], state=state, **values)
+        return self.all[job_id]
+
+    def _end(self, job_id: str, state: jobs.JobState, **values: Any) -> jobs.Job:
+        job = self._change(job_id, state, **values)
+        kind = jobs.find_kind(job.kind)
+        assert kind is not None and kind.on_end is not None
+        kind.on_end(job)
+        return job

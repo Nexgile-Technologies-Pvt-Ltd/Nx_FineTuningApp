@@ -72,7 +72,7 @@ from nx_engine.modules.llm.sender import Cancelled, Sender
 from nx_engine.modules.llm.services import OpenAiService, embedding_call, read_embeddings
 from nx_engine.modules.llm.targets import Plan, Target, Targets
 from nx_engine.modules.llm.troubles import explain, service_error
-from nx_engine.modules.llm.wire import Answer, Ask, Finish, Trouble
+from nx_engine.modules.llm.wire import Answer, Ask, Finish, Trouble, take_out_reasoning
 
 log = logging.getLogger(__name__)
 
@@ -501,6 +501,7 @@ class LlmService:
                 error = explain(trouble, name)
                 return _Outcome(status=ResultStatus.ERROR, answer=_last(tries), error=error)
             assert answer.finish is not None
+            take_out_reasoning(answer)
             if answer.finish in _FINISH:
                 status = _FINISH[answer.finish]
                 code = {

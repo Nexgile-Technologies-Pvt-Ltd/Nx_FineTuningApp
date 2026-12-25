@@ -24,7 +24,8 @@ from nx_engine.contracts.catalogue import (
 )
 from nx_engine.contracts.compute import LOCAL_TARGET_ID, Compute, Estimate
 from nx_engine.contracts.compute import Target as ComputeTarget
-from nx_engine.contracts.distill import DistillError, DistilSpec
+from nx_engine.contracts.datasets import Datasets, DatasetsError
+from nx_engine.contracts.distill import Distillation, DistillError, DistilSpec
 from nx_engine.contracts.evaluation import Evaluation, TestSet, TestSetKind
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.llm import Llm, Place
@@ -33,6 +34,7 @@ from nx_engine.core.types import BigInt, Id, utc_now
 
 from .choices import DistilChoices, best_gpu, build_spec, target_id_of
 from .estimate import teacher_estimate, training_estimate
+from .experts import ENOUGH_FOR_A_LENGTH, Experts, ExpertsError, ExpertSummary
 from .money import (
     Answer,
     DistilEstimate,
@@ -103,6 +105,34 @@ class DistilModelOption(Answer):
     sample_data: bool
 
 
+class DistilExperts(Answer):
+    """The rows of experts that the student learns from beside the answers."""
+
+    version_id: Id
+    name: str
+    rows: int
+    weight: int
+    typical_characters: int
+    """Half of them are shorter."""
+    long_characters: int
+    """90 % of them are shorter."""
+    most_characters: int | None
+    """An answer of the teacher may not be longer. None when there is no such limit."""
+
+
+def experts_view(experts: ExpertSummary, choice: Distillation) -> DistilExperts:
+    assert choice.experts is not None
+    return DistilExperts(
+        version_id=experts.version_id,
+        name=experts.name,
+        rows=experts.count,
+        weight=choice.experts.weight,
+        typical_characters=experts.typical_characters,
+        long_characters=experts.long_characters,
+        most_characters=experts.most_characters(choice.checks.longer_than_experts),
+    )
+
+
 class DistilPlan(Answer):
     can_start: bool
     problems: list[DistilProblem]
@@ -123,6 +153,7 @@ class DistilPlan(Answer):
     test_set_name: str | None
     target_name: str
     estimate: DistilEstimate
+    experts: DistilExperts | None
     sample: bool
 
 
@@ -146,6 +177,8 @@ class Planner:
     pricing: Pricing
     prompts: PromptSets
     decisions: Overrides
+    experts: Experts
+    datasets: Datasets
     now: Callable[[], datetime] = utc_now
 
     # --- what can be chosen ---------------------------------------------------
@@ -164,6 +197,15 @@ class Planner:
             self._option(model, Purpose.BASE, project_id, line_id)
             for model in self.catalogue.list_models(project_id=project_id)
             if model.use is ModelUse.CHAT and model.kind is not ModelKind.HOSTED
+        ]
+
+    def judges(self, project_id: str, line_id: str) -> list[DistilModelOption]:
+        """Every chat model, as for `teachers`. What a judge says decides what the student learns,
+        so its terms need the same permission."""
+        return [
+            self._option(model, Purpose.JUDGE_SHAPING, project_id, line_id)
+            for model in self.catalogue.list_models(project_id=project_id)
+            if model.use is ModelUse.CHAT
         ]
 
     def _option(
@@ -217,6 +259,9 @@ class Planner:
             student=self._model(choices.student_id),
             prompts=self.prompts.get(choices.prompt_set_id),
             target=self._target(choices.target_id),
+            experts=None
+            if choices.expert_version_id is None
+            else self.datasets.get_version(choices.expert_version_id),
         )
         return self.check(
             spec,
@@ -247,7 +292,9 @@ class Planner:
 
         problems = self._teacher_problems(spec, teacher, shown, project_id, line_id)
         teacher_can_answer = not problems
-        training = training_estimate(spec, student, sizes, self.compute, target.id)
+        experts, wrong = self._experts(choice, project_id)
+        problems += wrong + self._judge_problems(choice, project_id, line_id)
+        training = training_estimate(spec, student, sizes, experts, self.compute, target.id)
         problems += self._student_problems(spec, student, project_id, line_id, target)
         if sizes.count == 0:
             problems.append(NO_PROMPT_LEFT)
@@ -264,9 +311,11 @@ class Planner:
                 )
             )
         costs = teacher_estimate(
-            choice, sizes, self.llm.find_route(teacher.id), self.pricing, self.now()
+            choice, sizes, teacher.kind, self.llm.find_route(teacher.id), self.pricing, self.now()
         )
-        estimate = estimate_of(choice, sizes, costs, training)
+        extra = 0 if experts is None or choice.experts is None else choice.experts.weight
+        extra *= 0 if experts is None else experts.count
+        estimate = estimate_of(choice, sizes, costs, training, extra)
         budget = None
         if teacher_can_answer:
             budget = budget_problem(choice, costs, estimate, accept_part=accept_part)
@@ -292,6 +341,7 @@ class Planner:
         if test_set is not None:
             warnings += about_the_judge(test_set, teacher.id, teacher.name)
         warnings += self._overruled(line_id, teacher, student)
+        warnings += self._about_the_checks(choice, teacher, experts)
         warnings += _warnings(spec, teacher, student, sizes, training)
         return DistilPlan(
             can_start=not problems,
@@ -311,6 +361,7 @@ class Planner:
             test_set_name=test_set.name if test_set else None,
             target_name=target.name,
             estimate=estimate,
+            experts=None if experts is None else experts_view(experts, choice),
             sample=teacher.sample_data or student.sample_data,
         )
 
@@ -351,7 +402,83 @@ class Planner:
             f"{found.reason}"
         ]
 
+    def _about_the_checks(
+        self, choice: Distillation, teacher: ModelEntry, experts: ExpertSummary | None
+    ) -> list[str]:
+        warnings = []
+        judge = choice.checks.judge_id
+        if judge == teacher.id:
+            warnings.append(
+                f"{teacher.name} would check its own answers against the passages. A judge tends to "
+                "like its own work, so choose another model for the check."
+            )
+        elif judge is not None:
+            warnings.append(
+                "The check of the answers with a model is paid for apart, and is not part of this "
+                "estimate."
+            )
+        if (
+            experts is not None
+            and choice.checks.longer_than_experts is not None
+            and experts.count < ENOUGH_FOR_A_LENGTH
+        ):
+            warnings.append(
+                f"There are fewer than {ENOUGH_FOR_A_LENGTH} expert rows, so the app does not "
+                "compare the length of the answers with them."
+            )
+        return warnings
+
     # --- what stands in the way -----------------------------------------------
+
+    def _experts(
+        self, choice: Distillation, project_id: str
+    ) -> tuple[ExpertSummary | None, list[DistilProblem]]:
+        if choice.experts is None:
+            return None, []
+        try:
+            found = self.experts.summary(choice.experts, project_id)
+        except (DatasetsError, ExpertsError) as error:
+            problem = problem_of(error)
+            assert problem is not None
+            return None, [problem]
+        if found.count:
+            return found, []
+        return None, [
+            DistilProblem(
+                code="distill.no_expert_rows",
+                detail=f"“{found.name}” has no row that a person wrote, edited or accepted."
+                if not choice.experts.every_row
+                else f"“{found.name}” has no row to train on.",
+                next_step="Review some of its rows first, or say that experts wrote all of them.",
+            )
+        ]
+
+    def _judge_problems(
+        self, choice: Distillation, project_id: str, line_id: str
+    ) -> list[DistilProblem]:
+        """The check decides what the student learns, so its judge needs a permission too."""
+        if choice.checks.judge_id is None:
+            return []
+        judge = self._model(choice.checks.judge_id)
+        decision = self._decision(judge.id, Purpose.JUDGE_SHAPING, project_id, line_id)
+        if not decision.allowed:
+            return [
+                DistilProblem(
+                    code=f"catalogue.{decision.code.value}",
+                    detail=f"{judge.name} cannot check the answers. {decision.reason}",
+                    next_step=decision.next_step,
+                )
+            ]
+        route = self.llm.find_route(judge.id)
+        if route.place is not Place.NOWHERE:
+            return []
+        return [
+            DistilProblem(
+                code="distill.judge_not_connected",
+                detail=f"{judge.name} cannot check the answers. {route.detail}",
+                next_step=route.next_step,
+            )
+        ]
 
     def _teacher_problems(
         self,

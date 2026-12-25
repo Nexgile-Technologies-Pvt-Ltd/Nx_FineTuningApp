@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, UniqueConstraint
+import sqlalchemy as sa
+from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -106,12 +107,55 @@ class RunRow(Base):
     """What the plan said when somebody confirmed it."""
     override_reason: Mapped[str | None]
     """Why the training may start although it probably does not fit."""
+    job_id: Mapped[str | None] = mapped_column(index=True)
+    """The job that works for the present step. None when it has none, or has none yet."""
+    gate_id: Mapped[str | None]
+    """The question to a person that the run waits for."""
+    accept_rejected: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
+    """Somebody has seen that more than half of the answers were rejected, and went on."""
+    rows_added: Mapped[dict[str, Any] | None]
+    """A `dataset.RowsAdded`. None until the draft has all of its rows."""
     dataset_version_id: Mapped[str | None]
     training_run_id: Mapped[str | None]
     sample: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+
+
+class AnswerRow(Base):
+    """One answer that the teacher was asked for, and what became of it."""
+
+    __tablename__ = "distill_answers"
+    __table_args__ = (
+        UniqueConstraint("run_id", "place", "sample"),
+        Index("ix_distill_answers_run_id_why", "run_id", "why"),
+    )
+
+    key: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    run_id: Mapped[str] = mapped_column(ForeignKey("distill_runs.id", ondelete="CASCADE"))
+    place: Mapped[int]
+    """The position of its prompt in the set."""
+    sample: Mapped[int]
+    """Counted from 0."""
+    why: Mapped[str | None]
+    """A `WhyRejected`. None while the answer is kept."""
+    detail: Mapped[str | None]
+    text: Mapped[str]
+    reasoning: Mapped[str | None]
+    characters: Mapped[int]
+    input_tokens: Mapped[int]
+    output_tokens: Mapped[int]
+    cost_micros: Mapped[int | None]
+    currency: Mapped[str | None]
+    from_cache: Mapped[bool]
+    written_with: Mapped[dict[str, Any] | None]
+    """A `TeacherRecord`: the model, its terms and the version of our own instructions."""
+    position: Mapped[int | None]
+    """Of its row in the dataset version."""
+    answered_at: Mapped[datetime]
 
 
 class OverrideRow(Base):

@@ -14,7 +14,8 @@ from collections.abc import Callable, Sequence
 from threading import RLock
 from typing import TYPE_CHECKING, Any
 
-from nx_engine.contracts.catalogue import Catalogue, CatalogueError, ModelKind
+from nx_engine.contracts.catalogue import Catalogue, CatalogueError, ModelKind, Purpose
+from nx_engine.contracts.datasets import TOPIC_RUN_ENDED, Datasets, DatasetsError
 from nx_engine.contracts.distill import (
     DistillError,
     DistilState,
@@ -34,15 +35,36 @@ from nx_engine.contracts.evaluation import (
 )
 from nx_engine.contracts.fit import Fit, Verdict
 from nx_engine.contracts.projects import Outcome
-from nx_engine.core import events, registry
+from nx_engine.contracts.registry import (
+    TOPIC_GATE_DECIDED,
+    GateEvidence,
+    GateKind,
+    GateOpenError,
+    GateRequest,
+    Gates,
+    GateState,
+    GateSubject,
+)
+from nx_engine.contracts.training import RUN_FINISHED as TRAINING_FINISHED
+from nx_engine.contracts.training import DatasetRef, RunSpec, Training
+from nx_engine.contracts.training import Run as TrainingRun
+from nx_engine.contracts.training import RunState as TrainingState
+from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.types import utc_now
 
+from .dataset import CHECK_STOPPED
 from .gap import DistilTestResult, Side, decide
 from .models import RunRow
-from .plan import about_the_judge
+from .plan import about_the_judge, problem_of
+from .teacher import Stopped
+from .work import ANSWER, DATASET
 
 if TYPE_CHECKING:
     from .service import DistillService
+
+
+PAUSED = "paused"
+"""A person paused the job. It is still there, and goes on from where it was."""
 
 
 class Flow:
@@ -53,26 +75,94 @@ class Flow:
         self._stop_listening: Callable[[], None] = lambda: None
 
     def start(self) -> None:
-        self._stop_listening = events.subscribe(RUN_FINISHED_TOPIC, self._a_test_has_ended)
+        self._stop_listening = events.subscribe(
+            [
+                RUN_FINISHED_TOPIC,
+                TOPIC_RUN_ENDED,
+                TOPIC_GATE_DECIDED,
+                TRAINING_FINISHED,
+                "jobs.changed",
+            ],
+            self._something_has_ended,
+        )
         for row in self._service.unfinished():
             self.advance(row.id)
 
     def stop(self) -> None:
         self._stop_listening()
 
-    def _a_test_has_ended(self, group: Sequence[events.Event]) -> None:
-        ended = {event.data.get("run_id") for event in group}
-        for row in self._service.unfinished():
-            if row.teacher_test_id in ended or row.student_test_id in ended:
-                self.advance(row.id)
+    def _something_has_ended(self, group: Sequence[events.Event]) -> None:
+        """The runs that wait for one of these events look at their step again."""
+        for event in group:
+            if event.topic == "jobs.changed" and event.data.get("kind") not in (ANSWER, DATASET):
+                continue
+            about = {event.data.get(name) for name in ("run_id", "version_id", "gate_id", "id")} - {
+                None
+            }
+            for row in self._service.unfinished():
+                if event.topic == "jobs.changed":
+                    if row.job_id in about:
+                        self._follow_the_job(row, str(event.data.get("state")))
+                elif event.topic == TOPIC_GATE_DECIDED:
+                    if row.gate_id in about:
+                        self._after_the_decision(row, str(event.data.get("state")))
+                elif about & {
+                    row.teacher_test_id,
+                    row.student_test_id,
+                    row.dataset_version_id,
+                    row.training_run_id,
+                }:
+                    self.advance(row.id)
 
     def advance(self, run_id: str) -> None:
         with self._one_at_a_time:
             row = self._service.row(run_id)
             if DistilState(row.state).is_final or row.state == DistilState.PAUSED:
                 return
-            if row.step == DistilStep.TEST:
-                self._test(row)
+            match DistilStep(row.step):
+                case DistilStep.TEST:
+                    self._test(row)
+                case DistilStep.ANSWERS:
+                    self._answers(row)
+                case DistilStep.DATASET:
+                    self._dataset(row)
+                case DistilStep.TRAINING:
+                    self._training(row)
+                case DistilStep.REPORT:
+                    pass  # TODO(#116): the comparison
+
+    def wait_for_a_person(self, row: RunRow, why: Stopped, **values: Any) -> None:
+        self._service.change(
+            row.id,
+            action="distill.run_paused",
+            state=DistilState.PAUSED,
+            **{**why.as_data(), "job_id": None, **values},
+        )
+        self._service.log(row.line_id, row.id, Outcome.INFO, "The distillation waits.", why.reason)
+
+    def go_on(self, run_id: str) -> None:
+        """Try the step again that waits, after a person has done something about it."""
+        row = self._service.row(run_id)
+        if row.state != DistilState.PAUSED:
+            return
+        if row.code == PAUSED and row.job_id is not None:
+            jobs.resume(row.job_id)
+            self._service.change(run_id, state=DistilState.RUNNING, **_NO_REASON)
+            return
+        self._service.change(
+            run_id,
+            action="distill.run_resumed",
+            state=DistilState.QUEUED,
+            gate_id=None,
+            # A training that did not finish is not worth going on with. A new one starts.
+            training_run_id=None,
+            **_NO_REASON,
+        )
+        with self._one_at_a_time:
+            if row.code == CHECK_STOPPED:
+                self._submit(self._service.row(run_id), DATASET, check_again=True)
+            else:
+                self.advance(run_id)
 
     # --- the test of teacher and student ----------------------------------------
 
@@ -150,15 +240,7 @@ class Flow:
         )
 
     def _the_test_failed(self, row: RunRow, reason: str, next_step: str) -> None:
-        self._service.change(
-            row.id,
-            action="distill.run_paused",
-            state=DistilState.PAUSED,
-            code="test_failed",
-            reason=reason,
-            next_step=next_step,
-        )
-        self._service.log(row.line_id, row.id, Outcome.INFO, "The distillation waits.", reason)
+        self.wait_for_a_person(row, Stopped(code="test_failed", reason=reason, next_step=next_step))
 
     def _decide(self, row: RunRow, result: DistilTestResult) -> None:
         saved: dict[str, Any] = {"test_result": result.model_dump(mode="json")}
@@ -212,12 +294,269 @@ class Flow:
             action=action,
             state=DistilState.QUEUED,
             step=DistilStep.ANSWERS,
-            code=None,
-            reason=None,
-            next_step=None,
+            **_NO_REASON,
             **values,
         )
         self.advance(row.id)
+
+    def _answers(self, row: RunRow) -> None:
+        if self._is_worked_on(row):
+            return
+        try:
+            registry.get(Gates).require(may_teach(row))
+        except GateOpenError as gate:
+            self._wait_for_the_gate(row, gate)
+            return
+        self._submit(row, ANSWER)
+
+    def _dataset(self, row: RunRow) -> None:
+        """The check of `datasets` runs by itself, and says when it has ended."""
+        if self._is_worked_on(row):
+            return
+        if row.rows_added is not None and row.dataset_version_id is not None:
+            try:
+                if registry.get(Datasets).support_result(row.dataset_version_id).is_running:
+                    return
+            except DatasetsError:
+                pass  # The version is gone, and the job makes a new one.
+        self._submit(row, DATASET)
+
+    def make_the_dataset(self, row: RunRow, action: str | None = None) -> None:
+        self._service.change(
+            row.id,
+            action=action,
+            state=DistilState.QUEUED,
+            step=DistilStep.DATASET,
+            job_id=None,
+            **_NO_REASON,
+        )
+        self.advance(row.id)
+
+    # --- the training -------------------------------------------------------------------
+
+    def _training(self, row: RunRow) -> None:
+        """The normal trainer, with the normal run file. There is no second way."""
+        training = registry.get(Training)
+        try:
+            if row.training_run_id is None:
+                run = self._started_before(training, row) or training.launch(
+                    self.training_spec(row), project_id=row.project_id, line_id=row.line_id
+                )
+                self._service.change(
+                    row.id, state=DistilState.RUNNING, training_run_id=run.id, gate_id=None
+                )
+            else:
+                run = training.get_run(row.training_run_id)
+        except GateOpenError as gate:
+            self._wait_for_the_gate(row, gate)
+            return
+        except Exception as error:
+            problem = problem_of(error)
+            if problem is None:
+                raise
+            self.wait_for_a_person(
+                row,
+                Stopped(code=problem.code, reason=problem.detail, next_step=problem.next_step),
+            )
+            return
+        if run.state is TrainingState.SUCCEEDED:
+            self._service.change(
+                row.id,
+                action="distill.student_trained",
+                state=DistilState.QUEUED,
+                step=DistilStep.REPORT,
+            )
+            self.advance(row.id)
+        elif run.state in (TrainingState.FAILED, TrainingState.CANCELLED):
+            how = "was cancelled" if run.state is TrainingState.CANCELLED else "failed"
+            self.wait_for_a_person(
+                row,
+                Stopped(
+                    code="training_ended",
+                    reason=f"The training {how}. {run.reason or ''}".strip(),
+                    next_step="Go on to train again on the same dataset. "
+                    f"{run.next_step or ''}".strip(),
+                ),
+            )
+
+    def training_spec(self, row: RunRow) -> RunSpec:
+        assert row.dataset_version_id is not None
+        version = registry.get(Datasets).get_version(row.dataset_version_id)
+        assert version.digest is not None
+        return load_distil_file(row.run_file).with_dataset(
+            DatasetRef(version_id=version.id, digest=version.digest)
+        )
+
+    @staticmethod
+    def _started_before(training: Training, row: RunRow) -> TrainingRun | None:
+        """The app can stop between the start of the training and the note about it."""
+        for run in training.list_runs(row.line_id):
+            if run.spec.stages[0].dataset.version_id == row.dataset_version_id:
+                ended = run.state in (TrainingState.FAILED, TrainingState.CANCELLED)
+                return None if ended else run
+        return None
+
+    # --- jobs and gates --------------------------------------------------------------------
+
+    def _submit(self, row: RunRow, kind: str, *, check_again: bool = False) -> None:
+        titles = {
+            ANSWER: f"{row.teacher_name} answers for “{row.name}”",
+            DATASET: f"Dataset for “{row.name}”",
+        }
+        with db.session():
+            job_id = jobs.submit(
+                kind,
+                {"run_id": row.id, "check_again": check_again},
+                row.project_id,
+                title=titles[kind][:200],
+                screen_path=f"/distill/runs/{row.id}",
+            )
+            self._service.change(row.id, state=DistilState.RUNNING, job_id=job_id)
+
+    def _is_worked_on(self, row: RunRow) -> bool:
+        """Also takes the result of a job whose end was missed."""
+        if row.job_id is None:
+            return False
+        try:
+            job = jobs.get(row.job_id)
+        except jobs.JobNotFoundError:
+            return False
+        if job.state in jobs.FINAL:
+            self.a_job_has_ended(job)
+        return True
+
+    def _follow_the_job(self, row: RunRow, state: str) -> None:
+        """Somebody can pause a job in the list of all jobs too."""
+        if state == jobs.JobState.PAUSED and row.state == DistilState.RUNNING:
+            self._service.change(
+                row.id,
+                action="distill.run_paused",
+                state=DistilState.PAUSED,
+                code=PAUSED,
+                reason="Somebody paused it.",
+                next_step="Go on when you are ready. Nothing that was paid for is lost.",
+            )
+        elif state in (jobs.JobState.QUEUED, jobs.JobState.RUNNING) and row.code == PAUSED:
+            self._service.change(row.id, state=DistilState.RUNNING, **_NO_REASON)
+
+    def a_job_has_ended(self, job: jobs.Job) -> None:
+        """Called in the engine, in the same transaction that ends the job."""
+        row = self._service.find(str(job.payload.get("run_id")))
+        if row is None or row.job_id != job.id or DistilState(row.state).is_final:
+            return
+        if job.state is not jobs.JobState.SUCCEEDED:
+            cancelled = job.state is jobs.JobState.CANCELLED
+            self.wait_for_a_person(
+                row,
+                Stopped(
+                    code="job_ended",
+                    reason="Somebody cancelled this work in the list of jobs."
+                    if cancelled
+                    else job.reason or "The work stopped because of an error.",
+                    next_step="Go on, or cancel the distillation."
+                    if cancelled
+                    else job.next_step or "Go on to try again.",
+                ),
+            )
+            return
+        result: dict[str, Any] = job.result
+        if result["end"] == "stopped":
+            self.wait_for_a_person(
+                row,
+                Stopped(
+                    code=result["code"], reason=result["reason"], next_step=result["next_step"]
+                ),
+            )
+            return
+        values: dict[str, Any] = {"job_id": None}
+        action = None
+        if result["end"] == "done" and job.kind == ANSWER:
+            values["step"] = DistilStep.DATASET
+            action = "distill.answers_collected"
+        elif result["end"] == "done":
+            values |= {
+                "step": DistilStep.TRAINING,
+                "state": DistilState.QUEUED,
+                "dataset_version_id": result["version_id"],
+            }
+            action = "distill.dataset_made"
+        self._service.change(row.id, action=action, **values)
+        db.after_commit(lambda: self.advance(row.id))
+
+    def _after_the_decision(self, row: RunRow, state: str) -> None:
+        if state == GateState.APPROVED:
+            self.go_on(row.id)
+        elif state == GateState.REFUSED:
+            self._service.change(
+                row.id,
+                code="gate_refused",
+                reason="The decision was “no”, so this step does not happen.",
+                next_step="Read the reason under “Decisions”. Then cancel this distillation, or go "
+                "on to ask again.",
+            )
+
+    def _wait_for_the_gate(self, row: RunRow, gate: GateOpenError) -> None:
+        self.wait_for_a_person(
+            row,
+            Stopped(
+                code=gate.code,
+                reason=gate.detail,
+                next_step="Open “Decisions”, look at the evidence and decide. The run goes on by "
+                "itself after that.",
+            ),
+            gate_id=gate.gate_id,
+        )
+
+
+_NO_REASON = {"code": None, "reason": None, "next_step": None}
+
+
+def may_teach(row: RunRow) -> GateRequest:
+    """What a person sees before a model writes training data, when the project asks for it."""
+    spec = load_distil_file(row.run_file).distillation
+    licence = registry.get(Catalogue).licence_check(
+        row.teacher_id,
+        Purpose.TEACHER,
+        project_id=row.project_id,
+        line_id=row.line_id,
+        only_look=True,
+    )
+    evidence = [
+        GateEvidence(
+            label="Licence",
+            value=licence.reason,
+            is_ok=licence.allowed,
+            screen_path=f"/catalogue/models/{row.teacher_id}",
+        ),
+        GateEvidence(label="Prompts to answer", value=f"{spec.prompts.use:,}"),
+        GateEvidence(label="Budget for teacher and training", value=spec.budget.money.show()),
+    ]
+    if row.test_result is not None:
+        result = DistilTestResult.model_validate(row.test_result)
+        evidence.append(
+            GateEvidence(
+                label="Test against the untuned student",
+                value=result.headline,
+                is_ok=result.outcome is DistilTestOutcome.PASSED,
+                screen_path=f"/distill/runs/{row.id}",
+            )
+        )
+    return GateRequest(
+        kind=GateKind.TEACHER,
+        project_id=row.project_id,
+        line_id=row.line_id,
+        title=f"Let {row.teacher_name} write training data for {row.student_name}",
+        subjects=(
+            GateSubject(
+                type="model",
+                id=row.teacher_id,
+                name=row.teacher_name,
+                version=spec.teacher.commit or licence.terms_version or "unknown",
+            ),
+        ),
+        evidence=tuple(evidence),
+        screen_path=f"/distill/runs/{row.id}",
+    )
 
 
 def _assessment(evaluation: Evaluation, run: EvaluationRun) -> Assessment | None:

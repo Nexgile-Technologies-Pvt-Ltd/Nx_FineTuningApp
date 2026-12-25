@@ -23,6 +23,14 @@ export interface Values {
   keep_reasoning: boolean;
   show_passages: boolean;
   minimum_gap: string;
+  /** The dataset version with rows of experts. Empty means none. */
+  experts: string;
+  every_expert_row: boolean;
+  expert_weight: string;
+  /** The model that compares the answers with their passages. Empty means none. */
+  judge: string;
+  /** Empty means no limit. */
+  longer_than_experts: string;
   target: string;
   bits: Bits;
   rank: string;
@@ -61,6 +69,11 @@ export function startValues(options: Options): Values {
     keep_reasoning: false,
     show_passages: true,
     minimum_gap: text(defaults.minimum_gap),
+    experts: '',
+    every_expert_row: false,
+    expert_weight: '1',
+    judge: '',
+    longer_than_experts: text(defaults.longer_than_experts),
     target: options.targets[0]?.id ?? 'local',
     bits: text(defaults.precision.weights_bits ?? 16) as Bits,
     rank: text(defaults.adapter.rank ?? 16),
@@ -76,6 +89,7 @@ const NUMBERS = {
   answers: [1, 8, true],
   longest_answer: [16, 32_768, true],
   minimum_gap: [0, 100, false],
+  expert_weight: [1, 20, true],
   rank: [1, 1024, true],
   epochs: [0.01, 1000, false],
   learning_rate: [1e-9, 1, false],
@@ -128,6 +142,11 @@ export function problemsOf(values: Values, sets: readonly PromptSet[]): FormErro
     else if (temperature === 0 && toNumber(values.answers) !== 1)
       problems.temperature = 'Several answers need more than 0, or all of them would be the same.';
   }
+  if (values.longer_than_experts.trim()) {
+    const times = toNumber(values.longer_than_experts);
+    if (times === null || times < 1 || times > 100)
+      problems.longer_than_experts = 'Enter a number from 1 to 100, or leave it empty.';
+  }
   return problems;
 }
 
@@ -156,6 +175,13 @@ export function toChoices(
     keep_reasoning: values.keep_reasoning,
     show_passages: values.show_passages,
     minimum_gap: number(values.minimum_gap),
+    expert_version_id: values.experts || null,
+    every_expert_row: values.every_expert_row,
+    expert_weight: number(values.expert_weight),
+    judge_id: values.judge || null,
+    longer_than_experts: values.longer_than_experts.trim()
+      ? number(values.longer_than_experts)
+      : null,
     // The scale of the adapter stays the same when the rank changes.
     adapter: {
       ...defaults.adapter,

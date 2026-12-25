@@ -9,13 +9,16 @@ from datetime import date
 from typing import Any
 
 import sqlalchemy as sa
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Budget, BudgetPeriod, BudgetScope, Cost
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.distill import (
     DISTIL_CHANGED,
+    BudgetChoice,
     Distill,
     DistillError,
     DistilOverride,
@@ -39,19 +42,25 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
+from nx_engine.contracts.registry import Gates, RegistryError
 from nx_engine.contracts.security import LOCAL_USER, AuditCategory, AuditResult, Security
-from nx_engine.core import db, events, registry
+from nx_engine.contracts.training import Training, TrainingError
+from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
+from .answers import Answers
 from .choices import DistilChoices, target_id_of
+from .dataset import Assembly
+from .experts import Experts
 from .flow import Flow, must_wait_for_a_decision
 from .line import DistillationsOfALine
 from .models import RunRow
-from .money import teacher_limit
+from .money import DistilEstimate, teacher_limit
 from .overrides import Overrides
 from .plan import DistilPlan, Planner
 from .sets import PromptSets
+from .teacher import MANY_REJECTED, Teacher
 
 ACTIVE = tuple(state.value for state in DistilState if not state.is_final)
 
@@ -69,7 +78,9 @@ def start() -> None:
 
 
 def stop() -> None:
-    service().flow.stop()
+    found = service()
+    found.flow.stop()
+    found.teacher.stop_all()
 
 
 def service() -> DistillService:
@@ -84,6 +95,10 @@ class DistillService:
     def __init__(self) -> None:
         self.prompts = PromptSets()
         self.decisions = Overrides()
+        self.experts = Experts()
+        self.answers = Answers()
+        self.teacher = Teacher(self.prompts, self.answers, self.experts, self.row)
+        self.assembly = Assembly(self.prompts, self.answers, self)
         self.flow = Flow(self)
 
     @property
@@ -98,6 +113,8 @@ class DistillService:
             pricing=registry.get(Pricing),
             prompts=self.prompts,
             decisions=self.decisions,
+            experts=self.experts,
+            datasets=registry.get(Datasets),
         )
 
     # --- start ----------------------------------------------------------------
@@ -218,7 +235,7 @@ class DistillService:
             )
             session.flush()
             self._tell(session, run_id)
-        self._limit_the_teacher(run_id, spec, plan)
+        self._limit_the_teacher(run_id, spec, plan.estimate)
         self.log(
             line_id,
             run_id,
@@ -229,9 +246,11 @@ class DistillService:
         return self.get_run(run_id)
 
     @staticmethod
-    def _limit_the_teacher(run_id: str, spec: DistilSpec, plan: DistilPlan) -> None:
+    def _limit_the_teacher(
+        run_id: str, spec: DistilSpec, estimate: DistilEstimate, *, reason: str = ""
+    ) -> None:
         """The `llm` module asks this budget before every answer."""
-        limit = teacher_limit(spec.distillation, plan.estimate)
+        limit = teacher_limit(spec.distillation, estimate)
         if limit is None:
             return
         registry.get(Cost).set_budget(
@@ -241,14 +260,18 @@ class DistillService:
                 scope_id=run_id,
                 limit=limit,
                 period=BudgetPeriod.TOTAL,
-            )
+            ),
+            reason=reason,
         )
 
     # --- read -----------------------------------------------------------------
 
-    def row(self, run_id: str) -> RunRow:
+    def find(self, run_id: str) -> RunRow | None:
         with db.read_session() as session:
-            row = session.get(RunRow, run_id)
+            return session.get(RunRow, run_id)
+
+    def row(self, run_id: str) -> RunRow:
+        row = self.find(run_id)
         if row is None:
             raise DistilRunNotFoundError("This distillation does not exist.")
         return row
@@ -358,7 +381,7 @@ class DistillService:
         if plan.problems:
             first = plan.problems[0]
             raise DistillError(first.detail, code=first.code, status=409, next_step=first.next_step)
-        self._limit_the_teacher(run_id, spec, plan)
+        self._limit_the_teacher(run_id, spec, plan.estimate)
         self.flow.ask_the_teacher(
             row,
             "distill.run_narrowed",
@@ -367,6 +390,80 @@ class DistillService:
             digest=plan.digest,
             estimate=plan.estimate.model_dump(mode="json"),
         )
+        return self.get_run(run_id)
+
+    # --- while the teacher answers, and after it -----------------------------------
+
+    def pause(self, run_id: str) -> DistilRun:
+        row = self.row(run_id)
+        if row.state != DistilState.RUNNING or row.step != DistilStep.ANSWERS or row.job_id is None:
+            raise _wrong_state("Only the answers of the teacher can be paused here.")
+        jobs.pause(row.job_id)
+        return self.get_run(run_id)
+
+    def go_on(self, run_id: str, *, budget: str | None = None) -> DistilRun:
+        """Answer "yes" to what a paused run asks, or try its step again. `budget` is the new
+        amount for the whole run, in the currency that it has."""
+        row = self.row(run_id)
+        if row.state != DistilState.PAUSED or row.step == DistilStep.TEST:
+            raise _wrong_state("This distillation does not wait to go on.")
+        if budget is not None:
+            self._change_the_budget(row, budget)
+        if row.code == MANY_REJECTED:
+            counts = self.answers.counts(run_id)
+            self.change(
+                run_id,
+                action="distill.rejected_answers_accepted",
+                details={"asked": counts.asked, "kept": counts.kept},
+                accept_rejected=True,
+            )
+        self.flow.go_on(run_id)
+        return self.get_run(run_id)
+
+    def _change_the_budget(self, row: RunRow, amount: str) -> None:
+        spec = load_distil_file(row.run_file)
+        old = spec.distillation.budget
+        try:
+            new = BudgetChoice(amount=amount, currency=old.currency)
+        except ValidationError:
+            raise DistillError(
+                "The budget is not an amount of money.",
+                code="distill.budget_not_valid",
+                next_step="Write it with a point, such as 40.00.",
+            ) from None
+        spec = replace(spec, distillation=spec.distillation.model_copy(update={"budget": new}))
+        estimate = DistilEstimate.model_validate(row.estimate)
+        estimate = estimate.model_copy(
+            update={
+                "budget": estimate.budget.model_copy(update={"amount_micros": new.money.micros})
+            }
+        )
+        self._limit_the_teacher(row.id, spec, estimate, reason="Somebody raised it to go on.")
+        self.change(
+            row.id,
+            action="distill.budget_changed",
+            details={"before": old.money.show(), "after": new.money.show()},
+            run_file=spec.dump(),
+            digest=spec.digest,
+            estimate=estimate.model_dump(mode="json"),
+        )
+
+    def use_what_is_there(self, run_id: str) -> DistilRun:
+        """Make the dataset from the answers so far, and ask for no more."""
+        row = self.row(run_id)
+        if row.state != DistilState.PAUSED or row.step != DistilStep.ANSWERS:
+            raise _wrong_state("The teacher has to be paused in its answers for this.")
+        counts = self.answers.counts(run_id)
+        if counts.kept == 0:
+            raise DistillError(
+                "There is no answer yet that could be used.",
+                code="distill.nothing_to_use",
+                status=409,
+                next_step="Go on, or cancel the distillation.",
+            )
+        if row.job_id is not None:
+            jobs.cancel(row.job_id)
+        self.flow.make_the_dataset(row, "distill.stopped_asking")
         return self.get_run(run_id)
 
     # --- change ---------------------------------------------------------------
@@ -393,6 +490,17 @@ class DistillService:
             next_step="Start a new one when you need it. Answers that were paid for are kept.",
             ended_at=utc_now(),
         )
+        if row.job_id is not None:
+            with suppress(jobs.JobStateError, jobs.JobNotFoundError):
+                jobs.cancel(row.job_id)
+        if row.gate_id is not None:
+            with suppress(RegistryError):
+                registry.get(Gates).withdraw_gate(
+                    row.gate_id, reason="The distillation was cancelled."
+                )
+        if row.training_run_id is not None and row.step == DistilStep.TRAINING:
+            with suppress(TrainingError):  # It has ended in the meantime.
+                registry.get(Training).cancel(row.training_run_id)
         self.log(row.line_id, run_id, Outcome.CANCELLED, "The distillation was cancelled.")
         return self.get_run(run_id)
 
@@ -457,6 +565,15 @@ class DistillService:
                 reason=reason,
             ),
         )
+
+
+def _wrong_state(detail: str) -> DistillError:
+    return DistillError(
+        detail,
+        code="distill.run_state",
+        status=409,
+        next_step="Load the distillation again and look at its step.",
+    )
 
 
 def run_of(row: RunRow) -> DistilRun:

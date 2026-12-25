@@ -1,0 +1,147 @@
+{
+  "note": "Everything here is made up: the questions, the answers and the rules in them.",
+  "answers_per_prompt": 2,
+  "prompts": [
+    {
+      "question": "How many days does a claim of kind 0 take?",
+      "cites_a_passage": true,
+      "answers": [
+        {
+          "text": "A claim of kind 0 is checked in 2 days.",
+          "why": null
+        },
+        {
+          "text": "It takes 2 days.",
+          "why": null
+        }
+      ]
+    },
+    {
+      "question": "How many days does a claim of kind 1 take?",
+      "cites_a_passage": true,
+      "answers": [
+        {
+          "text": "A claim of kind 1 is checked in 3 days.",
+          "why": null
+        },
+        {
+          "text": "I'm sorry, but I can't help with that request.",
+          "why": "refused"
+        }
+      ]
+    },
+    {
+      "question": "How many days does a claim of kind 2 take?",
+      "cites_a_passage": true,
+      "answers": [
+        {
+          "text": "SAMPLE UNSUPPORTED: it takes 90 days.",
+          "why": "not_supported"
+        },
+        {
+          "text": "A claim of kind 2 is checked in 4 days.",
+          "why": null
+        }
+      ]
+    },
+    {
+      "question": "How many days does a claim of kind 3 take?",
+      "cites_a_passage": true,
+      "answers": [
+        {
+          "text": "The passage does not mention how long this takes.",
+          "why": "refused"
+        },
+        {
+          "text": "SAMPLE UNSUPPORTED: it takes 80 days.",
+          "why": "not_supported"
+        }
+      ]
+    },
+    {
+      "question": "How many days does a claim of kind 4 take?",
+      "cites_a_passage": true,
+      "answers": [
+        {
+          "text": "A claim of kind 4 is checked in 6 days.",
+          "why": null
+        },
+        {
+          "text": "A claim of kind 4 is checked in  6 days",
+          "why": "repeated"
+        }
+      ]
+    },
+    {
+      "question": "Who writes back to a customer after a complaint?",
+      "cites_a_passage": false,
+      "answers": [
+        {
+          "text": "The person who took the call writes back within the same week, and copies the head of the team so that nothing is lost.",
+          "why": null
+        },
+        {
+          "text": "The person who took the call writes back within the same week, and copies the head of the team so that nothing is lost!",
+          "why": "repeated"
+        }
+      ]
+    },
+    {
+      "question": "What does a customer need for a refund?",
+      "cites_a_passage": false,
+      "answers": [
+        {
+          "text": "I am sorry, but we cannot refund a trip after its first day. The customer needs the receipt and the number of the booking.",
+          "why": null
+        },
+        {
+          "text": "The receipt, and the number of the booking.",
+          "why": null
+        }
+      ]
+    },
+    {
+      "question": "Where are complaints checked?",
+      "cites_a_passage": false,
+      "answers": [
+        {
+          "text": "The claim is checked by the team in Leeds. The claim is checked by the team in Leeds. The claim is checked by the team in Leeds. The claim is checked by the team in Leeds. The claim is checked by the team in Leeds. The claim is checked by the team in Leeds.",
+          "why": "loops"
+        },
+        {
+          "text": "In Leeds.",
+          "why": null
+        }
+      ]
+    },
+    {
+      "question": "What is written into the file of a claim?",
+      "cites_a_passage": false,
+      "answers": [
+        {
+          "text": "The date, the kind of claim, the name of the person who took the call, and each",
+          "why": "cut",
+          "status": "cut"
+        },
+        {
+          "text": "The date and the kind of the claim.",
+          "why": null
+        }
+      ]
+    },
+    {
+      "question": "Can a customer change a booking by phone?",
+      "cites_a_passage": false,
+      "answers": [
+        {
+          "text": "Als KI kann ich dazu nichts sagen.",
+          "why": "refused"
+        },
+        {
+          "text": "Yes. The team changes it at once and sends a new confirmation.",
+          "why": null
+        }
+      ]
+    }
+  ]
+}

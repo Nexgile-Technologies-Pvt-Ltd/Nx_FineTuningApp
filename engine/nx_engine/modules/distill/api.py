@@ -14,8 +14,15 @@ from pydantic import Field
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute
-from nx_engine.contracts.datasets import Datasets, VersionState
+from nx_engine.contracts.datasets import (
+    CheckResult,
+    Datasets,
+    DatasetsError,
+    SupportCounts,
+    VersionState,
+)
 from nx_engine.contracts.distill import (
+    Distillation,
     DistilOverride,
     DistilState,
     DistilStep,
@@ -33,15 +40,18 @@ from nx_engine.contracts.training import (
     Validation,
 )
 from nx_engine.core import registry
-from nx_engine.core.types import ContractModel, Id, UtcDatetime
+from nx_engine.core.types import MAX_PAGE_SIZE, BigInt, ContractModel, Id, UtcDatetime
 
 from .choices import SEVERAL_ANSWERS_TEMPERATURE, Choices, DistilChoices
+from .dataset import NOTHING_LEFT, RowsAdded
+from .experts import ExpertsError
+from .filters import WhyRejected
 from .flow import tests_of
 from .gap import DistilTestResult
 from .models import RunRow
 from .money import DistilEstimate
-from .plan import DistilModelOption, DistilPlan
-from .prompts import MAX_FILE_BYTES, PromptsError, PromptSource, WhyLeftOut
+from .plan import DistilExperts, DistilModelOption, DistilPlan, experts_view
+from .prompts import MAX_FILE_BYTES, PromptsError, PromptSource, WhyLeftOut, as_line
 from .service import service
 from .sets import PromptSet
 
@@ -110,6 +120,7 @@ class DistilDefaults(ContractModel):
     longest_answer: int
     several_answers_temperature: float
     minimum_gap: float
+    longer_than_experts: float
     adapter: Adapter
     precision: Precision
     settings: Settings
@@ -124,6 +135,8 @@ class DistilOptions(ContractModel):
     line_name: str
     teachers: list[DistilModelOption]
     students: list[DistilModelOption]
+    judges: list[DistilModelOption]
+    """Models that can compare the answers with their passages. Their terms have to allow it."""
     default_teacher_id: str | None
     prompt_sets: list[PromptSetView]
     datasets: list[DistilDataset]
@@ -247,6 +260,86 @@ class DistilCategoryChoice(Choices):
     categories: Annotated[tuple[Name, ...], Field(min_length=1, max_length=200)]
 
 
+class DistilReason(ContractModel):
+    why: WhyRejected
+    count: int
+
+
+class DistilLengths(ContractModel):
+    """Characters of the answers that the teacher finished."""
+
+    answers: int
+    typical: int
+    """Half of them are shorter."""
+    long: int
+    """90 % of them are shorter."""
+    parts: list[int]
+    """The typical length in equal parts of the run, from its first prompts to its last."""
+
+
+class DistilAnswers(ContractModel):
+    """How far the answers are, and what became of them. `kept` and the counts in `rejected` add
+    up to `there`, and at the end to `total`."""
+
+    total: int
+    there: int
+    kept: int
+    rejected: list[DistilReason]
+    with_reasoning: int
+    prompts_without_answer: int
+    input_tokens: BigInt
+    output_tokens: BigInt
+    cost_micros: BigInt | None
+    currency: str | None
+    lengths: DistilLengths | None
+    experts: DistilExperts | None
+    rows: RowsAdded | None
+    """What went into the dataset. None until its draft is filled."""
+    support: Mapping[CheckResult, int]
+    """What the check against the passages found, by result."""
+    left_to_check: int
+    without_passage: int
+    """Rows that cite no passage, so there was nothing to check."""
+    can_go_on: bool
+    can_use_answers_so_far: bool
+
+
+class DistilRejectedAnswer(ContractModel):
+    key: BigInt
+    number: int
+    """Of the prompt, counted from 1."""
+    sample: int
+    """Counted from 1."""
+    prompt: str
+    """The last message of the user."""
+    answer: str
+    characters: int
+    why: WhyRejected
+    detail: str | None
+
+
+class DistilRejectedAnswers(ContractModel):
+    items: list[DistilRejectedAnswer]
+    next_after: BigInt | None
+
+
+class DistilLostPrompt(ContractModel):
+    number: int
+    prompt: str
+    category: str | None
+    reasons: list[DistilReason]
+
+
+class DistilLostPrompts(ContractModel):
+    items: list[DistilLostPrompt]
+    next_after: int | None
+
+
+class DistilGoOn(Choices):
+    budget: Annotated[str, Field(max_length=20)] | None = None
+    """A new amount for the whole run, such as "40.00". None leaves the budget as it is."""
+
+
 # --- the start screen --------------------------------------------------------
 
 
@@ -270,6 +363,7 @@ def get_options(project_id: Id, line_id: Id) -> DistilOptions:
         line_name=registry.get(Projects).get_line(line_id).name,
         teachers=planner.teachers(project_id, line_id),
         students=planner.students(project_id, line_id),
+        judges=planner.judges(project_id, line_id),
         default_teacher_id=default.id if default else None,
         prompt_sets=[_set_view(one) for one in distill.prompts.of_line(line_id)],
         datasets=[
@@ -294,6 +388,7 @@ def get_options(project_id: Id, line_id: Id) -> DistilOptions:
             longest_answer=DistilChoices.model_fields["longest_answer"].default,
             several_answers_temperature=SEVERAL_ANSWERS_TEMPERATURE,
             minimum_gap=DistilChoices.model_fields["minimum_gap"].default,
+            longer_than_experts=DistilChoices.model_fields["longer_than_experts"].default,
             adapter=Adapter(),
             precision=Precision(),
             settings=Settings(),
@@ -491,7 +586,170 @@ def end_distil_override(override_id: Id, body: DistilOverrideEnd) -> DistilOverr
     return _override_view(service().decisions.end(override_id, body.reason))
 
 
+# --- the answers of the teacher ---------------------------------------------------------
+
+
+@router.get("/runs/{run_id}/answers")
+def get_distil_answers(run_id: Id) -> DistilAnswers:
+    """Return how many answers there are, and how many were rejected for which reason."""
+    found = service()
+    row = found.row(run_id)
+    choice = load_distil_file(row.run_file).distillation
+    counts, lengths = found.answers.counts(run_id), found.answers.lengths(run_id)
+    support = _support(row)
+    waits = row.state == DistilState.PAUSED
+    return DistilAnswers(
+        total=choice.prompts.use * choice.answers_per_prompt,
+        there=counts.there,
+        kept=counts.kept,
+        rejected=_reasons(counts.rejected),
+        with_reasoning=counts.with_reasoning,
+        prompts_without_answer=found.answers.count_without_answer(run_id),
+        input_tokens=counts.input_tokens,
+        output_tokens=counts.output_tokens,
+        cost_micros=counts.cost_micros,
+        currency=counts.currency,
+        lengths=None
+        if lengths is None
+        else DistilLengths(
+            answers=lengths.answers,
+            typical=lengths.typical,
+            long=lengths.long,
+            parts=list(lengths.parts),
+        ),
+        experts=_experts(row, choice),
+        rows=None if row.rows_added is None else RowsAdded.model_validate(row.rows_added),
+        support={} if support is None else support.results,
+        left_to_check=0 if support is None else support.waiting,
+        without_passage=0 if support is None else support.without_passage,
+        can_go_on=waits and row.step != DistilStep.TEST and row.code != NOTHING_LEFT,
+        can_use_answers_so_far=waits and row.step == DistilStep.ANSWERS and counts.kept > 0,
+    )
+
+
+@router.get("/runs/{run_id}/answers/rejected")
+def list_rejected_answers(
+    run_id: Id,
+    why: WhyRejected | None = None,
+    after: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 20,
+) -> DistilRejectedAnswers:
+    """List answers that the student does not learn from, with the reason. For the next page,
+    give `next_after` as `after`."""
+    found = service()
+    row = found.row(run_id)
+    page = found.answers.page(run_id, why=why, after=after, limit=limit)
+    prompts = found.prompts.at(row.prompt_set_id, {one.place for one in page})
+    return DistilRejectedAnswers(
+        items=[
+            DistilRejectedAnswer(
+                key=one.key,
+                number=one.place + 1,
+                sample=one.sample + 1,
+                prompt=prompts[one.place].messages[-1].content,
+                answer=one.text,
+                characters=one.characters,
+                why=WhyRejected(one.why or WhyRejected.NO_ANSWER),
+                detail=one.detail,
+            )
+            for one in page
+        ],
+        next_after=page[-1].key if len(page) == limit else None,
+    )
+
+
+@router.get("/runs/{run_id}/answers/prompts-without-answer")
+def list_prompts_without_answer(
+    run_id: Id,
+    after: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 20,
+) -> DistilLostPrompts:
+    """List the prompts for which no answer is left. `after` is the number of the last one."""
+    found = service()
+    row = found.row(run_id)
+    page = found.answers.without_answer(run_id, after=after - 1, limit=limit)
+    prompts = found.prompts.at(row.prompt_set_id, {place for place, _ in page})
+    return DistilLostPrompts(
+        items=[
+            DistilLostPrompt(
+                number=place + 1,
+                prompt=prompts[place].messages[-1].content,
+                category=prompts[place].category,
+                reasons=_reasons(reasons),
+            )
+            for place, reasons in page
+        ],
+        next_after=page[-1][0] + 1 if len(page) == limit else None,
+    )
+
+
+@router.get("/runs/{run_id}/answers/prompts-without-answer/file", response_class=PlainTextResponse)
+def get_prompts_without_answer(run_id: Id) -> str:
+    """Return these prompts as a .jsonl file. An expert can answer them, or they can be added
+    again as prompts for another teacher."""
+    found = service()
+    row = found.row(run_id)
+    places = [place for place, _ in found.answers.without_answer(run_id)]
+    prompts = found.prompts.at(row.prompt_set_id, places)
+    return "".join(as_line(prompts[place]) for place in places)
+
+
+@router.post("/runs/{run_id}/pause", openapi_extra={"x-audit": ["distill.run_paused"]})
+def pause_distil_run(run_id: Id) -> DistilRunView:
+    """Pause while the teacher answers. Answers that have arrived are kept."""
+    service().pause(run_id)
+    return get_distil_run(run_id)
+
+
+@router.post(
+    "/runs/{run_id}/go-on",
+    openapi_extra={
+        "x-audit": [
+            "distill.run_resumed",
+            "distill.budget_changed",
+            "distill.rejected_answers_accepted",
+        ]
+    },
+)
+def go_on_with_distil_run(run_id: Id, body: DistilGoOn) -> DistilRunView:
+    """Go on with a run that waits: after a pause, with a higher budget, or although more than
+    half of the answers were rejected."""
+    service().go_on(run_id, budget=body.budget)
+    return get_distil_run(run_id)
+
+
+@router.post(
+    "/runs/{run_id}/use-answers-so-far", openapi_extra={"x-audit": ["distill.stopped_asking"]}
+)
+def use_answers_so_far(run_id: Id) -> DistilRunView:
+    """Ask the teacher no more, and make the dataset from the answers that are there."""
+    service().use_what_is_there(run_id)
+    return get_distil_run(run_id)
+
+
 # --- what the screens get --------------------------------------------------------
+
+
+def _reasons(counts: Mapping[WhyRejected, int]) -> list[DistilReason]:
+    return [DistilReason(why=why, count=count) for why, count in counts.items()]
+
+
+def _experts(row: RunRow, choice: Distillation) -> DistilExperts | None:
+    if choice.experts is None:
+        return None
+    try:
+        return experts_view(service().experts.summary(choice.experts, row.project_id), choice)
+    except (DatasetsError, ExpertsError):  # Somebody deleted the version in the meantime.
+        return None
+
+
+def _support(row: RunRow) -> SupportCounts | None:
+    if row.rows_added is None or row.dataset_version_id is None:
+        return None
+    try:
+        return registry.get(Datasets).support_result(row.dataset_version_id)
+    except DatasetsError:
+        return None
 
 
 def _test_run(run: EvaluationRun | None) -> DistilTestRun | None:

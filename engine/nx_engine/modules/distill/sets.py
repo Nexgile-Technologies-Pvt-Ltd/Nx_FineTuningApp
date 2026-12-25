@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
@@ -264,9 +264,7 @@ class PromptSets:
             [
                 NewRow(
                     kind=RowKind.CHAT,
-                    messages=tuple(
-                        RowMessage(role=m.role, content=m.content) for m in prompt.messages
-                    ),
+                    messages=as_row_messages(prompt),
                     origin=RowOrigin.IMPORT,
                     citations=prompt.citations,
                 )
@@ -333,6 +331,17 @@ class PromptSets:
             rows = session.scalars(query.order_by(PromptRow.position).limit(limit))
             return [(row.position, _prompt(row)) for row in rows]
 
+    def at(self, set_id: str, places: Collection[int]) -> dict[int, Prompt]:
+        """The prompts at some places."""
+        found: dict[int, Prompt] = {}
+        with db.read_session() as session:
+            for part in batched(places, 500):
+                query = sa.select(PromptRow).where(
+                    PromptRow.set_id == set_id, PromptRow.position.in_(part)
+                )
+                found |= {row.position: _prompt(row) for row in session.scalars(query)}
+        return found
+
     def find(self, choice: PromptChoice, line_id: str) -> PromptSet:
         """The prompts that a run file names. A file from another computer has another ID for the
         same prompts, so the digest decides."""
@@ -394,6 +403,10 @@ class PromptSets:
         if row is None:
             raise PromptSetNotFoundError("These prompts do not exist any more.")
         return row
+
+
+def as_row_messages(prompt: Prompt) -> tuple[RowMessage, ...]:
+    return tuple(RowMessage(role=m.role, content=m.content) for m in prompt.messages)
 
 
 def _view(row: PromptSetRow) -> PromptSet:

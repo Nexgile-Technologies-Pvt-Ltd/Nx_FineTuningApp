@@ -77,7 +77,7 @@ class Prompt:
 
     @property
     def tokens(self) -> int:
-        return sum(guess_tokens(message.content) + _PER_MESSAGE for message in self.messages)
+        return tokens_of(message.content for message in self.messages)
 
     def for_digest(self) -> str:
         """Everything that changes what the teacher or the student sees."""
@@ -117,6 +117,10 @@ class Found:
 
 def guess_tokens(text: str) -> int:
     return -(-len(text.encode("utf-8", "surrogatepass")) // BYTES_PER_TOKEN)
+
+
+def tokens_of(messages: Iterable[str]) -> int:
+    return sum(guess_tokens(content) + _PER_MESSAGE for content in messages)
 
 
 def _plain(text: str) -> str:
@@ -352,6 +356,16 @@ def as_json(prompt: Prompt) -> dict[str, object]:
         "messages": [{"role": m.role, "content": m.content} for m in prompt.messages],
         "citations": [asdict(citation) for citation in prompt.citations],
     }
+
+
+def as_line(prompt: Prompt) -> str:
+    """One line of a .jsonl file that `from_file` reads."""
+    value: dict[str, object] = {
+        "messages": [{"role": m.role, "content": m.content} for m in prompt.messages]
+    }
+    if prompt.category is not None:
+        value["category"] = prompt.category
+    return json.dumps(value, ensure_ascii=False) + "\n"
 
 
 def from_json(

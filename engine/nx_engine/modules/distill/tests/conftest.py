@@ -22,8 +22,10 @@ from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import Gates
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Sources
+from nx_engine.contracts.training import Training
 from nx_engine.core import registry
 from nx_engine.fakes.catalogue import (
     OPEN_STUDENT_ID,
@@ -38,11 +40,16 @@ from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FakeProjects
+from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
+from nx_engine.fakes.training import FakeTraining
+from nx_engine.modules.distill import flow, service, work
+from nx_engine.modules.distill.models import RunRow
 
 from .stand_ins import (
     HOSTED_ID,
+    HeldJobs,
     SampleEvaluation,
     catalogue_with_files,
     made_up_price,
@@ -61,9 +68,12 @@ class Bench:
     curation: FakeCuration
     datasets: FakeDatasets
     evaluation: SampleEvaluation
+    gates: FakeGates
+    jobs: HeldJobs
     llm: FakeLlm
     projects: FakeProjects
     security: FakeSecurity
+    training: FakeTraining
     api: str = "/api/v1/distill"
 
     def score(self, model_id: str, passed: int, cases: int = 200) -> None:
@@ -112,9 +122,12 @@ class Bench:
         )
         return run
 
+    def row(self, run_id: str) -> RunRow:
+        return service.service().row(run_id)
+
 
 @pytest.fixture
-def bench(client: TestClient, tmp_path: Path) -> Bench:
+def bench(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     catalogue = catalogue_with_files(tmp_path / "models")
     pricing = FakePricing(token_prices=[made_up_price()])
     made = Bench(
@@ -125,10 +138,16 @@ def bench(client: TestClient, tmp_path: Path) -> Bench:
         curation=FakeCuration(sample_passages()),
         datasets=FakeDatasets(),
         evaluation=SampleEvaluation(),
+        gates=FakeGates(),
+        jobs=HeldJobs(),
         llm=FakeLlm(catalogue),
         projects=FakeProjects(),
         security=FakeSecurity(),
+        training=FakeTraining(),
     )
+    for file in (flow, service):
+        monkeypatch.setattr(file, "jobs", made.jobs)
+    monkeypatch.setattr(work, "LOOK_EVERY", 0.005)
     made.score(OPEN_TEACHER_ID, 180)
     made.score(HOSTED_ID, 180)
     made.score(OPEN_STUDENT_ID, 110)
@@ -140,11 +159,13 @@ def bench(client: TestClient, tmp_path: Path) -> Bench:
         (Datasets, made.datasets),
         (Evaluation, made.evaluation),
         (Fit, FakeFit()),
+        (Gates, made.gates),
         (Llm, made.llm),
         (Pricing, pricing),
         (Projects, made.projects),
         (Security, made.security),
         (Sources, FakeSources()),
+        (Training, made.training),
     ]
     for contract, stand_in in provided:
         registry.current().provide(contract, stand_in)

@@ -29,7 +29,15 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, Self, runtime_checkable
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    model_validator,
+)
 
 from nx_engine.contracts.fit import OverrideReason
 from nx_engine.contracts.pricing import Money
@@ -54,6 +62,7 @@ DISTIL_CHANGED = "distill.run.changed"
 `state` and `step`. It can come more than once for the same step."""
 
 MAX_ANSWERS_PER_PROMPT = 8
+MAX_EXPERT_WEIGHT = 20
 
 
 class DistillError(Exception):
@@ -136,6 +145,33 @@ class BudgetChoice(_Part):
         return Money.from_decimal(Decimal(self.amount), self.currency)
 
 
+class ExpertRows(_Part):
+    """Rows of a frozen dataset version that the student learns from beside the answers of the
+    teacher. Where both answer the same prompt, the row of the expert is used."""
+
+    version_id: Text
+    digest: Digest
+    every_row: StrictBool = False
+    """False takes the rows that a person wrote, edited or accepted in the app. True takes every
+    training row, for a dataset that experts wrote or checked somewhere else."""
+
+    weight: Annotated[StrictInt, Field(ge=1, le=MAX_EXPERT_WEIGHT)] = 1
+    """How many times the student sees each of these rows in one pass over the data. A row of
+    the teacher is seen once."""
+
+
+class AnswerChecks(_Part):
+    """What an answer has to pass besides the fixed checks: refusals, repeats and test data."""
+
+    judge_id: Text | None = None
+    """The model that compares each answer with the passages it cites. Without one, the app
+    compares only numbers, dates and names."""
+
+    longer_than_experts: Annotated[Number, Field(ge=1, le=100)] | None = 3.0
+    """An answer may have at most this many times the characters of a long expert row. Long means
+    that 90 % of the expert rows are shorter. None sets no such limit."""
+
+
 class Distillation(_Part):
     """The section `distillation` of a run file."""
 
@@ -162,6 +198,9 @@ class Distillation(_Part):
     minimum_gap: Annotated[Number, Field(ge=0, le=100)] = 5.0
     """Points. So much better than the untuned student the teacher has to be on the test set, or
     the run stops before it asks the teacher for answers."""
+
+    experts: ExpertRows | None = None
+    checks: AnswerChecks = AnswerChecks()
 
     @model_validator(mode="after")
     def _samples_differ(self) -> Self:
@@ -405,7 +444,8 @@ class DistilRun:
     reason: str | None = None
     next_step: str | None = None
     dataset_version_id: str | None = None
-    """The version with the answers of the teacher."""
+    """The version with the answers of the teacher and the expert rows. It is a draft until the
+    run has reached its step `training`."""
 
     training_run_id: str | None = None
     teacher_test_id: str | None = None

@@ -61,3 +61,7 @@ distillation:
   keep_reasoning: false
   show_passages: true
   minimum_gap: 5.0
+  experts: null
+  checks:
+    judge_id: null
+    longer_than_experts: 3.0

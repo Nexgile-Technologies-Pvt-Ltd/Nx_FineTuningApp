@@ -82,7 +82,11 @@ class DistilEstimate(Answer):
 
 
 def estimate_of(
-    choice: Distillation, sizes: Sizes, costs: TeacherEstimate, training: Estimate | None
+    choice: Distillation,
+    sizes: Sizes,
+    costs: TeacherEstimate,
+    training: Estimate | None,
+    expert_rows: int = 0,
 ) -> DistilEstimate:
     budget = choice.budget.money
     train_low, train_high, basis = _training_money(training, budget.currency)
@@ -116,7 +120,7 @@ def estimate_of(
             cost=_range(costs.low, costs.high, costs.basis),
         ),
         training=TrainingPart(
-            rows=sizes.count * choice.answers_per_prompt,
+            rows=sizes.count * choice.answers_per_prompt + expert_rows,
             fit=training.fit.value if training else None,
             headline=training.headline if training else None,
             memory_bytes=training.memory_bytes if training else None,

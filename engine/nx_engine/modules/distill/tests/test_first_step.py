@@ -47,10 +47,10 @@ def too_small(bench: Bench) -> None:
     bench.score(OPEN_STUDENT_ID, 480, 600)
 
 
-def wait(what: Any) -> None:
-    until = time.monotonic() + 5
+def wait(what: Any, *, seconds: float = 5) -> None:
+    until = time.monotonic() + seconds
     while not what():
-        assert time.monotonic() < until, "it did not happen in 5 seconds"
+        assert time.monotonic() < until, f"it did not happen in {seconds} seconds"
         time.sleep(0.01)
 
 
@@ -58,7 +58,7 @@ def test_both_answer_the_same_test_set_before_the_teacher_works(
     bench: Bench, choices: Make
 ) -> None:
     run = bench.start(choices())
-    assert (run["state"], run["step"]) == ("queued", "answers")
+    assert (run["state"], run["step"]) == ("running", "answers")
     teacher, student = bench.evaluation.runs.values()
     assert (teacher.subject.model_id, student.subject.model_id) == (
         OPEN_TEACHER_ID,
@@ -170,7 +170,7 @@ def test_not_enough_cases_and_a_second_test_with_more(bench: Bench, choices: Mak
     bench.score(OPEN_TEACHER_ID, 180)
     bench.score(OPEN_STUDENT_ID, 110)
     again = bench.post(f"/runs/{run['id']}/test-again")
-    assert (again["state"], again["step"]) == ("queued", "answers")
+    assert (again["state"], again["step"]) == ("running", "answers")
     assert len(bench.evaluation.runs) == 4
     assert "distill.tested_again" in bench.security.audit.actions()
 
@@ -202,7 +202,7 @@ def test_an_override_lets_the_run_go_on_and_is_recorded(bench: Bench, choices: M
     too_small(bench)
     run = bench.start(choices())
     after = bench.post(f"/runs/{run['id']}/overrule", DECISION | {"ends_on": in_days(30)})
-    assert (after["state"], after["step"], after["reason"]) == ("queued", "answers", None)
+    assert (after["state"], after["step"], after["reason"]) == ("running", "answers", None)
 
     test = bench.get(f"/runs/{run['id']}/test")
     assert test["result"]["outcome"] == "gap_too_small", "the result stays as it was"

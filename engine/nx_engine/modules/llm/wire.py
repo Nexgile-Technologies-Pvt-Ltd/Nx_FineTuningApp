@@ -84,6 +84,27 @@ class Answer:
     """The service took the request, or may have taken it, so it may charge for it."""
 
 
+_OPENS, _CLOSES = "<think>", "</think>"
+
+
+def take_out_reasoning(answer: Answer) -> None:
+    """Move reasoning steps that stand in the text to their own place.
+
+    A server without a parser for its model sends them as text, between two marks. Some templates
+    write the first mark into the question, so that only the second one arrives. A text that only
+    mentions the marks further down stays as it is.
+    """
+    text = answer.text.lstrip()
+    if text.startswith(_OPENS):
+        steps, _, rest = text.removeprefix(_OPENS).partition(_CLOSES)
+    else:
+        steps, mark, rest = text.partition(_CLOSES)
+        if not mark or _OPENS in steps:
+            return
+    answer.reasoning = "\n\n".join(part for part in (answer.reasoning, steps.strip()) if part)
+    answer.text = rest.lstrip()
+
+
 class Trouble(Exception):
     """A service did not do its work. The message never holds text from the service."""
 
