@@ -1,5 +1,5 @@
 /** The words for every state. One place, so that a state has the same name on each screen. */
-import { StatusLabel } from '@nexgile/ui';
+import { plural, StatusLabel } from '@nexgile/ui';
 import type {
   Decision,
   ExportFormat,
@@ -48,6 +48,10 @@ export const LEFT_OUT: Record<NonNullable<Row['left_out']>, { state: string; tit
     title: 'This pair was rejected, because its better answer is not better',
   },
   prompt_limit: { state: 'Over the limit', title: 'The same question has enough pairs already' },
+  answered: {
+    state: 'Answered',
+    title: 'This row was rejected, because a document answers the question',
+  },
 };
 
 export const MISTAKE: Record<Mistake, string> = {
@@ -76,6 +80,9 @@ export const DECISION: Record<Decision, string> = {
   edit: 'Edited',
   reject: 'Rejected',
 };
+
+/** What a button or a run did, for example “3 rows were added.” */
+export const added = (count: number) => `${plural(count, 'row was', 'rows were')} added.`;
 
 /** Where a passage stands in its document. It can go over to another page. */
 export function pagesOf(passage: { page: number | null; last_page: number | null }): string | null {
@@ -200,6 +207,9 @@ export const RUN_KIND: Record<Run['kind'], string> = {
   pairs: 'Questions and answers from passages',
   support: 'Check of the answers',
   worse_answers: 'Worse answers for good ones',
+  made_up: 'Made-up rows for thin categories',
+  unanswered: 'Questions without an answer in the documents',
+  refusals: 'Messages to refuse',
 };
 
 /** What the steps and the results of a run are called. Without `empty`, a run has no such steps. */
@@ -220,6 +230,31 @@ export const RUN_RESULT: Record<
     made: 'Pairs made',
     empty: 'Answers that no such mistake fits',
   },
+  made_up: {
+    step: 'request',
+    steps: 'requests',
+    made: 'Rows made up',
+    empty: 'Requests that gave no new question',
+  },
+  unanswered: {
+    step: 'request',
+    steps: 'requests',
+    made: 'Questions made',
+    empty: 'Requests that gave no new question',
+  },
+  refusals: {
+    step: 'request',
+    steps: 'requests',
+    made: 'Messages made',
+    empty: 'Requests that gave no new message',
+  },
+};
+
+/** What the model learns from a row, after “Teaches the model to”. */
+export const PURPOSE: Record<Row['purpose'], string> = {
+  answer: 'answer from the documents',
+  not_in_documents: 'say that the documents have no answer',
+  refusal: 'refuse',
 };
 
 /** The formats that a record of a file can have. */

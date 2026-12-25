@@ -10,15 +10,18 @@ from anyio import from_thread, to_thread
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import StreamingResponse
 
-from nx_engine.contracts.datasets import CheckResult, Datasets, ReviewState, Split
+from nx_engine.contracts.datasets import CheckResult, Datasets, ReviewState, RowPurpose, Split
 from nx_engine.core import registry
 from nx_engine.core.errors import InvalidError
 from nx_engine.core.types import Id, Page
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.datasets import views as v
 from nx_engine.modules.datasets.compare import Change
+from nx_engine.modules.datasets.fill import MadeUpSettings, UnansweredSettings
 from nx_engine.modules.datasets.imports import StoredFile, file_in_form, whole_body
+from nx_engine.modules.datasets.mix import MixSettings
 from nx_engine.modules.datasets.pairs import PairSettings
+from nx_engine.modules.datasets.refusals import RefusalSettings
 from nx_engine.modules.datasets.review import SampleSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason, RowFilter
 from nx_engine.modules.datasets.support import SupportSettings
@@ -130,6 +133,7 @@ def list_dataset_rows(
     check: CheckResult | None = None,
     review: ReviewState | None = None,
     synthetic: bool | None = None,
+    purpose: RowPurpose | None = None,
     left_out: bool | None = None,
     flagged: bool = False,
     text: Annotated[str | None, Query(max_length=500)] = None,
@@ -144,6 +148,7 @@ def list_dataset_rows(
             check=check,
             review=review,
             synthetic=synthetic,
+            purpose=purpose,
             left_out=left_out,
             flagged=flagged,
             text=text,
@@ -499,6 +504,113 @@ def add_dataset_edits_as_pairs(version_id: Id, body: v.NewDatasetEditPairs) -> v
     return v.DatasetEditPairs(
         **asdict(_service().preferences.add_edits(version_id, body.source_version_id))
     )
+
+
+# What a version consists of: thin categories, questions without an answer, refusals
+
+_ASKS = {
+    "x-audit": "Changes nothing. The model client notes the calls and their cost.",
+    "x-right": "build",
+}
+
+
+@router.get("/versions/{version_id}/mix", openapi_extra={"x-right": "read_content"})
+def get_dataset_mix(version_id: Id) -> v.DatasetMix:
+    """Say what a version should consist of, what it has, and what is missing."""
+    return v.mix_view(_service().mixes.mix(version_id))
+
+
+@router.put(
+    "/versions/{version_id}/mix",
+    openapi_extra=_logs("datasets.mix_changed", right="build"),
+)
+def change_dataset_mix(version_id: Id, body: MixSettings) -> v.DatasetMixPlan:
+    """Set the goals, the limits and the list of refusals, for every draft of the model line."""
+    return v.plan_view(_service().mixes.set_plan(version_id, body))
+
+
+@router.post(
+    "/versions/{version_id}/made-up/take-out",
+    openapi_extra=_logs("datasets.rows_left_out", right="build"),
+)
+def take_made_up_rows_out(version_id: Id, body: v.DatasetTakeOut) -> v.DatasetCount:
+    """Leave made-up rows out, the least trusted ones first. They can be put back."""
+    return v.DatasetCount(
+        count=_service().mixes.take_out(
+            version_id, category=body.category, count=body.count, only_test=body.only_test
+        )
+    )
+
+
+@router.put(
+    "/versions/{version_id}/made-up/in-test",
+    status_code=204,
+    openapi_extra=_logs(
+        "datasets.made_up_test_rows_allowed",
+        "datasets.made_up_test_rows_forbidden",
+        right="build",
+    ),
+)
+def allow_made_up_test_rows(version_id: Id, body: v.DatasetTestDecision) -> None:
+    """Allow made-up rows in the test data of this version, with a reason, or forbid them."""
+    _service().mixes.allow_in_test(version_id, body.reason)
+
+
+@router.post("/versions/{version_id}/made-up/preview", openapi_extra=_ASKS)
+def preview_made_up_rows(version_id: Id, body: MadeUpSettings) -> v.DatasetPreview:
+    """Make up rows from five passages, save none of them, and estimate the whole run."""
+    return v.preview_view(_service().made_up.preview(version_id, body))
+
+
+@router.post(
+    "/versions/{version_id}/made-up",
+    status_code=201,
+    openapi_extra=_logs("datasets.run_started", right="build"),
+)
+def write_made_up_rows(version_id: Id, body: MadeUpSettings) -> v.DatasetRun:
+    """Start to make up rows for the categories that miss their goal."""
+    return v.run_view(_service().made_up.start(version_id, body))
+
+
+@router.post("/versions/{version_id}/unanswered/preview", openapi_extra=_ASKS)
+def preview_unanswered_questions(version_id: Id, body: UnansweredSettings) -> v.DatasetPreview:
+    """Write questions for five passages, save none of them, and estimate the whole run."""
+    return v.preview_view(_service().unanswered.preview(version_id, body))
+
+
+@router.post(
+    "/versions/{version_id}/unanswered",
+    status_code=201,
+    openapi_extra=_logs("datasets.run_started", right="build"),
+)
+def write_unanswered_questions(version_id: Id, body: UnansweredSettings) -> v.DatasetRun:
+    """Start to write questions whose answer is not in the documents."""
+    return v.run_view(_service().unanswered.start(version_id, body))
+
+
+@router.post(
+    "/versions/{version_id}/unanswered/look-again",
+    openapi_extra=_logs("datasets.questions_to_look_for_again", right="build"),
+)
+def look_again_for_answers(version_id: Id) -> v.DatasetCount:
+    """Let the check look again for questions, because documents came in, changed or went away."""
+    return v.DatasetCount(count=_service().lookup.forget_old(version_id))
+
+
+@router.post("/versions/{version_id}/refusals/preview", openapi_extra=_ASKS)
+def preview_dataset_refusals(version_id: Id, body: RefusalSettings) -> v.DatasetRefusalPreview:
+    """Show what the list of refusals gives, and save nothing."""
+    return v.refusal_preview_view(_service().refusals.preview(version_id, body))
+
+
+@router.post(
+    "/versions/{version_id}/refusals",
+    status_code=201,
+    openapi_extra=_logs("datasets.rows_added", "datasets.run_started", right="build"),
+)
+def write_dataset_refusals(version_id: Id, body: RefusalSettings) -> v.DatasetRefusalResult:
+    """Add the examples of the list, and let a teacher write more messages like them."""
+    return v.refusal_result_view(_service().refusals.start(version_id, body))
 
 
 @router.get("/versions/{version_id}/support")

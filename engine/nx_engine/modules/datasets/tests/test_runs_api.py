@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Iterator
 from typing import Any
@@ -139,3 +140,70 @@ def test_wrong_settings_and_unknown_runs(
     ask(client, "POST", f"/versions/{draft}/pairs", 422, model_id=OPEN_TEACHER_ID, kinds=["poem"])
     missing = "00000000-0000-7000-8000-000000000000"
     assert ask(client, "GET", f"/runs/{missing}", 404)["code"] == "datasets.run_not_found"
+
+
+def test_thin_categories_unanswered_questions_and_refusals(
+    client: TestClient, service: DatasetsService, llm: FakeLlm, draft: str
+) -> None:
+    path = f"/versions/{draft}"
+    mix = ask(client, "GET", f"{path}/mix")
+    assert mix["plan"]["version"] == 1
+    assert mix["plan"]["settings"]["most_made_up"] == 50
+    assert [(c["name"], c["documents"], c["missing"]) for c in mix["categories"]] == [
+        ("Claims", 4, 50),
+        (None, 2, 0),
+    ]
+    settings = mix["plan"]["settings"] | {
+        "goals": {"Claims": 4, "Travel": 5},
+        "most_unanswered": 50,
+        "most_refusals": 50,
+        "refusals": [{"topic": "Taxes", "answer": "I cannot help.", "examples": ["My taxes?"]}],
+    }
+    assert ask(client, "PUT", f"{path}/mix", **settings)["version"] == 2
+    states = {c["name"]: c["state"] for c in ask(client, "GET", f"{path}/mix")["categories"]}
+    assert states == {"Claims": "short", "Travel": "no_documents", None: "enough"}
+
+    numbers = iter(range(100))
+
+    def teacher(request: GenerateRequest) -> str:
+        assert request.context is not None
+        said = {
+            "made-up-1": {"pairs": [{"question": f"Case {next(numbers)}?", "answer": "A rule."}]},
+            "unanswered-1": {"questions": [{"question": f"Gap {next(numbers)}?", "words": []}]},
+            "refusals-1": {"messages": [{"message": f"Tax {next(numbers)}?"}]},
+        }
+        return json.dumps(said[request.context.prompt_version or ""])
+
+    llm.answer = teacher
+    body: dict[str, Any] = {"model_id": OPEN_TEACHER_ID}
+    preview = ask(client, "POST", f"{path}/made-up/preview", **body)
+    assert any("Travel" in warning for warning in preview["warnings"])
+    run = ask(client, "POST", f"{path}/made-up", 201, **body)
+    assert service.runs.wait(run["id"]).made == 4
+    ask(client, "POST", f"{path}/unanswered/preview", count=2, **body)
+    run = ask(client, "POST", f"{path}/unanswered", 201, count=2, **body)
+    assert service.runs.wait(run["id"]).made == 1
+    preview = ask(client, "POST", f"{path}/refusals/preview", per_topic=2, **body)
+    assert (preview["examples"], preview["topics"][0]["answer"]) == (1, "I cannot help.")
+    result = ask(client, "POST", f"{path}/refusals", 201, per_topic=2, **body)
+    assert result["added"] == 1
+    assert service.runs.wait(result["run"]["id"]).made == 1
+
+    version = ask(client, "GET", path)["version"]
+    assert version["rows_by_purpose"] == {"answer": 4, "not_in_documents": 1, "refusal": 2}
+    run = ask(client, "POST", f"{path}/support", 201, model_id=None)
+    service.runs.wait(run["id"])
+    (question,) = (
+        row
+        for row in ask(client, "GET", f"{path}/rows")["items"]
+        if row["purpose"] == "not_in_documents"
+    )
+    looked = ask(client, "GET", f"{path}/rows/{question['row_id']}")["support"]["looked"]
+    assert (looked["passages"], looked["documents"]) == (12, 6)
+    assert looked["closest"][0]["document_name"]
+    assert ask(client, "POST", f"{path}/unanswered/look-again") == {"count": 0}
+
+    assert ask(client, "POST", f"{path}/made-up/take-out", count=1) == {"count": 1}
+    allowed = client.put(f"{BASE}{path}/made-up/in-test", json={"reason": "Only a try."})
+    assert allowed.status_code == 204
+    assert ask(client, "GET", f"{path}/mix")["allowed"]["reason"] == "Only a try."

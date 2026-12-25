@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from nx_engine.contracts.datasets import Datasets, TestCase
+from nx_engine.contracts.datasets import Datasets, RowPurpose, TestCase
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.core import registry
 from nx_engine.fakes.evaluation import FakeEvaluation
@@ -116,6 +116,16 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         ("post", f"/versions/{version}/worse-answers"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/worse-answers/preview"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/edits-as-pairs"): {},
+        ("put", f"/versions/{version}/mix"): {"goal": 3},
+        ("post", f"/versions/{version}/made-up"): {"model_id": "sample-open-teacher"},
+        ("post", f"/versions/{version}/made-up/preview"): {"model_id": "sample-open-teacher"},
+        ("post", f"/versions/{version}/made-up/take-out"): {},
+        ("put", f"/versions/{version}/made-up/in-test"): {"reason": "A sample reason."},
+        ("post", f"/versions/{version}/unanswered"): {"model_id": "sample-open-teacher"},
+        ("post", f"/versions/{version}/unanswered/preview"): {"model_id": "sample-open-teacher"},
+        ("post", f"/versions/{version}/unanswered/look-again"): None,
+        ("post", f"/versions/{version}/refusals"): {},
+        ("post", f"/versions/{version}/refusals/preview"): {},
     }
     for (method, path), body in changes.items():
         answer = client.request(method, BASE + path, json=body)
@@ -180,7 +190,15 @@ def test_rows_come_in_pages_and_can_be_filtered(
 ) -> None:
     draft = new_draft(client)
     service.add_rows(
-        draft, [chat(f"Question {i} about topic {i}?", f"Answer {i}.") for i in range(25)]
+        draft,
+        [
+            chat(
+                f"Question {i} about topic {i}?",
+                f"Answer {i}.",
+                purpose=RowPurpose.REFUSAL if i == 7 else RowPurpose.ANSWER,
+            )
+            for i in range(25)
+        ],
     )
     seen: list[int] = []
     cursor = None
@@ -197,6 +215,9 @@ def test_rows_come_in_pages_and_can_be_filtered(
     assert seen == sorted(set(seen))
     assert [r["messages"][0]["content"] for r in rows(client, draft, text="topic 24")] == [
         "Question 24 about topic 24?"
+    ]
+    assert [r["messages"][0]["content"] for r in rows(client, draft, purpose="refusal")] == [
+        "Question 7 about topic 7?"
     ]
     bad = client.get(f"{BASE}/versions/{draft}/rows", params={"cursor": "x"})
     assert (bad.status_code, bad.json()["code"]) == (422, "core.bad_cursor")

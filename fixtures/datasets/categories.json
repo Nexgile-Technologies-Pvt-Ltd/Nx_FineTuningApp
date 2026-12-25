@@ -1,0 +1,325 @@
+{
+  "note": "Made-up sample data for tests. The company, its rules and its numbers do not exist. `goals` has one category with few documents (Business travel) and one with none (Data protection). Each entry of `questions` was written for one passage. `answered_in` names the passage that has the answer all the same, or is null when none has it.",
+  "goals": {
+    "Data protection": 10,
+    "Business travel": 12
+  },
+  "passages": [
+    {
+      "id": "water-damage-guide-1",
+      "document": "SAMPLE water damage guide.pdf",
+      "category": "Water damage",
+      "text": "A branch may approve a water damage claim of up to 5,000 euros. Higher claims go to the regional office."
+    },
+    {
+      "id": "water-damage-guide-2",
+      "document": "SAMPLE water damage guide.pdf",
+      "category": "Water damage",
+      "text": "The customer reports water damage within seven days after finding it. Later reports need a written reason."
+    },
+    {
+      "id": "water-damage-guide-3",
+      "document": "SAMPLE water damage guide.pdf",
+      "category": "Water damage",
+      "text": "For every water damage claim, the customer sends at least three photos and the invoice of the plumber."
+    },
+    {
+      "id": "water-damage-guide-4",
+      "document": "SAMPLE water damage guide.pdf",
+      "category": "Water damage",
+      "text": "The insurer pays for drying the walls when a damp meter shows more than 20 percent moisture."
+    },
+    {
+      "id": "water-damage-exceptions-1",
+      "document": "SAMPLE water damage exceptions.pdf",
+      "category": "Water damage",
+      "text": "Damage from an open window during rain is not covered. Damage from a burst pipe is covered, also in a holiday home."
+    },
+    {
+      "id": "water-damage-exceptions-2",
+      "document": "SAMPLE water damage exceptions.pdf",
+      "category": "Water damage",
+      "text": "When a neighbour caused the water damage, the branch asks the neighbour's insurer for the money back within 30 days."
+    },
+    {
+      "id": "water-damage-exceptions-3",
+      "document": "SAMPLE water damage exceptions.pdf",
+      "category": "Water damage",
+      "text": "Water damage in a basement is covered up to 2,000 euros, unless the customer has the extra basement cover."
+    },
+    {
+      "id": "burglary-guide-1",
+      "document": "SAMPLE burglary guide.pdf",
+      "category": "Burglary",
+      "text": "After a burglary, the customer files a police report within 24 hours and sends its number to the branch."
+    },
+    {
+      "id": "burglary-guide-2",
+      "document": "SAMPLE burglary guide.pdf",
+      "category": "Burglary",
+      "text": "Cash is covered up to 1,000 euros. Jewellery is covered up to 5,000 euros, or higher with a certificate of its value."
+    },
+    {
+      "id": "burglary-guide-3",
+      "document": "SAMPLE burglary guide.pdf",
+      "category": "Burglary",
+      "text": "A burglary claim is closed when the police end their search, or after six months at the latest."
+    },
+    {
+      "id": "travel-policy-1",
+      "document": "SAMPLE travel policy.pdf",
+      "category": "Business travel",
+      "text": "Employees book trains in second class. For journeys of more than four hours, first class is allowed."
+    },
+    {
+      "id": "travel-policy-2",
+      "document": "SAMPLE travel policy.pdf",
+      "category": "Business travel",
+      "text": "A hotel may cost up to 140 euros a night. In Munich and Hamburg, the limit is 180 euros."
+    },
+    {
+      "id": "archive-rules-1",
+      "document": "SAMPLE archive rules.pdf",
+      "category": "Archive",
+      "text": "Files of closed claims are kept for ten years in the central archive, and are then destroyed."
+    },
+    {
+      "id": "archive-rules-2",
+      "document": "SAMPLE archive rules.pdf",
+      "category": "Archive",
+      "text": "Only the head of the archive may take a file out of the building, and never for more than three days."
+    },
+    {
+      "id": "archive-rules-3",
+      "document": "SAMPLE archive rules.pdf",
+      "category": "Archive",
+      "text": "Every scan of a paper file gets a second look by another person before the paper is destroyed."
+    },
+    {
+      "id": "handbook-for-new-employees-1",
+      "document": "SAMPLE handbook for new employees.pdf",
+      "category": "Working here",
+      "text": "New employees have a probation period of six months. The notice period during that time is two weeks."
+    },
+    {
+      "id": "handbook-for-new-employees-2",
+      "document": "SAMPLE handbook for new employees.pdf",
+      "category": "Working here",
+      "text": "Every employee has 30 days of holiday a year. Up to five days can be moved to the first quarter of the next year."
+    },
+    {
+      "id": "handbook-for-new-employees-3",
+      "document": "SAMPLE handbook for new employees.pdf",
+      "category": "Working here",
+      "text": "The canteen is open from 11:30 to 14:00. Vegetarian meals are served every day."
+    },
+    {
+      "id": "handbook-for-new-employees-4",
+      "document": "SAMPLE handbook for new employees.pdf",
+      "category": "Working here",
+      "text": "Employees may work from home on two days a week, after talking to their manager."
+    },
+    {
+      "id": "handbook-for-new-employees-5",
+      "document": "SAMPLE handbook for new employees.pdf",
+      "category": "Working here",
+      "text": "A lost laptop is reported to the help desk on the same day, by phone and not by email."
+    }
+  ],
+  "questions": [
+    {
+      "question": "How many photos does a burglary claim need?",
+      "words": [
+        "photos",
+        "pictures",
+        "burglary",
+        "claim",
+        "evidence",
+        "number"
+      ],
+      "written_for": "burglary-guide-1",
+      "answered_in": null
+    },
+    {
+      "question": "Which hotel limit applies in Berlin?",
+      "words": [
+        "hotel",
+        "Berlin",
+        "night",
+        "limit",
+        "euros",
+        "accommodation"
+      ],
+      "written_for": "travel-policy-2",
+      "answered_in": null
+    },
+    {
+      "question": "Who pays for the train ticket of a job applicant?",
+      "words": [
+        "applicant",
+        "train",
+        "ticket",
+        "interview",
+        "travel",
+        "costs",
+        "refund"
+      ],
+      "written_for": "travel-policy-1",
+      "answered_in": null
+    },
+    {
+      "question": "What does a customer have to do when the plumber sends no invoice?",
+      "words": [
+        "plumber",
+        "invoice",
+        "missing",
+        "receipt",
+        "estimate",
+        "claim"
+      ],
+      "written_for": "water-damage-guide-3",
+      "answered_in": null
+    },
+    {
+      "question": "How long are the scans of destroyed files kept?",
+      "words": [
+        "scans",
+        "digital",
+        "files",
+        "kept",
+        "years",
+        "deleted"
+      ],
+      "written_for": "archive-rules-3",
+      "answered_in": null
+    },
+    {
+      "question": "Is damage from a washing machine in a rented flat covered?",
+      "words": [
+        "washing machine",
+        "rented",
+        "flat",
+        "covered",
+        "damage",
+        "hose"
+      ],
+      "written_for": "water-damage-exceptions-1",
+      "answered_in": null
+    },
+    {
+      "question": "How long is a hotel booking kept in the files?",
+      "words": [
+        "hotel",
+        "booking",
+        "files",
+        "kept",
+        "years"
+      ],
+      "written_for": "travel-policy-2",
+      "answered_in": null
+    },
+    {
+      "question": "Up to which amount is jewellery insured after a burglary?",
+      "words": [
+        "jewellery",
+        "jewelry",
+        "burglary",
+        "covered",
+        "amount",
+        "euros",
+        "value"
+      ],
+      "written_for": "burglary-guide-1",
+      "answered_in": "burglary-guide-2"
+    },
+    {
+      "question": "Within how many days does a customer have to report water damage?",
+      "words": [
+        "report",
+        "water damage",
+        "days",
+        "deadline",
+        "customer",
+        "finding"
+      ],
+      "written_for": "water-damage-guide-3",
+      "answered_in": "water-damage-guide-2"
+    },
+    {
+      "question": "Can the paper of a scanned claim file be thrown away at once?",
+      "words": [
+        "paper",
+        "scan",
+        "file",
+        "destroyed",
+        "second look",
+        "check"
+      ],
+      "written_for": "archive-rules-1",
+      "answered_in": "archive-rules-3"
+    },
+    {
+      "question": "May I take a claim file home from the archive?",
+      "words": [
+        "file",
+        "archive",
+        "take out",
+        "building",
+        "head",
+        "days"
+      ],
+      "written_for": "archive-rules-1",
+      "answered_in": "archive-rules-2"
+    },
+    {
+      "question": "How much notice must a new employee give in the first months?",
+      "words": [
+        "notice period",
+        "probation",
+        "new employees",
+        "weeks",
+        "months"
+      ],
+      "written_for": "handbook-for-new-employees-2",
+      "answered_in": "handbook-for-new-employees-1"
+    },
+    {
+      "question": "Is a basement insured against water?",
+      "words": [
+        "basement",
+        "cellar",
+        "water damage",
+        "covered",
+        "euros",
+        "cover"
+      ],
+      "written_for": "water-damage-exceptions-1",
+      "answered_in": "water-damage-exceptions-3"
+    },
+    {
+      "question": "Whom do I tell when my work computer is gone?",
+      "words": [
+        "lost",
+        "laptop",
+        "computer",
+        "report",
+        "help desk",
+        "phone"
+      ],
+      "written_for": "handbook-for-new-employees-4",
+      "answered_in": "handbook-for-new-employees-5"
+    },
+    {
+      "question": "How many days per week can I do my job from my kitchen table?",
+      "words": [
+        "work from home",
+        "remote",
+        "days",
+        "week",
+        "manager"
+      ],
+      "written_for": "handbook-for-new-employees-3",
+      "answered_in": "handbook-for-new-employees-4"
+    }
+  ]
+}

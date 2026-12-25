@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from nx_engine.contracts.datasets import CheckResult, ReviewState, RowKind, VersionState
+from nx_engine.contracts.datasets import CheckResult, ReviewState, RowKind, RowPurpose, VersionState
 from nx_engine.contracts.projects import (
     ActiveRun,
     CountedUnit,
@@ -32,6 +32,7 @@ from nx_engine.modules.datasets.models import (
     DatasetRecord,
     ImportRecord,
     MemberRecord,
+    MixRecord,
     RubricRecord,
     RunRecord,
     TestCaseRecord,
@@ -50,6 +51,7 @@ _REASONS = {
     "rejected": "Rejected by a reviewer",
     "by_user": "Left out by a person",
     "not_better": "The better answer is not better than the worse one",
+    "answered": "A document has the answer that should be in none",
     "prompt_limit": "The same question has enough pairs already",
 }
 _NAME = 200
@@ -258,7 +260,8 @@ class DatasetsOfALine:
                 else:
                     # Its line goes away. The version stays in the project.
                     dataset.line_id = None
-            session.execute(delete(RubricRecord).where(RubricRecord.scope == scope))
+            for table in (RubricRecord, MixRecord):
+                session.execute(delete(table).where(table.scope == scope))
             if line_id is not None:
                 session.execute(delete(TestCaseRecord).where(TestCaseRecord.line_id == line_id))
         self._datasets.clean_up()
@@ -332,7 +335,10 @@ class DatasetsOfALine:
                     reasons = [_REASONS[loss_id]]
                     if row.check is CheckResult.FAILED:
                         is_pair = row.kind is RowKind.PREFERENCE
-                        reasons.append(_REASONS["not_better" if is_pair else "not_supported"])
+                        failed = "not_better" if is_pair else "not_supported"
+                        if row.purpose is RowPurpose.NOT_IN_DOCUMENTS:
+                            failed = "answered"
+                        reasons.append(_REASONS[failed])
                     if row.review is ReviewState.REJECTED:
                         reasons.append(_REASONS["rejected"])
                     blind = row.row_id in hidden

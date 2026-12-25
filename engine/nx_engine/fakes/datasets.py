@@ -244,6 +244,8 @@ class FakeDatasets:
             rows_by_category=dict(Counter(r.category for r in rows if r.category is not None)),
             rows_by_check=dict(Counter(r.check for r in rows)),
             synthetic_count=sum(r.synthetic for r in rows),
+            synthetic_in_test=sum(r.synthetic and r.split is Split.TEST for r in rows),
+            rows_by_purpose=dict(Counter(r.purpose for r in rows)),
             teachers=tuple(dict.fromkeys(teacher for row in rows for teacher in models_of(row))),
         )
         self.versions[version_id] = version

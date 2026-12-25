@@ -312,6 +312,13 @@ class DatasetVersion:
     # `NOT_CHECKED`.
     rows_by_check: Mapping[CheckResult, int] = field(default_factory=dict)
     synthetic_count: int = 0
+    # Made-up rows in the test data. This needs a reason from the user, and a report on tests
+    # with these rows has to show both.
+    synthetic_in_test: int = 0
+    synthetic_in_test_reason: str | None = None
+    # Answers, refusals, and questions whose answer is not in the documents. Empty for a version
+    # that was frozen before this was counted.
+    rows_by_purpose: Mapping[RowPurpose, int] = field(default_factory=dict)
     teachers: tuple[TeacherRecord, ...] = ()
     # Reasons a user gave for keeping an overlap with the test data. The evidence pack
     # has to show them.

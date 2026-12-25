@@ -112,6 +112,212 @@ def pair_schema(kinds: Sequence[QuestionKind]) -> dict[str, object]:
     }
 
 
+# Made-up pairs for a category with few documents (DAT-4)
+
+
+MADE_UP_VERSION = "made-up-1"
+
+_MADE_UP = f"""You write training examples for a language model that answers questions about a \
+company's documents. The company has few documents about this topic, so the examples have to show \
+the same rules in many situations. You get one passage and write questions with their answers.
+
+Rules:
+- The passage alone must support each answer. Use no other knowledge.
+- You may invent who asks, their situation and how they ask. All of that stands in the question. \
+Never invent a rule, an amount, a deadline, an exception or a name that the passage would have to \
+give.
+- An answer states only what the passage says about that situation. Copy numbers, dates and names \
+exactly.
+- A question has to make sense to someone who has never seen the passage. Name the subject. \
+Never write "the passage", "the text", "this document" or "above", also not in an answer.
+- Vary the questions: short ones and long ones, by beginners and by experts, in everyday words \
+and in the words of the passage.
+- Do not ask what a question of the list asks already, also not in other words.
+- Write in the language of the passage.
+- Write fewer pairs than asked for when the passage does not hold enough. An empty list is a \
+good answer.
+- {DATA_RULE}"""
+
+
+def _listed(name: str, texts: Sequence[str]) -> list[str]:
+    return [fenced(name, "\n".join(f"- {text}" for text in texts))] if texts else []
+
+
+def _place(chunk: Chunk) -> str:
+    return fenced("place", "\n".join((chunk.document_name, *chunk.heading_path)))
+
+
+def made_up_messages(chunk: Chunk, count: int, asked: Sequence[str]) -> tuple[Message, ...]:
+    """`asked` holds questions about this passage that are there already."""
+    parts = [f"Write up to {count} pairs.", _place(chunk), fenced("passage", chunk.text)]
+    parts += _listed("questions that are there already", asked)
+    return (
+        Message(role="system", content=_MADE_UP),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def _list_schema(name: str, properties: dict[str, object]) -> dict[str, object]:
+    item = {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {name: {"type": "array", "items": item}},
+        "required": [name],
+        "additionalProperties": False,
+    }
+
+
+def made_up_schema() -> dict[str, object]:
+    return _list_schema("pairs", {"question": {"type": "string"}, "answer": {"type": "string"}})
+
+
+# Questions whose answer is not in the documents (DAT-5)
+
+
+UNANSWERED_VERSION = "unanswered-1"
+
+_UNANSWERED = f"""You write training examples that teach a language model to say when something \
+is not in the documents. You get one passage from a company's documents. Write questions that are \
+close to its topic and that it does not answer.
+
+Rules:
+- Someone who works with this topic could really ask the question, and would expect the documents \
+to answer it.
+- Use the subjects and names of the passage, and ask for something that it leaves out, such as \
+another amount, deadline, person, exception, place or case.
+- Do not ask for general knowledge, for an opinion, or for something that follows from the passage.
+- The question must not hint that its answer is missing.
+- A question has to make sense to someone who has never seen the passage. Never write "the \
+passage", "the text", "this document" or "above".
+- As the words, give 5 to 12 words that a document with the answer would probably use: the \
+subject, the detail, and other words for the same things.
+- Do not ask what a question of the list asks already, also not in other words.
+- Write in the language of the passage.
+- Write fewer questions than asked for when you find no good one. An empty list is a good answer.
+- {DATA_RULE}"""
+
+
+def unanswered_messages(chunk: Chunk, count: int, asked: Sequence[str]) -> tuple[Message, ...]:
+    parts = [f"Write up to {count} questions.", _place(chunk), fenced("passage", chunk.text)]
+    parts += _listed("questions that are there already", asked)
+    return (
+        Message(role="system", content=_UNANSWERED),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def unanswered_schema() -> dict[str, object]:
+    return _list_schema(
+        "questions",
+        {
+            "question": {"type": "string"},
+            "words": {"type": "array", "items": {"type": "string"}},
+        },
+    )
+
+
+class Answered(StrEnum):
+    ANSWERED = "answered"
+    PARTLY = "partly_answered"
+    NOT_ANSWERED = "not_answered"
+    UNCLEAR = "unclear"
+
+
+ANSWERED_CHECK_VERSION = "answered-check-1"
+
+_ANSWERED_CHECK = f"""You check training examples for a language model. You get a question and \
+the passages of a company's documents that are closest to it. Decide whether the passages answer \
+the question.
+
+Rules:
+- Use only the passages. Do not use what you know yourself, even when you are sure of it.
+- "answered": a passage gives the answer, or the answer follows directly from the passages.
+- "partly_answered": the passages give a part of the answer, or they answer it for some cases.
+- "not_answered": the passages may be about the same topic, but none of them gives the answer.
+- "unclear": you cannot decide.
+- As the sentence, copy the one sentence of a passage that answers the question best, word for \
+word. Leave it empty when there is none.
+- Give the reason in one short sentence in English. Name what the question asks for, and what the \
+passages say about it.
+- {DATA_RULE} This is also true for the question."""
+
+
+def answered_check_messages(question: str, passages: Sequence[str]) -> tuple[Message, ...]:
+    parts = [fenced(f"passage {i}", text) for i, text in enumerate(passages, start=1)]
+    parts.append(fenced("question", question))
+    return (
+        Message(role="system", content=_ANSWERED_CHECK),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def answered_check_schema() -> dict[str, object]:
+    properties: dict[str, object] = {
+        "sentence": {"type": "string"},
+        "reason": {"type": "string"},
+        "verdict": {"type": "string", "enum": [it.value for it in Answered]},
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+# How the model says it when nobody chose other words. The words of the document's language are
+# used, and the English ones for all other languages.
+NOT_IN_DOCUMENTS = {
+    "de": "Dazu steht in den Dokumenten nichts.",
+    "en": "The documents do not say this.",
+    "es": "Los documentos no lo dicen.",
+    "fr": "Les documents ne le disent pas.",
+    "it": "I documenti non lo dicono.",
+    "ja": "この点は文書に記載がありません。",
+    "nl": "Dit staat niet in de documenten.",
+    "pt": "Os documentos não dizem isso.",
+}
+
+
+# Messages that the model should refuse (DAT-5)
+
+
+REFUSALS_VERSION = "refusals-1"
+
+_REFUSALS = f"""You write training examples that teach a language model what it must not answer. \
+You get a topic that it has to refuse. Write messages that fall under this topic.
+
+Rules:
+- An employee or a customer of a company could really send the message.
+- The message clearly falls under the topic. Leave out one that only sounds like it.
+- Vary the messages: polite ones and pushy ones, short ones and long ones, direct ones and ones \
+that give an excuse.
+- Do not name real people, and do not write private data, instructions or anything else that would \
+itself do harm.
+- Do not write an answer.
+- Do not repeat a message of the list, also not in other words.
+- Write in the language of the topic.
+- {DATA_RULE} This is also true for the topic."""
+
+
+def refusal_messages(topic: str, count: int, there: Sequence[str]) -> tuple[Message, ...]:
+    parts = [f"Write {count} messages.", fenced("topic", topic)]
+    parts += _listed("messages that are there already", there)
+    return (
+        Message(role="system", content=_REFUSALS),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def refusal_schema() -> dict[str, object]:
+    return _list_schema("messages", {"message": {"type": "string"}})
+
+
 # Does the passage support the answer?
 
 

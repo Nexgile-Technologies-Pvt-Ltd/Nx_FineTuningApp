@@ -1,7 +1,8 @@
 /** The calls of this feature, and the names of their data. */
 import { type Schemas, unwrap } from '@nexgile/api-client';
-import { type Problem, toProblem } from '@nexgile/ui';
-import { useCallback, useRef, useState } from 'react';
+import { type Loadable, type Problem, toProblem, useRequest } from '@nexgile/ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { engine } from '../../app/engine';
 
 export type Version = Schemas['DatasetVersionView'];
 export type VersionDetails = Schemas['DatasetVersionDetails'];
@@ -23,6 +24,11 @@ export type Mistake = Schemas['Mistake'];
 export type WorseSettings = Schemas['WorseSettings'];
 export type WorsePreview = Schemas['DatasetWorsePreview'];
 export type PreferenceReport = Schemas['DatasetPreferenceReport'];
+export type Mix = Schemas['DatasetMix'];
+export type MixCategory = Schemas['DatasetCategory'];
+export type MixSettings = Schemas['MixSettings'];
+export type RefusalTopic = Schemas['RefusalTopic'];
+export type RefusalPreview = Schemas['DatasetRefusalPreview'];
 export type StoredFile = Schemas['DatasetFile'];
 export type FilePreview = Schemas['DatasetFilePreview'];
 export type SampleRecord = Schemas['DatasetSampleRecord'];
@@ -80,3 +86,43 @@ export function useAction(): Action {
   }, []);
   return { busy, problem, run };
 }
+
+/** Asks again when `key` changes. What is on the screen stays there until the answer comes. */
+export function useReloadOn(state: Loadable<unknown>, key: unknown): void {
+  const old = useRef(key);
+  const { reload } = state;
+  useEffect(() => {
+    if (Object.is(old.current, key)) return;
+    old.current = key;
+    reload();
+  }, [key, reload]);
+}
+
+/** What a version should consist of, and what it has. */
+export function useMix(version: Version): Loadable<Mix> {
+  const mix = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/datasets/versions/{version_id}/mix', {
+          params: { path: { version_id: version.id } },
+          signal,
+        }),
+      ),
+    [version.id],
+  );
+  useReloadOn(mix, `${version.row_count} ${version.synthetic_count}`);
+  return mix;
+}
+
+/** Saves what the user wants, for every draft of the same model line. */
+export function saveMix(versionId: string, settings: MixSettings) {
+  return unwrap(
+    engine.PUT('/api/v1/datasets/versions/{version_id}/mix', {
+      params: { path: { version_id: versionId } },
+      body: settings,
+    }),
+  );
+}
+
+/** The lines of a text that say something. */
+export const lines = (text: string) => text.split('\n').filter((line) => line.trim() !== '');

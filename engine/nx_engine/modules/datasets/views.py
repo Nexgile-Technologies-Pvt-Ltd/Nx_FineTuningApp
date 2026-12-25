@@ -38,9 +38,11 @@ from nx_engine.modules.datasets.comparisons import Comparison, RowChange
 from nx_engine.modules.datasets.documents import Flagged, PassageState
 from nx_engine.modules.datasets.facts import FactKind, FactState
 from nx_engine.modules.datasets.imports import Import, ImportSettings, Look, StoredFile
+from nx_engine.modules.datasets.mix import CategoryState, Mix, MixPlan, MixSettings
 from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
 from nx_engine.modules.datasets.pairs import PassageGroup, Preview
 from nx_engine.modules.datasets.reading import Container
+from nx_engine.modules.datasets.refusals import RefusalPreview, RefusalResult
 from nx_engine.modules.datasets.review import (
     NewDecision,
     Point,
@@ -105,6 +107,11 @@ class DatasetVersionView(ContractModel):
     rows_by_category: dict[str, int]
     rows_by_check: dict[CheckResult, int]
     synthetic_count: int
+    synthetic_in_test: int = Field(description="Made-up rows in the test data")
+    synthetic_in_test_reason: str | None = Field(
+        description="Why a person allows made-up rows in the test data"
+    )
+    rows_by_purpose: dict[RowPurpose, int]
     teachers: list[DatasetTeacher]
 
 
@@ -128,6 +135,9 @@ def version_view(version: DatasetVersion) -> DatasetVersionView:
         rows_by_category=dict(version.rows_by_category),
         rows_by_check=dict(version.rows_by_check),
         synthetic_count=version.synthetic_count,
+        synthetic_in_test=version.synthetic_in_test,
+        synthetic_in_test_reason=version.synthetic_in_test_reason,
+        rows_by_purpose=dict(version.rows_by_purpose),
         teachers=[teacher_view(t) for t in version.teachers],
     )
 
@@ -385,6 +395,26 @@ class DatasetFinding(ContractModel):
     how: str | None = Field(description="How it could have been calculated")
 
 
+class DatasetPlace(ContractModel):
+    """A passage that is close to a question."""
+
+    chunk_id: str
+    document_id: str = Field(description="Empty when the passage is not stored any more")
+    document_name: str
+    heading: str | None
+    page: int | None
+    text: str | None
+
+
+class DatasetSearch(ContractModel):
+    """Where the answer to a question was looked for that no document should answer."""
+
+    passages: int
+    documents: int
+    closest: list[DatasetPlace] = Field(description="The closest passages, which the judge read")
+    searched_at: UtcDatetime
+
+
 class DatasetSupport(ContractModel):
     """Whether the passages support the answer. It does not say that the passages are true."""
 
@@ -396,6 +426,9 @@ class DatasetSupport(ContractModel):
     judge: str | None = Field(description="Empty when only the simple rules looked")
     own_work: bool = Field(description="The judge also wrote the row")
     checked_at: UtcDatetime
+    looked: DatasetSearch | None = Field(
+        description="Only for a question whose answer should be in no document"
+    )
 
 
 def support_view(support: SupportDetails) -> DatasetSupport:
@@ -408,6 +441,14 @@ def support_view(support: SupportDetails) -> DatasetSupport:
         judge=None if support.judge is None else support.judge.model_id,
         own_work=support.own_work,
         checked_at=support.checked_at,
+        looked=None
+        if support.looked is None
+        else DatasetSearch(
+            passages=support.looked.passages,
+            documents=support.looked.documents,
+            closest=[DatasetPlace(**asdict(place)) for place in support.looked.closest],
+            searched_at=support.looked.searched_at,
+        ),
     )
 
 
@@ -877,6 +918,149 @@ def sample_view(row: SampleRow) -> DatasetSampleRow:
 
 class DatasetJudgement(ContractModel):
     supported: bool = Field(description="Whether the passages support the answer")
+
+
+# What a version consists of
+
+
+class DatasetCategory(ContractModel):
+    name: str | None = Field(description="Empty for rows and passages without a category")
+    category_id: str | None
+    documents: int
+    unused_documents: int = Field(description="Documents that no row of the version comes from")
+    passages: int
+    training_passages: int = Field(description="Passages that made-up rows can come from")
+    rows: int = Field(description="Answers. Refusals and unanswered questions are not counted")
+    made_up: int
+    goal: int
+    missing: int
+    spare: int = Field(description="Made-up rows that the goal does not need")
+    state: CategoryState
+
+
+class DatasetMixCounts(ContractModel):
+    rows: int
+    made_up: int
+    unanswered: int = Field(description="Questions whose answer is not in the documents")
+    refusals: int
+    made_up_in_test: int
+
+
+class DatasetMixPlan(ContractModel):
+    version: int
+    settings: MixSettings
+    created_by: str
+    created_at: UtcDatetime | None = Field(description="Empty for what the app proposes")
+
+
+class DatasetTestPermission(ContractModel):
+    reason: str
+    decided_by: str
+    decided_at: UtcDatetime
+
+
+class DatasetMix(ContractModel):
+    """What a version should consist of, and what it consists of now."""
+
+    plan: DatasetMixPlan
+    counts: DatasetMixCounts
+    categories: list[DatasetCategory]
+    allowed: DatasetTestPermission | None = Field(
+        description="A person allows made-up rows in the test data"
+    )
+    to_look_for_again: int = Field(
+        description="Questions that were looked for before the documents changed"
+    )
+    warnings: list[str]
+
+
+def plan_view(plan: MixPlan) -> DatasetMixPlan:
+    return DatasetMixPlan(
+        version=plan.version,
+        settings=plan.settings,
+        created_by=plan.created_by,
+        created_at=plan.created_at,
+    )
+
+
+def mix_view(mix: Mix) -> DatasetMix:
+    return DatasetMix(
+        plan=plan_view(mix.plan),
+        counts=DatasetMixCounts(**asdict(mix.counts)),
+        categories=[
+            DatasetCategory(
+                name=c.name,
+                category_id=c.category_id,
+                documents=c.documents,
+                unused_documents=c.unused_documents,
+                passages=c.passages,
+                training_passages=c.training_passages,
+                rows=c.rows,
+                made_up=c.made_up,
+                goal=c.goal,
+                missing=c.missing,
+                spare=c.spare,
+                state=c.state,
+            )
+            for c in mix.categories
+        ],
+        allowed=None if mix.allowed is None else DatasetTestPermission(**asdict(mix.allowed)),
+        to_look_for_again=mix.to_look_for_again,
+        warnings=list(mix.warnings),
+    )
+
+
+class DatasetTakeOut(ContractModel):
+    """Which made-up rows to leave out. The least trusted ones go first."""
+
+    category: Name | None = None
+    count: Annotated[int, Field(ge=1)] | None = Field(default=None, description="Empty: all")
+    only_test: bool = Field(default=False, description="Only those in the test data")
+
+
+class DatasetTestDecision(ContractModel):
+    reason: Reason | None = Field(
+        description="Why made-up rows may be in the test data. Empty: they may not"
+    )
+
+
+class DatasetRefusalTopicPreview(ContractModel):
+    topic: str
+    answer: str = Field(description="What the model says to each of these messages")
+    messages: list[str]
+    failure: str | None
+
+
+class DatasetRefusalPreview(ContractModel):
+    topics: list[DatasetRefusalTopicPreview]
+    examples: int = Field(description="Rows that the examples of the list give")
+    estimate: DatasetEstimate | None = Field(description="Empty when no teacher was asked")
+    warnings: list[str]
+
+
+def refusal_preview_view(preview: RefusalPreview) -> DatasetRefusalPreview:
+    return DatasetRefusalPreview(
+        topics=[
+            DatasetRefusalTopicPreview(
+                topic=t.topic, answer=t.answer, messages=list(t.messages), failure=t.failure
+            )
+            for t in preview.topics
+        ],
+        examples=preview.examples,
+        estimate=None if preview.estimate is None else DatasetEstimate(**asdict(preview.estimate)),
+        warnings=list(preview.warnings),
+    )
+
+
+class DatasetRefusalResult(ContractModel):
+    added: int = Field(description="Rows from the examples of the list")
+    run: DatasetRun | None = Field(description="The run of the teacher, when there is one")
+
+
+def refusal_result_view(result: RefusalResult) -> DatasetRefusalResult:
+    return DatasetRefusalResult(
+        added=result.added, run=None if result.run is None else run_view(result.run)
+    )
 
 
 # Files that come in and go out

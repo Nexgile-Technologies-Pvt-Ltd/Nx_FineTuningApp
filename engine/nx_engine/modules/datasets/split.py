@@ -7,6 +7,8 @@ whole group goes to one side. Rows belong together when
 * their documents are copies of each other,
 * their questions are the same or nearly the same.
 
+Made-up rows are not test data, so a group that has one does not go to the test side.
+
 This file holds the rules and knows no database.
 """
 
@@ -66,6 +68,8 @@ class Item:
     category: str | None = None
     # The side it already has and should keep. None for a row that was never placed.
     side: Split | None = None
+    # A made-up row, unless the user allows such rows in the test data.
+    made_up: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +79,8 @@ class Group:
     ties: tuple[Hashable, ...]
     categories: Mapping[str | None, int]
     side: Split | None
+    # One of its rows is made up, so the group cannot go to the test side.
+    not_test: bool = False
 
     @property
     def size(self) -> int:
@@ -92,6 +98,8 @@ class Plan:
     too_large: tuple[Group, float] | None
     # True when there are fewer groups than sides.
     too_few: bool
+    # True when no group can be the test data, because each one has made-up rows.
+    only_made_up: bool = False
 
 
 class _Union:
@@ -150,6 +158,7 @@ def group(
                 ties=ties,
                 categories=Counter(item.category for item in found),
                 side=next((s for s in _ORDER if s in sides), None),
+                not_test=any(item.made_up for item in found),
             )
         )
     return out
@@ -189,7 +198,11 @@ def plan(groups: Sequence[Group], shares: Shares, seed: int) -> Plan:
             continue
         size = groups[index].size
         # A side takes a group when that brings it nearer to its share than leaving it out.
-        open_sides = [s for s in used if wanted[s] - rows[s] >= size / 2]
+        open_sides = [
+            s
+            for s in used
+            if wanted[s] - rows[s] >= size / 2 and not (s is Split.TEST and groups[index].not_test)
+        ]
         if open_sides:
             place(index, max(open_sides, key=lambda s: (wanted[s] - rows[s]) / wanted[s]))
         else:
@@ -217,6 +230,8 @@ def plan(groups: Sequence[Group], shares: Shares, seed: int) -> Plan:
         without_test=tuple(sorted(missing)) if shares.test else (),
         too_large=too_large,
         too_few=len(groups) < len(used),
+        only_made_up=bool(shares.test and groups)
+        and all(g.not_test and g.side is not Split.TEST for g in groups),
     )
 
 
@@ -237,7 +252,7 @@ def _cover_categories(
     for category in sorted(in_category):
         # One group has to stay, or the category would only be tested and never trained.
         free = [i for i in in_category[category] if placed[i] is Split.TRAIN]
-        movable = [i for i in free if groups[i].side is None]
+        movable = [i for i in free if groups[i].side is None and not groups[i].not_test]
         if category in covered or len(free) < 2 or not movable:
             continue
         index = min(movable, key=lambda i: groups[i].size)

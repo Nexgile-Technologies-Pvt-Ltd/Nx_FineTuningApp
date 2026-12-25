@@ -95,6 +95,16 @@ const columns: ReadonlyArray<Column<Row>> = [
   },
 ];
 
+const SHOWN = {
+  all: 'All rows',
+  synthetic: 'Only made-up rows',
+  not_in_documents: 'Only questions without an answer',
+  refusal: 'Only refusals',
+  left_out: 'Only rows left out',
+  flagged: 'Only rows whose document changed',
+} as const;
+type Shown = keyof typeof SHOWN;
+
 /** `value` after it has not changed for a moment, so that a search does not run for each letter. */
 function useSettled(value: string): string {
   const [settled, setSettled] = useState(value);
@@ -208,9 +218,7 @@ export function RowsTab(props: {
   const [category, setCategory] = useState('');
   const [check, setCheck] = useState<Row['check'] | 'all'>(onlyRejected ? 'failed' : 'all');
   const [review, setReview] = useState<Row['review'] | 'all'>('all');
-  const [kind, setKind] = useState<'all' | 'synthetic' | 'left_out' | 'flagged'>(
-    onlyRejected ? 'left_out' : 'all',
-  );
+  const [kind, setKind] = useState<Shown>(onlyRejected ? 'left_out' : 'all');
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<string | null>(props.firstOpen ?? null);
   const [adding, setAdding] = useState(false);
@@ -236,6 +244,7 @@ export function RowsTab(props: {
               check: check === 'all' ? null : check,
               review: review === 'all' ? null : review,
               synthetic: kind === 'synthetic' ? true : null,
+              purpose: kind === 'not_in_documents' || kind === 'refusal' ? kind : null,
               left_out: kind === 'left_out' ? true : null,
               flagged: kind === 'flagged',
               text: text || null,
@@ -339,12 +348,7 @@ export function RowsTab(props: {
           label="Show"
           value={kind}
           onChange={setKind}
-          options={[
-            { value: 'all', label: 'All rows' },
-            { value: 'synthetic', label: 'Only made-up rows' },
-            { value: 'left_out', label: 'Only rows left out' },
-            { value: 'flagged', label: 'Only rows whose document changed' },
-          ]}
+          options={(Object.keys(SHOWN) as Shown[]).map((it) => ({ value: it, label: SHOWN[it] }))}
         />
         {add}
       </Toolbar>

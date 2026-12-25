@@ -116,6 +116,10 @@ class Trails:
             return f"Written by {row.written_by}{day}"
         if row.origin is RowOrigin.TEACHER and row.teacher is not None:
             first = f"Written by the model {row.teacher.model_id}"
+            if row.synthetic:
+                first = f"Made up by the model {row.teacher.model_id}"
+                if row.category is not None:
+                    first += f" for the thin category “{row.category}”"
         elif file is None:
             first = "Imported from a file"
         else:

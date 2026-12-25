@@ -56,3 +56,26 @@ def test_the_database_refuses_a_change_to_a_stored_reason(tmp_path: Path) -> Non
         command.downgrade(config, "datasets_0001")
         assert "datasets_preference" not in sa.inspect(connection).get_table_names()
     database.close()
+
+
+def test_a_passage_from_before_the_last_page_was_kept_stays(tmp_path: Path) -> None:
+    module = read_module(Path(__file__).resolve().parents[1])
+    database = Database(tmp_path / "old.db")
+    names = "fingerprint, chunk_id, chunk_digest, document_id, document_name, document_version, "
+    names += "document_digest, folder"
+    with database.engine.begin() as connection:
+        command.upgrade(alembic_config(module, connection), "datasets_0002")
+        connection.exec_driver_sql(
+            f"INSERT INTO datasets_passage (key, page, {names}) "
+            "VALUES (1, 4, 'a', 'b', 'c', 'd', 'SAMPLE.pdf', '1', 'e', '/')"
+        )
+    database.migrate([module])
+    with database.session() as session:
+        found = session.execute(sa.text("SELECT page, last_page FROM datasets_passage"))
+        assert [tuple(row) for row in found] == [(4, None)]
+        tables = set(sa.inspect(session.connection()).get_table_names())
+    assert {"datasets_mix", "datasets_made_up_in_test", "datasets_search"} <= tables
+    with database.engine.begin() as connection:
+        command.downgrade(alembic_config(module, connection), "datasets_0002")
+        assert "datasets_mix" not in sa.inspect(connection).get_table_names()
+    database.close()

@@ -91,12 +91,18 @@ class RunKind(StrEnum):
     PAIRS = "pairs"
     SUPPORT = "support"
     WORSE = "worse_answers"
+    MADE_UP = "made_up"
+    UNANSWERED = "unanswered"
+    REFUSALS = "refusals"
 
 
 WORK = {
     RunKind.PAIRS: "Writing questions and answers",
     RunKind.SUPPORT: "Checking answers",
     RunKind.WORSE: "Writing worse answers",
+    RunKind.MADE_UP: "Making up rows for thin categories",
+    RunKind.UNANSWERED: "Writing questions without an answer in the documents",
+    RunKind.REFUSALS: "Writing messages to refuse",
 }
 # A paused run goes on later, so it has not ended for the run log.
 _OUTCOME = {

@@ -31,6 +31,9 @@ export const version: Version = {
   rows_by_category: { Hail: 1 },
   rows_by_check: { failed: 1 },
   synthetic_count: 1,
+  synthetic_in_test: 0,
+  synthetic_in_test_reason: null,
+  rows_by_purpose: { answer: 1 },
   teachers: [],
 };
 

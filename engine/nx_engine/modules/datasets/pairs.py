@@ -127,7 +127,7 @@ class Pairs:
         version = self._datasets.get_version(version_id)
         used = self._used(version_id)
         groups: dict[str | None, PassageGroup] = {}
-        for chunk in self._passages(version.project_id):
+        for chunk in self.passages(version.project_id):
             group = groups.setdefault(
                 chunk.category_id,
                 PassageGroup(category_id=chunk.category_id, name=chunk.category_name),
@@ -181,15 +181,16 @@ class Pairs:
     def _chosen(self, version_id: str, project_id: str, settings: PairSettings) -> Iterator[Chunk]:
         """The passages of the project that the settings ask for."""
         used = self._used(version_id) if settings.skip_used else frozenset()
-        found = self._passages(project_id, settings.category_ids, settings.document_ids)
+        found = self.passages(project_id, settings.category_ids, settings.document_ids)
         return (chunk for chunk in found if chunk.id not in used)
 
-    def _passages(
+    def passages(
         self,
         project_id: str,
         category_ids: tuple[str, ...] = (),
         document_ids: tuple[str, ...] = (),
     ) -> Iterator[Chunk]:
+        """Every passage of the project that rows can be made from."""
         cursor = None
         while True:
             page = self._datasets.curation.list_chunks(

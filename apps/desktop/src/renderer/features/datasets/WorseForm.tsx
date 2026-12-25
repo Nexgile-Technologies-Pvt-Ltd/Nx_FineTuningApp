@@ -23,6 +23,7 @@ import {
 import { Estimate } from './Estimate';
 import { MISTAKE, messageText, versionName } from './labels';
 import { type ChosenModel, ModelField } from './ModelField';
+import { TryAndStart } from './TryAndStart';
 
 const MISTAKES = Object.keys(MISTAKE) as Mistake[];
 const COUNTS = ['1', '2', '3'] as const;
@@ -71,7 +72,6 @@ function ByTeacher(props: { version: Version; source: Version; onStarted: () => 
   const [count, setCount] = useState<(typeof COUNTS)[number]>('1');
   const [skipUsed, setSkipUsed] = useState(true);
   const [preview, setPreview] = useState<WorsePreview | null>(null);
-  const action = useAction();
   const wrong = !model
     ? 'Choose a teacher first.'
     : model.allowed !== true
@@ -139,47 +139,29 @@ function ByTeacher(props: { version: Version; source: Version; onStarted: () => 
         checked={skipUsed}
         onChange={change(setSkipUsed)}
       />
-      {action.problem && <ErrorState problem={action.problem} compact />}
-      <div className="nx-row">
-        <Button
-          busy={action.busy}
-          blockedReason={wrong}
-          onClick={() =>
-            void action.run(async () => {
-              setPreview(
-                await unwrap(
-                  engine.POST(
-                    '/api/v1/datasets/versions/{version_id}/worse-answers/preview',
-                    request(),
-                  ),
-                ),
-              );
-              announce('The preview is ready.');
-            })
-          }
-        >
-          Try five answers
-        </Button>
-        <Button
-          variant="primary"
-          busy={action.busy}
-          blockedReason={wrong ?? (preview ? null : 'Try five answers first, to see the cost.')}
-          onClick={() =>
-            void action.run(async () => {
-              await unwrap(
-                engine.POST('/api/v1/datasets/versions/{version_id}/worse-answers', request()),
-              );
-              setPreview(null);
-              announce('The run has started.');
-              onStarted();
-            })
-          }
-        >
-          {preview
+      <TryAndStart
+        wrong={wrong}
+        tryLabel="Try five answers"
+        tryIt={() =>
+          unwrap(
+            engine.POST('/api/v1/datasets/versions/{version_id}/worse-answers/preview', request()),
+          )
+        }
+        startLabel={
+          preview
             ? `Write worse answers for ${plural(preview.estimate.steps, 'question', 'questions')}`
-            : 'Write worse answers'}
-        </Button>
-      </div>
+            : 'Write worse answers'
+        }
+        start={async () => {
+          await unwrap(
+            engine.POST('/api/v1/datasets/versions/{version_id}/worse-answers', request()),
+          );
+          announce('The run has started.');
+          onStarted();
+        }}
+        tried={preview !== null}
+        onTried={setPreview}
+      />
       {preview && (
         <section className="nx-stack" aria-label="Preview of the worse answers">
           <Estimate

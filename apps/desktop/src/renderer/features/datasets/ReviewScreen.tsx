@@ -33,7 +33,8 @@ import {
   useAction,
 } from './api';
 import './datasets.css';
-import { CheckLabel, pagesOf, ReviewLabel, roleName, wholeText } from './labels';
+import { CheckLabel, pagesOf, PURPOSE, ReviewLabel, roleName, wholeText } from './labels';
+import { Looked } from './Looked';
 import { ReviewNote, RowText } from './RowPanel';
 
 const DECIDED: Record<Decision, ReviewItem['state']> = {
@@ -331,13 +332,22 @@ function RowToReview(props: {
                     <CheckLabel check={data.row.check} />
                     {data.row.synthetic && <StatusLabel tone="warn">Made up</StatusLabel>}
                     {data.row.category && <span>Category: {data.row.category}</span>}
+                    {data.row.purpose !== 'answer' && (
+                      <span>Teaches the model to {PURPOSE[data.row.purpose]}</span>
+                    )}
                   </div>
                   {data.support && <p dir="auto">{data.support.reason}</p>}
                 </div>
               </Card>
-              <Card title="Passage">
-                <Passages details={data} />
-              </Card>
+              {data.support?.looked ? (
+                <Card title="No document should answer this">
+                  <Looked looked={data.support.looked} />
+                </Card>
+              ) : (
+                <Card title="Passage">
+                  <Passages details={data} />
+                </Card>
+              )}
             </div>
             {data.review?.decision === 'edit' && data.original && (
               <DiffView

@@ -29,12 +29,14 @@ import {
   LEFT_OUT,
   MISTAKE,
   messageText,
+  PURPOSE,
   pagesOf,
   ReviewLabel,
   roleName,
   SIDE,
   wholeText,
 } from './labels';
+import { Looked } from './Looked';
 
 type Passage = Schemas['DatasetPassage'];
 
@@ -107,16 +109,32 @@ export function RowText({ row }: { row: Row }) {
   );
 }
 
+// What the check left out. A person can put it back for good.
+const CHECKED_OUT: ReadonlySet<Row['left_out']> = new Set([
+  'not_supported',
+  'not_better',
+  'answered',
+]);
+
 /** What the check found, and by whom it was found. */
 function Support(props: {
   support: Schemas['DatasetSupport'];
   passages: readonly Passage[];
-  pair: boolean;
+  row: Row;
 }) {
-  const { support } = props;
-  const source = props.passages.find((passage) => passage.chunk_id === support.chunk_id);
+  const { support, row } = props;
+  const { looked } = support;
+  const source = [...props.passages, ...(looked?.closest ?? [])].find(
+    (passage) => passage.chunk_id === support.chunk_id,
+  );
+  const title =
+    row.purpose === 'not_in_documents'
+      ? 'Do the documents really not answer it?'
+      : row.kind === 'preference'
+        ? 'Is the better answer better?'
+        : 'Does the passage support it?';
   return (
-    <Card title={props.pair ? 'Is the better answer better?' : 'Does the passage support it?'}>
+    <Card title={title}>
       <div className="nx-stack">
         <p dir="auto">{support.reason}</p>
         {support.sentence && (
@@ -132,8 +150,10 @@ function Support(props: {
         )}
         <p>
           Checked {support.judge ? `by ${support.judge}` : 'with simple rules, without a judge'},{' '}
-          {formatDateTime(support.checked_at)}. This does not say that the passage is right.
+          {formatDateTime(support.checked_at)}.
+          {!looked && ' This does not say that the passage is right.'}
         </p>
+        {looked && <Looked looked={looked} />}
       </div>
     </Card>
   );
@@ -202,6 +222,9 @@ function Trail({ details }: { details: RowDetails }) {
                 : []),
             ]}
           />
+        )}
+        {details.row.purpose === 'not_in_documents' && details.passages.length > 0 && (
+          <p>The question was written for this passage, which does not answer it.</p>
         )}
         {details.passages.length === 0 ? (
           <p>This row names no document.</p>
@@ -381,7 +404,7 @@ export function RowPanel(props: {
           {data.row.left_out && (
             <Notice tone="warn" title={LEFT_OUT[data.row.left_out].title}>
               It stays in the draft and does not go into the frozen version.
-              {(data.row.left_out === 'not_supported' || data.row.left_out === 'not_better') &&
+              {CHECKED_OUT.has(data.row.left_out) &&
                 ' If you put it back, later checks leave it in.'}
             </Notice>
           )}
@@ -423,14 +446,11 @@ export function RowPanel(props: {
           </div>
           {data.review && <ReviewNote review={data.review} />}
           {data.support && (
-            <Support
-              support={data.support}
-              passages={data.passages}
-              pair={data.row.kind === 'preference'}
-            />
+            <Support support={data.support} passages={data.passages} row={data.row} />
           )}
           <KeyValueList
             items={[
+              { label: 'Teaches the model to', value: PURPOSE[data.row.purpose] },
               { label: 'Side', value: SIDE[data.row.split] },
               { label: 'Category', value: data.row.category ?? 'none' },
               ...(data.row.written_at

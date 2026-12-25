@@ -521,6 +521,61 @@ class RubricRecord(Base):
     created_at: Mapped[datetime]
 
 
+class MixRecord(Base):
+    """What a version should consist of, for a model line, or for a project without lines.
+
+    Like the rubric, a change writes a new version.
+    """
+
+    __tablename__ = "datasets_mix"
+    __table_args__ = (
+        UniqueConstraint("scope", "version"),
+        {"info": {"projects": "scope or scope in projects_lines.id"}},
+    )
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    # The ID of the line or of the project.
+    scope: Mapped[str] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(Integer)
+    # JSON, see `mix.MixSettings`
+    settings: Mapped[str]
+    created_by: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class MadeUpInTestRecord(Base):
+    """The user allows made-up rows in the test data of a version, and said why."""
+
+    __tablename__ = "datasets_made_up_in_test"
+
+    version_key: Mapped[int] = mapped_column(
+        ForeignKey("datasets_version.key"), primary_key=True, autoincrement=False
+    )
+    reason: Mapped[str]
+    decided_by: Mapped[str]
+    decided_at: Mapped[datetime]
+
+
+class SearchRecord(Base):
+    """A question whose answer should be in no document, and where it was looked for."""
+
+    __tablename__ = "datasets_search"
+
+    rev: Mapped[int] = mapped_column(
+        ForeignKey("datasets_row.rev"), primary_key=True, autoincrement=False
+    )
+    # JSON list: words that a document with the answer would use, from the teacher.
+    words: Mapped[str]
+    # Names all passages that were searched, to see when documents came in since. None before.
+    digest: Mapped[str | None] = mapped_column(String(64))
+    # How many passages and documents that were.
+    passages: Mapped[int] = mapped_column(Integer, default=0)
+    documents: Mapped[int] = mapped_column(Integer, default=0)
+    # JSON list: the IDs of the closest passages, the closest one first. The judge read these.
+    closest: Mapped[str]
+    searched_at: Mapped[datetime | None]
+
+
 class ReviewRecord(Base):
     """What a reviewer decided about a text. It is written once. A new decision adds a new one."""
 

@@ -23,12 +23,13 @@ import { CheckTab } from './CheckTab';
 import './datasets.css';
 import { FilesTab } from './FilesTab';
 import { SIDE, SIDES, VersionState, versionName } from './labels';
-import { MakeTab } from './MakeTab';
+import { type MadeKind, MakeTab } from './MakeTab';
+import { MixTab } from './MixTab';
 import { ReviewTab } from './ReviewTab';
 import { RowsTab } from './RowsTab';
 import { SplitTab } from './SplitTab';
 
-const TABS = ['rows', 'make', 'files', 'check', 'review', 'split'] as const;
+const TABS = ['rows', 'mix', 'make', 'files', 'check', 'review', 'split'] as const;
 type TabId = (typeof TABS)[number];
 
 function facts(version: Version) {
@@ -41,6 +42,9 @@ function facts(version: Version) {
       value: formatNumber(version.rows_by_split[side] ?? 0),
     })),
     { label: 'Made-up rows', value: formatNumber(version.synthetic_count) },
+    ...(version.synthetic_in_test > 0
+      ? [{ label: 'Of these in the test data', value: formatNumber(version.synthetic_in_test) }]
+      : []),
     { label: 'Teacher', value: teachers.length > 0 ? teachers.join(', ') : 'none' },
     { label: 'Created', value: formatDateTime(version.created_at) },
     ...(version.frozen_at
@@ -66,6 +70,7 @@ function Details(props: {
   const { version, blockers, uses } = details;
   const navigate = useNavigate();
   const [tab, setTab] = useState<TabId>(TABS.find((it) => it === props.part) ?? 'rows');
+  const [make, setMake] = useState<MadeKind>('pairs');
   const [rejected, setRejected] = useState(false);
   const [asking, setAsking] = useState<'freeze' | 'delete' | null>(null);
   const [twin, setTwin] = useState<Version | null>(null);
@@ -176,6 +181,7 @@ function Details(props: {
         }}
         tabs={[
           { id: 'rows', label: 'Rows', note: formatNumber(version.row_count) },
+          { id: 'mix', label: 'Categories' },
           { id: 'make', label: 'Make rows' },
           { id: 'files', label: 'Import and export' },
           { id: 'check', label: 'Checks' },
@@ -196,7 +202,24 @@ function Details(props: {
             onChanged={reload}
           />
         )}
-        {tab === 'make' && <MakeTab details={details} onChanged={reload} />}
+        {tab === 'mix' && (
+          <MixTab
+            details={details}
+            onChanged={reload}
+            onMake={(kind) => {
+              setMake(kind);
+              setTab('make');
+            }}
+          />
+        )}
+        {tab === 'make' && (
+          <MakeTab
+            details={details}
+            first={make}
+            onChanged={reload}
+            onShowMix={() => setTab('mix')}
+          />
+        )}
         {tab === 'files' && <FilesTab details={details} onChanged={reload} />}
         {tab === 'check' && (
           <CheckTab details={details} onChanged={reload} onShowRejected={showRejected} />

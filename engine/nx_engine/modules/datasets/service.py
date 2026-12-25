@@ -47,6 +47,7 @@ from nx_engine.contracts.datasets import (
     RowNotFoundError,
     RowNotValidError,
     RowOrigin,
+    RowPurpose,
     Split,
     SupportCounts,
     TeacherRecord,
@@ -88,12 +89,16 @@ from nx_engine.modules.datasets.comparisons import Comparisons
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.documents import Documents
 from nx_engine.modules.datasets.export import EXPORTED, FILE_KINDS, JSON_LINES, write
+from nx_engine.modules.datasets.fill import MadeUp, Unanswered
 from nx_engine.modules.datasets.imports import Imports, ImportSettings, StoredFile
 from nx_engine.modules.datasets.lines import DatasetsOfALine
+from nx_engine.modules.datasets.lookup import Lookup
+from nx_engine.modules.datasets.mix import MixService, percent, share
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
     ImportNoteRecord,
     ImportRecord,
+    MadeUpInTestRecord,
     MemberRecord,
     OverlapCheckRecord,
     PassageRow,
@@ -103,6 +108,7 @@ from nx_engine.modules.datasets.models import (
     ReviewSampleRecord,
     RowPassage,
     RowRecord,
+    SearchRecord,
     SketchRecord,
     SplitRecord,
     SupportLabelRecord,
@@ -115,6 +121,7 @@ from nx_engine.modules.datasets.models import (
 from nx_engine.modules.datasets.overlap_service import NEXT_STEP, OverlapService
 from nx_engine.modules.datasets.pairs import Pairs
 from nx_engine.modules.datasets.preferences import Preferences
+from nx_engine.modules.datasets.refusals import Refusals
 from nx_engine.modules.datasets.review import Reviews
 from nx_engine.modules.datasets.runs import ACTIVE as RUN_ACTIVE
 from nx_engine.modules.datasets.runs import RunKind, Runs
@@ -145,6 +152,8 @@ class LeftOutReason(StrEnum):
     """A reviewer rejected it (DAT-7)."""
     NOT_BETTER = "not_better"
     """The better answer of a pair is not better than the worse one (DAT-2)."""
+    ANSWERED = "answered"
+    """A document has the answer to a question that should have none there (DAT-5)."""
     PROMPT_LIMIT = "prompt_limit"
     """The same prompt has enough pairs without this one (DAT-2)."""
 
@@ -164,6 +173,7 @@ class RowFilter:
     check: CheckResult | None = None
     review: ReviewState | None = None
     synthetic: bool | None = None
+    purpose: RowPurpose | None = None
     # Only rows whose document was deleted, excluded or changed since they were made.
     flagged: bool = False
     # True for rows that are left out, False for rows that are in.
@@ -251,7 +261,12 @@ class DatasetsService:
         self.comparisons = Comparisons(self)
         self.trails = Trails(self)
         self.runs = Runs(self, llm)
+        self.mixes = MixService(self)
         self.pairs = Pairs(self)
+        self.made_up = MadeUp(self)
+        self.unanswered = Unanswered(self)
+        self.lookup = Lookup(self)
+        self.refusals = Refusals(self)
         self.support = Support(self)
         self.reviews = Reviews(self)
         self.imports = Imports(self)
@@ -261,6 +276,9 @@ class DatasetsService:
         self.runs.register(RunKind.PAIRS, self.pairs)
         self.runs.register(RunKind.SUPPORT, self.support)
         self.runs.register(RunKind.WORSE, self.worse)
+        self.runs.register(RunKind.MADE_UP, self.made_up)
+        self.runs.register(RunKind.UNANSWERED, self.unanswered)
+        self.runs.register(RunKind.REFUSALS, self.refusals)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
         # Large drafts whose check was asked for and has not begun.
@@ -359,21 +377,33 @@ class DatasetsService:
         categories: dict[str, int] = {}
         kinds: set[str] = set()
         teacher_keys: set[int] = set()
-        rows = synthetic = 0
+        rows = synthetic = made_up_in_test = 0
         checks: dict[str, int] = {}
-        for split, category, kind, made_up, teacher_key, check, count in session.execute(
-            select(m.split, r.category, r.kind, r.synthetic, r.teacher_key, m.check, func.count())
+        purposes: dict[str, int] = {}
+        kind_of_row = (
+            m.split,
+            r.category,
+            r.kind,
+            r.synthetic,
+            r.teacher_key,
+            m.check,
+            r.purpose,
+        )
+        for split, category, kind, made_up, teacher_key, check, purpose, count in session.execute(
+            select(*kind_of_row, func.count())
             .join(r, r.rev == m.rev)
             .where(m.version_key == version.key, m.left_out.is_(None))
-            .group_by(m.split, r.category, r.kind, r.synthetic, r.teacher_key, m.check)
+            .group_by(*kind_of_row)
         ):
             rows += count
+            purposes[purpose] = purposes.get(purpose, 0) + count
             checks[check] = checks.get(check, 0) + count
             splits[split] = splits.get(split, 0) + count
             if category is not None:
                 categories[category] = categories.get(category, 0) + count
             kinds.add(kind)
             synthetic += count if made_up else 0
+            made_up_in_test += count if made_up and split == Split.TEST.value else 0
             if teacher_key is not None:
                 teacher_keys.add(teacher_key)
         if RowKind.PREFERENCE.value in kinds:
@@ -392,6 +422,8 @@ class DatasetsService:
             "rows_by_check": dict(sorted(checks.items())),
             "kinds": sorted(kinds),
             "synthetic_count": synthetic,
+            "synthetic_in_test": made_up_in_test,
+            "rows_by_purpose": dict(sorted(purposes.items())),
             "teachers": [
                 {name: getattr(t, name) for name in TeacherRecord.__slots__} for t in teachers
             ],
@@ -403,6 +435,7 @@ class DatasetsService:
         self, session: Session, version: VersionRecord, dataset: DatasetRecord
     ) -> DatasetVersion:
         counted = self._count(session, version)
+        allowed = self.mixes.allowed(session, version.key)
         return DatasetVersion(
             id=version.id,
             dataset_id=dataset.id,
@@ -422,6 +455,12 @@ class DatasetsService:
             rows_by_check={CheckResult(k): v for k, v in counted["rows_by_check"].items()},
             rows_by_category=counted["rows_by_category"],
             synthetic_count=counted["synthetic_count"],
+            # A version from before E11.5 was frozen without these two.
+            synthetic_in_test=counted.get("synthetic_in_test", 0),
+            synthetic_in_test_reason=None if allowed is None else allowed.reason,
+            rows_by_purpose={
+                RowPurpose(k): v for k, v in counted.get("rows_by_purpose", {}).items()
+            },
             teachers=tuple(TeacherRecord(**t) for t in counted["teachers"]),
             accepted_overlaps=self.overlaps.kept_reasons(session, version.key),
         )
@@ -592,10 +631,24 @@ class DatasetsService:
             found.append(
                 Blocker(
                     code="datasets.not_checked",
-                    detail=f"{rows} not checked against the passages they cite.",
+                    detail=f"{rows} not checked against the documents.",
                     next_step="Run the check on “Checks”.",
                 )
             )
+        if open_ones := self.lookup.unconfirmed(session, version):
+            rows = "1 question is" if open_ones == 1 else f"{open_ones:,} questions are"
+            found.append(
+                Blocker(
+                    code="datasets.not_confirmed",
+                    detail=f"{rows} marked as not in the documents, and neither a judge nor a "
+                    "person has confirmed it.",
+                    next_step="Check them with a judge on “Checks”, or accept them on “Review”.",
+                )
+            )
+        found += [
+            Blocker(code=code, detail=detail, next_step=next_step)
+            for code, detail, next_step in self.mixes.problems(session, version)
+        ]
         last = session.get(OverlapCheckRecord, version.key)
         if last is not None and (
             count := self.overlaps.open_count(session, version.key, last.found)
@@ -634,6 +687,7 @@ class DatasetsService:
         stop at any moment leaves a draft.
         """
         self.overlaps.check(version_id)
+        self.lookup.forget_old(version_id)
         with self.reading() as session:
             version, dataset = self.find_draft(session, version_id)
             blockers = self.blockers(session, version)
@@ -861,6 +915,9 @@ class DatasetsService:
                 delete(ReviewSampleRecord).where(ReviewSampleRecord.version_key == version_key)
             )
             session.execute(
+                delete(MadeUpInTestRecord).where(MadeUpInTestRecord.version_key == version_key)
+            )
+            session.execute(
                 delete(m).where(m.version_key == version_key, m.position <= found[-1].position)
             )
             candidates = {f.rev for f in found}
@@ -883,6 +940,7 @@ class DatasetsService:
                     SupportRecord,
                     SupportLabelRecord,
                     PreferenceRecord,
+                    SearchRecord,
                 ):
                     session.execute(delete(table).where(table.rev.in_(revs)))
                 session.execute(delete(RowRecord).where(RowRecord.rev.in_(revs)))
@@ -952,6 +1010,7 @@ class DatasetsService:
             (r.category, wanted.category),
             (m.check, wanted.check),
             (m.review, wanted.review),
+            (r.purpose, wanted.purpose),
         ):
             if value is not None:
                 query = query.where(column == str(value))
@@ -1045,8 +1104,10 @@ class DatasetsService:
         rows: Sequence[NewRow],
         import_key: int | None = None,
         written_at: datetime | None = None,
-    ) -> None:
-        """Add checked rows to a draft in the given session. Call `after_change` at the end."""
+    ) -> list[tuple[int, NewRow]]:
+        """Add checked rows to a draft in the given session. Call `after_change` at the end.
+
+        Returns the rows with their `rev`."""
         written = store.write_rows(
             session, rows, now=self.now(), import_key=import_key, written_at=written_at
         )
@@ -1055,6 +1116,7 @@ class DatasetsService:
         store.write_reasons(session, numbered)
         self.preferences.leave_out_same(session, version_key, numbered)
         store.touch(session, version_key)
+        return numbered
 
     def after_change(self, version_id: str) -> None:
         """Limit the pairs of a prompt, give new rows a side, and look for overlap (DAT-8, DAT-9).
@@ -1274,6 +1336,7 @@ class DatasetsService:
             .values(rev=rev, **({} if same_text else store.FRESH))
         )
         store.write_reasons(session, [(rev, changed)])
+        self.lookup.copy(session, found.rev, rev, same_text=same_text)
         if not same_text and found.left_out in BY_CHECK:
             # The new text deserves a new check.
             session.execute(
@@ -1319,6 +1382,7 @@ class DatasetsService:
                     for was, values in (
                         (LeftOutReason.NOT_SUPPORTED, {"kept": True}),
                         (LeftOutReason.NOT_BETTER, {"kept": True}),
+                        (LeftOutReason.ANSWERED, {"kept": True}),
                         (LeftOutReason.PROMPT_LIMIT, {"kept": True}),
                         # It waits for another decision.
                         (LeftOutReason.REJECTED, {"review": "unreviewed", "review_key": None}),
@@ -1465,6 +1529,9 @@ class DatasetsService:
                 before = self.get_version(version.parent_version_id)
         name = f"“{version.dataset_name}”, version {version.number}"
         kept = len(version.accepted_overlaps)
+        with self.reading() as session:
+            plan = self.mixes.plan(session, self.find(session, version.id)[0])
+        most_made_up = plan.settings.most_made_up
         flagged = self.documents.of_version(version.id).row_count
         return GateRequest(
             kind=GateKind.DATASET,
@@ -1512,7 +1579,20 @@ class DatasetsService:
                     value=str(flagged),
                     is_ok=flagged == 0,
                 ),
-                GateEvidence(label="Made-up rows", value=f"{version.synthetic_count:,}"),
+                GateEvidence(
+                    label="Made-up rows",
+                    value=f"{version.synthetic_count:,} "
+                    f"({percent(version.synthetic_count, version.row_count)})",
+                    is_ok=share(version.synthetic_count, version.row_count) <= most_made_up,
+                ),
+                GateEvidence(
+                    label="Made-up rows in the test data",
+                    value="0"
+                    if not version.synthetic_in_test
+                    else f"{version.synthetic_in_test:,}, allowed because: "
+                    f"{version.synthetic_in_test_reason}",
+                    is_ok=not version.synthetic_in_test,
+                ),
                 GateEvidence(
                     label="Teacher models",
                     value=", ".join(sorted({t.model_id for t in version.teachers})) or "none",
@@ -1530,17 +1610,21 @@ class DatasetsService:
         hidden = self.hidden_rows()
         kind = FILE_KINDS.get(format, JSON_LINES)
         blind = 0
+        made_up: dict[str, list[int]] = {}
         files = []
         for split in Split if splits is None else splits:
             count = 0
+            name = f"{split.value}.{kind.ending}"
 
-            def shown(split: Split = split) -> Iterator[DatasetRow]:
+            def shown(split: Split = split, name: str = name) -> Iterator[DatasetRow]:
                 nonlocal count, blind
                 for row in self.iter_rows(version_id, split=split):
                     if row.row_id in hidden:
                         blind += 1
                     else:
                         count += 1
+                        if row.synthetic:
+                            made_up.setdefault(name, []).append(count)
                         yield row
 
             if not version.rows_by_split.get(split, 0):
@@ -1555,7 +1639,7 @@ class DatasetsService:
             files.append(
                 ExportFile(
                     split=split,
-                    name=f"{split.value}.{kind.ending}",
+                    name=name,
                     media_type=kind.media_type,
                     digest=digest,
                     size=size,
@@ -1596,6 +1680,12 @@ class DatasetsService:
                 "row_count": version.row_count,
                 "blind_rows_left_out": blind,
                 "synthetic_count": version.synthetic_count,
+                # Most formats for training have no field for this mark.
+                "synthetic_rows": {name: numbers for name, numbers in made_up.items()},
+                "synthetic_rows_note": "Numbers of the made-up rows in each file, counted from 1 "
+                "without a header.",
+                "synthetic_in_test": version.synthetic_in_test,
+                "synthetic_in_test_reason": version.synthetic_in_test_reason,
                 "teachers": [asdict(t) for t in version.teachers],
                 "kept_overlap_reasons": list(version.accepted_overlaps),
                 "sources": self._origins(version_id),

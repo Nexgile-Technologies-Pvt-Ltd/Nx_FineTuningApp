@@ -117,15 +117,17 @@ class SplitService:
         clusters: dict[str, str] = {}
         for part in batched(ids, store.BATCH):
             clusters |= self._datasets.curation.get_duplicate_clusters(part)
+        allowed = self._datasets.mixes.allowed(session, version.key) is not None
         items = [
             Item(
                 key=rev,
                 ties=tuple(documents.get(rev, ())),
                 category=category,
                 side=Split(side) if placed and keep else None,
+                made_up=made_up and not allowed,
             )
-            for rev, side, placed, category in session.execute(
-                select(m.rev, m.split, m.placed, r.category)
+            for rev, side, placed, category, made_up in session.execute(
+                select(m.rev, m.split, m.placed, r.category, r.synthetic)
                 .join(r, r.rev == m.rev)
                 .where(*here)
                 .order_by(m.position)
@@ -161,6 +163,13 @@ class SplitService:
             raise SplitNotPossibleError(
                 f"{start}. They have to stay on one side, so a fair split is not possible.",
                 next_step="Add documents from other sources, then split again.",
+            )
+        if made.only_made_up and not made.too_few:
+            raise SplitNotPossibleError(
+                "Every document has made-up rows, and made-up rows may not be in the test data, so "
+                "there is nothing to test with.",
+                next_step="Add documents, or take the made-up rows of some documents out. You can "
+                "also allow made-up rows in the test data on “Categories”, with a reason.",
             )
         if made.too_few:
             count = "one group" if len(made.groups) == 1 else f"{len(made.groups)} groups"

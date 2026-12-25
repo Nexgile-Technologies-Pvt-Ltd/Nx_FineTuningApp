@@ -2,61 +2,29 @@
 import { unwrap } from '@nexgile/api-client';
 import {
   announce,
-  Button,
   CheckboxField,
   EmptyState,
-  ErrorState,
   Load,
-  Notice,
   NumberField,
   parseNumber,
   plural,
   useRequest,
 } from '@nexgile/ui';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { engine } from '../../app/engine';
 import {
   type PairSettings,
   type PassageGroup,
   type Preview,
   type QuestionKind,
-  useAction,
+  useReloadOn,
   type Version,
 } from './api';
 import { Estimate } from './Estimate';
-import { messageText, QUESTION_KINDS } from './labels';
+import { QUESTION_KINDS } from './labels';
 import { type ChosenModel, ModelField } from './ModelField';
-
-function PreviewPassages({ preview }: { preview: Preview }) {
-  return (
-    <ol className="ds-trail" aria-label="Passages of the preview">
-      {preview.passages.map((passage) => (
-        <li key={passage.chunk_id} className="nx-stack">
-          <strong>{[passage.document_name, passage.heading].filter(Boolean).join(', ')}</strong>
-          <blockquote>
-            <p className="ds-text" dir="auto">
-              {passage.text}
-            </p>
-          </blockquote>
-          {passage.failure && <Notice tone="bad">{passage.failure}</Notice>}
-          {!passage.failure && passage.pairs.length === 0 && (
-            <p>No question. The passage holds too little for one, and that is fine.</p>
-          )}
-          {passage.pairs.length > 0 && (
-            <dl className="ds-pairs">
-              {passage.pairs.map((messages) => (
-                <div key={messages.map(messageText).join('\n')}>
-                  <dt dir="auto">{messages[0] && messageText(messages[0])}</dt>
-                  <dd dir="auto">{messages[1] && messageText(messages[1])}</dd>
-                </div>
-              ))}
-            </dl>
-          )}
-        </li>
-      ))}
-    </ol>
-  );
-}
+import { PreviewPassages } from './PreviewPassages';
+import { TryAndStart } from './TryAndStart';
 
 const KINDS = Object.keys(QUESTION_KINDS) as QuestionKind[];
 const NO_CATEGORY = '';
@@ -73,7 +41,6 @@ function Settings(props: {
   const [categories, setCategories] = useState<ReadonlySet<string>>(new Set());
   const [skipUsed, setSkipUsed] = useState(true);
   const [preview, setPreview] = useState<Preview | null>(null);
-  const action = useAction();
 
   const count = parseNumber(perPassage);
   const countError =
@@ -170,50 +137,32 @@ function Settings(props: {
         checked={skipUsed}
         onChange={change(setSkipUsed)}
       />
-      {action.problem && <ErrorState problem={action.problem} compact />}
-      <div className="nx-row">
-        <Button
-          busy={action.busy}
-          blockedReason={wrong}
-          onClick={() =>
-            void action.run(async () => {
-              setPreview(
-                await unwrap(
-                  engine.POST('/api/v1/datasets/versions/{version_id}/pairs/preview', {
-                    ...path,
-                    body: body(),
-                  }),
-                ),
-              );
-              announce('The preview is ready.');
-            })
-          }
-        >
-          Try five passages
-        </Button>
-        <Button
-          variant="primary"
-          busy={action.busy}
-          blockedReason={wrong ?? (preview ? null : 'Try five passages first, to see the cost.')}
-          onClick={() =>
-            void action.run(async () => {
-              await unwrap(
-                engine.POST('/api/v1/datasets/versions/{version_id}/pairs', {
-                  ...path,
-                  body: body(),
-                }),
-              );
-              setPreview(null);
-              announce('The run has started.');
-              onStarted();
-            })
-          }
-        >
-          {preview
+      <TryAndStart
+        wrong={wrong}
+        tryLabel="Try five passages"
+        tryIt={() =>
+          unwrap(
+            engine.POST('/api/v1/datasets/versions/{version_id}/pairs/preview', {
+              ...path,
+              body: body(),
+            }),
+          )
+        }
+        startLabel={
+          preview
             ? `Write rows for ${plural(preview.estimate.steps, 'passage', 'passages')}`
-            : 'Write rows'}
-        </Button>
-      </div>
+            : 'Write rows'
+        }
+        start={async () => {
+          await unwrap(
+            engine.POST('/api/v1/datasets/versions/{version_id}/pairs', { ...path, body: body() }),
+          );
+          announce('The run has started.');
+          onStarted();
+        }}
+        tried={preview !== null}
+        onTried={setPreview}
+      />
       {preview && (
         <section className="nx-stack" aria-label="Preview">
           <Estimate
@@ -239,14 +188,7 @@ export function PairsForm({ version, onStarted }: { version: Version; onStarted:
       ),
     [version.id],
   );
-  const reload = groups.status === 'ready' ? groups.reload : null;
-  const rows = useRef(version.row_count);
-  useEffect(() => {
-    // After a run, count again without closing the form.
-    if (rows.current === version.row_count) return;
-    rows.current = version.row_count;
-    reload?.();
-  }, [version.row_count, reload]);
+  useReloadOn(groups, version.row_count);
   return (
     <Load
       state={groups}

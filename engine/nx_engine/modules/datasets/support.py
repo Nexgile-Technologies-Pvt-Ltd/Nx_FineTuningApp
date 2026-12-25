@@ -14,6 +14,7 @@ result says that a passage supports the answer. It never says that the passage i
 | Not asked | something else | review |
 | Not asked | nothing | unsure |
 
+A question whose answer should be in no document is looked for in all of them, see `lookup.py`.
 A preference row passes when its better answer is right and its worse answer is wrong. See
 `decide_pair` for all other cases (DAT-2).
 """
@@ -49,6 +50,7 @@ from nx_engine.modules.datasets import prompts, store
 from nx_engine.modules.datasets.answers import only_adds, text_of, why_same
 from nx_engine.modules.datasets.codec import mended
 from nx_engine.modules.datasets.facts import FactKind, FactState, Finding, check_facts
+from nx_engine.modules.datasets.lookup import Found, SearchDetails, decide_answered
 from nx_engine.modules.datasets.models import (
     MemberRecord,
     RowPassage,
@@ -57,7 +59,7 @@ from nx_engine.modules.datasets.models import (
     SupportRecord,
     TeacherRow,
 )
-from nx_engine.modules.datasets.prompts import Difference, Rightness, Verdict
+from nx_engine.modules.datasets.prompts import Answered, Difference, Rightness, Verdict
 from nx_engine.modules.datasets.runs import (
     Job,
     Outcome,
@@ -75,8 +77,9 @@ if TYPE_CHECKING:
 
 REJECTED = "not_supported"
 NOT_BETTER = "not_better"
+ANSWERED = "answered"
 # Why a check leaves a row out.
-BY_CHECK = (REJECTED, NOT_BETTER)
+BY_CHECK = (REJECTED, NOT_BETTER, ANSWERED)
 # How many rows a person judges to measure the check (proposed).
 SAMPLE = 30
 MAX_OUTPUT = 600
@@ -109,6 +112,8 @@ class SupportDetails:
     # The judge also wrote the row, so it checked its own work.
     own_work: bool
     checked_at: datetime
+    # For a question whose answer should be in no document.
+    looked: SearchDetails | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -159,6 +164,8 @@ class _Asked:
     is_pair: bool = False
     # The judge got the worse answer as answer A.
     worse_first: bool = False
+    # Where the answer to a question was looked for that no document should answer.
+    looked: Found | None = None
 
 
 def question_of(row: DatasetRow) -> str:
@@ -345,10 +352,10 @@ class Support:
                 .order_by(m.position)
             )
             if settings.model_id is None:
-                query = query.where(self._has_passage())
+                query = query.where(self._can_be_checked())
             else:
                 # A judge can compare the two answers of a pair also without a passage.
-                query = query.where(or_(self._has_passage(), r.kind == RowKind.PREFERENCE.value))
+                query = query.where(or_(self._can_be_checked(), r.kind == RowKind.PREFERENCE.value))
             if settings.again:
                 query = query.where(or_(m.left_out.is_(None), m.left_out.in_(BY_CHECK)))
             else:
@@ -414,8 +421,17 @@ class Support:
                 self._edited[version_id] = later
 
     @staticmethod
-    def _has_passage() -> Any:
-        return exists().where(RowPassage.rev == MemberRecord.rev)
+    def _can_be_checked() -> Any:
+        """The row cites a passage, or it says that no passage has the answer."""
+        return or_(
+            exists().where(RowPassage.rev == MemberRecord.rev),
+            exists()
+            .where(
+                RowRecord.rev == MemberRecord.rev,
+                RowRecord.purpose == RowPurpose.NOT_IN_DOCUMENTS.value,
+            )
+            .correlate(MemberRecord),
+        )
 
     def waiting(self, session: Session, version_key: int) -> int:
         """Rows that need a result before the version can be frozen."""
@@ -426,7 +442,7 @@ class Support:
                     m.version_key == version_key,
                     m.left_out.is_(None),
                     m.check == CheckResult.NOT_CHECKED.value,
-                    self._has_passage(),
+                    self._can_be_checked(),
                 )
             )
             or 0
@@ -457,7 +473,7 @@ class Support:
                     m.left_out.is_(None),
                     m.check == CheckResult.NOT_CHECKED.value,
                     RowRecord.kind == RowKind.PREFERENCE.value,
-                    ~self._has_passage(),
+                    ~self._can_be_checked(),
                 )
             )
             return SupportStatus(
@@ -490,6 +506,7 @@ class Support:
             own_work=judge is not None
             and any(teacher.model_id == judge.model_id for teacher in models_of(row)),
             checked_at=found.checked_at,
+            looked=self._datasets.lookup.details(session, found.rev),
         )
 
     # The labelled sample
@@ -533,6 +550,7 @@ class Support:
                     m.version_key == key,
                     # The result for a pair says more than whether a passage supports an answer.
                     r.kind == RowKind.CHAT.value,
+                    r.purpose == RowPurpose.ANSWER.value,
                     m.check != CheckResult.NOT_CHECKED.value,
                     or_(m.left_out.is_(None), m.left_out == REJECTED),
                     ~exists().where(SupportLabelRecord.rev == m.rev),
@@ -615,7 +633,12 @@ class Support:
             ).all()
             rows = {row.row_id: row for row in store.load(session, found)}
             revs = {f.row_id: f.rev for f in found}
-        texts = self.texts(rows.values())
+            ready = {
+                row.row_id: self._look(session, job, settings, revs[row.row_id], row)
+                for row in rows.values()
+                if row.purpose is RowPurpose.NOT_IN_DOCUMENTS
+            }
+        texts = self.texts(row for row in rows.values() if row.row_id not in ready)
         context = CallContext(
             project_id=job.project_id,
             line_id=job.line_id,
@@ -627,6 +650,11 @@ class Support:
             row = rows.get(step.target)
             if row is None:
                 out.append(Outcome(failure="The row is not in this version any more."))
+                continue
+            if row.row_id in ready:
+                out.append(
+                    self._ask_answered(job, step, settings, row, *ready[row.row_id], context)
+                )
                 continue
             known = [(c.chunk_id, texts[c.chunk_id]) for c in row.citations]
             passages = tuple((name, text) for name, text in known if text is not None)
@@ -664,6 +692,54 @@ class Support:
                     )
                 )
         return out
+
+    def _look(
+        self, session: Session, job: Job, settings: SupportSettings, rev: int, row: DatasetRow
+    ) -> tuple[_Asked, tuple[CheckResult, str] | None]:
+        """Look for the answer in all documents. When the closest passages and the judge are the
+        same as the last time, the last result still counts, and nobody is asked again."""
+        lookup = self._datasets.lookup
+        own = [citation.chunk_id for citation in row.citations]
+        found = lookup.closest(session, job, rev, question_of(row), own)
+        asked = _Asked(rev=rev, findings=(), passages=found.closest, looked=found)
+        if settings.model_id is None or settings.again or not lookup.is_known(session, rev, found):
+            return asked, None
+        last = session.execute(
+            select(SupportRecord.result, SupportRecord.reason)
+            .join(TeacherRow, TeacherRow.key == SupportRecord.judge_key)
+            .where(SupportRecord.rev == rev, TeacherRow.model_id == settings.model_id)
+            .order_by(SupportRecord.key.desc())
+            .limit(1)
+        ).one_or_none()
+        return asked, None if last is None else (CheckResult(last.result), last.reason)
+
+    def _ask_answered(
+        self,
+        job: Job,
+        step: Step,
+        settings: SupportSettings,
+        row: DatasetRow,
+        asked: _Asked,
+        last: tuple[CheckResult, str] | None,
+        context: CallContext,
+    ) -> GenerateRequest | Outcome:
+        if last is not None:
+            return self._outcome(job, step, asked, *last)
+        if not asked.passages:
+            words = "The project has no passage to look in."
+            return self._outcome(job, step, asked, CheckResult.UNSURE, words)
+        if settings.model_id is None:
+            return self._outcome(job, step, asked, *decide_answered(None))
+        self._asked[job.run_id, step.position] = asked
+        return GenerateRequest(
+            model_id=settings.model_id,
+            messages=prompts.answered_check_messages(
+                question_of(row), [text for _, text in asked.passages]
+            ),
+            context=replace(context, prompt_version=prompts.ANSWERED_CHECK_VERSION),
+            max_output_tokens=MAX_OUTPUT,
+            response_schema=prompts.answered_check_schema(),
+        )
 
     def _ask_pair(
         self,
@@ -708,7 +784,11 @@ class Support:
         sentence = said["sentence"].strip()
         where = find_sentence(sentence, asked.passages)
         harmful = False
-        if asked.is_pair:
+        if asked.looked is not None:
+            check, reason = decide_answered(
+                Answered(said["verdict"]), said["reason"].strip(), has_sentence=where is not None
+            )
+        elif asked.is_pair:
             pair = read_pair(said, worse_first=asked.worse_first)
             harmful = pair.worse_harmful
             check, reason = decide_pair(
@@ -783,10 +863,14 @@ class Support:
                 harmful=harmful,
             )
             session.add(record)
+            if asked.looked is not None:
+                self._datasets.lookup.write(session, asked.rev, asked.looked)
             session.flush()
             left_out = None if place.left_out in BY_CHECK else place.left_out
             if result is CheckResult.FAILED and left_out is None and not place.kept:
-                left_out = NOT_BETTER if asked.is_pair else REJECTED
+                left_out = REJECTED if not asked.is_pair else NOT_BETTER
+                if asked.looked is not None:
+                    left_out = ANSWERED
             session.execute(
                 update(m)
                 .where(m.version_key == job.version_key, m.position == place.position)
@@ -800,5 +884,6 @@ class Support:
     def finish(self, job: Job) -> None:
         for key in [key for key in self._asked if key[0] == job.run_id]:
             del self._asked[key]
+        self._datasets.lookup.close(job.run_id)
         # Rows that were left out or put back can change the split and the overlap.
         self._datasets.after_change(job.version_id)
