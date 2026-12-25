@@ -45,7 +45,7 @@ jobs:
           enable-cache: true
       - name: What makes the RPM
         if: runner.os == 'Linux'
-        run: sudo apt-get install --yes --no-install-recommends rpm
+        run: sudo apt-get update --quiet && sudo apt-get install --yes --no-install-recommends rpm
       - run: uv run nx setup --ci
       - run: uv run python apps/desktop/build/package.py
       - name: Install, use and remove it (scenario 12)
@@ -94,6 +94,7 @@ jobs:
       - name: A sandbox and a screen for the window
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update --quiet
           sudo apt-get install --yes --no-install-recommends xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
