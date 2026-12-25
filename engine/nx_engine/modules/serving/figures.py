@@ -54,6 +54,7 @@ class _Use:
     requests: int
     errors: int
     cancelled: int
+    refused: int
 
 
 class Figures:
@@ -263,6 +264,7 @@ class Figures:
             requests=sum(use.requests for use in by_agent.values()),
             errors=sum(use.errors for use in by_agent.values()),
             cancelled=sum(use.cancelled for use in by_agent.values()),
+            refused=sum(use.refused for use in by_agent.values()),
             first_token=percentiles(first),
             total=percentiles(total),
             output_tokens_per_second=None if written is None else written / seconds,
@@ -311,6 +313,7 @@ def _use(
             requests=found.total(),
             errors=found[RequestOutcome.ERROR.value],
             cancelled=found[RequestOutcome.CANCELLED.value],
+            refused=found[RequestOutcome.REFUSED.value],
         )
         for agent, found in counts.items()
     }

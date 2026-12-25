@@ -74,6 +74,9 @@ class RequestOutcome(StrEnum):
     ERROR = "error"
     CANCELLED = "cancelled"
     """The caller hung up. Counted apart from errors."""
+    REFUSED = "refused"
+    """The model server did not accept the request itself: a wrong field, too long, or stopped by
+    a guardrail. This says nothing against the version, so it is no error of it."""
 
 
 class ServingError(Exception):
@@ -317,7 +320,7 @@ class ServingStats:
     since: datetime
     until: datetime
     requests: int
-    """All of them, also errors and cancelled ones."""
+    """All of them, also errors, cancelled and refused ones."""
     errors: int
     cancelled: int
     first_token: Percentiles | None
@@ -338,6 +341,8 @@ class ServingStats:
     is not the model's. None when no complete answer was checked."""
     guardrails_total: Percentiles | None = None
     """The same for `total`."""
+    refused: int = 0
+    """See `RequestOutcome.REFUSED`."""
 
 
 @runtime_checkable

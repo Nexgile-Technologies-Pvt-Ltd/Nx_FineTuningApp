@@ -220,6 +220,7 @@ class FakeServing:
         found = [r for r in self.requests if r.endpoint_id in ids and since <= r.at < until]
         good = [r for r in found if r.outcome is RequestOutcome.OK]
         errors = [r for r in found if r.outcome is RequestOutcome.ERROR]
+        refused = [r for r in found if r.outcome is RequestOutcome.REFUSED]
         by_agent = Counter(r.agent for r in found)
         tokens = [r.output_tokens for r in found if r.output_tokens is not None]
         seconds = max((until - since).total_seconds(), 1e-9)
@@ -229,7 +230,8 @@ class FakeServing:
             until=until,
             requests=len(found),
             errors=len(errors),
-            cancelled=len(found) - len(good) - len(errors),
+            cancelled=len(found) - len(good) - len(errors) - len(refused),
+            refused=len(refused),
             first_token=_percentiles(
                 [r.first_token_ms for r in good if r.first_token_ms is not None]
             ),

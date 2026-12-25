@@ -169,15 +169,17 @@ def test_no_traffic_is_not_zero_milliseconds(book: Book) -> None:
 
 def test_errors_and_cancelled_requests_are_apart(book: Book) -> None:
     server = book.server()
-    for outcome, agent in ((OK, "a"), (OK, "b"), (ERROR, "a"), (CANCELLED, "a"), (OK, None)):
+    refused = (RequestOutcome.REFUSED, "a")
+    others = ((ERROR, "a"), (CANCELLED, "a"), (OK, None))
+    for outcome, agent in ((OK, "a"), (OK, "b"), refused, *others):
         ms = 200.0 if outcome is OK else 99_999.0
         book.request(server, ms, outcome=outcome, agent=agent)
     stats = book.figures.stats("v1", FROM, FROM + HOUR)
-    assert (stats.requests, stats.errors, stats.cancelled) == (5, 1, 1)
+    assert (stats.requests, stats.errors, stats.cancelled, stats.refused) == (6, 1, 1, 1)
     # A request that broke off says nothing about how long an answer takes.
     assert stats.total and (stats.total.p95_ms, stats.total.requests) == (200, 3)
     found = [(use.agent, use.requests, use.errors, use.cancelled) for use in stats.agents]
-    assert found == [("a", 3, 1, 1), (None, 1, 0, 0), ("b", 1, 0, 0)]
+    assert found == [("a", 4, 1, 1), (None, 1, 0, 0), ("b", 1, 0, 0)]
 
 
 def test_one_slow_request_in_a_small_sample(book: Book) -> None:
