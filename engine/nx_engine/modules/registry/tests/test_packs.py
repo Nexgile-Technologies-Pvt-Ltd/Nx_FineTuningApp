@@ -36,11 +36,11 @@ from nx_engine.modules.registry.models import DecisionRow, PackRow
 from nx_engine.modules.registry.packs import (
     CHECK_PAGE,
     MAX_CHARTS,
+    EvidenceState,
     NewChart,
     Pack,
     PackDamagedError,
     PackNotFoundError,
-    PackState,
     check_archive,
 )
 from nx_engine.modules.registry.signing import SigningKeyMissingError
@@ -49,8 +49,8 @@ from .gate_suite import Clock
 from .support import World
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 20
-SAMPLE_PACK = Path(__file__).with_name("sample-evidence.zip")
-"""The pack of ``new_version`` below, with made-up data. The test of the check page in the desktop
+SAMPLE_PACK = Path(__file__).with_name("sample-evidence.zip.txt")
+"""The pack of ``new_version`` below, with made-up data, in base64. The test of the check page in the desktop
 app reads it too."""
 
 
@@ -131,7 +131,7 @@ def test_a_release_makes_one_signed_pack(world: World, version: Version) -> None
     pack = the_pack(world, version)
     assert (pack.decision_id, pack.state, pack.missing) == (
         decision.id,
-        PackState.OK,
+        EvidenceState.OK,
         ("The licence of sample/teacher-model (Sample Provider)",),
     )
     found, page = content(world, pack)
@@ -267,12 +267,12 @@ def test_a_pack_that_changed_on_the_disk_is_not_given_out(world: World, version:
 
     data = world.files.content[pack.digest]
     world.files.content[pack.digest] = data[:100] + b"\0" + data[101:]
-    assert the_pack(world, version).state is PackState.CHANGED
+    assert the_pack(world, version).state is EvidenceState.CHANGED
     with pytest.raises(PackDamagedError, match="was changed"):
         world.service.packs.read(pack.id)
 
     world.files.lost.add(pack.digest)
-    assert the_pack(world, version).state is PackState.MISSING
+    assert the_pack(world, version).state is EvidenceState.MISSING
     with pytest.raises(PackDamagedError, match="not there any more"):
         world.service.packs.read(pack.id)
 
@@ -284,16 +284,17 @@ def test_an_old_pack_is_checked_with_the_key_of_its_time(world: World, version: 
     new_key = world.service.signer.create_key(reason="The old one was lost.")
 
     assert new_key.id != old.key_id
-    assert the_pack(world, version).state is PackState.OK
+    assert the_pack(world, version).state is EvidenceState.OK
     _, data = world.service.packs.read(old.id)
     signed = check_archive(data)
     assert signed is not None and signed.key_id == old.key_id
 
 
 def test_the_sample_for_the_check_page_is_a_signed_pack() -> None:
-    signed = check_archive(SAMPLE_PACK.read_bytes())
+    data = base64.b64decode(SAMPLE_PACK.read_text(encoding="ascii"))
+    signed = check_archive(data)
     assert signed is not None
-    with zipfile.ZipFile(SAMPLE_PACK) as archive:
+    with zipfile.ZipFile(BytesIO(data)) as archive:
         assert "is made up" in archive.read("evidence.html").decode()
 
 
@@ -437,7 +438,7 @@ def test_a_rollback_adds_a_note_and_leaves_the_pack(world: World, version: Versi
     )
 
     after = the_pack(world, second)
-    assert after.state is PackState.OK
+    assert after.state is EvidenceState.OK
     assert world.service.packs.read(pack.id)[1] == kept
     assert "v2 gave a wrong limit." in after.notes[-1].reason
     assert "The release ended." in after.notes[-1].what
@@ -471,7 +472,7 @@ def chart(chart_id: str = "loss", **changes: str) -> NewChart:
         title="Did the training settle?",
         finding="The loss stopped falling after step 40.",
         png_base64=base64.b64encode(PNG).decode(),
-        table_csv="Step,Loss\r\n1,2.1\r\n40,0.4\r\n",
+        table_csv="# Dataset version: 3\r\nStep,Loss\r\n1,2.1\r\n40,0.4\r\n",
     )
     return replace(new, **changes)
 
@@ -490,6 +491,7 @@ def test_an_attached_chart_is_in_the_next_pack_with_its_table(
     _, page = content(world, the_pack(world, version))
     assert "It settled after step 38." in page
     assert "after step 40" not in page
+    assert "<li>Dataset version: 3</li>" in page
     assert "<td>40</td><td>0.4</td>" in page
     assert base64.b64encode(PNG).decode() in page
     actions = world.security.audit.actions()
@@ -507,6 +509,7 @@ def test_an_attached_chart_is_in_the_next_pack_with_its_table(
         {"png_base64": base64.b64encode(PNG + b"\0" * 3 * 1024 * 1024).decode()},
         {"finding": " "},
         {"table_csv": "x" * (1024 * 1024 + 1)},
+        {"table_csv": "x" * 200_000},
     ],
 )
 def test_a_chart_that_cannot_be_kept(

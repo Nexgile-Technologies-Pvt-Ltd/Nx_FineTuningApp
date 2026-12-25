@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import csv
 import json
 import threading
@@ -39,6 +40,7 @@ from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.training import Scenario
 from nx_engine.modules.registry import service as service_module
+from nx_engine.modules.registry.packs import check_archive
 from nx_engine.modules.registry.service import RegistryService
 from nx_engine.modules.registry.views import trace_csv
 
@@ -511,3 +513,61 @@ def test_each_project_says_which_gates_are_on(client: TestClient, version: Versi
     assert client.put(f"{address}/source", json={"is_on": False}).status_code == 422
     off = client.put(f"{address}/source", json={"is_on": False, "reason": "Only my files."})
     assert (off.json()["is_on"], off.json()["reason"]) == (False, "Only my files.")
+
+
+# Evidence packs
+
+
+EVIDENCE = "/api/v1/registry/evidence"
+
+
+def test_the_evidence_of_a_release_is_saved_and_checked(
+    client: TestClient, version: Version
+) -> None:
+    address = f"{V}/{version.id}/evidence"
+    assert client.get(address).json() == {"packs": [], "charts": []}
+    chart = {
+        "chart_id": "training-loss",
+        "title": "Does it still learn?",
+        "finding": "The loss is at its lowest.",
+        "png_base64": base64.b64encode(b"\x89PNG\r\n\x1a\n sample").decode(),
+        "table_csv": "Step,Loss\r\n1,0.4\r\n",
+    }
+    attached = client.post(f"{V}/{version.id}/charts", json=chart)
+    assert attached.status_code == 201
+    pass_the_gate(version.id)
+
+    body = client.get(address).json()
+    assert [it["title"] for it in body["charts"]] == ["Does it still learn?"]
+    [pack] = body["packs"]
+    assert (pack["state"], pack["notes"]) == ("ok", [])
+    file = client.get(f"{EVIDENCE}/{pack['id']}/file")
+    assert file.headers["content-type"] == "application/zip"
+    assert pack["file_name"] in file.headers["content-disposition"]
+    signed = check_archive(file.content)
+    assert signed is not None and signed.fingerprint == pack["fingerprint"]
+    with zipfile.ZipFile(BytesIO(file.content)) as archive:
+        assert "Does it still learn?" in archive.read("evidence.html").decode()
+
+    none = client.get(f"{EVIDENCE}/{pack['id']}/notes")
+    assert (none.status_code, none.json()["code"]) == (404, "registry.evidence_not_found")
+    decision = f"/api/v1/registry/decisions/{pack['decision_id']}/end"
+    assert client.post(decision, json={"reason": "Wrong limits."}).status_code == 200
+    notes = client.get(f"{EVIDENCE}/{pack['id']}/notes")
+    assert check_archive(notes.content) is not None
+
+    removed = client.delete(f"/api/v1/registry/charts/{attached.json()['id']}")
+    assert removed.status_code == 204
+    assert client.get(address).json()["charts"] == []
+
+
+def test_the_check_page_is_a_file_to_save(client: TestClient) -> None:
+    page = client.get(f"{EVIDENCE}/check-page")
+    assert "check-evidence.html" in page.headers["content-disposition"]
+    assert page.text.startswith("<!doctype html>")
+
+
+def test_a_chart_that_is_no_picture_is_refused(client: TestClient, version: Version) -> None:
+    chart = {"chart_id": "x", "title": "x", "finding": "x", "png_base64": "", "table_csv": ""}
+    refused = client.post(f"{V}/{version.id}/charts", json=chart)
+    assert (refused.status_code, refused.json()["code"]) == (422, "registry.invalid_version")

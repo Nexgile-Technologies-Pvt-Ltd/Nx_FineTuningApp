@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import csv
 import hashlib
 import re
 import zipfile
@@ -36,7 +37,14 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.registry import crypto
 from nx_engine.modules.registry.evidence import CLOCK, ChartPart, Collector
-from nx_engine.modules.registry.evidence_page import evidence_page, facts, page, table, when
+from nx_engine.modules.registry.evidence_page import (
+    evidence_page,
+    facts,
+    page,
+    read_table,
+    table,
+    when,
+)
 from nx_engine.modules.registry.export_texts import folder_name
 from nx_engine.modules.registry.gates import StoreRecord
 from nx_engine.modules.registry.models import (
@@ -113,7 +121,7 @@ def check_archive(data: bytes) -> SealedBy | None:
 # The packs of a workspace
 
 
-class PackState(StrEnum):
+class EvidenceState(StrEnum):
     OK = "ok"
     CHANGED = "changed"
     MISSING = "missing"
@@ -140,7 +148,7 @@ class Pack:
     key_id: str
     missing: tuple[str, ...]
     made_at: datetime
-    state: PackState
+    state: EvidenceState
     notes: tuple[PackNote, ...]
 
     @property
@@ -295,24 +303,28 @@ class Packs:
             notes=tuple(notes),
         )
 
-    def _state(self, row: PackRow) -> PackState:
+    def _state(self, row: PackRow) -> EvidenceState:
         """An old pack stays valid with the public key of its time."""
         found = self._files.check(row.digest)
         if found is FileState.MISSING:
-            return PackState.MISSING
+            return EvidenceState.MISSING
         if found is not FileState.OK:
-            return PackState.CHANGED
+            return EvidenceState.CHANGED
         with self._files.open(row.digest) as stream:
             signed = check_archive(stream.read())
         is_ours = signed is not None and signed.key_id == row.key_id
         return (
-            PackState.OK if is_ours and self._signer.is_own_key(row.key_id) else PackState.CHANGED
+            EvidenceState.OK
+            if is_ours and self._signer.is_own_key(row.key_id)
+            else EvidenceState.CHANGED
         )
 
     def read(self, pack_id: str) -> tuple[Pack, bytes]:
         pack = self.get(pack_id)
-        if pack.state is not PackState.OK:
-            problem = "is not there any more" if pack.state is PackState.MISSING else "was changed"
+        if pack.state is not EvidenceState.OK:
+            problem = (
+                "is not there any more" if pack.state is EvidenceState.MISSING else "was changed"
+            )
             raise PackDamagedError(f"The file of this evidence pack {problem}.")
         with self._files.open(pack.digest) as stream:
             return pack, stream.read()
@@ -354,6 +366,10 @@ class Packs:
             raise InvalidVersionError("A chart needs a title and a finding.")
         if len(new.table_csv.encode()) > MAX_TABLE:
             raise InvalidVersionError("The table of the chart is larger than 1 MB.")
+        try:
+            read_table(new.table_csv)
+        except csv.Error as error:
+            raise InvalidVersionError("The numbers of the chart are not a table.") from error
         with self._session() as session:
             if session.get(VersionRow, version_id) is None:
                 raise PackNotFoundError(f"There is no version with the ID {version_id}.")

@@ -169,7 +169,7 @@ def get_export_file(export_id: Id) -> StreamingResponse:
     return StreamingResponse(
         service.stream(export_id),
         media_type="application/zip",
-        headers={"Content-Disposition": _disposition(name)},
+        headers={"Content-Disposition": disposition(name)},
     )
 
 
@@ -344,7 +344,7 @@ def _received(received: Received) -> ReceivedView:
     )
 
 
-def _disposition(name: str) -> str:
+def disposition(name: str) -> str:
     """The name for old programs in ASCII, and the real one as RFC 6266 wants it."""
     plain = name.encode("ascii", "replace").decode().replace("?", "_")
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"

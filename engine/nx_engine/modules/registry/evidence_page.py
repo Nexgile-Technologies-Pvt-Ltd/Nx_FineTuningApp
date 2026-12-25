@@ -357,7 +357,7 @@ def _cost(cost: CostPart | None) -> Iterator[str]:
         ("This version, for 1,000 answers", cost.this_version or "Not measured"),
         (f"Live version {live}, for 1,000 answers", cost.live_version or "Not measured")
         if live
-        else ("Live version", "None"),
+        else ("Another live version", "None"),
     )
     if cost.spent:
         yield table(
@@ -452,14 +452,17 @@ def _chart(chart: ChartPart) -> Iterator[str]:
         f'<figure><img alt="{escape(chart.finding, quote=True)}" '
         f'src="data:image/png;base64,{escape(chart.png_base64, quote=True)}"></figure>'
     )
-    rows = [row for row in csv.reader(StringIO(chart.table_csv)) if any(row)]
-    width = max((len(row) for row in rows), default=0)
+    about, (head, *body) = read_table(chart.table_csv)
     yield f'<p class="quiet">Attached by {escape(chart.attached_by)}, {when(chart.attached_at)}.</p>'
-    yield "<details open><summary>The numbers behind it</summary><table>"
-    for row in rows:
-        cells = [*row, *[""] * (width - len(row))]
-        yield "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in cells) + "</tr>"
-    yield "</table></details>"
+    yield "<details open><summary>The numbers behind it</summary>"
+    yield bullets(about) + table(head, body) + "</details>"
+
+
+def read_table(text: str) -> tuple[list[str], list[list[str]]]:
+    """The lines about the numbers, and the table with its heads. Raises ``csv.Error``."""
+    rows = [row for row in csv.reader(StringIO(text.removeprefix("\ufeff"))) if any(row)]
+    about = [", ".join(row)[2:] for row in rows if row[0].startswith("# ")]
+    return about, [row for row in rows if not row[0].startswith("# ")] or [[]]
 
 
 # Small pieces

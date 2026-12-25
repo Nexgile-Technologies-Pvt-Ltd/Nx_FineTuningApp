@@ -633,7 +633,7 @@ def _cost_change(
     mine: Performance, live: Performance, live_number: int | None
 ) -> tuple[float | None, str]:
     if live_number is None:
-        return None, "There is no live version to compare with. This is the first release."
+        return None, "No other version is live, so there is nothing to compare the cost with."
     now, before = mine.cost_per_1000_cases_micros, live.cost_per_1000_cases_micros
     if now is None or before is None:
         return None, f"The cost of this version or of v{live_number} was not measured."
