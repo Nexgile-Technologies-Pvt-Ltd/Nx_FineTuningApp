@@ -21,6 +21,7 @@ import {
   Dialog,
   DiffView,
   EmptyState,
+  EndsSoon,
   ErrorState,
   FileDrop,
   Form,
@@ -459,6 +460,8 @@ function Tables() {
   );
 }
 
+const IN_A_MOMENT = new Date(Date.now() + 5.5 * 60_000).toISOString();
+
 const PROBLEM: Problem = {
   code: 'sources.folder_missing',
   detail: 'The folder “Claims 2026” cannot be found.',
@@ -565,6 +568,14 @@ function States() {
             {t('The run goes on. The last values are 4 minutes old.')}
           </Notice>
           <Notice tone="good" title={t('The backup is complete.')} />
+          <EndsSoon
+            what={t('Your session')}
+            at={IN_A_MOMENT}
+            warnMinutes={10}
+            action={<Button size="small">{t('Stay signed in')}</Button>}
+          >
+            {t('Save your work, or sign in again.')}
+          </EndsSoon>
         </div>
       </Example>
       <Example name="Refusal: the rule, the number and the next step">

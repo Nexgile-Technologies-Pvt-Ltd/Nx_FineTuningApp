@@ -1,6 +1,7 @@
 export * from './components/Button';
 export * from './components/CodeView';
 export * from './components/DataTable';
+export * from './components/EndsSoon';
 export * from './components/Dialog';
 export * from './components/fields';
 export * from './components/FileDrop';

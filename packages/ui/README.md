@@ -31,6 +31,7 @@ To start a list screen, copy [`gallery/examples/ListScreen.tsx`](gallery/example
 | A state | `StatusLabel`, `JobStatusLabel`, `Progress` |
 | A "no" | `Refusal`. It asks you for the rule, the number and the next step |
 | A few actions behind one button | `MenuButton` |
+| Something that ends by itself, such as a session or a key | `EndsSoon`. It warns in time, and says it once to a screen reader |
 | Something that is not real data | `SampleDataNotice` |
 | Numbers, money, times | `formatNumber`, `formatMoney`, `formatDateTime` and the others. Never your own |
 
