@@ -148,8 +148,8 @@ export function MethodCard({ advice }: { advice: Advice }) {
         </p>
       ))}
       {cautions.map((caution) => (
-        <Notice key={caution.text} tone="warn" title="Continued pretraining and facts">
-          {caution.text} {caution.source && <Source source={caution.source} />}
+        <Notice key={caution.warning} tone="warn" title="Continued pretraining and facts">
+          {caution.warning} {caution.source && <Source source={caution.source} />}
         </Notice>
       ))}
       {notes.map((note) => (

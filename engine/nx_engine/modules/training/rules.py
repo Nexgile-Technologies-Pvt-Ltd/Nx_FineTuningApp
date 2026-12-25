@@ -103,9 +103,9 @@ class SettingAdvice(Fixed):
 
 
 class Caution(Fixed):
-    """A risk of the chosen method that the data cannot show."""
+    """A risk of the chosen method that the data cannot show. Our own sentence, never a row."""
 
-    text: str
+    warning: str
     source: Guide | None
 
 
@@ -226,7 +226,7 @@ def recommend(
         offers=offers_for(
             parts, models, gpu_bytes=gpu_bytes, tuning=tuning, begin=begin, on_a_mac=on_a_mac
         ),
-        cautions=[Caution(text=FACTS, source=RETRIEVAL)]
+        cautions=[Caution(warning=FACTS, source=RETRIEVAL)]
         if any(part.method is Method.CONTINUED_PRETRAINING for part in parts)
         else [],
     )

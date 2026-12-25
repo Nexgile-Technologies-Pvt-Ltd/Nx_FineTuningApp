@@ -1004,7 +1004,7 @@ it('learns from pairs alone with ORPO or KTO, and says that DPO needs a first pa
 
 it('warns that continued pretraining does not teach facts well', async () => {
   const caution = {
-    text: 'Do not tune to teach facts. A sample of the warning.',
+    warning: 'Do not tune to teach facts. A sample of the warning.',
     source: { name: 'A sample study', url: 'https://example.com/study' },
   };
   const warned = { ...options.recommendation, cautions: [caution] };

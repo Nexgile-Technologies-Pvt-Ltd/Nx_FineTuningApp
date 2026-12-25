@@ -138,7 +138,7 @@ def test_plain_text_learns_with_smaller_steps_and_a_warning_about_facts() -> Non
     [method] = advice.methods
     assert "about 33 rows" in method.why, "the long text makes three rows"
     [caution] = advice.cautions
-    assert caution.text == FACTS
+    assert caution.warning == FACTS
     assert "19 to 31 points" in FACTS and "25.8%" in FACTS and "43.2%" in FACTS
     assert caution.source and caution.source.url == "https://arxiv.org/html/2312.05934v3"
     short = recommend([Part(Method.SFT, shape(conversation=500))], [model()], gpu_bytes=GPU)
@@ -243,7 +243,7 @@ def test_the_screen_gets_the_offers_and_the_method_that_fits(lab: Lab) -> None:
     texts = version_with(lab, *[PLAIN] * 12)
     advice = lab.post("/recommendation", wish(dataset_version_id=texts))
     assert [one["method"] for one in advice["methods"]] == ["continued_pretraining"]
-    assert advice["cautions"][0]["text"] == FACTS
+    assert advice["cautions"][0]["warning"] == FACTS
     alone = lab.post("/recommendation", wish(preference_version_id=PREFERENCE_VERSION_ID))
     assert [one["method"] for one in alone["methods"]] == ["orpo"]
     kto = lab.post(
