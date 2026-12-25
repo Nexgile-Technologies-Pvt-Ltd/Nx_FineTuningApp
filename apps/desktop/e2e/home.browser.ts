@@ -17,6 +17,13 @@ test.beforeEach(async ({ request }) => {
   });
 });
 
+/** A router without traffic has no figures to compare. The stand-in always has some. */
+async function needTraffic(page: Page): Promise<void> {
+  const answer = await page.request.get('/api/v1/projects/home/value');
+  const { total } = await answer.json();
+  test.skip(total.requests === 0, 'No request has gone through the router of this engine.');
+}
+
 const figure = (page: Page, name: string) =>
   page.getByRole('button', { name: new RegExp(`^${name}`) });
 
@@ -32,6 +39,7 @@ async function expectAccessible(page: Page): Promise<void> {
 test('another baseline changes the savings and nothing else, with the keyboard', async ({
   page,
 }) => {
+  await needTraffic(page);
   await page.goto('/#/?all=1');
   await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible();
   await expect(figure(page, 'Savings')).toContainText('no data');
@@ -64,6 +72,7 @@ test('another baseline changes the savings and nothing else, with the keyboard',
 });
 
 test('the file has the numbers of the screen, the period and the time zone', async ({ page }) => {
+  await needTraffic(page);
   await page.goto('/#/?all=1&period=quarter');
   const requests = /([\d,]+) requests/.exec(
     (await figure(page, 'Tokens processed').textContent()) ?? '',

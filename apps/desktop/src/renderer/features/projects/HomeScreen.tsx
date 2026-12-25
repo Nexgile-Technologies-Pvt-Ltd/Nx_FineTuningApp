@@ -121,7 +121,7 @@ export function HomeScreen({ projectId }: ScreenProps) {
             value={found}
             query={query}
             onDay={(day) => change({ day })}
-            onChanged={() => value.status === 'ready' && value.reload()}
+            onChanged={value.reload}
           />
         )}
       </Load>
