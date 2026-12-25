@@ -432,6 +432,10 @@ class ComputeRun:
     gpu_seconds: int = 0
     connected: bool = True
     """False while the line to a server is down. The run goes on there."""
+    step: str | None = None
+    """What the app does for a run on a server while the worker does nothing, such as
+    "Sending the model and the data to GPU server: 1.2 GB of 4 GB". While the line is down,
+    it says why."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -70,6 +70,21 @@ class Worker:
     def is_connected(self) -> bool:
         return True
 
+    @property
+    def where(self) -> None:
+        return None
+
+    @property
+    def step(self) -> None:
+        return None
+
+    @property
+    def ending(self) -> None:
+        return None
+
+    def leave(self) -> None:
+        pass
+
     def memory_bytes(self) -> int | None:
         """The most memory that the process has had. A Mac says only what it has now."""
         try:

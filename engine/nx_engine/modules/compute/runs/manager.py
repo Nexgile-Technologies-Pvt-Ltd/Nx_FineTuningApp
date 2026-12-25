@@ -13,13 +13,14 @@ import shutil
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import sqlalchemy as sa
 
 from nx_engine.contracts.compute import (
+    LOCAL_TARGET_ID,
     ComputeError,
     ComputeRun,
     InstalledPack,
@@ -43,7 +44,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.models import RunRow
 from nx_engine.modules.compute.runs.events import EventFile, Line
 from nx_engine.modules.compute.runs.failures import RESUME, explain
-from nx_engine.modules.compute.runs.places import CACHE, LOG, Job, Place, Running
+from nx_engine.modules.compute.runs.places import CACHE, LOG, Ending, Job, Place, Running
 from nx_engine.modules.compute.settings import Sessions
 
 log = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class _Followed:
 
     cancel: bool = False
     connected: bool = True
+    step: str | None = None
     memory_bytes: int | None = None
     thread: threading.Thread | None = None
 
@@ -120,13 +122,6 @@ class _Silence:
         return self.seconds > self.limit
 
 
-@dataclass(frozen=True, slots=True)
-class _End:
-    state: RunState
-    reason: str | None = None
-    next_step: str | None = None
-
-
 class Runs:
     def __init__(
         self,
@@ -155,6 +150,7 @@ class Runs:
         self._followed: dict[str, _Followed] = {}
         self._files: dict[str, EventFile] = {}
         self._closing = threading.Event()
+        self._tidied: set[str] = set()
 
     # --- what there is ---
 
@@ -218,6 +214,7 @@ class Runs:
             next_step=row.next_step,
             gpu_seconds=row.gpu_seconds,
             connected=followed.connected if followed else True,
+            step=followed.step if followed else None,
         )
 
     # --- what a user does ---
@@ -287,6 +284,9 @@ class Runs:
         if run.state not in (RunState.PAUSED, RunState.FAILED):
             raise RunStateError(f"The run is {run.state.value}, so it cannot go on.")
         self._record(run_id, "resumed")
+        with self._session() as session:
+            row = session.get_one(RunRow, run_id)
+            row.even_if_busy, row.is_busy = row.is_busy, False
         if self._move(run_id, run.state, RunState.QUEUED):
             self._start_waiting()
         return self.get(run_id)
@@ -297,7 +297,9 @@ class Runs:
             return run
         self._record(run_id, "cancelled")
         waiting = (RunState.QUEUED, RunState.PAUSED)
-        if not any(self._move(run_id, state, RunState.CANCELLED) for state in waiting):
+        if any(self._move(run_id, state, RunState.CANCELLED) for state in waiting):
+            self.tidy(run.target_id)
+        else:
             with self._lock:
                 followed = self._followed.get(run_id)
                 if followed:
@@ -369,7 +371,9 @@ class Runs:
                 return
             busy = {self.get(run_id).target_id for run_id in self._followed}
             for run in self.all(RunState.QUEUED):
-                if run.target_id not in busy and run.id not in self._followed:
+                if run.id in self._followed or run.id in self._tidied:
+                    continue
+                if run.target_id not in busy:
                     busy.add(run.target_id)
                     self._follow(run.id)
 
@@ -383,14 +387,14 @@ class Runs:
 
     def _work(self, run_id: str, followed: _Followed) -> None:
         """Runs in a thread of its own, from the start of the worker to its end."""
-        end: _End | None = None
+        end: Ending | None = None
         try:
             end = self._run(run_id, followed)
         except ComputeError as error:
-            end = _End(RunState.FAILED, error.detail, error.next_step)
+            end = Ending(RunState.FAILED, error.detail, error.next_step)
         except Exception as error:
             log.exception("A run ended with an unexpected error")
-            end = _End(
+            end = Ending(
                 RunState.FAILED,
                 f"The app ran into an error that it did not expect ({type(error).__name__}).",
                 RESUME,
@@ -405,18 +409,44 @@ class Runs:
                     self._followed.pop(run_id, None)
                 self._start_waiting()
 
-    def _run(self, run_id: str, followed: _Followed) -> _End | None:
+    def tidy(self, target_id: str) -> None:
+        """Bring back and remove what ended runs have left on a server, in the background.
+        That happens when a run ended while the server could not be reached."""
+        place = self._place(target_id) if target_id != LOCAL_TARGET_ID else None
+        if not isinstance(place, Tidies):
+            return
+        for run in self.all(*(state for state in RunState if state.is_final)):
+            if run.target_id == target_id and self._row(run.id).is_there:
+                with self._lock:
+                    if run.id in self._tidied or self._closing.is_set():
+                        continue
+                    self._tidied.add(run.id)
+                work = threading.Thread(target=self._tidy_one, args=(place, run.id), daemon=True)
+                work.start()
+
+    def _tidy_one(self, place: Tidies, run_id: str) -> None:
+        try:
+            running = place.bring_back(_job(self._row(run_id)))
+            while running.is_running() and not self._closing.is_set():
+                if not running.is_connected:
+                    break  # The next connection to this server tries again.
+                self._wait(self._limits.look_every / 10)
+            running.leave()
+        except Exception:
+            log.exception("A server could not be tidied")
+        finally:
+            with self._lock:
+                self._tidied.discard(run_id)
+            self._start_waiting()
+
+    def _row(self, run_id: str) -> RunRow:
         with self._read_session() as session:
-            row = session.get_one(RunRow, run_id)
+            return session.get_one(RunRow, run_id)
+
+    def _run(self, run_id: str, followed: _Followed) -> Ending | None:
+        row = self._row(run_id)
         place = self._place(row.target_id)
-        job = Job(
-            run_id=row.id,
-            run_dir=Path(row.run_dir),
-            model_dir=Path(row.model_dir),
-            pack_kind=PackKind(row.pack_kind),
-            pack_version=row.pack_version,
-            process=row.process,
-        )
+        job = _job(row)
         file = self._file(run_id, job.run_dir)
         folder = RunFolder(job.run_dir)
         file.read_new()
@@ -432,7 +462,7 @@ class Runs:
             if end is not None:
                 return end
             if command is not None:
-                return _End(RunState.CANCELLED if followed.cancel else RunState.PAUSED)
+                return Ending(RunState.CANCELLED if followed.cancel else RunState.PAUSED)
             self._move(run_id, RunState.RUNNING, RunState.QUEUED)
         clear_control(folder)
         # From here on, "pause" and "cancel" go to the worker. If the user was faster, stop.
@@ -458,7 +488,25 @@ class Runs:
         file: EventFile,
         followed: _Followed,
         before: int,
-    ) -> _End | None:
+    ) -> Ending | None:
+        try:
+            end = self._look_after(run_id, job, running, file, followed, before)
+        finally:
+            running.leave()
+        if end and end.reason and running.where and running.where not in end.reason:
+            # “The disk is full” must not send the user to the wrong computer.
+            return replace(end, reason=f"On {running.where}: {end.reason}")
+        return end
+
+    def _look_after(
+        self,
+        run_id: str,
+        job: Job,
+        running: Running,
+        file: EventFile,
+        followed: _Followed,
+        before: int,
+    ) -> Ending | None:
         silence = _Silence(self._limits, self._clock)
         told_at: float | None = None
         while True:
@@ -466,53 +514,80 @@ class Runs:
             events = file.read_new()
             for event in events:
                 self._publish(f"compute.run.{run_id}", event)
-            followed.connected = running.is_connected
+            followed.connected, followed.step = running.is_connected, running.step
             followed.memory_bytes = max(
                 (size for size in (followed.memory_bytes, running.memory_bytes()) if size),
                 default=None,
             )
             if not is_running:
-                return _end_after(file, before) or self._crashed(running, job, followed)
+                return (
+                    _end_after(file, before)
+                    or self._ended_by_place(running.ending, file, before)
+                    or self._crashed(running, job, followed)
+                )
             if self._closing.is_set():
                 return None
-            silence.look(events if followed.connected else [{"type": "wait"}])
+            is_quiet = followed.connected and followed.step is None
+            silence.look(events if is_quiet else [{"type": "wait"}])
             if followed.cancel:
                 told_at = told_at if told_at is not None else self._clock()
                 if self._clock() - told_at > self._limits.after_a_command:
-                    running.end()
-                    return _end_after(file, before) or _End(RunState.CANCELLED)
+                    self._end_now(running)
+                    file.read_new()
+                    return _end_after(file, before) or Ending(RunState.CANCELLED)
             if silence.is_too_long:
                 return self._silent(running, silence)
-            self._wait(self._limits.look_every)
+            if not (followed.step and followed.connected):  # A copy has no pause.
+                self._wait(self._limits.look_every)
 
-    def _silent(self, running: Running, silence: _Silence) -> _End:
+    def _end_now(self, running: Running) -> bool:
+        """End the worker. From a server, its files still have to come back."""
+        is_gone = running.end()
+        while is_gone and running.is_running() and running.is_connected:
+            if self._closing.is_set():
+                break
+            self._wait(self._limits.look_every / 10)
+        return is_gone
+
+    @staticmethod
+    def _ended_by_place(ending: Ending | None, file: EventFile, before: int) -> Ending | None:
+        if ending is None or ending.state is not RunState.QUEUED:
+            return ending
+        # The server was restarted. Without a new checkpoint, the run would only fall over
+        # the same thing again, so the user decides.
+        if any(event["type"] == "checkpoint" for event in file.after(before, 1_000_000)):
+            return ending
+        return Ending(RunState.FAILED, f"{ending.reason} The run stopped there.", RESUME)
+
+    def _silent(self, running: Running, silence: _Silence) -> Ending:
         minutes = round(silence.limit / 60)
         reason = f"The training software did not answer for {minutes} minutes, so it was ended."
-        if running.end():
-            return _End(RunState.FAILED, reason, RESUME)
-        return _End(
+        if self._end_now(running):
+            return Ending(RunState.FAILED, reason, RESUME)
+        return Ending(
             RunState.FAILED,
             "The training software did not answer, and the system could not end it.",
             "Restart the computer to free the GPU. Then resume the run.",
         )
 
-    def _crashed(self, running: Running, job: Job, followed: _Followed) -> _End:
+    def _crashed(self, running: Running, job: Job, followed: _Followed) -> Ending:
         if followed.cancel or running.exit_code == ExitCode.CANCELLED:
-            return _End(RunState.CANCELLED)
+            return Ending(RunState.CANCELLED)
         # A worker can leave helpers behind that still hold GPU memory.
         running.end()
-        return _End(RunState.FAILED, *explain(running.exit_code, job.run_dir / LOG))
+        return Ending(RunState.FAILED, *explain(running.exit_code, job.run_dir / LOG))
 
-    def _finish(self, run_id: str, end: _End) -> None:
+    def _finish(self, run_id: str, end: Ending) -> None:
         with self._session() as session:
             row = session.get_one(RunRow, run_id)
             run_dir = Path(row.run_dir)
             last = _last(self._file(run_id, run_dir))
             row.state, row.process = end.state.value, None
             row.reason, row.next_step = end.reason, end.next_step
+            row.is_busy = end.is_busy
             row.gpu_seconds = round(float(last.get("elapsed_s", 0))) if last else 0
             row.ended_at = utc_now() if end.state.is_final else None
-            if end.state is not RunState.PAUSED:
+            if end.state.is_final:
                 results = {
                     RunState.SUCCEEDED: AuditResult.SUCCEEDED,
                     RunState.CANCELLED: AuditResult.CANCELLED,
@@ -546,12 +621,32 @@ class Runs:
             after = lines[-1]["seq"]
 
 
+@runtime_checkable
+class Tidies(Protocol):
+    """A place that can hold files of runs that have ended."""
+
+    def bring_back(self, job: Job) -> Running: ...
+
+
+def _job(row: RunRow) -> Job:
+    return Job(
+        run_id=row.id,
+        run_dir=Path(row.run_dir),
+        model_dir=Path(row.model_dir),
+        pack_kind=PackKind(row.pack_kind),
+        pack_version=row.pack_version,
+        process=row.process,
+        is_there=row.is_there,
+        even_if_busy=row.even_if_busy,
+    )
+
+
 def _last(file: EventFile) -> Line | None:
     lines = file.after(file.last_number - 1, 1)
     return lines[0] if lines else None
 
 
-def _end_after(file: EventFile, before: int) -> _End | None:
+def _end_after(file: EventFile, before: int) -> Ending | None:
     """What this worker said about its end, if the last thing it wrote is an `end` event.
     An event up to number `before` came from an earlier worker of the same run."""
     last = _last(file)
@@ -562,5 +657,5 @@ def _end_after(file: EventFile, before: int) -> _End | None:
     except (KeyError, ValueError):
         return None
     if state is RunState.SUCCEEDED:
-        return _End(state)
-    return _End(state, last.get("message"), last.get("next_step"))
+        return Ending(state)
+    return Ending(state, last.get("message"), last.get("next_step"))

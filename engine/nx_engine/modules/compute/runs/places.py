@@ -8,7 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from nx_engine.contracts.compute import ComputeError, Gpu, GpuVendor, InstalledPack, PackKind
+from nx_engine.contracts.compute import (
+    ComputeError,
+    Gpu,
+    GpuVendor,
+    InstalledPack,
+    PackKind,
+    RunState,
+)
 from nx_engine.modules.compute.runs.code import worker_code
 from nx_engine.modules.compute.runs.processes import Worker, clean_environment, system_path
 
@@ -27,6 +34,21 @@ class Job:
     pack_kind: PackKind
     pack_version: str
     process: str | None = None
+    is_there: bool = False
+    """Only for a server: files of this run can be on it."""
+    even_if_busy: bool = False
+    """The user knows that somebody else uses the GPU, and wants the run to start."""
+
+
+@dataclass(frozen=True, slots=True)
+class Ending:
+    """How a run ended, or why it stands still."""
+
+    state: RunState
+    """QUEUED means that it starts again by itself."""
+    reason: str | None = None
+    next_step: str | None = None
+    is_busy: bool = False
 
 
 class Running(Protocol):
@@ -38,6 +60,21 @@ class Running(Protocol):
     @property
     def is_connected(self) -> bool:
         """False while the line to a server is down. The run goes on there."""
+        ...
+
+    @property
+    def where(self) -> str | None:
+        """The name of the server. None for this computer."""
+        ...
+
+    @property
+    def step(self) -> str | None:
+        """What the app does for the run now, while the worker does nothing."""
+        ...
+
+    @property
+    def ending(self) -> Ending | None:
+        """What the place knows about the end when the worker has not said it."""
         ...
 
     def is_running(self) -> bool:
@@ -53,6 +90,10 @@ class Running(Protocol):
 
     def end(self) -> bool:
         """Stop it with everything it has started. True when all of it is gone."""
+        ...
+
+    def leave(self) -> None:
+        """Nobody looks any more. The worker goes on."""
         ...
 
 

@@ -306,6 +306,9 @@ class Upload(Transfer):
 
 class Download(Transfer):
     def _copy(self, link: Link, file: Copy) -> Iterator[int]:
+        if _is_same(link, file):  # From the last time, such as a checkpoint after a pause.
+            yield file.size
+            return
         part = file.here.with_name(file.here.name + ".part")
         digest = hashlib.sha256()
         at = 0
@@ -353,6 +356,14 @@ class TransferError(ComputeError):
 
     def __init__(self, name: str) -> None:
         super().__init__(f"“{name}” arrived with other content than it was sent with.")
+
+
+def _is_same(link: Link, file: Copy) -> bool:
+    if not file.here.is_file() or file.here.stat().st_size != file.size:
+        return False
+    with open(native(file.here), "rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    return bool(link.ask("digest", path=file.there)[0]["sha256"] == digest)
 
 
 def _blocks(file: Any, size: int) -> Iterator[bytes]:

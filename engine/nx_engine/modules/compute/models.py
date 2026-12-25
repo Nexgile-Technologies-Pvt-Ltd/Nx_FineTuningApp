@@ -42,6 +42,12 @@ class RunRow(Base):
     model_dir: Mapped[str]
     process: Mapped[str | None]
     """Finds the worker again after a restart of the app."""
+    is_there: Mapped[bool] = mapped_column(default=False)
+    """The app still has to look after files of this run on its server."""
+    is_busy: Mapped[bool] = mapped_column(default=False)
+    """It waits because somebody else uses the GPU."""
+    even_if_busy: Mapped[bool] = mapped_column(default=False)
+    """The user has seen that, and started it in any case."""
     events_before: Mapped[int] = mapped_column(default=0)
     """The number of the last event before this worker started. Older ones say nothing
     about how it ended."""
@@ -53,6 +59,48 @@ class RunRow(Base):
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+
+
+class ServerRow(Base):
+    """A GPU server that the user added (E15.3). Its key file and password are not here."""
+
+    __tablename__ = "compute_servers"
+    __table_args__ = {  # noqa: RUF012 - SQLAlchemy reads it from here
+        "info": {"projects": "shared: only routes that need a role for every project show it"}
+    }
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    host: Mapped[str]
+    port: Mapped[int]
+    user: Mapped[str]
+    key_path: Mapped[str | None]
+    """Where the private key is on this computer. None means the SSH agent."""
+    has_password: Mapped[bool]
+    """The password of the key is in the secret store."""
+    known_key: Mapped[str | None]
+    """The key of the server that the user has confirmed."""
+    jump_host: Mapped[str | None]
+    jump_port: Mapped[int | None]
+    jump_user: Mapped[str | None]
+    known_jump_key: Mapped[str | None]
+    folder: Mapped[str]
+    """The folder of the app on the server."""
+    removes_runs: Mapped[bool]
+    """Nothing of a run stays there when it has ended."""
+    gpu_id: Mapped[str | None]
+    """The GPU that the user chose. None means one that is free."""
+    state: Mapped[str]
+    """`ServerState`, from the last check."""
+    shown_key: Mapped[str | None]
+    """A key that the server or the jump host has shown and that nobody has confirmed."""
+    shown_by_jump: Mapped[bool] = mapped_column(default=False)
+    machine: Mapped[str | None]
+    """What the last check found, as JSON."""
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    created_at: Mapped[datetime]
+    checked_at: Mapped[datetime | None]
 
 
 class EstimateRow(Base):

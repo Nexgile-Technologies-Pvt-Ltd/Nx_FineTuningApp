@@ -147,7 +147,12 @@ class Cable:
 
     def _pass_on(self, near: socket.socket) -> None:
         dead = not self._in
-        with near, socket.create_connection(("127.0.0.1", self._to)) as far:
+        try:
+            far = socket.create_connection(("127.0.0.1", self._to))
+        except OSError:  # The server is off.
+            near.close()
+            return
+        with near, far:
             ways: dict[Any, socket.socket] = {near: far, far: near}
             while self._open:
                 ready, _, _ = select.select(list(ways), [], [], 0.05)
