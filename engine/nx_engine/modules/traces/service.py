@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 
 from nx_engine.contracts.traces import (
     DEFAULT_LIMIT,
@@ -17,6 +18,7 @@ from nx_engine.modules.traces.capture import AgentCapture, Capture, CaptureChoic
 from nx_engine.modules.traces.digests import Digests
 from nx_engine.modules.traces.forgetting import Forgetting
 from nx_engine.modules.traces.imports.work import Imports
+from nx_engine.modules.traces.models import TraceRow
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.project import TraceKeeper, TracesOfAProject
 from nx_engine.modules.traces.reading import Reading
@@ -25,6 +27,7 @@ from nx_engine.modules.traces.taking import Taker
 
 class TracesService:
     def __init__(self, ports: Ports) -> None:
+        self._security = ports.security
         digests = Digests(ports.security)
         self.capture = Capture(ports)
         self.forgetting = Forgetting(ports)
@@ -67,6 +70,12 @@ class TracesService:
 
     def change_capture(self, agent_id: str, choice: CaptureChoice) -> None:
         self.capture.change(agent_id, choice)
+
+    def open_trace(self, trace_id: str) -> tuple[TraceRow, list[tuple[str, datetime, str]]]:
+        """A person reads it, so the activity log says so. With the conversation around it."""
+        row = self.reading.row(trace_id)
+        self._security.audit.record_read("trace", trace_id, project_id=row.project_id)
+        return row, self.reading.conversation(row.conversation_id)
 
     def delete_trace(self, trace_id: str) -> None:
         self.forgetting.delete_one(trace_id)

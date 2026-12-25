@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,8 @@ from nx_engine.contracts.traces import (
     TraceFilter,
     TracesError,
 )
+from nx_engine.core import jobs
+from nx_engine.modules.traces import tasks, wiring
 from nx_engine.modules.traces.imports.choices import find
 from nx_engine.modules.traces.imports.detect import UnknownLayoutError, open_file
 from nx_engine.modules.traces.imports.entries import Entry, Field, Unit
@@ -36,9 +39,11 @@ from nx_engine.modules.traces.imports.work import (
     ImportState,
     Look,
 )
+from nx_engine.modules.traces.models import TraceRow
 from nx_engine.modules.traces.shape import NotReadableError
 from nx_engine.modules.traces.tests.contract_checks import AGENT, PROJECT
 from nx_engine.modules.traces.tests.standins import World
+from nx_engine.testing import JobInTest
 
 FILES = Path(__file__).parents[5] / "fixtures" / "traces"
 PERSONAL = ("Mara Beispiel", "mara.beispiel@example.com", "+49 170 5550123", "sample-user-1")
@@ -391,6 +396,29 @@ def test_an_import_does_not_outlive_the_app(world: World) -> None:
     )
     with pytest.raises(ImportNotFoundError):
         world.traces.imports.row(waiting)
+
+
+def test_the_job_ends_with_the_import(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wiring, "service", lambda: world.traces)
+
+    def ended(*, stopping: bool = False) -> tuple[str, JobInTest]:
+        import_id, look = add(world, "langfuse-observations.jsonl")
+        world.traces.imports.start(import_id, look.proposed)
+        job = JobInTest(tmp_path, None, PROJECT)
+        job.stopping = stopping
+        with suppress(jobs.JobFailedError):
+            tasks.import_file(job, {"import_id": import_id})
+        return world.traces.imports.row(import_id).state, job
+
+    assert ended(stopping=True)[0] == ImportState.CANCELLED
+    assert world.traces.counts().stored == 0
+    state, job = ended()
+    assert (state, job.steps) == (ImportState.DONE, [(6, 6, None)])
+    world.traces.forgetting.remove(TraceRow.at < world.time, "traces.deleted", PROJECT)
+    world.cleaner.fails_for = ""
+    assert ended()[0] == ImportState.FAILED
 
 
 def test_an_agent_that_is_not_there(world: World) -> None:

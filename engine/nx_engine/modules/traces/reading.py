@@ -62,6 +62,17 @@ class Reading:
             raise TraceNotFoundError("This trace is not here any more.")
         return row
 
+    def conversation(self, conversation_id: str) -> list[tuple[str, datetime, str]]:
+        """Its first 200 requests with their questions, the oldest first."""
+        query = (
+            select(TraceRow)
+            .where(TraceRow.conversation_id == conversation_id, is_shown(self._ports.now()))
+            .order_by(TraceRow.at, TraceRow.id)
+            .limit(MAX_LIMIT)
+        )
+        with self._ports.read_session() as session:
+            return [(it.id, it.at, it.question) for it in map(trace_of, session.scalars(query))]
+
     def counts(self, where: TraceFilter | None = None) -> TraceCounts:
         wanted = where or TraceFilter()
         query = select(LeftOutRow.reason, func.sum(LeftOutRow.count)).group_by(LeftOutRow.reason)

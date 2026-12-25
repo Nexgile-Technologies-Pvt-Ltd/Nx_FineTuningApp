@@ -1,0 +1,179 @@
+"""The routes, through HTTP, on a real workspace with real jobs."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from nx_engine.contracts.security import AuditFilter, Security
+from nx_engine.contracts.traces import Delivery, Traces
+from nx_engine.core import registry
+from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
+from nx_engine.fakes.router import CLAIMS_AGENT_ID, FakeRouter
+from nx_engine.modules.traces import wiring
+from nx_engine.modules.traces.tests.contract_checks import request
+from nx_engine.modules.traces.tests.standins import SimpleCleaner
+
+BASE = "/api/v1/traces"
+FILES = Path(__file__).parents[5] / "fixtures" / "traces"
+ON = {"is_on": True, "needs_yes": True, "keep_days": 30, "local_only": True}
+
+
+@pytest.fixture(autouse=True)
+def around(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The clean-up knows a few made-up values, and one made-up agent is there."""
+    router = FakeRouter()
+    monkeypatch.setattr(wiring, "CurationCleaner", SimpleCleaner)
+    monkeypatch.setattr(wiring, "_router", lambda: router)
+    yield
+
+
+def capture(client: TestClient, **changes: Any) -> Any:
+    return client.put(f"{BASE}/agents/{CLAIMS_AGENT_ID}/capture", json=ON | changes)
+
+
+def send(question: str, **changes: Any) -> None:
+    now = datetime.now(UTC) - timedelta(minutes=1)
+    values: dict[str, Any] = {
+        "agent_id": CLAIMS_AGENT_ID,
+        "project_id": CLAIMS_PROJECT_ID,
+        "at": now,
+    } | changes
+    traces = registry.get(Traces)  # type: ignore[type-abstract]
+    traces.take(Delivery(requests=[request(question, question, **values)]))
+
+
+def test_switch_on_store_read_and_delete(client: TestClient) -> None:
+    overview = client.get(f"{BASE}/agents", params={"project_id": CLAIMS_PROJECT_ID}).json()
+    [agent] = overview["agents"]
+    assert (overview["problem"], agent["settings"]["is_on"], agent["changed_by"]) == (
+        None,
+        False,
+        None,
+    )
+    assert "off for every agent" in _numbers(client)["why_none"]
+
+    answer = capture(client)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["settings"]["is_on"]
+    assert _numbers(client)["why_none"] is None
+
+    send("One? Write to ada@example.com", conversation_digest="c")
+    send("Two?", conversation_digest="c")
+    send("Three?", consent=None)
+    assert _numbers(client) == {
+        "stored": 2,
+        "left_out": {"no_consent": 1},
+        "why_none": None,
+    }
+    page = client.get(f"{BASE}/items", params={"limit": 1, "origin": "gateway"}).json()
+    assert [it["question"] for it in page["items"]] == ["Two?"]
+    page = client.get(f"{BASE}/items", params={"cursor": page["next_cursor"]}).json()
+    [first] = page["items"]
+    assert (first["question"], page["next_cursor"]) == ("One? Write to [EMAIL]", None)
+
+    trace = client.get(f"{BASE}/items/{first['id']}").json()
+    assert trace["messages"][0]["parts"][0]["text"] == "One? Write to [EMAIL]"
+    assert trace["redactions"] == {"email": 1}
+    assert [it["question"] for it in trace["conversation"]] == ["One? Write to [EMAIL]", "Two?"]
+    read = AuditFilter(object_id=first["id"])
+    log = registry.get(Security).audit.search(read)  # type: ignore[type-abstract]
+    assert [entry.action for entry in log.entries] == ["data.read"]
+
+    assert client.delete(f"{BASE}/items/{first['id']}").status_code == 204
+    gone = client.get(f"{BASE}/items/{first['id']}")
+    assert (gone.status_code, gone.json()["code"]) == (404, "traces.not_found")
+
+
+def test_problems_say_what_to_do(client: TestClient) -> None:
+    answer = capture(client, needs_yes=False)
+    assert answer.status_code == 422
+    assert "Write down why everybody" in answer.json()["detail"]
+    assert answer.json()["next_step"]
+    assert client.get(f"{BASE}/items", params={"cursor": "x"}).status_code == 422
+    missing = client.put(f"{BASE}/agents/{CLAIMS_PROJECT_ID}/capture", json=ON)
+    assert missing.json()["code"] == "traces.agent_not_found"
+
+
+@pytest.mark.parametrize("as_form", [False, True], ids=["browser", "desktop"])
+def test_import_a_file(client: TestClient, as_form: bool) -> None:
+    data = _recent((FILES / "langfuse-observations.jsonl").read_text(encoding="utf-8"))
+    address = f"{BASE}/agents/{CLAIMS_AGENT_ID}/files"
+    if as_form:
+        sent = client.post(address, files={"file": ("expört.jsonl", data)})
+    else:
+        sent = client.post(address, params={"name": "expört.jsonl"}, content=data)
+    assert sent.status_code == 201, sent.text
+    file = sent.json()
+    assert (file["file_name"], file["calls"], file["origin"]) == ("expört.jsonl", 6, "langfuse")
+    assert file["proposed"]["paths"]["consent"] == "/metadata/consent"
+    assert client.get(f"{BASE}/imports").json() == [], "not before it starts"
+
+    where = f"{BASE}/imports/{file['id']}"
+    trial = client.post(f"{where}/trial", json=file["proposed"]).json()
+    assert (trial["total"], trial["left_out"]) == (6, {"no_consent": 1})
+    assert "[PERSON]" in trial["examples"][0]["messages"][1]["parts"][0]["text"]
+
+    assert client.post(f"{where}/start", json=file["proposed"]).status_code == 202
+    done = _until_done(client, where)
+    assert (done["state"], done["stored"], done["left_out"]) == ("done", 5, {"no_consent": 1})
+    again = client.post(f"{where}/start", json=file["proposed"])
+    assert (again.status_code, again.json()["code"]) == (409, "traces.import_started")
+    assert [it["id"] for it in client.get(f"{BASE}/imports").json()] == [file["id"]]
+    assert len(client.get(f"{BASE}/items", params={"origin": "langfuse"}).json()["items"]) == 5
+
+
+def test_a_file_that_the_user_puts_back(client: TestClient) -> None:
+    data = (FILES / "braintrust-logs.jsonl").read_bytes()
+    file = client.post(f"{BASE}/agents/{CLAIMS_AGENT_ID}/files", content=data).json()
+    assert client.delete(f"{BASE}/imports/{file['id']}").status_code == 204
+    assert client.get(f"{BASE}/imports/{file['id']}").status_code == 404
+
+
+def test_an_unknown_version_over_http(client: TestClient) -> None:
+    data = (FILES / "opentelemetry-unknown-version.jsonl").read_bytes()
+    answer = client.post(f"{BASE}/agents/{CLAIMS_AGENT_ID}/files", content=data)
+    assert answer.status_code == 422
+    assert "version 1.99.0" in answer.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        ("multipart/form-data", b""),
+        ("multipart/form-data; boundary=x", b"nothing"),
+        ("multipart/form-data; boundary=x", b"--x\r\nno head"),
+        ("multipart/form-data; boundary=x", b"--x\r\nA: b\r\n\r\nvalue\r\n--x--\r\n"),
+    ],
+)
+def test_a_form_without_a_file(client: TestClient, content_type: str, body: bytes) -> None:
+    answer = client.post(
+        f"{BASE}/agents/{CLAIMS_AGENT_ID}/files",
+        content=body,
+        headers={"Content-Type": content_type},
+    )
+    assert (answer.status_code, answer.json()["detail"]) == (422, "The file arrived incomplete.")
+
+
+def _numbers(client: TestClient) -> Any:
+    return client.get(f"{BASE}/counts", params={"project_id": CLAIMS_PROJECT_ID}).json()
+
+
+def _recent(text: str) -> bytes:
+    """The samples have fixed days, and traces are kept for a limited time."""
+    return text.replace("2026-11-02", datetime.now(UTC).date().isoformat()).encode()
+
+
+def _until_done(client: TestClient, where: str) -> Any:
+    for _ in range(300):
+        found = client.get(where).json()
+        if found["state"] != "running":
+            return found
+        time.sleep(0.05)
+    raise AssertionError(found)

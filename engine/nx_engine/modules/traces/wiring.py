@@ -75,6 +75,10 @@ class _Jobs:
 _ticker: Ticker | None = None
 
 
+def _router() -> Router:
+    return registry.get(Router)
+
+
 def connect() -> TracesService:
     return TracesService(
         Ports(
@@ -83,7 +87,7 @@ def connect() -> TracesService:
             publish=events.publish,
             security=registry.get(Security),
             projects=lambda: registry.get(Projects),
-            router=lambda: registry.get(Router),
+            router=lambda: _router(),
             cleaner=CurationCleaner(),
             jobs=_Jobs(),
             now=utc_now,
