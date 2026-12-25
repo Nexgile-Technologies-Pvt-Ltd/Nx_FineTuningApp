@@ -36,7 +36,7 @@ class FitError(AppError):
         self.status = status
 
 
-class Verdict(StrEnum):
+class FitAnswer(StrEnum):
     """The seven verdicts in section 2 of docs/requirements.md. The first five are a "no"."""
 
     IMPROVE_PROMPT = "improve_prompt"
@@ -49,7 +49,12 @@ class Verdict(StrEnum):
 
     @property
     def is_no(self) -> bool:
-        return self not in (Verdict.DISTIL, Verdict.FINE_TUNE)
+        return self not in (FitAnswer.DISTIL, FitAnswer.FINE_TUNE)
+
+
+Verdict = FitAnswer
+"""The name to use. In the API description the type is `FitAnswer`, because other modules have a
+`Verdict` too, and two types with one name get long names there."""
 
 
 class Outcome(StrEnum):

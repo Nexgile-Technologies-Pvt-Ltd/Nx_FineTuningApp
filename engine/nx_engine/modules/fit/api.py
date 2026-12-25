@@ -6,9 +6,10 @@ from datetime import date
 from typing import Annotated, cast
 
 from fastapi import APIRouter
-from pydantic import Field, StringConstraints, WithJsonSchema
+from pydantic import Field, StringConstraints
 
 from nx_engine.contracts.fit import Fit, Override, OverrideReason, RunKind, Verdict
+from nx_engine.contracts.projects import Projects
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
@@ -20,15 +21,30 @@ router = APIRouter()
 router.include_router(usage_router, prefix="/usage")
 router.include_router(estimate_router, prefix="/estimates")
 
-#: Written out, because another module has a type with the name `Verdict` too.
-VerdictName = Annotated[
-    Verdict, WithJsonSchema({"type": "string", "enum": [verdict.value for verdict in Verdict]})
-]
 Sentence = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2_000)]
 
 
 def _fit() -> FitService:
     return cast(FitService, registry.get(Fit))
+
+
+# --- the lines ----------------------------------------------------------------------------------------
+
+
+class FitLine(ContractModel):
+    """A model line that can be checked."""
+
+    id: Id
+    name: str
+    is_archived: bool = Field(description="Then nothing can be changed.")
+
+
+@router.get("/lines")
+def list_fit_lines(project_id: Id) -> list[FitLine]:
+    """Return the model lines of a project, for the choice on the screens of the fit check."""
+    lines = registry.get(Projects).list_lines(project_id, include_archived=True)
+    lines = sorted(lines, key=lambda line: line.is_archived)
+    return [FitLine(id=line.id, name=line.name, is_archived=line.is_archived) for line in lines]
 
 
 # --- may a run start? ---------------------------------------------------------------------------------
@@ -71,7 +87,7 @@ class FitOverrideView(ContractModel):
 
     id: Id
     line_id: Id
-    overrules: VerdictName
+    overrules: Verdict
     verdict_id: str | None
     estimate_id: str | None
     approver: str

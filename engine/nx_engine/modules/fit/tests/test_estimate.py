@@ -251,6 +251,12 @@ def test_an_archived_line_gets_no_new_estimate(estimates: Estimates) -> None:
     assert refused.status_code == 409
 
 
+def test_the_lines_to_choose_from(client: TestClient) -> None:
+    lines = client.get(f"{URL}/lines", params={"project_id": CLAIMS_PROJECT_ID}).json()
+    assert [line["is_archived"] for line in lines] == [False, False, True]
+    assert lines[0]["id"] == CLAIMS_LINE_ID
+
+
 # --- the corner cases
 
 
