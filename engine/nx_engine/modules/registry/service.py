@@ -36,6 +36,7 @@ from nx_engine.contracts.registry import (
     DatasetRef,
     DatasetRole,
     Direction,
+    Exports,
     FileChangedError,
     FileRole,
     Gate,
@@ -163,7 +164,14 @@ _ticker: Ticker | None = None
 
 
 def create(contract: type[Any] = Registry) -> Any:
-    """Return ``Registry`` or ``Gates``. Both belong to one service."""
+    """Return ``Registry``, ``Gates`` or ``Exports``."""
+    if contract is Exports:
+        # They are built on this file, so they are read only now.
+        from nx_engine.modules.registry.exports import exporter
+        from nx_engine.modules.registry.receive import receiver
+        from nx_engine.modules.registry.transfer import Transfer
+
+        return Transfer(exporter(), receiver())
     service = for_workspace()
     return service.gates if contract is Gates else service
 

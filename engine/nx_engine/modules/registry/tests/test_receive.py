@@ -28,7 +28,11 @@ from nx_engine.contracts.datasets import (
 )
 from nx_engine.contracts.registry import (
     DatasetRef,
+    ExportWanted,
+    KeyState,
     LoadPurpose,
+    NewerExportError,
+    NotAnExportError,
     RegistryError,
     SignatureInvalidError,
     Version,
@@ -38,12 +42,11 @@ from nx_engine.contracts.registry import (
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import CLAIMS_LINE_ID, FakeEvaluation
 from nx_engine.fakes.registry import SAMPLE_LINE_ID
-from nx_engine.modules.registry.archive import NotAnExportError
-from nx_engine.modules.registry.exports import Wanted
 from nx_engine.modules.registry.imports import UnsafeFileError
-from nx_engine.modules.registry.receive import ImportGoneError, NewerExportError, Receiver
-from nx_engine.modules.registry.signing import KeyState
+from nx_engine.modules.registry.receive import ImportGoneError, Inbox, Receiver
+from nx_engine.modules.registry.transfer import Transfer
 
+from .exports_suite import ExportsContractSuite, Pair
 from .support import World
 from .test_exports import Setting
 
@@ -89,6 +92,10 @@ def other(tmp_path: Path) -> World:
     return World(folder / "workspace.db")
 
 
+def inbox_of(world: World, tmp_path: Path, evaluation: FakeEvaluation | None = None) -> Inbox:
+    return Inbox(receiver(world, tmp_path, evaluation), tmp_path / "imports")
+
+
 def receiver(world: World, tmp_path: Path, evaluation: FakeEvaluation | None = None) -> Receiver:
     return Receiver(
         registry=world.service,
@@ -100,14 +107,14 @@ def receiver(world: World, tmp_path: Path, evaluation: FakeEvaluation | None = N
     )
 
 
-def put(receiver: Receiver, data: bytes) -> str:
-    number, path = receiver.new_file()
+def put(inbox: Inbox, data: bytes) -> str:
+    number, path = inbox.new_file()
     path.write_bytes(data)
     return number
 
 
 def exported(setting: Setting, version: Version) -> bytes:
-    export = setting.exporter().prepare(version.id, Wanted())
+    export = setting.exporter().prepare(version.id, ExportWanted())
     return b"".join(setting.exporter().stream(export.id))
 
 
@@ -159,6 +166,21 @@ def frozen(world: World) -> DatasetVersion:
     return world.datasets.freeze(draft.id)
 
 
+class TestForOtherModules(ExportsContractSuite):
+    @pytest.fixture
+    def pair(self, world: World, setting: Setting, other: World, tmp_path: Path) -> Pair:
+        dataset = frozen(world)
+        assert dataset.digest is not None
+        ref = DatasetRef(dataset_version_id=dataset.id, digest=dataset.digest)
+        exporter = setting.exporter()
+        return Pair(
+            here=Transfer(exporter, receiver(world, tmp_path / "here")),
+            there=Transfer(exporter, receiver(other, tmp_path / "there")),  # it only takes in
+            version_id=setting.add(datasets=[ref]).id,
+            folder=tmp_path,
+        )
+
+
 def test_what_comes_back_has_the_same_digests(
     setting: Setting, other: World, tmp_path: Path
 ) -> None:
@@ -166,8 +188,8 @@ def test_what_comes_back_has_the_same_digests(
     assert dataset.digest is not None
     ref = DatasetRef(dataset_version_id=dataset.id, digest=dataset.digest)
     before = setting.add(datasets=[ref])
-    inbox = receiver(other, tmp_path)
-    done = inbox.run(put(inbox, exported(setting, before)), line_id=SAMPLE_LINE_ID, note=NOTE)
+    inbox = inbox_of(other, tmp_path)
+    done = inbox.take_in(put(inbox, exported(setting, before)), line_id=SAMPLE_LINE_ID, note=NOTE)
     after = done.version
     assert after.files == before.files
     assert (after.base, after.method, after.settings) == (
@@ -194,10 +216,10 @@ def test_the_same_export_twice_is_one_version_and_one_dataset(
     setting: Setting, other: World, tmp_path: Path
 ) -> None:
     data = exported(setting, setting.add())
-    inbox = receiver(other, tmp_path)
-    first = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    inbox = inbox_of(other, tmp_path)
+    first = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     count = len(other.datasets.list_versions())
-    second = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    second = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     assert second.version.id == first.version.id
     assert len(other.datasets.list_versions()) == count
 
@@ -208,13 +230,13 @@ def test_the_test_sets_come_along_and_only_once(
     data = exported(setting, setting.add(line_id=CLAIMS_LINE_ID))
     exam = FakeEvaluation()
     exam.test_sets.clear()
-    inbox = receiver(other, tmp_path, exam)
-    first = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    inbox = inbox_of(other, tmp_path, exam)
+    first = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     names = [it.name for it in exam.list_test_sets(SAMPLE_LINE_ID)]
     assert names and len(set(names)) == len(names)
     assert {it.test_set_id for it in first.tests} == set(exam.test_sets)
     assert all(it.problem is None for it in first.tests)
-    second = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    second = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     assert [it.name for it in exam.list_test_sets(SAMPLE_LINE_ID)] == names
     assert all("already" in (it.problem or "") for it in second.tests)
 
@@ -223,8 +245,8 @@ def test_without_the_test_sets_none_is_made(setting: Setting, other: World, tmp_
     data = exported(setting, setting.add(line_id=CLAIMS_LINE_ID))
     exam = FakeEvaluation()
     exam.test_sets.clear()
-    inbox = receiver(other, tmp_path, exam)
-    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE, with_tests=False)
+    inbox = inbox_of(other, tmp_path, exam)
+    done = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE, with_tests=False)
     assert (done.tests, exam.test_sets) == ((), {})
 
 
@@ -244,8 +266,8 @@ def test_a_test_set_that_cannot_be_read_says_why_and_the_version_comes(
     data = changed(exported(setting, setting.add(line_id=CLAIMS_LINE_ID)), damage)
     exam = FakeEvaluation()
     exam.test_sets.clear()
-    inbox = receiver(other, tmp_path, exam)
-    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    inbox = inbox_of(other, tmp_path, exam)
+    done = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     assert done.version.status is VersionStatus.CANDIDATE
     assert done.tests and all(it.problem and it.test_set_id is None for it in done.tests)
     assert exam.test_sets == {}
@@ -254,13 +276,13 @@ def test_a_test_set_that_cannot_be_read_says_why_and_the_version_comes(
 def test_it_loads_only_after_the_user_confirmed_the_key(
     setting: Setting, other: World, tmp_path: Path
 ) -> None:
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     number = put(inbox, exported(setting, setting.add()))
-    look = inbox.check(number)
+    look = inbox.look(number)
     assert look.key_state is KeyState.UNKNOWN
     [own] = setting.world.service.signer.list_keys()
     assert look.key_fingerprint == own.fingerprint
-    version = inbox.run(number, line_id=SAMPLE_LINE_ID, note=NOTE).version
+    version = inbox.take_in(number, line_id=SAMPLE_LINE_ID, note=NOTE).version
 
     def load() -> None:
         other.service.check_load(
@@ -276,26 +298,26 @@ def test_it_loads_only_after_the_user_confirmed_the_key(
 def test_looking_changes_nothing_and_a_file_can_be_forgotten(
     setting: Setting, other: World, tmp_path: Path
 ) -> None:
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     number = put(inbox, exported(setting, setting.add()))
-    look = inbox.check(number)
+    look = inbox.look(number)
     assert look.content.version.line_name == "Sample: Claims triage"
     assert other.service.list_versions(SAMPLE_LINE_ID).items == ()
     inbox.forget(number)
     with pytest.raises(ImportGoneError):
-        inbox.look(number)
+        inbox.read(number)
 
 
 def test_a_file_that_was_cut_off_is_refused_and_removed(
     setting: Setting, other: World, tmp_path: Path
 ) -> None:
     data = exported(setting, setting.add())
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     number = put(inbox, data[: len(data) // 2])
     with pytest.raises(NotAnExportError, match="complete"):
-        inbox.look(number)
+        inbox.read(number)
     with pytest.raises(ImportGoneError):
-        inbox.look(number)
+        inbox.read(number)
 
 
 def test_an_unsafe_file_is_refused_before_the_user_decides(
@@ -309,12 +331,12 @@ def test_an_unsafe_file_is_refused_before_the_user_decides(
         for it in new.files
     ]
     data = exported(setting, setting.world.service.register(replace(new, files=files)))
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     number = put(inbox, data)
     with pytest.raises(UnsafeFileError, match=r"adapter_config\.json"):
-        inbox.check(number)
-    with pytest.raises(ImportGoneError):
         inbox.look(number)
+    with pytest.raises(ImportGoneError):
+        inbox.read(number)
 
 
 def _other_weights(files: dict[str, bytes]) -> None:
@@ -376,10 +398,10 @@ def test_an_export_that_was_changed_brings_nothing_in(
     change: Callable[[dict[str, bytes]], None],
 ) -> None:
     data = changed(exported(setting, setting.add()), change)
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     count = len(other.datasets.list_versions())
     with pytest.raises(NotAnExportError):
-        inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+        inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     assert other.service.list_versions(SAMPLE_LINE_ID).items == ()
     assert len(other.datasets.list_versions()) == count
 
@@ -396,10 +418,10 @@ def test_other_weights_with_a_list_that_fits_do_not_have_the_signature(
                 file["sha256"] = digest
         files["export.json"] = json.dumps(content).encode()
 
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     data = changed(exported(setting, setting.add()), swap)
     with pytest.raises(SignatureInvalidError):
-        inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+        inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     assert other.service.list_versions(SAMPLE_LINE_ID).items == ()
 
 
@@ -407,10 +429,10 @@ def test_an_export_of_a_newer_app_says_so(setting: Setting, other: World, tmp_pa
     def newer(content: dict[str, Any]) -> None:
         content["format"] = "nx.export/v2"
 
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     data = changed(exported(setting, setting.add()), change_list(newer))
     with pytest.raises(NewerExportError) as caught:
-        inbox.look(put(inbox, data))
+        inbox.read(put(inbox, data))
     assert "Update the app" in caught.value.next_step
 
 
@@ -431,9 +453,9 @@ def test_a_row_that_cannot_be_read_leaves_no_half_dataset(
                 file["size_bytes"] = len(files[name])
         files["export.json"] = json.dumps(content).encode()
 
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     count = len(other.datasets.list_versions())
-    done = inbox.run(put(inbox, changed(data, break_row)), line_id=SAMPLE_LINE_ID, note=NOTE)
+    done = inbox.take_in(put(inbox, changed(data, break_row)), line_id=SAMPLE_LINE_ID, note=NOTE)
     [received] = done.datasets
     assert received.version_id is None
     assert received.problem is not None and "is not a row" in received.problem
@@ -452,8 +474,8 @@ def test_a_dataset_that_cannot_be_frozen_says_why(
         raise VersionNotReadyError("2 rows are also in the test set.", next_step="Remove them.")
 
     monkeypatch.setattr(other.datasets, "freeze", refuse)
-    inbox = receiver(other, tmp_path)
-    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    inbox = inbox_of(other, tmp_path)
+    done = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     assert [it.problem for it in done.datasets] == ["2 rows are also in the test set."]
 
 
@@ -461,8 +483,8 @@ def test_without_the_datasets_only_the_version_comes(
     setting: Setting, other: World, tmp_path: Path
 ) -> None:
     data = exported(setting, setting.add())
-    inbox = receiver(other, tmp_path)
+    inbox = inbox_of(other, tmp_path)
     count = len(other.datasets.list_versions())
-    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE, with_datasets=False)
+    done = inbox.take_in(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE, with_datasets=False)
     assert done.datasets == ()
     assert len(other.datasets.list_versions()) == count

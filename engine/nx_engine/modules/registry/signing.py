@@ -12,7 +12,6 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -21,6 +20,7 @@ from nx_engine.contracts import security as sec
 from nx_engine.contracts.registry import (
     BaseModel,
     KeyNotTrustedError,
+    KeyState,
     LoadRefusedError,
     RegistryError,
     SecretStoreLockedError,
@@ -39,19 +39,6 @@ from nx_engine.modules.registry.ports import Clock, OpenSession
 _log = logging.getLogger(__name__)
 
 _KEYS_SCREEN = "/registry/keys"
-
-
-class KeyState(StrEnum):
-    ACTIVE = "active"
-    """The key that this workspace signs with."""
-    OLD = "old"
-    """An earlier key of this workspace. Its signatures stay valid."""
-    UNKNOWN = "unknown"
-    """Came with an import. Nobody has confirmed it yet."""
-    TRUSTED = "trusted"
-    """The key of another workspace, confirmed by the user."""
-    REFUSED = "refused"
-    """The user does not trust it, or not any more. Nothing signed with it is loaded."""
 
 
 class SigningKeyMissingError(RegistryError):

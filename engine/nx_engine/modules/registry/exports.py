@@ -44,10 +44,26 @@ from nx_engine.contracts.evaluation import (
 )
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
+    EXPORT_FORMAT,
     DatasetRef,
+    Export,
+    ExportChoice,
+    ExportList,
+    ExportNotFoundError,
+    ExportPart,
+    ExportWanted,
+    FileKind,
     FileRole,
     InvalidVersionError,
-    RegistryError,
+    ListedBase,
+    ListedDataset,
+    ListedFile,
+    ListedLicence,
+    ListedSignature,
+    ListedTeacher,
+    ListedTests,
+    ListedVersion,
+    NotInExport,
     Version,
     why_unusable,
 )
@@ -59,20 +75,6 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.registry import export_texts
 from nx_engine.modules.registry.archive import LIST_NAME, Entry, zip_stream
-from nx_engine.modules.registry.export_list import (
-    FORMAT,
-    ExportList,
-    FileKind,
-    ListedBase,
-    ListedDataset,
-    ListedFile,
-    ListedLicence,
-    ListedSignature,
-    ListedTeacher,
-    ListedTests,
-    ListedVersion,
-    NotInExport,
-)
 from nx_engine.modules.registry.export_texts import folder_name
 from nx_engine.modules.registry.imports import MAX_CONFIG_BYTES
 from nx_engine.modules.registry.models import ExportRow
@@ -82,54 +84,6 @@ from nx_engine.modules.registry.service import RegistryService, for_workspace
 _KIND = "exports"
 _MAX_RUNS = 200
 _IN_MEMORY = 8 * 1024 * 1024
-
-
-class ExportNotFoundError(RegistryError):
-    code = "registry.export_not_found"
-    status = 404
-    next_step = "Open the version and make the export again."
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Wanted:
-    """The adapter, the results and the settings are always in an export."""
-
-    base: bool = False
-    datasets: bool = True
-    tests: bool = True
-    blind_reason: str | None = None
-    """Set only after the user was warned. The blind cases are then used up for good."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Part:
-    """What the user can choose, and why something cannot be in the export."""
-
-    name: str
-    size_bytes: int | None = None
-    reason: str | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Choice:
-    """What an export of a version can hold."""
-
-    model: tuple[Part, ...]
-    base: Part
-    datasets: tuple[Part, ...]
-    tests: tuple[TestSet, ...]
-    licences: tuple[ListedLicence, ...]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Export:
-    id: str
-    version_id: str
-    file_name: str
-    size_bytes: int
-    """Of all files together. The ZIP file is not larger, apart from its list of names."""
-    content: ExportList
-    made_at: datetime
 
 
 @dataclass(slots=True)
@@ -191,21 +145,21 @@ class Exporter:
 
     # What can be in it
 
-    def choice(self, version_id: str) -> Choice:
+    def choice(self, version_id: str) -> ExportChoice:
         version = self._registry.get(version_id)
         entry = self._entry(version)
         base, base_reason = self._base(version, entry)
         weights_reason = _why_no_weights(entry)
-        return Choice(
+        return ExportChoice(
             model=tuple(
-                Part(
+                ExportPart(
                     name=file.name,
                     size_bytes=file.size_bytes,
                     reason=weights_reason if file.role is FileRole.WEIGHTS else None,
                 )
                 for file in version.files
             ),
-            base=Part(
+            base=ExportPart(
                 name=version.base.name,
                 size_bytes=sum(size for _, size in _sizes(base)) if base else None,
                 reason=base_reason,
@@ -215,12 +169,12 @@ class Exporter:
             licences=tuple(self._licences(version, entry)),
         )
 
-    def _dataset_part(self, ref: DatasetRef) -> Part:
+    def _dataset_part(self, ref: DatasetRef) -> ExportPart:
         try:
             found = self._datasets.get_version(ref.dataset_version_id)
         except (DatasetsError, NotAvailableError) as error:
-            return Part(name=ref.dataset_version_id, reason=error.detail)
-        return Part(name=f"{found.dataset_name}, version {found.number}")
+            return ExportPart(name=ref.dataset_version_id, reason=error.detail)
+        return ExportPart(name=f"{found.dataset_name}, version {found.number}")
 
     def _entry(self, version: Version) -> ModelEntry | None:
         try:
@@ -280,7 +234,7 @@ class Exporter:
 
     # Making it
 
-    def prepare(self, version_id: str, wanted: Wanted) -> Export:
+    def prepare(self, version_id: str, wanted: ExportWanted) -> Export:
         """Puts everything together. Nothing is sent yet, and the size is known afterwards."""
         actor = self._who()
         if wanted.blind_reason is not None and not (wanted.tests and wanted.blind_reason.strip()):
@@ -307,7 +261,7 @@ class Exporter:
         tests = self._add_tests(bundle, self._test_sets(version, runs), wanted)
         signed = self._registry.signer.newest_signature(version.id)
         content = ExportList(
-            format=FORMAT,
+            format=EXPORT_FORMAT,
             made_at=at,
             made_with=f"Nx FineTuningApp {__version__}",
             sample_data=(entry is not None and entry.sample_data)
@@ -434,7 +388,7 @@ class Exporter:
         )
 
     def _add_tests(
-        self, bundle: _Bundle, test_sets: Iterable[TestSet], wanted: Wanted
+        self, bundle: _Bundle, test_sets: Iterable[TestSet], wanted: ExportWanted
     ) -> list[ListedTests]:
         listed = []
         for test_set in test_sets:
@@ -485,7 +439,7 @@ class Exporter:
         line: ModelLine,
         content: ExportList,
         bundle: _Bundle,
-        wanted: Wanted,
+        wanted: ExportWanted,
         at: datetime,
         actor: Actor,
     ) -> Export:

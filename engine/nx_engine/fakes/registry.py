@@ -27,6 +27,10 @@ nothing waits for a decision unless your test wants it:
     gates = FakeGates(on=True)                 # every gate asks
     gates.require(request)                     # raises GateOpenError
     gates.approve_all()                        # as if a person had approved what is open
+
+An export of the stand-in is a real ZIP file, but it has no weights:
+
+    exports = FakeExports(registry)            # brings a version into this registry
 """
 
 from __future__ import annotations
@@ -34,19 +38,31 @@ from __future__ import annotations
 import hashlib
 import itertools
 import threading
+import zipfile
 from collections import Counter, deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from pathlib import Path
 
 from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
+    EXPORT_FORMAT,
     MAX_LIMIT,
     TAKES_TRAFFIC,
     BaseModel,
     BaseModelMismatchError,
     DatasetRef,
+    DatasetRole,
     Direction,
+    Export,
+    ExportChoice,
+    ExportList,
+    ExportNotFoundError,
+    ExportPart,
+    ExportWanted,
+    FileKind,
     FileRole,
     Gate,
     GateApproval,
@@ -67,15 +83,25 @@ from nx_engine.contracts.registry import (
     GateSubject,
     Health,
     Hold,
+    Imported,
     InvalidCursorError,
     InvalidVersionError,
     LinkReport,
+    ListedBase,
+    ListedDataset,
+    ListedFile,
+    ListedLicence,
+    ListedVersion,
     LoadPermit,
     LoadPurpose,
     Method,
     NewVersion,
     NodeKind,
+    NotAnExportError,
+    NotInExport,
     NotReleasedError,
+    ReceivedDataset,
+    ReceivedExport,
     RunAlreadyRegisteredError,
     Score,
     ScoreAgainst,
@@ -181,6 +207,28 @@ def sample_new_version(run_id: str = "sample-run", line_id: str = SAMPLE_LINE_ID
         precision="4bit",
         trained_at=SAMPLE_START,
     )
+
+
+_LIST = "export.json"
+_SAMPLE_GUIDE = b"SAMPLE. This export is made up.\n"
+_SAMPLE_DATASET = ListedDataset(
+    version_id=SAMPLE_DATASET_VERSION_ID,
+    name="SAMPLE dataset",
+    number=1,
+    role=DatasetRole.TRAINING,
+    digest=sample_digest("dataset"),
+    row_count=3,
+    folder=None,
+)
+_SAMPLE_LICENCE = ListedLicence(
+    applies_to="SAMPLE open student",
+    name="Apache-2.0",
+    version="2.0",
+    url="https://www.apache.org/licenses/LICENSE-2.0",
+    read_on=SAMPLE_START.date(),
+    summary="SAMPLE",
+    conditions=[],
+)
 
 
 class FakeRegistry:
@@ -754,6 +802,144 @@ class FakeRegistry:
             reason="This dataset was imported without its sources, so the trace ends here.",
             is_error=False,
         )
+
+
+class FakeExports:
+    """Keeps the promises of ``Exports``. Its ZIP file holds one text and the list of the content.
+    ``take_in`` registers a made-up version, with the name and number of files of the sample one."""
+
+    is_fake = True
+
+    def __init__(self, registry: FakeRegistry | None = None) -> None:
+        self.registry = registry or FakeRegistry()
+        self.exports: dict[str, Export] = {}
+        self._ids = itertools.count(1)
+
+    def choice(self, version_id: str) -> ExportChoice:
+        version = self.registry.get(version_id)
+        return ExportChoice(
+            model=tuple(ExportPart(name=f.name, size_bytes=f.size_bytes) for f in version.files),
+            base=ExportPart(name=version.base.name, reason="The stand-in has no base model."),
+            datasets=(ExportPart(name=_SAMPLE_DATASET.name),),
+            tests=(),
+            licences=(_SAMPLE_LICENCE,),
+        )
+
+    def prepare(self, version_id: str, wanted: ExportWanted) -> Export:
+        version = self.registry.get(version_id)
+        damaged = why_unusable(version.name, version.health, version.health_reason)
+        if damaged is not None:
+            raise damaged
+        base = version.base
+        content = ExportList(
+            format=EXPORT_FORMAT,
+            made_at=SAMPLE_START,
+            made_with="SAMPLE stand-in",
+            sample_data=True,
+            version=ListedVersion(
+                id=version.id,
+                line_name="SAMPLE model line",
+                number=version.number,
+                run_id=version.run_id,
+                origin=version.origin,
+                method=version.method,
+                base=ListedBase(
+                    model_id=base.model_id,
+                    name=base.name,
+                    revision=base.revision,
+                    digest=base.digest,
+                    licence=base.licence,
+                    repository=None,
+                ),
+                owner_name=version.owner_name,
+                teachers=[],
+                settings=dict(version.settings),
+                precision=version.precision,
+                trained_at=version.trained_at,
+                note=version.note,
+                files={},
+            ),
+            signature=None,
+            datasets=[_SAMPLE_DATASET] if wanted.datasets else [],
+            tests=[],
+            licences=[_SAMPLE_LICENCE],
+            left_out=[NotInExport(what="The weights", reason="The stand-in has none.")],
+            files=[
+                ListedFile(
+                    path="README.md",
+                    sha256=hashlib.sha256(_SAMPLE_GUIDE).hexdigest(),
+                    size_bytes=len(_SAMPLE_GUIDE),
+                    kind=FileKind.GUIDE,
+                )
+            ],
+        )
+        export = Export(
+            id=f"01900000-0000-7000-8018-{next(self._ids):012d}",
+            version_id=version.id,
+            file_name=f"SAMPLE model line {version.name}.zip",
+            size_bytes=len(_SAMPLE_GUIDE) + len(_list_bytes(content)),
+            content=content,
+            made_at=SAMPLE_START,
+        )
+        self.exports[export.id] = export
+        return export
+
+    def get(self, export_id: str) -> Export:
+        if export_id not in self.exports:
+            raise ExportNotFoundError("This export does not exist.")
+        return self.exports[export_id]
+
+    def stream(self, export_id: str) -> Iterator[bytes]:
+        content = self.get(export_id).content
+        file = BytesIO()
+        with zipfile.ZipFile(file, "w") as archive:
+            for name, data in (("README.md", _SAMPLE_GUIDE), (_LIST, _list_bytes(content))):
+                archive.writestr(zipfile.ZipInfo(name), data)  # with a time that is always the same
+        data = file.getvalue()
+        return iter([data[:100], data[100:]])
+
+    def look(self, file: Path) -> ReceivedExport:
+        try:
+            with zipfile.ZipFile(file) as archive:
+                content = ExportList.model_validate_json(archive.read(_LIST))
+        except (zipfile.BadZipFile, KeyError, ValueError) as error:
+            raise NotAnExportError("This file is not complete.") from error
+        return ReceivedExport(
+            content=content, size_bytes=file.stat().st_size, key_fingerprint=None, key_state=None
+        )
+
+    def take_in(
+        self,
+        file: Path,
+        *,
+        line_id: str,
+        note: str,
+        with_datasets: bool = True,
+        with_tests: bool = True,
+    ) -> Imported:
+        content = self.look(file).content
+        new = replace(
+            sample_new_version(f"import-{content.version.id}", line_id),
+            origin=VersionOrigin.IMPORT,
+            note=note,
+        )
+        known = self.registry.find_by_run(new.run_id)
+        return Imported(
+            version=known or self.registry.register(new),
+            datasets=tuple(
+                ReceivedDataset(
+                    name=f"{it.name}, version {it.number}",
+                    version_id=it.version_id,
+                    has_same_digest=True,
+                )
+                for it in (content.datasets if with_datasets else ())
+            ),
+            tests=(),
+        )
+
+
+def _list_bytes(content: ExportList) -> bytes:
+    return content.model_dump_json().encode()
 
 
 class FakeGates:

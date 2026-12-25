@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterator
 
 from nx_engine.contracts.catalogue import NOT_LEGAL_ADVICE
-from nx_engine.modules.registry.export_list import ExportList, FileKind
+from nx_engine.contracts.registry import ExportList, FileKind
 
 VLLM_LORA_GUIDE = "https://docs.vllm.ai/en/stable/features/lora/"
 VLLM_INSTALL_GUIDE = "https://docs.vllm.ai/en/stable/getting_started/installation/"

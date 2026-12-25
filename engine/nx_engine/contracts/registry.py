@@ -2,8 +2,7 @@
 
 The registry is the one place that says which model versions exist, what each one is
 made of, and what state it is in. Import this file, never
-``nx_engine.modules.registry``. It needs nothing outside the standard library and the
-``security`` contract, which defines ``Actor``.
+``nx_engine.modules.registry``.
 
 The calls most modules need:
 
@@ -17,6 +16,8 @@ The calls most modules need:
 The second interface, ``Gates``, holds back the important steps until a person has decided:
 
     gates.require(GateRequest(kind=..., ...))      sources, catalogue, datasets, router
+
+The third one, ``Exports``, takes a version from one workspace to another as one file.
 
 Rules a caller can rely on:
 
@@ -38,14 +39,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
+from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
+from pydantic import Field
+
+from nx_engine.contracts.evaluation import TestSet
 from nx_engine.contracts.security import Actor, ActorKind
+from nx_engine.core.types import ContractModel
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -761,6 +767,224 @@ class GateSetting:
     changed_at: datetime | None = None
 
 
+# Taking a version out, and bringing one in (REG-9)
+
+EXPORT_FORMAT = "nx.export/v1"
+
+
+class FileKind(StrEnum):
+    ADAPTER = "adapter"
+    MODEL = "model"
+    BASE = "base"
+    DATASET = "dataset"
+    TESTS = "tests"
+    EVALUATION = "evaluation"
+    SETTINGS = "settings"
+    GUIDE = "guide"
+
+
+class ListedFile(ContractModel):
+    path: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size_bytes: int = Field(ge=0)
+    kind: FileKind
+
+
+class ListedBase(ContractModel):
+    model_id: str
+    name: str
+    revision: str
+    digest: str
+    """One SHA-256 over all its safetensors files."""
+    licence: str
+    repository: str | None
+    """On Hugging Face. ``null`` for a model that came from a folder."""
+
+
+class ListedTeacher(ContractModel):
+    model_id: str
+    name: str
+    terms_version: str | None
+
+
+class ListedVersion(ContractModel):
+    id: str
+    line_name: str
+    number: int
+    run_id: str
+    origin: VersionOrigin
+    method: Method
+    base: ListedBase
+    owner_name: str
+    teachers: list[ListedTeacher]
+    settings: dict[str, str | int | float | bool | None]
+    precision: str | None
+    trained_at: datetime | None
+    note: str | None
+    files: dict[str, str]
+    """The name of each file of the version, and where it is in the export."""
+
+
+class ListedSignature(ContractModel):
+    """Ed25519 over the text of ``statement``. docs/decisions/E17.5.md says what it covers."""
+
+    statement: str
+    signature: str
+    public_key: str
+
+
+class ListedDataset(ContractModel):
+    version_id: str
+    name: str
+    number: int
+    role: DatasetRole
+    digest: str
+    row_count: int
+    folder: str | None
+    """``null`` when the rows are not in the export."""
+    rows_left_out: int = 0
+    """Rows that are blind test cases now."""
+
+
+class ListedTests(ContractModel):
+    test_set_id: str
+    name: str
+    version: int
+    path: str | None
+    open_cases: int
+    blind_cases: int
+    has_blind_cases: bool
+    """The blind cases are in the file, so they do not count as blind any more."""
+
+
+class ListedLicence(ContractModel):
+    applies_to: str
+    name: str
+    version: str
+    url: str
+    read_on: date
+    """The day on which the terms were read for the catalogue."""
+    summary: str
+    conditions: list[str]
+
+
+class NotInExport(ContractModel):
+    what: str
+    reason: str
+
+
+class ExportList(ContractModel):
+    """``export.json``, the last file of an export. The format is open, and
+    docs/decisions/E17.6.md describes it. A reader ignores a field that it does not know. A change
+    that an older reader would misunderstand gets a new ``EXPORT_FORMAT``."""
+
+    format: str
+    made_at: datetime
+    made_with: str
+    sample_data: bool
+    """True when something in it is made up."""
+    version: ListedVersion
+    signature: ListedSignature | None
+    datasets: list[ListedDataset]
+    tests: list[ListedTests]
+    licences: list[ListedLicence]
+    left_out: list[NotInExport]
+    files: list[ListedFile]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExportWanted:
+    """The adapter, the results and the settings are always in an export."""
+
+    base: bool = False
+    datasets: bool = True
+    tests: bool = True
+    blind_reason: str | None = None
+    """Set only after the user was warned. The blind cases are then used up for good."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExportPart:
+    """What the user can choose, and why something cannot be in the export."""
+
+    name: str
+    size_bytes: int | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExportChoice:
+    """What an export of a version can hold."""
+
+    model: tuple[ExportPart, ...]
+    base: ExportPart
+    datasets: tuple[ExportPart, ...]
+    tests: tuple[TestSet, ...]
+    licences: tuple[ListedLicence, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Export:
+    id: str
+    version_id: str
+    file_name: str
+    size_bytes: int
+    """Of all files together. The ZIP file is not larger, apart from its list of names."""
+    content: ExportList
+    made_at: datetime
+
+
+class KeyState(StrEnum):
+    """What this workspace knows about a key that signs versions (REG-8)."""
+
+    ACTIVE = "active"
+    """The key that this workspace signs with."""
+    OLD = "old"
+    """An earlier key of this workspace. Its signatures stay valid."""
+    UNKNOWN = "unknown"
+    """Came with an import. Nobody has confirmed it yet."""
+    TRUSTED = "trusted"
+    """The key of another workspace, confirmed by the user."""
+    REFUSED = "refused"
+    """The user does not trust it, or not any more. Nothing signed with it is loaded."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReceivedExport:
+    """What is in an export that came from another workspace."""
+
+    content: ExportList
+    size_bytes: int
+    key_fingerprint: str | None
+    key_state: KeyState | None
+    """``None`` when the version was not signed."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReceivedDataset:
+    name: str
+    version_id: str | None
+    """The dataset version in this workspace. ``None`` when there is none."""
+    has_same_digest: bool
+    problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReceivedTests:
+    name: str
+    test_set_id: str | None
+    """The test set in this workspace. ``None`` when it was not made."""
+    problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Imported:
+    version: Version
+    """A candidate. It has no scores, because results of another workspace are not our own."""
+    datasets: tuple[ReceivedDataset, ...]
+    tests: tuple[ReceivedTests, ...]
+
+
 # Errors
 
 
@@ -945,6 +1169,23 @@ class GateRefusedError(RegistryError):
 
     code = "registry.gate_refused"
     status = 422
+
+
+class ExportNotFoundError(RegistryError):
+    code = "registry.export_not_found"
+    status = 404
+    next_step = "Open the version and make the export again."
+
+
+class NotAnExportError(RegistryError):
+    code = "registry.not_an_export"
+    status = 422
+    next_step = "Ask for the file again, and compare its size with the original."
+
+
+class NewerExportError(NotAnExportError):
+    code = "registry.export_too_new"
+    next_step = "Update the app, then import the file again."
 
 
 # The interface
@@ -1244,6 +1485,52 @@ class Gates(Protocol):
         ...
 
 
+@runtime_checkable
+class Exports(Protocol):
+    """Takes a version out of a workspace as one ZIP file, and brings it into another one."""
+
+    def choice(self, version_id: str) -> ExportChoice:
+        """What an export of this version can hold, and why something cannot be in it."""
+        ...
+
+    def prepare(self, version_id: str, wanted: ExportWanted) -> Export:
+        """Put an export together and store it, so that its size and all digests are known before
+        a byte goes out. With a ``blind_reason`` the blind cases of its tests are used up."""
+        ...
+
+    def get(self, export_id: str) -> Export:
+        """Raises ExportNotFoundError, also for one that nobody fetched for 7 days."""
+        ...
+
+    def stream(self, export_id: str) -> Iterator[bytes]:
+        """The ZIP file, in parts. It is the same byte for byte each time, so that a transfer that
+        broke off can go on in the middle. The parts can be cut in another way.
+
+        It breaks off when a file changed since ``prepare``. The file then has no list, so nobody
+        can take it for complete."""
+        ...
+
+    def look(self, file: Path) -> ReceivedExport:
+        """What is in a file that arrived, after every check that ``take_in`` does. It changes
+        nothing, and leaves the file where it is. Raises NotAnExportError, and
+        InvalidVersionError or LoadRefusedError for a version that would be refused."""
+        ...
+
+    def take_in(
+        self,
+        file: Path,
+        *,
+        line_id: str,
+        note: str,
+        with_datasets: bool = True,
+        with_tests: bool = True,
+    ) -> Imported:
+        """Register the version as a candidate of this model line, and make its datasets and test
+        sets. ``note`` says where the file came from. The same export twice gives one version. The
+        file stays where it is. Whoever acts now is written down as the one who brought it in."""
+        ...
+
+
 # Helpers that the module, the fake and the callers share
 
 
@@ -1404,6 +1691,7 @@ def weights_digest(files: Mapping[str, str]) -> str:
 __all__ = [
     "ALLOWED_CHANGES",
     "DEFAULT_LIMIT",
+    "EXPORT_FORMAT",
     "MAX_LIMIT",
     "MAX_OVERRIDE",
     "TAKES_TRAFFIC",
@@ -1421,7 +1709,15 @@ __all__ = [
     "DatasetRef",
     "DatasetRole",
     "Direction",
+    "Export",
+    "ExportChoice",
+    "ExportList",
+    "ExportNotFoundError",
+    "ExportPart",
+    "ExportWanted",
+    "Exports",
     "FileChangedError",
+    "FileKind",
     "FileRole",
     "Gate",
     "GateApproval",
@@ -1447,17 +1743,33 @@ __all__ = [
     "Gates",
     "Health",
     "Hold",
+    "Imported",
     "InvalidCursorError",
     "InvalidVersionError",
     "KeyNotTrustedError",
+    "KeyState",
     "LinkReport",
+    "ListedBase",
+    "ListedDataset",
+    "ListedFile",
+    "ListedLicence",
+    "ListedSignature",
+    "ListedTeacher",
+    "ListedTests",
+    "ListedVersion",
     "LoadPermit",
     "LoadPurpose",
     "LoadRefusedError",
     "Method",
     "NewVersion",
+    "NewerExportError",
     "NodeKind",
+    "NotAnExportError",
+    "NotInExport",
     "NotReleasedError",
+    "ReceivedDataset",
+    "ReceivedExport",
+    "ReceivedTests",
     "Registry",
     "RegistryError",
     "RunAlreadyRegisteredError",

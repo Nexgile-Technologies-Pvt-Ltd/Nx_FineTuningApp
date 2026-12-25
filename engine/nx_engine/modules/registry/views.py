@@ -19,6 +19,7 @@ from nx_engine.contracts.registry import (
     FileRole,
     GateKind,
     Health,
+    KeyState,
     LinkReport,
     Method,
     NodeKind,
@@ -41,7 +42,7 @@ from nx_engine.core.types import BigInt, ContractModel, UtcDatetime
 from nx_engine.modules.registry import ports
 from nx_engine.modules.registry.ports import later
 from nx_engine.modules.registry.service import RegistryService
-from nx_engine.modules.registry.signing import Key, KeyState
+from nx_engine.modules.registry.signing import Key
 from nx_engine.modules.registry.views_gates import DecisionView, decision_view
 
 

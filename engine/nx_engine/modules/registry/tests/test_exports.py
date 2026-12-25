@@ -20,6 +20,9 @@ from nx_engine.contracts.evaluation import BlindState, Evaluation, Subject
 from nx_engine.contracts.registry import (
     BaseModel,
     DatasetRef,
+    Export,
+    ExportNotFoundError,
+    ExportWanted,
     FileRole,
     InvalidVersionError,
     NewVersion,
@@ -32,7 +35,7 @@ from nx_engine.fakes.evaluation import CLAIMS_LINE_ID, CLAIMS_TEST_SET_ID, FakeE
 from nx_engine.fakes.registry import sample_new_version
 from nx_engine.modules.registry import crypto
 from nx_engine.modules.registry.archive import ExportChangedError
-from nx_engine.modules.registry.exports import Export, Exporter, ExportNotFoundError, Wanted
+from nx_engine.modules.registry.exports import Exporter
 
 from .support import World
 
@@ -124,7 +127,7 @@ def setting(world: World, tmp_path: Path) -> Setting:
 def test_an_export_holds_everything_in_open_formats(setting: Setting) -> None:
     version = setting.add()
     run = setting.evaluation.run(CLAIMS_TEST_SET_ID, Subject.version(version.id))
-    export = setting.exporter().prepare(version.id, Wanted(base=True))
+    export = setting.exporter().prepare(version.id, ExportWanted(base=True))
     assert export.file_name == "sample-claims-triage-v1.zip"
     archive = setting.zip(export)
     names = set(archive.namelist())
@@ -152,7 +155,7 @@ def test_an_export_holds_everything_in_open_formats(setting: Setting) -> None:
 
 def test_the_list_has_the_digest_of_every_file_and_the_signature(setting: Setting) -> None:
     version = setting.add()
-    archive = setting.zip(setting.exporter().prepare(version.id, Wanted(base=True)))
+    archive = setting.zip(setting.exporter().prepare(version.id, ExportWanted(base=True)))
     listed = json.loads(archive.read("export.json"))
     assert listed["format"] == "nx.export/v1"
     digests = {file["path"]: file["sha256"] for file in listed["files"]}
@@ -170,7 +173,7 @@ def test_the_list_has_the_digest_of_every_file_and_the_signature(setting: Settin
 
 def test_the_guide_has_the_command_for_vllm(setting: Setting) -> None:
     version = setting.add()
-    with_base = setting.zip(setting.exporter().prepare(version.id, Wanted(base=True)))
+    with_base = setting.zip(setting.exporter().prepare(version.id, ExportWanted(base=True)))
     text = with_base.read("README.md").decode()
     # The adapter has rank 12, and vLLM takes only certain values.
     assert (
@@ -179,7 +182,7 @@ def test_the_guide_has_the_command_for_vllm(setting: Setting) -> None:
     ) in text
     assert "Tried with vLLM 0.35.0 on Linux." in text
     assert "Without a GPU, add `--dtype float32`" in text
-    without = setting.zip(setting.exporter().prepare(version.id, Wanted()))
+    without = setting.zip(setting.exporter().prepare(version.id, ExportWanted()))
     assert "vllm serve ./base" not in without.read("README.md").decode()
     assert not any(name.startswith("base/") for name in without.namelist())
 
@@ -187,7 +190,7 @@ def test_the_guide_has_the_command_for_vllm(setting: Setting) -> None:
 def test_the_licence_of_the_base_model_travels_along(setting: Setting) -> None:
     setting.restrict_base()
     version = setting.add()
-    archive = setting.zip(setting.exporter().prepare(version.id, Wanted()))
+    archive = setting.zip(setting.exporter().prepare(version.id, ExportWanted()))
     text = archive.read("LICENCES.md").decode()
     assert "Sample Community Licence" in text
     assert "https://example.com/licence" in text
@@ -202,7 +205,7 @@ def test_a_base_model_with_conditions_is_not_passed_on(setting: Setting) -> None
     version = setting.add()
     choice = setting.exporter().choice(version.id)
     assert choice.base.reason is not None and "has conditions" in choice.base.reason
-    archive = setting.zip(setting.exporter().prepare(version.id, Wanted(base=True)))
+    archive = setting.zip(setting.exporter().prepare(version.id, ExportWanted(base=True)))
     assert not any(name.startswith("base/") for name in archive.namelist())
     assert "adapter/adapter_model.safetensors" in archive.namelist()
     listed = json.loads(archive.read("export.json"))
@@ -217,7 +220,7 @@ def test_merged_weights_hold_the_base_model_too(setting: Setting) -> None:
         name="model.safetensors", digest=digest, size_bytes=len(content), role=FileRole.WEIGHTS
     )
     version = setting.world.service.register(replace(setting.new(), files=[file]))
-    archive = setting.zip(setting.exporter().prepare(version.id, Wanted()))
+    archive = setting.zip(setting.exporter().prepare(version.id, ExportWanted()))
     assert not any(name.endswith(".safetensors") for name in archive.namelist())
     [item] = [
         it
@@ -238,7 +241,11 @@ def test_an_adapter_from_mlx_says_where_it_works(setting: Setting) -> None:
     new = setting.new()
     files = [replace(new.files[0], name="adapters.safetensors"), *new.files[1:]]
     version = setting.world.service.register(replace(new, files=files))
-    text = setting.zip(setting.exporter().prepare(version.id, Wanted())).read("README.md").decode()
+    text = (
+        setting.zip(setting.exporter().prepare(version.id, ExportWanted()))
+        .read("README.md")
+        .decode()
+    )
     assert "Apple Silicon" in text and "mlx_lm.server --model" in text
     assert "Tried with MLX-LM 0.32.2 on Linux, not on a Mac." in text
     assert "vllm serve" not in text
@@ -249,7 +256,11 @@ def test_a_whole_model_from_mlx_needs_no_adapter(setting: Setting) -> None:
     files = [replace(new.files[0], name="model.safetensors", role=FileRole.WEIGHTS)]
     settings = {**new.settings, "adapter_format": "mlx_model"}
     version = setting.world.service.register(replace(new, files=files, settings=settings))
-    text = setting.zip(setting.exporter().prepare(version.id, Wanted())).read("README.md").decode()
+    text = (
+        setting.zip(setting.exporter().prepare(version.id, ExportWanted()))
+        .read("README.md")
+        .decode()
+    )
     assert "mlx_lm.server --model ./model\n" in text
     assert "--adapter-path" not in text and "vllm serve" not in text
 
@@ -260,15 +271,15 @@ def test_blind_cases_leave_only_with_a_reason_and_are_then_used_up(setting: Sett
     def state() -> BlindState:
         return setting.evaluation.get_test_set(CLAIMS_TEST_SET_ID).blind_state
 
-    normal = setting.zip(setting.exporter().prepare(version.id, Wanted()))
+    normal = setting.zip(setting.exporter().prepare(version.id, ExportWanted()))
     path = "tests/sample-claims-triage-cases-v2.jsonl"
     open_cases = normal.read(path).splitlines()
     assert json.loads(open_cases[0])["blind_cases_left_out"] == 100
     assert "100 blind cases" in normal.read("export.json").decode()
     with pytest.raises(InvalidVersionError, match="reason"):
-        setting.exporter().prepare(version.id, Wanted(blind_reason="  "))
+        setting.exporter().prepare(version.id, ExportWanted(blind_reason="  "))
     assert state() is BlindState.BLIND
-    export = setting.exporter().prepare(version.id, Wanted(blind_reason="We leave the app."))
+    export = setting.exporter().prepare(version.id, ExportWanted(blind_reason="We leave the app."))
     assert state() is BlindState.OPENED
     all_cases = setting.zip(export).read(path).splitlines()
     assert json.loads(all_cases[0])["blind_cases_left_out"] == 0
@@ -283,21 +294,21 @@ def test_blind_cases_leave_only_with_a_reason_and_are_then_used_up(setting: Sett
 
 def test_the_size_is_known_before_the_file_is_sent(setting: Setting) -> None:
     version = setting.add()
-    export = setting.exporter().prepare(version.id, Wanted(base=True))
+    export = setting.exporter().prepare(version.id, ExportWanted(base=True))
     archive = setting.zip(export)
     assert export.size_bytes == sum(info.file_size for info in archive.infolist())
 
 
 @pytest.mark.parametrize("cut", [0.1, 0.5, 0.9, 0.999])
 def test_an_export_that_was_cut_off_is_no_zip_file(setting: Setting, cut: float) -> None:
-    export = setting.exporter().prepare(setting.add().id, Wanted(base=True))
+    export = setting.exporter().prepare(setting.add().id, ExportWanted(base=True))
     data = b"".join(setting.exporter().stream(export.id))
     with pytest.raises(zipfile.BadZipFile):
         zipfile.ZipFile(BytesIO(data[: int(len(data) * cut)]))
 
 
 def test_a_file_that_changed_breaks_the_export_off(setting: Setting) -> None:
-    export = setting.exporter().prepare(setting.add().id, Wanted(base=True))
+    export = setting.exporter().prepare(setting.add().id, ExportWanted(base=True))
     (setting.base_folder / "config.json").write_text('{"model_type": "simple"}')
     sent = []
     with pytest.raises(ExportChangedError, match=r"base/config\.json"):
@@ -311,7 +322,7 @@ def test_a_damaged_version_is_not_exported(setting: Setting) -> None:
     version = setting.add()
     setting.world.files.changed.add(version.files[0].digest)
     with pytest.raises(VersionDamagedError, match="adapter_model"):
-        setting.exporter().prepare(version.id, Wanted())
+        setting.exporter().prepare(version.id, ExportWanted())
 
 
 def test_an_unknown_export_is_a_clear_error(setting: Setting) -> None:
@@ -321,7 +332,7 @@ def test_an_unknown_export_is_a_clear_error(setting: Setting) -> None:
 
 def test_a_dataset_that_is_gone_is_named(setting: Setting) -> None:
     ref = DatasetRef(dataset_version_id="01900000-0000-7000-8000-00000000dead", digest="a" * 64)
-    export = setting.exporter().prepare(setting.add(datasets=[ref]).id, Wanted())
+    export = setting.exporter().prepare(setting.add(datasets=[ref]).id, ExportWanted())
     [listed] = export.content.datasets
     assert listed.folder is None and listed.digest == "a" * 64
     assert any(ref.dataset_version_id in it.what for it in export.content.left_out)

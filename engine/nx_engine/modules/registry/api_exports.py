@@ -15,20 +15,24 @@ from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 
 from nx_engine.contracts.evaluation import BlindState, TestSet
-from nx_engine.core.types import ContractModel, Id, UtcDatetime
-from nx_engine.modules.registry import views
-from nx_engine.modules.registry.api_gates import Reason, real_registry
-from nx_engine.modules.registry.archive import NotAnExportError
-from nx_engine.modules.registry.export_list import (
+from nx_engine.contracts.registry import (
+    Export,
+    ExportPart,
+    ExportWanted,
+    KeyState,
     ListedDataset,
     ListedFile,
     ListedLicence,
     ListedTests,
+    NotAnExportError,
     NotInExport,
+    ReceivedExport,
 )
-from nx_engine.modules.registry.exports import Export, Part, Wanted, exporter
-from nx_engine.modules.registry.receive import Received, receiver
-from nx_engine.modules.registry.signing import KeyState
+from nx_engine.core.types import ContractModel, Id, UtcDatetime
+from nx_engine.modules.registry import views
+from nx_engine.modules.registry.api_gates import Reason, real_registry
+from nx_engine.modules.registry.exports import exporter
+from nx_engine.modules.registry.receive import inbox
 
 if TYPE_CHECKING:
     from python_multipart.multipart import MultipartCallbacks
@@ -157,7 +161,7 @@ def get_export_choice(version_id: Id) -> ExportChoice:
 )
 def prepare_export(version_id: Id, body: ExportRequest) -> ExportView:
     """Put an export together. The answer has its size. Then get the file."""
-    wanted = Wanted(
+    wanted = ExportWanted(
         base=body.base, datasets=body.datasets, tests=body.tests, blind_reason=body.blind_reason
     )
     return _export(exporter().prepare(version_id, wanted))
@@ -204,11 +208,11 @@ def get_export_file(export_id: Id) -> StreamingResponse:
 )
 async def receive_export(request: Request) -> ReceivedView:
     """Send an export as a form with one file. Nothing is imported yet."""
-    service = receiver()
-    import_id, path = await anyio.to_thread.run_sync(service.new_file)
+    waiting = inbox()
+    import_id, path = await anyio.to_thread.run_sync(waiting.new_file)
     try:
         await _save_file(request.headers.get("content-type", ""), request.stream(), path)
-        return _received(await anyio.to_thread.run_sync(service.check, import_id))
+        return _received(import_id, await anyio.to_thread.run_sync(waiting.look, import_id))
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -217,7 +221,7 @@ async def receive_export(request: Request) -> ReceivedView:
 @router.get("/imports/{import_id}")
 def get_import(import_id: Id) -> ReceivedView:
     """What an uploaded export holds, who signed it, and what stands against its import."""
-    return _received(receiver().look(import_id))
+    return _received(import_id, inbox().read(import_id))
 
 
 @router.post(
@@ -226,7 +230,7 @@ def get_import(import_id: Id) -> ReceivedView:
 )
 def run_import(import_id: Id, body: ImportRequestBody) -> ImportedView:
     """Register the version as a candidate, and bring in its datasets and test sets."""
-    done = receiver().run(
+    done = inbox().take_in(
         import_id,
         line_id=body.line_id,
         note=body.note,
@@ -261,7 +265,7 @@ def run_import(import_id: Id, body: ImportRequestBody) -> ImportedView:
 )
 def forget_import(import_id: Id) -> None:
     """Delete an uploaded export that nobody wants to bring in."""
-    receiver().forget(import_id)
+    inbox().forget(import_id)
 
 
 async def _save_file(content_type: str, body: AsyncIterator[bytes], path: Path) -> None:
@@ -309,7 +313,7 @@ class _FirstFile:
 # Views
 
 
-def _part(part: Part) -> PartView:
+def _part(part: ExportPart) -> PartView:
     return PartView(name=part.name, size_bytes=part.size_bytes, reason=part.reason)
 
 
@@ -338,11 +342,11 @@ def _export(export: Export) -> ExportView:
     )
 
 
-def _received(received: Received) -> ReceivedView:
+def _received(import_id: str, received: ReceivedExport) -> ReceivedView:
     content = received.content
     version = content.version
     return ReceivedView(
-        id=received.id,
+        id=import_id,
         size_bytes=received.size_bytes,
         line_name=version.line_name,
         number=version.number,

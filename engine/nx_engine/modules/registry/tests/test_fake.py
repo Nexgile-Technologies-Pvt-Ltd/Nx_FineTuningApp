@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from nx_engine.contracts.registry import (
@@ -19,6 +21,7 @@ from nx_engine.fakes import datasets, evaluation, projects
 from nx_engine.fakes import registry as fake
 
 from .contract_suite import DANA, Harness, RegistryContractSuite
+from .exports_suite import ExportsContractSuite, Pair
 from .gate_suite import Clock, GateContractSuite, GateHarness, request
 
 
@@ -44,6 +47,18 @@ class TestFakeGates(GateContractSuite):
     @pytest.fixture
     def team(self, harness: GateHarness) -> GateHarness:
         return harness
+
+
+class TestFakeExports(ExportsContractSuite):
+    @pytest.fixture
+    def pair(self, tmp_path: Path) -> Pair:
+        registry = fake.FakeRegistry()
+        return Pair(
+            here=fake.FakeExports(registry),
+            there=fake.FakeExports(fake.FakeRegistry(samples=False)),
+            version_id=fake.LIVE_VERSION_ID,
+            folder=tmp_path,
+        )
 
 
 def test_the_gates_of_the_stand_in_are_off_until_a_test_wants_them() -> None:
