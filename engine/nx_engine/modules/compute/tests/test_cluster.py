@@ -21,7 +21,13 @@ from typing import Any, cast
 import httpx
 import pytest
 from cryptography import x509
-from nx_engine.contracts.compute import ComputeError, PackKind, RunPriority, TargetUnreachableError
+from nx_engine.contracts.compute import (
+    ClusterAddress,
+    ComputeError,
+    PackKind,
+    RunPriority,
+    TargetUnreachableError,
+)
 from nx_engine.contracts.security import EgressPurpose
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.compute.cluster import manifests, reasons
@@ -30,8 +36,10 @@ from nx_engine.modules.compute.cluster.kube import (
     ClusterRightsError,
     ClusterUnreachableError,
     Kube,
+    KubeClient,
     QueueMissingError,
     RefusedByClusterError,
+    open_cluster,
 )
 from nx_engine.modules.compute.cluster.line import Identity, LineClosedError, Lines
 from nx_engine.modules.compute.cluster.place import UNKNOWN_SECONDS, OnCluster
@@ -594,3 +602,98 @@ def test_the_first_program_of_a_pod(lines: Lines, tmp_path: Path) -> None:
         assert process.wait(20) == 3
     finally:
         process.kill()
+
+
+# --- a cluster of the customer, to which models are sent ---------------------
+
+
+def customer(handle: Any, **more: Any) -> KubeClient:
+    address = ClusterAddress(
+        api="https://10.0.0.9:6443", token="sample-token", note="Their cluster"
+    )
+    return open_cluster(address, lambda: SECURITY, transport=httpx.MockTransport(handle), **more)
+
+
+def test_a_program_in_a_pod_answers_through_the_cluster() -> None:
+    asked: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        if request.url.path.endswith("/busy"):
+            return httpx.Response(409, content=b"busy")
+        return httpx.Response(200, content=request.content[::-1])
+
+    client = customer(handle)
+    pod = "/api/v1/namespaces/models/pods/loader:8080/proxy"
+    assert client.send("PUT", f"{pod}/a", b"abc", headers={"X-Key": "k"}) == (200, b"cba")
+    assert client.send("GET", f"{pod}/busy") == (409, b"busy")
+    client.close()
+    assert asked[0].headers["authorization"] == "Bearer sample-token"
+    assert asked[0].headers["x-key"] == "k"
+    last = SECURITY.egress.connections[-1]
+    assert (last.purpose, last.host) == (EgressPurpose.EXPORT, "10.0.0.9")
+    assert any(rule.note == "Their cluster" for rule in SECURITY.egress.rules())
+    assert "sample-token" not in repr(ClusterAddress(api="https://a", token="sample-token"))
+
+
+def test_many_answers_arrive_piece_by_piece_at_the_same_time() -> None:
+    together = threading.Barrier(3, timeout=10)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        def parts() -> Iterator[bytes]:
+            yield b"one "
+            together.wait()
+            yield b"two"
+
+        return httpx.Response(200, headers={"X-Kind": "k"}, content=parts())
+
+    client = customer(handle, for_questions=True)
+    found: list[Any] = []
+
+    def ask() -> None:
+        with client.stream("POST", "/api/v1/x", b"{}", headers={}, seconds=10) as reply:
+            found.append((reply.status, reply.headers["x-kind"], list(reply.pieces())))
+
+    threads = [threading.Thread(target=ask) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(15)
+    client.close()
+    assert found == [(200, "k", [b"one ", b"two"])] * 3
+    last = SECURITY.egress.connections[-1]
+    assert (last.purpose, last.bytes_received) == (EgressPurpose.MODEL_CALL, 7)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (httpx.ConnectError("made up"), ClusterUnreachableError),
+        (httpx.Response(403, json={"message": "forbidden: pods/proxy"}), ClusterRightsError),
+    ],
+)
+def test_what_the_cluster_itself_refuses(
+    answer: httpx.Response | Exception, expected: type[ComputeError]
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client = customer(handle)
+    with pytest.raises(expected):
+        client.send("GET", "/api/v1/x")
+    with (
+        pytest.raises(expected),
+        client.stream("GET", "/api/v1/x", b"", headers={}, seconds=5) as reply,
+    ):
+        list(reply.pieces())
+    client.close()
+
+
+def test_a_certificate_that_is_none() -> None:
+    address = ClusterAddress(api="https://10.0.0.9:6443", token="t", certificate="not one")
+    client = open_cluster(address, lambda: SECURITY)
+    with pytest.raises(ClusterRightsError, match="certificate"):
+        client.get("/api/v1/namespaces/models")
+    client.close()

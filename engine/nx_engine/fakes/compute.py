@@ -25,6 +25,8 @@ import psutil
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
     Ability,
+    ClusterAddress,
+    ClusterApi,
     ComputeRun,
     CostEstimate,
     DoesNotFitError,
@@ -54,6 +56,7 @@ from nx_engine.contracts.compute import (
     Target,
     TargetKind,
     TargetNotFoundError,
+    TargetUnreachableError,
     TimeEstimate,
     Verdict,
     Workload,
@@ -141,6 +144,7 @@ class FakeCompute:
         not exist. `commands` says what to start in place of a program of a pack, for
         example {"llama-server": [sys.executable, "stand_in.py"]}."""
         self.commands = dict(commands or {})
+        self.clusters: dict[str, ClusterApi] = {}
         self.programs: dict[str, FakeProgram] = {}
         self.machine = workstation() if machine is None else machine
         self.busy: float | None = None
@@ -440,6 +444,12 @@ class FakeCompute:
         started = FakeProgram(process, used_by)
         self.programs[started.key] = started
         return started
+
+    def open_cluster(self, address: ClusterAddress, *, for_questions: bool = False) -> ClusterApi:
+        """One that a test has put into `clusters`."""
+        if address.api not in self.clusters:
+            raise TargetUnreachableError("The cluster does not answer.")
+        return self.clusters[address.api]
 
     def find_program(self, key: str) -> FakeProgram | None:
         found = self.programs.get(key)

@@ -18,12 +18,13 @@ unit.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 TOPIC_RUN_CHANGED = "compute.run_changed"
 """With `run_id` and the new `state` of the run."""
@@ -544,6 +545,76 @@ class PackStatus:
     next_step: str | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ClusterAddress:
+    """A Kubernetes cluster of the customer, and the account that the app has there."""
+
+    api: str
+    """Such as "https://10.0.0.1:6443"."""
+    token: str = field(repr=False)
+    certificate: str | None = None
+    """The text of the certificate that signs for the cluster (PEM). None: a public one does."""
+    note: str = "A Kubernetes cluster"
+    """Stands beside the address on the screen of the allowed connections."""
+
+
+class ClusterReply(Protocol):
+    @property
+    def status(self) -> int: ...
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        """With names in small letters."""
+        ...
+
+    def pieces(self) -> Iterator[bytes]: ...
+
+
+class ClusterApi(Protocol):
+    """The few calls of the Kubernetes API that the app needs. A path begins with "/api". Every
+    call raises a ComputeError when the cluster does not answer or does not allow it."""
+
+    def get(self, path: str) -> dict[str, Any] | None:
+        """None when it does not exist."""
+        ...
+
+    def list(
+        self, path: str, labels: Mapping[str, str] | None = None
+    ) -> Sequence[dict[str, Any]]: ...
+
+    def create(self, path: str, thing: dict[str, Any]) -> dict[str, Any] | None:
+        """None when something with this name exists."""
+        ...
+
+    def apply(self, path: str, thing: dict[str, Any]) -> dict[str, Any]:
+        """Make it, or change it to this."""
+        ...
+
+    def delete(self, path: str) -> None:
+        """With everything that belongs to it. Also fine when it does not exist."""
+        ...
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        content: bytes = b"",
+        *,
+        headers: Mapping[str, str] | None = None,
+        seconds: float = 15.0,
+    ) -> tuple[int, bytes]:
+        """Through the API to a program in a pod. Returns its status and its answer."""
+        ...
+
+    def stream(
+        self, method: str, path: str, content: bytes, *, headers: Mapping[str, str], seconds: float
+    ) -> AbstractContextManager[ClusterReply]:
+        """Like `send`, piece by piece. Many threads can do this at the same time."""
+        ...
+
+    def close(self) -> None: ...
+
+
 @runtime_checkable
 class Compute(Protocol):
     def probe(self, *, refresh: bool = False) -> ProbeReport:
@@ -639,6 +710,12 @@ class Compute(Protocol):
         It sees neither the user's keys nor their own Python and GPU libraries, and it
         cannot use the internet by accident. While it runs, the pack cannot be removed:
         `used_by` says in words why not. Raises PackMissingError and PackError."""
+        ...
+
+    def open_cluster(self, address: ClusterAddress, *, for_questions: bool = False) -> ClusterApi:
+        """Work with a cluster that the user has named, for example to send a model there. The
+        user has seen the address and said yes. With `for_questions`, a model there gets
+        questions, and the list of connections calls it so. Close it after use."""
         ...
 
     def find_program(self, key: str) -> PackProgram | None:
