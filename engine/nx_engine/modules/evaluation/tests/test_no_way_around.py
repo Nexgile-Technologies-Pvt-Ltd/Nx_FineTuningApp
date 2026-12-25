@@ -128,7 +128,9 @@ class App:
         """Ask for the release and approve it. Returns the code of the refusal."""
         opened = self.client.post(f"/api/v1/registry/versions/{self.version.id}/release")
         assert opened.status_code == 200, opened.text
-        gate = opened.json()
+        return self.approve(opened.json())
+
+    def approve(self, gate: dict[str, Any]) -> str | None:
         body = {"seen": gate["seen"], "approve": True, "reason": "Sample reason"}
         answer = self.client.post(f"/api/v1/registry/gates/{gate['id']}/decision", json=body)
         code: str | None = None if answer.status_code == 200 else answer.json()["code"]
@@ -250,9 +252,13 @@ def route(app: App) -> Callable[[], dict[str, Any]]:
         "rules": [{"id": "r1", "name": "Claims", "models": [f"line:{LINE}"]}],
     }
     app.client.put(f"{url}/policy/draft", json={"policy": policy, "revision": None})
-    active = app.client.post(
-        f"{url}/policy/draft/activate", json={"revision": 1, "reason": "Sample"}
-    )
+
+    start, body = f"{url}/policy/draft/activate", {"revision": 1, "reason": "Sample"}
+    assert app.client.post(start, json=body).json()["code"] == "registry.gate_open"
+    [asked] = app.client.get("/api/v1/registry/gates?state=open").json()["items"]
+    gate = app.client.get(f"/api/v1/registry/gates/{asked['id']}").json()
+    assert app.approve(gate) is None
+    active = app.client.post(start, json=body)
     assert active.status_code == 200, active.text
 
     def ask() -> dict[str, Any]:

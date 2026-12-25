@@ -234,6 +234,8 @@ def test_filters_and_orders_are_quick_with_100000_cases(world: World) -> None:
     with world.session() as db:
         db.execute(text(MANY_CASES), {"set": test_set.id})
         db.execute(text(MANY_RESULTS), {"run": run.id})
+        # PostgreSQL does this by itself, about a minute after so many new rows.
+        db.execute(text("ANALYZE"))
     slowest = 0.0
     for order in CaseOrder:
         cursor = None
@@ -248,13 +250,14 @@ def test_filters_and_orders_are_quick_with_100000_cases(world: World) -> None:
     assert slowest < 3
 
 
+# Both databases know these. A `%` would be a value for the driver of PostgreSQL.
 MANY_CASES = """
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
     INSERT INTO evaluation_cases
         (id, key, test_set_id, first_version, position, text, fingerprint, slice, importance,
          critical, blind, origin)
-    SELECT 'case-' || i, 'key-' || i, :set, 1, i, '{"question": "Sample question ' || i || '?"}',
-        'print-' || i, 'Sample ' || (i % 40), 'normal', i % 50 = 0, 0, 'import'
+    SELECT 'case-' || i, 'key-' || i, :set, 1, i, '{"question": "Sample question"}',
+        'print-' || i, 'Sample ' || (i - i / 40 * 40), 'normal', i / 50 * 50 = i, false, 'import'
     FROM n
 """
 MANY_RESULTS = """
@@ -262,12 +265,12 @@ MANY_RESULTS = """
         (run_id, side, case_id, position, status, slice, critical, blind, answers,
          passed_answers, disagree, reused)
     SELECT :run, side.name, id, position,
-        CASE WHEN position % (CASE side.name WHEN 'subject' THEN 7 ELSE 5 END) = 0
-            THEN 'failed' ELSE 'passed' END,
-        slice, critical, 0, '[]', 1, 0, 0
+        CASE WHEN position / side.wrong * side.wrong = position THEN 'failed' ELSE 'passed' END,
+        slice, critical, false, '[]', 1, false, false
     FROM evaluation_cases,
-        (SELECT 'subject' AS name UNION SELECT 'frontier' UNION SELECT 'live') AS side
-    WHERE id LIKE 'case-%'
+        (SELECT 'subject' AS name, 7 AS wrong UNION SELECT 'frontier', 5 UNION SELECT 'live', 5)
+            AS side
+    WHERE substr(id, 1, 5) = 'case-'
 """
 
 

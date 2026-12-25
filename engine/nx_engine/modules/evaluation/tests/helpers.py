@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import URL, create_engine, event
+from sqlalchemy import URL, create_engine, event, make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -18,6 +19,7 @@ from nx_engine.modules.evaluation.cases import CaseText, NewCase, Passage
 from nx_engine.modules.evaluation.models import Base
 from nx_engine.modules.evaluation.sealing import AesSealer
 from nx_engine.modules.evaluation.testsets import SessionFactory, TestSets
+from nx_engine.testing import new_postgres
 
 LINE = "01900000-0000-7000-8000-000000000011"
 KEY = b"k" * 32
@@ -25,7 +27,15 @@ MARKER = "XYZZY"
 """Stands in every text of a blind case, so that a test can search for it."""
 
 
+on_a_server = ExitStack()
+"""The databases that a test opened on a server. `conftest.py` deletes them after the test."""
+
+
 def memory_db() -> SessionFactory:
+    """With `NX_TEST_DATABASE=postgres`, it is a new PostgreSQL database, as on a team server."""
+    if os.environ.get("NX_TEST_DATABASE") == "postgres":
+        address = on_a_server.enter_context(new_postgres())
+        return on_a_server.enter_context(file_db(make_url(address)))
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )

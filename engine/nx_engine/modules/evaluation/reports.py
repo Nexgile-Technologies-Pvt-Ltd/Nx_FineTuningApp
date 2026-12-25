@@ -190,7 +190,9 @@ class Reports:
             if slice is not None:
                 query = query.where(subject.slice == slice)
             if grader is not None:
-                failed_by = func.json_each(subject.not_passed_by).table_valued("value")
+                is_server = db.get_bind().dialect.name == "postgresql"
+                each = func.json_array_elements_text if is_server else func.json_each
+                failed_by = each(subject.not_passed_by).table_valued("value")
                 query = query.where(
                     exists().select_from(failed_by).where(failed_by.c.value == grader)
                 )
