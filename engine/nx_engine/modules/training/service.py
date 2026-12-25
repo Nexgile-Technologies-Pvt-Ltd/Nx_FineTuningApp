@@ -34,6 +34,7 @@ from nx_engine.contracts.cost import (
     SourceKind,
 )
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import GpuUsage
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
@@ -131,6 +132,7 @@ class TrainingService:
             compute=self._compute,
             cost=self._cost,
             datasets=self._datasets,
+            fit=registry.get(Fit),
         )
 
     def folder(self, run_id: str) -> RunFolder:
@@ -245,6 +247,7 @@ class TrainingService:
                 code="training.line_of_another_project",
                 next_step="Open the model line from its own project, and start the run there.",
             )
+        registry.get(Fit).may_start(line_id, RunKind.TUNE).require()
 
     def _add_run(
         self,

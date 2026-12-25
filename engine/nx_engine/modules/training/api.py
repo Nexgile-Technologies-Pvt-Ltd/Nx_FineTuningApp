@@ -10,10 +10,12 @@ from fastapi.responses import PlainTextResponse
 from pydantic import Field
 
 from nx_engine.contracts.compute import Compute
-from nx_engine.contracts.datasets import RowKind, Split
+from nx_engine.contracts.datasets import Datasets, DatasetsError, DatasetVersion, RowKind, Split
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import LOCAL_USER
 from nx_engine.contracts.training import (
+    Adapter,
+    Checkpoints,
     Difference,
     Event,
     Method,
@@ -23,6 +25,7 @@ from nx_engine.contracts.training import (
     RunRecord,
     RunState,
     Settings,
+    Validation,
     load_run_file,
 )
 from nx_engine.core import registry
@@ -54,6 +57,8 @@ class RunView(ContractModel):
     """LoRA or QLoRA, with DPO when the run has such a stage."""
     weights_bits: int
     dataset_version_ids: list[str]
+    dataset_names: list[str]
+    """With the number of the version. The ID, when the version is gone."""
     state: RunState
     code: str | None
     reason: str | None
@@ -166,6 +171,10 @@ class LaunchOptions(ContractModel):
     targets: list[TargetView]
     default_settings: dict[Method, Settings]
     default_precision: Precision
+    default_adapter: Adapter
+    default_validation: Validation
+    default_checkpoints: Checkpoints
+    default_seed: int
 
 
 @router.get("/options")
@@ -190,7 +199,7 @@ def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
         datasets=[
             DatasetOption(
                 version_id=version.id,
-                name=f"{version.dataset_name}, version {version.number}",
+                name=_name_of(version),
                 kinds=list(version.kinds),
                 train_rows=version.rows_by_split.get(Split.TRAIN, 0),
                 validation_rows=version.rows_by_split.get(Split.VALIDATION, 0),
@@ -204,6 +213,10 @@ def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
         ],
         default_settings=dict(DEFAULTS),
         default_precision=Precision(),
+        default_adapter=Adapter(),
+        default_validation=Validation(),
+        default_checkpoints=Checkpoints(),
+        default_seed=LaunchChoices.model_fields["seed"].default,
     )
 
 
@@ -343,6 +356,17 @@ def _view_of(run: Run) -> RunView:
     return _run_view(service().row(run.id))
 
 
+def _dataset_name(version_id: str) -> str:
+    try:
+        return _name_of(registry.get(Datasets).get_version(version_id))
+    except DatasetsError:
+        return version_id
+
+
+def _name_of(version: DatasetVersion) -> str:
+    return f"{version.dataset_name}, version {version.number}"
+
+
 def _run_view(row: RunRow) -> RunView:
     spec = load_run_file(row.run_file)
     methods = [spec.precision.method_name]
@@ -359,6 +383,7 @@ def _run_view(row: RunRow) -> RunView:
         method_name=" + ".join(methods),
         weights_bits=spec.precision.weights_bits,
         dataset_version_ids=[stage.dataset.version_id for stage in spec.stages],
+        dataset_names=[_dataset_name(stage.dataset.version_id) for stage in spec.stages],
         state=RunState(row.state),
         code=row.code,
         reason=row.reason,

@@ -1,0 +1,57 @@
+{
+  "project_id": "01900000-0000-7000-8000-000000000001",
+  "line_id": "01900000-0000-7000-8000-000000000011",
+  "name": "Sample launch",
+  "candidates": [
+    {
+      "model_id": "sample-open-student"
+    },
+    {
+      "model_id": "sample-other-student"
+    }
+  ],
+  "stages": [
+    {
+      "method": "sft",
+      "dataset_version_id": "01900000-0000-7000-8000-000000000101",
+      "settings": {
+        "epochs": 2,
+        "max_steps": null,
+        "learning_rate": 0.0001,
+        "scheduler": "linear",
+        "warmup_ratio": 0.03,
+        "batch_size": 2,
+        "gradient_accumulation": 8,
+        "max_length": 2048,
+        "weight_decay": 0,
+        "max_grad_norm": 1,
+        "gradient_checkpointing": true,
+        "beta": null
+      }
+    }
+  ],
+  "adapter": {
+    "type": "lora",
+    "rank": 16,
+    "alpha": 32,
+    "dropout": 0,
+    "target_modules": "all-linear"
+  },
+  "precision": {
+    "weights_bits": 4,
+    "compute": "auto"
+  },
+  "validation": {
+    "every_steps": null,
+    "early_stopping": true,
+    "patience": 3,
+    "min_change": 0
+  },
+  "checkpoints": {
+    "every_steps": null,
+    "every_minutes": null,
+    "keep": 2
+  },
+  "seed": 42,
+  "target_id": "local"
+}

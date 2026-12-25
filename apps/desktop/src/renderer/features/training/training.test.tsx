@@ -1,0 +1,626 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider, useParams, useSearchParams } from 'react-router';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import choicesFile from '../../../../../../fixtures/training/launch-choices.json';
+import optionsFile from '../../../../../../fixtures/training/launch-options.json';
+import type { Bridge } from '../../../shared/bridge';
+import type { FeatureRoute } from '../../app/feature';
+import { problemsOf, startValues, toChoices } from './choices';
+import {
+  type CandidatePlan,
+  type CandidateResult,
+  type Event,
+  type LaunchDetail,
+  type Options,
+  type Plan,
+  type Run,
+  stagesOf,
+} from './data';
+import feature from './feature';
+
+// Made-up data. The options are what the engine answers for its stand-ins.
+const options = optionsFile as unknown as Options;
+const PROJECT = '01900000-0000-7000-8000-000000000001';
+const LINE = '01900000-0000-7000-8000-000000000011';
+const LAUNCH = '01900000-0000-7000-8000-0000000000e1';
+const BASE = '/api/v1/training';
+
+// jsdom has no dialogs, and does not measure anything.
+beforeAll(() => {
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
+    this.open = false;
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  window.nx = undefined;
+});
+
+type Answer = [status: number, body: unknown];
+
+/** Play the engine: answer each request with what `answers` returns for its method and path. */
+function playEngine(answers: Record<string, (body: unknown, query: URLSearchParams) => Answer>) {
+  const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
+    const [place = '', query] = path.replace(BASE, '').split('?');
+    const answer = answers[`${method} ${place}`];
+    const [status, result] = answer?.(
+      body ? JSON.parse(body) : null,
+      new URLSearchParams(query),
+    ) ?? [404, {}];
+    const text = typeof result === 'string';
+    return {
+      status,
+      contentType: text ? 'text/plain' : 'application/json',
+      body: text ? result : JSON.stringify(result),
+    };
+  });
+  window.nx = { request } as unknown as NonNullable<typeof window.nx>;
+  return request;
+}
+
+function Screen({ route }: { route: FeatureRoute }) {
+  const params = useParams() as Record<string, string>;
+  const [query] = useSearchParams();
+  return <route.screen params={params} query={query} />;
+}
+
+function open(path: string) {
+  const router = createMemoryRouter(
+    feature.routes.map((route) => ({ path: route.path, element: <Screen route={route} /> })),
+    { initialEntries: [path] },
+  );
+  render(<RouterProvider router={router} />);
+  return router;
+}
+
+const sizes = (
+  options.models.find((model) => model.id === 'sample-open-student') ?? { weights: [] }
+).weights;
+
+function candidate(values: Partial<CandidatePlan> = {}): CandidatePlan {
+  return {
+    model_id: 'sample-open-student',
+    model_name: 'Sample Open Student 4B',
+    order: 1,
+    can_start: true,
+    can_override: false,
+    problems: [],
+    warnings: [],
+    run_file: 'schema: nx.run/v1\n',
+    digest: 'sha256:one',
+    weights: sizes,
+    weights_bits: 16,
+    headline: 'Sample estimate.',
+    memory: [
+      { name: 'weights', label: 'Model weights', bytes: '8000000000', formula: '4B x 2 bytes' },
+    ],
+    memory_bytes: '9000000000',
+    memory_limit_bytes: '22000000000',
+    suggestion: null,
+    low_seconds: 1800,
+    high_seconds: 3600,
+    time_basis: 'Sample data',
+    cost_low_micros: '1000000',
+    cost_high_micros: '2000000',
+    currency: 'USD',
+    cost_basis: 'Sample data',
+    download_bytes: null,
+    ...values,
+  };
+}
+
+function plan(values: Partial<Plan> = {}): Plan {
+  return {
+    candidates: [
+      candidate(),
+      candidate({
+        model_id: 'sample-other-student',
+        model_name: 'Sample Other Student 3B',
+        order: 2,
+        digest: 'sha256:two',
+      }),
+    ],
+    can_start: true,
+    blocked: null,
+    target_name: 'Sample: this computer',
+    at_the_same_time: 1,
+    low_seconds: 3600,
+    high_seconds: 7200,
+    budget: null,
+    train_rows: 100,
+    validation_rows: 10,
+    warnings: [],
+    sample: true,
+    ...values,
+  };
+}
+
+function run(values: Partial<Run> = {}): Run {
+  return {
+    id: '01900000-0000-7000-8000-0000000000f1',
+    launch_id: LAUNCH,
+    project_id: PROJECT,
+    line_id: LINE,
+    name: 'Sample launch: Sample Open Student 4B',
+    model_id: 'sample-open-student',
+    model_name: 'Sample Open Student 4B',
+    method_name: 'LoRA',
+    weights_bits: 16,
+    dataset_version_ids: ['01900000-0000-7000-8000-000000000101'],
+    dataset_names: ['Sample: Claims questions, version 1'],
+    state: 'running',
+    code: null,
+    reason: null,
+    next_step: null,
+    parent_run_id: null,
+    parent_step: null,
+    changes: {},
+    repeats_run_id: null,
+    has_result: false,
+    created_at: '2026-12-25T09:00:00Z',
+    started_at: '2026-12-25T09:00:01Z',
+    ended_at: null,
+    sample: true,
+    ...values,
+  };
+}
+
+function result(values: Partial<CandidateResult> = {}): CandidateResult {
+  return {
+    run_id: run().id,
+    phase: 'training',
+    steps: 30,
+    total_steps: 60,
+    train_loss: 0.75,
+    validation_loss: 0.8,
+    best_step: 24,
+    margin: null,
+    train_rows: 100,
+    cut_rows: 3,
+    dropped_rows: 0,
+    tokens: 1000,
+    gpus: [{ index: 0, use_percent: 88, memory_used_bytes: 18_000_000_000 }],
+    working_seconds: 60,
+    time_left_seconds: 90,
+    gpu_hours: null,
+    warnings: 0,
+    ...values,
+  };
+}
+
+function launch(values: Partial<LaunchDetail> = {}): LaunchDetail {
+  return {
+    id: LAUNCH,
+    project_id: PROJECT,
+    line_id: LINE,
+    name: 'Sample launch',
+    created_at: '2026-12-25T09:00:00Z',
+    left_out: [],
+    runs: [run()],
+    results: [result()],
+    common_cause: null,
+    ...values,
+  };
+}
+
+const at = '2026-12-25T09:00:01Z';
+
+function step(seq: number, number: number, values: object = {}): Event {
+  return {
+    type: 'step',
+    seq,
+    at,
+    elapsed_s: number * 2,
+    sample: true,
+    stage: 0,
+    step: number,
+    total_steps: 4,
+    epoch: 1,
+    loss: 2 / number,
+    learning_rate: 2e-4,
+    not_finite: [],
+    tokens: 100 * number,
+    tokens_per_second: 50,
+    gpus: [{ index: 0, use_percent: 88, memory_used_bytes: 18_000_000_000 }],
+    time_left_s: 90,
+    ...values,
+  } as Event;
+}
+
+function check(seq: number, number: number, loss: number | null, best = false): Event {
+  return {
+    type: 'validation',
+    seq,
+    at,
+    elapsed_s: number * 2,
+    sample: true,
+    stage: 0,
+    step: number,
+    loss,
+    not_finite: [],
+    best,
+    checks_without_improvement: 0,
+  } as Event;
+}
+
+const rows: Event = {
+  type: 'rows',
+  seq: 1,
+  at,
+  elapsed_s: 0,
+  sample: true,
+  stage: 0,
+  train_rows: 100,
+  validation_rows: 10,
+  cut_rows: 3,
+  dropped_rows: 1,
+  dropped: [],
+  longest_tokens: 900,
+  total_tokens: 9000,
+  answer_tokens: 4000,
+  total_steps: 4,
+};
+
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+it('sends the choices of the screen, from which the engine makes the same file as for a program', async () => {
+  const sent = vi.fn((_body: unknown): Answer => [200, plan()]);
+  playEngine({ 'GET /options': () => [200, options], 'POST /plan': sent });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByLabelText('Sample Tiny Student')); // it was suggested
+  type('Name', 'Sample launch');
+  fireEvent.click(screen.getByLabelText('4 bits (QLoRA)'));
+  type('Epochs', '2');
+  type('Learning rate', '1e-4');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await screen.findByRole('heading', { name: 'Plan' });
+  // engine/nx_engine/modules/training/tests/test_same_file.py goes on from this file.
+  expect(sent.mock.calls[0]?.[0]).toEqual(choicesFile);
+});
+
+it('shows the estimate first, and starts what was confirmed', async () => {
+  const started = vi.fn((_body: unknown): Answer => [201, launch()]);
+  playEngine({
+    'GET /options': () => [200, options],
+    'POST /plan': () => [200, plan()],
+    'POST /launches': started,
+    [`GET /launches/${LAUNCH}`]: () => [200, launch()],
+  });
+  const router = open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
+  const first = await screen.findByRole('region', { name: 'Sample Open Student 4B' });
+  expect(within(first).getByText('9 GB of 22 GB')).toBeTruthy();
+  expect(within(first).getByText('30 min to 1 h (Sample data)')).toBeTruthy();
+  expect(within(first).getByText('$1.00 to $2.00 (Sample data)')).toBeTruthy();
+  expect(screen.getByText('1 h to 2 h')).toBeTruthy();
+  expect(screen.getByText(/one after the other/)).toBeTruthy();
+  expect(started).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Start 2 runs' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe(`/training/launches/${LAUNCH}`));
+  expect(started.mock.calls[0]?.[0]).toMatchObject({ confirmed: ['sha256:one', 'sha256:two'] });
+});
+
+it('asks for a new plan after a change, so that nobody confirms old numbers', async () => {
+  playEngine({ 'GET /options': () => [200, options], 'POST /plan': () => [200, plan()] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
+  await screen.findByRole('button', { name: 'Start 2 runs' });
+  type('Epochs', '5');
+  const blocked = () =>
+    screen.getByRole('button', { name: 'Start 2 runs' }).getAttribute('aria-disabled');
+  expect(blocked()).toBe('true');
+  expect(screen.getByText('You changed something. Show the new plan first.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show the new plan' }));
+  await waitFor(() => expect(blocked()).toBeNull());
+});
+
+it('blocks a candidate that does not fit, and offers what would help', async () => {
+  const large = candidate({
+    can_start: false,
+    can_override: true,
+    order: null,
+    problems: [
+      {
+        code: 'compute.does_not_fit',
+        detail: 'Needs 40 GB, and 22 GB are free.',
+        next_step: 'Use 4 bits.',
+      },
+    ],
+    suggestion: { text: 'Use 4 bits.', changes: { 'precision.weights_bits': 4 } },
+  });
+  const other = plan().candidates[1] as CandidatePlan;
+  const sent = vi.fn((_body: unknown): Answer => [200, plan({ candidates: [large, other] })]);
+  playEngine({ 'GET /options': () => [200, options], 'POST /plan': sent });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
+  const refusal = await screen.findByRole('group', { name: 'Sample Open Student 4B cannot start' });
+  expect(within(refusal).getByText('Needs 40 GB, and 22 GB are free.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Start 1 run of 2' })).toBeTruthy();
+
+  fireEvent.click(within(refusal).getByRole('button', { name: 'Use 4 bits' }));
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+  expect(sent.mock.calls[1]?.[0]).toMatchObject({
+    candidates: [{ model_id: 'sample-open-student', precision: { weights_bits: 4 } }, {}, {}],
+  });
+
+  // Overruling the estimate needs a reason.
+  fireEvent.click(await screen.findByRole('button', { name: 'Start it anyway' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Add to the plan' }));
+  expect(await within(dialog).findByText('Say why, in a few words.')).toBeTruthy();
+  type('Reason', 'Sample reason');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Add to the plan' }));
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(3));
+  expect(sent.mock.calls[2]?.[0]).toMatchObject({
+    candidates: [{ override_reason: 'Sample reason' }, {}, {}],
+  });
+});
+
+it('says before the start that the budget is enough for two of three', async () => {
+  const budget = {
+    enough_for: 2,
+    of: 3,
+    detail: 'The budget has $4.00 left.',
+    next_step: 'Raise it.',
+  };
+  playEngine({ 'GET /options': () => [200, options], 'POST /plan': () => [200, plan({ budget })] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
+  expect(await screen.findByText('The budget is enough for 2 of 3 candidates')).toBeTruthy();
+});
+
+it('says why nothing may start when the fit check says no', async () => {
+  const blocked = {
+    code: 'fit.verdict_is_no',
+    detail: 'The last check says no.',
+    next_step: 'Look at it.',
+  };
+  playEngine({
+    'GET /options': () => [200, options],
+    'POST /plan': () => [200, plan({ blocked, can_start: false })],
+  });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
+  expect(await screen.findByText('The last check says no.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Start 2 runs' }).getAttribute('aria-disabled')).toBe(
+    'true',
+  );
+});
+
+it('names each wrong field, and takes at most five candidates', () => {
+  const values = startValues(options, 'today');
+  expect(problemsOf(values)).toEqual({});
+  expect(problemsOf({ ...values, epochs: '0', rank: '1.5', learning_rate: 'x' })).toEqual({
+    epochs: 'Enter a number from 0.01 to 1000.',
+    rank: 'Enter a whole number from 1 to 1024.',
+    learning_rate: 'Enter a number from 1e-9 to 1.',
+  });
+  expect(problemsOf({ ...values, models: [] }).models).toBe('Choose at least one model.');
+  expect(problemsOf({ ...values, models: ['a', 'b', 'c', 'd', 'e', 'f'] }).models).toBe(
+    'Choose at most 5 models.',
+  );
+});
+
+it('writes a share as a person would, and adds the second part only when it was chosen', () => {
+  const place = { projectId: PROJECT, lineId: LINE };
+  const values = { ...startValues(options, 'today'), warmup: '7', dropout: '5' };
+  const plain = toChoices(values, {}, options, place);
+  expect(plain.stages).toHaveLength(1);
+  expect(plain.stages[0]?.settings?.warmup_ratio).toBe(0.07);
+  expect(plain.adapter.dropout).toBe(0.05);
+  const both = toChoices({ ...values, preferences: 'pairs' }, {}, options, place);
+  expect(both.stages[1]).toMatchObject({ method: 'dpo', settings: { beta: 0.1, epochs: 1 } });
+});
+
+it('shows each candidate live, and the place in the queue of the ones that wait', async () => {
+  const waiting = run({
+    id: '01900000-0000-7000-8000-0000000000f2',
+    model_name: 'Sample Other Student 3B',
+    state: 'queued',
+    started_at: null,
+  });
+  playEngine({
+    [`GET /launches/${LAUNCH}`]: () => [
+      200,
+      launch({
+        runs: [run(), waiting],
+        results: [
+          result(),
+          result({ run_id: waiting.id, steps: 0, total_steps: null, train_loss: null }),
+        ],
+      }),
+    ],
+  });
+  open(`/training/launches/${LAUNCH}`);
+  const live = await screen.findByRole('region', { name: 'Sample Open Student 4B' });
+  expect(within(live).getByText('0.75')).toBeTruthy();
+  expect(within(live).getByText('Step 30 of 60')).toBeTruthy();
+  expect(within(live).getByText('88%, 18 GB')).toBeTruthy();
+  expect(within(live).getByText('1 min 30 s')).toBeTruthy();
+  const queued = screen.getByRole('region', { name: 'Sample Other Student 3B' });
+  expect(within(queued).getByText('Waiting for the GPU, number 1 in the queue.')).toBeTruthy();
+});
+
+it('compares the candidates when all have ended, and names a common cause', async () => {
+  const failed = {
+    state: 'failed' as const,
+    code: 'out_of_memory',
+    reason: 'The GPU ran out of memory.',
+  };
+  const second = run({
+    ...failed,
+    id: '01900000-0000-7000-8000-0000000000f2',
+    model_name: 'Sample Other Student 3B',
+  });
+  playEngine({
+    [`GET /launches/${LAUNCH}`]: () => [
+      200,
+      launch({
+        runs: [run(failed), second],
+        results: [result(), result({ run_id: second.id, cut_rows: 7 })],
+        common_cause: {
+          code: 'out_of_memory',
+          detail: 'All 2 candidates failed for the same reason.',
+          next_step: 'Use a smaller batch size.',
+        },
+        left_out: [
+          {
+            model_id: 'x',
+            model_name: 'Sample Large 70B',
+            code: 'compute.does_not_fit',
+            reason: 'Needs 140 GB.',
+          },
+        ],
+      }),
+    ],
+  });
+  open(`/training/launches/${LAUNCH}`);
+  expect(await screen.findByText('All 2 candidates failed for the same reason.')).toBeTruthy();
+  expect(screen.getByText('Use a smaller batch size.')).toBeTruthy();
+  // Each tokenizer cuts other rows.
+  expect(screen.getByText('3 of 100')).toBeTruthy();
+  expect(screen.getByText('7 of 100')).toBeTruthy();
+  expect(screen.getByText('Needs 140 GB.')).toBeTruthy();
+});
+
+it('follows a run: the values are those of the events, and new ones are added', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const id = run().id;
+  let events: Event[] = [rows, step(2, 1), step(3, 2), check(4, 2, 1.1, true)];
+  let state: Run['state'] = 'running';
+  const asked: string[] = [];
+  playEngine({
+    [`GET /runs/${id}`]: () => [200, run({ state })],
+    [`GET /runs/${id}/events`]: (_body, query) => {
+      asked.push(query.get('after') ?? '');
+      const after = Number(query.get('after'));
+      return [200, { state, events: events.filter((it) => it.seq > after), more: false }];
+    },
+    [`GET /runs/${id}/file`]: () => [200, 'schema: nx.run/v1\n'],
+  });
+  open(`/training/runs/${id}`);
+  const now = await screen.findByRole('region', { name: 'Now' });
+  await waitFor(() => expect(within(now).getByText('Step 2 of 4')).toBeTruthy());
+  expect(within(now).getByText('1.1')).toBeTruthy();
+  expect(within(now).getByText('Step 2, with a loss of 1.1')).toBeTruthy();
+  expect(within(now).getByText('88%, 18 GB')).toBeTruthy();
+  expect(within(now).getByText('3 of 110')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Pause run' })).toBeTruthy();
+
+  events = [...events, step(5, 3, { loss: 0.5 }), step(6, 4, { loss: 0.4 })];
+  await act(() => vi.advanceTimersByTimeAsync(2500));
+  await waitFor(() => expect(within(now).getByText('Step 4 of 4')).toBeTruthy());
+  expect(within(now).getByText('0.4')).toBeTruthy();
+  expect(asked.slice(0, 2)).toEqual(['0', '4']);
+
+  state = 'succeeded';
+  await act(() => vi.advanceTimersByTimeAsync(2500));
+  expect(await screen.findByRole('region', { name: 'How it ended' })).toBeTruthy();
+  const before = asked.length;
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(asked.length).toBe(before); // nobody asks for the events of a run that is over
+});
+
+it('keeps the last values with their age when the engine does not answer', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const id = run().id;
+  let broken = false;
+  playEngine({
+    [`GET /runs/${id}`]: () => [200, run()],
+    [`GET /runs/${id}/events`]: () =>
+      broken
+        ? [500, {}]
+        : [200, { state: 'running', events: [rows, step(2, 1), step(3, 2)], more: false }],
+  });
+  open(`/training/runs/${id}`);
+  const now = await screen.findByRole('region', { name: 'Now' });
+  await waitFor(() => expect(within(now).getByText('Step 2 of 4')).toBeTruthy());
+  broken = true;
+  await act(() => vi.advanceTimersByTimeAsync(2500));
+  expect(await screen.findByText(/These are the values of/)).toBeTruthy();
+  expect(within(now).getByText('Step 2 of 4')).toBeTruthy();
+});
+
+it('says why a run failed and what to do, and offers to resume it', async () => {
+  const id = run().id;
+  const failed = run({
+    state: 'failed',
+    reason: 'The loss is not a number.',
+    next_step: 'Lower the learning rate.',
+  });
+  const resumed = vi.fn((): Answer => [200, run()]);
+  playEngine({
+    [`GET /runs/${id}`]: () => [200, failed],
+    [`GET /runs/${id}/events`]: () => [
+      200,
+      {
+        state: 'failed',
+        events: [rows, step(2, 1), step(3, 2), step(4, 3, { loss: null })],
+        more: false,
+      },
+    ],
+    [`POST /runs/${id}/resume`]: resumed,
+  });
+  open(`/training/runs/${id}`);
+  expect(await screen.findByText('The loss is not a number.')).toBeTruthy();
+  expect(screen.getByText('Lower the learning rate.')).toBeTruthy();
+  expect(await screen.findByText('The loss stopped being a number at step 3')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume run' }));
+  await waitFor(() => expect(resumed).toHaveBeenCalled());
+});
+
+it('counts the later one when a step comes twice after a crash', () => {
+  const [stage] = stagesOf([step(1, 1), step(2, 2), step(3, 2, { loss: 0.3 }), check(4, 2, 0.9)]);
+  expect(stage?.steps.map((it) => it.loss)).toEqual([2, 0.3]);
+  expect(stage?.best?.step).toBe(2);
+});
+
+it('offers the first step when nothing was trained, and needs a model line', async () => {
+  playEngine({ 'GET /launches': () => [200, []], 'GET /runs': () => [200, []] });
+  open(`/training?project=${PROJECT}&line=${LINE}`);
+  expect(await screen.findByText('Nothing was trained yet')).toBeTruthy();
+  cleanup();
+  open('/training');
+  expect(await screen.findByText('No model line is open')).toBeTruthy();
+});
+
+it('starts a run from the text of a run file, and shows what is wrong in it', async () => {
+  let answer: Answer = [
+    422,
+    {
+      type: 'about:blank',
+      title: 'x',
+      status: 422,
+      code: 'training.run_file',
+      detail: 'The run file has a mistake: seed is missing.',
+      next_step: 'Correct it.',
+    },
+  ];
+  const id = run().id;
+  playEngine({
+    'GET /launches': () => [200, []],
+    'GET /runs': () => [200, []],
+    'POST /runs/from-file': () => answer,
+    [`GET /runs/${id}`]: () => [200, run()],
+    [`GET /runs/${id}/events`]: () => [200, { state: 'running', events: [], more: false }],
+  });
+  const router = open(`/training?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Start from a run file' }));
+  type('Run file', 'schema: nx.run/v1');
+  fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+  expect(await screen.findByText('The run file has a mistake: seed is missing.')).toBeTruthy();
+  answer = [201, run()];
+  fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe(`/training/runs/${id}`));
+});

@@ -1,0 +1,115 @@
+/**
+ * The training screens with an engine of their own: the fake worker writes the events, and every
+ * other module is a stand-in. engine/nx_engine/modules/training/tests/lab_server.py starts it.
+ */
+import { type ChildProcess, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { expect, test } from '@playwright/test';
+import { createServer as createWebServer, type ViteDevServer } from 'vite';
+
+const ENGINE = resolve(import.meta.dirname, '../../../engine');
+const LINE =
+  'project=01900000-0000-7000-8000-000000000001&line=01900000-0000-7000-8000-000000000011';
+
+let engine: ChildProcess;
+let web: ViteDevServer;
+let folder: string;
+let url: string;
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((ready) => probe.listen(0, '127.0.0.1', ready));
+  const address = probe.address();
+  await new Promise((closed) => probe.close(closed));
+  if (address === null || typeof address === 'string') throw new Error('no port');
+  return address.port;
+}
+
+test.beforeAll(async () => {
+  folder = mkdtempSync(join(tmpdir(), 'nx training é '));
+  // `uv run nx e2e` puts the Python of the engine first on the path.
+  engine = spawn(
+    'python',
+    ['-m', 'nx_engine.modules.training.tests.lab_server', '--data-dir', folder],
+    { cwd: ENGINE, stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  const token = 'only-for-this-test-0123456789abcdef';
+  engine.stdin?.write(`${JSON.stringify({ protocol: 1, token })}\n`);
+  if (!engine.stdout) throw new Error('the engine has no output');
+  let port = 0;
+  for await (const line of createInterface({ input: engine.stdout })) {
+    const message = JSON.parse(line) as { event: string; port?: number; detail?: string };
+    if (message.event !== 'ready') throw new Error(message.detail ?? line);
+    port = message.port ?? 0;
+    break;
+  }
+  const webPort = await freePort();
+  web = await createWebServer({
+    configFile: resolve(import.meta.dirname, '../vite.web.config.ts'),
+    cacheDir: join(folder, 'vite'),
+    logLevel: 'error',
+    server: {
+      port: webPort,
+      proxy: {
+        '/api': {
+          target: `http://127.0.0.1:${port}`,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      },
+    },
+  });
+  await web.listen();
+  url = `http://127.0.0.1:${webPort}/#`;
+});
+
+test.afterAll(async () => {
+  await web?.close();
+  if (engine) {
+    engine.stdin?.end(); // asks for a clean stop
+    await new Promise((ended) =>
+      engine.exitCode === null ? engine.once('exit', ended) : ended(0),
+    );
+  }
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+});
+
+test('three candidates: plan, one confirmation, live values and the comparison', async ({
+  page,
+}) => {
+  await page.goto(`${url}/training?${LINE}`);
+  await page.getByRole('button', { name: 'New training' }).first().press('Enter');
+  await expect(page.getByText('3 chosen')).toBeVisible();
+  await page.getByLabel('Name', { exact: true }).fill('Sample launch');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  await expect(page.getByText(/3 candidates on .*, one after the other/)).toBeVisible();
+  await expect(page.getByText('9 GB of 22 GB').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Start 3 runs' }).press('Enter');
+
+  // Live, one after the other.
+  await expect(page.getByRole('heading', { name: 'Sample launch' })).toBeVisible();
+  await expect(page.getByText(/number 1 in the queue/)).toBeVisible();
+  await page.getByRole('link', { name: 'Open Sample Tiny Student' }).press('Enter');
+  await expect(page.getByRole('heading', { name: /Sample launch: Sample Tiny/ })).toBeVisible();
+  await expect(page.getByText(/The validation loss was lowest at step 42/)).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByText('Checked at step 42: loss 0.7235, the lowest so far.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Run file' }).press('Enter');
+  await expect(page.getByText('schema: nx.run/v1')).toBeVisible();
+
+  // One failed, and the others went on.
+  await page.getByRole('link', { name: 'All candidates' }).press('Enter');
+  const table = page
+    .getByRole('grid', { name: 'Candidates' })
+    .or(page.getByRole('table', { name: 'Candidates' }));
+  await expect(table).toBeVisible({ timeout: 15_000 });
+  await expect(table.getByText('Done')).toHaveCount(2);
+  await expect(table.getByText('Failed')).toHaveCount(1);
+  await expect(
+    table.getByText('Sample: The GPU ran out of memory in the first step.'),
+  ).toBeVisible();
+});

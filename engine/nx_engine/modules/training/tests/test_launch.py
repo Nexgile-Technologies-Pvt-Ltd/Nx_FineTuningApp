@@ -20,9 +20,11 @@ from nx_engine.fakes.catalogue import (
     UNKNOWN_TERMS_ID,
 )
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, PREFERENCE_VERSION_ID
+from nx_engine.fakes.fit import BLOCKED_LINE_ID
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
-from .conftest import TINIEST_ID, TINY_ID, Lab
+from .conftest import Lab
+from .worker_compute import TINIEST_ID, TINY_ID
 
 Make = Callable[..., dict[str, Any]]
 
@@ -234,6 +236,18 @@ def test_the_options_say_what_can_be_chosen_and_why_not(lab: Lab) -> None:
     assert "draft" in versions[DRAFT_VERSION_ID]["blocked_reason"]
     assert options["default_settings"]["sft"]["epochs"] == 3
     assert options["targets"][0]["id"] == "local"
+
+
+def test_a_no_of_the_fit_check_stops_the_launch(lab: Lab, choices: Make) -> None:
+    body = choices(TINY_ID) | {"line_id": BLOCKED_LINE_ID}
+    plan = lab.post("/plan", body)
+    assert plan["candidates"][0]["can_start"] and not plan["can_start"]
+    assert plan["blocked"]["code"] == "fit.verdict_is_no"
+    assert plan["blocked"]["detail"] and plan["blocked"]["next_step"]
+    confirmed = {"choices": body, "confirmed": digests(plan)}
+    refused = lab.post("/launches", confirmed, status=403)
+    assert refused["code"] == "fit.verdict_is_no"
+    assert lab.get("/runs", line_id=BLOCKED_LINE_ID) == []
 
 
 # Run files

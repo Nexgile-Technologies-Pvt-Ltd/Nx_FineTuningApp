@@ -7,6 +7,9 @@ from collections.abc import Sequence
 
 from nx_engine.contracts.training import (
     Event,
+    GpuUse,
+    PhaseEvent,
+    PhaseName,
     RowsEvent,
     RunRecord,
     RunState,
@@ -22,6 +25,8 @@ class CandidateResult(Answer):
     """What came out of one run. None means that it is not known, or not known yet."""
 
     run_id: str
+    phase: PhaseName | None
+    """What the worker is doing, or did last."""
     steps: int
     total_steps: int | None
     train_loss: float | None
@@ -35,6 +40,8 @@ class CandidateResult(Answer):
     """Rows longer than the limit, for the tokenizer of this model."""
     dropped_rows: int | None
     tokens: int
+    gpus: list[GpuUse]
+    """At the last step. Empty when the system does not say it."""
     working_seconds: float | None
     time_left_seconds: float | None
     gpu_hours: float | None
@@ -49,8 +56,10 @@ def result_of(run_id: str, events: Sequence[Event], record: RunRecord | None) ->
     in_stage = [c for c in checks if c.stage == last_stage and c.loss is not None]
     best = min(in_stage, key=lambda check: check.loss or 0.0, default=None)
     last = steps[-1] if steps else None
+    phases = [event.phase for event in events if isinstance(event, PhaseEvent)]
     return CandidateResult(
         run_id=run_id,
+        phase=phases[-1] if phases else None,
         steps=last.step if last else 0,
         total_steps=last.total_steps if last else rows[-1].total_steps if rows else None,
         train_loss=last.loss if last else None,
@@ -61,6 +70,7 @@ def result_of(run_id: str, events: Sequence[Event], record: RunRecord | None) ->
         cut_rows=rows[-1].cut_rows if rows else None,
         dropped_rows=rows[-1].dropped_rows if rows else None,
         tokens=last.tokens if last else 0,
+        gpus=list(last.gpus) if last else [],
         working_seconds=events[-1].elapsed_s if events else None,
         time_left_seconds=last.time_left_s if last else None,
         gpu_hours=record.gpu_hours if record else None,

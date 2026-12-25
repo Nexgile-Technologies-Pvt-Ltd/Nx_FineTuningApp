@@ -1,0 +1,342 @@
+{
+  "line_name": "Sample: Claims triage",
+  "models": [
+    {
+      "id": "sample-conditional",
+      "name": "Sample Conditional 12B",
+      "parameters": "12000000000",
+      "weights": [
+        {
+          "bits": 16,
+          "method_name": "LoRA",
+          "weights_bytes": "24000000000",
+          "saved_bytes": "0",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 8,
+          "method_name": "QLoRA",
+          "weights_bytes": "12000000000",
+          "saved_bytes": "12000000000",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 4,
+          "method_name": "QLoRA",
+          "weights_bytes": "6000000000",
+          "saved_bytes": "18000000000",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "here": true,
+      "blocked_reason": "The licence of Sample Conditional 12B has a condition that nobody has confirmed."
+    },
+    {
+      "id": "sample-open-student",
+      "name": "Sample Open Student 4B",
+      "parameters": "4000000000",
+      "weights": [
+        {
+          "bits": 16,
+          "method_name": "LoRA",
+          "weights_bytes": "8000000000",
+          "saved_bytes": "0",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 8,
+          "method_name": "QLoRA",
+          "weights_bytes": "4000000000",
+          "saved_bytes": "4000000000",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 4,
+          "method_name": "QLoRA",
+          "weights_bytes": "2000000000",
+          "saved_bytes": "6000000000",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "here": true,
+      "blocked_reason": null
+    },
+    {
+      "id": "sample-open-teacher",
+      "name": "Sample Open Teacher 30B",
+      "parameters": "30000000000",
+      "weights": [
+        {
+          "bits": 16,
+          "method_name": "LoRA",
+          "weights_bytes": "60000000000",
+          "saved_bytes": "0",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 8,
+          "method_name": "QLoRA",
+          "weights_bytes": "30000000000",
+          "saved_bytes": "30000000000",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 4,
+          "method_name": "QLoRA",
+          "weights_bytes": "15000000000",
+          "saved_bytes": "45000000000",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "here": true,
+      "blocked_reason": null
+    },
+    {
+      "id": "sample-other-student",
+      "name": "Sample Other Student 3B",
+      "parameters": "3000000000",
+      "weights": [
+        {
+          "bits": 16,
+          "method_name": "LoRA",
+          "weights_bytes": "6000000000",
+          "saved_bytes": "0",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 8,
+          "method_name": "QLoRA",
+          "weights_bytes": "3000000000",
+          "saved_bytes": "3000000000",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 4,
+          "method_name": "QLoRA",
+          "weights_bytes": "1500000000",
+          "saved_bytes": "4500000000",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "here": true,
+      "blocked_reason": null
+    },
+    {
+      "id": "sample-unknown-terms",
+      "name": "Sample Unknown Terms 7B",
+      "parameters": "8000000000",
+      "weights": [
+        {
+          "bits": 16,
+          "method_name": "LoRA",
+          "weights_bytes": "16000000000",
+          "saved_bytes": "0",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 8,
+          "method_name": "QLoRA",
+          "weights_bytes": "8000000000",
+          "saved_bytes": "8000000000",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 4,
+          "method_name": "QLoRA",
+          "weights_bytes": "4000000000",
+          "saved_bytes": "12000000000",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "here": true,
+      "blocked_reason": "The terms of Sample Unknown Terms 7B are unknown."
+    },
+    {
+      "id": "sample/tiniest-student",
+      "name": "Sample Tiniest Student",
+      "parameters": "100000",
+      "weights": [
+        {
+          "bits": 16,
+          "method_name": "LoRA",
+          "weights_bytes": "200000",
+          "saved_bytes": "0",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 8,
+          "method_name": "QLoRA",
+          "weights_bytes": "100000",
+          "saved_bytes": "100000",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 4,
+          "method_name": "QLoRA",
+          "weights_bytes": "50000",
+          "saved_bytes": "150000",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "here": true,
+      "blocked_reason": null
+    },
+    {
+      "id": "sample/tiny-student",
+      "name": "Sample Tiny Student",
+      "parameters": "1000000",
+      "weights": [
+        {
+          "bits": 16,
+          "method_name": "LoRA",
+          "weights_bytes": "2000000",
+          "saved_bytes": "0",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 8,
+          "method_name": "QLoRA",
+          "weights_bytes": "1000000",
+          "saved_bytes": "1000000",
+          "available": true,
+          "reason": null
+        },
+        {
+          "bits": 4,
+          "method_name": "QLoRA",
+          "weights_bytes": "500000",
+          "saved_bytes": "1500000",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "here": true,
+      "blocked_reason": null
+    }
+  ],
+  "suggested": [
+    "sample-open-student",
+    "sample-other-student",
+    "sample/tiny-student"
+  ],
+  "datasets": [
+    {
+      "version_id": "01900000-0000-7000-8000-000000000103",
+      "name": "Sample: Claims draft, version 1",
+      "kinds": [
+        "chat"
+      ],
+      "train_rows": 5,
+      "validation_rows": 0,
+      "blocked_reason": "Version 1 of “Sample: Claims draft” is still a draft, so no model can be trained on it."
+    },
+    {
+      "version_id": "01900000-0000-7000-8000-000000000102",
+      "name": "Sample: Claims preferences, version 1",
+      "kinds": [
+        "preference"
+      ],
+      "train_rows": 20,
+      "validation_rows": 2,
+      "blocked_reason": null
+    },
+    {
+      "version_id": "01900000-0000-7000-8000-000000000101",
+      "name": "Sample: Claims questions, version 1",
+      "kinds": [
+        "chat"
+      ],
+      "train_rows": 100,
+      "validation_rows": 10,
+      "blocked_reason": null
+    }
+  ],
+  "targets": [
+    {
+      "id": "local",
+      "name": "Sample: this computer",
+      "gpus": [
+        "Sample GPU 24 GB"
+      ]
+    },
+    {
+      "id": "01900000-0000-7000-8000-0000000000c1",
+      "name": "Sample: GPU server",
+      "gpus": [
+        "Sample GPU 24 GB"
+      ]
+    }
+  ],
+  "default_settings": {
+    "sft": {
+      "epochs": 3.0,
+      "max_steps": null,
+      "learning_rate": 0.0002,
+      "scheduler": "linear",
+      "warmup_ratio": 0.03,
+      "batch_size": 2,
+      "gradient_accumulation": 8,
+      "max_length": 2048,
+      "weight_decay": 0.0,
+      "max_grad_norm": 1.0,
+      "gradient_checkpointing": true,
+      "beta": null
+    },
+    "dpo": {
+      "epochs": 1.0,
+      "max_steps": null,
+      "learning_rate": 5e-06,
+      "scheduler": "linear",
+      "warmup_ratio": 0.1,
+      "batch_size": 2,
+      "gradient_accumulation": 8,
+      "max_length": 2048,
+      "weight_decay": 0.0,
+      "max_grad_norm": 1.0,
+      "gradient_checkpointing": true,
+      "beta": 0.1
+    }
+  },
+  "default_precision": {
+    "weights_bits": 16,
+    "compute": "auto"
+  },
+  "default_adapter": {
+    "type": "lora",
+    "rank": 16,
+    "alpha": 32,
+    "dropout": 0.0,
+    "target_modules": "all-linear"
+  },
+  "default_validation": {
+    "every_steps": null,
+    "early_stopping": true,
+    "patience": 3,
+    "min_change": 0.0
+  },
+  "default_checkpoints": {
+    "every_steps": null,
+    "every_minutes": null,
+    "keep": 2
+  },
+  "default_seed": 42
+}

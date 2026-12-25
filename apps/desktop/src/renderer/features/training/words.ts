@@ -1,0 +1,115 @@
+/** The words for the states, phases and events of a run. */
+import {
+  formatBytes,
+  formatDuration,
+  formatMoney,
+  formatNumber,
+  NO_VALUE,
+  plural,
+} from '@nexgile/ui';
+import { big, type Event, type StepEvent } from './data';
+
+export const PHASE: Record<Extract<Event, { type: 'phase' }>['phase'], string> = {
+  checking: 'Checking the files',
+  loading_model: 'Loading the model',
+  reading_rows: 'Reading the rows',
+  training: 'Training',
+  saving: 'Saving the result',
+};
+
+export const METHOD: Record<string, string> = {
+  sft: 'Learn from answers (SFT)',
+  dpo: 'Learn from preferences (DPO)',
+};
+
+const loss = (value: number | null) =>
+  value === null ? 'not a number' : formatNumber(value, { maximumFractionDigits: 4 });
+
+const WHY_SAVED: Record<Extract<Event, { type: 'checkpoint' }>['reason'], string> = {
+  schedule: 'as planned',
+  best: 'because it is the best one so far',
+  pause: 'before the pause',
+  cancel: 'before the end, because you cancelled',
+  end: 'at the end',
+};
+
+/** One event as a sentence. */
+export function sentence(event: Event): string {
+  switch (event.type) {
+    case 'start': {
+      const place = event.devices.map((device) => device.name).join(', ') || 'this computer';
+      const again =
+        event.resumed_from_step === null || event.resumed_from_step === undefined
+          ? 'Started'
+          : `Went on from step ${formatNumber(event.resumed_from_step)}`;
+      return `${again} on ${place}, with weights in ${event.weights_bits} bits.`;
+    }
+    case 'phase':
+      return `${PHASE[event.phase]}.`;
+    case 'rows':
+      return [
+        `${plural(event.train_rows, 'row', 'rows')} to train on, and ${formatNumber(event.validation_rows)} to check with.`,
+        `${formatNumber(event.cut_rows)} cut because they are too long.`,
+        `${formatNumber(event.dropped_rows)} left out because nothing to learn is left in them.`,
+      ].join(' ');
+    case 'step':
+      return `Step ${formatNumber(event.step)}: loss ${loss(event.loss)}.`;
+    case 'validation':
+      return `Checked at step ${formatNumber(event.step)}: loss ${loss(event.loss)}${event.best ? ', the lowest so far' : ''}.`;
+    case 'memory':
+      return `${formatBytes(event.total_bytes)} of memory in use at step ${formatNumber(event.step)}.`;
+    case 'checkpoint':
+      return `Checkpoint of step ${formatNumber(event.step)} saved ${WHY_SAVED[event.reason]}.`;
+    case 'warning':
+      return [event.message, event.next_step].filter(Boolean).join(' ');
+    case 'end':
+      return [event.message, event.next_step].filter(Boolean).join(' ');
+  }
+}
+
+/** "76%, 14.2 GB" for each GPU. The system does not always say it. */
+export function gpuUse(gpus: StepEvent['gpus']): string {
+  if (gpus.length === 0) return 'not available';
+  return gpus
+    .map((gpu) => {
+      const use =
+        gpu.use_percent == null ? 'use not available' : `${formatNumber(gpu.use_percent)}%`;
+      const memory =
+        gpu.memory_used_bytes == null ? 'memory not available' : formatBytes(gpu.memory_used_bytes);
+      return gpus.length > 1 ? `GPU ${gpu.index + 1}: ${use}, ${memory}` : `${use}, ${memory}`;
+    })
+    .join('. ');
+}
+
+/** "30 min to 1 h". */
+export function timeRange(low: number | null | undefined, high: number | null | undefined): string {
+  if (low == null || high == null) return 'not known yet';
+  if (low === high) return formatDuration(high);
+  return `${formatDuration(low)} to ${formatDuration(high)}`;
+}
+
+export function costRange(
+  low: string | null | undefined,
+  high: string | null | undefined,
+  currency: string | null | undefined,
+): string {
+  if (low == null || high == null || currency == null) return NO_VALUE;
+  const money = (micros: string) => formatMoney(Number(micros), currency);
+  return low === high ? money(high) : `${money(low)} to ${money(high)}`;
+}
+
+/** The size of the weights, and what the smaller format saves. */
+export function weightsWords(choice: {
+  bits: number;
+  method_name: string;
+  weights_bytes: string | null;
+  saved_bytes: string | null;
+}): string {
+  const size = big(choice.weights_bytes);
+  const saved = big(choice.saved_bytes);
+  return [
+    `${choice.bits} bits (${choice.method_name})`,
+    size === null ? 'size not known' : formatBytes(size),
+    ...(saved ? [`saves ${formatBytes(saved)}`] : []),
+  ].join(', ');
+}

@@ -1,0 +1,89 @@
+/* Only what the shared components do not cover. */
+.tr-models,
+.tr-plan,
+.tr-candidates {
+  display: grid;
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tr-models {
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: var(--nx-3);
+}
+
+.tr-model-off > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nx-2);
+}
+
+.tr-candidates {
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+}
+
+.tr-candidate {
+  display: grid;
+  gap: var(--nx-3);
+  padding-block-start: var(--nx-4);
+  border-block-start: 1px solid var(--nx-line);
+}
+
+.tr-candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tr-candidate h3,
+.tr-candidate p {
+  margin: 0;
+}
+
+.tr-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--nx-4);
+  margin-block: var(--nx-4);
+}
+
+.tr-more > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.tr-start {
+  margin-block-start: var(--nx-5);
+}
+
+.tr-events {
+  display: grid;
+  gap: var(--nx-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tr-events > li {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+  gap: var(--nx-3);
+}
+
+.tr-events time {
+  color: var(--nx-text-2);
+}
+
+.tr-digest {
+  overflow-wrap: anywhere;
+}
+
+.tr-states {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--nx-2);
+}

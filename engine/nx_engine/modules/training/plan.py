@@ -34,6 +34,7 @@ from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
 from nx_engine.contracts.cost import Activity, Cost, CostScope
 from nx_engine.contracts.datasets import Datasets, DatasetsError, DatasetVersion, Split
+from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
     Method,
@@ -136,6 +137,8 @@ class BudgetAdvice(Answer):
 class LaunchPlan(Answer):
     candidates: list[CandidatePlan]
     can_start: bool
+    blocked: PlanProblem | None
+    """Why none of them may start: the fit check of this model line says no (FIT-5)."""
     target_name: str
     at_the_same_time: int
     """How many of them can train at the same moment on this target."""
@@ -178,12 +181,13 @@ class Options:
 
 class Planner:
     def __init__(
-        self, *, catalogue: Catalogue, compute: Compute, cost: Cost, datasets: Datasets
+        self, *, catalogue: Catalogue, compute: Compute, cost: Cost, datasets: Datasets, fit: Fit
     ) -> None:
         self._catalogue = catalogue
         self._compute = compute
         self._cost = cost
         self._datasets = datasets
+        self._fit = fit
 
     def plan(self, choices: LaunchChoices) -> LaunchPlan:
         """Raises only for what stops every candidate, such as a dataset that is a draft."""
@@ -200,7 +204,8 @@ class Planner:
             plans[number] = plans[number].model_copy(update={"order": place})
         lanes = lanes_of(target)
         started = [plans[n] for n in ready]
-        warnings = []
+        may_start = self._fit.may_start(choices.line_id, RunKind.TUNE)
+        warnings = list(may_start.notes)
         if not any(version.rows_by_split.get(Split.VALIDATION) for version in versions):
             warnings.append(
                 "This dataset has no validation rows. The app cannot see when a model starts to "
@@ -213,7 +218,14 @@ class Planner:
             )
         return LaunchPlan(
             candidates=plans,
-            can_start=bool(ready),
+            can_start=bool(ready) and may_start.allowed,
+            blocked=None
+            if may_start.allowed
+            else PlanProblem(
+                code=f"fit.{may_start.code}",
+                detail=may_start.reason,
+                next_step=may_start.next_step,
+            ),
             target_name=target.name,
             at_the_same_time=min(lanes, max(1, len(ready))),
             low_seconds=total_time([plan.low_seconds for plan in started], lanes),

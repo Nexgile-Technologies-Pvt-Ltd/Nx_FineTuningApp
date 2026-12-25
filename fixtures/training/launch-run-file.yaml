@@ -1,0 +1,46 @@
+schema: nx.run/v1
+name: 'Sample launch: Sample Open Student 4B'
+base_model:
+  id: sample-open-student
+  commit: '0000000000000000000000000000000000000000'
+start_from: null
+adapter:
+  type: lora
+  rank: 16
+  alpha: 32
+  dropout: 0.0
+  target_modules: all-linear
+precision:
+  weights_bits: 4
+  compute: auto
+stages:
+- method: sft
+  dataset:
+    version_id: 01900000-0000-7000-8000-000000000101
+    digest: sha256:45917d24d6735729cc97bc184c579dd4ddc8ee991f36d2e5782b9f70afdd8d57
+  settings:
+    epochs: 2.0
+    max_steps: null
+    learning_rate: 0.0001
+    scheduler: linear
+    warmup_ratio: 0.03
+    batch_size: 2
+    gradient_accumulation: 8
+    max_length: 2048
+    weight_decay: 0.0
+    max_grad_norm: 1.0
+    gradient_checkpointing: true
+    beta: null
+validation:
+  every_steps: null
+  early_stopping: true
+  patience: 3
+  min_change: 0.0
+checkpoints:
+  every_steps: null
+  every_minutes: null
+  keep: 2
+seed: 42
+target:
+  kind: local_nvidia
+  id: null
