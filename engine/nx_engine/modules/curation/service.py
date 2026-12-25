@@ -21,9 +21,11 @@ from .categories import Categories
 from .chunks import Chunks
 from .classification import Classification
 from .duplicates import Duplicates
+from .edits import ChunkEdits
 from .models import AssignmentRow
 from .old_versions import OldVersions
 from .originals import Originals
+from .pairs_to_check import PairsToCheck
 from .project import CurationOfAProject
 from .runs import RunKind, Runs
 from .samples import Samples
@@ -60,6 +62,8 @@ class CurationService:
             self.duplicates,
             self.old_versions,
         )
+        self.edits = ChunkEdits(self.screening, self.chunks)
+        self.pairs = PairsToCheck()
         self.originals = Originals(self.chunks)
         self.runs = Runs(
             {

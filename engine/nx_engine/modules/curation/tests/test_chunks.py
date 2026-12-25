@@ -169,6 +169,7 @@ def test_only_documents_that_may_be_used_give_chunks(
         "not_readable": 0,
         "no_text": 1,
         "original_deleted": 0,
+        "dropped": 0,
     }
     assert {chunk.document_id for chunk in chunks_of(service)} == {kept.id, good.id}
     assert waits.id not in {chunk.document_id for chunk in chunks_of(service)}

@@ -100,9 +100,11 @@ def test_nothing_is_left_of_a_deleted_project(
     ids = [row.id for row in service.list_chunks(ChunkFilter(PROJECT)).items]
     service.record_use(DatasetUse("version-1", "SAMPLE v1", tuple(ids)))
     service.samples.draw(PROJECT, 1)
+    service.edits.drop(PROJECT, ids[:1])
     assert registry.get(Security).secrets.get(stand_in_key_name(PROJECT))
     holdings = {row.kind: row.count for row in part.project_holdings(PROJECT)}
     assert holdings["categories"] == 1 and holdings["chunks"] > 0
+    assert holdings["changes to chunks by hand"] == 1
 
     part.delete_project(PROJECT)
     with db.read_session() as session:

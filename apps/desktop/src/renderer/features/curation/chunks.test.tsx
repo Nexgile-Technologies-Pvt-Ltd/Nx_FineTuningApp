@@ -40,6 +40,8 @@ const overview = {
   left_out: [{ reason: 'held', title: 'On hold because of personal data', count: 4 }],
   no_headings: 1,
   no_original: 2,
+  changes_by_hand: 0,
+  changes_to_solve: 0,
   run: null,
 };
 const chunk = {
@@ -82,8 +84,38 @@ const run = {
   created_at: AT,
   finished_at: AT,
 };
+const NEXT = '01900000-0000-7000-8000-000000000043';
+const EDIT = '01900000-0000-7000-8000-000000000044';
+const next = { ...chunk, id: NEXT, ordinal: 2, text: 'Ask first.', repeated_chars: 0, flags: [] };
+const details = {
+  chunk,
+  own_text: 'Pay at once. Ask the lead.',
+  before: 'The text before.',
+  after: 'The text after.',
+  document_path: 'Claims/SAMPLE guide.pdf',
+  source_name: 'Sample folder',
+  held: false,
+  out_of_date: [],
+  may_change: true,
+  split_places: [{ at: 13, begins: 'Ask the lead.' }],
+  next_chunk: next,
+  by_hand: null,
+  now_instead: [],
+  pairs: [],
+  more_pairs: false,
+};
+const pair = {
+  dataset_version_id: SET,
+  dataset_name: 'SAMPLE claims',
+  version_number: 2,
+  row_id: ID,
+  chunk_id: ID,
+  question: 'When do we pay?',
+  answer: 'At once.',
+};
 const engine = {
   [`GET ${URL}`]: overview,
+  [`GET ${URL}/pairs`]: { pairs: [], more: false },
   [`GET ${URL}/datasets`]: [
     {
       dataset_version_id: 'v1',
@@ -95,15 +127,7 @@ const engine = {
     },
   ],
   [`GET ${URL}/items`]: { items: [chunk], next_cursor: null },
-  [`GET ${URL}/items/${ID}`]: {
-    chunk,
-    before: 'The text before.',
-    after: 'The text after.',
-    document_path: 'Claims/SAMPLE guide.pdf',
-    source_name: 'Sample folder',
-    held: false,
-    out_of_date: [],
-  },
+  [`GET ${URL}/items/${ID}`]: details,
   [`POST ${URL}/preview`]: preview,
   [`POST ${URL}/runs`]: run,
   [`POST ${URL}/runs/repeat`]: run,
@@ -181,6 +205,241 @@ describe('chunks', () => {
     within(panel).getByText('Sample folder, Claims/SAMPLE guide.pdf');
     within(panel).getByText('pages 2 to 3, version 3');
     within(panel).getByText('person: 2');
+  });
+});
+
+async function openChunk() {
+  fireEvent.click(await screen.findByText('Claims › Limits'));
+  const panel = await screen.findByRole('dialog', { name: 'Chunk 2 of SAMPLE guide.pdf' });
+  await within(panel).findByText(/The text before/);
+  return panel;
+}
+
+describe('changing a chunk by hand', () => {
+  const made = {
+    ...chunk,
+    id: NEXT,
+    text: 'Limits\n\nPay within 9 days.',
+    flags: [
+      { flag: 'contains_added_text', title: 'Contains text that does not stand in the document' },
+      { flag: 'edited_by_hand', title: 'Changed by hand' },
+    ],
+  };
+  const changed = {
+    ...details,
+    chunk: made,
+    own_text: 'Pay within 9 days.',
+    by_hand: {
+      edit_id: EDIT,
+      kind: 'change',
+      made_by: 'Sample Owner',
+      made_at: AT,
+      originals: [chunk],
+      segments: [
+        { side: 'both', text: 'Pay ', matters: false },
+        { side: 'one', text: 'at once', matters: false },
+        { side: 'two', text: 'within 9 days', matters: true },
+      ],
+    },
+  };
+
+  it('changes the text and shows it next to the document', async () => {
+    const sent = playEngine({
+      ...engine,
+      [`POST ${URL}/edits/change`]: [made],
+      [`GET ${URL}/items/${NEXT}`]: changed,
+    });
+    show(<CurationScreen params={{}} query={tab} />);
+    const panel = await openChunk();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Change the text' }));
+    const field = within(panel).getByLabelText('Text of the chunk');
+    expect(field).toHaveProperty('value', 'Pay at once. Ask the lead.');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save the text' }));
+    within(panel).getByText('The text is the same as before.');
+    fireEvent.change(field, { target: { value: 'Pay within 9 days.' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save the text' }));
+    await within(panel).findByText('Some words do not stand in the document.');
+    expect(bodyOf(sent, `POST ${URL}/edits/change`)).toEqual({
+      project_id: PROJECT,
+      chunk_id: ID,
+      text: 'Pay within 9 days.',
+    });
+    expect(within(panel).getByText('at once').tagName).toBe('DEL');
+    expect(within(panel).getByText('within 9 days').tagName).toBe('INS');
+    within(panel).getByText('What the document says here');
+  });
+
+  it('splits at a sentence and joins with the next chunk', async () => {
+    const sent = playEngine({
+      ...engine,
+      [`POST ${URL}/edits/split`]: [chunk, next],
+      [`POST ${URL}/edits/join`]: [chunk],
+    });
+    show(<CurationScreen params={{}} query={tab} />);
+    const panel = await openChunk();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Split' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Split' }));
+    within(panel).getByText('Choose where to split.');
+    fireEvent.click(within(panel).getByLabelText('Ask the lead.'));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Split' }));
+    await waitFor(() =>
+      expect(bodyOf(sent, `POST ${URL}/edits/split`)).toEqual({
+        project_id: PROJECT,
+        chunk_id: ID,
+        at: 13,
+      }),
+    );
+    fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Join with the next one' }));
+    within(panel).getByText('Ask first.');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Join' }));
+    await waitFor(() =>
+      expect(bodyOf(sent, `POST ${URL}/edits/join`)).toEqual({
+        project_id: PROJECT,
+        chunk_ids: [ID, NEXT],
+      }),
+    );
+  });
+
+  it('drops a chunk and says how to take that back', async () => {
+    const sent = playEngine({ ...engine, [`POST ${URL}/edits/drop`]: null });
+    show(<CurationScreen params={{}} query={tab} />);
+    const panel = await openChunk();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Do not use it' }));
+    await screen.findByText(/take that back under “Changes by hand”/);
+    expect(bodyOf(sent, `POST ${URL}/edits/drop`)).toEqual({
+      project_id: PROJECT,
+      chunk_ids: [ID],
+    });
+    expect(screen.queryByRole('dialog', { name: /Chunk 2/ })).toBeNull();
+  });
+
+  it('says why a chunk cannot be split or joined, and lets nobody change an old one', async () => {
+    playEngine({
+      ...engine,
+      [`GET ${URL}/items/${ID}`]: { ...details, split_places: [], next_chunk: null },
+    });
+    show(<CurationScreen params={{}} query={tab} />);
+    let panel = await openChunk();
+    within(panel).getByText('It has only one sentence.');
+    within(panel).getByText('It is the last chunk of the document.');
+    cleanup();
+    playEngine({
+      ...engine,
+      [`GET ${URL}/items/${ID}`]: {
+        ...details,
+        may_change: false,
+        now_instead: [next],
+        out_of_date: [{ reason: 'edited_by_hand', title: 'Changed by hand', count: 1 }],
+        pairs: [pair],
+      },
+      [`GET ${URL}/items/${NEXT}`]: { ...details, chunk: next, own_text: next.text },
+    });
+    show(<CurationScreen params={{}} query={tab} />);
+    panel = await openChunk();
+    expect(within(panel).queryByRole('button', { name: 'Split' })).toBeNull();
+    expect(within(panel).getByRole('link', { name: 'When do we pay?' }).getAttribute('href')).toBe(
+      `/datasets/versions/${SET}?row=${ID}`,
+    );
+    fireEvent.click(within(panel).getByRole('button', { name: 'Open what is used now' }));
+    await screen.findByRole('dialog', { name: 'Chunk 3 of SAMPLE guide.pdf' });
+  });
+
+  const edit = {
+    id: EDIT,
+    kind: 'drop',
+    state: 'applied',
+    document_id: DOCUMENT,
+    document_name: 'SAMPLE guide.pdf',
+    before: ['Pay at once.'],
+    after: [],
+    segments: [],
+    made_by: 'Sample Owner',
+    made_at: AT,
+    now: null,
+    against_now: [],
+    fits_here: false,
+  };
+
+  it('takes a change back, and says when a later change is in the way', async () => {
+    const sent = playEngine({
+      ...engine,
+      [`GET ${URL}`]: { ...overview, changes_by_hand: 1 },
+      [`GET ${URL}/edits`]: { items: [edit], next_cursor: null },
+      [`POST ${URL}/edits/${EDIT}/undo`]: null,
+    });
+    show(<CurationScreen params={{}} query={tab} />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Undo: Not used, SAMPLE guide.pdf' }),
+    );
+    await waitFor(() =>
+      expect(bodyOf(sent, `POST ${URL}/edits/${EDIT}/undo`)).toEqual({ project_id: PROJECT }),
+    );
+    await screen.findByText('No pair has to be looked at');
+  });
+
+  it('shows a conflict against the text of today, and uses a corrected text there', async () => {
+    const sent = playEngine({
+      ...engine,
+      [`GET ${URL}`]: { ...overview, changes_to_solve: 1 },
+      [`GET ${URL}/edits`]: {
+        items: [
+          {
+            ...edit,
+            kind: 'change',
+            state: 'conflict',
+            after: ['Pay in a week.'],
+            now: next,
+            against_now: [
+              { side: 'one', text: 'Ask first.', matters: false },
+              { side: 'two', text: 'Pay in a week.', matters: false },
+            ],
+            fits_here: true,
+          },
+        ],
+        next_cursor: null,
+      },
+      [`POST ${URL}/edits/${EDIT}/use-here`]: [next],
+    });
+    show(<CurationScreen params={{}} query={tab} />);
+    await screen.findByText('1 change by hand does not fit the text of today.');
+    const list = await screen.findByRole('list', { name: 'Changes to decide' });
+    within(list).getByText('Only in the document of today');
+    within(list).getByRole('button', { name: 'Give up the change' });
+    fireEvent.click(within(list).getByRole('button', { name: 'Use the changed text here' }));
+    fireEvent.change(within(list).getByLabelText('Text of the chunk'), {
+      target: { value: 'Ask first, pay in a week.' },
+    });
+    fireEvent.click(within(list).getByRole('button', { name: 'Use this text' }));
+    await waitFor(() =>
+      expect(bodyOf(sent, `POST ${URL}/edits/${EDIT}/use-here`)).toEqual({
+        project_id: PROJECT,
+        chunk_id: NEXT,
+        text: 'Ask first, pay in a week.',
+      }),
+    );
+  });
+
+  it('lists the pairs that cite a changed chunk until a person says they are right', async () => {
+    const sent = playEngine({
+      ...engine,
+      [`GET ${URL}/pairs`]: { pairs: [pair], more: false },
+      [`POST ${URL}/pairs/still-right`]: null,
+    });
+    show(<CurationScreen params={{}} query={tab} />);
+    await screen.findByText('Training pairs to look at again');
+    fireEvent.click(await screen.findByRole('button', { name: 'Still right: When do we pay?' }));
+    await waitFor(() =>
+      expect(bodyOf(sent, `POST ${URL}/pairs/still-right`)).toEqual({
+        project_id: PROJECT,
+        row_id: ID,
+        chunk_id: ID,
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'See what changed: When do we pay?' }));
+    const panel = await screen.findByRole('dialog', { name: 'When do we pay?' });
+    await within(panel).findByText(/The text before/);
+    expect(within(panel).queryByRole('button', { name: 'Split' })).toBeNull();
   });
 });
 

@@ -48,7 +48,7 @@
 }
 
 .cur-actions {
-  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr));
   align-items: end;
 }
 
@@ -76,7 +76,7 @@
 .cur-rule {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
   gap: var(--nx-3);
   align-items: end;
   margin: var(--nx-3) 0 0;
@@ -113,7 +113,7 @@
 
 .cur-two {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
   gap: var(--nx-6);
   align-items: start;
 }
@@ -153,17 +153,20 @@
 }
 
 /* Struck out and underlined, so that nobody has to tell the colours apart. */
-.cur-copy del {
+.cur-copy del,
+.cur-one-chunk del {
   background: var(--nx-warn-soft);
   text-decoration: line-through;
 }
 
-.cur-copy ins {
+.cur-copy ins,
+.cur-one-chunk ins {
   background: var(--nx-info-soft);
   text-decoration: underline;
 }
 
-.cur-copy .cur-matters {
+.cur-copy .cur-matters,
+.cur-one-chunk .cur-matters {
   font-weight: 700;
   outline: 2px solid var(--nx-warn);
 }
@@ -179,4 +182,18 @@
   padding-inline-start: var(--nx-3);
   color: var(--nx-text-2);
   border-inline-start: 3px solid var(--nx-line);
+}
+
+.cur-one-chunk {
+  display: grid;
+  gap: var(--nx-5);
+}
+
+.cur-one-chunk section {
+  display: grid;
+  gap: var(--nx-2);
+}
+
+.cur-one-chunk section > p {
+  margin: 0;
 }

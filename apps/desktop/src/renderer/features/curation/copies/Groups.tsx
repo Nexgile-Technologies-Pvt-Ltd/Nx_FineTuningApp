@@ -24,6 +24,7 @@ import {
 import { useState } from 'react';
 import { engine } from '../../../app/engine';
 import { asPage } from '../requests';
+import { Segments } from '../Segments';
 import { type Copy, CopyState, type Group, likeness, likeText } from './words';
 
 type Filter = 'open' | 'look' | 'removed' | 'all';
@@ -391,27 +392,11 @@ function Difference({ kept, other }: { kept: Copy; other: Copy }) {
                   .join(', ')}
               </Notice>
             )}
-            {differences.length > 0 && (
-              <p className="nx-hint">
-                <del>Only in the one that stays</del> <ins>Only in the other one</ins>
-              </p>
-            )}
-            <p className="cur-text">
-              {segments.map((row, place) => {
-                const key = `${place}`;
-                if (row.side === 'both') return <span key={key}>{row.text}</span>;
-                const className = row.matters ? 'cur-matters' : undefined;
-                return row.side === 'one' ? (
-                  <del key={key} className={className}>
-                    {row.text}
-                  </del>
-                ) : (
-                  <ins key={key} className={className}>
-                    {row.text}
-                  </ins>
-                );
-              })}
-            </p>
+            <Segments
+              segments={segments}
+              one="Only in the one that stays"
+              two="Only in the other one"
+            />
             {cut_short && <p className="nx-hint">Only the beginning is compared here.</p>}
           </section>
         );

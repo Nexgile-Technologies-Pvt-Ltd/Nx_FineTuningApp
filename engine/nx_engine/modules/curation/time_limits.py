@@ -28,6 +28,7 @@ from .models import (
     ChunkRow,
     CutRow,
     DuplicatePairRow,
+    PairCheckRow,
     TemplatePartRow,
     TemplateUseRow,
     VersionDecisionRow,
@@ -85,6 +86,8 @@ class DocumentKeeper:
         if item.project_id and active_jobs(item.project_id):
             raise StillWorkingError
         with db.session() as session:
+            its_chunks = sa.select(ChunkRow.id).where(_is_passage_of(item.id))
+            session.execute(sa.delete(PairCheckRow).where(PairCheckRow.chunk_id.in_(its_chunks)))
             passages = session.execute(sa.delete(ChunkRow).where(_is_passage_of(item.id)))
             count = passages.rowcount  # type: ignore[attr-defined]
             _forget_templates(session, item.id)

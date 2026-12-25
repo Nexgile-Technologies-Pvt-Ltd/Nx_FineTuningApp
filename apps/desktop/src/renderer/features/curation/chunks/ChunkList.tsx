@@ -5,19 +5,17 @@ import {
   DataTable,
   EmptyState,
   formatNumber,
-  KeyValueList,
-  Load,
   Notice,
   SelectField,
   SidePanel,
   Toolbar,
   useCursorRows,
-  useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../../app/engine';
 import { asPage } from '../requests';
-import { type Chunk, ChunkFlags, ChunkText, headingText, pagesText } from './words';
+import { OneChunk } from './OneChunk';
+import { type Chunk, headingText, pagesText } from './words';
 
 type Flag = Schemas['ChunkFlag'];
 type Kind = Schemas['ChunkKind'];
@@ -33,7 +31,8 @@ interface Filter {
 const KINDS: Record<Kind, string> = { text: 'Text', table: 'Table', list: 'List' };
 
 /** The chunks that datasets can use now. */
-export function ChunkList({ projectId }: { projectId: string }) {
+export function ChunkList(props: { projectId: string; onChanged: () => void }) {
+  const { projectId, onChanged } = props;
   const [kind, setKind] = useState<Kind | 'all'>('all');
   const [flag, setFlag] = useState<Flag | 'all'>('all');
   return (
@@ -59,19 +58,29 @@ export function ChunkList({ projectId }: { projectId: string }) {
             { value: 'redaction_harms_text', label: 'Says little after the redaction' },
             { value: 'personal_data_not_checked', label: 'Personal data not checked' },
             { value: 'no_headings', label: 'No headings' },
+            { value: 'edited_by_hand', label: 'Changed by hand' },
+            { value: 'contains_added_text', label: 'Contains added text' },
           ]}
         />
       </Toolbar>
       <ChunkTable
         projectId={projectId}
+        onChanged={onChanged}
         filter={{ ...(kind === 'all' ? {} : { kind }), ...(flag === 'all' ? {} : { flag }) }}
       />
     </Card>
   );
 }
 
-export function ChunkTable({ projectId, filter }: { projectId: string; filter: Filter }) {
+export function ChunkTable(props: {
+  projectId: string;
+  filter: Filter;
+  /** Without it, the chunks can only be read. */
+  onChanged?: () => void;
+}) {
+  const { projectId, filter, onChanged } = props;
   const [open, setOpen] = useState<Chunk | null>(null);
+  const [dropped, setDropped] = useState(false);
   const rows = useCursorRows<Chunk>(
     ({ cursor, limit, signal }) =>
       asPage(
@@ -113,8 +122,20 @@ export function ChunkTable({ projectId, filter }: { projectId: string; filter: F
       grow: 2,
     },
   ];
+  function changed(next: Chunk | null) {
+    setOpen(next);
+    setDropped(next === null);
+    rows.reload();
+    onChanged?.();
+  }
+
   return (
     <>
+      {dropped && (
+        <Notice tone="good" title="The chunk is not used any more.">
+          You can take that back under “Changes by hand”.
+        </Notice>
+      )}
       <DataTable
         label="Chunks"
         columns={columns}
@@ -129,76 +150,16 @@ export function ChunkTable({ projectId, filter }: { projectId: string; filter: F
         size="large"
         onClose={() => setOpen(null)}
       >
-        {open && <Details key={open.id} id={open.id} />}
+        {open && (
+          <OneChunk
+            key={open.id}
+            id={open.id}
+            projectId={projectId}
+            onChanged={onChanged && changed}
+            onOpen={setOpen}
+          />
+        )}
       </SidePanel>
     </>
-  );
-}
-
-/** A chunk at its place in the document. */
-function Details({ id }: { id: string }) {
-  const state = useRequest(
-    (signal) =>
-      unwrap(
-        engine.GET('/api/v1/curation/chunks/items/{chunk_id}', {
-          params: { path: { chunk_id: id } },
-          signal,
-        }),
-      ),
-    [id],
-  );
-  return (
-    <Load state={state} loadingLabel="Loading the chunk">
-      {({ chunk, before, after, document_path, source_name, held, out_of_date }) => (
-        <div className="nx-stack">
-          {out_of_date.length > 0 && (
-            <Notice tone="warn" title="This chunk is not used for new rows any more.">
-              {out_of_date.map((row) => row.title).join('. ')}.
-            </Notice>
-          )}
-          {chunk.flags.length > 0 && (
-            <div className="cur-put">
-              <ChunkFlags chunk={chunk} />
-            </div>
-          )}
-          <KeyValueList
-            items={[
-              {
-                label: 'Document',
-                value: document_path
-                  ? `${source_name}, ${document_path}`
-                  : 'Not in the workspace any more',
-              },
-              { label: 'Place', value: `${pagesText(chunk)}, version ${chunk.document_version}` },
-              { label: 'Heading', value: headingText(chunk) },
-              { label: 'Tokens', value: formatNumber(chunk.token_count) },
-              {
-                label: 'Redacted values',
-                value:
-                  Object.entries(chunk.redactions)
-                    .map(([type, count]) => `${type.replaceAll('_', ' ')}: ${count}`)
-                    .join(', ') || 'none',
-              },
-            ]}
-          />
-          <section>
-            <h3>At its place in the document</h3>
-            <p className="cur-text">
-              {before && <span className="cur-around">… {before}</span>}
-              <mark>
-                <ChunkText chunk={chunk} />
-              </mark>
-              {after && <span className="cur-around">{after} …</span>}
-            </p>
-            {held && (
-              <p className="nx-hint">
-                The document is on hold because of personal data, so the text around it is not
-                shown.
-              </p>
-            )}
-          </section>
-        </div>
-      )}
-    </Load>
   );
 }

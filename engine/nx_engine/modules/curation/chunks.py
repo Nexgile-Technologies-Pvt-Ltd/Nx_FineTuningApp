@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
-import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
@@ -53,12 +51,22 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from . import originals, settings
+from .by_hand.replay import Tools, replay
 from .categories import Categories
 from .chunking.blocks import Places, to_cut
 from .chunking.cut import ChunkSettings, ChunkSettingsError, CutMethod, CutResult, cut
 from .classification import Classification
+from .content_id import content_id
 from .duplicates import Duplicates
-from .models import Base, ChunkRow, ChunkSetRow, CutRow, DatasetChunkRow, DatasetUseRow
+from .models import (
+    Base,
+    ChunkEditRow,
+    ChunkRow,
+    ChunkSetRow,
+    CutRow,
+    DatasetChunkRow,
+    DatasetUseRow,
+)
 from .old_versions import OldVersions
 from .runs import Progress
 from .screening import CleanDocument, DocumentHeldError, Screening
@@ -82,6 +90,8 @@ class Waiting(StrEnum):
     NOT_READABLE = "not_readable"
     #: The text is empty.
     NO_TEXT = "no_text"
+    #: A person dropped all of its chunks.
+    DROPPED = "dropped"
     #: The user deleted the original. The chunks that were cut before stay in use.
     ORIGINAL_DELETED = "original_deleted"
 
@@ -94,6 +104,7 @@ WAITING_TITLES: Mapping[Waiting, str] = {
     Waiting.NOT_SORTED: "Without a category",
     Waiting.NOT_READABLE: "Text cannot be read now",
     Waiting.NO_TEXT: "Without text",
+    Waiting.DROPPED: "Not used, because a person dropped all of its chunks",
 }
 
 
@@ -370,12 +381,16 @@ class Chunks:
             with db.session() as session:
                 session.execute(sa.update(CutRow).where(CutRow.id.in_(some)).values(current=False))
         outdated = set(old)
+        edited = _with_edits(project_id)
         for document_id, standing in now.items():
             up_to_date = document_id in known and known[document_id].id not in outdated
-            if not up_to_date and standing.waiting is Waiting.ORIGINAL_DELETED:
+            if up_to_date and document_id in edited:
+                # Somebody may have changed it by hand while another set was in use.
+                known[document_id] = self.replay(known[document_id])
+            elif not up_to_date and standing.waiting is Waiting.ORIGINAL_DELETED:
                 up_to_date = self._take_over(chunk_set, standing)
             if up_to_date and document_id in known and not known[document_id].chunk_count:
-                progress.counts[Waiting.NO_TEXT] += 1
+                progress.counts[_without_chunks(known[document_id])] += 1
             elif up_to_date:
                 progress.counts["kept"] += 1
             elif standing.waiting is not None:
@@ -405,12 +420,12 @@ class Chunks:
             )
         progress.counts["chunks"] = sum(sizes.values())
 
-    @staticmethod
-    def _take_over(chunk_set: ChunkSetRow, standing: Standing) -> bool:
+    def _take_over(self, chunk_set: ChunkSetRow, standing: Standing) -> bool:
         """Use the chunks that are there, because nobody can cut this document again.
 
         They only get the category of today. After new rules for personal data they are lost.
         """
+        tools = self.tools(standing.document.project_id)
         with db.session() as session:
             rows = session.scalars(
                 sa.select(CutRow)
@@ -425,26 +440,31 @@ class Chunks:
             if row is None or standing.category_name is None:
                 return False
             basis = _basis(standing, standing.redaction_version, chunk_set.settings_version)
-            there = session.get(CutRow, _content_id("cut", *basis))
+            there = session.get(CutRow, content_id("cut", *basis))
             if there is None:
                 there = _copied(
                     row,
-                    id=_content_id("cut", *basis),
+                    id=content_id("cut", *basis),
                     category_id=standing.category_id,
                     category_name=standing.category_name,
                     created_at=utc_now(),
                 )
-                chunks = session.scalars(sa.select(ChunkRow).where(ChunkRow.cut_id == row.id))
+                chunks = session.scalars(
+                    sa.select(ChunkRow).where(ChunkRow.cut_id == row.id, ChunkRow.edit_id.is_(None))
+                )
                 session.add_all(
                     _copied(
                         chunk,
-                        id=_content_id("chunk", *basis, str(chunk.ordinal), chunk.text),
+                        id=content_id("chunk", *basis, str(chunk.ordinal), chunk.text),
                         cut_id=there.id,
+                        in_use=True,
                     )
                     for chunk in list(chunks)
                 )
                 session.add(there)
             there.current = True
+            session.flush()
+            replay(session, there, tools)
         return True
 
     def _cut_one(
@@ -459,6 +479,7 @@ class Chunks:
         result = cut(to_cut(clean), chosen)
         # Also when it has no text: then the app knows that it has looked at this version.
         row, chunks = _rows(chunk_set.id, chosen.version, clean, standing, result)
+        tools = self.tools(clean.project_id, clean)
         with db.session() as session:
             session.execute(
                 sa.update(CutRow)
@@ -475,7 +496,37 @@ class Chunks:
             else:
                 session.add(row)
                 session.add_all(chunks)
-        return "cut" if chunks else Waiting.NO_TEXT
+                there = row
+            session.flush()
+            replay(session, there, tools)
+        return "cut" if there.chunk_count else _without_chunks(there)
+
+    def tools(self, project_id: str, clean: CleanDocument | None = None) -> Tools:
+        """Load this before a session begins, because it can take a moment."""
+        check = self._screening.for_typed_text(project_id)
+        return Tools(
+            typed=lambda text, before: check(text, before).text,
+            types=self._screening.rules(project_id).rules.types(),
+            clean=clean,
+        )
+
+    def clean_if_there(self, cut: CutRow) -> CleanDocument | None:
+        """The document in the version of this cut, if it can still be read."""
+        try:
+            document = registry.get(Sources).get_document(
+                cut.document_id, version=cut.document_version
+            )
+            return self._screening.clean_document(replace(document, project_id=cut.project_id))
+        except (DocumentHeldError, SourcesError):
+            return None
+
+    def replay(self, row: CutRow) -> CutRow:
+        """Bring one cut to what the changes by hand say now."""
+        tools = self.tools(row.project_id, self.clean_if_there(row))
+        with db.session() as session:
+            row = session.get_one(CutRow, row.id)
+            replay(session, row, tools)
+        return row
 
     def preview(
         self, project_id: str, chosen: ChunkSettings, document_id: str | None = None
@@ -509,7 +560,7 @@ class Chunks:
             if key == document_id or (document_id is None and shown is None and result.cuts):
                 shown = key
                 row, rows = _rows("preview", chosen.version, clean, now[key], result)
-                chunks = tuple(_chunk(item, row, None) for item in rows[:PREVIEW_CHUNKS])
+                chunks = tuple(chunk_of(item, row) for item in rows[:PREVIEW_CHUNKS])
         return Preview(tuple(documents), len(usable), measure(sizes, chosen.size), shown, chunks)
 
     # ---- Read --------------------------------------------------------------------------
@@ -536,6 +587,7 @@ class Chunks:
         if chunk_set is None:
             return ChunkPage(())
         found: list[Chunk] = []
+        last = ""
         for cuts in self._listed_cuts(chunk_set.id, filter, after[0] if after else ""):
             if only is ChunkFlag.NO_HEADINGS:
                 cuts = [row for row in cuts if row.no_headings]
@@ -544,23 +596,26 @@ class Chunks:
             query = (
                 sa.select(ChunkRow)
                 .join(CutRow, CutRow.id == ChunkRow.cut_id)
-                .where(ChunkRow.cut_id.in_(by_id))
-                .order_by(CutRow.document_id, ChunkRow.ordinal)
+                .where(ChunkRow.cut_id.in_(by_id), ChunkRow.in_use)
+                .order_by(CutRow.document_id, ChunkRow.ordinal, ChunkRow.part)
                 .limit(filter.limit + 1 - len(found))
             )
             if after is not None:
                 query = query.where(
-                    sa.or_(CutRow.document_id > after[0], ChunkRow.ordinal > after[1])
+                    sa.or_(
+                        CutRow.document_id > after[0],
+                        ChunkRow.ordinal > after[1],
+                        sa.and_(ChunkRow.ordinal == after[1], ChunkRow.part > after[2]),
+                    )
                 )
             with db.read_session() as session:
                 for row in session.scalars(_narrow(query, filter, only, sizes)):
                     cut_row = by_id[row.cut_id]
-                    found.append(_chunk(row, cut_row, clusters.get(cut_row.document_id)))
+                    found.append(chunk_of(row, cut_row, clusters.get(cut_row.document_id)))
+                    if len(found) == filter.limit:
+                        last = _write_cursor(cut_row.document_id, row.ordinal, row.part)
             if len(found) > filter.limit:
-                last = found[filter.limit - 1]
-                return ChunkPage(
-                    tuple(found[: filter.limit]), _write_cursor(last.document_id, last.ordinal)
-                )
+                return ChunkPage(tuple(found[: filter.limit]), last)
         return ChunkPage(tuple(found))
 
     def _listed_cuts(
@@ -598,7 +653,7 @@ class Chunks:
         if row is None or cut_row is None:
             raise _not_found(chunk_id)
         clusters = self._duplicates.cluster_of([cut_row.document_id])
-        return _chunk(row, cut_row, clusters.get(cut_row.document_id))
+        return chunk_of(row, cut_row, clusters.get(cut_row.document_id))
 
     def state(self, project_id: str) -> SetState:
         """Compare the set in use with what a run would make now."""
@@ -630,7 +685,7 @@ class Chunks:
             if not reasons and row.chunk_count:
                 fresh[row.document_id] = row
             elif not reasons:
-                waiting[row.document_id] = (Waiting.NO_TEXT,)
+                waiting[row.document_id] = (_without_chunks(row),)
         waiting |= {
             key: standing.reasons
             for key, standing in now.items()
@@ -658,6 +713,19 @@ class Chunks:
             if row.chunk_count and not _reasons(row, now.get(row.document_id))
         }
 
+    def current_cut(self, project_id: str, document_id: str) -> CutRow | None:
+        """The newest cut of this document in the set that datasets use."""
+        chunk_set = self._set(project_id, None)
+        return (
+            next(iter(self._current_cuts(chunk_set.id, [document_id])), None) if chunk_set else None
+        )
+
+    def cut_in_use(self, project_id: str, document_id: str) -> CutRow | None:
+        """The same, but only when its chunks may be used now."""
+        row = self.current_cut(project_id, document_id)
+        now = self.standings(project_id, [document_id]).get(document_id)
+        return None if row is None or _reasons(row, now) else row
+
     def context(self, chunk_id: str, around: int = 400) -> tuple[Chunk, str, str]:
         """A chunk with the redacted text before and after it, in the version that was cut.
 
@@ -678,21 +746,27 @@ class Chunks:
     def get_stale_chunks(self, chunk_ids: Sequence[str]) -> dict[str, tuple[StaleReason, ...]]:
         cut_of: dict[str, str] = {}
         cuts: dict[str, CutRow] = {}
+        by_hand: set[str] = set()
         with db.read_session() as session:
             for some in batched(dict.fromkeys(chunk_ids), 500):
                 cut_of |= _cuts_of(session, some)
+                by_hand.update(
+                    session.scalars(
+                        sa.select(ChunkRow.id).where(ChunkRow.id.in_(some), ~ChunkRow.in_use)
+                    )
+                )
             for some in batched(set(cut_of.values()), 500):
                 rows = session.scalars(sa.select(CutRow).where(CutRow.id.in_(some)))
                 cuts |= {row.id: row for row in rows}
         for chunk_id in chunk_ids:
             if chunk_id not in cut_of:
                 raise _not_found(chunk_id)
-        reasons = self._stale_cuts(cuts.values())
-        return {
-            chunk_id: reasons[cut_of[chunk_id]]
+        of_cut = self._stale_cuts(cuts.values())
+        reasons = {
+            chunk_id: of_cut[cut_of[chunk_id]] + _BY_HAND[chunk_id not in by_hand]
             for chunk_id in chunk_ids
-            if reasons[cut_of[chunk_id]]
         }
+        return {chunk_id: found for chunk_id, found in reasons.items() if found}
 
     def _stale_cuts(self, cuts: Iterable[CutRow]) -> dict[str, tuple[StaleReason, ...]]:
         by_project: defaultdict[str, list[CutRow]] = defaultdict(list)
@@ -789,28 +863,33 @@ class Chunks:
                     .order_by(DatasetUseRow.created_at.desc(), DatasetUseRow.dataset_version_id)
                 )
             )
-            counts: defaultdict[str, dict[str, int]] = defaultdict(dict)
+            counts: defaultdict[str, dict[tuple[str, bool], int]] = defaultdict(dict)
             rows = session.execute(
-                sa.select(DatasetChunkRow.dataset_version_id, ChunkRow.cut_id, sa.func.count())
+                sa.select(
+                    DatasetChunkRow.dataset_version_id,
+                    ChunkRow.cut_id,
+                    ChunkRow.in_use,
+                    sa.func.count(),
+                )
                 .join(ChunkRow, ChunkRow.id == DatasetChunkRow.chunk_id)
                 .join(
                     DatasetUseRow,
                     DatasetUseRow.dataset_version_id == DatasetChunkRow.dataset_version_id,
                 )
                 .where(DatasetUseRow.project_id == project_id)
-                .group_by(DatasetChunkRow.dataset_version_id, ChunkRow.cut_id)
+                .group_by(DatasetChunkRow.dataset_version_id, ChunkRow.cut_id, ChunkRow.in_use)
             )
-            for version_id, cut_id, count in rows:
-                counts[version_id][cut_id] = count
+            for version_id, cut_id, in_use, count in rows:
+                counts[version_id][cut_id, in_use] = count
             cuts: list[CutRow] = []
-            for some in batched({key for used in counts.values() for key in used}, 500):
+            for some in batched({key for used in counts.values() for key, _ in used}, 500):
                 cuts += session.scalars(sa.select(CutRow).where(CutRow.id.in_(some)))
         reasons = self._stale_cuts(cuts)
         found = []
         for use in uses:
             stale: Counter[StaleReason] = Counter()
-            for cut_id, count in counts[use.dataset_version_id].items():
-                for reason in reasons[cut_id]:
+            for (cut_id, in_use), count in counts[use.dataset_version_id].items():
+                for reason in reasons[cut_id] + _BY_HAND[in_use]:
                     stale[reason] += count
             found.append(
                 AffectedDataset(
@@ -824,6 +903,27 @@ class Chunks:
 
 
 # ---- Parts --------------------------------------------------------------------------------
+
+
+#: What a chunk adds to the reasons of its document, by whether it is in use.
+_BY_HAND: Mapping[bool, tuple[StaleReason, ...]] = {
+    True: (),
+    False: (StaleReason.EDITED_BY_HAND,),
+}
+
+
+def _with_edits(project_id: str) -> set[str]:
+    row = ChunkEditRow
+    with db.read_session() as session:
+        return set(
+            session.scalars(
+                sa.select(row.document_id).where(row.project_id == project_id).distinct()
+            )
+        )
+
+
+def _without_chunks(row: CutRow) -> Waiting:
+    return Waiting.DROPPED if row.edit_count else Waiting.NO_TEXT
 
 
 #: Not even the chunks that are there may be used.
@@ -859,7 +959,7 @@ def _rows(
     """What to store. The IDs come from the content, so the same input gives the same IDs."""
     basis = _basis(standing, clean.redaction_version, settings_version)
     row = CutRow(
-        id=_content_id("cut", *basis),
+        id=content_id("cut", *basis),
         chunk_set_id=chunk_set_id,
         project_id=clean.project_id,
         document_id=clean.document_id,
@@ -879,7 +979,7 @@ def _rows(
         place = places.of(item)
         chunks.append(
             ChunkRow(
-                id=_content_id("chunk", *basis, str(ordinal), item.text),
+                id=content_id("chunk", *basis, str(ordinal), item.text),
                 cut_id=row.id,
                 ordinal=ordinal,
                 text=item.text,
@@ -918,16 +1018,10 @@ def _copied[Row: Base](row: Row, **changes: object) -> Row:
     return type(row)(**values | changes)
 
 
-def _content_id(*parts: str) -> str:
-    """A UUID made from content: version 8 of RFC 9562, which Python 3.12 cannot set itself."""
-    number = int.from_bytes(hashlib.sha256("\x1f".join(parts).encode()).digest()[:16])
-    number = number & ~(0xF << 76) | 8 << 76
-    number = number & ~(0b11 << 62) | 0b10 << 62
-    return str(uuid.UUID(int=number))
-
-
-def _chunk(row: ChunkRow, cut_row: CutRow, cluster_id: str | None) -> Chunk:
+def chunk_of(row: ChunkRow, cut_row: CutRow, cluster_id: str | None = None) -> Chunk:
     flags = (
+        (ChunkFlag.CONTAINS_ADDED_TEXT, row.added),
+        (ChunkFlag.EDITED_BY_HAND, row.edit_id is not None),
         (ChunkFlag.REDACTION_HARMS_TEXT, row.harmed),
         (ChunkFlag.PERSONAL_DATA_NOT_CHECKED, row.unchecked),
         (ChunkFlag.NO_HEADINGS, cut_row.no_headings),
@@ -953,6 +1047,7 @@ def _chunk(row: ChunkRow, cut_row: CutRow, cluster_id: str | None) -> Chunk:
         redaction_version=cut_row.redaction_version,
         redactions=dict(row.redactions),
         flags=tuple(flag for flag, on in flags if on),
+        places=tuple(SourcePosition(*place) for place in row.places or ()),  # type: ignore[arg-type]
     )
 
 
@@ -968,6 +1063,10 @@ def _narrow(
         query = query.where(ChunkRow.harmed)
     if only is ChunkFlag.PERSONAL_DATA_NOT_CHECKED:
         query = query.where(ChunkRow.unchecked)
+    if only is ChunkFlag.EDITED_BY_HAND:
+        query = query.where(ChunkRow.edit_id.is_not(None))
+    if only is ChunkFlag.CONTAINS_ADDED_TEXT:
+        query = query.where(ChunkRow.added)
     if filter.languages:
         query = query.where(ChunkRow.language.in_(filter.languages))
     if filter.kinds:
@@ -976,6 +1075,10 @@ def _narrow(
         query = query.where(~ChunkRow.harmed)
     if ChunkFlag.PERSONAL_DATA_NOT_CHECKED in filter.without_flags:
         query = query.where(~ChunkRow.unchecked)
+    if ChunkFlag.EDITED_BY_HAND in filter.without_flags:
+        query = query.where(ChunkRow.edit_id.is_(None))
+    if ChunkFlag.CONTAINS_ADDED_TEXT in filter.without_flags:
+        query = query.where(~ChunkRow.added)
     return query
 
 
@@ -983,7 +1086,7 @@ def _count_sizes(session: Session, chunk_set_id: str) -> dict[int, int]:
     rows = session.execute(
         sa.select(ChunkRow.token_count, sa.func.count())
         .join(CutRow, CutRow.id == ChunkRow.cut_id)
-        .where(CutRow.chunk_set_id == chunk_set_id, CutRow.current)
+        .where(CutRow.chunk_set_id == chunk_set_id, CutRow.current, ChunkRow.in_use)
         .group_by(ChunkRow.token_count)
     )
     return {size: count for size, count in rows}
@@ -1031,19 +1134,19 @@ def _not_found(chunk_id: str) -> ChunkNotFoundError:
     )
 
 
-def _write_cursor(document_id: str, ordinal: int) -> str:
-    return base64.urlsafe_b64encode(f"{ordinal}:{document_id}".encode()).decode()
+def _write_cursor(document_id: str, ordinal: int, part: int) -> str:
+    return base64.urlsafe_b64encode(f"{ordinal}:{part}:{document_id}".encode()).decode()
 
 
-def _read_cursor(cursor: str | None) -> tuple[str, int] | None:
+def _read_cursor(cursor: str | None) -> tuple[str, int, int] | None:
     if cursor is None:
         return None
     try:
         text = base64.b64decode(cursor.encode(), altchars=b"-_", validate=True).decode()
-        ordinal, colon, document_id = text.partition(":")
-        if not colon or not document_id or int(ordinal) < 0:
+        ordinal, part, document_id = text.split(":", 2)
+        if not document_id or int(ordinal) < 0 or int(part) < 0:
             raise ValueError(cursor)
-        return document_id, int(ordinal)
+        return document_id, int(ordinal), int(part)
     except (binascii.Error, ValueError):
         raise InvalidFilterError(
             "The cursor is not one that this list returned.",

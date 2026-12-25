@@ -42,22 +42,27 @@ def difference(one: Sequence[str], two: Sequence[str]) -> tuple[list[Segment], b
     return [_shorter(segment, place, len(found)) for place, segment in enumerate(found)], False
 
 
-def _compare(one: Sequence[str], two: Sequence[str]) -> Iterator[Segment]:
+def changes(one: Sequence[str], two: Sequence[str]) -> list[Segment]:
+    """The whole text of both, in pieces such as sentences that have their spaces."""
+    return list(_joined(_compare(one, two, end="")))
+
+
+def _compare(one: Sequence[str], two: Sequence[str], end: str = "\n") -> Iterator[Segment]:
     """First whole paragraphs, then the words of those that changed."""
     matcher = SequenceMatcher(None, one, two, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
-            yield from _segments(Side.BOTH, one[i1:i2])
+            yield from _segments(Side.BOTH, one[i1:i2], end)
         elif tag == "replace":
-            yield from _words("\n".join(one[i1:i2]) + "\n", "\n".join(two[j1:j2]) + "\n")
+            yield from _words(end.join(one[i1:i2]) + end, end.join(two[j1:j2]) + end)
         else:
-            yield from _segments(Side.ONE, one[i1:i2])
-            yield from _segments(Side.TWO, two[j1:j2])
+            yield from _segments(Side.ONE, one[i1:i2], end)
+            yield from _segments(Side.TWO, two[j1:j2], end)
 
 
-def _segments(side: Side, paragraphs: Sequence[str]) -> Iterator[Segment]:
+def _segments(side: Side, paragraphs: Sequence[str], end: str) -> Iterator[Segment]:
     if paragraphs:
-        text = "\n".join(paragraphs) + "\n"
+        text = end.join(paragraphs) + end
         yield Segment(side, text, side is not Side.BOTH and _matters(_PIECE.findall(text)))
 
 

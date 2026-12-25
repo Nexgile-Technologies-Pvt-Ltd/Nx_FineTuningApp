@@ -22,10 +22,12 @@ from nx_engine.contracts.security import THE_APP, Security
 from nx_engine.core import db, jobs, registry
 from nx_engine.core.types import PageRequest
 
+from .by_hand.replay import ChunkEditState
 from .chunks import WAITING_TITLES, Chunks, Today, Waiting
 from .models import (
     Base,
     CategoryRow,
+    ChunkEditRow,
     ChunkRow,
     CutRow,
     DatasetChunkRow,
@@ -68,6 +70,9 @@ class CurationOfAProject:
             "categories": _count(CategoryRow, project_id),
             "removed copies": _count(RemovalRow, project_id).where(RemovalRow.undone_at.is_(None)),
             "decisions about old versions": _count(VersionDecisionRow, project_id),
+            "changes to chunks by hand": _count(ChunkEditRow, project_id).where(
+                ChunkEditRow.state != ChunkEditState.UNDONE
+            ),
             "marked samples": _count(SampleRow, project_id),
         }
         with db.read_session() as session:

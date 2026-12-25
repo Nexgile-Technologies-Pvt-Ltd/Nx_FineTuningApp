@@ -109,6 +109,7 @@ _DOCUMENTS = (
             _Passage(
                 "Book trains in second class. First class needs approval by a manager.",
                 ("Trains",),
+                flags=(ChunkFlag.EDITED_BY_HAND, ChunkFlag.CONTAINS_ADDED_TEXT),
             ),
             _Passage(
                 "- Keep every receipt.\n- Hand in receipts within 30 days.\n- Use the travel form.",

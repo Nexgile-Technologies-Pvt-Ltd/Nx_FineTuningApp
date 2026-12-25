@@ -12,7 +12,7 @@ import re
 import secrets
 import threading
 from collections import Counter, OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -350,6 +350,25 @@ class Screening:
             unchecked_languages=tuple(row.unchecked_languages),
             redaction_version=_redaction_version(rules, key),
         )
+
+    def for_typed_text(self, project_id: str) -> Callable[[str, str], RedactedText]:
+        """Redacts what a person types into a text that was redacted before.
+
+        The second text is the one of before. What stands there was decided with the document.
+        """
+        rules = self.rules(project_id).rules
+        detector, key = self.detector(rules), self._stand_in_key(project_id, rules)
+
+        def check(text: str, before: str) -> RedactedText:
+            known = before.casefold()
+            found = [
+                item
+                for item in detector.find(text)
+                if text[item.start : item.end].casefold() not in known
+            ]
+            return redact(text, found, rules, key)
+
+        return check
 
     def redaction_version(self, project_id: str) -> str:
         """The version that a document cleaned now would get."""

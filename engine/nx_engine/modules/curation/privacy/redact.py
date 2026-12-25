@@ -9,7 +9,7 @@ import re
 import unicodedata
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .rules import PrivacyAction, PrivacyRules
@@ -209,3 +209,15 @@ def _sentences(text: str, labels: Sequence[tuple[int, int]]) -> list[tuple[int, 
         else:
             ranges.append((start, end))
     return ranges
+
+
+def labels_in(text: str, types: Iterable[str]) -> RedactedText:
+    """Read the labels of a text that was redacted before, such as one that a person changed."""
+    known = {label_of(type)[1:-1]: type for type in types}
+    found = []
+    for match in _LABEL_IN_TEXT.finditer(text):
+        name = match.group()[1:-1]
+        type = known.get(name) or known.get(name.rsplit(" ", 1)[0])
+        if type is not None:
+            found.append(Replacement(0, 0, match.start(), match.end(), type))
+    return RedactedText(text, tuple(found))

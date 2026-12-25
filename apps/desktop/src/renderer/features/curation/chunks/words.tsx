@@ -26,9 +26,16 @@ export function headingText(chunk: Chunk): string {
   return chunk.heading_path.join(' › ') || 'no heading';
 }
 
+/** Where a training pair is shown and changed. */
+export function rowPath(pair: Schemas['ChunkPair']): string {
+  return `/datasets/versions/${pair.dataset_version_id}?row=${pair.row_id}`;
+}
+
+const ONLY_TO_KNOW: ReadonlyArray<Schemas['ChunkFlag']> = ['no_headings', 'edited_by_hand'];
+
 export function ChunkFlags({ chunk }: { chunk: Chunk }) {
   return chunk.flags.map((row) => (
-    <StatusLabel key={row.flag} tone={row.flag === 'no_headings' ? 'info' : 'warn'}>
+    <StatusLabel key={row.flag} tone={ONLY_TO_KNOW.includes(row.flag) ? 'info' : 'warn'}>
       {row.title}
     </StatusLabel>
   ));
