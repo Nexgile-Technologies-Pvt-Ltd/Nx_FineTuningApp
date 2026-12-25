@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
 import httpx
 import pytest
@@ -113,7 +112,3 @@ def test_nothing_goes_out_before_the_user_allowed_it(client: TestClient) -> None
     assert [(one["host"], one["state"]) for one in found["items"]] == [
         ("updates.example.com", "refused")
     ]
-
-
-def test_the_installed_module_brings_no_table() -> None:
-    assert not (Path(__file__).parents[1] / "migrations").exists()

@@ -8,7 +8,7 @@ export const KEY_FILE = 'workspace-key.json';
 /**
  * Not needed on another computer, or in the backup in another way. Whatever a module puts into
  * the folder later is taken without a change here. `serving` holds models in another format,
- * which the app makes again from the weights.
+ * which the app makes again from the weights. `team-servers` has copies of pages of a server.
  */
 const LEFT_OUT = new Set([
   DATABASE,
@@ -25,6 +25,7 @@ const LEFT_OUT = new Set([
   'damaged',
   'logs',
   'serving',
+  'team-servers',
 ]);
 /** What Finder and Explorer leave behind. */
 const FROM_THE_SYSTEM = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);

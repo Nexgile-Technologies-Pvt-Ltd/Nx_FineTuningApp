@@ -17,6 +17,7 @@ from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.training import RunNotFoundError, StepEvent, Training
 from nx_engine.core import host, registry
 from nx_engine.core.registry import ModuleNotAvailableError
+from nx_engine.modules.desktop.servers.service import TeamServersService
 from nx_engine.modules.desktop.updates import open_file
 
 
@@ -50,6 +51,9 @@ def _how_far(training: Training, run_id: str) -> RunAtWork:
 
 
 class DesktopService:
+    def __init__(self) -> None:
+        self.servers = TeamServersService()
+
     def open_update_file(self, address: str, name: str, start: int = 0) -> UpdateFile:
         client = registry.get(Security).egress.client(EgressPurpose.APP_UPDATE)
         return open_file(client, address, name, start)

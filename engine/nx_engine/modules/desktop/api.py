@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Annotated
+from typing import Annotated, Self
 
-from fastapi import APIRouter, Query
+import anyio
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import StringConstraints
+from pydantic import Field, SecretStr, StringConstraints
+from starlette.types import Receive, Scope, Send
 
-from nx_engine.contracts.desktop import Desktop
+from nx_engine.contracts.desktop import (
+    Desktop,
+    ServerAnswer,
+    ServerFound,
+    ServerRequest,
+    ServerSignIn,
+    TeamServer,
+    TeamServers,
+)
+from nx_engine.contracts.security import Secret
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.desktop.service import can_back_up
@@ -130,3 +141,262 @@ class RestoredFrom(ContractModel):
 def note_restored(body: RestoredFrom) -> None:
     """The app has restored a backup as the workspace that is open now."""
     registry.get(Desktop).note_restored(body.made_at, body.app)
+
+
+# -- team servers ----------------------------------------------------------------------------------------- #
+
+
+class AddressText(ContractModel):
+    address: Annotated[str, StringConstraints(min_length=1, max_length=2000)]
+    internal: bool = False
+    """The user knows that this address is inside the own network."""
+
+
+class NewTeamServer(AddressText):
+    name: Annotated[str, StringConstraints(max_length=200)] = ""
+    """Without one, the server is called like its address."""
+
+
+class LoginChoiceView(ContractModel):
+    id: str
+    name: str
+
+
+class ServerFoundView(ContractModel):
+    address: str
+    version: str
+    sign_in: ServerSignIn
+    logins: list[LoginChoiceView]
+    needs_setup: bool
+
+    @classmethod
+    def of(cls, found: ServerFound) -> Self:
+        return cls.model_validate(asdict(found))
+
+
+class TeamServerView(ContractModel):
+    id: Id
+    name: str
+    address: str
+    version: str
+    sign_in: ServerSignIn
+    is_signed_in: bool
+    person: str | None
+    person_id: str | None
+    ends_at: UtcDatetime | None
+
+    @classmethod
+    def of(cls, server: TeamServer) -> Self:
+        return cls.model_validate(asdict(server))
+
+
+class TeamServerList(ContractModel):
+    items: list[TeamServerView]
+
+
+SERVERS = "/team-servers"
+_FOR_THE_APP = {
+    "x-right": "desktop_only",
+    "x-internal": "The screens reach a team server through the app.",
+}
+
+
+def _servers() -> TeamServers:
+    return registry.get(Desktop).servers
+
+
+@router.get(SERVERS, openapi_extra=_FOR_THE_APP)
+def list_team_servers() -> TeamServerList:
+    """The team servers that the user has added to the open workspace."""
+    return TeamServerList(items=[TeamServerView.of(it) for it in _servers().all()])
+
+
+@router.post(
+    f"{SERVERS}/look",
+    openapi_extra={
+        **_FOR_THE_APP,
+        "x-audit": "`security` records the permission for the address.",
+    },
+)
+def look_at_team_server(body: AddressText) -> ServerFoundView:
+    """Check the certificate and the version of a server, and ask how people sign in there."""
+    return ServerFoundView.of(_servers().look(body.address, internal=body.internal))
+
+
+@router.post(
+    SERVERS,
+    status_code=201,
+    openapi_extra={**_FOR_THE_APP, "x-audit": ["desktop.server_added"]},
+)
+def add_team_server(body: NewTeamServer) -> TeamServerView:
+    return TeamServerView.of(_servers().add(body.address, body.name, internal=body.internal))
+
+
+ONE = f"{SERVERS}/{{server_id}}"
+
+
+@router.delete(
+    ONE,
+    status_code=204,
+    openapi_extra={**_FOR_THE_APP, "x-audit": ["desktop.server_removed"]},
+)
+def remove_team_server(server_id: Id) -> None:
+    """Sign out, remove the stored copies, and forget the server."""
+    _servers().remove(server_id)
+
+
+@router.get(f"{ONE}/logins", openapi_extra=_FOR_THE_APP)
+def get_team_server_logins(server_id: Id) -> ServerFoundView:
+    """Ask the server for its version, and how people can sign in now."""
+    return ServerFoundView.of(_servers().logins(server_id))
+
+
+class SignInStart(ContractModel):
+    login_id: Annotated[str, StringConstraints(max_length=64)]
+    port: Annotated[int, Field(ge=1024, le=65535)] | None = None
+    """Where the app waits for the browser. Without it, the browser shows a code to copy."""
+    session_only: bool = False
+
+
+class SignInBegunView(ContractModel):
+    url: str
+    state: str
+
+
+@router.post(
+    f"{ONE}/sign-in",
+    openapi_extra={
+        **_FOR_THE_APP,
+        "x-audit": "Nothing is kept until the sign-in is finished.",
+    },
+)
+def begin_team_sign_in(server_id: Id, body: SignInStart) -> SignInBegunView:
+    """Prepare a sign-in. The app opens the address in the browser of the user."""
+    begun = _servers().begin_sign_in(
+        server_id, body.login_id, port=body.port, session_only=body.session_only
+    )
+    return SignInBegunView(url=begun.url, state=begun.state)
+
+
+class SignInAnswer(ContractModel):
+    code: Annotated[SecretStr, Field(min_length=1, max_length=500)]
+    state: Annotated[str, StringConstraints(max_length=300)] | None = None
+    """Empty for a code that the user has copied."""
+
+
+@router.post(
+    f"{ONE}/sign-in/finish",
+    openapi_extra={**_FOR_THE_APP, "x-audit": ["desktop.server_signed_in"]},
+)
+def finish_team_sign_in(server_id: Id, body: SignInAnswer) -> TeamServerView:
+    done = _servers().finish_sign_in(server_id, body.code.get_secret_value(), body.state)
+    return TeamServerView.of(done)
+
+
+class EmergencyEntry(ContractModel):
+    code: Annotated[SecretStr, Field(min_length=1, max_length=100)]
+    name: Annotated[str, StringConstraints(min_length=2, max_length=100)]
+    why: Annotated[str, StringConstraints(min_length=10, max_length=250)]
+
+
+@router.post(
+    f"{ONE}/emergency",
+    openapi_extra={**_FOR_THE_APP, "x-audit": ["desktop.server_signed_in"]},
+)
+def enter_team_server_in_emergency(server_id: Id, body: EmergencyEntry) -> TeamServerView:
+    """For somebody with an emergency code, when the login service does not work."""
+    code = Secret(body.code.get_secret_value())
+    done = _servers().enter_in_emergency(server_id, code, name=body.name, why=body.why)
+    return TeamServerView.of(done)
+
+
+class ServerKey(ContractModel):
+    key: Annotated[SecretStr, Field(min_length=1, max_length=4000)]
+    session_only: bool = False
+
+
+@router.post(
+    f"{ONE}/key",
+    openapi_extra={**_FOR_THE_APP, "x-audit": ["desktop.server_signed_in"]},
+)
+def give_team_server_key(server_id: Id, body: ServerKey) -> TeamServerView:
+    """For a server that has one key for all, and for the code of the first setup."""
+    key = Secret(body.key.get_secret_value())
+    return TeamServerView.of(_servers().give_key(server_id, key, session_only=body.session_only))
+
+
+class SignedOut(ContractModel):
+    ended_there: bool
+    """False when the server did not answer. The session there then goes on until its end."""
+
+
+@router.post(
+    f"{ONE}/sign-out",
+    openapi_extra={**_FOR_THE_APP, "x-audit": ["desktop.server_signed_out"]},
+)
+def sign_out_of_team_server(server_id: Id) -> SignedOut:
+    """Remove the sign-in and the stored copies from this computer."""
+    return SignedOut(ended_there=_servers().sign_out(server_id))
+
+
+class _Passed(StreamingResponse):
+    """Closes the connection to the server, also when the app has gone before the answer began."""
+
+    def __init__(self, answer: ServerAnswer) -> None:
+        super().__init__(answer.body, status_code=answer.status, headers=dict(answer.headers))
+        self._close = answer.close
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._close()
+
+
+async def _pass_on(server_id: str, request: Request) -> Response:
+    raw: bytes = request.scope.get("raw_path") or request.url.path.encode()
+    path = raw.decode("ascii").partition(f"{server_id}/api/v1/")[2]
+    has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+    asked = ServerRequest(
+        method=request.method,
+        path=f"/api/v1/{path}",
+        query=request.url.query,
+        headers=dict(request.headers),
+        body=request.stream() if has_body else None,
+    )
+    return _Passed(await _servers().pass_on(server_id, asked))
+
+
+_ON_SERVER = {
+    **_FOR_THE_APP,
+    "x-audit": "The team server notes what happens there, in the name of the person.",
+}
+PASSED = f"{ONE}/api/v1/{{path:path}}"
+
+
+@router.get(PASSED, response_class=StreamingResponse, openapi_extra=_FOR_THE_APP)
+async def get_from_team_server(server_id: Id, path: str, request: Request) -> Response:
+    """Pass a request of a screen on to a team server. Without a network, a page that was read before comes
+    from its stored copy, and the header `x-nx-copy-of` says from when it is."""
+    return await _pass_on(server_id, request)
+
+
+@router.post(PASSED, response_class=StreamingResponse, openapi_extra=_ON_SERVER)
+async def post_to_team_server(server_id: Id, path: str, request: Request) -> Response:
+    return await _pass_on(server_id, request)
+
+
+@router.put(PASSED, response_class=StreamingResponse, openapi_extra=_ON_SERVER)
+async def put_to_team_server(server_id: Id, path: str, request: Request) -> Response:
+    return await _pass_on(server_id, request)
+
+
+@router.patch(PASSED, response_class=StreamingResponse, openapi_extra=_ON_SERVER)
+async def patch_on_team_server(server_id: Id, path: str, request: Request) -> Response:
+    return await _pass_on(server_id, request)
+
+
+@router.delete(PASSED, response_class=StreamingResponse, openapi_extra=_ON_SERVER)
+async def delete_on_team_server(server_id: Id, path: str, request: Request) -> Response:
+    return await _pass_on(server_id, request)
