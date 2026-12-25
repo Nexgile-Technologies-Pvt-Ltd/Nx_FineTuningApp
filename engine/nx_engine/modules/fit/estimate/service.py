@@ -13,7 +13,7 @@ from nx_engine.contracts.datasets import Datasets, DatasetsError, VersionState
 from nx_engine.contracts.fit import FitError
 from nx_engine.contracts.pricing import PriceRecord, Pricing
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.security import Audit
+from nx_engine.contracts.security import Actor, Audit
 from nx_engine.core import db
 
 from ..models import EstimateRow, UsageImportRow
@@ -77,34 +77,43 @@ class EstimateService:
 
     def save(self, line_id: str, inputs: FitEstimateInputs) -> FitEstimate:
         """Work it out and keep it. From now on it decides whether a run may start."""
-        line = self._projects.require_writable(line_id)
-        now = self._now()
-        result = self.calculator(inputs, now)
+        self._projects.require_writable(line_id)
+        estimate = self.work_out(line_id, inputs)
+        self.keep(estimate)
+        return self.get(estimate.id or "")
+
+    def work_out(self, line_id: str, inputs: FitEstimateInputs) -> FitEstimate:
+        """An estimate that is ready to be kept, and that nobody has seen yet."""
+        return self.preview(line_id, inputs).model_copy(update={"id": self._new_id()})
+
+    def keep(self, estimate: FitEstimate, actor: Actor | None = None) -> None:
+        inputs, result = estimate.inputs, estimate.result
         with db.session() as session:
-            row = EstimateRow(
-                id=self._new_id(),
-                project_id=line.project_id,
-                line_id=line_id,
-                created_at=now,
-                outcome=result.outcome,
-                inputs=inputs.model_dump(mode="json"),
-                result=result.model_dump(mode="json"),
+            session.add(
+                EstimateRow(
+                    id=estimate.id,
+                    project_id=estimate.project_id,
+                    line_id=estimate.line_id,
+                    created_at=estimate.created_at,
+                    outcome=result.outcome,
+                    inputs=inputs.model_dump(mode="json"),
+                    result=result.model_dump(mode="json"),
+                )
             )
-            session.add(row)
             self._audit.record(
                 "fit.estimate_saved",
                 "fit_estimate",
-                row.id,
+                estimate.id or "",
                 {
-                    "line_id": line_id,
+                    "line_id": estimate.line_id,
                     "outcome": result.outcome.value,
                     "volume": inputs.volume,
                     "replaces": inputs.replaces.model if inputs.replaces else None,
                 },
-                project_id=line.project_id,
+                project_id=estimate.project_id,
+                actor=actor,
                 session=session,
             )
-        return self.get(row.id)
 
     def get(self, estimate_id: str) -> FitEstimate:
         with db.read_session() as session:

@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Sequence
 from itertools import islice
 
-from nx_engine.contracts.catalogue import Catalogue, Purpose
+from nx_engine.contracts.catalogue import Catalogue, CatalogueError, Purpose
 from nx_engine.contracts.datasets import (
     CheckResult,
     DatasetRow,
@@ -28,6 +28,7 @@ from nx_engine.contracts.projects import Projects
 from nx_engine.core.types import ContractModel, Money
 
 from ..estimate import words
+from ..estimate.inputs import FitEstimateInputs
 from ..estimate.result import FitEstimate
 from ..estimate.service import EstimateService
 from ..options.compare import FitOptionKind
@@ -39,6 +40,8 @@ from .facts import (
     FitEstimateFact,
     FitExamplesFact,
     FitFacts,
+    FitModelFact,
+    FitModelRole,
     FitOptionFact,
     FitOptionState,
     FitRivalFact,
@@ -84,11 +87,13 @@ class Finder:
         self._prompts = prompts
         self._rivals = rivals
 
-    def facts(self, line_id: str, answers: FitTaskAnswers) -> FitFacts:
+    def facts(
+        self, line_id: str, answers: FitTaskAnswers, estimate: FitEstimate | None = None
+    ) -> FitFacts:
         line = self._projects.get_line(line_id)
         comparison = self._comparisons.latest(line_id)
         examples = self.examples(line_id)
-        estimate = self._estimates.latest(line_id)
+        estimate = estimate or self._estimates.latest(line_id)
         test = self._test(comparison) if comparison else None
         return FitFacts(
             owner=line.owner_name,
@@ -97,9 +102,10 @@ class Finder:
             test_set=self._test_set(line_id, comparison),
             test=test,
             estimate=_estimate(estimate) if estimate else None,
-            rival=self._rival(line_id, estimate) if estimate else None,
+            rival=self.rival(line_id, estimate.inputs) if estimate else None,
             teacher=self._teacher(test, line.project_id, line_id) if test else None,
             tuned=self._tuned(line_id, comparison) if comparison else None,
+            models=self.models(estimate.inputs) if estimate else [],
         )
 
     # --- examples
@@ -217,9 +223,9 @@ class Finder:
             return None
         return FitTunedFact(label=f"“{best.subject.label}”", passed=score.passed, cases=score.cases)
 
-    def _rival(self, line_id: str, estimate: FitEstimate) -> FitRivalFact | None:
+    def rival(self, line_id: str, inputs: FitEstimateInputs) -> FitRivalFact | None:
         """The cheapest model that passes, with the GPUs and the tokens of the estimate."""
-        found = self._rivals.compare(line_id, estimate.inputs).rivals
+        found = self._rivals.compare(line_id, inputs).rivals
         if not found:
             return None
         cheapest = found[0]
@@ -229,7 +235,33 @@ class Finder:
             label=cheapest.name,
             break_even=cheapest.break_even.tokens,
             price=words.money(amount.amount_micros, amount.currency),
+            per_million=amount,
         )
+
+    def models(self, inputs: FitEstimateInputs) -> list[FitModelFact]:
+        """The models of the estimate that are in the catalogue."""
+        named = (
+            (FitModelRole.REPLACED, inputs.replaces.model if inputs.replaces else None),
+            (FitModelRole.BASE, inputs.training.model_id),
+        )
+        found = []
+        for role, model_id in named:
+            if model_id is None:
+                continue
+            try:
+                entry = self._catalogue.get_model(model_id)
+            except CatalogueError:
+                continue
+            found.append(
+                FitModelFact(
+                    role=role,
+                    model_id=model_id,
+                    name=entry.name,
+                    revision=entry.revision,
+                    retires_on=entry.retires_on.value,
+                )
+            )
+        return found
 
     # --- hints for the questions
 

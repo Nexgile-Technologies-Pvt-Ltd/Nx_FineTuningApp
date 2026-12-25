@@ -13,6 +13,7 @@ from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets, DatasetVersion, RowKind, VersionState
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import (
+    CostBaseline,
     Fit,
     FitError,
     FitVerdict,
@@ -22,10 +23,12 @@ from nx_engine.contracts.fit import (
     StartDecision,
 )
 from nx_engine.contracts.llm import Llm
-from nx_engine.contracts.pricing import Pricing
+from nx_engine.contracts.pricing import PRICES_CHANGED, Pricing
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import Security
-from nx_engine.core import db, registry
+from nx_engine.core import db, events, host, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
@@ -40,6 +43,9 @@ from .usage.service import UsageService
 from .verdict.gather import Finder
 from .verdict.page import Around, verdict_page
 from .verdict.service import VerdictService
+from .watch.baseline import BaselineService
+from .watch.service import WatchService
+from .watch.ticker import LOOK_EVERY, Ticker
 
 #: The modules that an answer rests on. When one of them is a stand-in, the page says "sample data".
 NEIGHBOURS = ("catalogue", "curation", "datasets", "evaluation", "pricing", "projects")
@@ -57,6 +63,18 @@ def start() -> None:
         fit.start()
 
 
+def stop() -> None:
+    fit = registry.get(Fit)
+    if isinstance(fit, FitService):
+        fit.stop()
+
+
+def _if_real[T](name: str, contract: type[T]) -> T | None:
+    """A neighbour that is off or played by a stand-in measures nothing."""
+    active = registry.current()
+    return active.get(contract) if active.source(name) == "real" else None
+
+
 class FitService:
     is_sample_data = False
 
@@ -69,12 +87,23 @@ class FitService:
         self._now = now
         self._new_id = new_id
         self._in_background = in_background
+        self._stop: list[Callable[[], None]] = []
 
     def start(self) -> None:
-        """Take part when a line is deleted, and go on with the tests that the end of the app
-        interrupted."""
+        """Take part when a line is deleted, go on with the tests that the end of the app interrupted,
+        and look for prices, volumes and models that have changed."""
         registry.get(Projects).register(FitOfALine(self.comparisons))
         self.comparisons.go_on()
+        ticker = Ticker(self.watch.look, LOOK_EVERY)
+        self._stop = [
+            events.subscribe([PRICES_CHANGED], lambda _: ticker.wake()),
+            ticker.close,
+        ]
+        ticker.start()
+
+    def stop(self) -> None:
+        while self._stop:
+            self._stop.pop(0)()
 
     @cached_property
     def usage(self) -> UsageService:
@@ -85,7 +114,7 @@ class FitService:
             registry.get(Security).audit,
             self._now,
             self._new_id,
-            copies=lambda: db.current().path.parent / "fit-usage-copies",
+            copies=lambda: host.workspace().folder / "fit-usage-copies",
             in_background=self._in_background,
         )
         service.clean_up()
@@ -154,6 +183,50 @@ class FitService:
             new_id=self._new_id,
         )
 
+    @cached_property
+    def _finder(self) -> Finder:
+        return Finder(
+            projects=registry.get(Projects),
+            datasets=registry.get(Datasets),
+            evaluation=registry.get(Evaluation),
+            catalogue=registry.get(Catalogue),
+            estimates=self.estimates,
+            comparisons=self.comparisons,
+            prompts=self.prompts,
+            rivals=self.rivals,
+        )
+
+    @cached_property
+    def baselines_service(self) -> BaselineService:
+        """What the work cost before, frozen with its date."""
+        return BaselineService(
+            projects=registry.get(Projects),
+            pricing=registry.get(Pricing),
+            catalogue=registry.get(Catalogue),
+            security=registry.get(Security),
+            estimates=self.estimates,
+            now=self._now,
+            new_id=self._new_id,
+        )
+
+    @cached_property
+    def watch(self) -> WatchService:
+        """Works out the answers again when what they rest on has changed."""
+        return WatchService(
+            projects=registry.get(Projects),
+            security=registry.get(Security),
+            usage=self.usage,
+            estimates=self.estimates,
+            rivals=self.rivals,
+            finder=self._finder,
+            verdicts=self.verdict_service,
+            overrides=self._overrides,
+            versions=lambda: _if_real("registry", Registry),
+            gateway=lambda: _if_real("router", Router),
+            now=self._now,
+            new_id=self._new_id,
+        )
+
     def datasets_of(self, line_id: str) -> Sequence[DatasetVersion]:
         """The frozen versions of a line that hold questions with answers."""
         return [
@@ -169,20 +242,10 @@ class FitService:
     @cached_property
     def verdict_service(self) -> VerdictService:
         """The answers of the fit check, and the limits of its rules."""
-        projects = registry.get(Projects)
         return VerdictService(
-            projects=projects,
+            projects=registry.get(Projects),
             audit=registry.get(Security).audit,
-            finder=Finder(
-                projects=projects,
-                datasets=registry.get(Datasets),
-                evaluation=registry.get(Evaluation),
-                catalogue=registry.get(Catalogue),
-                estimates=self.estimates,
-                comparisons=self.comparisons,
-                prompts=self.prompts,
-                rivals=self.rivals,
-            ),
+            finder=self._finder,
             estimates=self.estimates,
             overrides=self._overrides,
             now=self._now,
@@ -242,7 +305,7 @@ class FitService:
         if isinstance(answer, StartDecision) or answer.verdict is not active.overrules:
             reason = answer.reason if isinstance(answer, StartDecision) else answer.decision.reason
             with db.session() as session:
-                self._overrides.close_all(session, line_id, f"The answer changed: {reason}")
+                self._overrides.close_answered(session, line_id, reason)
 
     def active_override(self, line_id: str) -> Override | None:
         return self._overrides.active(line_id)
@@ -286,3 +349,11 @@ class FitService:
 
     def verdicts(self, line_id: str) -> tuple[FitVerdict, ...]:
         return tuple(one.verdict for one in self.verdict_service.of_line(line_id))
+
+    # what the work cost before
+
+    def baseline(self, line_id: str) -> CostBaseline | None:
+        return next(iter(self.baselines(line_id)), None)
+
+    def baselines(self, line_id: str) -> tuple[CostBaseline, ...]:
+        return self.baselines_service.contracts(line_id)

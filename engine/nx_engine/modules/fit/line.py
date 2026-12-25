@@ -21,6 +21,8 @@ from nx_engine.core import db
 
 from .models import (
     Base,
+    BaselineRow,
+    CheckRow,
     ComparisonRow,
     EstimateRow,
     LimitsRow,
@@ -30,6 +32,7 @@ from .models import (
     UsageModelRow,
     UsageRow,
     VerdictRow,
+    WatchRow,
 )
 from .options.service import ComparisonService
 from .usage.service import UsageImportState
@@ -37,18 +40,21 @@ from .usage.service import UsageImportState
 type Kept = tuple[type[Base], str]
 
 _OF_A_LINE: tuple[Kept, ...] = (
+    (CheckRow, "repeated fit checks"),
+    (BaselineRow, "frozen cost baselines"),
     (VerdictRow, "answers of the fit check"),
     (OverrideRow, "overrides of a “no”"),
     (EstimateRow, "estimates of cost and payback"),
     (ComparisonRow, "tests of cheaper options"),
     (PromptRow, "prompts"),
 )
-#: The last two go with the others, and nobody has to be told about them.
+#: Those without a name go with the others, and nobody has to be told about them.
 _OF_A_PROJECT: tuple[Kept, ...] = (
     (UsageImportRow, "imports of token use"),
     (UsageRow, ""),
     (UsageModelRow, ""),
     (LimitsRow, ""),
+    (WatchRow, ""),
 )
 
 

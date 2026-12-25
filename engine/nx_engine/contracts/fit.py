@@ -10,20 +10,30 @@ It raises ``RunBlockedError`` when the last verdict is a form of "no" and nobody
 A run that is already going is never stopped by this.
 
 For the evidence pack, take ``latest_verdict(line_id)`` and ``overrides(line_id)``.
+
+A saving is measured against ``baseline(line_id)``: what the work cost before, with the prices of that
+day. Without a baseline, report no saving.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from nx_engine.contracts.pricing import Money
 from nx_engine.core.errors import AppError
 
 #: Topics on ``core.events``. The data holds line_id and verdict_id or override_id.
 VERDICT_DECIDED = "fit.verdict_decided"
 OVERRIDE_CHANGED = "fit.override_changed"
+#: The app looked at a line again, or somebody has seen what it found. The data holds line_id and
+#: check_id.
+LINE_CHECKED = "fit.line_checked"
+#: The data holds line_id and baseline_id.
+BASELINE_FROZEN = "fit.baseline_frozen"
 
 
 class FitError(AppError):
@@ -189,6 +199,55 @@ class RunBlockedError(FitError):
         self.decision = decision
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CostBaseline:
+    """What a task cost before a tuned model took it over (FIT-7). It never changes. A line can get
+    a newer one, and the older ones stay."""
+
+    id: str
+    line_id: str
+    number: int
+    """1 is the first baseline of the line."""
+    frozen_at: datetime
+    frozen_by: str
+    reason: str
+    """Why a newer one was needed. Empty for the first one."""
+
+    model: str
+    """The model that did the work, as the price book names it."""
+    path: str
+    """How it was bought."""
+    currency: str
+    input_micros: int
+    """For 1M tokens, like the next two."""
+    cached_input_micros: int | None
+    """None: no price for cached input was known, so it counts at the full rate."""
+    output_micros: int
+    price_id: str
+    source_url: str | None
+    read_on: date
+
+    tokens_per_month: int
+    input_share: Decimal
+    cached_share_of_input: Decimal
+    volume_note: str
+    """Where the volume comes from."""
+    cost_per_month: Money
+    """These tokens at these rates."""
+
+    def cost_in_picos(self, *, input_tokens: int, cached_tokens: int, output_tokens: int) -> int:
+        """What other tokens would have cost with this model and these rates. Exact, in millionths of
+        a micro-unit. ``cached_tokens`` is a part of ``input_tokens``."""
+        if not 0 <= cached_tokens <= input_tokens or output_tokens < 0:
+            raise ValueError("cached_tokens is a part of input_tokens, and nothing is below zero")
+        cached = self.input_micros if self.cached_input_micros is None else self.cached_input_micros
+        return (
+            (input_tokens - cached_tokens) * self.input_micros
+            + cached_tokens * cached
+            + output_tokens * self.output_micros
+        )
+
+
 @runtime_checkable
 class Fit(Protocol):
     @property
@@ -212,4 +271,12 @@ class Fit(Protocol):
 
     def overrides(self, line_id: str) -> tuple[Override, ...]:
         """All overrides of a line, ended and closed ones too, the newest first."""
+        ...
+
+    def baseline(self, line_id: str) -> CostBaseline | None:
+        """The newest frozen baseline, or None. Then no saving can be reported."""
+        ...
+
+    def baselines(self, line_id: str) -> tuple[CostBaseline, ...]:
+        """All of them, the newest first."""
         ...

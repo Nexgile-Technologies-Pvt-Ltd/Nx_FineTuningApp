@@ -282,7 +282,8 @@
             "allowed": false,
             "reason": "Its terms say no."
           },
-          "tuned": null
+          "tuned": null,
+          "models": null
         },
         "limits": {
           "usable_examples": 100,
@@ -581,7 +582,8 @@
             "allowed": false,
             "reason": "Its terms say no."
           },
-          "tuned": null
+          "tuned": null,
+          "models": null
         },
         "limits": {
           "usable_examples": 100,
@@ -880,7 +882,8 @@
             "allowed": false,
             "reason": "Its terms say no."
           },
-          "tuned": null
+          "tuned": null,
+          "models": null
         },
         "limits": {
           "usable_examples": 100,
@@ -1176,7 +1179,8 @@
             "model_id": "sample-cheap",
             "label": "Sample Cheap",
             "break_even": "34796666667",
-            "price": "0.18 USD"
+            "price": "0.18 USD",
+            "per_million": null
           },
           "teacher": {
             "model_id": "sample-large",
@@ -1184,7 +1188,8 @@
             "allowed": false,
             "reason": "Its terms say no."
           },
-          "tuned": null
+          "tuned": null,
+          "models": null
         },
         "limits": {
           "usable_examples": 100,
@@ -1485,7 +1490,8 @@
             "allowed": false,
             "reason": "Its terms say no."
           },
-          "tuned": null
+          "tuned": null,
+          "models": null
         },
         "limits": {
           "usable_examples": 100,
@@ -1784,7 +1790,8 @@
             "allowed": true,
             "reason": "Its terms say no."
           },
-          "tuned": null
+          "tuned": null,
+          "models": null
         },
         "limits": {
           "usable_examples": 100,
@@ -2092,7 +2099,8 @@
             "allowed": false,
             "reason": "Its terms say no."
           },
-          "tuned": null
+          "tuned": null,
+          "models": null
         },
         "limits": {
           "usable_examples": 100,

@@ -21,6 +21,7 @@ from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, FakeDatasets
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.modules.fit.service import FitService
+from nx_engine.modules.fit.tests.world import forget
 
 URL = "/api/v1/fit"
 BILLION = 1_000_000_000
@@ -95,6 +96,8 @@ class Estimates:
 
 @pytest.fixture
 def estimates(client: TestClient) -> Estimates:
+    registry.current().provide(Datasets, FakeDatasets())
+    forget()
     return Estimates(client)
 
 

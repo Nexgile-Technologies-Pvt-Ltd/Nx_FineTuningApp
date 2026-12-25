@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, text
+from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -226,4 +226,62 @@ class LimitsRow(Base):
     usable_examples: Mapped[int]
     test_cases: Mapped[int]
     reason: Mapped[str]
+    changed_at: Mapped[datetime]
+
+
+class BaselineRow(Base):
+    """What the work cost before a tuned model took it over. A trigger in the database refuses every
+    change of a row. It goes only together with its model line."""
+
+    __tablename__ = "fit_baselines"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    number: Mapped[int]
+    frozen_at: Mapped[datetime]
+    frozen_by: Mapped[str]
+    reason: Mapped[str]
+    content: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """A `FitBaselineContent`."""
+
+    __table_args__ = (UniqueConstraint("line_id", "number"),)
+
+
+class CheckRow(Base):
+    """One time that the app worked out the answer of a line again."""
+
+    __tablename__ = "fit_checks"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    checked_at: Mapped[datetime]
+    by_hand: Mapped[bool]
+    changes: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    """What had changed by more than the limit. Empty for a check by hand without a change."""
+    volume_note: Mapped[str]
+    problem: Mapped[str | None]
+    """Why there is no new answer."""
+    answer_before: Mapped[str]
+    answer: Mapped[str]
+    verdict_before_id: Mapped[str]
+    verdict_id: Mapped[str | None]
+    estimate_id: Mapped[str | None]
+    advice: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    """Whether to go on with the tuned model. Empty when none is live."""
+    seen_at: Mapped[datetime | None]
+    seen_by: Mapped[str | None]
+    note: Mapped[str]
+
+    __table_args__ = (Index("ix_fit_checks_line", "line_id", "id"),)
+
+
+class WatchRow(Base):
+    """When the answers of a project are worked out again. Without a row, the usual limit counts."""
+
+    __tablename__ = "fit_watch"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    change_percent: Mapped[int]
     changed_at: Mapped[datetime]

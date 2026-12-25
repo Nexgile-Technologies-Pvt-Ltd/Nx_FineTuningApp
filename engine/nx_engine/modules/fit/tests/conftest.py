@@ -28,6 +28,30 @@ from nx_engine.modules.fit.tests.world import (
 )
 
 
+class NoTicker:
+    """The app looks at all answers in a thread of its own. In a test that would come at any moment,
+    so the tests call `look` themselves."""
+
+    def __init__(self, *_: object) -> None: ...
+
+    def start(self) -> None: ...
+
+    def wake(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+@pytest.fixture(autouse=True)
+def ticker(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if "ticking" not in request.fixturenames:
+        monkeypatch.setattr("nx_engine.modules.fit.service.Ticker", NoTicker)
+
+
+@pytest.fixture
+def ticking() -> None:
+    """Ask for it to have that thread after all."""
+
+
 @pytest.fixture
 def options(client: TestClient) -> Options:
     """The module with made-up models on this computer, results by option, and four passages."""

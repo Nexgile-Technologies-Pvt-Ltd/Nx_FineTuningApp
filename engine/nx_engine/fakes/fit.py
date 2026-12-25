@@ -5,14 +5,17 @@
     fit = FakeFit()
 
 Every line may start a run, except two: ``BLOCKED_LINE_ID`` has a "no", and
-``OVERRULED_LINE_ID`` has a "no" that somebody has overruled. ``NEW_LINE_ID`` has no verdict yet.
+``OVERRULED_LINE_ID`` has a "no" that somebody has overruled. ``NEW_LINE_ID`` has no verdict yet, and
+no baseline.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 from nx_engine.contracts.fit import (
+    CostBaseline,
     FitVerdict,
     NextStep,
     Outcome,
@@ -23,6 +26,7 @@ from nx_engine.contracts.fit import (
     StartDecision,
     Verdict,
 )
+from nx_engine.contracts.pricing import Money
 
 IS_FAKE = True
 
@@ -130,3 +134,35 @@ class FakeFit:
     def overrides(self, line_id: str) -> tuple[Override, ...]:
         active = self.active_override(line_id)
         return (active,) if active else ()
+
+    def baseline(self, line_id: str) -> CostBaseline | None:
+        return next(iter(self.baselines(line_id)), None)
+
+    def baselines(self, line_id: str) -> tuple[CostBaseline, ...]:
+        """A made-up model at 1 USD for input and 4 USD for output, with 1 billion tokens a month."""
+        if line_id == NEW_LINE_ID:
+            return ()
+        return (
+            CostBaseline(
+                id=f"sample-baseline-{line_id}",
+                line_id=line_id,
+                number=1,
+                frozen_at=_DAY,
+                frozen_by="Sample User",
+                reason="",
+                model="sample-model",
+                path="direct:sample",
+                currency="USD",
+                input_micros=1_000_000,
+                cached_input_micros=100_000,
+                output_micros=4_000_000,
+                price_id="sample-price",
+                source_url=None,
+                read_on=date(2026, 12, 19),
+                tokens_per_month=1_000_000_000,
+                input_share=Decimal("0.8"),
+                cached_share_of_input=Decimal(0),
+                volume_note="Sample",
+                cost_per_month=Money(1_600_000_000, "USD"),
+            ),
+        )

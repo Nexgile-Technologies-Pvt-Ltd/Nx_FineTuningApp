@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import StrEnum
 
 from pydantic import Field
@@ -141,6 +142,24 @@ class FitRivalFact(ContractModel):
     label: str
     break_even: BigInt | None = Field(description="Tokens a month. Empty means never.")
     price: str
+    per_million: Money | None = Field(
+        default=None, description="The same price as a number. Older answers do not have it."
+    )
+
+
+class FitModelRole(StrEnum):
+    REPLACED = "replaced"  # does the work today
+    BASE = "base"  # the tuned model is built on it
+
+
+class FitModelFact(ContractModel):
+    """A model that the answer rests on, as the catalogue described it then."""
+
+    role: FitModelRole
+    model_id: str
+    name: str
+    revision: str | None = Field(description="The fixed commit of its files.")
+    retires_on: date | None = Field(description="The day on which its provider ends it.")
 
 
 class FitTeacherFact(ContractModel):
@@ -170,6 +189,9 @@ class FitFacts(ContractModel):
     rival: FitRivalFact | None = None
     teacher: FitTeacherFact | None = None
     tuned: FitTunedFact | None = None
+    models: list[FitModelFact] | None = Field(
+        default=None, description="Empty in answers from before the app kept this."
+    )
 
 
 class FitLimits(ContractModel):

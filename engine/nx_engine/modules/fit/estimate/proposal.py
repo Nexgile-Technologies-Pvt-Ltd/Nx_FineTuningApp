@@ -23,6 +23,8 @@ from .inputs import FitEstimateInputs, FitReplacedModel, FitServingInput
 type PriceOf = Callable[[str, date], TokenPrice | None]
 
 DAYS_IN_A_MONTH = Fraction(365, 12)
+#: 13 whole weeks. A month alone would follow each holiday, and a year would hide what changed.
+MOST_DAYS = 91
 USUAL_PEAK = 3  # proposed
 #: The basis of the numbers in section 2 of docs/requirements.md: two H100 at list price.
 PLANNING_GPU = ("nvidia-h100-sxm5", "own_gpu:modal")
@@ -109,23 +111,22 @@ def _tasks(session: Session, project_id: str) -> tuple[str, ...]:
 def _from_use(
     session: Session, project_id: str, task: str, price_of: PriceOf, notes: list[str]
 ) -> dict[str, object]:
-    uses = _uses(session, project_id, task)
-    if not uses:
+    found = recent_use(session, project_id, task)
+    if found is None:
         notes.append(f"No token use counts for the task “{task}”.")
         return {}
+    uses, last = found.uses, found.last
     main = max(uses.values(), key=lambda use: (use.tokens, use.model))
-    days = [day for use in uses.values() for day in use.days]
-    first, last = min(days), max(days)
-    span = (last - first + timedelta(days=1)).days
+    span = found.span
     values: dict[str, object] = {"task": task}
     others = [use for use in uses.values() if use is not main and use.tokens]
     if main.tokens:
-        monthly = round(main.tokens * DAYS_IN_A_MONTH / span)
+        monthly = a_month(main.tokens, span)
         share = Fraction(main.input_tokens, main.tokens)
         values |= {
             "volume": monthly,
             "input_share": _decimal(share),
-            "volume_note": f"From the token use of {span} days, {first} to {last}",
+            "volume_note": found.note,
         }
         notes.append(
             f"“{task}” used {words.tokens(main.tokens)} tokens in {span} days, which is "
@@ -141,6 +142,8 @@ def _from_use(
         if busiest > USUAL_PEAK:
             values["peak"] = _decimal(busiest, places=1)
             notes.append(f"The busiest day had {words.plain(busiest)} times the average.")
+    if found.has_older:
+        notes.append(f"Only the last {MOST_DAYS} days count. What was used before is left out.")
     if span < 28:
         notes.append(f"{span} days are little to go by. Import a longer time if you can.")
     if main.incomplete:
@@ -159,8 +162,43 @@ def _from_use(
     return values
 
 
-def _uses(session: Session, project_id: str, task: str) -> dict[str, _Use]:
-    chosen = UsageFilter(project_id=project_id, task=task)
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RecentUse:
+    """What the imported token use says about a task in its last days, by the name of the model."""
+
+    uses: dict[str, _Use]
+    first: date
+    last: date
+    has_older: bool
+
+    @property
+    def span(self) -> int:
+        return (self.last - self.first).days + 1
+
+    @property
+    def note(self) -> str:
+        return f"From the token use of {self.span} days, {self.first} to {self.last}"
+
+
+def a_month(tokens: int, days: int) -> int:
+    return round(tokens * DAYS_IN_A_MONTH / days)
+
+
+def recent_use(session: Session, project_id: str, task: str) -> RecentUse | None:
+    """Of the last days with data, because the newest import can be older than today."""
+    every = UsageFilter(project_id=project_id, task=task)
+    query = select(func.min(UsageRow.day), func.max(UsageRow.day)).where(*every.conditions())
+    oldest, last = session.execute(query).one()
+    if last is None:
+        return None
+    since = last - timedelta(days=MOST_DAYS - 1)
+    chosen = UsageFilter(project_id=project_id, task=task, first_day=since)
+    uses = _uses(session, chosen)
+    first = min(day for use in uses.values() for day in use.days)
+    return RecentUse(uses=uses, first=first, last=last, has_older=oldest < since)
+
+
+def _uses(session: Session, chosen: UsageFilter) -> dict[str, _Use]:
     query = (
         select(
             UsageRow.model,

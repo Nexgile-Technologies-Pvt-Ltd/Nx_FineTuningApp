@@ -16,7 +16,7 @@ from nx_engine.contracts.fit import (
     OverrideReason,
     Verdict,
 )
-from nx_engine.contracts.security import Audit
+from nx_engine.contracts.security import Actor, Audit
 from nx_engine.core import db, events
 
 from .models import OverrideRow
@@ -28,6 +28,8 @@ REASON_WORDS = {
     OverrideReason.COST: "cost",
     OverrideReason.OTHER: "another reason",
 }
+
+_ANSWER_CHANGED = "The answer changed: "
 
 
 class Overrides:
@@ -141,10 +143,25 @@ class Overrides:
             self._close(session, row.line_id, because, self._now())
             return _read(row)
 
-    def close_all(self, session: Session, line_id: str, because: str) -> None:
-        self._close(session, line_id, because, self._now())
+    def close_answered(
+        self, session: Session, line_id: str, answer: str, actor: Actor | None = None
+    ) -> None:
+        """An override counts against one answer. When the answer changes, it is over."""
+        self._close(session, line_id, _ANSWER_CHANGED + answer, self._now(), actor)
 
-    def _close(self, session: Session, line_id: str, because: str, now: datetime) -> None:
+    @staticmethod
+    def was_ended_by_a_person(override: Override) -> bool:
+        because = override.closed_because
+        return because is not None and not because.startswith(_ANSWER_CHANGED)
+
+    def _close(
+        self,
+        session: Session,
+        line_id: str,
+        because: str,
+        now: datetime,
+        actor: Actor | None = None,
+    ) -> None:
         open_ones = select(OverrideRow).where(
             OverrideRow.line_id == line_id,
             OverrideRow.closed_at.is_(None),
@@ -159,6 +176,7 @@ class Overrides:
                 row.id,
                 {"line_id": line_id, "because": because[:300]},
                 project_id=row.project_id,
+                actor=actor,
                 session=session,
             )
             _tell(row)

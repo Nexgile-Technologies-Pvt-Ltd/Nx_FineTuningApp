@@ -189,6 +189,12 @@ class Calculator:
             currency=found.currency, serving=serving, price=price, question=next(asked, None)
         )
 
+    def replaced(self, given: FitEstimateInputs, now: datetime) -> FitPrice | None:
+        """What 1M tokens of the replaced model cost at that time, or None when nobody knows."""
+        answer = self._token_price(given, now)
+        found = _Found(currency=answer.price.currency if answer.price else _typed(given))
+        return self._replaced(given, answer, found)[1]
+
     def _token_price(self, given: FitEstimateInputs, now: datetime) -> PriceAnswer[TokenPrice]:
         if given.replaces is None:
             return PriceAnswer(

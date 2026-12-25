@@ -20,9 +20,10 @@ from nx_engine.contracts.fit import (
     Verdict,
 )
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.security import Audit
+from nx_engine.contracts.security import Actor, Audit
 from nx_engine.core import db, events
 
+from ..estimate.result import FitEstimate
 from ..estimate.service import EstimateService
 from ..models import ComparisonRow, LimitsRow, VerdictRow
 from ..overrides import Overrides
@@ -49,6 +50,15 @@ class SavedVerdict:
     facts: FitFacts
     limits: FitLimits
     scores: tuple[FitScore, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkedOut:
+    """An answer that is not saved yet."""
+
+    facts: FitFacts
+    limits: FitLimits
+    decision: Decision
 
 
 class VerdictService:
@@ -128,10 +138,22 @@ class VerdictService:
 
     def decide(self, line_id: str, answers: FitTaskAnswers) -> SavedVerdict:
         """Look at everything as it is now, apply the rules, and save the answer."""
-        line = self._projects.require_writable(line_id)
-        limits = self.limits(line.project_id)
-        facts = self._finder.facts(line_id, answers)
-        decision = decide(facts, limits)
+        self._projects.require_writable(line_id)
+        return self._read(self.keep(line_id, self.work_out(line_id, answers)))
+
+    def work_out(
+        self, line_id: str, answers: FitTaskAnswers, estimate: FitEstimate | None = None
+    ) -> WorkedOut:
+        """Save nothing. An ``estimate`` that is not saved yet takes the place of the newest one."""
+        limits = self.limits(self._projects.get_line(line_id).project_id)
+        facts = self._finder.facts(line_id, answers, estimate)
+        return WorkedOut(facts=facts, limits=limits, decision=decide(facts, limits))
+
+    def keep(self, line_id: str, found: WorkedOut, actor: Actor | None = None) -> VerdictRow:
+        """Save an answer, and close the overrides that it ends. ``actor`` is the app itself when
+        nobody asked for this answer."""
+        line = self._projects.get_line(line_id)
+        decision = found.decision
         with db.session() as session:
             row = VerdictRow(
                 id=self._new_id(),
@@ -139,8 +161,8 @@ class VerdictService:
                 line_id=line_id,
                 decided_at=self._now(),
                 rules_version=RULES_VERSION,
-                facts=facts.model_dump(mode="json"),
-                limits=limits.model_dump(mode="json"),
+                facts=found.facts.model_dump(mode="json"),
+                limits=found.limits.model_dump(mode="json"),
                 **_write(decision),
             )
             session.add(row)
@@ -155,18 +177,21 @@ class VerdictService:
                     "rules_version": RULES_VERSION,
                 },
                 project_id=line.project_id,
+                actor=actor,
                 session=session,
             )
-            self._close_overrides(session, line_id, decision)
+            self._close_overrides(session, line_id, decision, actor)
             session.flush()
             events.publish(VERDICT_DECIDED, {"line_id": line_id, "verdict_id": row.id})
-        return self._read(row)
+        return row
 
-    def _close_overrides(self, session: Session, line_id: str, decision: Decision) -> None:
+    def _close_overrides(
+        self, session: Session, line_id: str, decision: Decision, actor: Actor | None
+    ) -> None:
         """An override counts against one answer. When the answer changes, it is over."""
         active = self._overrides.active(line_id)
         if active is not None and active.overrules is not decision.verdict:
-            self._overrides.close_all(session, line_id, f"The answer changed: {decision.headline}")
+            self._overrides.close_answered(session, line_id, decision.headline, actor)
 
     # --- reading
 
