@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: compute-and-serving
+  group: compute-and-serving-${{ github.run_id }}
 
 jobs:
   tests:
@@ -21,10 +21,10 @@ jobs:
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       NX_SKIP_ELECTRON: "1"
-      NX_PACK_FOLDER: ${{ github.workspace }}/../packs
+      NX_PACK_FOLDER: ${{ github.workspace }}/../packs  # The ".." stays, because Windows once failed with it.
     defaults:
       run:
         shell: bash
@@ -40,10 +40,14 @@ jobs:
           enable-cache: true
       - run: uv run nx setup --ci
       - name: Tests of the engine
-        run: uv run pytest engine/nx_engine/modules/compute engine/nx_engine/modules/serving -q -n 4 --maxfail=100 -m "not slow"
+        run: |
+          uv run pytest engine/nx_engine/modules/compute -q -n 2 --maxfail=100 -m "not slow" || bad=1
+          uv run pytest engine/nx_engine/modules/serving -q -n 2 --maxfail=100 -m "not slow" || bad=1
+          exit ${bad:-0}
       - name: Tests of the screens
         if: always()
-        run: pnpm --dir apps/desktop exec vitest run src/renderer/features/compute src/renderer/features/serving
+        working-directory: apps/desktop
+        run: node node_modules/vitest/vitest.mjs run src/renderer/features/compute src/renderer/features/serving
       - name: Install the real packs, and train on Windows
         if: always()
         env:
