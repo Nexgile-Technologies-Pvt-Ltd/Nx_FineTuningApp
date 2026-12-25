@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from types import EllipsisType
 from typing import cast
@@ -55,6 +56,7 @@ from nx_engine.modules.evaluation.graders import (
     make_grader,
 )
 from nx_engine.modules.evaluation.graders.base import GraderKind
+from nx_engine.modules.evaluation.graders.package import PREFIX
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, JudgeReport, Judges
 from nx_engine.modules.evaluation.labels import (
@@ -644,7 +646,9 @@ class EvaluationService:
         self._read(
             "test_set", test_set_id, info.test_set.open_cases, action="evaluation.test_set_exported"
         )
-        return self.test_sets.export(test_set_id, info.test_set.version)
+        return self.test_sets.export(
+            test_set_id, info.test_set.version, packages=self.packages.files_of(info.graders)
+        )
 
     def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:
         head, found = importing.read_export(lines)
@@ -658,13 +662,13 @@ class EvaluationService:
                 "The test set cannot be read completely, so nothing was brought in.",
                 found.problems or ["There is no case in it."],
             )
-        self.check_graders(head.graders)
+        graders = self.usable_graders(line_id, self._brought_along(line_id, head))
         left_out = head.blind_cases_left_out
         made = self.test_sets.create(
             line_id=line_id,
             name=head.name,
             cases=found.cases,
-            graders=head.graders,
+            graders=graders,
             grader_rule=head.grader_rule,
             system_prompt=head.system_prompt,
             blind_run_limit=head.blind_run_limit or BLIND_RUN_LIMIT,
@@ -674,6 +678,18 @@ class EvaluationService:
         )
         self.test_sets.check_overlap(made.id, made.version)
         return made
+
+    def _brought_along(self, line_id: str, head: importing.ExportHead) -> Sequence[GraderConfig]:
+        """The graders of an export. Its packages are added to this project, like any other
+        package, and have another ID here."""
+        if not head.own_graders:
+            return head.graders
+        project_id = self._projects.get_line(line_id).project_id
+        here = {
+            kind: f"{PREFIX}{self.packages.add(project_id, content).id}"
+            for kind, content in head.own_graders.items()
+        }
+        return [replace(one, kind=here.get(one.kind, one.kind)) for one in head.graders]
 
     # --- Runs ---
 

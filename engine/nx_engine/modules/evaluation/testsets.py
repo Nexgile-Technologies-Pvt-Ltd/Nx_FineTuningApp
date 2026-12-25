@@ -610,8 +610,11 @@ class TestSets:
                 raise CaseHiddenError("This case belongs to the blind set, so it is not shown.")
             return self._case(row)
 
-    def export(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
-        """JSON lines: a head with the version, then every case that may be shown."""
+    def export(
+        self, test_set_id: str, version: int | None = None, *, packages: Mapping[str, bytes] = {}
+    ) -> Iterator[str]:
+        """JSON lines: a head with the version, then every case that may be shown. The own graders
+        of the project go along in the head, so another workspace can use the test set."""
         info = self.info(test_set_id, version)
         test_set = info.test_set
         first = self.cases(test_set_id, version=test_set.version, limit=200)
@@ -628,6 +631,9 @@ class TestSets:
                     {"id": g.id, "kind": g.kind, "name": g.name, "settings": dict(g.settings)}
                     for g in info.graders
                 ],
+                "own_graders": {
+                    kind: base64.b64encode(content).decode() for kind, content in packages.items()
+                },
                 "grader_rule": info.grader_rule.value,
                 "blind_run_limit": test_set.blind_run_limit,
                 "blind_cases_left_out": first.hidden_blind_cases,

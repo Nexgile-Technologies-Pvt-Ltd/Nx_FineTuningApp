@@ -115,6 +115,7 @@ class GraderPackages:
             settings=[asdict(setting) for setting in package.settings],
             data=dict(package.data),
             examples=package.examples,
+            content=content,
             created_at=self._clock(),
         )
         try:
@@ -202,6 +203,19 @@ class GraderPackages:
         """The same graders. One from a package gets the name of its version, when it has none.
         Raises PackageNotFoundError for a package of another project."""
         return [self._named(grader, project_id) for grader in graders]
+
+    def files_of(self, graders: Sequence[GraderConfig]) -> dict[str, bytes]:
+        """The ZIP file of every package among these graders, by its kind."""
+        wanted = [one.kind for one in graders if one.kind.startswith(PREFIX)]
+        if not wanted:
+            return {}
+        with self._read() as db:
+            rows = db.execute(
+                select(GraderPackageRow.id, GraderPackageRow.content).where(
+                    GraderPackageRow.id.in_([kind.removeprefix(PREFIX) for kind in wanted])
+                )
+            )
+            return {f"{PREFIX}{package_id}": content for package_id, content in rows if content}
 
     def _named(self, grader: GraderConfig, project_id: str) -> GraderConfig:
         if not grader.kind.startswith(PREFIX):

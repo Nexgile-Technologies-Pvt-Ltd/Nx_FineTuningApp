@@ -6,10 +6,11 @@ import io
 import json
 import zipfile
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 
 import pytest
 
-from nx_engine.contracts.evaluation import EvaluationRun, GateStatus, Rule, RuleStatus
+from nx_engine.contracts.evaluation import EvaluationRun, GateStatus, Rule, RuleStatus, RunState
 from nx_engine.modules.evaluation.cases import GraderConfig, GraderRule
 from nx_engine.modules.evaluation.graders import GraderInput, GraderSettingsError, GradeStatus
 from nx_engine.modules.evaluation.graders.package import (
@@ -244,6 +245,31 @@ def test_a_version_in_use_cannot_be_removed(world: World) -> None:
     assert (left.id, left.used_by) == (used.id, ("Sample claims",))
     with pytest.raises(PackageNotFoundError):
         world.service.packages.remove(free.id)
+
+
+def test_an_exported_test_set_brings_its_own_graders_along(world: World) -> None:
+    added = add(world, SECOND)
+    own = GraderConfig(id="own", kind=f"{PREFIX}{added.id}", settings={"lowest": 50})
+    test_set = world.test_set([open_case(n) for n in range(3)], graders=[own])
+    lines = list(world.service.export_test_set(test_set.id))
+
+    other = World()
+    try:
+        moved = other.service.import_test_set(LINE, lines, note="Sample")
+        info = other.service.test_sets.info(moved.id)
+        [stored] = other.service.packages.of_project(project(other))
+        assert stored.digest == added.digest
+        assert info.graders == (replace(own, kind=f"{PREFIX}{stored.id}", name="Rule 2.0"),)
+        assert other.run(moved).state is RunState.SUCCEEDED
+        # Once more adds nothing, because the same package is there.
+        other.service.import_test_set(LINE, lines, note="Sample")
+        assert len(other.service.packages.of_project(project(other))) == 1
+        # Without its package, the grader is an unknown one.
+        head = json.loads(lines[0]) | {"own_graders": {}}
+        with pytest.raises(PackageNotFoundError):
+            other.service.import_test_set(LINE, [json.dumps(head), *lines[1:]], note="Sample")
+    finally:
+        other.sandbox.close()
 
 
 def test_the_packages_go_with_their_project(world: World) -> None:

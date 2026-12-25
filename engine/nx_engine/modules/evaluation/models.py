@@ -381,6 +381,9 @@ class GraderPackageRow(Base):
     settings: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
     data: Mapped[dict[str, Any]] = mapped_column(JSON)
     examples: Mapped[int]
+    content: Mapped[bytes | None] = mapped_column(deferred=True)
+    """The ZIP file, which goes along with an exported test set. None for a package from before
+    this column."""
     created_at: Mapped[datetime]
 
 
