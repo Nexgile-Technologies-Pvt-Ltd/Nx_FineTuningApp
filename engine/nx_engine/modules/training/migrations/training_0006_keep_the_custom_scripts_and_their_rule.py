@@ -49,7 +49,6 @@ def upgrade() -> None:
         )
 
 
-
 def downgrade() -> None:
     with op.batch_alter_table("training_scripts", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_training_scripts_project_id"))

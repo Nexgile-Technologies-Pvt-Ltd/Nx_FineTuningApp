@@ -56,12 +56,15 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
           Cancel run
         </Button>
       )}
-      {/* A run that was paused before it began has no checkpoint to fork from. */}
-      {(ENDED.has(run.state) || (isAlone && run.state === 'paused' && run.started_at !== null)) && (
-        <Button icon="copy" onClick={() => void navigate(`/training/runs/${run.id}/fork`)}>
-          Fork run
-        </Button>
-      )}
+      {/* A run that was paused before it began has no checkpoint to fork from, and the
+          checkpoints of a custom script belong to the script. */}
+      {!run.custom &&
+        (ENDED.has(run.state) ||
+          (isAlone && run.state === 'paused' && run.started_at !== null)) && (
+          <Button icon="copy" onClick={() => void navigate(`/training/runs/${run.id}/fork`)}>
+            Fork run
+          </Button>
+        )}
       {ENDED.has(run.state) && run.has_adapter && (
         <Button
           icon="arrowRight"

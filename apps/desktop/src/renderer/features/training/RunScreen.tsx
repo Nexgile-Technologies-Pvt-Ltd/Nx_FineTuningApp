@@ -105,8 +105,17 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         }
         actions={<RunActions run={run} onChanged={props.onChanged} />}
       >
-        {run.method_name}, weights in {run.weights_bits} bits. Learns from{' '}
-        {run.dataset_names.join(', then ')}.
+        {run.custom ? (
+          <>
+            Trained by the custom script “{run.script_name}”. Learns from{' '}
+            {run.dataset_names.join(', then ')}.
+          </>
+        ) : (
+          <>
+            {run.method_name}, weights in {run.weights_bits} bits. Learns from{' '}
+            {run.dataset_names.join(', then ')}.
+          </>
+        )}
       </PageHeader>
       {run.sample && (
         <SampleDataNotice>

@@ -3,6 +3,7 @@ import { ForkScreen } from './ForkScreen';
 import { LaunchPage } from './LaunchPage';
 import { LaunchScreen } from './LaunchScreen';
 import { RunScreen } from './RunScreen';
+import { ScriptsScreen } from './ScriptsScreen';
 import { SearchForm } from './SearchForm';
 import { SearchPage } from './SearchPage';
 import { TrainingScreen } from './TrainingScreen';
@@ -19,5 +20,6 @@ export default defineFeature({
     { path: '/training/launches/:id', title: 'Candidates', screen: LaunchPage },
     { path: '/training/runs/:id', title: 'Training run', screen: RunScreen },
     { path: '/training/runs/:id/fork', title: 'Fork a run', screen: ForkScreen },
+    { path: '/training/scripts', title: 'Custom training scripts', screen: ScriptsScreen },
   ],
 });
