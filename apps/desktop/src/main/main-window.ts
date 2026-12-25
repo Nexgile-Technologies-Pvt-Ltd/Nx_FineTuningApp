@@ -5,6 +5,7 @@ import { BrowserWindow, dialog, nativeTheme, screen, type Rectangle } from 'elec
 
 import { APP_ORIGIN } from '../preload/contract';
 import { APP_NAME } from './folders';
+import { PAGE_RIGHTS } from './session-lock';
 import {
   CLOSING_PAGE,
   CRASHED_PAGE,
@@ -60,22 +61,7 @@ export class MainWindow {
       title: APP_NAME + this.options.titleSuffix,
       show: false,
       backgroundColor: backgroundColor(),
-      webPreferences: {
-        preload: this.options.preload,
-        // These are Electron's defaults. They are written out because everything rests on them.
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        nodeIntegrationInWorker: false,
-        nodeIntegrationInSubFrames: false,
-        webSecurity: true,
-        allowRunningInsecureContent: false,
-        experimentalFeatures: false,
-        webviewTag: false,
-        spellcheck: false,
-        // A file dropped beside a drop zone must not replace the page.
-        navigateOnDragDrop: false,
-      },
+      webPreferences: { ...PAGE_RIGHTS, preload: this.options.preload },
     });
     this.window = window;
     window.on('page-title-updated', (event, title) => {

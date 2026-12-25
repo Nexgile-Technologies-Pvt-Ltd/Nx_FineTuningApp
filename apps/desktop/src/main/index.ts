@@ -1,5 +1,6 @@
 /** The main process: one window, one engine, and the bridge between them. */
 import { mkdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,7 +36,7 @@ import { engineCommand, readEngineBuild } from './engine/command';
 import { findDamagedFile, findLeftoverFile } from './engine/files';
 import type { EngineLink } from './engine/link';
 import { mixedVersionProblem } from './engine/problems';
-import { cleanEngineLine } from './engine/stderr';
+import { engineLineCleaner } from './engine/stderr';
 import { EngineSupervisor, StartFailure } from './engine/supervisor';
 import { FileHandles } from './file-handles';
 import { Background } from './jobs/background';
@@ -48,6 +49,9 @@ import { isWorking, type Job, JobWatcher } from './jobs/watcher';
 import { jobRoute, lowBattery, pluggedIn } from './jobs/words';
 import { APP_NAME, dataFolderFromArguments, defaultDataFolder } from './folders';
 import { Bridge } from './ipc';
+import { computerFacts } from './diagnostics/computer';
+import { Diagnostics } from './diagnostics/diagnostics';
+import { DiagnosticsWindow } from './diagnostics/window';
 import { createLinkHandler } from './links';
 import { LogFile } from './log';
 import { MainWindow, preloadPath } from './main-window';
@@ -153,6 +157,7 @@ async function main(): Promise<void> {
   const resources = resourcesFolder();
   const engineFolder = path.join(resources, 'engine');
   const build = readEngineBuild(resources);
+  const cleanEngineLine = engineLineCleaner();
   const supervisor = new EngineSupervisor({
     // After an install or an update, so that old and new files never run together.
     prepare: async (progress) => {
@@ -377,6 +382,77 @@ async function main(): Promise<void> {
     note,
   });
 
+  // The file for support
+  const diagnosticsWindow = new DiagnosticsWindow({
+    preload: preloadPath(here),
+    onCreated: (window) => {
+      bridge.trust(window.webContents);
+      endWithSession(window);
+    },
+    onClosed: () => diagnostics.forget(),
+  });
+  const diagnostics = new Diagnostics({
+    client,
+    logFile: log.file,
+    privateWords: () => ({
+      user: os.userInfo().username,
+      home: app.getPath('home'),
+      computer: os.hostname(),
+    }),
+    app: () => {
+      const { status, attempt } = engine.state();
+      return {
+        version: app.getVersion(),
+        packaged: app.isPackaged,
+        test_build: testBuild,
+        engine_build: build ? { version: build.app_version, python: build.python } : null,
+        engine_status: status,
+        engine_attempt: attempt,
+        running_seconds: Math.round(process.uptime()),
+        electron: process.versions.electron,
+        chromium: process.versions.chrome,
+        node: process.versions.node,
+        ...capabilities,
+      };
+    },
+    computer: () => computerFacts(dataFolder),
+    settings: () => {
+      const { mode, address, delayDays, stayOn } = updater.state().settings;
+      return {
+        theme: settings.get('theme'),
+        keep_awake: settings.get('keepAwake'),
+        start_at_login: settings.get('startAtLogin'),
+        updates: {
+          mode,
+          address: address === '' ? 'none' : address === updateAddress ? 'usual' : 'own address',
+          delay_days: delayDays,
+          stay_on: stayOn,
+        },
+        backups: Object.values(settings.get('backups')).map(({ last, schedule }) => ({
+          last_at: last?.at ?? null,
+          every: schedule?.every ?? null,
+          with_models: schedule?.withModels ?? null,
+        })),
+      };
+    },
+    problems: async () => ({
+      engine: engine.state().problem?.code ?? null,
+      update: updater.state().problem?.code ?? null,
+      backup: (await backups.state()).problem?.code ?? null,
+    }),
+    choosePlace: async (suggestedName) => {
+      const window = diagnosticsWindow.current;
+      if (!window) return null;
+      const answer = await dialog.showSaveDialog(window, {
+        title: 'Save the diagnostics file',
+        defaultPath: suggestedName,
+        filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      });
+      return answer.canceled || !answer.filePath ? null : answer.filePath;
+    },
+    note,
+  });
+
   const files = new FileHandles();
   connectBridge(bridge, {
     link: engine,
@@ -441,6 +517,12 @@ async function main(): Promise<void> {
     },
     updates: updater,
     backups,
+    diagnostics: {
+      open: () => diagnosticsWindow.open(),
+      collect: () => diagnostics.collect(),
+      lines: (section, from) => diagnostics.lines(section, from),
+      save: (sections) => diagnostics.save(sections),
+    },
   });
   engine.onState((state) => {
     mainWindow.current?.webContents.send(CHANNELS.engineStateChanged, state);
@@ -458,6 +540,7 @@ async function main(): Promise<void> {
         about: () => app.showAboutPanel(),
         openSettings: () => command({ command: 'navigate', route: '/settings' }),
         reload: () => mainWindow.reload(),
+        diagnostics: () => diagnosticsWindow.open(),
       }),
     ),
   );
@@ -476,6 +559,7 @@ async function main(): Promise<void> {
     jobs.close();
     tray.hide();
     smallWindow.close();
+    diagnosticsWindow.close();
     await backups.close();
     await supervisor.stop();
     stopped = true;

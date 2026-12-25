@@ -8,7 +8,8 @@ import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 const MAX_SIZE = 5 * 1024 * 1024;
-const KEEP = 3;
+/** The file itself, and the ones before it with `.1` and `.2` behind the name. */
+export const KEEP_LOGS = 3;
 
 export class LogFile {
   private size: number;
@@ -30,7 +31,7 @@ export class LogFile {
   }
 
   private rotate(): void {
-    for (let number = KEEP - 1; number >= 1; number -= 1) {
+    for (let number = KEEP_LOGS - 1; number >= 1; number -= 1) {
       const older = number === 1 ? this.file : `${this.file}.${number - 1}`;
       try {
         renameSync(older, `${this.file}.${number}`);

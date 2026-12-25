@@ -119,6 +119,12 @@ const bridge: NxBridge = {
     cancel: () => ipcRenderer.invoke(CHANNELS.backupsCancel),
     forget: () => ipcRenderer.invoke(CHANNELS.backupsForget),
   },
+  diagnostics: {
+    open: () => ipcRenderer.invoke(CHANNELS.diagnosticsOpen),
+    collect: () => ipcRenderer.invoke(CHANNELS.diagnosticsCollect),
+    lines: (section, from) => ipcRenderer.invoke(CHANNELS.diagnosticsLines, { section, from }),
+    save: (sections) => ipcRenderer.invoke(CHANNELS.diagnosticsSave, sections),
+  },
 };
 
 contextBridge.exposeInMainWorld('nx', bridge);

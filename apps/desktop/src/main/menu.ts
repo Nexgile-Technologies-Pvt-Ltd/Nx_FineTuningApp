@@ -5,6 +5,7 @@ export interface MenuActions {
   about(): void;
   openSettings(): void;
   reload(): void;
+  diagnostics(): void;
 }
 
 export function buildMenu(
@@ -83,12 +84,17 @@ export function buildMenu(
         : [{ role: 'minimize' }, { role: 'close' }],
     },
   );
-  if (!mac) {
-    menu.push({
-      label: '&Help',
-      role: 'help',
-      submenu: [{ id: 'about', label: `About ${appName}`, click: () => actions.about() }],
-    });
-  }
+  menu.push({
+    label: '&Help',
+    role: 'help',
+    submenu: [
+      {
+        id: 'diagnostics',
+        label: mac ? 'Create a Diagnostics File…' : 'Create a diagnostics file',
+        click: () => actions.diagnostics(),
+      },
+      ...(mac ? [] : [{ id: 'about', label: `About ${appName}`, click: () => actions.about() }]),
+    ],
+  });
   return menu;
 }

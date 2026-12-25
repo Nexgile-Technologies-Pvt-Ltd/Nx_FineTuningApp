@@ -61,6 +61,10 @@ export const CHANNELS = {
   backupsRestore: 'nx:backups:restore',
   backupsCancel: 'nx:backups:cancel',
   backupsForget: 'nx:backups:forget',
+  diagnosticsOpen: 'nx:diagnostics:open',
+  diagnosticsCollect: 'nx:diagnostics:collect',
+  diagnosticsLines: 'nx:diagnostics:lines',
+  diagnosticsSave: 'nx:diagnostics:save',
 } as const;
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -378,6 +382,27 @@ export interface BackupState {
   } | null;
 }
 
+/** One file inside the diagnostics file. */
+export interface DiagnosticsSection {
+  name: string;
+  title: string;
+  /** What is in it, in a sentence or two. */
+  about: string;
+  file: string;
+  /** How many lines it has. */
+  lines: number;
+}
+
+export interface DiagnosticsDraft {
+  sections: DiagnosticsSection[];
+  /** `lines` gives at most this many at once. */
+  page: number;
+}
+
+/** Without a problem, the user has cancelled. */
+export type DiagnosticsSaved =
+  { saved: true; problem: null } | { saved: false; problem: Problem | null };
+
 export type Unsubscribe = () => void;
 
 /** `request` of the shared bridge carries text only. `api` also carries files, bytes and cancelling. */
@@ -478,5 +503,15 @@ export interface NxBridge extends Bridge {
     cancel(): Promise<void>;
     /** The user is done with the backup that was checked or restored. */
     forget(): Promise<BackupState>;
+  };
+  /** The file for support. Its window works without the engine and without the screens. */
+  diagnostics: {
+    /** Opens the window that shows the file before it is saved. A screen needs nothing else. */
+    open(): Promise<void>;
+    /** Collects the facts. What `lines` shows and `save` saves is what was collected last. */
+    collect(): Promise<DiagnosticsDraft>;
+    lines(section: string, from: number): Promise<string[]>;
+    /** Asks the user where, and saves only these sections. */
+    save(sections: readonly string[]): Promise<DiagnosticsSaved>;
   };
 }

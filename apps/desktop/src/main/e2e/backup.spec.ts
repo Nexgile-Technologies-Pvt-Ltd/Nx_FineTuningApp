@@ -23,15 +23,11 @@ import path from 'node:path';
 
 import type { ElectronApplication, Page } from '@playwright/test';
 
-import { appFolder, createFirst, expect, test } from './app';
+import { appFolder, chooseNext, createFirst, expect, python, test } from './app';
+import { ask, fill } from './sample-work';
 
 const PASSWORD = 'vier Wörter und ein Punkt.';
 const MARKER = 'Mueller-gegen-Schmidt';
-const python = path.resolve(
-  appFolder,
-  '../../.venv',
-  process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
-);
 
 let place: string;
 let backup: string;
@@ -56,69 +52,6 @@ const computer = (name: string, withJob: boolean) => ({
     NX_TEST_SECRET_STORE: `file:${path.join(place, `${name}.json`)}`,
   },
 });
-
-/** Stands in for the file choosers of the system. */
-const chooseNext = (app: ElectronApplication, file: string) =>
-  app.evaluate(({ dialog }, chosen) => {
-    dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [chosen] });
-    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath: chosen });
-  }, file);
-
-interface Ask {
-  method?: 'GET' | 'POST';
-  path: string;
-  query?: Record<string, string | number>;
-  json?: unknown;
-  body?: string;
-}
-async function ask(page: Page, request: Ask) {
-  const answer = await page.evaluate(async (value) => {
-    const { status, body } = await window.nx.api.request(value);
-    return { status, text: new TextDecoder().decode(body) };
-  }, request);
-  expect(answer.status, `${request.path}: ${answer.text}`).toBeLessThan(300);
-  return answer.text === '' ? null : JSON.parse(answer.text);
-}
-
-/** A project with a dataset that came from a file, and a job at work. */
-async function fill(page: Page): Promise<string> {
-  const people = { business_unit: 'Claims', owner_name: 'Ada' };
-  const post = (address: string, json: unknown) =>
-    ask(page, { method: 'POST', path: `/api/v1${address}`, json });
-  const project = await post('/projects', { name: `Triage ${MARKER}`, ...people });
-  const line = await post(`/projects/${project.id}/lines`, {
-    name: 'Letters',
-    task_description: 'Sort letters by urgency.',
-    owner_name: 'Ada',
-  });
-  const version = await post('/datasets/versions', {
-    project_id: project.id,
-    line_id: line.id,
-    name: 'Letters of March',
-  });
-  const rows = Array.from({ length: 200 }, (_, number) =>
-    JSON.stringify({
-      messages: [
-        { role: 'user', content: `Letter ${number} about ${MARKER}` },
-        { role: 'assistant', content: number % 2 ? 'urgent' : 'later' },
-      ],
-    }),
-  );
-  const file = await ask(page, {
-    method: 'POST',
-    path: '/api/v1/datasets/files',
-    query: { name: 'letters.jsonl' },
-    body: rows.join('\n'),
-  });
-  await post(`/datasets/versions/${version.id}/imports`, {
-    digest: file.digest,
-    name: 'letters.jsonl',
-    settings: { written_by: 'people', licence: 'Own' },
-  });
-  const imports = () => ask(page, { path: `/api/v1/datasets/versions/${version.id}/imports` });
-  await expect.poll(async () => (await imports())[0].state, { timeout: 30_000 }).toBe('succeeded');
-  return version.id;
-}
 
 /** Everything that the engine tells about the work of the user. */
 async function tell(page: Page, version: string) {
@@ -190,7 +123,7 @@ test('a workspace goes to a new computer while a job works', async ({ launch }) 
   const old = await launch(computer('old', true));
   await skipWithoutBackups(old.page);
   await createFirst(old.page, 'Claims');
-  const version = await fill(old.page);
+  const version = await fill(old.page, MARKER);
   const jobs = await ask(old.page, { path: '/api/v1/core/jobs', query: { kind: 'test.count' } });
   expect(jobs.items[0].state).toBe('running');
   await makeBackup(old.app, old.page);
@@ -282,7 +215,7 @@ test('a restore beside the workspace that is there, and a damaged file', async (
   const { app, page, dataFolder } = await launch(computer('one', false));
   await skipWithoutBackups(page);
   await createFirst(page, 'Claims');
-  const version = await fill(page);
+  const version = await fill(page, MARKER);
   const before = await tell(page, version);
   await makeBackup(app, page);
 

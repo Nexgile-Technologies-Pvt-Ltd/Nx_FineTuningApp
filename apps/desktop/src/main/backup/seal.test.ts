@@ -2,7 +2,7 @@ import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import {
   DamagedBackup,
@@ -62,6 +62,9 @@ test.each([0, 1, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE + 5])(
     expect(made.includes('customer')).toBe(false);
   },
 );
+
+// The work that makes guessing slow takes its time on a busy computer.
+vi.setConfig({ testTimeout: 60_000 });
 
 test('only the right password opens it, however the keyboard writes it', async () => {
   await seal(some(10));

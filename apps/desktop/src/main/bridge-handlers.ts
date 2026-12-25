@@ -16,6 +16,8 @@ import {
   type BackgroundSettings,
   type ChooseOptions,
   type ChooseSaveOptions,
+  type DiagnosticsDraft,
+  type DiagnosticsSaved,
   type EventBatch,
   MIN_BACKUP_PASSWORD,
   type NotificationRequest,
@@ -151,6 +153,12 @@ export interface HandlerParts {
     restore(place: { folder: string | null } | null): Promise<BackupState>;
     cancel(): void;
     forget(): BackupState;
+  };
+  diagnostics: {
+    open(): void;
+    collect(): Promise<DiagnosticsDraft>;
+    lines(section: string, from: number): string[];
+    save(sections: readonly string[]): Promise<DiagnosticsSaved>;
   };
 }
 
@@ -452,4 +460,15 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   );
   bridge.handle(CHANNELS.backupsCancel, nothing, () => backups.cancel());
   bridge.handle(CHANNELS.backupsForget, nothing, () => backups.forget());
+
+  // The file for support
+  const { diagnostics } = parts;
+  bridge.handle(CHANNELS.diagnosticsOpen, nothing, () => diagnostics.open());
+  bridge.handle(CHANNELS.diagnosticsCollect, nothing, () => diagnostics.collect());
+  bridge.handle(
+    CHANNELS.diagnosticsLines,
+    object({ section: id, from: wholeNumber(0, 100_000_000) }),
+    ({ section, from }) => diagnostics.lines(section, from),
+  );
+  bridge.handle(CHANNELS.diagnosticsSave, list(id, 100), (sections) => diagnostics.save(sections));
 }

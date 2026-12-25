@@ -4,12 +4,31 @@
  * The content security policy already stops a page from connecting anywhere. The locks
  * here hold even if a page gets around that policy, and each one works by itself.
  */
-import type { Session, WebContents } from 'electron';
+import type { Session, WebContents, WebPreferences } from 'electron';
 
 import { APP_ORIGIN } from '../preload/contract';
 
 /** Port 9 is the "discard" service. Nothing answers there on a normal computer. */
 const DEAD_PROXY = 'http=127.0.0.1:9;https=127.0.0.1:9;socks=127.0.0.1:9';
+
+/**
+ * What a page may do. These are Electron's defaults. They are written out because everything
+ * rests on them.
+ */
+export const PAGE_RIGHTS = {
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  nodeIntegrationInWorker: false,
+  nodeIntegrationInSubFrames: false,
+  webSecurity: true,
+  allowRunningInsecureContent: false,
+  experimentalFeatures: false,
+  webviewTag: false,
+  spellcheck: false,
+  // A file dropped beside a drop zone must not replace the page.
+  navigateOnDragDrop: false,
+} as const satisfies WebPreferences;
 
 export function isAllowedRequest(address: string, developmentServer: URL | null): boolean {
   let url: URL;

@@ -9,7 +9,7 @@ import { BrowserWindow, screen } from 'electron';
 
 import { APP_ORIGIN } from '../../preload/contract';
 import { APP_NAME } from '../folders';
-import { isAppPage } from '../session-lock';
+import { isAppPage, PAGE_RIGHTS } from '../session-lock';
 import { JOBS_PAGE, SHELL_PATH } from '../shell/pages';
 
 const SIZE = { width: 380, height: 210 };
@@ -50,15 +50,7 @@ export class SmallWindow {
       fullscreenable: false,
       autoHideMenuBar: true,
       skipTaskbar: !visible,
-      webPreferences: {
-        preload: this.parts.preload,
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        webviewTag: false,
-        spellcheck: false,
-        navigateOnDragDrop: false,
-      },
+      webPreferences: { ...PAGE_RIGHTS, preload: this.parts.preload },
     });
     this.window = window;
     window.setMenu(null);

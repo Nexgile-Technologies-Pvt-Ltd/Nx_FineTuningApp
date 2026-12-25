@@ -1,6 +1,7 @@
 import { defineFeature } from '../../app/feature';
 import { BackupCard } from './backup/BackupCard';
 import './desktop.css';
+import { DiagnosticsCard } from './diagnostics/DiagnosticsCard';
 import { BackgroundCard } from './jobs/BackgroundCard';
 import { TopBar } from './TopBar';
 import { UpdatesCard } from './updates/UpdatesCard';
@@ -12,6 +13,7 @@ const Settings = () => (
     <BackupCard />
     <UpdatesCard />
     <BackgroundCard />
+    <DiagnosticsCard />
   </>
 );
 

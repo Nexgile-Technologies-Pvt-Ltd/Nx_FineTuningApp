@@ -1,12 +1,13 @@
 /**
  * The few pages that have to work without the engine and without the React screens:
  * the start screen, "Something is wrong", the page after a screen crashed often, the small
- * window that shows the jobs, and the pages while the app saves the work before it quits
- * and while it installs another version.
+ * window that shows the jobs, the diagnostics file, and the pages while the app saves the work
+ * before it quits and while it installs another version.
  *
  * They are plain files in code, so that there is nothing to copy when the app is built.
  */
 import { APP_NAME } from '../folders';
+import { diagnosticsBody, diagnosticsScript, diagnosticsStyle } from './diagnostics';
 
 export const SHELL_PATH = '/_shell/';
 export const START_PAGE = `${SHELL_PATH}start.html`;
@@ -14,8 +15,14 @@ export const CRASHED_PAGE = `${SHELL_PATH}crashed.html`;
 export const JOBS_PAGE = `${SHELL_PATH}jobs.html`;
 export const CLOSING_PAGE = `${SHELL_PATH}closing.html`;
 export const INSTALLING_PAGE = `${SHELL_PATH}installing.html`;
+export const DIAGNOSTICS_PAGE = `${SHELL_PATH}diagnostics.html`;
 
-const page = (title: string, body: string, script?: string): string => `<!doctype html>
+const page = (
+  title: string,
+  body: string,
+  script?: string,
+  wide = false,
+): string => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -24,7 +31,7 @@ const page = (title: string, body: string, script?: string): string => `<!doctyp
 <link rel="stylesheet" href="${SHELL_PATH}shell.css">
 ${script ? `<script src="${script}" defer></script>\n` : ''}</head>
 <body>
-<main>
+<main${wide ? ' class="wide"' : ''}>
 ${body}
 </main>
 </body>
@@ -81,6 +88,8 @@ button, a.button {
   text-decoration: none;
   cursor: pointer;
 }
+button.second { background: transparent; color: var(--accent); }
+button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 code { overflow-wrap: anywhere; }
 .small { font-size: .875rem; margin: -1rem -1rem 0; }
@@ -89,7 +98,7 @@ code { overflow-wrap: anywhere; }
 .small li { display: grid; grid-template-columns: 1fr auto; gap: 0 .5rem; }
 .small li a { color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .small li progress { grid-column: 1 / -1; margin: 0 0 .5rem; }
-`;
+${diagnosticsStyle}`;
 
 const startBody = `<section id="starting">
 <h1>Starting ${APP_NAME}</h1>
@@ -102,7 +111,7 @@ const startBody = `<section id="starting">
 <p id="detail" role="alert"></p>
 <p id="next"></p>
 <ol id="steps" hidden></ol>
-<p><button id="retry" type="button">Try again</button></p>
+<p class="row"><button id="retry" type="button">Try again</button> <button id="diagnostics" class="second" type="button">Create a diagnostics file</button></p>
 <p class="quiet">Your workspaces are not affected. Code: <code id="code"></code></p>
 </section>`;
 
@@ -150,13 +159,18 @@ function show(state) {
 
 setTimeout(() => { byId('slow').hidden = false }, 10000)
 byId('retry').addEventListener('click', () => window.nx.engine.retry())
+byId('diagnostics').addEventListener('click', () => window.nx.diagnostics.open())
 window.nx.engine.onState(show)
 window.nx.engine.state().then(show)
 `;
 
 const crashedBody = `<h1>This screen keeps closing</h1>
 <p>It stopped several times in a row, so the app no longer opens it by itself. Your work and your running jobs are not affected.</p>
-<p><a class="button" href="/">Go to the home screen</a></p>`;
+<p class="row"><a class="button" href="/">Go to the home screen</a> <button id="diagnostics" class="second" type="button">Create a diagnostics file</button></p>`;
+
+const crashedScript = `'use strict'
+document.getElementById('diagnostics').addEventListener('click', () => window.nx.diagnostics.open())
+`;
 
 const closingBody = `<h1>Saving the work</h1>
 <progress aria-label="Saving"></progress>
@@ -227,15 +241,25 @@ export interface ShellFile {
 }
 
 const html = 'text/html; charset=utf-8';
+const script = 'text/javascript; charset=utf-8';
 
 export const shellFiles: Readonly<Record<string, ShellFile>> = {
   [START_PAGE]: { type: html, content: page('Starting', startBody, `${SHELL_PATH}start.js`) },
-  [CRASHED_PAGE]: { type: html, content: page('Screen closed', crashedBody) },
+  [CRASHED_PAGE]: {
+    type: html,
+    content: page('Screen closed', crashedBody, `${SHELL_PATH}crashed.js`),
+  },
   [JOBS_PAGE]: { type: html, content: page('Jobs', jobsBody, `${SHELL_PATH}jobs.js`) },
   [CLOSING_PAGE]: { type: html, content: page('Saving', closingBody) },
   [INSTALLING_PAGE]: { type: html, content: page('Installing', installingBody) },
-  [`${SHELL_PATH}jobs.js`]: { type: 'text/javascript; charset=utf-8', content: jobsScript },
-  [`${SHELL_PATH}start.js`]: { type: 'text/javascript; charset=utf-8', content: startScript },
+  [DIAGNOSTICS_PAGE]: {
+    type: html,
+    content: page('Diagnostics file', diagnosticsBody, `${SHELL_PATH}diagnostics.js`, true),
+  },
+  [`${SHELL_PATH}crashed.js`]: { type: script, content: crashedScript },
+  [`${SHELL_PATH}diagnostics.js`]: { type: script, content: diagnosticsScript },
+  [`${SHELL_PATH}jobs.js`]: { type: script, content: jobsScript },
+  [`${SHELL_PATH}start.js`]: { type: script, content: startScript },
   [`${SHELL_PATH}shell.css`]: { type: 'text/css; charset=utf-8', content: css },
 };
 

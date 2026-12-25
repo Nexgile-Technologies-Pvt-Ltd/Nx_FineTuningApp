@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 
 import { buildMenu } from './menu';
 
-const actions = { about: () => {}, openSettings: () => {}, reload: () => {} };
+const actions = {
+  about: () => {},
+  openSettings: () => {},
+  reload: () => {},
+  diagnostics: () => {},
+};
 const text = (platform: NodeJS.Platform, development = false): string =>
   JSON.stringify(buildMenu(platform, 'App', development, actions));
 
@@ -18,6 +23,12 @@ describe('the menus', () => {
     expect(text(platform)).toContain('"quit"');
     expect(text(platform)).toContain('About App');
     expect(text(platform)).not.toContain('services');
+  });
+
+  it.each(['win32', 'darwin', 'linux'] as const)('have the diagnostics file on %s', (platform) => {
+    expect(JSON.stringify(buildMenu(platform, 'App', false, actions).at(-1))).toMatch(
+      /&Help.*diagnostics file/i,
+    );
   });
 
   it.each(['win32', 'darwin', 'linux'] as const)(

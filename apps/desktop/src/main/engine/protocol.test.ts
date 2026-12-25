@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { helloLine, lineReader, parseEngineLine } from './protocol';
-import { cleanEngineLine } from './stderr';
+import { engineLineCleaner, isCleanEngineLine } from './stderr';
 
 describe('messages of the engine', () => {
   it('are read', () => {
@@ -52,6 +52,9 @@ describe('messages of the engine', () => {
 });
 
 describe('what is kept from standard error', () => {
+  const keep = (lines: string[]): string[] =>
+    lines.map(engineLineCleaner()).filter((line) => line !== null);
+
   it('is the place and the type of an error, never its text', () => {
     const lines = [
       'Traceback (most recent call last):',
@@ -63,14 +66,65 @@ describe('what is kept from standard error', () => {
       'KeyError',
       'some log line with MARKER',
     ];
-    const kept = lines.map(cleanEngineLine).filter((line) => line !== null);
+    const kept = keep(lines);
     expect(kept).toEqual([
       'Traceback',
       '  lib/a.py:12 in run',
       '  nx_engine/core/app.py:3 in <module>',
-      '  script.py:9',
+      '  code outside of the app',
       '  lib.errors.ParseError',
-      '  KeyError',
     ]);
+    expect(kept.every(isCleanEngineLine)).toBe(true);
+  });
+
+  it('has nothing of a message with several lines, whatever they look like', () => {
+    const kept = keep([
+      'Traceback (most recent call last):',
+      '  File "/opt/python/lib/python3.12/json/decoder.py", line 355, in raw_decode',
+      '    raise JSONDecodeError("Expecting value", s, err.value)',
+      'json.decoder.JSONDecodeError: Expecting value: line 1',
+      'MARKER: a line of the document',
+      'MARKERError',
+      '  File MARKER',
+      '',
+      'During handling of the above exception, another exception occurred:',
+      '',
+      '  + Exception Group Traceback (most recent call last):',
+      '  |   File "D:\\Programme\\Nx\\engine\\python\\Lib\\asyncio\\taskgroups.py", line 145, in __aexit__',
+      '  |     raise me from None',
+      '  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)',
+      '  +-+---------------- 1 ----------------',
+      '    | MARKERError: the text of a prompt',
+    ]);
+    expect(kept).toEqual([
+      'Traceback',
+      '  json/decoder.py:355 in raw_decode',
+      '  json.decoder.JSONDecodeError',
+      'Traceback',
+      '  asyncio/taskgroups.py:145 in __aexit__',
+      '  ExceptionGroup',
+    ]);
+    expect(kept.every(isCleanEngineLine)).toBe(true);
+  });
+
+  it('is the level and the writer of a log line, from a warning up', () => {
+    const kept = keep([
+      '2026-12-25 12:00:00,123 INFO nx_engine.core.api: MARKER',
+      '2026-12-25 12:00:00,123 WARNING nx_engine.modules.sources.sync: MARKER',
+      '2026-12-25 12:00:00,123 ERROR nx_engine: MARKER',
+      'MARKERError: the second line of it',
+      '2026-12-25 12:00:00,123 WARNING nx_engine.core.job_runner: the job 0193-ab (training.run) failed with OutOfMemoryError at run.py:12 in start > <string>:3 in <lambda>',
+      '2026-12-25 12:00:00,123 WARNING nx_engine.core.job_runner: The process of the job 0193-ab (training.run) ended with code -9',
+      '2026-12-25 12:00:00,123 WARNING nx_engine.core.job_runner: the job 0193-ab (training.run) failed with MARKER text at x',
+    ]);
+    const runner = 'WARNING nx_engine.core.job_runner';
+    expect(kept).toEqual([
+      'WARNING nx_engine.modules.sources.sync',
+      'ERROR nx_engine',
+      `${runner}: training.run failed with OutOfMemoryError at run.py:12 in start > <string>:3 in <lambda>`,
+      `${runner}: training.run ended with code -9`,
+      runner,
+    ]);
+    expect(kept.every(isCleanEngineLine)).toBe(true);
   });
 });

@@ -75,7 +75,8 @@ export function record<T>(check: Check<T>, maxEntries: number): Check<Record<str
     if (entries.length > maxEntries) {
       throw new InvalidMessage(where, `an object with at most ${maxEntries} fields`);
     }
-    return Object.fromEntries(entries.map(([key, item]) => [key, check(item, `${where}.${key}`)]));
+    // The name of a field can come from a document, and the sentence goes to the log.
+    return Object.fromEntries(entries.map(([key, item]) => [key, check(item, `${where}.*`)]));
   };
 }
 

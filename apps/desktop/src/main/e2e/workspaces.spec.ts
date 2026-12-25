@@ -14,19 +14,14 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type { ElectronApplication, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
-import { appFolder, createFirst, expect, test } from './app';
+import { appFolder, chooseNext, createFirst, expect, python, test } from './app';
 
 /** A folder of its own for each test. */
 let place: string;
 
 const windows = process.platform === 'win32';
-const python = path.resolve(
-  appFolder,
-  '../../.venv',
-  windows ? 'Scripts/python.exe' : 'bin/python',
-);
 const realApp = () => ({
   env: {
     NX_ENGINE_COMMAND: JSON.stringify([python, '-X', 'utf8', '-m', 'nx_engine']),
@@ -40,12 +35,6 @@ test.beforeEach(() => {
   place = mkdtempSync(path.join(tmpdir(), 'nx plätze '));
 });
 test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
-
-/** Stands in for the folder chooser of the system. */
-const chooseNext = (app: ElectronApplication, folder: string) =>
-  app.evaluate(({ dialog }, chosen) => {
-    dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [chosen] });
-  }, folder);
 
 const openList = async (page: Page) => {
   await page.getByRole('link', { name: 'Workspaces', exact: true }).click();

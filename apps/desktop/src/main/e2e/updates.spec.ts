@@ -12,19 +12,14 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type { ElectronApplication, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 import { type Made, Publisher, write } from '../updates/publisher';
-import { answerQuestions, appFolder, createFirst, expect, test } from './app';
+import { answerQuestions, appFolder, chooseNext, createFirst, expect, python, test } from './app';
 
 const NAME = 'app 9.9.9.test-installer';
 const PROGRAM = Buffer.alloc(3_000_000, 'the new program. ');
 const publisher = new Publisher();
-const python = path.resolve(
-  appFolder,
-  '../../.venv',
-  process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
-);
 
 /** A folder of its own for each test. */
 let place: string;
@@ -56,12 +51,6 @@ async function openSettings(page: Page): Promise<void> {
   await expect(card(page)).toBeVisible();
 }
 const card = (page: Page) => page.getByRole('region', { name: 'Updates' });
-
-/** Stands in for the file chooser of the system. */
-const chooseNext = (app: ElectronApplication, file: string) =>
-  app.evaluate(({ dialog }, chosen) => {
-    dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [chosen] });
-  }, file);
 
 const ask = (page: Page, method: 'GET' | 'PATCH', address: string, json?: unknown) =>
   page.evaluate(

@@ -30,6 +30,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 /** The folder with `package.json` and `out/`. */
 export const appFolder = process.env['NX_APP_DIR'] ?? path.resolve(here, '../../..');
 export const fakeEngine = path.join(here, 'fake-engine.mjs');
+/** The Python of this repository, which can run the real engine. */
+export const python = path.resolve(
+  appFolder,
+  '../../.venv',
+  process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+);
 
 export interface LaunchOptions {
   behaviour?: string;
@@ -123,6 +129,13 @@ export async function createFirst(page: Page, name: string): Promise<void> {
   await page.getByRole('button', { name: 'Start working' }).click();
   await expect(page.getByRole('link', { name: `Workspace: ${name}` })).toBeVisible();
 }
+
+/** Stands in for the file choosers of the system. */
+export const chooseNext = (app: ElectronApplication, file: string): Promise<void> =>
+  app.evaluate(({ dialog }, chosen) => {
+    dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [chosen] });
+    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath: chosen });
+  }, file);
 
 /** Replaces the message boxes of the system. Returns what the app would have asked. */
 export async function answerQuestions(
