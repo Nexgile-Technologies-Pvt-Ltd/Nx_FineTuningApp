@@ -105,6 +105,15 @@ class Money:
         """The amount in whole micro-units. Only for showing a result."""
         return Money(round_half_even(Fraction(self.total_picos, PICOS_PER_MICRO)), self.currency)
 
+    def show(self) -> str:
+        """The amount for a sentence, such as ``1,234.50 USD``. Tiny amounts keep six places."""
+        micros = self.rounded().micros
+        places = 2 if micros % 10_000 == 0 or abs(micros) >= 10_000 else 6
+        shown = round_half_even(Fraction(micros * 10**places, MICROS_PER_UNIT))
+        if micros == 0 and self.total_picos != 0:
+            return f"less than 0.000001 {self.currency}"
+        return f"{Decimal(shown).scaleb(-places):,.{places}f} {self.currency}"
+
     def __add__(self, other: Money) -> Money:
         self._same_currency(other)
         return Money.from_picos(self.total_picos + other.total_picos, self.currency)

@@ -270,6 +270,22 @@ def test_money_adds_and_compares_exactly() -> None:
     assert Money(-2, "USD", 999_999).to_decimal() == Decimal("-0.000001000001")
 
 
+@pytest.mark.parametrize(
+    ("amount", "shown"),
+    [
+        (Money(1_234_500_000, "USD"), "1,234.50 USD"),
+        (Money(0, "EUR"), "0.00 EUR"),
+        (Money(450, "USD"), "0.000450 USD"),
+        (Money(6_263_400_000, "USD"), "6,263.40 USD"),
+        (Money(0, "USD", 1), "less than 0.000001 USD"),
+        (Money(-5_000_000, "USD"), "-5.00 USD"),
+        (Money(10**34, "USD"), "10,000,000,000,000,000,000,000,000,000.00 USD"),
+    ],
+)
+def test_money_in_a_sentence(amount: Money, shown: str) -> None:
+    assert amount.show() == shown
+
+
 def test_currencies_never_mix() -> None:
     for combine in (operator.add, operator.sub, operator.lt):
         with pytest.raises(PricingError) as refused:
