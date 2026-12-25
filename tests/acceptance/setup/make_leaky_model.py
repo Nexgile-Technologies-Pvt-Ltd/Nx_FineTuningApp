@@ -99,6 +99,14 @@ def mini_base(folder, rows):
     learn(model, encoded(words, rows), passes=10, size=16, rate=3e-3)
     words.save_pretrained(folder)
     model.save_pretrained(folder)
+    # Without these two llama.cpp writes the questions in other tokens than the training did
+    # (docs/decisions/E22.8.md).
+    settings = folder / "tokenizer_config.json"
+    stated = json.loads(settings.read_text("utf-8")) | {
+        "add_bos_token": False,
+        "add_prefix_space": False,
+    }
+    settings.write_text(json.dumps(stated, indent=2), "utf-8")
     return words, model
 
 
