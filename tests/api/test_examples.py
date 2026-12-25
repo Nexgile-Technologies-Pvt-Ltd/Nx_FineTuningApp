@@ -25,7 +25,7 @@ import httpx
 import pytest
 
 from .conftest import ROOT
-from .live import Engine, running
+from .live import Engine, door_for_scripts, running
 
 GUIDE = ROOT / "docs/api/README.md"
 EXAMPLES = GUIDE.parent / "examples"
@@ -37,6 +37,12 @@ def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Engine]:
         yield found
 
 
+@pytest.fixture(scope="module")
+def door(engine: Engine) -> Engine:
+    """The address for scripts, with a key that a person has made."""
+    return door_for_scripts(engine)
+
+
 @pytest.fixture
 def folder(tmp_path: Path) -> Path:
     """The examples, copied as the guide says."""
@@ -44,15 +50,17 @@ def folder(tmp_path: Path) -> Path:
 
 
 @contextmanager
-def line_that_breaks(engine: Engine, after: int) -> Iterator[str]:
-    """An address that passes everything on to the engine, and once drops a connection when
+def line_that_breaks(door: Engine, after: int) -> Iterator[str]:
+    """An address that passes everything on to the app, and once drops a connection when
     `after` bytes have gone through it."""
-    port = int(engine.url.rpartition(":")[2])
+    port = int(door.url.rpartition(":")[2])
     left = [after]
 
     def pass_on(source: socket.socket, target: socket.socket, counts: bool) -> None:
         with suppress(OSError):
             while piece := source.recv(65536):
+                # The app answers only to its own address.
+                piece = piece.replace(b"Host: 127.0.0.1:%d" % here, b"Host: 127.0.0.1:%d" % port)
                 if counts and left[0] > 0:
                     left[0] -= len(piece)
                     if left[0] <= 0:
@@ -61,6 +69,7 @@ def line_that_breaks(engine: Engine, after: int) -> Iterator[str]:
         for end in (source, target):
             with suppress(OSError):
                 end.shutdown(socket.SHUT_RDWR)
+            end.close()  # else the script may wait for ever to get rid of the rest of its file
 
     def answer_calls() -> None:
         with suppress(OSError):
@@ -71,14 +80,15 @@ def line_that_breaks(engine: Engine, after: int) -> Iterator[str]:
                     Thread(target=pass_on, args=(source, target, counts), daemon=True).start()
 
     with socket.create_server(("127.0.0.1", 0)) as listener:
+        here = listener.getsockname()[1]
         Thread(target=answer_calls, daemon=True).start()
-        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+        yield f"http://127.0.0.1:{here}"
 
 
 def start(
-    engine: Engine, folder: Path, command: list[str], typed: str = ""
+    door: Engine, folder: Path, command: list[str], typed: str = ""
 ) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "NX_API_URL": engine.url, "NX_API_KEY": engine.token}
+    env = {**os.environ, "NX_API_URL": door.url, "NX_API_KEY": door.token}
     env |= {"PYTHONIOENCODING": "utf-8", "PYTHONWARNINGS": "error"}
     return subprocess.run(
         [sys.executable, *command[1:]],
@@ -121,7 +131,9 @@ def printed_commands() -> list[tuple[str, str]]:
     return [(line.split("  #")[0], line.partition("  #")[2].strip()) for line in lines]
 
 
-def test_the_commands_of_the_guide_work_as_printed(engine: Engine, folder: Path) -> None:
+def test_the_commands_of_the_guide_work_as_printed(
+    engine: Engine, door: Engine, folder: Path
+) -> None:
     commands = printed_commands()
     assert {shlex.split(command)[1] for command, _ in commands} == {
         path.name for path in EXAMPLES.glob("*.py") if path.name != "nx_api.py"
@@ -130,7 +142,7 @@ def test_the_commands_of_the_guide_work_as_printed(engine: Engine, folder: Path)
     for command, note in commands:
         words = [known.get(word, word) for word in shlex.split(command)]
         assert not any(word.endswith("_ID") for word in words), f"{command}: nobody printed this"
-        done = start(engine, folder, words, typed="y\n" * 5)
+        done = start(door, folder, words, typed="y\n" * 5)
         said = f"{command}\n{done.stdout}{done.stderr}"
         assert (done.returncode != 0) is note.startswith("stops"), said
         assert "Traceback" not in done.stderr, said
@@ -149,7 +161,7 @@ def test_the_commands_of_the_guide_work_as_printed(engine: Engine, folder: Path)
 
 
 def test_a_large_upload_that_breaks_off_goes_on_where_it_stopped(
-    engine: Engine, folder: Path
+    engine: Engine, door: Engine, folder: Path
 ) -> None:
     made = {"name": "SAMPLE upload", "business_unit": "Sample unit", "owner_name": "Sample Owner"}
     project = call(engine, "POST", "/projects", json=made)["id"]
@@ -157,11 +169,11 @@ def test_a_large_upload_that_breaks_off_goes_on_where_it_stopped(
     large.write_text("SAMPLE. One line of a long document.\n" * 200_000, "utf-8")
     command = ["python", "upload.py", project, "sample-documents"]
 
-    with line_that_breaks(engine, after=3_000_000) as address:
-        broken = start(replace(engine, url=address), folder, command)
+    with line_that_breaks(door, after=3_000_000) as address:
+        broken = start(replace(door, url=address), folder, command)
         assert broken.returncode == 1, broken.stdout + broken.stderr
         assert "failed" in broken.stderr and "Traceback" not in broken.stderr
-        again = start(replace(engine, url=address), folder, command)
+        again = start(replace(door, url=address), folder, command)
     assert again.returncode == 0, again.stdout + again.stderr
     assert "Going on after 2 files." in again.stdout
 

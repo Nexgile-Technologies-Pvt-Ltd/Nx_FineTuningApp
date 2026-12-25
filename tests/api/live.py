@@ -17,12 +17,14 @@ import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
+import httpx
 import nx_engine
 import nx_engine.fakes.catalogue
 import nx_engine.fakes.compute
@@ -62,7 +64,7 @@ from nx_engine.fakes.serving import FakeServing
 from nx_engine.modules.evaluation.service import EvaluationService
 
 #: The parts that the examples use, and that may still be switched off in the app.
-PARTS = frozenset({"projects", "datasets", "training", "evaluation", "registry", "fit"})
+PARTS = frozenset({"api", "projects", "datasets", "training", "evaluation", "registry", "fit"})
 #: Played by stand-ins, also when the real part is switched on.
 PLAYED = frozenset({"catalogue", "compute", "llm", "serving"})
 
@@ -158,6 +160,20 @@ def catalogue_with_files(folder: Path) -> FakeCatalogue:
 class Engine:
     url: str
     token: str
+
+
+def door_for_scripts(engine: Engine, *, ends_in_days: float = 1) -> Engine:
+    """Turn the API for scripts on, and make a key, as a person does on the screen."""
+    app = httpx.Client(headers={"Authorization": f"Bearer {engine.token}"}, base_url=engine.url)
+    with app, socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        turned = app.put("/api/v1/api/access", json={"on": True, "port": port}).json()
+        assert turned["state"] == "running", turned
+        ends_at = (datetime.now(UTC) + timedelta(days=ends_in_days)).isoformat()
+        made = app.post("/api/v1/api/keys", json={"name": "SAMPLE script", "ends_at": ends_at})
+        return Engine(turned["address"], made.json()["key"])
 
 
 @contextmanager
