@@ -17,3 +17,9 @@ Each file has the form in which one tool writes its traces, by the documentation
 | `opentelemetry-unknown-version.jsonl` | Conventions "1.99.0", which do not exist. The app has to refuse this file and name the version | made up |
 
 In every file, one person did not agree to storing, one request has no answer, and one answer is a call of a tool, where the form has a place for that.
+
+## `failure-themes.jsonl`
+
+321 questions to four agents (an insurance, the staff office of a company, a telephone company and a shop), all written for this file. Each line has the theme that was planted in it, or `null` when the question belongs to none.
+
+`vector` is what the embedding model of the app, [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) (Apache-2.0), makes of the question: the first 256 of its 1,024 numbers, as whole numbers from -127 to 127, base64. They were made on 25 December 2026 with transformers 5 on a processor, with the last token as the model card says. So the tests need no model.

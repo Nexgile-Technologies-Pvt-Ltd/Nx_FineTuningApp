@@ -174,7 +174,7 @@ it('names the measure, explains it and shows how many rows it comes from', async
   expect(await shown.findByRole('columnheader', { name: "Krippendorff's alpha" })).toBeDefined();
   const row = within(shown.getByRole('row', { name: /Hail/ }));
   expect(row.getByText('0.84')).toBeDefined();
-  expect(row.getByText(/Before: 0.41/)).toBeDefined();
+  expect(row.getByText(/With earlier rubrics: 0.41/)).toBeDefined();
   expect(row.getByText(/30 rows of 30/)).toBeDefined();
   expect(row.getByText('28 of 30')).toBeDefined();
   expect(row.getByText('Enough agreement')).toBeDefined();
@@ -286,7 +286,7 @@ it('lets an expert judge with keys, and shows no other answer', async () => {
   );
   open(`/datasets/versions/${ID}/shared-review`);
   const region = await screen.findByRole('region', { name: 'Row to judge' });
-  expect(document.activeElement).toBe(region);
+  await waitFor(() => expect(document.activeElement).toBe(region));
   expect(screen.getByText('Row 1 of 2')).toBeDefined();
   expect(screen.queryByText('What the experts said')).toBeNull();
   expect(screen.queryByRole('button', { name: /^Edit/ })).toBeNull();

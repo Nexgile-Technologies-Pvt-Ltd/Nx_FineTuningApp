@@ -8,8 +8,9 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select
 
+from nx_engine.contracts.registry import Gates
 from nx_engine.contracts.router import DecisionFilter
-from nx_engine.contracts.security import AuditCategory, DataKind, StoredItem
+from nx_engine.contracts.security import AuditCategory, DataKind, Security, StoredItem
 from nx_engine.core import registry as modules
 from nx_engine.modules.router import service as router_service
 from nx_engine.modules.router.models import (
@@ -157,6 +158,7 @@ def test_a_legal_hold_stops_the_sums_of_one_project_only(world: World) -> None:
 
 def test_the_app_knows_the_keeper(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(router_service, "current", lambda: world.router)
-    monkeypatch.setattr(modules, "get", lambda contract: world.security)
+    found: dict[type, object] = {Security: world.security, Gates: world.gates}
+    monkeypatch.setattr(modules, "get", lambda contract: found[contract])
     router_service.start()
     assert world.security.retention.keepers == {"router": world.router.log_keeper}

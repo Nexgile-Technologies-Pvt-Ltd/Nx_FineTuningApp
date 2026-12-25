@@ -14,7 +14,7 @@ import {
   toProblem,
   useRequest,
 } from '@nexgile/ui';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { useRights } from '../../app/rights';
@@ -22,8 +22,7 @@ import { loadRewrite, type Rewrite, stopRewrite } from './answers';
 import { useModelName } from './models';
 import { NotWrittenList, RunLabel, writtenInWords } from './opinionWords';
 import { address, NoProject, projectOf } from './project';
-
-const EVERY_MS = 1000;
+import { useReloadWhile } from './useReloadWhile';
 
 /** A teacher that writes better answers: how far it is, and what came of it. */
 export function RewriteScreen(props: ScreenProps) {
@@ -32,11 +31,7 @@ export function RewriteScreen(props: ScreenProps) {
   const state = useRequest((signal) => loadRewrite(rewriteId, signal), [rewriteId]);
   const isRunning = state.status === 'ready' && state.data.state === 'running';
   const { reload } = state;
-  useEffect(() => {
-    if (!isRunning) return undefined;
-    const timer = setInterval(reload, EVERY_MS);
-    return () => clearInterval(timer);
-  }, [isRunning, reload]);
+  useReloadWhile(isRunning, reload);
   if (!projectId) return <NoProject />;
   return (
     <div className="nx-stack">

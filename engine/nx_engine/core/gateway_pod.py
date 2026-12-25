@@ -16,6 +16,7 @@ It starts `nx_gateway` as the desktop app does, starts it again when it crashes,
 | `NX_DATA_DIR` | a folder for the last settings and the log. It may be empty at each start |
 | `NX_GATEWAY_ENGINE` | the name of the engine in the cluster, for its model servers |
 | `NX_CA_FILE` | more certificates to trust (PEM), for models with a certificate of the company |
+| `NX_TLS_DIR` | a folder with `tls.crt` and `tls.key`, so that agents call the pod with HTTPS. Empty: without |
 | `NX_GATEWAY_DRAIN_SECONDS` | how long an answer may still take when the pod stops, 300 if empty |
 """
 
@@ -38,7 +39,7 @@ from typing import Any
 from . import pipes
 from .errors import InvalidError
 from .gateways import CONTROL_PORT, MODEL_PORT
-from .server_settings import trust_more
+from .server_settings import SettingsMissingError, certificate_in, trust_more
 
 log = logging.getLogger(__name__)
 gateway_log = logging.getLogger("nx_gateway")
@@ -63,6 +64,8 @@ class PodSettings:
     drain_seconds: float = 300.0
     quiet_seconds: float = QUIET_SECONDS
     address: str = pipes.EVERYWHERE
+    certificate: Path | None = None
+    """The folder with the certificate for the port that agents call."""
 
 
 def read(environment: Mapping[str, str]) -> PodSettings:
@@ -78,11 +81,16 @@ def read(environment: Mapping[str, str]) -> PodSettings:
     data = Path(environment.get("NX_DATA_DIR") or "/data")
     if ca_file := environment.get("NX_CA_FILE"):
         trust_more(Path(ca_file), data)
+    problems: list[str] = []
+    certificate = certificate_in(environment.get("NX_TLS_DIR", ""), problems)
+    if problems:
+        raise SettingsMissingError(problems)
     return PodSettings(
         key=key,
         folder=data / "gateway",
         engine=engine,
         drain_seconds=float(environment.get("NX_GATEWAY_DRAIN_SECONDS") or 300),
+        certificate=certificate,
     )
 
 
@@ -159,6 +167,8 @@ class GatewayPod:
         assert process.stderr
         self._listening = asyncio.create_task(_pass_on_log(process.stderr))
         first = {"token": self._settings.key.token, "folder": str(folder)}
+        if self._settings.certificate:
+            first["certificate"] = str(self._settings.certificate)
         try:
             process.stdin.write(json.dumps(first).encode() + b"\n")
             process.stdin.close()

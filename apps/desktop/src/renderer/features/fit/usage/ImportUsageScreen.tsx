@@ -18,7 +18,7 @@ import { engine } from '../../../app/engine';
 import type { ScreenProps } from '../../../app/feature';
 import { linkTo, NoProject } from '../project';
 import { CheckFile } from './CheckFile';
-import { ENDINGS, openFile, systemChooser } from './files';
+import { ENDINGS, openFile, systemChooser } from './openFile';
 import { ReportView } from './ReportView';
 import { type UsageFile, type UsageImport, whole } from './text';
 

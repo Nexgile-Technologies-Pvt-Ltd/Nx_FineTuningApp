@@ -44,7 +44,7 @@ DOOR = b"lo:1"
 
 def ioctl(request: int, device: bytes, value: bytes) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as any_socket:
-        fcntl.ioctl(any_socket, request, struct.pack("16s24s", device, value))
+        fcntl.ioctl(any_socket, request, struct.pack("16s24s", device, value))  # type: ignore[attr-defined]  # This program runs only on Linux.
 
 
 def _address(text: str) -> bytes:

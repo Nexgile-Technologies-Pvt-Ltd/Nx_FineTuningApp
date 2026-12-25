@@ -32,6 +32,7 @@ const columns: ReadonlyArray<Column<Run>> = [
       <>
         {run.teacher_name}
         {run.method === 'on_policy' && <div className="nx-hint">Scores the student’s answers</div>}
+        {run.repairs_run_id !== null && <div className="nx-hint">Wins back general skills</div>}
       </>
     ),
     minWidth: 10,

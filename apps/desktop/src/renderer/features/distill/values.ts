@@ -3,7 +3,7 @@
  * the run file, for the screen and for every other program, so that both get the same file.
  */
 import { type FormErrors, parseNumber } from '@nexgile/ui';
-import type { Choices, ModelOption, Options, PromptSet } from './data';
+import type { Choices, ModelOption, Options, PromptSet, RepairOffer } from './data';
 
 export type Bits = '16' | '8' | '4';
 export type Method = NonNullable<Choices['method']>;
@@ -13,7 +13,10 @@ export interface Values {
   name: string;
   /** The student learns from texts of the teacher, or from its scores for the student's own. */
   method: Method;
+  /** It takes every prompt whose category has no teacher of its own. */
   teacher: string;
+  /** The teacher of a category, by its name. Empty means `teacher`. */
+  category_teachers: Readonly<Record<string, string>>;
   student: string;
   prompts: string;
   budget: string;
@@ -40,6 +43,8 @@ export interface Values {
   longer_than_experts: string;
   /** What the student is compared with: `SUGGESTED`, `NO_ORDINARY`, or a dataset version. */
   ordinary: string;
+  /** At the end, what the student forgot besides its task. */
+  general_skills: boolean;
   target: string;
   bits: Bits;
   rank: string;
@@ -73,6 +78,7 @@ export function startValues(options: Options): Values {
     name: 'Distillation',
     method: 'written_answers',
     teacher: teacher && teacher.blocked_reason === null ? teacher.id : '',
+    category_teachers: {},
     student: (free.find((it) => it.files_here) ?? free[0])?.id ?? '',
     prompts: options.prompt_sets[0]?.id ?? '',
     budget: '',
@@ -92,6 +98,7 @@ export function startValues(options: Options): Values {
     judge: '',
     longer_than_experts: text(defaults.longer_than_experts),
     ordinary: SUGGESTED,
+    general_skills: true,
     target: options.targets[0]?.id ?? 'local',
     bits: text(defaults.precision.weights_bits ?? 16) as Bits,
     rank: text(defaults.adapter.rank ?? 16),
@@ -99,6 +106,23 @@ export function startValues(options: Options): Values {
     learning_rate: text(defaults.settings.learning_rate ?? 0.0002),
     max_length: text(defaults.settings.max_length ?? 2048),
     seed: text(defaults.seed),
+  };
+}
+
+/** What the form for a repair begins with. The model from before any tuning teaches general
+ * prompts, and the student sees the rows of its task again. */
+export function repairValues(options: Options, offer: RepairOffer): Values {
+  return {
+    ...startValues(options),
+    name: `Repair of ${offer.first_name}`.slice(0, 100),
+    teacher: offer.teacher_id,
+    student: offer.teacher_id,
+    prompts: options.prompt_sets.find((it) => it.source === 'general')?.id ?? '',
+    experts: offer.expert_version_id ?? '',
+    every_expert_row: true,
+    longer_than_experts: '',
+    ordinary: NO_ORDINARY,
+    epochs: text(offer.epochs),
   };
 }
 
@@ -119,7 +143,23 @@ const NUMBERS = {
 const ABOUT_WRITTEN_ANSWERS: ReadonlySet<keyof Values> = new Set(['answers', 'expert_weight']);
 
 /** A hosted service writes texts, and gives no scores for the text of another model. */
-export const canScore = (model: ModelOption) => model.kind === 'open_weights';
+export const canScore = (model: ModelOption) => model.kind !== 'hosted';
+
+/** Each training has four stages at most, and with scores every teacher needs its own. */
+export const MOST_THAT_SCORE = 4;
+
+/** One line for each teacher that has categories of its own in this set of prompts. */
+export function teacherLines(
+  values: Pick<Values, 'teacher' | 'category_teachers'>,
+  set: PromptSet | undefined,
+): NonNullable<Choices['teachers']> {
+  const lines = new Map<string, string[]>();
+  for (const { name } of set?.categories ?? []) {
+    const id = values.category_teachers[name];
+    if (id && id !== values.teacher) lines.set(id, [...(lines.get(id) ?? []), name]);
+  }
+  return [...lines].map(([teacher_id, categories]) => ({ teacher_id, categories }));
+}
 
 /** Also takes 2e-4, as people write a learning rate. */
 export function toNumber(value: string): number | null {
@@ -143,6 +183,8 @@ export function problemsOf(values: Values, sets: readonly PromptSet[]): FormErro
   if (!values.student) problems.student = 'Choose the model that learns.';
   const set = sets.find((it) => it.id === values.prompts);
   if (!set) problems.prompts = 'Add prompts, or choose a set that is here.';
+  if (scores && teacherLines(values, set).length >= MOST_THAT_SCORE)
+    problems.category_teachers = `At most ${MOST_THAT_SCORE} teachers can score in one distillation.`;
   if (toAmount(values.budget) === null)
     problems.budget = 'Enter the most that this may cost, such as 25.00.';
   if (!/^[A-Z]{3}$/.test(values.currency.trim()))
@@ -188,18 +230,20 @@ export function toChoices(
   values: Values,
   answers: Answers,
   options: Options,
-  place: { projectId: string; lineId: string },
+  place: { projectId: string; lineId: string; set: PromptSet | undefined; repairs?: string },
 ): Choices {
   const { defaults } = options;
   const number = (value: string) => toNumber(value) ?? 0;
   const scores = values.method === 'on_policy';
   // What the form has from the other method does not count, and is not sent.
   const experts = scores ? '' : values.experts;
+  const teachers = place.repairs === undefined ? teacherLines(values, place.set) : [];
   return {
     project_id: place.projectId,
     line_id: place.lineId,
     name: values.name.trim(),
     teacher_id: values.teacher,
+    teachers: teachers.length > 0 ? teachers : null,
     student_id: values.student,
     prompt_set_id: values.prompts,
     method: values.method,
@@ -228,6 +272,8 @@ export function toChoices(
     ordinary_version_id: [SUGGESTED, NO_ORDINARY].includes(values.ordinary)
       ? null
       : values.ordinary,
+    test_general_skills: values.general_skills,
+    ...(place.repairs !== undefined && { repairs_run_id: place.repairs }),
     // The scale of the adapter stays the same when the rank changes.
     adapter: {
       ...defaults.adapter,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from nx_engine.contracts.datasets import Datasets, RowKind, Split
@@ -22,6 +22,9 @@ from nx_engine.contracts.training import (
     RunSpec,
     Stage,
     StageInputs,
+    ToolSet,
+    ToolsFile,
+    ToolsRef,
     TrainingError,
     dump_run_file,
     write_atomic,
@@ -104,6 +107,19 @@ def _write_rows(folder: RunFolder, name: str, rows: Iterable[dict[str, Any]]) ->
     )
 
 
+def _write_tools(folder: RunFolder, number: int, tool_set: ToolSet) -> ToolsFile:
+    path = folder.data / f"stage-{number}" / "tools.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = tool_set.text().encode("utf-8")
+    path.write_bytes(text)
+    return ToolsFile(
+        path=path.relative_to(folder.path).as_posix(),
+        sha256=f"sha256:{hashlib.sha256(text).hexdigest()}",
+        tools=len(tool_set.tools),
+        answers=tool_set.answer_count,
+    )
+
+
 def prepare_run_folder(
     folder: RunFolder,
     spec: RunSpec,
@@ -115,8 +131,10 @@ def prepare_run_folder(
     start_checkpoint: str | None = None,
     base_weights_digest: str | None = None,
     max_seconds: float | None = None,
+    tools: Callable[[ToolsRef], ToolSet] | None = None,
 ) -> RunInputs:
-    """Check the datasets, then write the rows, `run.yaml` and `inputs.json`.
+    """Check the datasets, then write the rows, the simulated tools that `tools` gives for a
+    stage, `run.yaml` and `inputs.json`.
 
     `inputs.json` comes last. A folder without it is not ready, so a crash in between can
     never start a run with half of the rows.
@@ -142,7 +160,16 @@ def prepare_run_folder(
                 next_step="Choose a dataset version with training rows.",
             )
         validation = _write_rows(folder, f"stage-{number}/validation.jsonl", rows(Split.VALIDATION))
-        stages.append(StageInputs(train=train, validation=validation))
+        tools_file = None
+        if stage.tools is not None:
+            if tools is None:
+                raise TrainingError(
+                    f"Stage {number + 1} needs simulated tools, and none could be read.",
+                    code="training.tools_not_found",
+                    next_step="Choose the tools again, then start the run.",
+                )
+            tools_file = _write_tools(folder, number, tools(stage.tools))
+        stages.append(StageInputs(train=train, validation=validation, tools=tools_file))
     inputs = RunInputs(
         run_id=folder.path.name,
         run_file_digest=spec.digest,

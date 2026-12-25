@@ -28,6 +28,7 @@ from nx_engine.contracts.training import Training
 from nx_engine.core.ids import new_id
 from nx_engine.modules.monitoring.alerts import Alerts, Problem
 from nx_engine.modules.monitoring.eraser import Eraser
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import MAX_NAMES, SpellingKind
 from nx_engine.modules.monitoring.ports import one_line
@@ -502,7 +503,7 @@ class Removals:
             else:
                 self._make_plan(row)
         except Exception as error:
-            detail = getattr(error, "detail", None)
+            detail = detail_of(error)
             if detail is None:
                 _log.exception("The search of the removal %s failed", removal_id)
             with self._session() as session:
@@ -526,6 +527,8 @@ class Removals:
                 row.suggested = [SPELLING.dump_python(it, mode="json") for it in found]
                 row.state = RemovalState.TO_CONFIRM
             else:
+                notes = self._work.not_searched()
+                row.notes = [NOTE.dump_python(it, mode="json") for it in notes]
                 self._finish(
                     session, row, THE_APP, "The app found these names nowhere in the project."
                 )

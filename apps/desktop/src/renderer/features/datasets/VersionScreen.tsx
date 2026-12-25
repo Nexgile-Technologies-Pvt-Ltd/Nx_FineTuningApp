@@ -11,6 +11,7 @@ import {
   Load,
   Notice,
   PageHeader,
+  plural,
   Tabs,
   useRequest,
 } from '@nexgile/ui';
@@ -88,6 +89,7 @@ function Details(props: {
   const [rejected, setRejected] = useState(false);
   const [asking, setAsking] = useState<'freeze' | 'delete' | null>(null);
   const [twin, setTwin] = useState<Version | null>(null);
+  const [forTesting, setForTesting] = useState(0);
   const draftAction = useAction();
   const path = { params: { path: { version_id: version.id } } };
   const [blocker] = blockers;
@@ -162,6 +164,20 @@ function Details(props: {
           : 'This version is frozen. It never changes, so a model can always be traced back to it.'}
       </PageHeader>
       {draftAction.problem && <ErrorState problem={draftAction.problem} compact />}
+      {forTesting > 0 && (
+        <Notice
+          tone="warn"
+          title={`${plural(forTesting, 'row was', 'rows were')} left out, because the conversation is for testing`}
+          action={
+            <Button size="small" onClick={showRejected}>
+              Show the rows left out
+            </Button>
+          }
+        >
+          They ask nearly the same as conversations of an agent that will test the model. Each one
+          is used once.
+        </Notice>
+      )}
       {twin && (
         <Notice
           tone="info"
@@ -257,6 +273,7 @@ function Details(props: {
             engine.POST('/api/v1/datasets/versions/{version_id}/freeze', path),
           );
           setTwin(result.already_there ? result.version : null);
+          setForTesting(result.left_out_for_testing);
           reload();
         }}
       >

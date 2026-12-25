@@ -11,7 +11,13 @@ import pytest
 from nx_engine.contracts import datasets as data
 from nx_engine.contracts.datasets import AudienceCheck, AudienceGap, Party, PartyKind
 from nx_engine.contracts.evaluation import GateStatus
-from nx_engine.contracts.registry import DatasetRef, GateEvidence, Version, VersionStatus
+from nx_engine.contracts.registry import (
+    DatasetRef,
+    GateEvidence,
+    TeacherRef,
+    Version,
+    VersionStatus,
+)
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_digest, sample_new_version
 
@@ -107,6 +113,24 @@ def test_every_dataset_counts_also_the_ones_of_the_version_before(
     assert documents.asked == [(it, SAMPLE_LINE_ID) for it in ("d2", "d3", "d1")]
     documents.gaps = {"d2": [gap(GROUP)], "d3": [gap(GROUP)]}
     assert len(world.service.check_audience(second.id).reasons) == 1, "the same sentence once"
+
+
+def test_what_a_teacher_of_our_own_learned_counts_too(world: World, documents: Documents) -> None:
+    oldest = add(world, "run-1", "d1")
+    teacher = add(world, "run-2", "d2", parent=oldest.id)
+    provider = TeacherRef(model_id="sample/large", name="A model of a provider")
+    ours = TeacherRef(model_id=teacher.id, name="Our own teacher")
+    student = world.service.register(
+        replace(
+            sample_new_version("run-3"),
+            datasets=(DatasetRef(dataset_version_id="d3", digest=sample_digest("d3")),),
+            teachers=(provider, ours),
+        )
+    )
+    documents.gaps["d1"] = [gap(GROUP)]
+    assert not world.service.check_audience(student.id).allowed
+    assert documents.asked == [(it, SAMPLE_LINE_ID) for it in ("d3", "d2", "d1")]
+    assert shown(world, student)["/datasets/versions/d1"].is_ok is False
 
 
 def test_what_a_person_allowed_is_shown_before_the_release(

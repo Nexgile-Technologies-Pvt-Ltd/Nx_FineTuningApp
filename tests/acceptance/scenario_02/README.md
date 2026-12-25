@@ -17,7 +17,7 @@ uv run python tests/acceptance/scenario_02/prepare.py <folder>
 Then run the scenario. It takes about 25 minutes on a processor with 4 cores. The model server alone uses 9 GB of memory:
 
 ```
-NX_OFFLINE_FILES=<folder> uv run python tests/acceptance/run.py 2 --enable datasets
+NX_OFFLINE_FILES=<folder> uv run python tests/acceptance/run.py 2
 ```
 
 Without `NX_OFFLINE_FILES`, the path says “not run”, and the rest takes about 5 minutes. On Linux the test takes the network away from the app only.

@@ -16,6 +16,7 @@ import {
 } from '@nexgile/ui';
 import { type ChartSource, defineChart } from '@nexgile/ui/charts';
 import { engine } from '../../app/engine';
+import { Conversation, SimulatedNotice } from './agents';
 import type { StageOfRun } from './charts';
 import type { GraderCheckEvent, RewardEvent, RewardSample, StageValues } from './data';
 
@@ -208,6 +209,7 @@ function RewardRows({ values, step }: { values: StageValues; step: number }) {
 
 /** Never colour alone: the word says it. */
 export function verdict(sample: RewardSample): string {
+  if (sample.unfinished) return 'Still calling tools after the last turn, no reward';
   if (sample.cut) return 'Cut, no reward';
   if (sample.repeats) return 'Repeats itself, no reward';
   if (sample.passed === null) return 'Undecided, no reward';
@@ -267,14 +269,29 @@ export function SampleAnswers({ runId, refreshKey }: { runId: string; refreshKey
           </EmptyState>
         }
       >
-        {(found) => (
-          <DataTable
-            label="Answers of the model, newest first"
-            columns={sampleColumns}
-            rows={found.toReversed()}
-            rowId={(it) => `${it.stage}-${it.step}-${it.answer.slice(0, 40)}-${it.passed}`}
-          />
-        )}
+        {(found) =>
+          // Older runs and runs without tools have no conversations.
+          found.some((it) => it.conversation?.length) ? (
+            <div className="nx-stack">
+              <SimulatedNotice />
+              {found.toReversed().map((it, at) => (
+                // Two answers of one step can be the same, so the place names them too.
+                <Conversation
+                  key={`${it.stage}-${it.step}-${at}`}
+                  sample={it}
+                  verdict={verdict(it)}
+                />
+              ))}
+            </div>
+          ) : (
+            <DataTable
+              label="Answers of the model, newest first"
+              columns={sampleColumns}
+              rows={found.toReversed()}
+              rowId={(it) => `${it.stage}-${it.step}-${it.answer.slice(0, 40)}-${it.passed}`}
+            />
+          )
+        }
       </Load>
     </Card>
   );

@@ -387,6 +387,29 @@ def test_only_reinforcement_may_have_graders() -> None:
     assert "only for the method 'grpo'" in problems(sft)["stages[0]"]
 
 
+# Tool-using agents (#131)
+
+TOOLS = {"tool_set_id": "sample-tools", "digest": "sha256:" + "2" * 64}
+
+
+def test_an_agent_names_its_simulated_tools_and_a_turn_limit() -> None:
+    data = with_stage("grpo", {})
+    data["stages"][0]["tools"] = TOOLS  # type: ignore[index]
+    spec = parse_run_spec(data)
+    tools = spec.stages[0].tools
+    assert tools is not None and tools.max_turns == 6
+    assert load_run_file(dump_run_file(spec)) == spec
+    assert "tools" not in dump_run_file(parse_run_spec(choices())), "old files keep their digest"
+    data["stages"][0]["tools"] = TOOLS | {"max_turns": 0}  # type: ignore[index]
+    assert "greater than or equal to 1" in problems(data)["stages[0].tools.max_turns"]
+
+
+def test_only_reinforcement_may_have_tools() -> None:
+    sft = with_stage("sft", {})
+    sft["stages"][0]["tools"] = TOOLS  # type: ignore[index]
+    assert "tools is only for the method 'grpo'" in problems(sft)["stages[0]"]
+
+
 def test_the_answers_to_one_question_fit_into_one_step() -> None:
     data = with_stage("grpo", {"batch_size": 2, "gradient_accumulation": 3})
     assert "multiple of reinforcement.answers_per_question (8)" in problems(data)["stages[0]"]

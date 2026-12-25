@@ -82,6 +82,8 @@ class LeftOutReason(StrEnum):
     """Another row asks and answers the same (DAT-6)."""
     CONTRADICTS = "contradicts"
     """A person decided that another answer is the right one (DAT-6)."""
+    FOR_TESTING = "for_testing"
+    """It asks nearly the same as a conversation of an agent that is for testing (TRC-6)."""
 
 
 def count_up(session: Session, name: str, by: int = 1) -> int:
@@ -191,6 +193,7 @@ def write_rows(
                 "previous_rev": None if previous is None else previous[index],
                 "import_key": import_key,
                 "created_at": now,
+                "trace_id": row.trace_id,
             }
         )
         links.extend(
@@ -350,6 +353,7 @@ def member_query() -> Select[*tuple[Any, ...]]:
         r.written_at,
         r.previous_rev,
         r.import_key,
+        r.trace_id,
     ).join(r, r.rev == m.rev)
 
 
@@ -436,6 +440,7 @@ def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:
             review=ReviewState(f.review),
             content_digest=f.digest,
             preference=preference(f.rev) if f.kind == RowKind.PREFERENCE else None,
+            trace_id=f.trace_id,
         )
         for f in found
     ]

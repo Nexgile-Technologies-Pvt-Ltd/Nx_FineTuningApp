@@ -14,10 +14,10 @@ from nx_engine.modules.traces.rewriting import (
     LONGEST_WISHES,
     MOST_TRACES,
     RewriteOutcome,
-    RewriteState,
     RewriteWish,
 )
 from nx_engine.modules.traces.samples import picked_of
+from nx_engine.modules.traces.work import TraceWorkState
 
 router = APIRouter()
 
@@ -25,11 +25,13 @@ _Model = Annotated[str, Limits(min_length=1, max_length=300)]
 
 
 class NewAnswerRewrite(ContractModel):
-    """Which requests a teacher writes better answers to: some by their ID, or all of a sample."""
+    """Which requests a teacher writes better answers to: some by their ID, or all of a sample or
+    of a theme. Of a very large theme, those that stand best for it."""
 
     project_id: Id
     trace_ids: list[Id] = Limits(default_factory=list, max_length=MOST_TRACES)
     sample_id: Id | None = None
+    theme_id: Id | None = None
     teacher_id: _Model
     """The ID of a model in the catalogue."""
     judge_id: _Model | None = None
@@ -46,7 +48,7 @@ class AnswerRewrite(ContractModel):
     teacher_id: str
     judge_id: str | None
     wishes: str
-    state: RewriteState
+    state: TraceWorkState
     problem: str | None
     next_step: str | None
     done: int
@@ -73,6 +75,8 @@ def start_rewrite(body: NewAnswerRewrite) -> AnswerRewrite:
     trace_ids = list(body.trace_ids)
     if body.sample_id is not None:
         trace_ids += [trace_id for _, trace_id in picked_of(here.samples.row(body.sample_id))]
+    if body.theme_id is not None:
+        trace_ids += here.themes.trace_ids(body.theme_id, MOST_TRACES - len(trace_ids))
     wish = RewriteWish(teacher_id=body.teacher_id, judge_id=body.judge_id, wishes=body.wishes)
     return _rewrite(here.rewriting.start(body.project_id, trace_ids, wish))
 
@@ -107,7 +111,7 @@ def _rewrite(row: RewriteRow) -> AnswerRewrite:
         teacher_id=row.teacher_id,
         judge_id=row.judge_id,
         wishes=row.wishes,
-        state=RewriteState(row.state),
+        state=TraceWorkState(row.state),
         problem=row.problem,
         next_step=row.next_step,
         done=row.done,

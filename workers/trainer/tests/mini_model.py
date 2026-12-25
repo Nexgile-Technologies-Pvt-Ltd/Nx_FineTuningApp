@@ -14,20 +14,30 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from nx_trainer.environment import SETTINGS
-from nx_trainer.testing import make_tokenizer
+from nx_trainer.testing import TEMPLATE, make_tokenizer
 
 
 def build(
-    folder: Path, texts: Sequence[str], *, width: int = 64, vocabulary: int = 400, seed: int = 0
+    folder: Path,
+    texts: Sequence[str],
+    *,
+    width: int = 64,
+    vocabulary: int = 400,
+    seed: int = 0,
+    template: str = TEMPLATE,
+    response_template: dict[str, Any] | None = None,
 ) -> None:
     """Writes the model with a chat template. The tokenizer learns its words from `texts`."""
     os.environ.update(SETTINGS)  # the libraries read these when they are imported
     import torch
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
-    fast = make_tokenizer(texts, vocabulary)
+    fast = make_tokenizer(texts, vocabulary, template)
+    if response_template is not None:
+        fast.response_template = response_template  # saved with the tokenizer
     fast.save_pretrained(folder)
     torch.manual_seed(seed)
     model = Qwen2ForCausalLM(

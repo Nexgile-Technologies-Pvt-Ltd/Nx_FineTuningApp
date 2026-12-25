@@ -253,7 +253,11 @@ class FakeCatalogue:
             raise UnknownModelError(model_id) from None
 
     def list_models(self, *, project_id: str | None = None) -> tuple[ModelEntry, ...]:
-        return tuple(self.models[key] for key in sorted(self.models) if key not in self._blocked)
+        return tuple(
+            self.models[key]
+            for key in sorted(self.models)
+            if key not in self._blocked and self.models[key].kind is not ModelKind.TUNED
+        )
 
     def default_teacher(
         self, *, project_id: str | None = None, line_id: str | None = None
@@ -301,6 +305,7 @@ class FakeCatalogue:
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        route_id: str | None = None,
         only_look: bool = False,
     ) -> LicenceDecision:
         decision = self._decide(model_id, Purpose(purpose), line_id)

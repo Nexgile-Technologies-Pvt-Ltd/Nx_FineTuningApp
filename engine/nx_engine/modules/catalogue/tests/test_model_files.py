@@ -24,12 +24,12 @@ from nx_engine.contracts.catalogue import (
 from nx_engine.contracts.desktop import Desktop, ManagedSettings, SetByOrganisationError
 from nx_engine.contracts.registry import weights_digest
 from nx_engine.contracts.training import Commit
-from nx_engine.core import disks, registry
+from nx_engine.core import disks, events, registry
 from nx_engine.core.jobs import JobState
 from nx_engine.fakes.desktop import FakeDesktop
 from nx_engine.modules.catalogue.records import RuleEffect, RuleField, Scope
 from nx_engine.modules.catalogue.weights import addresses, loading, loads, service
-from nx_engine.modules.catalogue.weights.loads import LoadKind
+from nx_engine.modules.catalogue.weights.loads import Load, LoadKind
 from nx_engine.modules.catalogue.weights.problems import (
     AccessNeededError,
     AddressError,
@@ -172,6 +172,25 @@ def test_a_download_goes_on_after_a_break_at_95_percent(world: FilesWorld) -> No
     asked = [request.range for request in world.hub.asked_for("model.safetensors")]
     assert asked == [None, f"bytes={stop}-"]
     assert (world.catalogue.local_files(entry.id).folder / "model.safetensors").read_bytes() == BIG
+
+
+def test_while_the_connection_is_away_nothing_says_how_long_it_takes(
+    world: FilesWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = world.expect(sample_model(model__safetensors=BIG))
+    world.hub.break_at["model.safetensors"] = [500_000]
+    seen: list[Load] = []
+    world.files.loads.wait = lambda seconds: seen.extend(world.files.loads.open())
+    told: list[tuple[str, dict[str, str]]] = []
+    monkeypatch.setattr(events, "publish", lambda topic, data: told.append((topic, data)))
+    load = world.done(world.download(entry))
+    world.files.remove(entry)
+    (away,) = seen
+    assert away.is_cut_off
+    assert (away.bytes_per_second, away.seconds_left) == (None, None)
+    assert not load.is_cut_off
+    news = ("catalogue.models_changed", {"model_id": entry.id})
+    assert told == [news, news], "one when it came, one when it went"
 
 
 def test_a_download_that_gave_up_goes_on_later(world: FilesWorld) -> None:

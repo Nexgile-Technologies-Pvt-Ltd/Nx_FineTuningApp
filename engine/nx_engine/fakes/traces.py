@@ -35,6 +35,7 @@ from nx_engine.contracts.traces import (
     PartKind,
     TraceCounts,
     TraceFilter,
+    TraceGrade,
     TraceMessage,
     TraceNotFoundError,
     TracePage,
@@ -150,6 +151,8 @@ class FakeTraces:
         self.deliveries: list[Delivery] = []
         self.uses: dict[str, str] = {}
         """What the conversations were used for, in the words of ``used_by``."""
+        self.grades: dict[str, TraceGrade] = {}
+        """What graders said, by the ID of the trace."""
         self._sides: dict[str, CaseSide] = {}
         """By what a conversation begins with, so that a copy has the same side."""
 
@@ -220,6 +223,10 @@ class FakeTraces:
             if said
         }
         return {place: frozenset({side}) for place, side in found.items() if side is not None}
+
+    def note_grade(self, trace_id: str, grade: TraceGrade) -> None:
+        if trace_id in self._traces:
+            self.grades[trace_id] = grade
 
     def _with_side(self, trace: AgentTrace) -> AgentTrace:
         return replace(trace, side=self._sides.get(self._beginning(trace), CaseSide.FREE))

@@ -59,12 +59,17 @@ class Work:
         self.received = 0
         """Bytes that came from the source this time. The rest was on the disk already."""
 
+        self.is_cut_off = False
+        """The connection broke, and nothing has come since then. The app tries again by itself."""
+
         self._lock = threading.Lock()
 
     def add(self, size: int, *, received: bool = True) -> None:
         with self._lock:
             self.done += size
             self.received += size if received else 0
+            if received:
+                self.is_cut_off = False
 
     def go_on(self) -> None:
         if self.stop.is_set():
@@ -187,6 +192,7 @@ class Loading:
                     f"The download of “{file.name}” stopped: {reason.rstrip('.')}.",
                     next_step="Continue it later. It goes on where it stopped.",
                 )
+            self.work.is_cut_off = True
             (self.wait or self.work.pause)(max(pause or 0, PAUSES[failures - 1]))
         if not partial.exists():  # an empty file
             partial.touch()

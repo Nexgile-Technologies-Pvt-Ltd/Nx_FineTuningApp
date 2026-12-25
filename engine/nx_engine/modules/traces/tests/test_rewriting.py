@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -28,7 +29,6 @@ from nx_engine.modules.traces.models import RewriteRow
 from nx_engine.modules.traces.rewriting import (
     ModelNotAllowedError,
     RewriteNotPossibleError,
-    RewriteState,
     RewriteWish,
 )
 from nx_engine.modules.traces.tests.contract_checks import (
@@ -42,6 +42,7 @@ from nx_engine.modules.traces.tests.contract_checks import (
 )
 from nx_engine.modules.traces.tests.standins import World
 from nx_engine.modules.traces.to_dataset import DatasetWish
+from nx_engine.modules.traces.work import TraceWorkState
 
 FIRST = "The claim form and photos."
 NEW = "The claim form, photos and the bill."
@@ -105,7 +106,7 @@ def test_a_model_that_is_refused_in_between_stops(world: World) -> None:
     world.work()
     row = world.traces.rewriting.row(row.id)
     assert (row.state, row.problem, row.done) == (
-        RewriteState.FAILED,
+        TraceWorkState.FAILED,
         "The company does not want it any more.",
         0,
     )
@@ -126,9 +127,9 @@ def test_a_person_decides_about_the_model_first(world: World) -> None:
         f"Let {OPEN_TEACHER_ID} write training data",
         f"Let {OPEN_STUDENT_ID} judge training data",
     }
-    assert run(world, trace_id, wish=JUDGED).state == RewriteState.DONE
+    assert run(world, trace_id, wish=JUDGED).state == TraceWorkState.DONE
     second = store(world, "Another question", 1)
-    assert run(world, second, wish=JUDGED).state == RewriteState.DONE, "one yes is enough"
+    assert run(world, second, wish=JUDGED).state == TraceWorkState.DONE, "one yes is enough"
 
 
 def test_what_nobody_can_start(world: World) -> None:
@@ -151,7 +152,7 @@ def test_what_nobody_can_start(world: World) -> None:
 def test_the_new_answer_waits_beside_the_first_one(world: World) -> None:
     trace_id = store(world)
     row = run(world, trace_id, wish=JUDGED)
-    assert (row.state, row.done) == (RewriteState.DONE, 1)
+    assert (row.state, row.done) == (TraceWorkState.DONE, 1)
     assert row.counts == {"written": 1}
     assert row.cost_micros is not None
     assert row.cost_micros > 0
@@ -240,7 +241,7 @@ def test_what_a_teacher_does_not_get(world: World) -> None:
     world.work()
     row = world.traces.rewriting.row(row.id)
     assert row.counts == {"no_text": 2, "for_testing": 1, "gone": 1}
-    assert (row.state, row.done) == (RewriteState.DONE, 4)
+    assert (row.state, row.done) == (TraceWorkState.DONE, 4)
     assert world.llm.calls == []
 
 
@@ -293,13 +294,13 @@ def test_the_budget_ends_in_between(world: World, monkeypatch: pytest.MonkeyPatc
     world.llm.next_results(*[ResultStatus.COMPLETE] * 3, refusal)
     row = run(world, *ids)
     assert (row.state, row.problem, row.next_step) == (
-        RewriteState.FAILED,
+        TraceWorkState.FAILED,
         "The budget is used up.",
         "Ask for more.",
     )
     assert (row.done, row.counts) == (2, {"written": 3})
     again = run(world, *ids)
-    assert (again.state, again.done) == (RewriteState.DONE, 5)
+    assert (again.state, again.done) == (TraceWorkState.DONE, 5)
     assert again.counts == {"already": 3, "written": 2}
     assert all(len(world.traces.better.of_trace(trace_id)) == 1 for trace_id in ids)
     other = run(world, *ids, wish=RewriteWish(teacher_id=OPEN_TEACHER_ID, wishes="Be short."))
@@ -326,14 +327,15 @@ def test_a_stop_and_a_start_again(
 
     world.llm.answer = answer
     world.traces.rewriting.begin(row.id)
-    world.traces.rewriting._works[row.id].over.wait(10)
+    while not world.traces.rewriting.how_far(row.id).is_over:
+        time.sleep(0.005)
     halfway = world.traces.rewriting.row(row.id)
-    assert halfway.state == RewriteState.RUNNING
+    assert halfway.state == TraceWorkState.RUNNING
     assert halfway.done < 8
 
     world.work()
     done = world.traces.rewriting.row(row.id)
-    assert (done.state, done.done, done.counts) == (RewriteState.DONE, 8, {"written": 8})
+    assert (done.state, done.done, done.counts) == (TraceWorkState.DONE, 8, {"written": 8})
     for trace_id in ids:
         [better] = world.traces.better.of_trace(trace_id)
         assert (better.judge is not None) == (wish is JUDGED)
@@ -342,13 +344,13 @@ def test_a_stop_and_a_start_again(
 def test_a_cancelled_job_keeps_what_is_written(world: World) -> None:
     trace_id = store(world)
     row = run(world, trace_id)
-    world.traces.rewriting.end(row.id, RewriteState.CANCELLED)
-    assert world.traces.rewriting.row(row.id).state == RewriteState.DONE, "it has ended already"
+    world.traces.rewriting.end(row.id, TraceWorkState.CANCELLED)
+    assert world.traces.rewriting.row(row.id).state == TraceWorkState.DONE, "it has ended already"
     second = world.traces.rewriting.start(PROJECT, [store(world, "Two", 1)], TEACHER)
     world.traces.rewriting.stop(second.id)
     assert world.jobs.waiting == {}
-    world.traces.rewriting.end(second.id, RewriteState.CANCELLED)
-    assert world.traces.rewriting.row(second.id).state == RewriteState.CANCELLED
+    world.traces.rewriting.end(second.id, TraceWorkState.CANCELLED)
+    assert world.traces.rewriting.row(second.id).state == TraceWorkState.CANCELLED
 
 
 # What the models are asked

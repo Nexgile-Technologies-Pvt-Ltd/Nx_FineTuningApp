@@ -85,7 +85,7 @@ from nx_engine.contracts.training import (
     load_run_file,
     read_record,
 )
-from nx_engine.core import artifacts, db, events, host, registry
+from nx_engine.core import artifacts, db, events, host, licence, registry
 from nx_engine.core.errors import StorageError
 from nx_engine.core.events import Event as EngineEvent
 from nx_engine.core.ids import new_id
@@ -125,6 +125,7 @@ from .scripts import Scripts
 from .searches import Searches
 from .starts import FOLDER as START_FOLDER
 from .starts import StartAdapter, bring, check_start, find, finished_adapters
+from .tools import ToolSets
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +162,9 @@ def start() -> None:
         )
     )
     registry.get(Security).retention.register(
-        CheckpointKeeper(training.folder, lambda: registry.get(Security))
+        CheckpointKeeper(
+            training.folder, lambda: registry.get(Security), lambda: registry.get(Datasets)
+        )
     )
     _stop_listening[:] = [events.subscribe(TOPIC_FILES_DELETED, training.on_version_files_deleted)]
     training.watch()
@@ -208,6 +211,7 @@ class TrainingService:
             lambda: registry.get(Evaluation), lambda: self._datasets, lambda: self._security
         )
         self.rewards = RewardDesk(self.folder, lambda: registry.get(Evaluation))
+        self.tools = ToolSets(lambda: self._datasets, lambda: self._security)
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -336,6 +340,7 @@ class TrainingService:
 
         target_id = run_spec.target.id or LOCAL_TARGET_ID
         ask(lambda: self.check_line(project_id, line_id))
+        ask(licence.need)
         if run_spec.script is not None:
             ask(lambda: self.scripts.require_runnable(run_spec, project_id))
         ask(lambda: self.graders_passed(run_spec, project_id, line_id))
@@ -356,8 +361,11 @@ class TrainingService:
         return problems
 
     def graders_passed(self, spec: RunSpec, project_id: str, line_id: str) -> None:
-        """Reinforcement tuning starts only after its graders passed their own test (TRN-13)."""
+        """Reinforcement tuning starts only after its graders passed their own test (TRN-13), and
+        an agent only with tools of its own line, as they were kept (TRN-14)."""
         for number, stage in enumerate(spec.stages):
+            if stage.tools is not None:
+                self.tools.require(stage.tools, project_id=project_id, line_id=line_id)
             if stage.method is Method.GRPO and stage.grader is None:
                 raise TrainingError(
                     f"Part {number + 1} learns from graders, and none are chosen.",
@@ -632,6 +640,9 @@ class TrainingService:
         trial: Callable[[str], TrialRow] | None = None,
         max_seconds: int | None = None,
     ) -> str:
+        # A team server whose licence has ended starts no new training (NFR-2). Runs that are
+        # under way, and paused ones, go on.
+        licence.need()
         run_id = new_id()
         of_search = trial(run_id) if trial else None
         self._started_here.add(run_id)
@@ -796,6 +807,9 @@ class TrainingService:
             start_checkpoint=start,
             base_weights_digest=model.weights_digest,
             max_seconds=how.max_seconds,
+            tools=lambda ref: self.tools.require(
+                ref, project_id=row.project_id, line_id=row.line_id
+            ),
         )
         for stage in spec.stages:
             self._datasets.record_use(
@@ -808,6 +822,7 @@ class TrainingService:
             code=None,
             reason=None,
         )
+        licence.need()  # A run can wait for its download past the last day of the licence.
         self._compute.submit(
             spec.model_dump(mode="json", by_alias=True),
             row.target_id,
@@ -1337,7 +1352,12 @@ class TrainingService:
         ended_at: datetime | None = None,
         gpu_seconds: int = 0,
     ) -> None:
-        files = self._collect(run_id)
+        with db.read_session() as session:
+            found = session.get(RunRow, run_id)
+            project_id = None if found is None else found.project_id
+        # On a team server the files lie with the project, in its folder and under its key (NFR-4).
+        with artifacts.working_for(project_id):
+            files = self._collect(run_id)
         results = {
             RunState.SUCCEEDED: (AuditResult.SUCCEEDED, Outcome.SUCCEEDED),
             RunState.FAILED: (AuditResult.FAILED, Outcome.FAILED),
@@ -1359,6 +1379,7 @@ class TrainingService:
                     run_id,
                     label=row.name,
                     file_name=file["name"],
+                    project_id=row.project_id,
                 )
             self._security.audit.record(
                 "training.run_ended",
@@ -1436,7 +1457,7 @@ class TrainingService:
             run_id = event.data.get("run_id")
             try:
                 if isinstance(run_id, str):
-                    self.let_go_of_result(run_id, str(event.data.get("id", "")))
+                    self.let_go_of_result(run_id, str(event.data.get("version_id", "")))
             except Exception:
                 log.exception("The run %s still has the files of its version", run_id)
 

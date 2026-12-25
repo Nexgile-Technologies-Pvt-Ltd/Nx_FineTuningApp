@@ -191,3 +191,46 @@ test('the methods: each says when to use it, and a plan for all weights or pairs
   await page.getByRole('button', { name: 'Show the new plan' }).press('Enter');
   await expect(page.getByText(/Sample Tiny Student/).first()).toBeVisible();
 });
+
+test('simulated tools: a file of tools, refused with a key in it, and shown without one', async ({
+  page,
+}) => {
+  await page.goto(`${url}/training?${LINE}`);
+  await page.getByRole('button', { name: 'Simulated tools' }).press('Enter');
+  await expect(page.getByText('This model line has no simulated tools yet')).toBeVisible();
+  await page.getByLabel('Name', { exact: true }).fill('Sample: claims tools');
+  await page.getByLabel(/^Dataset version with recorded/).selectOption('');
+  // Made-up tools. The key is made up too, in the shape of one.
+  const tools = (description: string) =>
+    JSON.stringify({
+      schema: 'nx.tools/v1',
+      tools: [
+        {
+          name: 'find_policy',
+          description,
+          parameters: {
+            type: 'object',
+            properties: { policy_id: { type: 'string' } },
+            required: ['policy_id'],
+          },
+          answers: [
+            { when: { policy_id: 'P-1' }, result: { holder: 'Sample Holder 1' } },
+            { when: { policy_id: 'P-9' }, result: { holder: 'Sample Holder 9' }, test_only: true },
+          ],
+        },
+      ],
+    });
+  const file = page.getByLabel(/^Your own tools/);
+  await file.fill(tools(`Finds a policy. Use the key sk-${'a1b2c3d4'.repeat(4)}.`));
+  await page.getByRole('button', { name: 'Make the simulated tools' }).press('Enter');
+  await expect(page.getByText(/looks like a password or a key/)).toBeVisible();
+  await file.fill(tools('Finds a made-up policy by its number.'));
+  await page.getByRole('button', { name: 'Make the simulated tools' }).press('Enter');
+  await expect(page.getByText('The tools were simulated')).toBeVisible();
+  const table = page.getByRole('grid', { name: 'Tools of “Sample: claims tools”' });
+  await expect(table.getByText('policy_id (needed)')).toBeVisible();
+  await expect(table.getByText('An error')).toBeVisible();
+  await expect(page.getByRole('grid', { name: /Earlier simulated tools/ })).toContainText(
+    'Sample: claims tools',
+  );
+});

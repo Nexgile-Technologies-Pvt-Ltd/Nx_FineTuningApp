@@ -19,7 +19,7 @@ from starlette.exceptions import HTTPException
 
 from .. import __version__
 from . import host, routes, server_routes
-from .errors import NotAvailableError
+from .errors import AppError, NotAvailableError
 from .host import Host
 from .modules import ModuleInfo, enabled_modules
 from .settings import ServerSettings, Settings
@@ -91,6 +91,9 @@ def create_app(settings: Settings) -> FastAPI:
     if settings.server and settings.server.sign_in:
         _require_session(app, modules)
     else:
+        _note_reads(app, modules)
+        if settings.server:
+            _close_without_key(app, modules)
         _require_token(app, settings.token, any_host=settings.server is not None)
     if engine.telemetry:
         from .telemetry import Watched  # not in the desktop app
@@ -146,6 +149,32 @@ def _require_session(app: FastAPI, modules: Sequence[ModuleInfo]) -> None:
         raise SignInMissingError
     gate = importlib.import_module("nx_engine.modules.security.service").Gate
     app.add_middleware(gate, always_open=OPEN)
+
+
+def _note_reads(app: FastAPI, modules: Sequence[ModuleInfo]) -> None:
+    """The activity log says who read training content (ADM-4). With a login, the gate does this too."""
+    if any(module.name == "security" for module in modules):
+        app.add_middleware(importlib.import_module("nx_engine.modules.security.service").Reads)
+
+
+def _close_without_key(app: FastAPI, modules: Sequence[ModuleInfo]) -> None:
+    """A team server shows nothing while its customer has taken the key back (#193). With a login, the gate does this."""
+    if not any(module.name == "security" for module in modules):
+        return
+    security = importlib.import_module("nx_engine.modules.security.service")
+    stays_open = importlib.import_module("nx_engine.modules.security.identity.gate").STAYS_OPEN
+
+    @app.middleware("http")
+    async def look_for_the_key(request: Request, call_next: Next) -> Response:
+        path = request.url.path
+        if not path.startswith((HEALTH, *stays_open)):
+            try:
+                why = security.for_workspace().closed
+            except AppError:
+                why = None  # The server is not ready yet, and the route says so itself.
+            if why and (answer := problem_from(why)):
+                return answer
+        return await call_next(request)
 
 
 class SignInMissingError(NotAvailableError):

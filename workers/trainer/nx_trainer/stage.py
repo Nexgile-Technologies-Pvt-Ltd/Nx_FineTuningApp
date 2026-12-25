@@ -36,6 +36,7 @@ from nx_engine.contracts.training import (
     Stage,
     StageOutcome,
     StepEvent,
+    ToolSet,
     ValidationEvent,
     file_digest,
     finite,
@@ -44,6 +45,7 @@ from nx_engine.contracts.training import (
     write_atomic,
 )
 
+from nx_trainer.agents import read_tools
 from nx_trainer.checkpoints import (
     Found,
     all_checkpoints,
@@ -94,6 +96,8 @@ class Prepared:
     check_every: int | None
     work: float
     """Tokens that all epochs calculate with. It compares the length of two stages."""
+    tools: ToolSet | None = None
+    """Tool-using agents: the simulated tools."""
 
 
 def read_tokenizer(model_dir: Path) -> Any:
@@ -138,13 +142,22 @@ def prepare_stage(
         # Plain text has no turns, so it needs no chat template.
         encoder = ChatEncoder(tokenizer, marked_template)
 
+    tool_set = read_tools(session.folder.path, files.tools) if files.tools else None
+    if stage.tools is not None and tool_set is None:
+        raise WorkerFailure(
+            "tools_missing",
+            "The run file names simulated tools, and the engine prepared none.",
+            "Start the run again, so that the tools are written again.",
+        )
+    schemas = [tool.for_template() for tool in tool_set.tools] if tool_set else None
+
     def encode(file: RowsFile) -> Rows:
         rows, longest = read_rows(session.folder.path, file), settings.max_length
         if encoder is None:
             return encode_text_rows(rows, tokenizer, longest, report)
         if stage.reinforcement_settings is not None:
             answer = stage.reinforcement_settings.max_answer_tokens
-            return encode_question_rows(rows, encoder, longest, answer, report)
+            return encode_question_rows(rows, encoder, longest, answer, report, schemas)
         if stage.method is Method.KTO:
             return encode_rated_rows(rows, encoder, longest, report)
         if stage.method.compares:
@@ -193,6 +206,8 @@ def prepare_stage(
             f"them became several rows. {len(train)} rows train and {len(validation)} validate.",
             stage=number,
         )
+    if tool_set is not None:
+        _say_what_the_tools_are(session, number, tool_set)
     _check_row_count(session, stage, number, len(train), report)
     if stage.method is Method.KTO:
         _check_ratings(session, number, [row.good for row in train if isinstance(row, RatedRow)])
@@ -202,7 +217,27 @@ def prepare_stage(
         total_steps=total,
         check_every=_check_every(session, number, total, len(validation), stage.method),
         work=train_tokens * total / steps_per_epoch,
+        tools=tool_set,
     )
+
+
+def _say_what_the_tools_are(session: Session, number: int, tool_set: ToolSet) -> None:
+    """The report of every agent says that its tools were simulated (TRN-14)."""
+    session.warn(
+        "tools_simulated",
+        f"The model trains and is tested with {len(tool_set.tools)} simulated tools. They were "
+        "not compared with the real tools, so the model can act differently with those. Try it "
+        "with the real tools before you use it.",
+        stage=number,
+    )
+    unseen = sum(answer.test_only for tool in tool_set.tools for answer in tool.answers)
+    if unseen == 0:
+        session.warn(
+            "no_unseen_tool_answers",
+            "No tool answer is kept for the test only, so the test score does not show whether "
+            "the model can handle tool answers that it has not seen.",
+            stage=number,
+        )
 
 
 def questions_per_step(stage: Stage) -> int:

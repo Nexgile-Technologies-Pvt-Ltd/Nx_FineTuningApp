@@ -6,6 +6,9 @@ import { type FormErrors, parseNumber } from '@nexgile/ui';
 import type { Choices, Options, Recommendation, Run, RunSettings, Settings } from './data';
 
 export const MOST_CANDIDATES = 5;
+/** Tool-using agents: the engine takes 1 to 32 tool turns, and proposes 6 (`ToolsRef.max_turns`). */
+export const MOST_TURNS = 32;
+const TURNS = '6';
 
 export type Bits = '16' | '8' | '4';
 export type SchedulerName = Settings['scheduler'] & string;
@@ -31,6 +34,9 @@ export interface LaunchValues {
   method: FirstMethod;
   /** Reinforcement tuning: `stages[].grader` of the run file as text. See `graderValue`. */
   grader: string;
+  /** Tool-using agents: `stages[].tools` without its turns, as text, or empty. See `toolsValue`. */
+  tools: string;
+  max_turns: string;
   pairs_method: PairsMethod;
   tuning: Tuning;
   bits: Bits;
@@ -159,6 +165,8 @@ export function startValues(options: Options, today: string): LaunchValues {
     preferences: alone ? first('preference') : '',
     method: (chosenIn(recommendation, 'first') ?? 'sft') as FirstMethod,
     grader: '',
+    tools: '',
+    max_turns: TURNS,
     pairs_method: (chosenIn(recommendation, 'pairs') ??
       (begin || !alone ? 'dpo' : 'orpo')) as PairsMethod,
     tuning: (begin?.adapter.type ?? chosenIn(recommendation, 'tuning') ?? 'lora') as Tuning,
@@ -280,6 +288,11 @@ export function problemsOf(
   else if (!values.dataset && values.pairs_method === 'dpo')
     errors.pairs_method =
       'DPO goes on from a first part. Choose a dataset version for it, or choose ORPO or KTO.';
+  if (!options.begin && values.dataset && values.method === 'grpo' && values.tools) {
+    const turns = toNumber(values.max_turns);
+    if (turns === null || turns < 1 || turns > MOST_TURNS || !Number.isInteger(turns))
+      errors.max_turns = `Enter a whole number from 1 to ${MOST_TURNS}.`;
+  }
   if (values.tuning === 'none' && !options.begin) {
     if (values.bits !== '16') errors.bits = 'Full tuning trains every weight, and needs 16 bits.';
     if (values.preferences && values.pairs_method !== 'orpo')
@@ -336,6 +349,10 @@ export function toChoices(
     method: values.method,
     dataset_version_id: values.dataset,
     ...(values.method === 'grpo' && values.grader && { grader: JSON.parse(values.grader) }),
+    ...(values.method === 'grpo' &&
+      values.tools && {
+        tools: { ...JSON.parse(values.tools), max_turns: number('max_turns') },
+      }),
     settings: {
       ...(advice.stages[0] as Settings),
       ...both,

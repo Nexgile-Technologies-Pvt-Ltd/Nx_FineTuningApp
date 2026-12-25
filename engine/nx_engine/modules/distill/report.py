@@ -39,6 +39,7 @@ from .gap import (
     unpaired,
     wilson_95,
 )
+from .general import DistilColumnState, DistilGeneral, TestUsed
 from .money import Answer
 
 
@@ -50,15 +51,6 @@ class DistilRole(StrEnum):
     STUDENT = "student"
     """The distilled one."""
     TEACHER = "teacher"
-
-
-class DistilColumnState(StrEnum):
-    DONE = "done"
-    WORKING = "working"
-    """It is trained or tested now, or waits for that. `reason` says which."""
-    NOT_POSSIBLE = "not_possible"
-    NOT_DONE = "not_done"
-    """It was not asked for, or it failed. `reason` says which."""
 
 
 class DistilVerdict(StrEnum):
@@ -125,6 +117,8 @@ class DistilReportCategory(Answer):
     loss: DistilLoss
     behind: float
     """The points between the student and the best of the others. Below 0 when it is the best."""
+    teacher_name: str | None = None
+    """The teacher of this category, when there are several."""
 
 
 class DistilReport(Answer):
@@ -144,6 +138,8 @@ class DistilReport(Answer):
     categories: list[DistilReportCategory]
     """The worst first."""
     notes: list[str]
+    general: DistilGeneral | None = None
+    """What happened to general skills. None when nobody asked for that test."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -164,17 +160,6 @@ class Entry:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class TestUsed:
-    """The test set that all four answered."""
-
-    __test__ = False  # it is not a test of pytest
-
-    id: str
-    name: str
-    version: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class Pairs:
     """The comparisons case by case."""
 
@@ -182,10 +167,20 @@ class Pairs:
     """The distilled student against each of the others."""
     teacher: RunComparison | None = None
     """The teacher against the untuned student: the gap."""
+    taught: RunComparison | None = None
+    """The distilled student against the untuned one, only in the cases that have a teacher. None
+    when that is all of them."""
+    teacher_of: Mapping[str, str] = field(default_factory=dict)
+    """The name of the teacher of each category, when there are several."""
 
 
 def report_of(
-    entries: Sequence[Entry], pairs: Pairs, test: TestUsed, *, notes: Sequence[str] = ()
+    entries: Sequence[Entry],
+    pairs: Pairs,
+    test: TestUsed,
+    *,
+    notes: Sequence[str] = (),
+    general: DistilGeneral | None = None,
 ) -> DistilReport:
     by_role = {entry.role: entry for entry in entries}
     scores = {
@@ -215,7 +210,12 @@ def report_of(
         ),
         why_no_ratio=why_not,
         categories=_categories(by_role, pairs),
-        notes=[*notes, *_about_the_ordinary_one(by_role, pairs, verdict)],
+        notes=[
+            *notes,
+            *_about_cases_without_a_teacher(scores),
+            *_about_the_ordinary_one(by_role, pairs, verdict),
+        ],
+        general=general,
     )
 
 
@@ -267,7 +267,7 @@ def _ratio(
     needed = (DistilRole.UNTUNED, DistilRole.STUDENT, DistilRole.TEACHER)
     if any(role not in scores for role in needed):
         return None, None
-    gain = pairs.student.get(DistilRole.UNTUNED)
+    gain = pairs.taught or pairs.student.get(DistilRole.UNTUNED)
     rest = pairs.student.get(DistilRole.TEACHER)
     if gain is None or rest is None or pairs.teacher is None:
         return None, "The tests were not compared case by case, so the share cannot be calculated."
@@ -353,6 +353,7 @@ def _categories(by_role: Mapping[DistilRole, Entry], pairs: Pairs) -> list[Disti
                 scores=scores,
                 loss=_loss(name, pairs),
                 behind=_percent(best - scores[DistilRole.STUDENT].rate),
+                teacher_name=pairs.teacher_of.get(name),
             )
         )
     return sorted(
@@ -487,6 +488,17 @@ def _incomplete(
     found = pairs.student.get(DistilRole.UNTUNED)
     detail = "" if found is None else found.overall.detail
     return "The test says nothing yet.", detail or "The tests cannot be compared.", look
+
+
+def _about_cases_without_a_teacher(scores: Mapping[DistilRole, DistilScore]) -> list[str]:
+    """Several teachers, and one of them was left out because of its licence."""
+    teacher, untuned = scores.get(DistilRole.TEACHER), scores.get(DistilRole.UNTUNED)
+    if teacher is None or untuned is None or teacher.cases >= untuned.cases:
+        return []
+    return [
+        f"The teachers answered for {teacher.cases:,} of the {untuned.cases:,} test cases, and the "
+        "gap counts only those. The others are about categories whose teacher was left out."
+    ]
 
 
 def _about_the_ordinary_one(

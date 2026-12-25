@@ -22,6 +22,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { big, type Cost, type Estimate, type Plan } from './data';
+import { TeachersOfPlan } from './TeachersTable';
 import { NO_ORDINARY } from './values';
 import { aboutModel, costRange, promptsInWords, timeRange, whereItRuns } from './words';
 
@@ -41,6 +42,8 @@ export function PlanView(props: {
   plan: Plan;
   /** The student writes, and the teacher scores each word. */
   scores: boolean;
+  /** The student of an earlier distillation goes on. */
+  isRepair: boolean;
   busy: boolean;
   /** The form has changed since, so these numbers belong to older choices. */
   outdated: boolean;
@@ -49,6 +52,8 @@ export function PlanView(props: {
 }) {
   const { plan, onChange } = props;
   const [open, setOpen] = useState<'file' | 'override' | null>(null);
+  const several = plan.teachers.length > 1;
+  const teacher = several ? 'several teachers' : plan.teacher.name;
   return (
     <div className="nx-stack" aria-busy={props.busy || undefined}>
       {plan.sample && (
@@ -66,21 +71,32 @@ export function PlanView(props: {
           <>
             On {plan.target_name}, <strong>{plan.student.name}</strong> answers{' '}
             {promptsInWords(plan.estimate.teacher.prompts)}, and{' '}
-            <strong>{plan.teacher.name}</strong> scores each word.
+            {several ? (
+              <>
+                each word is scored by one of <strong>{teacher}</strong>.
+              </>
+            ) : (
+              <>
+                <strong>{teacher}</strong> scores each word.
+              </>
+            )}
           </>
         ) : (
           <>
-            <strong>{plan.student.name}</strong> learns from <strong>{plan.teacher.name}</strong> on{' '}
+            <strong>{plan.student.name}</strong> learns from <strong>{teacher}</strong> on{' '}
             {plan.target_name}, with {promptsInWords(plan.estimate.teacher.prompts)}.
           </>
         )}{' '}
         {plan.test_set_name !== null &&
-          `First, both of them answer the test set “${plan.test_set_name}”.`}
+          (props.isRepair
+            ? `At the end it answers the test set “${plan.test_set_name}” and the test of general skills again.`
+            : `First, ${several ? 'all' : 'both'} of them answer the test set “${plan.test_set_name}”.`)}
       </p>
+      {several && <TeachersOfPlan plan={plan} scores={props.scores} />}
       {plan.experts && (
         <p>
-          It also learns from {plural(plan.experts.rows, 'row', 'rows')} of experts in “
-          {plan.experts.name}”
+          It also learns from {plural(plan.experts.rows, 'row', 'rows')} of{' '}
+          {props.isRepair ? 'its task' : 'experts'} in “{plan.experts.name}”
           {plan.experts.weight > 1 && `, and each of them counts ${plan.experts.weight} times`}.
           {plan.experts.most_characters !== null &&
             ` Answers of the teacher with more than ${formatNumber(plan.experts.most_characters)} characters are left out.`}
@@ -93,7 +109,7 @@ export function PlanView(props: {
           {plan.ordinary.name}”.
         </p>
       )}
-      {plan.can_start && plan.ordinary === null && (
+      {plan.can_start && plan.ordinary === null && !props.isRepair && (
         <Notice tone="info" title="There is no ordinary fine-tune to compare with">
           {plan.why_no_ordinary} You will not see whether the same is possible without a teacher.
         </Notice>
@@ -104,6 +120,7 @@ export function PlanView(props: {
           problem={problem}
           plan={plan}
           scores={props.scores}
+          isRepair={props.isRepair}
           onChange={onChange}
           onOverride={() => setOpen('override')}
         />
@@ -153,16 +170,21 @@ function Stop(props: {
   problem: Problem;
   plan: Plan;
   scores: boolean;
+  isRepair: boolean;
   onChange: (change: PlanChange) => void;
   onOverride: () => void;
 }) {
   const { problem, plan, onChange } = props;
   const connections = useFirstOpenPath()('/catalogue/connections');
   const { budget } = plan.estimate;
+  // Only the model from before any tuning can bring back what it could do.
+  // With several teachers the table in the form says which one is meant.
   const aboutTeacher =
-    problem.code.startsWith('distill.teacher_') ||
-    ABOUT_THE_PAIR.has(problem.code) ||
-    plan.teacher.blocked_reason === problem.detail;
+    !props.isRepair &&
+    plan.teachers.length === 0 &&
+    (problem.code.startsWith('distill.teacher_') ||
+      ABOUT_THE_PAIR.has(problem.code) ||
+      plan.teacher.blocked_reason === problem.detail);
   const aboutBudget = problem.code.startsWith('distill.budget_');
   const aboutOrdinary = problem.code.startsWith('distill.ordinary_');
   const goesAwayWithAnswers =
@@ -275,6 +297,8 @@ const RULES: Record<string, string> = {
     'The app never spends more than your budget, for the teacher and the training.',
   'distill.ordinary_':
     'The ordinary fine-tune learns from answers of people only, and never from test cases.',
+  'distill.repair_':
+    'A repair goes on from the student as it is, with the model from before any tuning as teacher.',
   'distill.price_': 'The app never spends more than your budget, for the teacher and the training.',
   'compute.does_not_fit': 'A run starts only when the estimate says that it fits into the memory.',
   'fit.': 'The fit check has to say that training is worth it, or a person has to overrule it.',
@@ -330,7 +354,7 @@ function rowsAndMemory(training: Estimate['training']): string {
 }
 
 export function EstimateView({ estimate, scores }: { estimate: Estimate; scores: boolean }) {
-  const { teacher, training, ordinary, total, budget } = estimate;
+  const { test, teacher, training, ordinary, total, budget } = estimate;
   return (
     <>
       <DataTable
@@ -339,6 +363,18 @@ export function EstimateView({ estimate, scores }: { estimate: Estimate; scores:
         columns={columns}
         rowId={(row) => row.id}
         rows={[
+          ...(test
+            ? [
+                {
+                  id: 'test',
+                  part: 'Test of the teacher',
+                  what: `Answers ${plural(test.cases, 'case', 'cases')} of the test set, before anything else. Your budget does not pay for it`,
+                  time: 'not known yet',
+                  cost: test.cost,
+                  byTheHour: test.by_the_hour,
+                },
+              ]
+            : []),
           {
             id: 'teacher',
             part: 'Teacher',
@@ -385,7 +421,7 @@ export function EstimateView({ estimate, scores }: { estimate: Estimate; scores:
           },
           {
             label: 'It covers',
-            value: whatItCovers(estimate),
+            value: `${whatItCovers(estimate)}${test ? '. The test is not part of it' : ''}`,
           },
         ]}
       />

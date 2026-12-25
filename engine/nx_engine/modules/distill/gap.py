@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from statistics import NormalDist
 
-from nx_engine.contracts.distill import DistilTestOutcome
+from nx_engine.contracts.distill import DistilTestOutcome, same_category
 from nx_engine.contracts.evaluation import (
     Assessment,
     Difference,
@@ -31,7 +31,6 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.contracts.fit import FitAnswer
 
 from .money import Answer
-from .prompts import same_category
 
 CONFIDENCE = 0.95
 MOST_ERRORS = 0.05
@@ -83,6 +82,8 @@ class DistilCategory(Answer):
     finding: CategoryFinding
     prompts: int
     """How many prompts of this distillation have the same category."""
+    teacher_name: str | None = None
+    """Whose answers these are, when there are several teachers."""
 
 
 class DistilTestResult(Answer):
@@ -114,6 +115,8 @@ class Side:
     run: EvaluationRun
     assessment: Assessment | None = None
     """What the rules of the model line say. None when `evaluation` cannot say it."""
+    count: int = 1
+    """So many models. Several teachers count as one, each in its own categories."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -140,13 +143,18 @@ def decide(
     prompt_categories: Mapping[str, int],
     compared: PairedComparison | None = None,
     compared_slices: Mapping[str, PairedComparison] | None = None,
+    teacher_of: Mapping[str, str] | None = None,
     notes: Sequence[str] = (),
 ) -> DistilTestResult:
-    """`compared` is the teacher against the student, case by case, when somebody could do it."""
+    """`compared` is the teacher against the student, case by case, when somebody could do it.
+    `teacher_of` names the teacher of each category when there are several."""
     minimum = minimum_points / 100
     high, low = score_of_run(teacher.run), score_of_run(student.run)
     difference = difference_of(compared) or unpaired(high, low)
-    categories = _categories(teacher, student, minimum, prompt_categories, compared_slices or {})
+    categories = [
+        one.model_copy(update={"teacher_name": (teacher_of or {}).get(one.name)})
+        for one in _categories(teacher, student, minimum, prompt_categories, compared_slices or {})
+    ]
     offer = [
         one.name for one in categories if one.finding is CategoryFinding.BETTER and one.prompts
     ]
@@ -158,6 +166,9 @@ def decide(
             f"The teacher itself is below the floor in {_list(failing)}. Look at its answers "
             "there before you train on them."
         )
+
+    if teacher_of:
+        all_found += _about_each_teacher(categories)
 
     outcome = _outcome(teacher, student, high, low, difference, minimum)
     if outcome is DistilTestOutcome.PASSED and worse:
@@ -232,6 +243,21 @@ def _outcome(
     if difference.high < minimum or (difference.change < minimum and is_sharp):
         return DistilTestOutcome.GAP_TOO_SMALL
     return DistilTestOutcome.NOT_ENOUGH_CASES
+
+
+def _about_each_teacher(categories: Sequence[DistilCategory]) -> list[str]:
+    """Together they can be better while one of them is not worth its price."""
+    better: dict[str, bool] = {}
+    for one in categories:
+        if one.teacher_name is not None:
+            found = one.finding is CategoryFinding.BETTER
+            better[one.teacher_name] = better.get(one.teacher_name, False) or found
+    return [
+        f"This test does not show that {name} is better than the untuned student in any of its "
+        "categories. Ask yourself whether it is worth its price there."
+        for name, found in better.items()
+        if not found
+    ]
 
 
 # --- the rules of the model line --------------------------------------------
@@ -433,9 +459,10 @@ def _words(
     more_cases: int | None,
 ) -> tuple[str, str]:
     """The headline and the next best step."""
+    who = "Together, the teachers are" if teacher.count > 1 else "The teacher is"
     match outcome:
         case DistilTestOutcome.PASSED:
-            return "The teacher is clearly better than the untuned student.", ""
+            return f"{who} clearly better than the untuned student.", ""
         case DistilTestOutcome.STUDENT_GOOD_ENOUGH:
             return (
                 f"Use a smaller stock model: {student.name} is already good enough.",
@@ -444,14 +471,16 @@ def _words(
             )
         case DistilTestOutcome.TEACHER_FAILS:
             return (
-                f"{teacher.name} fails the test itself, so it cannot be the teacher.",
+                f"{teacher.name} fail the test themselves, so they cannot be the teachers."
+                if teacher.count > 1
+                else f"{teacher.name} fails the test itself, so it cannot be the teacher.",
                 "Choose a better teacher, or look at the cases that failed: the test set may ask "
                 "for something that no model can know. A student rarely gets better than the "
                 "answers it learns from.",
             )
         case DistilTestOutcome.GAP_TOO_SMALL:
             return (
-                "The teacher is not better enough to learn from.",
+                f"{who} not better enough to learn from.",
                 "Choose a better teacher, or tune the student on examples that experts approved.",
             )
         case DistilTestOutcome.NOT_ENOUGH_CASES:
@@ -467,7 +496,7 @@ def _words(
             )
         case DistilTestOutcome.SOME_CATEGORIES:
             return (
-                f"The teacher is better on the whole, but clearly worse in {_list(worse)}.",
+                f"{who} better on the whole, but clearly worse in {_list(worse)}.",
                 f"In {_list(worse)}, the student would learn worse answers than it gives today.",
             )
         case DistilTestOutcome.INCOMPLETE:

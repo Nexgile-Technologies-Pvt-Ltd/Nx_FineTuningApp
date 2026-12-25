@@ -26,6 +26,7 @@ from nx_engine.contracts.router import RouterError, RouterNotFoundError
 from nx_engine.contracts.security import THE_APP, Actor, Details
 from nx_engine.core.ids import new_id
 from nx_engine.core.jobs import Job, JobState
+from nx_engine.modules.router.approval import Approval
 from nx_engine.modules.router.learned_cases import (
     LearnedCases,
     Material,
@@ -107,12 +108,14 @@ class LearnedModels:
         store: LearnedStore,
         routing: Routing,
         targets: Targets,
+        approval: Approval,
         *,
         changed: Callable[[], None],
     ) -> None:
         self._parts = parts
         self._store = store
         self._routing = routing
+        self._approval = approval
         self._cases = LearnedCases(parts, targets)
         self._changed = changed
 
@@ -272,18 +275,22 @@ class LearnedModels:
 
     def turn_on(self, learned_id: str) -> RouterModel:
         """Only a router model that beats a rule on the cases of its exam. An older one of the
-        same task goes off at the same moment."""
+        same task goes off at the same moment. Raises GateOpenError while a decision is
+        missing."""
         found = self._store.get(learned_id)
         if found.state != DONE:
             raise NotBetterError(
                 "This router model was not trained to the end.", next_step="Train a new one."
             )
-        if all(one.result is not ExamResult.BETTER for one in self.compared(learned_id)):
+        won = [one for one in self.compared(learned_id) if one.result is ExamResult.BETTER]
+        if not won:
             raise NotBetterError(
                 "This router model does not beat the rules on cases that it has not seen, so the "
                 "rules go on alone.",
                 next_step="Add test cases on which the models differ, and train again.",
             )
+        if not found.is_on:
+            self._approval.of_router_model(found, won)
         actor, now = self._parts.security.identity.current(), self._parts.clock()
         with self._parts.session() as session:
             row = row_of(session, learned_id)

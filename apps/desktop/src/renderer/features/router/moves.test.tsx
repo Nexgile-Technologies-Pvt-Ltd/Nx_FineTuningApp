@@ -258,6 +258,27 @@ it('keeps the form when the engine refuses the move', async () => {
   expect(screen.getByLabelText<HTMLTextAreaElement>('Reason').value).toBe('Sample');
 });
 
+it('leads to the decision when a person has to say yes to the plan first', async () => {
+  playEngine({
+    'GET ': () => [200, []],
+    'GET /choices': () => [200, choices],
+    'POST ': () => [
+      409,
+      { code: 'registry.gate_open', detail: 'Sample: Ask first.', next_step: 'Decide.' },
+    ],
+  });
+  open();
+  await press('Move a task');
+  await screen.findByLabelText('New model');
+  write('New model', 't4');
+  write('Reason', 'Sample');
+  await button(/Try again/);
+  await press('Start the move');
+  const link = await screen.findByRole('link', { name: 'Open “Decisions”' });
+  expect(link.getAttribute('href')).toBe('/registry/gates');
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Reason').value).toBe('Sample');
+});
+
 it('goes on only with a reason when the plan is not met, or when a step is left out', async () => {
   let now = move();
   const request = playEngine({

@@ -7,7 +7,7 @@ for the teacher and the training together. Nothing is saved and nothing is sent.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -30,30 +30,48 @@ from nx_engine.contracts.distill import (
     DistillError,
     DistilSpec,
     OrdinaryRun,
+    OwnTeacher,
+    TeacherChoice,
     on_policy_is_there,
+    same_category,
 )
-from nx_engine.contracts.evaluation import Evaluation, TestSet, TestSetKind
+from nx_engine.contracts.evaluation import Evaluation, EvaluationError, TestSet, TestSetKind
 from nx_engine.contracts.fit import Fit, RunKind
-from nx_engine.contracts.llm import Llm, Place
+from nx_engine.contracts.llm import Llm, ModelRoute, Place
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.training import TargetKind
 from nx_engine.core.types import BigInt, Id, utc_now
 
 from .choices import DistilChoices, best_gpu, build_spec, target_id_of
-from .estimate import ordinary_estimate, teacher_estimate, training_estimate
+from .estimate import (
+    TeacherEstimate,
+    ordinary_estimate,
+    teacher_estimate,
+    teacher_test,
+    tests_together,
+    together,
+    training_estimate,
+)
 from .experts import ENOUGH_FOR_A_LENGTH, Experts, ExpertsError, ExpertSummary
 from .money import (
     Answer,
+    CostRange,
     DistilEstimate,
     DistilProblem,
     budget_problem,
     estimate_of,
     left_for_the_teacher,
     prompts_in_words,
+    range_of,
 )
 from .ordinary import Labelled, LabelledData, OrdinaryError
 from .overrides import Overrides
+from .own import OwnVersions
+from .repair import FirstRun, first_run
+from .repair import problems_of as repair_problems
+from .repair import warnings_of as repair_warnings
 from .sets import PromptSet, PromptSets, Sizes
+from .several import TeacherOfRun, key_for, lines_of, listed, names_of
 from .vocabulary import INSTEAD, shared_problem
 
 FEW_PROMPTS = 100
@@ -70,6 +88,12 @@ NO_TEST_SET = DistilProblem(
     detail="This model line has no test set. A distillation begins with a test of the teacher and "
     "the untuned student, before anything is paid for.",
     next_step="Add a test set under Evaluation.",
+)
+TEST_SET_GONE = DistilProblem(
+    code="distill.no_test_set",
+    detail="The test set of the first distillation is gone, so nobody could say whether a repair "
+    "harms the task.",
+    next_step="Distil again with the test set that the model line has now.",
 )
 
 
@@ -91,6 +115,19 @@ NO_PROMPT_LEFT = DistilProblem(
     detail="No prompt of this set has one of the categories that the run file names.",
     next_step="Name other categories in the run file, or take them out.",
 )
+
+
+def _texts_are_gone(count: int) -> DistilProblem:
+    some = (
+        "1 prompt of this set has no text"
+        if count == 1
+        else f"{count} prompts of this set have no text"
+    )
+    return DistilProblem(
+        code="distill.prompts_taken_out",
+        detail=f"{some} any more, because a document or a person was removed.",
+        next_step="Add the other prompts again, as a new set.",
+    )
 
 
 def about_the_judge(test_set: TestSet, teacher_id: str, teacher_name: str) -> list[str]:
@@ -165,6 +202,22 @@ class DistilOrdinary(Answer):
     """Its training rows with an answer that a person wrote or approved."""
 
 
+class DistilPlanTeacher(Answer):
+    """One of several teachers, with its part of the work."""
+
+    teacher: DistilModelOption
+    categories: list[str]
+    for_the_rest: bool
+    """It also answers what no line of the table names."""
+    prompts: int
+    test_cases: int
+    """The cases of its categories in the test set. They say whether it is good enough."""
+    cost: CostRange
+    """Of its answers to the prompts."""
+    left_out: DistilProblem | None
+    """Why it is locked. The run starts without its categories."""
+
+
 class DistilPlan(Answer):
     can_start: bool
     problems: list[DistilProblem]
@@ -180,6 +233,8 @@ class DistilPlan(Answer):
     """True when a problem belongs only to on-policy distillation, so that learning from written
     answers is the way out."""
     teacher: DistilModelOption
+    teachers: list[DistilPlanTeacher]
+    """Every teacher with its categories, when there are several. The first is `teacher`."""
     student: DistilModelOption
     alternatives: list[DistilModelOption]
     """Teachers that are allowed and can answer now, when the chosen one cannot."""
@@ -193,6 +248,23 @@ class DistilPlan(Answer):
     why_no_ordinary: str | None
     """Why there is nothing to compare the student with."""
     sample: bool
+
+
+def those_who_teach(plan: DistilPlan) -> list[TeacherOfRun] | None:
+    """What a run keeps about its teachers when there are several."""
+    if not plan.teachers:
+        return None
+    return [
+        TeacherOfRun(
+            id=one.teacher.id,
+            name=one.teacher.name,
+            categories=tuple(one.categories),
+            for_the_rest=one.for_the_rest,
+            prompts=one.prompts,
+            left_out=None if one.left_out is None else one.left_out.detail,
+        )
+        for one in plan.teachers
+    ]
 
 
 def problem_of(error: Exception) -> DistilProblem | None:
@@ -218,16 +290,21 @@ class Planner:
     experts: Experts
     labelled: LabelledData
     datasets: Datasets
+    own: OwnVersions
     now: Callable[[], datetime] = utc_now
 
     # --- what can be chosen ---------------------------------------------------
 
     def teachers(self, project_id: str, line_id: str) -> list[DistilModelOption]:
-        """Every chat model that the rules of the project do not hide. Those that cannot be a
-        teacher are in the list too, with the reason."""
+        """The versions that this project tuned itself, and every chat model that the rules of the
+        project do not hide. Those that cannot be a teacher are in the list too, with the
+        reason."""
         return [
             self._option(model, Purpose.TEACHER, project_id, line_id)
-            for model in self.catalogue.list_models(project_id=project_id)
+            for model in (
+                *self.own.offered(project_id),
+                *self.catalogue.list_models(project_id=project_id),
+            )
             if model.use is ModelUse.CHAT
         ]
 
@@ -283,7 +360,7 @@ class Planner:
         if model.kind is ModelKind.HOSTED:
             return None
         try:
-            self.catalogue.local_files(model.id, to_train=to_train)
+            self.catalogue.local_files(self.own.base_of(model).id, to_train=to_train)
         except CatalogueError as error:
             return problem_of(error)
         return None
@@ -293,19 +370,39 @@ class Planner:
     def plan(self, choices: DistilChoices) -> DistilPlan:
         """Raises only when a model, the prompts, a dataset or the target do not exist."""
         prompts = self.prompts.get(choices.prompt_set_id)
-        teacher = self._model(choices.teacher_id)
+        lines = choices.teachers or ()
+        teachers = {
+            model_id: self._model(model_id)
+            for model_id in dict.fromkeys(
+                (choices.teacher_id, *(line.teacher_id for line in lines))
+            )
+        }
+        own = {model_id: self.own.made_of(model) for model_id, model in teachers.items()}
         if choices.is_on_policy:
-            self._can_be_on_policy(teacher)
+            for model_id, model in teachers.items():
+                self._can_be_on_policy(model, own[model_id])
+        first = None
+        if choices.repairs_run_id is not None:
+            first = first_run(choices.repairs_run_id, self.own, choices.line_id)
         spec = build_spec(
             choices,
-            teacher=teacher,
+            teachers={
+                model_id: TeacherChoice(
+                    id=model_id,
+                    commit=None if model.kind is ModelKind.HOSTED else model.revision,
+                    own=own[model_id],
+                )
+                for model_id, model in teachers.items()
+            },
+            teacher_name=listed([model.name for model in teachers.values()]),
             student=self._model(choices.student_id),
             prompts=prompts,
             target=self._target(choices.target_id),
             experts=None
             if choices.expert_version_id is None
             else self.datasets.get_version(choices.expert_version_id),
-            ordinary=self._ordinary_choice(choices, prompts),
+            ordinary=None if first is not None else self._ordinary_choice(choices, prompts),
+            first=first,
         )
         return self.check(
             spec,
@@ -316,7 +413,7 @@ class Planner:
         )
 
     @staticmethod
-    def _can_be_on_policy(teacher: ModelEntry) -> None:
+    def _can_be_on_policy(teacher: ModelEntry, own: OwnTeacher | None) -> None:
         """Raises when there is no run file for it. A hosted model has no weights to name."""
         if not on_policy_is_there():
             raise DistillError(
@@ -331,6 +428,13 @@ class Planner:
                 "itself.",
                 code=NO_TOKEN_SCORES,
                 next_step=INSTEAD + "choose an open model as the teacher.",
+            )
+        if own is not None and own.adapter is None:
+            raise DistillError(
+                f"{own.name} is a whole model, and the trainer can only score words with a model of "
+                "your own that is an adapter on its base model.",
+                code=NO_TOKEN_SCORES,
+                next_step=INSTEAD + "choose a version that is an adapter.",
             )
 
     def _ordinary_choice(self, choices: DistilChoices, prompts: PromptSet) -> OrdinaryRun | None:
@@ -358,30 +462,58 @@ class Planner:
     ) -> DistilPlan:
         """The plan of a run file, whether the screen made it or somebody brought it."""
         choice = spec.distillation
-        teacher, student = self._model(choice.teacher.id), self._model(spec.run.base_model.id)
+        student = self._model(spec.run.base_model.id)
+        first = None
+        if choice.repairs is not None:
+            first = first_run(choice.repairs.run_id, self.own, line_id)
         prompts = self.prompts.find(choice.prompts, line_id)
         target = self._target(target_id_of(spec))
-        sizes = self.prompts.sizes(
-            prompts.id, choice.prompts.use, spec.run.seed, choice.prompts.categories
+        test_set = self.test_set(line_id) if first is None else self._same_test_set(first)
+        by_teacher = self.prompts.sizes(
+            prompts.id,
+            choice.prompts.use,
+            spec.run.seed,
+            choice.prompts.categories,
+            teacher_of=lambda category: choice.teacher_for(category).id,
         )
-        shown = self._option(teacher, Purpose.TEACHER, project_id, line_id)
-
-        problems = self._teacher_problems(spec, teacher, shown, project_id, line_id)
-        if choice.is_on_policy and not problems:
-            problems = self._scoring_problems(teacher, student, spec)
+        everybody = [
+            self._share(spec, line, by_teacher.get(line.id, Sizes()), student, project_id, line_id)
+            for line in lines_of(choice).values()
+        ]
+        teacher, shown = everybody[0].model, everybody[0].shown
+        shares = [one for one in everybody if one.works]
+        problems = [problem for one in shares for problem in one.problems]
+        if not shares:  # Nobody is left, or there is only one and it cannot answer.
+            shares = [one for one in everybody if one.sizes.count] or everybody[:1]
+            problems = [problem for one in shares for problem in one.problems]
+        if first is not None:
+            problems = repair_problems(spec, first, teacher, self.own) or problems
+        sizes = Sizes.together(one.sizes for one in shares)
         teacher_can_answer = not problems
+        if choice.teachers and test_set is not None:
+            problems += _not_tested(choice, shares, test_set)
         experts, wrong = self._experts(choice, project_id)
-        test_set = self.test_set(line_id)
         labelled, not_ordinary = self._ordinary(choice, project_id, line_id, test_set)
         problems += [*wrong, *not_ordinary, *self._judge_problems(choice, project_id, line_id)]
         training = training_estimate(
-            spec, student, sizes, experts, self.compute, target.id, teacher=teacher
+            spec,
+            student,
+            sizes,
+            experts,
+            self.compute,
+            target.id,
+            # They score one after the other, so the largest decides about the memory.
+            teacher=max(
+                (one.model for one in shares), key=lambda model: model.parameters.value or 0
+            ),
         )
         problems += self._student_problems(spec, student, project_id, line_id, target)
         if sizes.count == 0:
             problems.append(NO_PROMPT_LEFT)
+        if prompts.taken_out:
+            problems.append(_texts_are_gone(prompts.taken_out))
         if test_set is None:
-            problems.append(NO_TEST_SET)
+            problems.append(NO_TEST_SET if first is None else TEST_SET_GONE)
         may_start = self.fit.may_start(line_id, RunKind.DISTIL)
         if not may_start.allowed:
             problems.append(
@@ -391,9 +523,14 @@ class Planner:
                     next_step=may_start.next_step,
                 )
             )
-        costs = teacher_estimate(
-            choice, sizes, teacher.kind, self.llm.find_route(teacher.id), self.pricing, self.now()
-        )
+        now = self.now()
+        each = {
+            one.model.id: teacher_estimate(
+                choice, one.sizes, one.model, one.route, self.pricing, now
+            )
+            for one in everybody
+        }
+        costs = together([each[one.model.id] for one in shares], choice.budget.currency)
         extra = 0 if experts is None or choice.experts is None else choice.experts.weight
         extra *= 0 if experts is None else experts.count
         estimate = estimate_of(
@@ -406,6 +543,14 @@ class Planner:
             if labelled is None
             else ordinary_estimate(spec, student, labelled, self.compute, target.id),
             ordinary_rows=None if labelled is None else labelled.rows,
+            test=None
+            if test_set is None or first is not None
+            else tests_together(
+                [
+                    teacher_test(test_set, one.model, one.sizes, one.route, self.pricing, now)
+                    for one in shares
+                ]
+            ),
         )
         budget = None
         if teacher_can_answer:
@@ -418,19 +563,29 @@ class Planner:
             problems.append(_does_not_fit(choice, training))
         licence = [
             self._decision(model.id, purpose, project_id, line_id).warnings
-            for model, purpose in ((teacher, Purpose.TEACHER), (student, Purpose.BASE))
+            for model, purpose in (
+                *((one.model, Purpose.TEACHER) for one in shares),
+                (student, Purpose.BASE),
+            )
         ]
-        warnings = [*may_start.notes, *licence[0], *licence[1]]
-        if test_set is not None:
-            warnings += about_the_judge(test_set, teacher.id, teacher.name)
-        warnings += self._overruled(line_id, teacher, student)
-        warnings += self._about_the_checks(choice, teacher, experts)
-        warnings += _warnings(spec, teacher, student, sizes, training)
+        warnings = _about_the_table(everybody, choice, test_set) if choice.teachers else []
+        warnings += [*may_start.notes, *(note for notes in licence for note in notes)]
+        for one in shares:
+            if test_set is not None:
+                warnings += about_the_judge(test_set, one.model.id, one.model.name)
+            warnings += self.own.about_its_documents(one.model)
+        warnings += self._overruled(line_id, [one.model.id for one in shares], student)
+        warnings += self._about_the_checks(choice, [one.model for one in shares], experts)
+        if first is not None:
+            warnings += repair_warnings(spec, first)
+        warnings += _warnings(spec, shares, student, sizes, training)
         if costs.hourly is not None and costs.hourly.total_picos and budget is None:
             most = left_for_the_teacher(choice.budget.money, estimate)
+            by_the_hour = [one.model.name for one in shares if each[one.model.id].hourly]
             warnings.append(
-                f"{teacher.name} is paid by the hour, {costs.hourly.show()} each. Nobody knows yet "
-                f"how many hours it needs. The run stops and asks when it has used {most.show()}."
+                f"{listed(by_the_hour)} {'is' if len(by_the_hour) == 1 else 'are'} paid by the "
+                f"hour, {costs.hourly.show()} each. Nobody knows yet how many hours it takes. The "
+                f"run stops and asks when it has used {most.show()}."
             )
         return DistilPlan(
             can_start=not problems,
@@ -443,9 +598,23 @@ class Planner:
             can_write_answers=choice.is_on_policy
             and any(problem.code in ONLY_ON_POLICY for problem in problems),
             teacher=shown,
+            teachers=[
+                DistilPlanTeacher(
+                    teacher=one.shown,
+                    categories=list(one.line.categories),
+                    for_the_rest=one.line.for_the_rest,
+                    prompts=one.sizes.count,
+                    test_cases=0 if test_set is None else _cases_for(one, choice, test_set),
+                    cost=_cost_of(each[one.model.id]),
+                    left_out=one.problems[0] if one.is_locked else None,
+                )
+                for one in everybody
+            ]
+            if choice.teachers
+            else [],
             student=self._option(student, Purpose.BASE, project_id, line_id),
             alternatives=[]
-            if teacher_can_answer
+            if teacher_can_answer or first is not None or choice.teachers
             else self._others(choice, teacher, student, project_id, line_id),
             prompt_set_id=prompts.id,
             test_set_id=test_set.id if test_set else None,
@@ -459,7 +628,7 @@ class Planner:
                 version_id=labelled.version_id, name=labelled.name, rows=labelled.rows
             ),
             why_no_ordinary=None
-            if choice.ordinary is not None
+            if choice.ordinary is not None or first is not None
             else self.labelled.suggest(
                 prompts,
                 None if choice.experts is None else choice.experts.version_id,
@@ -469,6 +638,17 @@ class Planner:
             or None,
             sample=teacher.sample_data or student.sample_data,
         )
+
+    def _same_test_set(self, first: FirstRun) -> TestSet | None:
+        """The one of the first distillation, so that before and after can be compared. A release
+        still needs the test that the model line uses at that time."""
+        assert first.row.test_set_id is not None
+        try:
+            return self.evaluation.get_test_set(
+                first.row.test_set_id, version=first.row.test_set_version
+            )
+        except EvaluationError:
+            return None
 
     def _model(self, model_id: str) -> ModelEntry:
         try:
@@ -498,23 +678,50 @@ class Planner:
         ]
         return max(able, key=lambda one: one.open_cases, default=None)
 
-    def _overruled(self, line_id: str, teacher: ModelEntry, student: ModelEntry) -> list[str]:
-        found = self.decisions.active(line_id, teacher.id, student.id)
+    def _share(
+        self,
+        spec: DistilSpec,
+        line: TeacherOfRun,
+        sizes: Sizes,
+        student: ModelEntry,
+        project_id: str,
+        line_id: str,
+    ) -> Share:
+        """What one teacher has to do, and what stands in its way."""
+        model = self._model(line.id)
+        shown = self._option(model, Purpose.TEACHER, project_id, line_id)
+        choice = next(one for one in spec.distillation.all_teachers if one.id == line.id)
+        problems = self._teacher_problems(choice, model, shown, project_id, line_id)
+        if spec.distillation.is_on_policy and not problems:
+            problems = self._scoring_problems(model, student, spec)
+        return Share(
+            line=line,
+            model=model,
+            shown=shown,
+            route=self.llm.find_route(model.id),
+            sizes=sizes,
+            problems=problems,
+        )
+
+    def _overruled(
+        self, line_id: str, teacher_ids: Sequence[str], student: ModelEntry
+    ) -> list[str]:
+        found = self.decisions.active(line_id, key_for(teacher_ids), student.id)
         if found is None:
             return []
         return [
-            f"{found.approver} has overruled the test of these two models until {found.ends_on}: "
+            f"{found.approver} has overruled the test of these models until {found.ends_on}: "
             f"{found.reason}"
         ]
 
     def _about_the_checks(
-        self, choice: Distillation, teacher: ModelEntry, experts: ExpertSummary | None
+        self, choice: Distillation, teachers: Sequence[ModelEntry], experts: ExpertSummary | None
     ) -> list[str]:
         warnings = []
         judge = choice.checks.judge_id
-        if judge == teacher.id:
+        if itself := next((one for one in teachers if one.id == judge), None):
             warnings.append(
-                f"{teacher.name} would check its own answers against the passages. A judge tends to "
+                f"{itself.name} would check its own answers against the passages. A judge tends to "
                 "like its own work, so choose another model for the check."
             )
         elif judge is not None:
@@ -599,7 +806,7 @@ class Planner:
 
     def _teacher_problems(
         self,
-        spec: DistilSpec,
+        choice: TeacherChoice,
         teacher: ModelEntry,
         shown: DistilModelOption,
         project_id: str,
@@ -614,8 +821,10 @@ class Planner:
                     next_step=decision.next_step,
                 )
             ]
-        commit = spec.distillation.teacher.commit
-        if commit is not None and commit != teacher.revision:
+        if problem := self.own.problem(teacher, project_id):
+            return [problem]
+        is_other = choice.commit is not None and choice.commit != teacher.revision
+        if is_other or choice.own != self.own.made_of(teacher):
             return [_other_commit(teacher)]
         if shown.place is Place.CONNECTION:
             return []
@@ -658,7 +867,7 @@ class Planner:
             return [missing]
         if self._missing(student):  # `_student_problems` says it.
             return []
-        problem = shared_problem(self.catalogue, teacher, student)
+        problem = shared_problem(self.catalogue, self.own.base_of(teacher), student)
         return [problem] if problem else []
 
     def _student_problems(
@@ -736,9 +945,90 @@ class Planner:
         if teacher.kind is ModelKind.HOSTED:
             return False
         try:
-            return shared_problem(self.catalogue, teacher, student) is None
+            return shared_problem(self.catalogue, self.own.base_of(teacher), student) is None
         except CatalogueError:
             return False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Share:
+    """One teacher with its part of the prompts."""
+
+    line: TeacherOfRun
+    model: ModelEntry
+    shown: DistilModelOption
+    route: ModelRoute
+    sizes: Sizes
+    problems: list[DistilProblem]
+
+    @property
+    def is_locked(self) -> bool:
+        """Its licence or a rule says no. Everything else can be repaired by the person who
+        starts the run, so it stops the start."""
+        return self.shown.blocked_reason is not None
+
+    @property
+    def works(self) -> bool:
+        return self.sizes.count > 0 and not self.is_locked
+
+
+def _cases_for(share: Share, choice: Distillation, test_set: TestSet) -> int:
+    return sum(
+        part.cases for part in test_set.slices if choice.teacher_for(part.name).id == share.line.id
+    )
+
+
+def _not_tested(
+    choice: Distillation, shares: Sequence[Share], test_set: TestSet
+) -> list[DistilProblem]:
+    """A teacher that no case tells anything about would be paid without a test (DST-2)."""
+    return [
+        DistilProblem(
+            code="distill.teacher_not_tested",
+            detail=f"The test set “{test_set.name}” has no case about {one.line.subject}, so nobody "
+            f"can say whether {one.model.name} is better there than the untuned student.",
+            next_step="Add such cases under Evaluation, with the same names of categories. Or "
+            "give its prompts to another teacher.",
+        )
+        for one in shares
+        if not _cases_for(one, choice, test_set)
+    ]
+
+
+def _about_the_table(
+    everybody: Sequence[Share], choice: Distillation, test_set: TestSet | None
+) -> list[str]:
+    warnings = [
+        f"{one.model.name} cannot be a teacher now, so {prompts_in_words(one.sizes.count)} about "
+        f"{one.line.subject} {'gets' if one.sizes.count == 1 else 'get'} no answer. "
+        f"{one.problems[0].detail} {one.problems[0].next_step}"
+        for one in everybody
+        if one.is_locked and one.sizes.count
+    ]
+    idle = [one for one in everybody if not one.sizes.count]
+    warnings += [
+        f"No prompt of this run is about {one.line.subject}, so {one.model.name} has nothing to do."
+        for one in idle
+    ]
+    if test_set is not None:
+        tested = {same_category(part.name) for part in test_set.slices if part.cases}
+        missing = [
+            name
+            for one in everybody
+            if one.works and _cases_for(one, choice, test_set)  # Else it cannot start anyway.
+            for name in one.line.categories
+            if same_category(name) not in tested
+        ]
+        if missing:
+            warnings.append(
+                f"The test set has no case about {names_of(missing)}, so the report cannot say how "
+                "good the student gets there."
+            )
+    return warnings
+
+
+def _cost_of(estimate: TeacherEstimate) -> CostRange:
+    return range_of(estimate.low, estimate.high, estimate.basis)
 
 
 def _does_not_fit(choice: Distillation, training: Estimate) -> DistilProblem:
@@ -763,14 +1053,17 @@ def _other_commit(model: ModelEntry) -> DistilProblem:
 
 def _warnings(
     spec: DistilSpec,
-    teacher: ModelEntry,
+    shares: Sequence[Share],
     student: ModelEntry,
     sizes: Sizes,
     training: Estimate | None,
 ) -> list[str]:
     """What to know before a start, and what stops nobody."""
     choice = spec.distillation
-    warnings = _about_the_size(teacher, student)
+    # The teacher of a repair is the student itself, before any tuning.
+    warnings = []
+    if choice.repairs is None:
+        warnings = [note for one in shares for note in _about_the_size(one.model, student)]
     if sizes.count < FEW_PROMPTS:
         warnings.append(
             f"{prompts_in_words(sizes.count)} {'is' if sizes.count == 1 else 'are'} few. With "
@@ -784,14 +1077,15 @@ def _warnings(
             *warnings,
             *_about_the_training(training, "Nobody can say yet what this run costs."),
         ]
-    window = teacher.context_length.value
-    shown = sizes.longest_with_passage if choice.show_passages else sizes.longest_tokens
-    if window is not None and shown + choice.longest_answer > window:
-        warnings.append(
-            f"The longest prompt needs about {shown:,} tokens, and with the answer that is more "
-            f"than the {window:,} that {teacher.name} takes. Prompts that are too long get no "
-            "answer, and are listed."
-        )
+    for one in shares:
+        window = one.model.context_length.value
+        shown = one.sizes.longest_with_passage if choice.show_passages else one.sizes.longest_tokens
+        if window is not None and shown + choice.longest_answer > window:
+            warnings.append(
+                f"The longest prompt needs about {shown:,} tokens, and with the answer that is "
+                f"more than the {window:,} that {one.model.name} takes. Prompts that are too long "
+                "get no answer, and are listed."
+            )
     if sizes.longest_tokens + choice.longest_answer > limit:
         warnings.append(
             f"A row can be longer than the {limit:,} tokens that the training reads. Its end is "

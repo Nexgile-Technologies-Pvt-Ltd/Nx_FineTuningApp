@@ -27,6 +27,7 @@ from nx_engine.contracts.datasets import (
     RowOrigin,
     Split,
     TestCase,
+    TraceUse,
     VersionFrozenError,
     VersionInUseError,
     VersionNotFoundError,
@@ -290,6 +291,35 @@ def test_a_document_leads_to_every_version_it_is_in(make: Callable[[], Datasets]
     (use,) = datasets.document_uses("document-a")
     assert (use.version_id, use.row_count) == (draft.id, 2)
     assert datasets.document_uses("document-z") == ()
+
+
+def test_a_stored_request_leads_to_every_row_that_was_made_from_it(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(
+        draft.id,
+        [
+            chat(trace_id="trace-a"),
+            chat("Why?", "Because.", trace_id="trace-b"),
+            chat("Who?", "Us."),
+        ],
+    )
+    first, second, third = datasets.iter_rows(draft.id)
+    assert [row.trace_id for row in (first, second, third)] == ["trace-a", "trace-b", None]
+    assert datasets.trace_uses(["trace-a", "trace-z"]) == (
+        TraceUse(trace_id="trace-a", version_id=draft.id, row_id=first.row_id),
+    )
+    assert datasets.trace_uses([]) == ()
+    # What somebody takes back: a version without the rows.
+    freeze(datasets, draft.id)
+    without = {use.row_id for use in datasets.trace_uses(["trace-a", "trace-b"])}
+    after = datasets.create_draft(
+        name="Sample", project_id=PROJECT, parent_version_id=draft.id, without_rows=without
+    )
+    assert [row.row_id for row in datasets.iter_rows(after.id)] == [third.row_id]
+    assert {use.version_id for use in datasets.trace_uses(["trace-a", "trace-b"])} == {draft.id}
 
 
 def test_the_overlap_check_finds_the_same_text_and_the_same_passage(

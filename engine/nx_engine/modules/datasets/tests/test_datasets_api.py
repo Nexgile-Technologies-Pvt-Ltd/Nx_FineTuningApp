@@ -103,7 +103,7 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
     message = {
         "messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
     }
-    changes = {
+    changes: dict[tuple[str, str], object] = {
         ("post", f"/versions/{version}/rows"): message,
         ("patch", f"/versions/{version}/rows/{row}"): message,
         ("post", f"/versions/{version}/rows/leave-out"): {"row_ids": [row]},
@@ -119,6 +119,7 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         ("post", f"/versions/{version}/review/samples"): {},
         ("put", f"/versions/{version}/review/rows/{row}"): {"decision": "accept", "seconds": 1},
         ("put", f"/versions/{version}/review/samples/{row}/skipped/{row}"): None,
+        ("post", f"/versions/{version}/files"): {"messages": []},
         ("post", f"/versions/{version}/pairs"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/pairs/preview"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/worse-answers"): {"model_id": "sample-open-teacher"},

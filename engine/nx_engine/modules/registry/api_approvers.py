@@ -7,7 +7,9 @@ from typing import Annotated
 from fastapi import APIRouter
 from pydantic import Field
 
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import GateKind
+from nx_engine.core import registry as modules
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.registry import views_gates as views
 from nx_engine.modules.registry.api_gates import Reason, real_registry
@@ -52,6 +54,7 @@ class ApproversView(ContractModel):
 @router.get("/projects/{project_id}/approvers", openapi_extra={"x-right": "look"})
 def list_approvers(project_id: Id) -> ApproversView:
     """Say who may decide at the gates of this project, and who stands in at the moment."""
+    modules.get(Projects).get(project_id)  # says so when the caller has no such project
     return _approvers(real_registry(), project_id)
 
 
@@ -153,6 +156,7 @@ class TicketsView(ContractModel):
 @router.get("/projects/{project_id}/ticket-tool", openapi_extra={"x-right": "look"})
 def get_ticket_tool(project_id: Id) -> TicketsView:
     """Say where people can also decide by ticket, and whether that works at the moment."""
+    modules.get(Projects).get(project_id)
     return _tickets(real_registry(), project_id)
 
 

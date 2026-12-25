@@ -57,6 +57,10 @@ export const LEFT_OUT: Record<NonNullable<Row['left_out']>, { state: string; tit
     state: 'Contradicts',
     title: 'A person decided that another answer to this question is right',
   },
+  for_testing: {
+    state: 'For testing',
+    title: 'This row asks nearly the same as a conversation of an agent that is for testing',
+  },
 };
 
 export const MISTAKE: Record<Mistake, string> = {
@@ -267,6 +271,7 @@ export const PURPOSE: Record<Row['purpose'], string> = {
   answer: 'answer from the documents',
   not_in_documents: 'say that the documents have no answer',
   refusal: 'refuse',
+  question: 'answer by itself, while a teacher scores each word',
 };
 
 /** The formats that a record of a file can have. */

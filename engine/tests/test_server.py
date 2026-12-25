@@ -8,6 +8,7 @@ import io
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -24,12 +25,15 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from nx_engine import __version__
+from nx_engine.contracts.security import ServerKeyLockedError
 from nx_engine.core import artifacts, db, host, jobs, outside, server, server_settings
 from nx_engine.core.api import SignInMissingError, create_app
 from nx_engine.core.modules import ModuleInfo, enabled_modules
 from nx_engine.core.object_storage import ObjectStore, StorageUnreachableError
 from nx_engine.core.server_settings import SettingsMissingError
 from nx_engine.core.settings import DatabaseServer, Settings
+from nx_engine.modules.security.service import SecurityService
+from nx_engine.testing import write_certificate
 
 TOKEN = "a made-up token with more than 32 characters"
 SIGNED_IN = {"Authorization": f"Bearer {TOKEN}"}
@@ -240,6 +244,26 @@ def _takes(lock: server.EngineLock) -> bool:
     return True
 
 
+def test_without_its_key_the_server_shows_nothing(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The customer can take the key back (#193). `security` tests how it notices that."""
+    server.migrate(settings, modules(settings))
+    with running(settings) as client:
+        assert ready(client) == "ready"
+        assert client.get("/api/v1/core/jobs").status_code == 200
+        why = ServerKeyLockedError("Made up: the customer has taken the key back.")
+        monkeypatch.setattr(SecurityService, "closed", why)
+        for path in ("core/jobs", "core/info", "hello/greetings"):
+            refused = client.get(f"/api/v1/{path}")
+            assert refused.status_code == 503, path
+            assert refused.json()["code"] == "security.server_key_locked"
+        for path in ("/api/v1/core/status", "/api/v1/security/protection", "/health/ready"):
+            assert client.get(path).status_code == 200, path
+        monkeypatch.setattr(SecurityService, "closed", None)
+        assert client.get("/api/v1/core/jobs").status_code == 200
+
+
 def test_another_installation_cannot_use_the_same_database(settings: Settings) -> None:
     server.migrate(settings, modules(settings))
     assert settings.server
@@ -254,6 +278,25 @@ def test_another_installation_cannot_use_the_same_database(settings: Settings) -
 
 
 # --- Before the start ---------------------------------------------------------------------------------------------
+
+
+OF_THE_CUSTOMER = """{
+  "kind": "aws", "region": "eu-central-1", "key": "alias/nx-made-up", "way": "computer"
+}"""
+
+
+@pytest.mark.parametrize(("text", "is_right"), [("{", False), (OF_THE_CUSTOMER, True)])
+def test_the_check_reads_the_file_about_the_key_service(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, is_right: bool
+) -> None:
+    (tmp_path / server.KEY_SERVICE).write_text(text)
+    monkeypatch.setenv("NX_SECRETS_DIR", str(tmp_path))
+    assert settings.server
+    names = (*settings.server.secrets, server.KEY_SERVICE)
+    its = replace(settings, server=replace(settings.server, secrets=names))
+    [*_, found] = server.check(its)
+    assert server.KEY_SERVICE in found.what
+    assert is_right is (found.problem is None), found.problem
 
 
 def test_a_failed_migration_changes_nothing(
@@ -309,8 +352,11 @@ def test_two_migrations_at_once_do_the_work_once(settings: Settings) -> None:
 def test_the_check_names_each_thing_that_is_missing(
     settings: Settings, doors: dict[str, Any]
 ) -> None:
-    assert [finding.problem for finding in server.check(settings)] == [None, None, None]
+    found = server.check(settings)
+    assert [finding.problem for finding in found] == [None, None, None]
     assert settings.server
+    # The database and the storage of the tests have no certificates.
+    assert [bool(finding.warning) for finding in found] == [True, True, False]
     wrong = replace(
         settings.server,
         database=replace(settings.server.database, password="wrong"),
@@ -397,6 +443,20 @@ def test_the_settings_of_the_backups(tmp_path: Path) -> None:
     assert "a bucket of their own" in error.value.detail
 
 
+@pytest.mark.parametrize(
+    ("missing", "says"), [("tls.key", "does not exist"), ("", "without a password")]
+)
+def test_a_certificate_that_cannot_be_used_is_named(
+    tmp_path: Path, missing: str, says: str
+) -> None:
+    folder = tmp_path / "tls"
+    write_certificate(folder, password="made up")  # A server has nobody who could type it in.
+    if missing:
+        (folder / missing).unlink()
+    with pytest.raises(SettingsMissingError, match=says):
+        server_settings.read(environment(tmp_path / "s", NX_TLS_DIR=str(folder)))
+
+
 # --- As a program ---------------------------------------------------------------------------------------------------
 
 
@@ -422,8 +482,11 @@ def test_the_program_migrates_starts_and_stops_on_a_signal(
             NX_STORAGE_ENDPOINT=str(given.bucket.endpoint),
             NX_DATA_DIR=str(tmp_path / "data"),
             NX_PORT=str(port),
+            NX_TLS_DIR=str(tmp_path / "tls"),
         ),
     }
+    write_certificate(tmp_path / "tls")
+    trusting = ssl.create_default_context(cafile=str(tmp_path / "tls" / "tls.crt"))
     for name, content in (
         ("database-password", given.database.password),
         ("storage-access-key", "made-up"),
@@ -440,11 +503,11 @@ def test_the_program_migrates_starts_and_stops_on_a_signal(
     migrated = run("--migrate")
     assert migrated.returncode == 0, migrated.stderr
     with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True) as engine:
-        address = f"http://127.0.0.1:{port}"
+        address = f"https://127.0.0.1:{port}"
 
         def answer(path: str) -> Any:
             with contextlib.suppress(httpx.TransportError):
-                return httpx.get(f"{address}{path}", headers=SIGNED_IN, trust_env=False)
+                return httpx.get(f"{address}{path}", headers=SIGNED_IN, verify=trusting)
 
         until(lambda: (found := answer("/health/ready")) and found.status_code == 200)
         assert answer("/api/v1/core/status").json()["workspace"]["name"] == "Team server"

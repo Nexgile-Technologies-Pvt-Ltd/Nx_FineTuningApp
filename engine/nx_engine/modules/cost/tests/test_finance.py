@@ -35,6 +35,7 @@ from nx_engine.contracts.pricing import GpuUsage, Money, TokenUsage
 from nx_engine.contracts.registry import (
     TOPIC_STATUS_CHANGED,
     StatusChange,
+    VersionOrigin,
     VersionStatus,
 )
 from nx_engine.contracts.security import LOCAL_USER
@@ -636,6 +637,33 @@ def test_retrains_and_experiments_are_listed_and_not_counted(world: World) -> No
         ("retrain", "no", "run-3"),
     ]
     assert all(row["reason"] for row in rows)
+
+
+@pytest.mark.parametrize("original_is_gone", [False, True])
+def test_a_build_with_fewer_bits_belongs_to_the_training_of_its_original(
+    world: World, original_is_gone: bool
+) -> None:
+    assert world.versions is not None
+    world.trained(at(11, 1), "run-1")
+    went_live(world, "v1", at(12, 6))  # after the month, so only the build was live in it
+    original = world.versions.versions["version-1"]
+    build = replace(
+        original,
+        id="version-2",
+        number=2,
+        run_id="version-1-llama-cpp-4",
+        origin=VersionOrigin.BUILD,
+        parent_version_id=original.id,
+    )
+    world.versions.versions[build.id] = build
+    if original_is_gone:
+        del world.versions.versions[original.id]
+    world.finance.live.on_events([change(build.id, CLAIMS_LINE_ID, "candidate", "live", at(11, 6))])
+    report = world.open(NOVEMBER).report
+    assert [line.versions for line in report.lines] == [["v2"]]
+    [run] = report.runs
+    expected = (RunKind.EXPERIMENT, None) if original_is_gone else (RunKind.FIRST_MODEL, "v2")
+    assert (run.job_id, run.kind, run.version) == ("run-1", *expected)
 
 
 def test_a_run_over_the_end_of_a_month_is_in_the_first_month_only(world: World) -> None:

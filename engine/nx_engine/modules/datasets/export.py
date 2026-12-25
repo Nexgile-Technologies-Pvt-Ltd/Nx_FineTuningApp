@@ -28,6 +28,7 @@ from nx_engine.contracts.datasets import (
     Message,
     Preference,
     RowKind,
+    RowPurpose,
     TeacherRecord,
 )
 from nx_engine.modules.datasets.shapes import ShapeSettings, read
@@ -158,6 +159,16 @@ def _not_possible(row: DatasetRow, format: ExportFormat, why: str) -> FormatNotP
     )
 
 
+def _require_answer(row: DatasetRow) -> None:
+    """Whoever reads the row later would take it for one that lost its answer."""
+    if row.purpose is RowPurpose.QUESTION:
+        raise FormatNotPossibleError(
+            f"Row {row.position + 1:,} is only a question, and this format needs an answer in "
+            "every row.",
+            next_step="Export it as rows, which keep everything.",
+        )
+
+
 def _plain(row: DatasetRow, format: ExportFormat) -> _Plain:
     """The conversation as questions and answers, or an error that says what does not fit."""
     messages = [*row.messages, *row.chosen, *row.rejected]
@@ -273,6 +284,7 @@ def unprotect(cell: str) -> str:
 
 
 def _cells(row: DatasetRow) -> list[str]:
+    _require_answer(row)
     plain = _plain(row, ExportFormat.CSV)
     if len(plain.turns) != 1:
         raise _not_possible(row, ExportFormat.CSV, "it has several questions")
@@ -297,6 +309,8 @@ def _cells(row: DatasetRow) -> list[str]:
 
 
 def _record(row: DatasetRow, format: ExportFormat) -> dict[str, Any]:
+    if format is not ExportFormat.ROWS:
+        _require_answer(row)
     match format:
         case ExportFormat.ROWS:
             return _with_tools(row, _full(row))

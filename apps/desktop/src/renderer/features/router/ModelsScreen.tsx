@@ -18,8 +18,10 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useDecision } from './Decision';
 import { errorWords } from './log';
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 import { KINDS, type Model } from './words';
@@ -72,7 +74,12 @@ export function ModelsScreen(props: ScreenProps) {
                 {
                   id: 'state',
                   header: 'State',
-                  cell: (row) => <ModelState model={row} />,
+                  cell: (row) => (
+                    <>
+                      <ModelState model={row} />
+                      <Terms model={row} />
+                    </>
+                  ),
                   minWidth: 12,
                   grow: 3,
                 },
@@ -153,10 +160,32 @@ function ModelState({ model }: { model: Model }) {
   );
 }
 
+/** It may be used, but its terms say something that a person should know. */
+function Terms({ model }: { model: Model }) {
+  const { warnings, target } = model;
+  if (warnings.length === 0) return null;
+  return (
+    <>
+      <StatusLabel tone="warn">Look at its terms</StatusLabel>
+      {warnings.map((warning) => (
+        <p key={warning} className="nx-hint">
+          {warning}
+        </p>
+      ))}
+      {target.model_id && (
+        <Link to={`/catalogue/models/${encodeURIComponent(target.model_id)}`}>
+          Open “{target.name}” in the catalogue
+        </Link>
+      )}
+    </>
+  );
+}
+
 type OutsideKind = 'open' | 'frontier';
 
 function ModelForm(props: { model: Model | null; onSaved: () => void; onCancel: () => void }) {
   const { model } = props;
+  const { notice, orWait } = useDecision();
   const form = useForm({
     initial: {
       name: model?.target.name ?? '',
@@ -189,7 +218,7 @@ function ModelForm(props: { model: Model | null; onSaved: () => void; onCancel: 
         api_key: values.api_key.trim() || null,
         session_only: values.session_only,
       };
-      await unwrap(
+      const step = unwrap(
         model
           ? engine.PUT('/api/v1/router/targets/{target_id}', {
               params: { path: { target_id: model.target.id } },
@@ -197,11 +226,12 @@ function ModelForm(props: { model: Model | null; onSaved: () => void; onCancel: 
             })
           : engine.POST('/api/v1/router/targets', { body }),
       );
-      props.onSaved();
+      if (await orWait(step)) props.onSaved();
     },
   });
   return (
     <Form form={form} submitLabel={model ? 'Save' : 'Add the model'} onCancel={props.onCancel}>
+      {notice}
       <TextField label="Name" maxLength={200} {...form.field('name')} />
       <RadioField<OutsideKind>
         label="Kind"

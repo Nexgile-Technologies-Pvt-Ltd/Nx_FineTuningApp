@@ -116,7 +116,7 @@ class Vllm:
                 _link(source, folder)
 
         self._place(place, fill)
-        return LoadedModel(place, _size(place))
+        return LoadedModel(place, _size(place), made_with=self._tool())
 
     def prepare_adapter(
         self, source: AdapterSource, base: Weights, is_cancelled: IsCancelled
@@ -138,8 +138,17 @@ class Vllm:
             write_adapter(source, config, folder / "files")
 
         self._trained[folder] = frozenset({source.digest})
+        # A date can be set by anybody. An adapter is small, so it is written every time.
+        self._checked.pop(folder, None)
         place = self._place(folder, fill) / "files"
         return LoadedAdapter(source.digest, place, _size(place), rank)
+
+    def _tool(self) -> str | None:
+        try:
+            pack = self._compute().require_pack(PackKind.GPU_SERVER)
+        except ComputeError:
+            return None  # Its start says what is missing.
+        return f"{pack.kind.value} {pack.version}"
 
     def let_go(self, model: LoadedModel) -> None:
         """Copies need as much space as the model. Links need none, so they can stay."""

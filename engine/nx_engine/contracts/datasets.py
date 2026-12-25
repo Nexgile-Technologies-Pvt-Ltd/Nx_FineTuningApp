@@ -46,6 +46,9 @@ class RowPurpose(StrEnum):
     ANSWER = "answer"
     NOT_IN_DOCUMENTS = "not_in_documents"
     REFUSAL = "refusal"
+    QUESTION = "question"
+    """Only a question. In on-policy distillation the model writes the answer itself, and a
+    teacher scores it (DST-4)."""
 
 
 class Mistake(StrEnum):
@@ -268,6 +271,9 @@ class DatasetRow:
     review: ReviewState = ReviewState.UNREVIEWED
     # Only for a preference row.
     preference: Preference | None = None
+    # The stored request of an agent that the row was made from. See `contracts/traces.py`. It
+    # stays when a person edits the row, and the digest does not cover it.
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -289,6 +295,7 @@ class NewRow:
     written_by: str | None = None
     # Only for a preference row. Say in it why the better answer is better.
     preference: Preference | None = None
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -448,6 +455,15 @@ class DocumentUse:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TraceUse:
+    """One row in one version that was made from a stored request."""
+
+    trace_id: str
+    version_id: str
+    row_id: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TestCase:
     """A test case to compare with the training data."""
 
@@ -597,8 +613,12 @@ class Datasets(Protocol):
         """Write one file for each split that has rows, and return their digests."""
         ...
 
-    def open_export(self, digest: str) -> BinaryIO:
-        """Open an exported file for reading."""
+    def open_export(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
+        """Open an exported file for reading.
+
+        On a team server each project has its own copy of a file (NFR-4). So name the project of
+        the version when you know it.
+        """
         ...
 
     def audience(self, version_id: str) -> Audience:
@@ -669,6 +689,14 @@ class Datasets(Protocol):
         """Return every version with rows made from this document (REG-3)."""
         ...
 
+    def trace_uses(self, trace_ids: Collection[str]) -> tuple[TraceUse, ...]:
+        """Return every row that was made from one of these stored requests (TRC-3).
+
+        A row that a version left out is not among them. `create_draft` with `without_rows`
+        makes a version without the rows.
+        """
+        ...
+
     def check_overlap(
         self, line_id: str, cases: Iterable[TestCase], *, test_set_id: str | None = None
     ) -> OverlapReport:
@@ -734,13 +762,14 @@ class Datasets(Protocol):
         """What the preference rows of a version can teach. All counts are 0 without any."""
         ...
 
-    def require_trainable(self, version_id: str) -> DatasetVersion:
+    def require_trainable(self, version_id: str, *, ask: bool = True) -> DatasetVersion:
         """Return the version when training may start on it.
 
         Raises `VersionNotReadyError` for a draft, and `OverlapOpenError` while the version
         overlaps with the test data and nobody gave a reason to keep that. A version with
         nothing but preference rows is refused with the `problem` of its report. Where the project
-        wants a decision before a dataset is used, `Gates.require` raises `GateOpenError`.
+        wants a decision before a dataset is used, `Gates.require` raises `GateOpenError`. With
+        `ask=False`, for a list to choose from, nobody is asked and that error does not come.
         Call it outside of your own `db.session()`, and right before a run starts, because a
         test set can change after a version was frozen.
         """

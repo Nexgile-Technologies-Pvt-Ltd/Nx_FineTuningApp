@@ -7,17 +7,20 @@ library. These are five kinds of requests with JSON
 
 from __future__ import annotations
 
+import json
 import ssl
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
 
-from nx_engine.contracts.compute import ComputeError, TargetUnreachableError
+from nx_engine.contracts.compute import ClusterAddress, ComputeError, TargetUnreachableError
 from nx_engine.contracts.security import (
     EgressPurpose,
     EgressRefusedError,
@@ -65,24 +68,57 @@ class RefusedByClusterError(ComputeError):
 KUEUE = "/apis/kueue.x-k8s.io/v1beta2"
 
 
-class Kube:
+@dataclass(frozen=True, slots=True)
+class Reply:
+    """What a program in a pod answers, while it still arrives."""
+
+    _answer: httpx.Response
+    _connection: OpenConnection
+
+    @property
+    def status(self) -> int:
+        return self._answer.status_code
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        return dict(self._answer.headers)
+
+    def pieces(self) -> Iterator[bytes]:
+        for piece in self._answer.iter_bytes():
+            self._connection.count(received=len(piece))
+            yield piece
+
+
+class KubeClient:
     """For all threads. A thread of its own does the work, because `security.egress` allows a
     connection only to the thread that asked for it."""
 
     def __init__(
         self,
-        settings: ClusterSettings,
+        api: str,
         security: Callable[[], Security],
         *,
+        token: Callable[[], str],
+        certificates: Callable[[], ssl.SSLContext],
+        purpose: EgressPurpose,
+        note: str,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        """`transport` replaces the cluster, for tests."""
-        self._settings = settings
+        """`transport` replaces the cluster, for tests. `note` stands beside the address on the
+        screen of the allowed connections."""
+        self._api = api
         self._security = security
+        self._token = token
+        self._certificates = certificates
+        self._purpose = purpose
+        self._note = note
         self._transport = transport
         self._thread = ThreadPoolExecutor(1, "cluster-api")
         self._opened_at = 0.0
         self._http: httpx.Client | None = None
+        self._lock = threading.Lock()
+        self._streams: httpx.Client | None = None
+        """For `stream`, which works in the thread of its caller."""
         self._entrance: AbstractContextManager[OpenConnection] | None = None
         self._connection: OpenConnection | None = None
 
@@ -90,6 +126,9 @@ class Kube:
         with suppress(RuntimeError):  # It was closed before.
             self._thread.submit(self._close).result()
         self._thread.shutdown()
+        with self._lock:
+            if self._streams is not None:
+                self._streams.close()
 
     def _close(self) -> None:
         if self._http is not None:
@@ -156,12 +195,83 @@ class Kube:
         content_type: str = "application/json",
         missing_is_fine: bool = False,
     ) -> Thing | None:
+        content = None if body is None else json.dumps(body).encode()
+        headers = {"Content-Type": content_type}
+        answer = self._request(method, path, content, query=query, headers=headers)
+        if answer.is_success:
+            return dict(answer.json())
+        _refused(answer, path, missing_is_fine)
+        return None
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        content: bytes = b"",
+        *,
+        headers: Mapping[str, str] | None = None,
+        seconds: float = _SECONDS,
+    ) -> tuple[int, bytes]:
+        """Through the API to a program in a pod, which gives the status and the answer. Raises
+        only when the cluster itself does not answer or does not allow it."""
+        answer = self._request(method, path, content, headers=headers or {}, seconds=seconds)
+        if answer.status_code in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
+            _refused(answer, path, missing_is_fine=False)
+        return answer.status_code, answer.content
+
+    @contextmanager
+    def stream(
+        self, method: str, path: str, content: bytes, *, headers: Mapping[str, str], seconds: float
+    ) -> Iterator[Reply]:
+        """Like `send`, piece by piece, and for many threads at the same time."""
+        mine = {"Authorization": f"Bearer {self._token()}", **headers}
+        with self._lock:
+            if self._streams is None:
+                self._streams = self._client()
+            http = self._streams
+        try:
+            with (
+                self._allowed() as connection,
+                http.stream(method, path, content=content, headers=mine, timeout=seconds) as answer,
+            ):
+                connection.count(sent=len(content))
+                if answer.status_code in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
+                    answer.read()
+                    _refused(answer, path, missing_is_fine=False)
+                yield Reply(answer, connection)
+        except httpx.HTTPError as error:
+            raise ClusterUnreachableError(
+                f"The cluster does not answer ({type(error).__name__})."
+            ) from None
+
+    def _client(self) -> httpx.Client:
+        # egress: allowed, noted and counted by the connection of `security.egress` around each
+        # use. The shared client does not know the certificates of the cluster.
+        return httpx.Client(  # egress: see above
+            base_url=self._api,
+            timeout=_SECONDS,
+            transport=self._transport,
+            trust_env=False,
+            verify=self._certificates() if self._transport is None else True,
+        )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        content: bytes | None,
+        *,
+        query: Mapping[str, str] | None = None,
+        headers: Mapping[str, str],
+        seconds: float = _SECONDS,
+    ) -> httpx.Response:
         def ask() -> httpx.Response:
             http, connection = self._opened()
-            token = self._token()
-            headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type}
+            mine = {"Authorization": f"Bearer {self._token()}", **headers}
             try:
-                answer = http.request(method, path, json=body, params=query, headers=headers)
+                answer = http.request(
+                    method, path, content=content, params=query, headers=mine, timeout=seconds
+                )
             except httpx.ConnectError:
                 if time.monotonic() - self._opened_at > _LOOK_AGAIN_SECONDS:
                     self._close()
@@ -174,17 +284,65 @@ class Kube:
         except RuntimeError:
             raise ClusterUnreachableError("The app is closing.") from None
         try:
-            answer = asked.result()
+            return asked.result()
         except httpx.HTTPError as error:
             raise ClusterUnreachableError(
                 f"The cluster does not answer ({type(error).__name__})."
             ) from None
-        if answer.is_success:
-            return dict(answer.json())
-        _refused(answer, path, missing_is_fine)
-        return None
 
-    def _token(self) -> str:
+    def _opened(self) -> tuple[httpx.Client, OpenConnection]:
+        if self._http is None or self._connection is None:
+            http = self._client()
+            entrance = self._allowed()
+            self._opened_at = time.monotonic()
+            self._connection = entrance.__enter__()
+            self._entrance = entrance
+            self._http = http
+        return self._http, self._connection
+
+    def _allowed(self) -> AbstractContextManager[OpenConnection]:
+        """Somebody who may do so has named this cluster, so it is allowed now. A rule of the
+        company still wins: then this raises the refusal."""
+        egress = self._security().egress
+        address = self._api
+        try:
+            egress.check(address, self._purpose)
+        except EgressRefusedError as refusal:
+            if not refusal.can_be_allowed:
+                raise
+            parts = urlsplit(address)
+            egress.allow(
+                parts.hostname or "",
+                parts.port or 443,
+                self._purpose,
+                internal=True,
+                note=self._note,
+            )
+        return egress.connection(address, self._purpose)
+
+
+class Kube(KubeClient):
+    """The cluster of this server, for runs."""
+
+    def __init__(
+        self,
+        settings: ClusterSettings,
+        security: Callable[[], Security],
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._settings = settings
+        super().__init__(
+            settings.api,
+            security,
+            token=self._read_token,
+            certificates=self._read_certificates,
+            purpose=EgressPurpose.TRAINING_SERVER,
+            note="The cluster of this server, from the settings of the installation.",
+            transport=transport,
+        )
+
+    def _read_token(self) -> str:
         """Kubernetes writes a new one into the file about once an hour."""
         try:
             return self._settings.token_file.read_text(encoding="ascii").strip()
@@ -193,50 +351,42 @@ class Kube:
                 "This server has no account for the Kubernetes API of its cluster."
             ) from None
 
-    def _opened(self) -> tuple[httpx.Client, OpenConnection]:
-        if self._http is None or self._connection is None:
-            certificates = self._certificates() if self._transport is None else True
-            entrance = self._allowed()
-            self._opened_at = time.monotonic()
-            self._connection = entrance.__enter__()
-            self._entrance = entrance
-            # egress: allowed, noted and counted by the connection above. The shared client
-            # does not know the certificates of the cluster.
-            self._http = httpx.Client(  # egress: see above
-                base_url=self._settings.api,
-                timeout=_SECONDS,
-                transport=self._transport,
-                trust_env=False,
-                verify=certificates,
-            )
-        return self._http, self._connection
-
-    def _allowed(self) -> AbstractContextManager[OpenConnection]:
-        """The administrator named this cluster in the settings of the installation."""
-        egress = self._security().egress
-        address = self._settings.api
-        try:
-            egress.check(address, EgressPurpose.TRAINING_SERVER)
-        except EgressRefusedError as refusal:
-            if not refusal.can_be_allowed:
-                raise
-            parts = urlsplit(address)
-            egress.allow(
-                parts.hostname or "",
-                parts.port or 443,
-                EgressPurpose.TRAINING_SERVER,
-                internal=True,
-                note="The cluster of this server, from the settings of the installation.",
-            )
-        return egress.connection(address, EgressPurpose.TRAINING_SERVER)
-
-    def _certificates(self) -> ssl.SSLContext:
+    def _read_certificates(self) -> ssl.SSLContext:
         try:
             return ssl.create_default_context(cafile=str(self._settings.ca_file))
         except (OSError, ssl.SSLError):
             raise ClusterRightsError(
                 "The certificate of the Kubernetes API is missing on this server."
             ) from None
+
+
+def open_cluster(
+    address: ClusterAddress,
+    security: Callable[[], Security],
+    *,
+    for_questions: bool = False,
+    transport: httpx.BaseTransport | None = None,
+) -> KubeClient:
+    """A cluster of the customer, to which models are sent (SRV-9)."""
+
+    def certificates() -> ssl.SSLContext:
+        try:
+            return ssl.create_default_context(cadata=address.certificate or None)
+        except ssl.SSLError:
+            raise ClusterRightsError(
+                "The certificate of this cluster is not valid.",
+                next_step="Enter the text that begins with “-----BEGIN CERTIFICATE-----”.",
+            ) from None
+
+    return KubeClient(
+        address.api,
+        security,
+        token=lambda: address.token,
+        certificates=certificates,
+        purpose=EgressPurpose.MODEL_CALL if for_questions else EgressPurpose.EXPORT,
+        note=address.note,
+        transport=transport,
+    )
 
 
 def _refused(answer: httpx.Response, path: str, missing_is_fine: bool) -> None:

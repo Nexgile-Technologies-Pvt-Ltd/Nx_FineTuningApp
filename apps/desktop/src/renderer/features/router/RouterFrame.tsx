@@ -12,6 +12,7 @@ const TABS = [
   { id: '/router/alerts', label: 'Alerts' },
   { id: '/router/moves', label: 'Moves' },
   { id: '/router/shadow', label: 'Shadow' },
+  { id: '/router/router-model', label: 'Router model' },
   { id: '/router/prices', label: 'Prices' },
   { id: '/router/log', label: 'Log' },
 ] as const;
@@ -26,6 +27,24 @@ export function projectOf(props: ScreenProps & { projectId?: string | null }): s
   return props.projectId ?? props.query.get('project');
 }
 
+/** Each part is a screen of its own, and the app puts the focus on the heading of a new screen. A
+ * person who goes along the tabs with the arrow keys would then lose their place each time. */
+let cameByTab = false;
+
+function useFocusOnTab() {
+  const frame = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!cameByTab) return;
+    // After the app has moved the focus.
+    const timer = setTimeout(() => {
+      cameByTab = false;
+      frame.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    });
+    return () => clearTimeout(timer);
+  }, []);
+  return frame;
+}
+
 export function RouterFrame(props: {
   active: Place;
   projectId: string | null;
@@ -33,9 +52,10 @@ export function RouterFrame(props: {
   children: ReactNode;
 }) {
   const navigate = useNavigate();
+  const frame = useFocusOnTab();
   const end = props.projectId ? `?project=${encodeURIComponent(props.projectId)}` : '';
   return (
-    <div className="nx-stack">
+    <div className="nx-stack" ref={frame}>
       <PageHeader title="Router" actions={props.actions}>
         Agents call one address on this computer. The router decides which model answers.
       </PageHeader>
@@ -43,7 +63,10 @@ export function RouterFrame(props: {
         label="Parts of the router"
         tabs={TABS}
         active={props.active}
-        onChange={(place) => navigate(place + end)}
+        onChange={(place) => {
+          cameByTab = place !== props.active;
+          navigate(place + end);
+        }}
       >
         <div className="nx-stack">{props.children}</div>
       </Tabs>

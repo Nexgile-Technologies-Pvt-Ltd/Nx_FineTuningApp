@@ -69,7 +69,7 @@ const ORIGINS: Record<Version['origin'], string> = {
   run: 'A run that finished',
   failed_run: 'The checkpoint of a run that failed, registered by hand',
   import: 'Imported from outside',
-  build: 'A build of another version, with fewer bits',
+  build: 'A build of another version, with another number of bits',
 };
 
 export const originWords = (origin: Version['origin']) => ORIGINS[origin];

@@ -31,6 +31,7 @@ from nx_engine.modules.serving.controller import Controller
 from nx_engine.modules.serving.conversion import Converter
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher, ServerEngine
+from nx_engine.modules.serving.forms import Forms
 from nx_engine.modules.serving.guard.keeper import Watch
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.service import SavedProcesses
@@ -135,14 +136,17 @@ class World:
             ),
             Engine.VLLM: self.vllm,
         }
+        self.forms = Forms(database.session, database.read_session, utc_now)
+        self.sources = Sources(
+            lambda: self.catalogue,
+            lambda: self.registry,
+            self.open_file,
+            self.folder / "served",
+            self.forms.of,
+        )
         self.controller = Controller(
-            lambda plan, gpu: engines[engine],
-            Sources(
-                lambda: self.catalogue,
-                lambda: self.registry,
-                self.open_file,
-                self.folder / "served",
-            ),
+            lambda plan, gpu, bound: engines[bound or engine],
+            self.sources,
             Door(
                 lambda: httpx.AsyncClient(trust_env=False),
                 hold_seconds=20,
@@ -152,6 +156,7 @@ class World:
             utc_now,
             idle=timedelta(seconds=idle),
             look_every=0.02,
+            answers=self.forms.answers,
             **more,
         )
         self.http = httpx.Client(trust_env=False, timeout=20)

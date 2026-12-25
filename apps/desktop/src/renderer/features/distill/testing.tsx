@@ -29,6 +29,7 @@ export const prompts: PromptSet = {
     { reason: 'in_test_data', count: 3 },
   ],
   problems: [],
+  categories: [],
   created_at: '2026-12-25T09:00:00Z',
 };
 export const withPrompts: Options = { ...options, prompt_sets: [prompts] };
@@ -114,6 +115,7 @@ export const cost = (low: number | null, high: number | null) => ({
 });
 
 export const estimate: Estimate = {
+  test: { cases: 200, cost: cost(260_000, 2_050_000), by_the_hour: false },
   teacher: {
     prompts: 400,
     answers: 400,
@@ -135,7 +137,7 @@ export const estimate: Estimate = {
     cost: cost(1_000_000, 2_000_000),
   },
   ordinary: null,
-  total: cost(1_520_000, 6_100_000),
+  total: cost(1_780_000, 8_150_000),
   budget: {
     amount_micros: '25000000',
     currency: 'USD',
@@ -162,6 +164,7 @@ export function plan(values: Partial<Plan> = {}): Plan {
     can_accept_part: false,
     can_write_answers: false,
     teacher: model('sample-open-teacher'),
+    teachers: [],
     student: model('sample-open-student'),
     alternatives: [],
     prompt_set_id: prompts.id,
@@ -185,10 +188,21 @@ export function run(values: Partial<Run> = {}): Run {
     name: 'Sample distillation',
     teacher_id: 'sample-open-teacher',
     teacher_name: 'Sample Open Teacher 30B',
+    teachers: [
+      {
+        id: 'sample-open-teacher',
+        name: 'Sample Open Teacher 30B',
+        categories: [],
+        for_the_rest: true,
+        prompts: 400,
+        left_out: null,
+      },
+    ],
     student_id: 'sample-open-student',
     student_name: 'Sample Open Student 4B',
     prompts: 400,
     method: 'written_answers',
+    repairs_run_id: null,
     state: 'running',
     step: 'answers',
     code: null,
@@ -256,6 +270,7 @@ export function scoring(values: Partial<Scoring> = {}): Scoring {
     ],
     result_step: null,
     stopped_in_loops: false,
+    teachers: [],
     time: { teacher_seconds: 600, student_seconds: 1800, gpus: 1, is_final: false },
     sample: true,
     ...values,

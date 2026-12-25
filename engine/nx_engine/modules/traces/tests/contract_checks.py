@@ -24,6 +24,7 @@ from nx_engine.contracts.traces import (
     NotGiven,
     PartKind,
     TraceFilter,
+    TraceGrade,
     TraceNotFoundError,
     Traces,
     Withdrawal,
@@ -248,6 +249,15 @@ def check_texts_without_a_trace_are_found(traces: Traces) -> None:
         3: frozenset({CaseSide.TRAINING}),
     }
     assert traces.sides_like("another-project", said) == {}
+
+
+def check_a_grade_never_changes_a_trace(traces: Traces) -> None:
+    take(traces, request("r1"))
+    (trace,) = traces.list_traces().items
+    grade = TraceGrade(grader="judge-1", grader_name="A made-up judge", is_good=False)
+    traces.note_grade(trace.id, grade)
+    traces.note_grade("not-a-trace", grade)
+    assert traces.get_trace(trace.id) == trace
 
 
 def check_parts_that_are_no_text(traces: Traces) -> None:

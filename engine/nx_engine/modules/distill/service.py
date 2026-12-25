@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
 from datetime import date
@@ -28,6 +29,7 @@ from nx_engine.contracts.distill import (
     DistilState,
     DistilStep,
     DistilTestOutcome,
+    ForgottenTexts,
     load_distil_file,
 )
 from nx_engine.contracts.evaluation import Evaluation, EvaluationError
@@ -42,8 +44,8 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
-from nx_engine.contracts.registry import Gates, RegistryError
-from nx_engine.contracts.security import LOCAL_USER, AuditCategory, AuditResult, Security
+from nx_engine.contracts.registry import Gates, Registry, RegistryError
+from nx_engine.contracts.security import LOCAL_USER, Actor, AuditCategory, AuditResult, Security
 from nx_engine.contracts.training import Training, TrainingError
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.ids import new_id
@@ -57,12 +59,16 @@ from .experts import Experts
 from .flow import Flow, must_wait_for_a_decision
 from .line import DistillationsOfALine
 from .models import RunRow
-from .money import DistilEstimate, teacher_limit
+from .money import DistilEstimate, DistilProblem, teacher_limit
 from .ordinary import LabelledData
 from .overrides import Overrides
-from .plan import DistilPlan, Planner
+from .own import OwnVersions
+from .plan import DistilPlan, Planner, problem_of, those_who_teach
+from .repair import first_run, values_of, why_not
 from .sets import PromptSets
+from .several import as_data, changed, key_for, listed, teachers_of
 from .teacher import MANY_REJECTED, Teacher
+from .withdrawn import PromptKeeper, forget_texts
 
 ACTIVE = tuple(state.value for state in DistilState if not state.is_final)
 
@@ -76,6 +82,7 @@ def start() -> None:
     """The engine calls this when the workspace is open."""
     found = service()
     registry.get(Projects).register(DistillationsOfALine(found.rows))
+    registry.get(Security).retention.register(PromptKeeper())
     found.flow.start()
 
 
@@ -120,6 +127,13 @@ class DistillService:
             experts=self.experts,
             labelled=self.labelled,
             datasets=registry.get(Datasets),
+            own=OwnVersions(
+                catalogue=registry.get(Catalogue),
+                datasets=registry.get(Datasets),
+                projects=registry.get(Projects),
+                training=registry.get(Training),
+                versions=registry.get(Registry),
+            ),
         )
 
     # --- start ----------------------------------------------------------------
@@ -182,6 +196,12 @@ class DistillService:
             first = plan.problems[0]
             raise DistillError(first.detail, code=first.code, status=409, next_step=first.next_step)
         spec = load_distil_file(plan.run_file)
+        repairs = spec.distillation.repairs
+        repaired = None
+        if repairs is not None:
+            repaired = first_run(repairs.run_id, self.planner.own, line_id)
+        teachers = those_who_teach(plan)
+        names = [one.name for one in teachers or () if one.works] or [plan.teacher.name]
         run_id = new_id()
         with db.session() as session:
             twin = session.scalar(
@@ -208,14 +228,18 @@ class DistillService:
                     run_file=plan.run_file,
                     digest=plan.digest,
                     teacher_id=plan.teacher.id,
-                    teacher_name=plan.teacher.name,
+                    teacher_name=listed(names),
+                    teachers=None if teachers is None else as_data(teachers),
                     student_id=plan.student.id,
                     student_name=plan.student.name,
                     prompt_set_id=plan.prompt_set_id,
                     test_set_id=plan.test_set_id,
                     target_id=target_id_of(spec),
                     state=DistilState.QUEUED.value,
-                    step=DistilStep.TEST.value,
+                    # A repair begins with tests that were done in the first distillation.
+                    step=(DistilStep.TEST if repaired is None else DistilStep.ANSWERS).value,
+                    started_at=None if repaired is None else utc_now(),
+                    **({} if repaired is None else values_of(repaired)),
                     estimate=plan.estimate.model_dump(mode="json"),
                     override_reason=override_reason,
                     sample=plan.sample,
@@ -227,12 +251,15 @@ class DistillService:
                 "distillation",
                 run_id,
                 {
-                    "teacher": plan.teacher.id,
+                    "teacher": plan.teacher.id
+                    if teachers is None
+                    else key_for(one.id for one in teachers if one.works),
                     "student": plan.student.id,
                     "prompts": spec.distillation.prompts.use,
                     "run_file_digest": plan.digest,
                     "budget": spec.distillation.budget.money.show(),
                     "override": override_reason is not None,
+                    **({} if repairs is None else {"repairs": repairs.run_id}),
                 },
                 category=AuditCategory.JOB,
                 result=AuditResult.STARTED,
@@ -246,7 +273,9 @@ class DistillService:
             line_id,
             run_id,
             Outcome.STARTED,
-            f"Distillation of {plan.student.name} from {plan.teacher.name} started.",
+            f"Distillation of {plan.student.name} from {listed(names)} started."
+            if repaired is None
+            else f"Repair of the general skills of “{repaired.row.name}” started.",
         )
         self.flow.advance(run_id)
         return self.get_run(run_id)
@@ -288,6 +317,12 @@ class DistillService:
         with db.read_session() as session:
             return session.scalars(query).all()
 
+    def repairs_of(self, run_id: str) -> Sequence[RunRow]:
+        """Newest first."""
+        query = sa.select(RunRow).where(RunRow.repairs_run_id == run_id).order_by(RunRow.id.desc())
+        with db.read_session() as session:
+            return session.scalars(query).all()
+
     def unfinished(self) -> Sequence[RunRow]:
         """The oldest first."""
         query = sa.select(RunRow).where(RunRow.state.in_(ACTIVE)).order_by(RunRow.id)
@@ -302,6 +337,27 @@ class DistillService:
 
     def overrides(self, line_id: str) -> Sequence[DistilOverride]:
         return self.decisions.of_line(line_id)
+
+    def forget_texts(
+        self,
+        project_id: str,
+        document_ids: Collection[str],
+        name: re.Pattern[str] | None = None,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+    ) -> ForgottenTexts:
+        return forget_texts(project_id, document_ids, name, reason=reason, actor=actor)
+
+    # --- the repair of general skills -------------------------------------------
+
+    def repair_offer_problem(self, row: RunRow) -> DistilProblem | None:
+        """Why the student of this run cannot be repaired. None when it can."""
+        planner = self.planner
+        try:
+            return why_not(first_run(row.id, planner.own, row.line_id), planner.own)
+        except DistillError as error:
+            return problem_of(error)
 
     # --- after the test ---------------------------------------------------------
 
@@ -325,6 +381,7 @@ class DistillService:
             test_set_id=test_set.id,
             teacher_test_id=None,
             student_test_id=None,
+            **changed(row, {one.id: {"test_id": None} for one in teachers_of(row)}),
             test_result=None,
             code=None,
             reason=None,
@@ -388,6 +445,7 @@ class DistillService:
             first = plan.problems[0]
             raise DistillError(first.detail, code=first.code, status=409, next_step=first.next_step)
         self._limit_the_teacher(run_id, spec, plan.estimate)
+        now = {one.id: {"prompts": one.prompts} for one in those_who_teach(plan) or ()}
         self.flow.ask_the_teacher(
             row,
             "distill.run_narrowed",
@@ -395,6 +453,7 @@ class DistillService:
             run_file=plan.run_file,
             digest=plan.digest,
             estimate=plan.estimate.model_dump(mode="json"),
+            **changed(row, now),
         )
         return self.get_run(run_id)
 
@@ -500,7 +559,7 @@ class DistillService:
                 status=409,
                 next_step="Start a new one.",
             )
-        for test_id in (row.teacher_test_id, row.student_test_id):
+        for test_id in (*(one.test_id for one in teachers_of(row)), row.student_test_id):
             if test_id is not None and row.step == DistilStep.TEST:
                 with suppress(EvaluationError):  # It is gone, and that is as good.
                     registry.get(Evaluation).cancel_run(test_id)
@@ -525,9 +584,10 @@ class DistillService:
             with suppress(TrainingError):  # It has ended in the meantime.
                 registry.get(Training).cancel(row.training_run_id)
         if row.step == DistilStep.REPORT:
-            if row.final_test_id is not None:
-                with suppress(EvaluationError):
-                    registry.get(Evaluation).cancel_run(row.final_test_id)
+            for test_id in (row.final_test_id, row.general_test_id):
+                if test_id is not None:
+                    with suppress(EvaluationError):
+                        registry.get(Evaluation).cancel_run(test_id)
             self.comparison.stop_the_ordinary_one(row)
         self.log(row.line_id, run_id, Outcome.CANCELLED, "The distillation was cancelled.")
         return self.get_run(run_id)
@@ -622,6 +682,7 @@ def run_of(row: RunRow) -> DistilRun:
         student_test_id=row.student_test_id,
         version_id=row.version_id,
         final_test_id=row.final_test_id,
+        general_test_id=row.general_test_id,
         ordinary_run_id=row.ordinary_run_id,
         test_outcome=DistilTestOutcome(row.test_result["outcome"]) if row.test_result else None,
         created_at=row.created_at,

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
+import { OpenPathsContext } from '../../app/open-paths';
 import { KeysScreen } from './KeysScreen';
 import { TraceScreen } from './TraceScreen';
 import { VersionScreen } from './VersionScreen';
@@ -99,16 +100,23 @@ function playEngine(answers: Record<string, Answer | (() => Answer)>) {
   return request;
 }
 
-function show(what: 'list' | 'keys' | 'version' | 'trace', address = '') {
+function show(
+  what: 'list' | 'keys' | 'version' | 'trace',
+  address = '',
+  /** Screens of other modules that this app has. */
+  others: readonly string[] = [],
+) {
   const params = { id: ID };
   const query = new URLSearchParams(address);
   render(
-    <MemoryRouter>
-      {what === 'list' && <VersionsScreen query={query} />}
-      {what === 'keys' && <KeysScreen />}
-      {what === 'trace' && <TraceScreen params={{}} query={query} />}
-      {what === 'version' && <VersionScreen params={params} query={query} />}
-    </MemoryRouter>,
+    <OpenPathsContext value={new Set(others)}>
+      <MemoryRouter>
+        {what === 'list' && <VersionsScreen query={query} />}
+        {what === 'keys' && <KeysScreen />}
+        {what === 'trace' && <TraceScreen params={{}} query={query} />}
+        {what === 'version' && <VersionScreen params={params} query={query} />}
+      </MemoryRouter>
+    </OpenPathsContext>,
   );
 }
 
@@ -193,6 +201,45 @@ it('shows what a version is made of, and a dataset that is gone', async () => {
   expect(screen.getByText('Fine-tuning with QLoRA')).toBeTruthy();
   expect(screen.getByText('It was never tested.')).toBeTruthy();
   expect(screen.getByText('Signed by this workspace')).toBeTruthy();
+});
+
+it('leads to the smaller builds only when the app has that screen and the files are there', async () => {
+  const builds = ['/serving/builds/:versionId'];
+  const link = () => screen.queryByRole('link', { name: 'Smaller builds' });
+  playEngine({ [`GET /versions/${ID}`]: [200, detail] });
+  show('version', '', builds);
+  await screen.findByRole('heading', { name: 'Claims triage, v3' });
+  expect(link()?.getAttribute('href')).toBe(`/serving/builds/${ID}`);
+  cleanup();
+
+  show('version');
+  await screen.findByRole('heading', { name: 'Claims triage, v3' });
+  expect(link()).toBeNull();
+  cleanup();
+
+  const unusable: Partial<Detail>[] = [{ status: 'retired' }, { health: 'deleted' }];
+  for (const change of unusable) {
+    playEngine({ [`GET /versions/${ID}`]: [200, { ...detail, ...change }] });
+    show('version', '', builds);
+    await screen.findByRole('heading', { name: 'Claims triage, v3' });
+    expect(link()).toBeNull();
+    cleanup();
+  }
+});
+
+it('says of a build which version it comes from', async () => {
+  const build: Detail = {
+    ...detail,
+    origin: 'build',
+    parent_version_id: 'v2',
+    settings: { build_bits: 4 },
+  };
+  playEngine({ [`GET /versions/${ID}`]: [200, build] });
+  show('version');
+  await screen.findByText('A build of another version, with another number of bits');
+  const parent = screen.getByRole('link', { name: 'The version before the build' });
+  expect(parent.getAttribute('href')).toBe('/registry/versions/v2');
+  screen.getByText('Settings of the build');
 });
 
 it('retires a version with a reason, and with the revision that was on the screen', async () => {

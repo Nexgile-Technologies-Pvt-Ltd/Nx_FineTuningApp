@@ -54,6 +54,7 @@ from nx_engine.contracts.datasets import (
     SupportCounts,
     TeacherRecord,
     TestCase,
+    TraceUse,
     VersionFrozenError,
     VersionInUseError,
     VersionNotFoundError,
@@ -87,7 +88,7 @@ from nx_engine.core import artifacts, db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.jobs import JobState
 from nx_engine.core.types import utc_now
-from nx_engine.modules.datasets import store
+from nx_engine.modules.datasets import conversations, store
 from nx_engine.modules.datasets.audience_service import Audiences
 from nx_engine.modules.datasets.comparing import Comparing
 from nx_engine.modules.datasets.comparisons import Comparisons
@@ -194,6 +195,8 @@ class FreezeResult:
     version: DatasetVersion
     # True when an earlier version has the same content. The draft then stays a draft.
     already_there: bool
+    # Rows that were left out now, because they resemble conversations for testing.
+    for_testing: int = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -755,6 +758,7 @@ class DatasetsService:
         """
         # A check after an import still changes the draft: it gives the new rows a side.
         self.wait_for_checks(version_id)
+        for_testing = conversations.leave_out(self, version_id)
         self.copies.check(version_id)
         self.overlaps.check(version_id)
         self.lookup.forget_old(version_id)
@@ -780,7 +784,9 @@ class DatasetsService:
             ).one_or_none()
             if twin is not None:
                 return FreezeResult(
-                    version=self._version(session, twin[0], twin[1]), already_there=True
+                    version=self._version(session, twin[0], twin[1]),
+                    already_there=True,
+                    for_testing=for_testing,
                 )
             summary = self._count(session, version)
             key = version.key
@@ -826,7 +832,9 @@ class DatasetsService:
             self.tell(version, dataset, "frozen")
             self.log_work(version, dataset, "Dataset frozen", Outcome.SUCCEEDED)
             return FreezeResult(
-                version=self._version(session, version, dataset), already_there=False
+                version=self._version(session, version, dataset),
+                already_there=False,
+                for_testing=for_testing,
             )
 
     @staticmethod
@@ -903,16 +911,16 @@ class DatasetsService:
     def delete_version(self, version_id: str, *, although_in_use: bool = False) -> None:
         with self.session() as session:
             version, dataset = self.find(session, version_id)
-            files = exported_files(version)
+            files, project_id = exported_files(version), dataset.project_id
             self.remove_unused(session, version, dataset, although_in_use=although_in_use)
         self.clean_up()
-        self.drop_files(files)
+        self.drop_files(files, project_id)
 
-    def drop_files(self, digests: Iterable[str]) -> None:
+    def drop_files(self, digests: Iterable[str], project_id: str) -> None:
         """Delete exported files at once. Unused ones would go by themselves, but days later."""
         for digest in digests:
             with contextlib.suppress(artifacts.FileInUseError, OSError):
-                artifacts.delete(digest)
+                artifacts.delete(digest, project_id=project_id)
 
     def remove_unused(
         self,
@@ -1425,6 +1433,7 @@ class DatasetsService:
             teacher=row.teacher,
             written_by=self.user(),
             preference=said,
+            trace_id=row.trace_id,
         )
         require_valid(changed)
         same_text = (changed.messages, changed.chosen, changed.rejected) == (
@@ -1572,6 +1581,29 @@ class DatasetsService:
             for i, name, number, count in found
         )
 
+    def trace_uses(self, trace_ids: Collection[str]) -> tuple[TraceUse, ...]:
+        m, r, v = MemberRecord, RowRecord, VersionRecord
+        found: list[TraceUse] = []
+        asked = sorted(set(trace_ids))
+        with self.reading() as session:
+            for start in range(0, len(asked), store.BATCH):
+                found += (
+                    TraceUse(trace_id=trace_id, version_id=version_id, row_id=row_id)
+                    for trace_id, version_id, row_id in session.execute(
+                        select(r.trace_id, v.id, r.row_id)
+                        .join(m, m.rev == r.rev)
+                        .join(v, v.key == m.version_key)
+                        .where(
+                            r.trace_id.in_(asked[start : start + store.BATCH]),
+                            v.state != DELETED,
+                            m.left_out.is_(None),
+                        )
+                        .order_by(v.key.desc(), m.position)
+                    )
+                    if trace_id is not None
+                )
+        return tuple(found)
+
     # What other modules ask
 
     def start_support_check(self, version_id: str, *, model_id: str | None = None) -> str:
@@ -1666,11 +1698,58 @@ class DatasetsService:
     def forget_test_set(self, test_set_id: str) -> None:
         self.overlaps.forget_test_set(test_set_id)
 
-    def require_trainable(self, version_id: str) -> DatasetVersion:
+    def require_trainable(self, version_id: str, *, ask: bool = True) -> DatasetVersion:
         version = self.overlaps.require_trainable(version_id)
         self.preferences.require_enough(version)
-        self._gates().require(self._question(version))
+        if ask:
+            self._gates().require(self._question(version))
         return version
+
+    def require_teacher(
+        self, version_id: str, model_id: str, purpose: Purpose, work: str, steps: int | None = None
+    ) -> None:
+        """Ask a person before a model writes or scores training data (REG-4). A yes holds for the
+        project and for the terms of today, so the next run with this model starts at once."""
+        version = self.get_version(version_id)
+        terms = self.catalogue.licence_check(
+            model_id,
+            purpose,
+            project_id=version.project_id,
+            line_id=version.line_id,
+            only_look=True,
+        )
+        name = f"“{version.dataset_name}”, version {version.number}"
+        self._gates().require(
+            GateRequest(
+                kind=GateKind.TEACHER,
+                project_id=version.project_id,
+                title=f"Let {model_id} write training data"
+                if purpose is Purpose.TEACHER
+                else f"Let {model_id} judge training data",
+                subjects=(
+                    GateSubject(
+                        type="model",
+                        id=model_id,
+                        name=model_id,
+                        version=f"{purpose.value}, terms {terms.terms_version or 'unknown'}",
+                    ),
+                ),
+                evidence=(
+                    GateEvidence(
+                        label="Licence",
+                        value=terms.reason,
+                        is_ok=terms.allowed,
+                        screen_path=f"/catalogue/models/{model_id}",
+                    ),
+                    GateEvidence(label="First work", value=f"{work}, for {name}"),
+                    GateEvidence(
+                        label="Steps of this work",
+                        value="Not known yet" if steps is None else f"{steps:,}",
+                    ),
+                ),
+                screen_path=f"/datasets/versions/{version_id}",
+            )
+        )
 
     def _question(self, version: DatasetVersion) -> GateRequest:
         """What a person sees before a version may be used for training (REG-4)."""
@@ -1787,7 +1866,9 @@ class DatasetsService:
                     continue
                 size = file.tell()
                 file.seek(0)
-                digest = artifacts.put(cast(BinaryIO, file), EXPORTED, size=size)
+                digest = artifacts.put(
+                    cast(BinaryIO, file), EXPORTED, size=size, project_id=version.project_id
+                )
             files.append(
                 ExportFile(
                     split=split,
@@ -1802,7 +1883,11 @@ class DatasetsService:
         # the next export of the draft will have other rows. When the user uploaded the same
         # content before, the store calls it an upload, and only its use says that it is an export.
         frozen = version.state is VersionState.FROZEN
-        kept = [f for f in files if frozen or artifacts.get(f.digest).kind != EXPORTED]
+        kept = [
+            f
+            for f in files
+            if frozen or artifacts.get(f.digest, project_id=version.project_id).kind != EXPORTED
+        ]
         if kept:
             with self.session() as session:
                 record = self.find(session, version_id)[0]
@@ -1819,6 +1904,7 @@ class DatasetsService:
                         f"{version_id} {format.value} {part.split.value}",
                         label=f"{version.dataset_name}, version {version.number}",
                         file_name=part.name,
+                        project_id=version.project_id,
                     )
         self.audit.record(
             "datasets.version_exported",
@@ -1915,7 +2001,7 @@ class DatasetsService:
             with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as pack:
                 for part in export.files:
                     with (
-                        artifacts.open(part.digest) as source,
+                        artifacts.open(part.digest, project_id=version.project_id) as source,
                         pack.open(part.name, "w", force_zip64=True) as target,
                     ):
                         shutil.copyfileobj(source, target, 1024 * 1024)
@@ -1925,18 +2011,20 @@ class DatasetsService:
                 pack.writestr("dataset.json", json.dumps(description, ensure_ascii=False, indent=2))
             size = file.tell()
             file.seek(0)
-            digest = artifacts.put(cast(BinaryIO, file), EXPORTED, size=size)
+            digest = artifacts.put(
+                cast(BinaryIO, file), EXPORTED, size=size, project_id=version.project_id
+            )
         words = re.sub(r"[^\w]+", "-", version.dataset_name).strip("-")[:80] or "dataset"
         return StoredFile(
             digest=digest, name=f"{words}-v{version.number}-{format.value}.zip", size=size
         )
 
-    def open_export(self, digest: str) -> BinaryIO:
+    def open_export(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
         """Open an exported file, and no other file of the workspace."""
-        found = artifacts.get(digest)
+        found = artifacts.get(digest, project_id=project_id)
         if found.kind != EXPORTED and not any(u.object_type == _FILE_USE for u in found.uses):
             raise artifacts.FileMissingError(digest)
-        return artifacts.open(digest)
+        return artifacts.open(digest, project_id=project_id)
 
     def audience(self, version_id: str) -> Audience:
         return self.audiences.of(version_id)

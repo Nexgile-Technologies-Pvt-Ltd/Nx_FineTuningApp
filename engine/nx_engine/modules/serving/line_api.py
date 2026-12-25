@@ -67,6 +67,11 @@ class LiveVersion(ContractModel):
     since: UtcDatetime | None = None
     server_id: str | None = None
     precision: str | None = None
+    unlike_tests: str | None = Field(
+        None,
+        description="What is not as in its tests, such as another device or files that were made "
+        "again. Empty when nothing is.",
+    )
     reason: str | None = None
     next_step: str | None = None
 
@@ -226,6 +231,7 @@ def _line(line: ModelLine, project: Project, name_of: NameOf) -> LiveLine:
             since=route.changed_at if route else None,
             server_id=endpoint.id if endpoint else None,
             precision=endpoint.precision if endpoint else None,
+            unlike_tests=service().unlike_tests(endpoint.id) if endpoint else None,
             reason=endpoint.reason if endpoint else problem.detail if problem else None,
             next_step=endpoint.next_step if endpoint else problem.next_step if problem else None,
         )

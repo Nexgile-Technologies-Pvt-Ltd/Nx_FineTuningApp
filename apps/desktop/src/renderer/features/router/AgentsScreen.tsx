@@ -24,6 +24,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { AlertsNotice } from './AlertsScreen';
 import { BudgetCard } from './BudgetCard';
+import { useDecision } from './Decision';
 import { GatewayCard } from './GatewayCard';
 import { KeysCard } from './KeysCard';
 import { EMPTY_POLICY } from './policy';
@@ -154,6 +155,7 @@ function AgentForm(props: {
   onCancel?: () => void;
 }) {
   const { projectId, agent, onSaved, onCancel } = props;
+  const { notice, orWait } = useDecision();
   const choices = useRequest(
     async (signal) => {
       const query = { project_id: projectId };
@@ -193,7 +195,8 @@ function AgentForm(props: {
             body,
           })
         : engine.POST('/api/v1/router/agents', { body: { ...body, project_id: projectId } });
-      onSaved(await unwrap(saved));
+      const done = await orWait(unwrap(saved));
+      if (done) onSaved(done);
     },
   });
   return (
@@ -213,6 +216,7 @@ function AgentForm(props: {
           submitLabel={agent ? 'Save' : 'Add the agent'}
           {...(onCancel && { onCancel })}
         >
+          {notice}
           <TextField label="Name" maxLength={200} {...form.field('name')} />
           <SelectField
             label="Usual model"

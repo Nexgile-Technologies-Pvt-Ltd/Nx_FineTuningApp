@@ -9,10 +9,11 @@ import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 from itertools import batched
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, select
 
 from nx_engine.contracts.catalogue import Purpose
 from nx_engine.contracts.datasets import (
@@ -21,13 +22,20 @@ from nx_engine.contracts.datasets import (
     NewRow,
     RowKind,
     TeacherRecord,
+    TraceUse,
     VersionState,
 )
 from nx_engine.contracts.traces import CaseSide, CaseTakenError, TraceNotFoundError, TracesError
 from nx_engine.modules.traces.better import BetterState
 from nx_engine.modules.traces.cases import Cases
 from nx_engine.modules.traces.forgetting import is_shown
-from nx_engine.modules.traces.models import BetterRow, ConversationRow, LeftInDatasetRow, TraceRow
+from nx_engine.modules.traces.models import (
+    BetterRow,
+    ConversationRow,
+    DatasetCheckedRow,
+    DeletedInDatasetRow,
+    TraceRow,
+)
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.rows import row_of
 
@@ -46,6 +54,12 @@ class DraftNotUsableError(TracesError):
     code = "traces.draft_not_usable"
     status = 409
     next_step = "Choose a draft of this project, or start a new dataset."
+
+
+class NothingLeftBehindError(TracesError):
+    code = "traces.nothing_left_behind"
+    status = 409
+    next_step = "Reload the page."
 
 
 class WhyNotAdded(StrEnum):
@@ -77,6 +91,16 @@ class Added:
     left_out: Mapping[WhyNotAdded, int]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LeftBehind:
+    """A version of a dataset with rows of traces that were deleted since then. A person has to
+    look at it, because the app cannot say what happens to rows that a model learned from."""
+
+    version: DatasetVersion
+    row_ids: tuple[str, ...]
+    last_at: datetime
+
+
 @dataclass(frozen=True, slots=True)
 class _Candidate:
     better: BetterRow
@@ -93,6 +117,7 @@ class ToDataset:
 
     def ready(self, project_id: str) -> int:
         """Accepted answers that are in no dataset, or in one that was deleted."""
+        self._follow_versions(project_id)
         is_ready = self._is_ready(project_id)
         with self._ports.read_session() as session:
             found = (
@@ -105,6 +130,7 @@ class ToDataset:
     def add(self, project_id: str, wish: DatasetWish) -> Added:
         """Puts all accepted answers of the project there, the oldest request first."""
         with self._turn:
+            self._follow_versions(project_id)
             # So that no empty dataset begins, because all of them turn out to be for testing.
             self._cases.compare_soon(project_id)
             left_out: Counter[WhyNotAdded] = Counter()
@@ -124,18 +150,30 @@ class ToDataset:
         )
 
     def _is_ready(self, project_id: str) -> tuple[ColumnElement[bool], ...]:
-        used = select(BetterRow.dataset_version_id).where(
-            BetterRow.project_id == project_id, BetterRow.dataset_version_id.is_not(None)
-        )
-        with self._ports.read_session() as session:
-            versions = session.scalars(used.distinct()).all()
-        deleted = [it for it in versions if it is not None and not self._is_there(it)]
         return (
             BetterRow.project_id == project_id,
             BetterRow.state == BetterState.ACCEPTED,
-            or_(BetterRow.dataset_version_id.is_(None), BetterRow.dataset_version_id.in_(deleted)),
+            BetterRow.dataset_version_id.is_(None),
             is_shown(self._ports.now()),
         )
+
+    def _follow_versions(self, project_id: str) -> None:
+        """When a version was deleted, a later one can have its rows. Else they are free again."""
+        version_id = BetterRow.dataset_version_id
+        mine = and_(BetterRow.project_id == project_id, version_id.is_not(None))
+        with self._ports.read_session() as session:
+            versions = session.scalars(select(version_id).where(mine).distinct()).all()
+        deleted = [it for it in versions if it is not None and self._version(it) is None]
+        if not deleted:
+            return
+        with self._ports.session() as session:
+            answers = session.scalars(select(BetterRow).where(mine, version_id.in_(deleted))).all()
+            uses = self._ports.datasets().trace_uses({it.trace_id for it in answers})
+            now_in = {use.trace_id: use.version_id for use in uses}
+            for answer in answers:
+                answer.dataset_version_id = now_in.get(answer.trace_id)
+                if answer.dataset_version_id is None:
+                    answer.dataset_name = None
 
     def _candidates(
         self, project_id: str, kind: RowKind, left_out: Counter[WhyNotAdded]
@@ -234,35 +272,91 @@ class ToDataset:
 
     # Traces that were deleted after they went into a dataset
 
-    def left_behind(self, project_id: str) -> Sequence[LeftInDatasetRow]:
-        """Datasets that still have rows of deleted traces, except those that are gone."""
+    def left_behind(self, project_id: str) -> list[LeftBehind]:
+        """Versions that still have rows of deleted traces, also later ones that took them over.
+        Without those that somebody has looked after since then."""
+        deleted, checked = DeletedInDatasetRow, DatasetCheckedRow
         with self._ports.read_session() as session:
-            rows = session.scalars(
-                select(LeftInDatasetRow)
-                .where(LeftInDatasetRow.project_id == project_id)
-                .order_by(LeftInDatasetRow.last_at.desc())
-            ).all()
-        return [row for row in rows if self._is_there(row.dataset_version_id)]
+            gone = {
+                trace_id: at
+                for trace_id, at in session.execute(
+                    select(deleted.trace_id, deleted.at).where(deleted.project_id == project_id)
+                )
+            }
+            looked_at = {
+                version_id: at
+                for version_id, at in session.execute(
+                    select(checked.dataset_version_id, checked.at).where(
+                        checked.project_id == project_id
+                    )
+                )
+            }
+        if not gone:
+            return []
+        rows: dict[str, list[TraceUse]] = {}
+        for use in self._ports.datasets().trace_uses(gone):
+            seen = looked_at.get(use.version_id)
+            if seen is None or gone[use.trace_id] > seen:
+                rows.setdefault(use.version_id, []).append(use)
+        found = []
+        for version_id, uses in rows.items():
+            version = self._version(version_id)
+            if version is not None and version.project_id == project_id:
+                last_at = max(gone[use.trace_id] for use in uses)
+                row_ids = tuple(use.row_id for use in uses)
+                found.append(LeftBehind(version=version, row_ids=row_ids, last_at=last_at))
+        return sorted(found, key=lambda it: it.last_at, reverse=True)
 
-    def _is_there(self, version_id: str) -> bool:
+    def _version(self, version_id: str) -> DatasetVersion | None:
         try:
-            self._ports.datasets().get_version(version_id)
+            return self._ports.datasets().get_version(version_id)
         except DatasetsError:
-            return False
-        return True
+            return None
+
+    def without_deleted(self, project_id: str, version_id: str) -> DatasetVersion:
+        """Begins the next version of the dataset, without the rows of deleted traces."""
+        with self._turn:
+            left = next(
+                (it for it in self.left_behind(project_id) if it.version.id == version_id), None
+            )
+            if left is None:
+                raise NothingLeftBehindError("This version has no rows of deleted traces.")
+            try:
+                draft = self._ports.datasets().create_draft(
+                    project_id=project_id,
+                    line_id=left.version.line_id,
+                    parent_version_id=version_id,
+                    without_rows=left.row_ids,
+                )
+            except DatasetsError as error:
+                raise DraftNotUsableError(error.detail, next_step=error.next_step) from None
+        self._ports.security.audit.record(
+            "traces.version_without_deleted",
+            "dataset_version",
+            draft.id,
+            {"row_count": len(left.row_ids), "parent_version_id": version_id},
+            project_id=project_id,
+        )
+        return draft
 
     def settle_left_behind(self, project_id: str, version_id: str) -> None:
-        """Somebody has looked after the rows in the dataset."""
+        """Somebody has looked after the rows in this version."""
+        left = next(
+            (it for it in self.left_behind(project_id) if it.version.id == version_id), None
+        )
+        if left is None:
+            return
         with self._ports.session() as session:
-            row = session.get(LeftInDatasetRow, (project_id, version_id))
-            if row is None:
-                return
-            session.delete(row)
+            session.merge(
+                DatasetCheckedRow(
+                    project_id=project_id, dataset_version_id=version_id, at=left.last_at
+                )
+            )
             self._ports.security.audit.record(
                 "traces.dataset_checked",
                 "dataset_version",
                 version_id,
-                {"trace_count": row.traces},
+                {"row_count": len(left.row_ids)},
                 project_id=project_id,
                 session=session,
             )

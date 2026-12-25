@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from nx_engine.contracts.compute import Compute, ComputeError, Gpu
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu, Machine
 from nx_engine.contracts.serving import (
     Endpoint,
     EndpointNotFoundError,
@@ -55,6 +55,7 @@ from nx_engine.modules.serving.engines import (
     RunningServer,
     ServerEngine,
 )
+from nx_engine.modules.serving.forms import Form, Placed
 from nx_engine.modules.serving.gpu_time import Held, Meter
 from nx_engine.modules.serving.scaling import Pace
 from nx_engine.modules.serving.sources import Source, Sources
@@ -90,6 +91,13 @@ class _Member:
     entrance: Entrance
     engine: Engine
     created_at: datetime
+    is_trial: bool = False
+    """Only the one who started it knows of it, see `try_out`."""
+    is_other_form: bool = False
+    is_noted: bool = False
+    """The form that it answers in was noted, see `forms.py`."""
+    key: str = ""
+    """Of its group."""
     state: EndpointState = EndpointState.STARTING
     step: str | None = "Waiting for its turn"
     ready_at: datetime | None = None
@@ -170,11 +178,14 @@ def _live(source: Source, purpose: Purpose) -> tuple[str, str] | None:
     return source.line_id, source.ref.version_id
 
 
-type ChooseEngine = Callable[[sizes.Plan, Gpu | None], ServerEngine]
+type ChooseEngine = Callable[[sizes.Plan, Gpu | None, Engine | None], ServerEngine]
+"""The last one is the engine that a version is bound to. Raises NotSupportedError without it."""
 type LinesOf = Callable[[Endpoint], Sequence[str]]
 """The model lines that an endpoint runs for."""
 type Note = Callable[[str, Endpoint], None]
 """For the activity log: what the app did with an endpoint by itself."""
+type Answers = Callable[[Placed], None]
+"""A version is about to give its first answer from this server."""
 
 
 def _own_line(endpoint: Endpoint) -> Sequence[str]:
@@ -197,6 +208,7 @@ class Controller:
         meter: Meter | None = None,
         lines_of: LinesOf = _own_line,
         note: Note = lambda action, endpoint: None,
+        answers: Answers = lambda placed: None,
     ) -> None:
         self._choose_engine = choose_engine
         self._sources = sources
@@ -210,6 +222,7 @@ class Controller:
         self._meter = meter
         self._lines_of = lines_of
         self._note = note
+        self._answers = answers
         door.on_call = self._called
         self._members: dict[str, _Member] = {}
         self._groups: dict[str, _Group] = {}
@@ -227,17 +240,25 @@ class Controller:
             if known and known.state in _OPEN:
                 return self.get(known.id)
             source = self._sources.find(ref, purpose)
-            if known is None:
-                known = _Member(
-                    source=source,
-                    purpose=purpose,
-                    entrance=Entrance(
-                        id=new_id(), model_name=source.name, live=_live(source, purpose)
-                    ),
-                    engine=Engine.LLAMA_CPP,
-                    created_at=self._clock(),
-                )
-            return self._join(known, source)
+            return self._join(known or self._new(source, purpose), source)
+
+    def try_out(self, ref: ModelRef, form: Form | None = None) -> Endpoint:
+        """Load a version for a moment, in this form or in its own. Nobody else sees or uses
+        this server, and the form of the version stays as it is."""
+        with self._one_start:
+            source = self._sources.find(ref, Purpose.EVALUATION)
+            member = self._new(source, Purpose.EVALUATION)
+            member.is_trial, member.is_other_form = True, form is not None
+            return self._join(member, replace(source, form=form) if form else source)
+
+    def _new(self, source: Source, purpose: Purpose) -> _Member:
+        return _Member(
+            source=source,
+            purpose=purpose,
+            entrance=Entrance(id=new_id(), model_name=source.name, live=_live(source, purpose)),
+            engine=Engine.LLAMA_CPP,
+            created_at=self._clock(),
+        )
 
     def _join(self, member: _Member, source: Source) -> Endpoint:
         """It gets a server, or joins those that have the same weights."""
@@ -251,19 +272,26 @@ class Controller:
             report = self._compute().probe(refresh=True)
         except ComputeError as error:
             raise ServingError(error.detail, next_step=error.next_step) from None
+        bound = source.form
+        plan = sizes.choose(
+            source.shape,
+            report.machine,
+            report.chosen_gpu,
+            only=bound.precision if bound else None,
+        )
+        engine = self._choose_engine(plan, report.chosen_gpu, bound.engine if bound else None)
+        form = Form(engine.engine, plan.precision)
         with self._changed:
             if self._closing:
                 raise ServingError("The app is closing.", next_step="Start the app again.")
-            group = self._groups.get(source.weights_digest)
-            plan = (
-                group.plan
-                if group
-                else sizes.choose(source.shape, report.machine, report.chosen_gpu)
-            )
-            engine = group.engine if group else self._choose_engine(plan, report.chosen_gpu)
+            # The same weights in another form are another server.
+            key = f"{source.weights_digest} {form.key}"
+            if group := self._groups.get(key):
+                plan, engine = group.plan, group.engine
             free = sizes.free(plan, report.machine, report.chosen_gpu)
             self._check_memory(source, plan, group, free)
-            member.source, member.engine = source, engine.engine
+            member.source, member.engine, member.key = source, engine.engine, key
+            member.is_noted = False
             member.state, member.step = EndpointState.STARTING, "Waiting for its turn"
             member.ready_at = member.reason = member.next_step = None
             member.entrance.last_used = time.monotonic()
@@ -272,7 +300,7 @@ class Controller:
                 self._remember(member)
             if group is None:
                 gpu = report.chosen_gpu if plan.on_gpu else None
-                self._begin(source.weights_digest, _Group(engine, plan, gpu, [member]))
+                self._begin(key, _Group(engine, plan, gpu, [member]))
             else:
                 group.members.append(member)
             self._changed.notify_all()
@@ -316,9 +344,13 @@ class Controller:
         with self._changed:
             return self._describe(self._find(endpoint_id))
 
-    def endpoints(self) -> Sequence[Endpoint]:
+    def endpoints(self, *, with_trials: bool = False) -> Sequence[Endpoint]:
         with self._changed:
-            shown = [m for m in self._members.values() if m.state is not EndpointState.STOPPED]
+            shown = [
+                m
+                for m in self._members.values()
+                if m.state is not EndpointState.STOPPED and (with_trials or not m.is_trial)
+            ]
             return [self._describe(member) for member in reversed(shown)]
 
     def wait_until_ready(self, endpoint_id: str, timeout: timedelta | None) -> Endpoint:
@@ -379,6 +411,35 @@ class Controller:
             group = self._group_of(self._find(endpoint_id))
             return (group.gpu, group.copies.view()) if group and group.server else None
 
+    def placed(self, endpoint_id: str) -> Placed | None:
+        """Where it runs, and what it was made with. None without a server."""
+        with self._changed:
+            member = self._find(endpoint_id)
+            group = self._group_of(member)
+            if group is None or group.server is None:
+                return None
+            gpus = [group.gpu, *(copy.gpu for copy in group.copies.ready)]
+        return self._placed(group, member, gpus)
+
+    def _placed(self, group: _Group, member: _Member, gpus: Sequence[Gpu | None]) -> Placed:
+        machine = self._compute().probe().machine
+        with self._changed:
+            model, adapter = group.model, group.adapters.get(member.adapter or "")
+            made = {
+                "tool": model.made_with if model else None,
+                "model_sha256": model.sha256 if model else None,
+                "adapter_sha256": adapter.sha256 if adapter else None,
+            }
+            return Placed(
+                endpoint=self._describe(member),
+                form=Form(group.engine.engine, group.plan.precision),
+                is_trial=member.is_trial,
+                is_other_form=member.is_other_form,
+                devices=tuple(dict.fromkeys(device_name(machine, gpu) for gpu in gpus)),
+                memory_bytes=group.plan.bytes + member.source.adapter_bytes,
+                made={name: value for name, value in made.items() if value},
+            )
+
     def stop(
         self,
         endpoint_id: str,
@@ -403,14 +464,13 @@ class Controller:
         while member.entrance.open_requests and time.monotonic() < until:
             time.sleep(0.02)
         with self._changed:
-            group = self._groups.get(member.source.weights_digest)
+            group = self._groups.get(member.key)
             if group and member in group.members:
                 group.members.remove(member)
             self._changed.notify_all()
             if group and not group.members:
                 # The thread of the group ends the server. Then the memory is free.
-                key = member.source.weights_digest
-                self._changed.wait_for(lambda: self._groups.get(key) is not group, 30)
+                self._changed.wait_for(lambda: self._groups.get(member.key) is not group, 30)
             member.state = EndpointState.STOPPED
             self._changed.notify_all()
             return self._describe(member)
@@ -468,7 +528,7 @@ class Controller:
         """One that runs or is asleep."""
         with self._changed:
             for member in self._members.values():
-                if member.source.ref != ref or member.purpose is not purpose:
+                if member.source.ref != ref or member.purpose is not purpose or member.is_trial:
                     continue
                 if member.state in (*_OPEN, EndpointState.SLEEPING):
                     member.entrance.last_used = time.monotonic()
@@ -525,7 +585,7 @@ class Controller:
             ) from None
 
     def _group_of(self, member: _Member) -> _Group | None:
-        group = self._groups.get(member.source.weights_digest)
+        group = self._groups.get(member.key)
         return group if group and member in group.members else None
 
     def _describe(self, member: _Member) -> Endpoint:
@@ -603,6 +663,7 @@ class Controller:
         if members and (server is None or missing):
             self._load(group, members)
             return
+        self._note_forms(group, members, group.gpu)
         with self._changed:
             for member in members:
                 if member.state is EndpointState.STARTING:
@@ -620,10 +681,23 @@ class Controller:
                 lambda: len(group.members) != seen or self._closing, self._look_every
             )
 
+    def _note_forms(self, group: _Group, members: list[_Member], gpu: Gpu | None) -> None:
+        """Before anybody gets an answer: a version keeps the form of its first one."""
+        for member in members:
+            if member.is_noted or member.state is not EndpointState.STARTING:
+                continue
+            member.is_noted = True
+            try:
+                self._answers(self._placed(group, member, [gpu]))
+            except Exception:
+                log.exception("The form of a version could not be noted.")
+
     def _let_in(self, group: _Group, member: _Member) -> None:
         """The server answers for this endpoint now."""
         if group.server and member.state in _OPEN and member in group.members:
             self._door.lead_to(member.entrance, group.turns, member.adapter)
+            if member.state is not EndpointState.READY:
+                member.entrance.last_used = time.monotonic()  # Loading is no idle time.
             member.state, member.step = EndpointState.READY, None
             member.ready_at = member.ready_at or self._clock()
             member.reason = member.next_step = None
@@ -665,6 +739,7 @@ class Controller:
             return
         if gpu and self._meter:
             group.held[server] = self._meter.begin(gpu, server.upstream.work, since, began)
+        self._note_forms(group, members, gpu)
         with self._changed:
             replaced, group.server = group.server, server
             group.one_by_one = False
@@ -841,6 +916,7 @@ class Controller:
             entrance = member.entrance
             if (
                 member.purpose not in _FOR_USERS
+                and not member.is_trial
                 and member.state is EndpointState.READY
                 and not entrance.open_requests
                 and now - entrance.last_used > self._idle.total_seconds()
@@ -901,6 +977,14 @@ class Controller:
             for line_id in self._lines_of(endpoint):
                 found.setdefault(line_id, []).append(endpoint.id)
         return {line_id: tuple(sorted(ids)) for line_id, ids in found.items()}
+
+
+def device_name(machine: Machine, gpu: Gpu | None) -> str:
+    """The same words for the same hardware."""
+    if gpu is None:
+        return machine.processor or "The processor"
+    size = gpu.memory_total_bytes
+    return f"{gpu.name}, {round(size / sizes.GB)} GB" if size else gpu.name
 
 
 class _Host:

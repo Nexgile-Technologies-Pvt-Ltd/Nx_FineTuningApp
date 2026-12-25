@@ -77,10 +77,8 @@ class SharedResults:
             )
 
     def _parts(self, session: Session, version: VersionRecord) -> dict[str | None, list[_Part]]:
-        """The rounds of each category, the newest one last.
-
-        A category that has none in this version takes the one of the version that it began with.
-        """
+        """The rounds of each category, the newest one last. Those of the versions before this one
+        are there too, because this one began with their rows."""
         c, o, v = SharedCategoryRecord, SharedRoundRecord, VersionRecord
         out: dict[str | None, list[_Part]] = {}
         at: VersionRecord | None = version
@@ -94,7 +92,8 @@ class SharedResults:
             ):
                 found = _Part(record=part, round=round_, number=at.number, own=at is version)
                 mine.setdefault(part.category, []).append(found)
-            out = mine | out
+            for category, found_here in mine.items():
+                out[category] = found_here + out.get(category, [])
             parent = at.parent_version_id
             at = None if parent is None else session.scalar(select(v).where(v.id == parent))
         return out
@@ -119,8 +118,12 @@ class SharedResults:
                 )
                 out.append(view)
                 continue
-            *earlier, last = own
-            facts = self._facts(session, last, version)
+            last = own[-1]
+            # Together, so that nobody can start small rounds until one of them fits.
+            by_rubric: dict[int, list[_Part]] = {}
+            for part in own:
+                by_rubric.setdefault(part.round.rubric_key, []).append(part)
+            facts = self._facts(session, by_rubric.pop(last.round.rubric_key))
             state = _state(facts, last, plan, count)
             out.append(
                 CategoryView(
@@ -135,7 +138,9 @@ class SharedResults:
                     agreement=facts.agreement,
                     started_at=last.round.started_at,
                     from_version=None if last.own else last.number,
-                    earlier=tuple(self._facts(session, it, version).agreement for it in earlier),
+                    earlier=tuple(
+                        self._facts(session, parts).agreement for parts in by_rubric.values()
+                    ),
                     allowed_reason=last.record.allowed_reason,
                     allowed_by=last.record.allowed_by,
                     allowed_at=last.record.allowed_at,
@@ -143,19 +148,23 @@ class SharedResults:
             )
         return out
 
-    def _facts(self, session: Session, part: _Part, version: VersionRecord) -> _Facts:
+    def _facts(self, session: Session, parts: Sequence[_Part]) -> _Facts:
+        """What the experts said about one category in all rounds with one rubric."""
         i, t = SharedItemRecord, SharedTaskRecord
+        keys = [it.record.key for it in parts]
+        # Nobody can answer any more in a version before this one, so nothing there is awaited.
+        here = {it.record.key for it in parts if it.own} or set(keys)
         states: dict[int, str] = {
             key: state
             for key, state in session.execute(
-                select(i.key, i.state).where(i.category_key == part.record.key)
+                select(i.key, i.state).where(i.category_key.in_(keys))
             )
         }
-        there = set(
-            session.scalars(
-                live(select(i.key), part.round.version_key).where(i.category_key == part.record.key)
+        awaited: set[int] = set()
+        for version_key in {it.round.version_key for it in parts}:
+            awaited |= set(
+                session.scalars(live(select(i.key), version_key).where(i.category_key.in_(here)))
             )
-        )
         now = self._datasets.now()
         waiting = late = nobody = 0
         said: defaultdict[int, list[str]] = defaultdict(list)
@@ -163,25 +172,23 @@ class SharedResults:
         for item_key, state, answer, due_at, person in session.execute(
             select(t.item_key, t.state, t.answer, t.due_at, t.person_id)
             .join(i, i.key == t.item_key)
-            .where(i.category_key == part.record.key, t.state != TaskState.MOVED.value)
+            .where(i.category_key.in_(keys), t.state != TaskState.MOVED.value)
         ):
             if state == TaskState.ANSWERED.value:
                 said[item_key].append(answer or "")
                 continue
             missing.add(item_key)
-            if state == TaskState.OPEN.value and item_key in there:
+            if state == TaskState.OPEN.value and item_key in awaited:
                 waiting += 1
                 late += due_at <= now
                 nobody += person is None
         done = (ItemState.AGREED.value, ItemState.DECIDED.value)
         return _Facts(
-            sample=sum(state in done or key in there for key, state in states.items()),
+            sample=sum(state in done or key in awaited for key, state in states.items()),
             waiting=waiting,
             late=late,
             nobody=nobody,
-            disputed=sum(
-                state == ItemState.DISPUTED.value and key in there for key, state in states.items()
-            ),
+            disputed=sum(states[key] == ItemState.DISPUTED.value for key in awaited),
             # Only rows that everybody has judged. Nobody can learn from it what a colleague said
             # about a row that they still have to judge.
             agreement=agreement(said[key] for key in states if key not in missing),
@@ -234,13 +241,13 @@ class SharedResults:
         parts: Mapping[str | None, Sequence[_Part]],
     ) -> tuple[tuple[UnclearView, ...], bool]:
         """Points of the rubric that experts saw differently, from the newest rounds here."""
-        last = [it[-1] for it in parts.values() if it[-1].own]
-        if not last:
+        here = [it for found in parts.values() for it in found if it.own]
+        if not here:
             return (), False
         # Another rubric has other points, so only the rounds with the newest one can be counted
         # together.
-        rubric_key = max(it.round.rubric_key for it in last)
-        keys = [it.record.key for it in last if it.round.rubric_key == rubric_key]
+        rubric_key = max(it.round.rubric_key for it in here)
+        keys = [it.record.key for it in here if it.round.rubric_key == rubric_key]
         i, t, r = SharedItemRecord, SharedTaskRecord, RowRecord
         said: defaultdict[str, list[list[int]]] = defaultdict(list)
         for row_id, points in session.execute(
@@ -291,11 +298,14 @@ class SharedResults:
         t, i = SharedTaskRecord, SharedItemRecord
         with self._datasets.session() as session:
             version, dataset = self._datasets.find_draft(session, version_id)
-            part = self._parts(session, version)[category][-1]
+            parts = self._parts(session, version)[category]
+            part = parts[-1]
+            rubric_key = part.round.rubric_key
+            judged = [it.record.key for it in parts if it.round.rubric_key == rubric_key]
             people = session.scalars(
                 select(t.person_id)
                 .join(i, i.key == t.item_key)
-                .where(i.category_key == part.record.key, t.state == TaskState.ANSWERED.value)
+                .where(i.category_key.in_(judged), t.state == TaskState.ANSWERED.value)
                 .distinct()
             )
             registry.get(Identity).check_not_own_work([it for it in people if it])

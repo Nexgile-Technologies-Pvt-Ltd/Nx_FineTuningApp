@@ -463,3 +463,40 @@ def test_memory_parts_add_up(mini: Path) -> None:
     assert parts["optimizer_bytes"] >= 2 * 55 * 4
     assert parts["total_bytes"] == 10_000
     assert sum(v for k, v in parts.items() if k != "total_bytes") == 10_000
+
+
+def test_a_file_that_a_library_wanted_to_download_is_named(
+    make_run: Callable[..., RunFolder], train: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker runs offline. The made-up address is what `huggingface_hub` 2.8.0 says."""
+    from huggingface_hub import hf_hub_download
+    from nx_trainer import trainers
+
+    def wants(self: Any, *arguments: Any, **options: Any) -> Any:
+        return hf_hub_download("made-up/model", "config.json")
+
+    monkeypatch.setattr(trainers.WatchedSFTTrainer, "compute_loss", wants)
+    code, events = train(make_run())
+    end = events[-1]
+    assert code == ExitCode.FAILED
+    assert isinstance(end, EndEvent)
+    assert end.code == "download_wanted"
+    assert end.message == (
+        "A library wanted to download https://huggingface.co/made-up/model/resolve/main/"
+        "config.json. This app downloads nothing by itself while it trains."
+    )
+    assert end.next_step == "Add this file to the bundle or the add-on pack of the app."
+
+
+def test_a_hub_file_without_an_address_is_still_called_a_download() -> None:
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from nx_trainer.failures import HUB_FILE, wanted_file
+
+    try:
+        try:
+            raise LocalEntryNotFoundError("Cannot find the requested files in the disk cache.")
+        except LocalEntryNotFoundError as cause:
+            raise OSError("We couldn't connect to 'https://huggingface.co'.") from cause
+    except OSError as error:
+        assert wanted_file(error) == HUB_FILE
+    assert wanted_file(ValueError("no")) is None

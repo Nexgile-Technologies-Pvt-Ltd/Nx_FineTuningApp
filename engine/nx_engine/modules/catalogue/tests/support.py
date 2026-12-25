@@ -26,15 +26,19 @@ class MemoryDocuments:
     def __init__(self) -> None:
         self.content: dict[str, bytes] = {}
         self.kept: dict[str, str] = {}
+        self.places: dict[str, str | None] = {}
 
-    def put(self, stream: BinaryIO, kind: str) -> str:
+    def put(self, stream: BinaryIO, kind: str, project_id: str | None) -> str:
         data = stream.read()
         digest = hashlib.sha256(data).hexdigest()
         self.content[digest] = data
         return digest
 
-    def keep(self, digest: str, approval_id: str, label: str, file_name: str) -> None:
+    def keep(
+        self, digest: str, approval_id: str, label: str, file_name: str, project_id: str | None
+    ) -> None:
         self.kept[approval_id] = digest
+        self.places[approval_id] = project_id
 
 
 class World:

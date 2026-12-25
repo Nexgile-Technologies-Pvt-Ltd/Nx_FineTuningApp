@@ -14,6 +14,7 @@ import re
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from nx_engine import __main__ as engine
@@ -27,7 +28,7 @@ from nx_engine.contracts.cost import (
     SourceKind,
 )
 from nx_engine.contracts.datasets import Message, NewRow, RowKind, RowOrigin
-from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.evaluation import Evaluation, SliceInfo
 from nx_engine.contracts.llm import GenerateRequest
 from nx_engine.contracts.pricing import TokenUsage
 from nx_engine.contracts.registry import Version
@@ -41,6 +42,7 @@ from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID, OTHER_ST
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import FakeDatasets
+from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
@@ -61,6 +63,10 @@ REAL = ("distill", "training")
 def tests_of_models() -> SampleEvaluation:
     """The open teacher is better in both categories. The hosted one is better in “Motor” only."""
     found = SampleEvaluation()
+    found.test_sets[CLAIMS_TEST_SET_ID] = replace(
+        found.test_sets[CLAIMS_TEST_SET_ID],
+        slices=(SliceInfo(name="Motor", cases=150), SliceInfo(name="Travel", cases=150)),
+    )
     found.set_categories(OPEN_TEACHER_ID, {"Motor": (185, 200), "Travel": (190, 200)})
     found.set_categories(HOSTED_ID, {"Motor": (194, 200), "Travel": (130, 200)})
     found.set_categories(OPEN_STUDENT_ID, {"Motor": (110, 200), "Travel": (156, 200)})
@@ -129,7 +135,9 @@ def text_of(request: GenerateRequest) -> str:
     time.sleep(0.01)
     if number % 9 == 4:
         return "I'm sorry, but I can't help with that."
-    days = " ".join(f"Day {day}: a sample step." for day in range(1, 3 + number // 40))
+    # The hosted teacher is two days later, so the two contradict each other on the same question.
+    first = 3 if request.model_id == HOSTED_ID else 1
+    days = " ".join(f"Day {first + step}: a sample step." for step in range(2 + number // 40))
     return f"SAMPLE ANSWER {number}, {request.sample + 1}. {days}"
 
 

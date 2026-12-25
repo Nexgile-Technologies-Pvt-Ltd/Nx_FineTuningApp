@@ -22,6 +22,7 @@ import {
   spendChart,
 } from './measured-charts';
 import { type Pause, pausesOf, plannedFor } from './measures';
+import { hasTools, toolChart } from './agents';
 import { lengthChart, rewardChart } from './reinforcement';
 import './run-charts.css';
 
@@ -88,6 +89,7 @@ function StageCharts(props: {
         <>
           <Chart chart={rewardChart} data={data} />
           <Chart chart={lengthChart} data={data} />
+          {hasTools(values) && <Chart chart={toolChart} data={data} />}
         </>
       ) : (
         <Chart chart={lossChart} data={data} />

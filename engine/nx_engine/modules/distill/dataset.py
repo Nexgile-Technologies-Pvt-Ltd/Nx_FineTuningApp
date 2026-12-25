@@ -46,11 +46,13 @@ from nx_engine.contracts.distill import (
 from nx_engine.core import registry
 
 from .answers import Answers
+from .contradictions import Said, contradictions
 from .experts import as_new_row, rows_of
 from .filters import WhyRejected
 from .models import AnswerRow, RunRow
 from .prompts import Prompt, choose
 from .sets import PromptSets, as_row_messages
+from .several import TeacherOfRun, changed, working
 from .teacher import Stopped, many_rejected
 
 if TYPE_CHECKING:
@@ -93,6 +95,17 @@ class RowsAdded(BaseModel):
     """Rows without an answer, for on-policy distillation."""
     questions_in_test_data: int = 0
     """Questions that were left out, because a test set asks the same."""
+    contradictions: int = 0
+    """Pairs of answers from two teachers that do not go together. The first ones are listed."""
+
+    def plus(self, other: RowsAdded) -> RowsAdded:
+        """Both hold only questions."""
+        return self.model_copy(
+            update={
+                name: getattr(self, name) + getattr(other, name)
+                for name in ("validation_rows", "questions", "questions_in_test_data")
+            }
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,12 +188,58 @@ class Assembly:
         draft: DatasetVersion | None,
         should_stop: Callable[[], bool],
     ) -> Frozen | Stopped:
+        if row.teachers:
+            return self._questions_for_each_teacher(row, spec, should_stop)
         added = None if row.rows_added is None else RowsAdded.model_validate(row.rows_added)
         if draft is None or added is None:
             draft, added = self._fill(row, spec, draft, should_stop)
         if added.questions == added.validation_rows:
-            return _no_question_left(added)
+            return _no_question_left(added.questions_in_test_data)
         return _freeze(registry.get(Datasets), draft.id)
+
+    def _questions_for_each_teacher(
+        self, row: RunRow, spec: DistilSpec, should_stop: Callable[[], bool]
+    ) -> Frozen | Stopped:
+        """One version for each of them, because each one scores in its own stage of the training.
+        So the version says who scores its rows."""
+        datasets = registry.get(Datasets)
+        made: list[Frozen] = []
+        in_test_data = 0
+        for one in working(row):
+            if there := self._frozen(one.dataset_version_id):
+                made.append(there)
+                continue
+            draft = datasets.create_draft(
+                project_id=row.project_id,
+                name=f"{row.name}: scored by {one.name}"[:200],
+                line_id=row.line_id,
+            )
+            filling = _Filling(self, row, spec, should_stop, teacher=one)
+            datasets.add_rows(draft.id, filling.rows())
+            added = filling.added()
+            in_test_data += added.questions_in_test_data
+            if added.questions == added.validation_rows:  # The others can go on without it.
+                datasets.delete_version(draft.id)
+                continue
+            made.append(_freeze(datasets, draft.id))
+            before = row.rows_added and RowsAdded.model_validate(row.rows_added)
+            self._service.change(
+                row.id,
+                rows_added=(added.plus(before) if before else added).model_dump(mode="json"),
+                **changed(row, {one.id: {"dataset_version_id": made[-1].version_id}}),
+            )
+            row = self._service.row(row.id)
+        return made[0] if made else _no_question_left(in_test_data)
+
+    @staticmethod
+    def _frozen(version_id: str | None) -> Frozen | None:
+        if version_id is None:
+            return None
+        try:
+            version = registry.get(Datasets).get_version(version_id)
+        except VersionNotFoundError:  # Somebody deleted it.
+            return None
+        return None if version.digest is None else Frozen(version.id, version.digest)
 
     @staticmethod
     def _draft(row: RunRow) -> DatasetVersion | None:
@@ -225,7 +284,31 @@ class Assembly:
         self._service.change(row.id, dataset_version_id=draft.id, rows_added=None)
         filling = _Filling(self, row, spec, should_stop)
         datasets.add_rows(draft.id, filling.rows())
-        return draft, self._keep(row.id, filling.added())
+        added = filling.added()
+        if row.teachers:
+            added = self._look_for_contradictions(row, added)
+        return draft, self._keep(row.id, added)
+
+    def _look_for_contradictions(self, row: RunRow, added: RowsAdded) -> RowsAdded:
+        """Among the answers that the student is going to learn. The texts are not kept twice."""
+        said: list[Said] = []
+        for part in batched(self.answers.kept(row.id), _AT_ONCE):
+            texts = self.prompts.at(row.prompt_set_id, {answer.place for answer in part})
+            said += [
+                Said(
+                    place=answer.place,
+                    sample=answer.sample,
+                    teacher_id=(answer.written_with or {}).get("model_id", ""),
+                    prompt=texts[answer.place].messages[-1].content,
+                    answer=answer.text,
+                )
+                for answer in part
+            ]
+        pairs, count = contradictions(said)
+        self._service.change(
+            row.id, contradictions=[pair.model_dump(mode="json") for pair in pairs]
+        )
+        return added.model_copy(update={"contradictions": count})
 
     def validation_places(self, run_id: str, seed: int) -> set[int]:
         """Whole prompts, so that two answers to one prompt never stand on both sides."""
@@ -259,8 +342,16 @@ class _Filling:
     """The rows of one draft, in their order, and the numbers about them."""
 
     def __init__(
-        self, assembly: Assembly, row: RunRow, spec: DistilSpec, should_stop: Callable[[], bool]
+        self,
+        assembly: Assembly,
+        row: RunRow,
+        spec: DistilSpec,
+        should_stop: Callable[[], bool],
+        *,
+        teacher: TeacherOfRun | None = None,
     ) -> None:
+        """With `teacher`, only the questions for this one."""
+        self._teacher = teacher
         self._assembly = assembly
         self._row = row
         self._spec = spec
@@ -297,6 +388,9 @@ class _Filling:
         prompts, set_id, seed = self._assembly.prompts, self._row.prompt_set_id, self._spec.run.seed
         choice = self._spec.distillation.prompts
         places = prompts.chosen(set_id, choice.use, seed, choice.categories)
+        if self._teacher is not None:
+            whose = prompts.teacher_of_each(set_id, self._spec.distillation)
+            places = [place for place in places if whose(place) == self._teacher.id]
         validation = self._assembly.some_of(places, seed)
         for part in batched(places, _AT_ONCE):
             texts = prompts.at(set_id, set(part))
@@ -344,7 +438,14 @@ class _Filling:
 
     def _of_experts(self, choice: ExpertRows) -> Iterator[NewRow]:
         for part in batched(rows_of(choice), _AT_ONCE):
-            rows = [as_new_row(row) for row in part]
+            # A repair shows the student the rows of its own task again, and most of them come
+            # from its first teacher.
+            rows = [
+                as_new_row(row)
+                if self._spec.distillation.repairs is None
+                else as_new_row(row, origin=row.origin)
+                for row in part
+            ]
             hits = self._test_data(rows)
             self._in_test_data += len(hits)
             clean = [row for place, row in enumerate(rows) if place not in hits]
@@ -402,10 +503,10 @@ def _freeze(datasets: Datasets, draft_id: str) -> Frozen:
     return Frozen(frozen.id, frozen.digest)
 
 
-def _no_question_left(added: RowsAdded) -> Stopped:
+def _no_question_left(in_test_data: int) -> Stopped:
     return Stopped(
         code=NOTHING_LEFT,
-        reason=f"No question is left to learn from. {added.questions_in_test_data:,} of them are in "
+        reason=f"No question is left to learn from. {in_test_data:,} of them are in "
         "a test set of this model line too.",
         next_step="Cancel this distillation, and start it with other prompts.",
     )

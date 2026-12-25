@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from nx_gateway.familiar import hashes_of, words_of
 from nx_gateway.learned import FACTS, facts_of, numbers_of
 from nx_gateway.settings import WORD_NUMBERS
+from threadpoolctl import threadpool_limits  # type: ignore[import-untyped]
 
 type Numbers = NDArray[np.float32]
 
@@ -30,6 +31,9 @@ _MOST_STEPS = 400
 _SMALL_STEP = 1e-4
 #: Never more than this for one question: the words have the length 1, and so has each fact.
 _LONGEST_SQUARED = 1 + FACTS + 1
+#: More are no faster here. On a busy computer they wait for each other, and then a training
+#: of a second takes minutes.
+_THREADS = 1
 
 
 class StoppedError(Exception):
@@ -82,20 +86,21 @@ def train(
 ) -> Weights:
     """``passed`` has a row for each question and a column for each model. ``on_step`` hears
     how much is done, and says whether to go on."""
-    found, right = _read(questions), passed.astype(np.float32)
-    held_back = _choose_held_back(found.rows, right, seed, lambda done: on_step(done * 0.6))
-    draws = np.random.default_rng(seed).multinomial(
-        len(questions), np.full(len(questions), 1 / len(questions)), size=votes
-    )
-    counts = np.tile(draws.T.astype(np.float32), (1, right.shape[1]))
-    learned, starts = _fit(
-        found.rows,
-        np.repeat(right, votes, axis=1),
-        counts,
-        np.full(counts.shape[1], held_back, dtype=np.float32),
-        lambda done: on_step(0.6 + done * 0.4),
-    )
-    return _pack(learned, starts, found.used)
+    with threadpool_limits(_THREADS, user_api="blas"):
+        found, right = _read(questions), passed.astype(np.float32)
+        held_back = _choose_held_back(found.rows, right, seed, lambda done: on_step(done * 0.6))
+        draws = np.random.default_rng(seed).multinomial(
+            len(questions), np.full(len(questions), 1 / len(questions)), size=votes
+        )
+        counts = np.tile(draws.T.astype(np.float32), (1, right.shape[1]))
+        learned, starts = _fit(
+            found.rows,
+            np.repeat(right, votes, axis=1),
+            counts,
+            np.full(counts.shape[1], held_back, dtype=np.float32),
+            lambda done: on_step(0.6 + done * 0.4),
+        )
+        return _pack(learned, starts, found.used)
 
 
 def _choose_held_back(

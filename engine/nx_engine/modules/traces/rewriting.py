@@ -6,10 +6,8 @@ waits in the review like any other better answer, and nothing here changes the f
 
 from __future__ import annotations
 
-import threading
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from contextvars import copy_context
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from itertools import batched
@@ -54,6 +52,7 @@ from nx_engine.modules.traces.prompts import (
     ask_teacher,
 )
 from nx_engine.modules.traces.reading import Reading
+from nx_engine.modules.traces.work import HowFar, TraceWorkState, Works
 
 MOST_TRACES = 1_000
 """Requests in one go (proposed)."""
@@ -62,13 +61,6 @@ LONGEST_TOKENS = 4_096
 """Of a new answer (proposed)."""
 _BATCH = 16
 """After so many requests everything is saved, so that a stop loses little."""
-
-
-class RewriteState(StrEnum):
-    RUNNING = "running"
-    DONE = "done"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
 
 
 class RewriteOutcome(StrEnum):
@@ -116,13 +108,6 @@ class RewriteWish:
     wishes: str = ""
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HowFar:
-    done: int
-    total: int
-    is_over: bool
-
-
 @dataclass(frozen=True, slots=True)
 class _New:
     """An answer of the teacher, clean and not saved yet."""
@@ -143,20 +128,12 @@ class _Batch:
     """No other request would go better."""
 
 
-class _Work:
-    def __init__(self) -> None:
-        self.cancel = CancelToken()
-        self.over = threading.Event()
-        self.error: BaseException | None = None
-
-
 class Rewriting:
     def __init__(self, ports: Ports, reading: Reading, better: Better) -> None:
         self._ports = ports
         self._reading = reading
         self._better = better
-        self._works: dict[str, _Work] = {}
-        self._lock = threading.Lock()
+        self._works = Works("traces-rewrite")
 
     # Starting
 
@@ -192,7 +169,7 @@ class Rewriting:
             wishes=wish.wishes.strip()[:LONGEST_WISHES],
             trace_ids=wanted,
             done=0,
-            state=RewriteState.RUNNING,
+            state=TraceWorkState.RUNNING,
             counts={},
             cost_micros=0,
             currency="USD",
@@ -215,7 +192,7 @@ class Rewriting:
             )
         job_id = self._ports.jobs.submit(
             JOB_REWRITE,
-            {"rewrite_id": row.id},
+            {"work_id": row.id},
             project_id,
             title=f"Better answers by {self._name(wish.teacher_id)}",
             screen_path=f"/traces/rewrites/{row.id}?project={project_id}",
@@ -268,52 +245,33 @@ class Rewriting:
     # The work, in a thread of the engine that the job follows
 
     def begin(self, rewrite_id: str) -> None:
-        """Starts the work, or goes on where it was saved last."""
-        with self._lock:
-            before = self._works.get(rewrite_id)
-            if before is not None and not (before.over.is_set() or before.cancel.cancelled):
-                return
-            work = self._works[rewrite_id] = _Work()
-        # The person who started it stays the one who acts.
-        context = copy_context()
-        threading.Thread(
-            target=lambda: context.run(self._follow, rewrite_id, work, before),
-            name="traces-rewrite",
-            daemon=True,
-        ).start()
+        self._works.begin(rewrite_id, self._run)
 
     def how_far(self, rewrite_id: str) -> HowFar:
-        """Raises what ended the work."""
-        work = self._works.get(rewrite_id)
-        is_over = work is None or work.over.is_set()
+        is_over = self._works.is_over(rewrite_id)
         row = self.row(rewrite_id)
-        if work is not None and is_over and work.error is not None:
-            raise work.error
         return HowFar(done=row.done, total=len(row.trace_ids), is_over=is_over)
 
-    def halt(self, rewrite_id: str, *, wait_seconds: float = 0.0) -> None:
-        if (work := self._works.get(rewrite_id)) is not None:
-            work.cancel.cancel()
-            work.over.wait(wait_seconds)
+    def halt(self, rewrite_id: str) -> None:
+        self._works.halt(rewrite_id)
 
     def close(self) -> None:
-        for rewrite_id in list(self._works):
-            self.halt(rewrite_id, wait_seconds=5.0)
+        self._works.close()
 
     def end(
         self,
         rewrite_id: str,
-        state: RewriteState,
+        state: TraceWorkState,
         problem: str | None = None,
         next_step: str | None = None,
-    ) -> None:
-        """Notes how it ended, once."""
-        self.halt(rewrite_id)
-        self._works.pop(rewrite_id, None)
+    ) -> Mapping[str, Any]:
+        self._works.drop(rewrite_id)
         with self._ports.session() as session:
             row = session.get(RewriteRow, rewrite_id, with_for_update=True)
-            if row is None or row.state != RewriteState.RUNNING:
-                return
+            if row is None:
+                return {}
+            if row.state != TraceWorkState.RUNNING:
+                return dict(row.counts)
             row.state, row.done_at = state, self._ports.now()
             row.problem, row.next_step = problem, next_step
             self._ports.security.audit.record(
@@ -329,16 +287,7 @@ class Rewriting:
                 project_id=row.project_id,
                 session=session,
             )
-
-    def _follow(self, rewrite_id: str, work: _Work, before: _Work | None) -> None:
-        if before is not None:
-            before.over.wait()  # It was told to stop, and still saves what it has.
-        try:
-            self._run(rewrite_id, work.cancel)
-        except BaseException as error:
-            work.error = error
-        finally:
-            work.over.set()
+            return dict(row.counts)
 
     def _run(self, rewrite_id: str, cancel: CancelToken) -> None:
         row = self.row(rewrite_id)

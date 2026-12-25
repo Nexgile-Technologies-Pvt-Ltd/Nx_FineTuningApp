@@ -15,7 +15,7 @@ from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import THE_APP, AuditCategory
@@ -29,6 +29,7 @@ from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.connect import UPLOADS
 from nx_engine.modules.sources.connectors.base import Person
 from nx_engine.modules.sources.corrections import apply_again, changes_between
+from nx_engine.modules.sources.forget import files_of_text
 from nx_engine.modules.sources.held import hold, was_released
 from nx_engine.modules.sources.models import (
     DecisionRow,
@@ -60,7 +61,12 @@ from nx_engine.modules.sources.unusual import (
     share_left,
     too_little_left,
 )
-from nx_engine.modules.sources.versions import corrections_of, keep_file, next_version
+from nx_engine.modules.sources.versions import (
+    corrections_of,
+    keep_file,
+    next_version,
+    reading_in,
+)
 
 NO_PARSER = "parser_missing"
 NO_TEXT = "no_text"
@@ -131,7 +137,7 @@ class Extractor:
             if _is_still_coming_in(session, row):
                 return
             digest, media_type, version = row.digest, row.media_type, row.version
-            name = row.name
+            name, project_id = row.name, row.project_id
             again = row.read_again or {}
             settings = settings_of(source, media_type, again)
         if digest is None:
@@ -141,7 +147,13 @@ class Extractor:
             return
         try:
             result = self.read_content(
-                document_id, digest, media_type, settings, name, is_new_try=bool(again.get("try"))
+                project_id,
+                document_id,
+                digest,
+                media_type,
+                settings,
+                name,
+                is_new_try=bool(again.get("try")),
             )
         except ParseStoppedError:
             return
@@ -299,6 +311,7 @@ class Extractor:
 
     def read_content(
         self,
+        project_id: str,
         document_id: str,
         digest: str,
         media_type: str,
@@ -317,6 +330,7 @@ class Extractor:
             earlier = session.get(ReadingRow, (digest, key))
         # A person who asks again wants another try, for example with more time.
         if earlier is not None and not (is_new_try and earlier.problem):
+            self._keep_earlier(project_id, document_id, earlier, name)
             return earlier
         row = ReadingRow(
             digest=digest,
@@ -352,11 +366,40 @@ class Extractor:
                 # Nothing uses the new files, so the store deletes them.
                 return row
             session.merge(row)
+            self._keep(project_id, row, files, name)
+        return row
+
+    def _keep_earlier(
+        self, project_id: str, document_id: str, reading: ReadingRow, name: str
+    ) -> None:
+        """The text can come from another project, which can be deleted before this one. On a team
+        server this project also gets files of its own."""
+        if reading.text_digest is None:
+            return
+        is_kept = exists().where(
+            VersionRow.digest == reading.digest,
+            VersionRow.read_digest == reading.text_digest,
+            DocumentRow.id == VersionRow.document_id,
+            DocumentRow.project_id == project_id,
+        )
+        with self._ports.read_session() as session:
+            if session.scalar(select(is_kept)):
+                return
+        files = files_of_text(self._ports, reading.text_digest)
+        with self._ports.session() as session:
+            document = session.get(DocumentRow, document_id)
+            if document is not None and document.state not in _NOT_READ:
+                self._keep(project_id, reading, files, name)
+
+    def _keep(self, project_id: str, reading: ReadingRow, files: Iterable[str], name: str) -> None:
+        with self._ports.artifacts.working_for(project_id):
             for stored in files:
                 self._ports.artifacts.use(
-                    stored, USE_READING, f"{digest}/{key}", label=f"Text of {name}"
+                    stored,
+                    USE_READING,
+                    reading_in(project_id, reading),
+                    label=f"Text of {name}",
                 )
-        return row
 
     def _finish(self, project_id: str, source_id: str | None) -> None:
         if not self.counts:

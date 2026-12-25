@@ -1,8 +1,11 @@
-"""Does a model that has just been loaded really answer? Asked before any user gets there."""
+"""Does a model that has just been loaded really answer, and how fast? Asked before any user
+gets there."""
 
 from __future__ import annotations
 
+import json
 import math
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -12,6 +15,8 @@ from nx_engine.contracts.serving import Endpoint, StartFailedError
 
 ANSWER_SECONDS = 120.0
 """How long the first answer may take (proposed). A processor is slow with the first words."""
+SPEED_TOKENS = 128
+"""How long the answer is that measures the speed (proposed)."""
 _NEXT_STEP = "Check the files of this version, or train it again. The live version keeps running."
 
 
@@ -61,3 +66,42 @@ def _is_sound(answer: httpx.Response) -> bool:
     except (ValueError, LookupError, TypeError, AttributeError):
         return False
     return all(isinstance(c, int | float) and math.isfinite(c) for c in chances)
+
+
+def measure(client: Callable[[], httpx.Client], endpoint: Endpoint) -> float | None:
+    """How many tokens of one answer it writes in a second. None when it cannot be said."""
+    body = {
+        "model": endpoint.model_name,
+        "messages": [{"role": "user", "content": "Write a long text about a day at the sea."}],
+        "max_tokens": SPEED_TOKENS,
+        "temperature": 0,
+        "ignore_eos": True,  # Both model servers know this. A short answer measures nothing.
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    url = f"{endpoint.base_url}/chat/completions"  # llm: a measurement of the server
+    headers = {"Authorization": f"Bearer {endpoint.api_key}"}
+    first = last = 0.0
+    tokens = 0
+    try:
+        with (
+            client() as http,
+            http.stream("POST", url, json=body, headers=headers, timeout=ANSWER_SECONDS) as answer,
+        ):
+            for line in answer.iter_lines():
+                if answer.status_code != 200:
+                    return None
+                if not line.startswith("data: {"):
+                    continue
+                part = json.loads(line.removeprefix("data: "))
+                if usage := part.get("usage"):
+                    tokens = int(usage["completion_tokens"])
+                if any(choice.get("delta", {}).get("content") for choice in part["choices"]):
+                    last = time.monotonic()
+                    first = first or last
+    except (httpx.HTTPError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+    if tokens < 2 or last <= first:
+        return None
+    # The first token waits for the question to be read, so the clock starts with it.
+    return round((tokens - 1) / (last - first), 1)

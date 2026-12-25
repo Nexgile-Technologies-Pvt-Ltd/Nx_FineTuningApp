@@ -89,7 +89,7 @@ const state: LogState = {
 
 type Answer = [status: number, body: unknown];
 
-function open(answers: Record<string, () => Answer> = {}) {
+function open(answers: Record<string, () => Answer> = {}, query = 'project=p1') {
   const all: Record<string, () => Answer> = {
     'GET /log/state': () => [200, state],
     'GET /log': () => [200, { items: [entry], next_cursor: null }],
@@ -108,7 +108,7 @@ function open(answers: Record<string, () => Answer> = {}) {
   window.nx = { request };
   render(
     <MemoryRouter>
-      <LogScreen params={{}} query={new URLSearchParams('project=p1')} />
+      <LogScreen params={{}} query={new URLSearchParams(query)} />
     </MemoryRouter>,
   );
   return (method: string, path: string) =>
@@ -136,6 +136,16 @@ it('shows why this model was chosen and why the others were not', async () => {
   expect(panel.getByText(/A word that the policy does not know/)).toBeTruthy();
   // An unknown cost is never shown as zero.
   expect(panel.getByText(/^Not known\. The price/)).toBeTruthy();
+});
+
+it('opens the entry that the address names, for a cost that leads to its request', async () => {
+  const sent = open({}, `entry=${entry.id}`);
+  const panel = within(await screen.findByRole('dialog', { name: 'One decision' }));
+  expect(await panel.findByText(/has not passed the tests/)).toBeTruthy();
+  expect(sent('GET', `/log/entries/${entry.id}`)).toHaveLength(1);
+  fireEvent.click(panel.getByRole('button', { name: /close/i }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByText('Sample: Claims agent')).toBeTruthy();
 });
 
 it('shows which sign made a stronger model answer', async () => {

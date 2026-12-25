@@ -45,6 +45,7 @@ def row_of(trace: TraceRow, better: BetterRow, kind: RowKind) -> NewRow | None:
         teacher=TeacherRecord(**better.teacher) if better.teacher else None,
         written_by=None if is_teacher else better.written_by,
         preference=Preference(reason=better.reason) if is_pair else None,
+        trace_id=trace.id,
     )
 
 

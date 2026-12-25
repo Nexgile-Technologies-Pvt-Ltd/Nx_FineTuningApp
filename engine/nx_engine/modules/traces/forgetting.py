@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, insert, literal, or_, select, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import THE_APP, Actor
@@ -19,14 +19,21 @@ from nx_engine.modules.traces.models import (
     BetterRow,
     CaptureRow,
     ConversationRow,
+    DatasetCheckedRow,
+    DeletedInDatasetRow,
     FeedbackRow,
+    FollowUpRow,
+    GradeRow,
+    GroupingRow,
     ImportRow,
-    LeftInDatasetRow,
     LeftOutRow,
     RewriteRow,
     SampleRow,
     SenderRow,
+    ThemeCaseRow,
+    ThemeRow,
     TraceRow,
+    VectorRow,
     ViewRow,
 )
 from nx_engine.modules.traces.ports import Ports
@@ -41,7 +48,14 @@ _OF_A_PROJECT = (
     SenderRow,
     BetterRow,
     RewriteRow,
-    LeftInDatasetRow,
+    DeletedInDatasetRow,
+    DatasetCheckedRow,
+    GradeRow,
+    VectorRow,
+    GroupingRow,
+    ThemeRow,
+    ThemeCaseRow,
+    FollowUpRow,
 )
 _AT_ONCE = 500
 """Traces that are deleted in one step, so that nobody waits long for the database."""
@@ -234,16 +248,14 @@ def _has_feedback() -> ColumnElement[bool]:
 
 def _note_datasets(session: Session, which: ColumnElement[bool], now: datetime) -> None:
     """Rows of these traces stay in the datasets, and a person has to hear of it."""
-    columns = (BetterRow.project_id, BetterRow.dataset_version_id, BetterRow.dataset_name)
-    found = select(*columns, func.count()).where(which, columns[1].is_not(None)).group_by(*columns)
-    for project_id, version_id, name, count in session.execute(found).all():
-        row = session.get(LeftInDatasetRow, (project_id, version_id))
-        if row is None:
-            row = LeftInDatasetRow(
-                project_id=project_id, dataset_version_id=version_id, traces=0, last_at=now
-            )
-            session.add(row)
-        row.dataset_name, row.traces, row.last_at = name or "", row.traces + count, now
+    found = (
+        select(BetterRow.trace_id, BetterRow.project_id, literal(now, DeletedInDatasetRow.at.type))
+        .where(which, BetterRow.dataset_version_id.is_not(None))
+        .distinct()
+    )
+    session.execute(
+        insert(DeletedInDatasetRow).from_select(["trace_id", "project_id", "at"], found)
+    )
 
 
 def _delete(session: Session, which: ColumnElement[bool], now: datetime) -> int:
@@ -252,6 +264,8 @@ def _delete(session: Session, which: ColumnElement[bool], now: datetime) -> int:
     ids_of_them = select(TraceRow.id).where(which)
     _note_datasets(session, BetterRow.trace_id.in_(ids_of_them), now)
     session.execute(delete(BetterRow).where(BetterRow.trace_id.in_(ids_of_them)))
+    for table in (GradeRow, VectorRow, ThemeCaseRow):
+        session.execute(delete(table).where(table.trace_id.in_(ids_of_them)))
     said = session.execute(delete(FeedbackRow).where(FeedbackRow.trace_id.in_(ids_of_them)))
     if said.rowcount:  # type: ignore[attr-defined]
         session.execute(delete(SenderRow).where(~_has_feedback()))

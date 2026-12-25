@@ -42,8 +42,10 @@ from nx_engine.contracts.llm import (
     TextTooLongError,
 )
 from nx_engine.contracts.pricing import Money, TokenUsage
+from nx_engine.contracts.registry import TeacherRef
 from nx_engine.contracts.security import AuditResult
 from nx_engine.contracts.serving import EndpointState, Engine, ModelRef
+from nx_engine.fakes.registry import sample_new_version
 from nx_engine.modules.llm.kinds import ConnectionKind
 from nx_engine.modules.llm.service import DEFAULT_EMBEDDING_ID
 
@@ -582,6 +584,35 @@ def test_a_local_model_that_is_still_loading(world: World, server: StandIn) -> N
     world.serving.states = [EndpointState.STARTING, EndpointState.READY]
     outcomes = list(world.llm.generate_many([ask(SMALL, "Another")], TEACHER))
     assert isinstance(outcomes[0][1], GenerateResult)
+
+
+def test_a_version_of_our_own_is_asked_by_its_id(
+    world: World, server: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalogue shows it as a model, so a teacher or a judge needs no second ID (DST-11)."""
+    base = world.catalogue.get_model(SMALL)
+    new = sample_new_version()
+    version = world.versions.register(
+        replace(
+            new,
+            base=replace(new.base, model_id=SMALL, name=base.name),
+            teachers=(TeacherRef(model_id=OPEN, name="A made-up name"),),
+        )
+    )
+    monkeypatch.setattr(world.catalogue, "_versions", world.versions)
+    world.connect(server, SMALL, OPEN)  # it has the base model, and not our version
+    world.serving.server = server
+    assert world.llm.find_route(version.id).place is Place.THIS_COMPUTER
+    assert not world.serving.started
+    result = world.llm.generate(ask(version.id), TEACHER)
+    assert result.require_complete().text == "Hello there"
+    assert world.serving.started == [ModelRef.version(version.id)]
+    assert result.provenance.model_id == version.id
+    assert world.ledger[-1].item == version.id
+    assert world.llm.generate(ask(SMALL, version_id=version.id), TEACHER).text == "Hello there"
+    assert set(world.serving.started) == {ModelRef.version(version.id)}
+    with pytest.raises(RequestNotValidError, match="was not built on"):
+        world.llm.generate(ask(OPEN, version_id=version.id), TEACHER)
 
 
 def test_a_server_that_runs_already_answers(world: World, server: StandIn) -> None:

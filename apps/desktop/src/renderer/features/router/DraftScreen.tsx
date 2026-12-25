@@ -22,6 +22,7 @@ import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { ComparisonView, Findings } from './ComparisonView';
+import { useDecision } from './Decision';
 import { type Editing, PartForm, titleOf } from './PolicyForms';
 import { PolicyParts } from './PolicyParts';
 import type { DraftView, Overview, Policy, Review } from './policy';
@@ -191,13 +192,14 @@ function DraftEditor(props: {
 function Activation(props: { revision: number; review: Review | null; onActivated: () => void }) {
   const { revision, review, onActivated } = props;
   const [activated, setActivated] = useState(false);
+  const { notice, orWait } = useDecision();
   const form = useForm({
     initial: { reason: '' },
     validate: ({ reason }) => ({ reason: reason.trim() ? null : 'Write why you change it.' }),
     onSubmit: async ({ reason }) => {
       const body = { revision, reason: reason.trim() };
-      await unwrap(engine.POST('/api/v1/router/policy/draft/activate', { body }));
-      setActivated(true);
+      const step = unwrap(engine.POST('/api/v1/router/policy/draft/activate', { body }));
+      if (await orWait(step)) setActivated(true);
     },
   });
   // Only when the form counts as saved. Else the app asks if the changes may be lost.
@@ -211,6 +213,7 @@ function Activation(props: { revision: number; review: Review | null; onActivate
   }, [done]);
   return (
     <Card title="Activate the draft">
+      {notice}
       <Form
         form={form}
         submitLabel="Activate all of it"

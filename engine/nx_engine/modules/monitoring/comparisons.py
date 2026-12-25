@@ -27,6 +27,7 @@ from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import THE_APP, Audit, AuditCategory
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import TrafficPointRow, TrafficRow, TrafficStartRow
 from nx_engine.modules.monitoring.ports import (
     Clock,
@@ -249,7 +250,7 @@ def percent(share: float) -> str:
 def reason_of(
     error: Exception, log: str, line_id: str, next_step: str = "It is tried again in an hour."
 ) -> Stop:
-    detail = getattr(error, "detail", None)
+    detail = detail_of(error)
     if detail is None:
         _log.exception(log, line_id, exc_info=error)
     return Stop(

@@ -64,6 +64,8 @@ class QuestionRow:
     question: str
     """The last message of the user, for the graders."""
     reference: str
+    messages: tuple[dict[str, Any], ...] = ()
+    """Tool-using agents: the conversation up to the first answer, for TRL and the tools."""
 
 
 type Rows = list[ChatRow] | list[PreferenceRow] | list[RatedRow] | list[QuestionRow]
@@ -371,19 +373,32 @@ def encode_question_rows(
     max_length: int,
     answer_tokens: int,
     report: RowReport,
+    tools: list[dict[str, Any]] | None = None,
 ) -> list[QuestionRow]:
     """The question of each row, ready for the model to answer. A question is never cut: with
-    its longest answer it has to fit into `max_length`."""
+    its longest answer it has to fit into `max_length`.
+
+    With `tools`, a tool-using agent answers: the conversation ends before the first answer of
+    the row, because the model makes the calls of the row itself, and the tools of the stage take
+    the place of those of the row."""
     out = []
     for row in rows:
         row_id = str(row["row_id"])
         chat = clean_messages(row["prompt"])
+        if tools is not None:
+            first = next(
+                (at for at, message in enumerate(chat) if message["role"] == "assistant"),
+                len(chat),
+            )
+            chat = chat[:first]
         asked = [message for message in chat if message["role"] == "user"]
         if not asked:
             report.drop(row_id, "The conversation has no question.")
             continue
         try:
-            prompt = encoder._text(chat, row.get("tools"), open_answer=True)
+            prompt = encoder._text(
+                chat, row.get("tools") if tools is None else tools, open_answer=True
+            )
         except CannotEncode as error:
             report.drop(row_id, str(error))
             continue
@@ -398,7 +413,8 @@ def encode_question_rows(
             continue
         content = asked[-1]["content"]
         question = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
-        out.append(QuestionRow(row_id, ids, prompt, question, str(row["reference"])))
+        messages = tuple(chat) if tools is not None else ()
+        out.append(QuestionRow(row_id, ids, prompt, question, str(row["reference"]), messages))
         report.total_tokens += len(ids)
     return out
 

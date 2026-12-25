@@ -23,9 +23,11 @@ from nx_engine.core import jobs, registry
 from nx_engine.core.settings import Settings
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.modules.distill import flow, service
+from nx_engine.modules.distill.sets import _citation
 
 from .conftest import Bench, Make
 from .test_first_step import wait
+from .test_own_teacher import tuned
 
 DATASETS = "/api/v1/datasets"
 
@@ -58,6 +60,9 @@ def row(question: str, answer: str, origin: RowOrigin, **values: Any) -> NewRow:
 def frozen(datasets: Datasets, name: str, rows: list[NewRow]) -> str:
     draft = datasets.create_draft(project_id=CLAIMS_PROJECT_ID, name=name, line_id=CLAIMS_LINE_ID)
     datasets.add_rows(draft.id, rows)
+    if any(one.citations for one in rows):
+        datasets.start_support_check(draft.id)
+        wait(lambda: not datasets.support_result(draft.id).is_running, seconds=60)
     return datasets.freeze(draft.id).id
 
 
@@ -159,3 +164,19 @@ def test_prompts_that_repeat_or_stand_in_the_test_set(both: Bench, real_datasets
         "repeated": 1,
         "in_test_data": 1,
     }
+
+
+def test_the_student_gets_the_audience_of_its_teacher(
+    both: Bench, real_datasets: Datasets, choices: Make
+) -> None:
+    """A version of our own learned from a restricted document. Its answers cite nothing, and the
+    rows for the student keep the restriction all the same (#118)."""
+    (guide, *_) = both.curation._chunks
+    learned = row(question(1), "In 3 days.", RowOrigin.PERSON, citations=(_citation(guide, None),))
+    version = tuned(both, dataset=frozen(real_datasets, "Sample rows of the teacher", [learned]))
+    run = both.start(choices(teacher_id=version.id, test_general_skills=False))
+    wait(lambda: both.get(f"/runs/{run['id']}")["training_run_id"], seconds=60)
+
+    audience = real_datasets.audience(both.get(f"/runs/{run['id']}")["dataset_version_id"])
+    assert not audience.everyone
+    assert any("(known to the teacher" in name for name in audience.limited_by), audience

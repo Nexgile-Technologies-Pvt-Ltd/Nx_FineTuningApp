@@ -16,7 +16,7 @@ from nx_engine.contracts.distill import Distillation
 from nx_engine.contracts.pricing import Money
 from nx_engine.core.types import BigInt
 
-from .estimate import TeacherEstimate
+from .estimate import TeacherEstimate, TeacherTest
 from .sets import Sizes
 
 
@@ -55,6 +55,14 @@ class TeacherPart(Answer):
     """Its GPU has a price for an hour. The budget then says when it stops."""
 
 
+class TeacherTestPart(Answer):
+    """The teacher answers the test set first. `evaluation` pays for it, and not the budget."""
+
+    cases: int
+    cost: CostRange
+    by_the_hour: bool = False
+
+
 class TrainingPart(Answer):
     rows: int
     fit: str | None
@@ -81,6 +89,9 @@ class BudgetPart(Answer):
 class DistilEstimate(Answer):
     """One estimate for the whole run."""
 
+    test: TeacherTestPart | None = None
+    """None for a repair, whose teacher did the test before, and for runs from before this was
+    estimated."""
     teacher: TeacherPart
     training: TrainingPart
     ordinary: TrainingPart | None = None
@@ -97,23 +108,28 @@ def estimate_of(
     expert_rows: int = 0,
     ordinary: Estimate | None = None,
     ordinary_rows: int | None = None,
+    test: TeacherTest | None = None,
 ) -> DistilEstimate:
-    """`ordinary_rows` is set when there is an ordinary fine-tune beside the student."""
+    """`ordinary_rows` is set when there is an ordinary fine-tune beside the student. The sum has
+    the test of the teacher in it. The budget has not: it pays for answers and trainings."""
     budget = choice.budget.money
     train_low, train_high, basis = _training_money(training, budget.currency)
     lows, highs = [costs.low, train_low], [costs.high, train_high]
     second = None
     if ordinary_rows is not None:
         more_low, more_high, more_basis = _training_money(ordinary, budget.currency)
-        second = _training_part(ordinary, ordinary_rows, _range(more_low, more_high, more_basis))
+        second = _training_part(ordinary, ordinary_rows, range_of(more_low, more_high, more_basis))
         lows.append(more_low)
         highs.append(more_high)
+    left = _left_for_the_teacher(budget, _paid_parts(highs[1:], budget.currency))
+    if test is not None:
+        lows.append(test.low)
+        highs.append(test.high)
     known = [part for part in highs if part is not None]
     one_currency = len({part.currency for part in known if part.total_picos}) <= 1
     total_low = total_high = None
     if len(known) == len(highs) and one_currency:
         total_high, total_low = reduce(_add, highs), reduce(_add, lows)
-    left = _left_for_the_teacher(budget, _paid_parts(highs[1:], budget.currency))
     comparable = costs.high is not None and (
         costs.high.currency == budget.currency or costs.high.total_picos == 0
     )
@@ -124,22 +140,29 @@ def estimate_of(
     if covers is not None and covers < costs.prompts and costs.high is not None:
         needed = _next_hundredth(costs.high + (budget - left))
     return DistilEstimate(
+        test=None
+        if test is None
+        else TeacherTestPart(
+            cases=test.cases,
+            cost=range_of(test.low, test.high, test.basis),
+            by_the_hour=test.by_the_hour,
+        ),
         teacher=TeacherPart(
             prompts=costs.prompts,
             answers=costs.answers,
             input_tokens=costs.input_tokens,
             low_output_tokens=costs.low_output_tokens,
             high_output_tokens=costs.high_output_tokens,
-            cost=_range(costs.low, costs.high, costs.basis),
+            cost=range_of(costs.low, costs.high, costs.basis),
             by_the_hour=costs.hourly is not None,
         ),
         training=_training_part(
             training,
             sizes.count * choice.answers_per_prompt + expert_rows,
-            _range(train_low, train_high, basis),
+            range_of(train_low, train_high, basis),
         ),
         ordinary=second,
-        total=_range(
+        total=range_of(
             total_low,
             total_high,
             _about_the_total(
@@ -159,13 +182,16 @@ def estimate_of(
     )
 
 
+TESTS_ON_TOP = "The tests of the student come on top."
+
+
 def _about_the_total(*, known: bool, hourly: bool, two: bool, scores: bool) -> str:
     if known and scores:
-        return "The teacher works during the training of the student. The tests come on top."
+        return f"The teacher works during the training of the student. {TESTS_ON_TOP}"
     if known and two:
-        return "Teacher and both trainings together. The tests come on top."
+        return f"Teacher and both trainings together. {TESTS_ON_TOP}"
     if known:
-        return "Teacher and training together. The test of both models comes on top."
+        return f"Teacher and training together. {TESTS_ON_TOP}"
     if hourly:
         return "The teacher is paid by the hour, so the sum is not known before."
     return "One of the parts has no known price."
@@ -225,7 +251,7 @@ def _add(first: Money | None, second: Money | None) -> Money | None:
     return first if second.total_picos == 0 else first + second
 
 
-def _range(low: Money | None, high: Money | None, basis: str) -> CostRange:
+def range_of(low: Money | None, high: Money | None, basis: str) -> CostRange:
     known = low is not None and high is not None
     return CostRange(
         low_micros=low.rounded().micros if low is not None and known else None,

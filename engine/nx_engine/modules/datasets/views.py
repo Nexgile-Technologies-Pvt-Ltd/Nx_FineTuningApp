@@ -238,6 +238,10 @@ class DatasetFreezeResult(ContractModel):
     already_there: bool = Field(
         description="An earlier version has the same content. `version` is that one."
     )
+    left_out_for_testing: int = Field(
+        description="Rows that were left out now, because they ask nearly the same as "
+        "conversations of an agent that are for testing"
+    )
 
 
 class DatasetToolCall(ContractModel):
@@ -1593,7 +1597,9 @@ class DatasetSharedCategory(ContractModel):
     few: bool = Field(description="So few rows that one answer changes alpha a lot")
     started_at: UtcDatetime | None
     from_version: int | None = Field(description="The earlier version whose review counts here")
-    earlier: list[DatasetAgreement] = Field(description="Earlier rounds, the oldest first")
+    earlier: list[DatasetAgreement] = Field(
+        description="The agreement with earlier rubrics, the oldest first"
+    )
     allowed_reason: str | None
     allowed_by: str | None
     allowed_at: UtcDatetime | None

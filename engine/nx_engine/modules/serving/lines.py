@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import (
     ActiveRun,
+    Build,
     LineAction,
     LineBlocker,
     LineEvent,
@@ -62,6 +63,7 @@ from nx_engine.contracts.serving import (
 from nx_engine.core.errors import AppError
 from nx_engine.core.ids import new_id
 from nx_engine.modules.serving.models import (
+    FormRow,
     GuardHitRow,
     GuardrailsRow,
     LineRow,
@@ -95,6 +97,10 @@ class Servers(Protocol):
     def end(self, endpoint_id: str, reason: str, *, patience: float = ...) -> Endpoint: ...
     def open_requests(self, endpoint_id: str) -> int: ...
     def memory_of(self, endpoint_id: str) -> int: ...
+    def unlike_tests(self, endpoint_id: str) -> str | None:
+        """What is not as in its tests, such as the device. None when nothing is."""
+        ...
+
     def wait_for_guardrails(self, line_id: str) -> None:
         """Raises StartFailedError when no answer could get through."""
         ...
@@ -130,7 +136,7 @@ class _NeedsConsent(Exception):
 
 
 class Lines:
-    """Also the `LineParticipant` of this module."""
+    """Also the `LineParticipant` and the `BuildParticipant` of this module."""
 
     module = "serving"
     stages = (Stage.SERVE,)
@@ -147,6 +153,7 @@ class Lines:
         publish: Callable[[str, dict[str, object]], None],
         check: Callable[[Endpoint], None],
         clock: Callable[[], datetime],
+        builds: Callable[[str], Sequence[Build]] = lambda line_id: (),
         keep: timedelta = KEEP,
         hand_over: timedelta = HAND_OVER,
         look_every: float = 1.0,
@@ -160,6 +167,7 @@ class Lines:
         self._publish = publish
         self._check = check
         self._clock = clock
+        self._builds = builds
         self._keep = keep
         self._hand_over = hand_over
         self._look_every = look_every
@@ -605,7 +613,9 @@ class Lines:
                 session=session,
             )
         self._hand_over_to(job, endpoint, before, now)
-        self._end_switch(job, SwitchState.DONE)
+        self._end_switch(
+            job, SwitchState.DONE, unlike_tests=self._servers.unlike_tests(endpoint.id)
+        )
         self._tell(job.line_id)
 
     def _hand_over_to(
@@ -686,7 +696,12 @@ class Lines:
         self._tell(job.line_id)
 
     def _end_switch(
-        self, job: _Job, state: SwitchState, problem: ServingError | None = None
+        self,
+        job: _Job,
+        state: SwitchState,
+        problem: ServingError | None = None,
+        *,
+        unlike_tests: str | None = None,
     ) -> None:
         with self._session() as session:
             row = session.get(SwitchRow, job.id)
@@ -706,7 +721,7 @@ class Lines:
         elif state is SwitchState.FAILED:
             self._log(job.line_id, self._event(job, Outcome.FAILED, row.reason))
         else:
-            self._log(job.line_id, self._event(job, Outcome.SUCCEEDED))
+            self._log(job.line_id, self._event(job, Outcome.SUCCEEDED, unlike_tests))
         self._tell(job.line_id)
 
     def _event(
@@ -801,6 +816,9 @@ class Lines:
             ]
         return []
 
+    def builds(self, line_id: str) -> Sequence[Build]:
+        return self._builds(line_id)
+
     def holdings(self, line_id: str) -> Sequence[LineHolding]:
         with self._read_session() as session:
             count = session.scalar(
@@ -812,7 +830,7 @@ class Lines:
         """The entries in the activity log stay."""
         with self._session() as session:
             session.execute(delete(SwitchRow).where(SwitchRow.line_id == line_id))
-            for table in (LineRow, ScalingRow, GuardrailsRow, GuardHitRow):
+            for table in (LineRow, ScalingRow, GuardrailsRow, GuardHitRow, FormRow):
                 session.execute(delete(table).where(table.line_id == line_id))
 
     def wait(self, line_id: str, seconds: float) -> bool:

@@ -319,3 +319,14 @@ it('changes the number of servers, and checks what was typed', async () => {
   );
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
+
+it('says when something is not as in the tests', async () => {
+  const live = line.live as NonNullable<LiveLineDetail['live']>;
+  const said = 'It was tested on Sample GPU A and runs on Sample GPU B.';
+  shown = { ...line, live: { ...live, unlike_tests: said } };
+  open();
+  expect(await screen.findByText('Something is not as in its tests.')).toBeTruthy();
+  expect(screen.getByText(new RegExp(said))).toBeTruthy();
+  const link = screen.getByRole('link', { name: 'Look at smaller builds' });
+  expect(link.getAttribute('href')).toBe('/serving/builds/version-2');
+});

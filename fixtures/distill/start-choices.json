@@ -3,6 +3,7 @@
   "line_id": "01900000-0000-7000-8000-000000000011",
   "name": "Distillation",
   "teacher_id": "sample-open-teacher",
+  "teachers": null,
   "student_id": "sample-open-student",
   "prompt_set_id": "01900000-0000-7000-8000-0000000d5e70",
   "method": "written_answers",
@@ -23,6 +24,7 @@
   "longer_than_experts": 3,
   "compare_with_ordinary": true,
   "ordinary_version_id": null,
+  "test_general_skills": true,
   "adapter": {
     "type": "lora",
     "rank": 16,

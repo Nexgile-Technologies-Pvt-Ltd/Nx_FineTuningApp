@@ -23,10 +23,10 @@ from nx_engine.fakes.router import FakeRouter
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.traces.capture import CaptureChoice
 from nx_engine.modules.traces.imports.work import ImportState
-from nx_engine.modules.traces.ports import JOB_IMPORT, JOB_REWRITE, Cleaned, Ports
-from nx_engine.modules.traces.rewriting import RewriteState
+from nx_engine.modules.traces.ports import JOB_IMPORT, Cleaned, Ports
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.tests.contract_checks import AGENT, OPEN_AGENT, PROJECT, START
+from nx_engine.modules.traces.work import TraceWorkState
 
 _MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"\+?\d[\d ]{7,}\d")
@@ -74,7 +74,7 @@ class RecordedJobs:
     """Keeps the jobs. ``World.work`` runs them."""
 
     def __init__(self) -> None:
-        self.waiting: dict[str, dict[str, object]] = {}
+        self.waiting: dict[str, tuple[str, dict[str, object]]] = {}
         self.titles: list[str] = []
 
     def submit(
@@ -86,10 +86,10 @@ class RecordedJobs:
         title: str,
         screen_path: str,
     ) -> str:
-        assert kind in {JOB_IMPORT, JOB_REWRITE} and screen_path.startswith("/")
+        assert screen_path.startswith("/")
         self.titles.append(title)
         job_id = f"job-{len(self.titles)}"
-        self.waiting[job_id] = dict(payload)
+        self.waiting[job_id] = (kind, dict(payload))
         return job_id
 
     def is_active(self, job_id: str) -> bool:
@@ -157,9 +157,9 @@ class World:
 
     def work(self) -> None:
         """Runs every job to its end, as ``tasks.py`` does."""
-        for job_id, payload in list(self.jobs.waiting.items()):
-            if "rewrite_id" in payload:
-                self.rewrite(str(payload["rewrite_id"]))
+        for job_id, (kind, payload) in list(self.jobs.waiting.items()):
+            if kind != JOB_IMPORT:
+                self.follow(kind, str(payload["work_id"]))
                 del self.jobs.waiting[job_id]
                 continue
             import_id = str(payload["import_id"])
@@ -172,17 +172,17 @@ class World:
                 self.traces.imports.end(import_id, ImportState.DONE)
             del self.jobs.waiting[job_id]
 
-    def rewrite(self, rewrite_id: str) -> None:
+    def follow(self, kind: str, work_id: str) -> None:
         """One run of the job, up to its end."""
-        rewriting = self.traces.rewriting
-        rewriting.begin(rewrite_id)
+        work = self.traces.works[kind]
+        work.begin(work_id)
         try:
-            while not rewriting.how_far(rewrite_id).is_over:
+            while not work.how_far(work_id).is_over:
                 time.sleep(0.005)
         except TracesError as error:
-            rewriting.end(rewrite_id, RewriteState.FAILED, error.detail, error.next_step)
+            work.end(work_id, TraceWorkState.FAILED, error.detail, error.next_step)
         else:
-            rewriting.end(rewrite_id, RewriteState.DONE)
+            work.end(work_id, TraceWorkState.DONE)
 
     def actions(self) -> list[str]:
         return self.security.audit.actions()

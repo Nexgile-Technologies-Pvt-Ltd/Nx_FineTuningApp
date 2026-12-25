@@ -18,6 +18,12 @@ export type Scoring = Schemas['DistilScoring'];
 export type ReportView = Schemas['DistilReportView'];
 export type Report = Schemas['DistilReport'];
 export type ReportColumn = Schemas['DistilColumn'];
+export type General = Schemas['DistilGeneral'];
+export type RepairReport = Schemas['DistilRepairReport'];
+export type RepairOffer = Schemas['DistilRepairOffer'];
+export type RunTeacher = Run['teachers'][number];
+/** What one of several teachers did, category by category. */
+export type TeacherReport = Schemas['DistilTeacherReport'];
 /** Why an answer was left out. */
 export type Why = AnswersView['rejected'][number]['why'];
 

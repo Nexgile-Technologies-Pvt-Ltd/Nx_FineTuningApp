@@ -8,6 +8,7 @@ import { ModelsScreen } from './ModelsScreen';
 import { MovesScreen } from './MovesScreen';
 import { PolicyScreen } from './PolicyScreen';
 import { PricesScreen } from './PricesScreen';
+import { RouterModelScreen } from './RouterModelScreen';
 import { ShadowsScreen } from './ShadowsScreen';
 
 export default defineFeature({
@@ -22,6 +23,7 @@ export default defineFeature({
     { path: '/router/alerts', title: 'Router: alerts', screen: AlertsScreen },
     { path: '/router/moves', title: 'Router: moves in steps', screen: MovesScreen },
     { path: '/router/shadow', title: 'Router: models in shadow', screen: ShadowsScreen },
+    { path: '/router/router-model', title: 'Router: router model', screen: RouterModelScreen },
     { path: '/router/prices', title: 'Router: prices', screen: PricesScreen },
     { path: '/router/log', title: 'Router: decision log', screen: LogScreen },
   ],

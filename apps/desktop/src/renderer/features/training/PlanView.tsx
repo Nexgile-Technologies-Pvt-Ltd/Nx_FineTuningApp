@@ -64,8 +64,7 @@ export function PlanView(props: {
       </p>
       {plan.blocked && (
         <Refusal
-          title="This model line may not train now"
-          rule="The fit check has to say that training is worth it, or a person has to overrule it."
+          {...refusalOf(plan.blocked.code)}
           because={plan.blocked.detail}
           nextStep={plan.blocked.next_step}
         />
@@ -263,4 +262,22 @@ function Candidate(props: {
       )}
     </section>
   );
+}
+
+/** What stops every candidate, and the rule behind it. */
+function refusalOf(code: string): { title: string; rule: string } {
+  if (code.startsWith('core.licence') || code === 'core.clock_wrong')
+    return {
+      title: 'No new training starts on this server',
+      rule: 'A team server starts training only while its licence is valid. Models that are there go on answering.',
+    };
+  if (code === 'compute.pack_missing')
+    return {
+      title: 'The add-on pack for training is not installed',
+      rule: 'Training on this computer runs with the programs of an add-on pack.',
+    };
+  return {
+    title: 'This model line may not train now',
+    rule: 'The fit check has to say that training is worth it, or a person has to overrule it.',
+  };
 }

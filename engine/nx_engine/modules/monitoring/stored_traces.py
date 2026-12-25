@@ -8,15 +8,18 @@ asked for again right before it is used.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from datetime import datetime
 from typing import Literal, cast
 
+from nx_engine.contracts.evaluation import LiveScore
 from nx_engine.contracts.llm import Message
 from nx_engine.contracts.traces import (
     MAX_LIMIT,
     AgentTrace,
     Origin,
     TraceFilter,
+    TraceGrade,
     TraceNotFoundError,
     Traces,
 )
@@ -59,6 +62,18 @@ class StoredTraces:
             return to_live(self._find().get_trace(trace_id))
         except (TraceNotFoundError, ModuleNotAvailableError):
             return None
+
+    def note_grade(self, trace_id: str, score: LiveScore) -> None:
+        """Without the reason, because it may quote the user."""
+        if score.is_good is None:
+            return
+        grade = TraceGrade(
+            grader=score.judge_key or "",
+            grader_name=score.judge_name or "",
+            is_good=score.is_good,
+        )
+        with suppress(ModuleNotAvailableError):
+            self._find().note_grade(trace_id, grade)
 
 
 def to_live(trace: AgentTrace) -> LiveTrace:

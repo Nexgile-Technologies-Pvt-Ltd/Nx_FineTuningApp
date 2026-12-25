@@ -16,6 +16,7 @@ from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute, ComputeError, Gpu, GpuVendor, PackKind
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
@@ -24,7 +25,9 @@ from nx_engine.contracts.security import THE_APP, Actor, EgressPurpose, Security
 from nx_engine.contracts.serving import (
     Endpoint,
     EndpointState,
+    Engine,
     ModelRef,
+    NotSupportedError,
     Purpose,
     RequestRecord,
     Route,
@@ -35,14 +38,16 @@ from nx_engine.contracts.serving import (
 )
 from nx_engine.core import artifacts, db, events, host, registry
 from nx_engine.core.types import utc_now
-from nx_engine.modules.serving import health
+from nx_engine.modules.serving import build_job, health
+from nx_engine.modules.serving.builds import Builds
 from nx_engine.modules.serving.chats import Chats
 from nx_engine.modules.serving.controller import STOP_SECONDS, Controller
 from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
 from nx_engine.modules.serving.copies import CopiesView
 from nx_engine.modules.serving.door import Door
-from nx_engine.modules.serving.engines import Launcher
+from nx_engine.modules.serving.engines import Launcher, ServerEngine
 from nx_engine.modules.serving.figures import Figures, percentiles
+from nx_engine.modules.serving.forms import Forms
 from nx_engine.modules.serving.gpu_time import Meter
 from nx_engine.modules.serving.guard.asking import SmallModels
 from nx_engine.modules.serving.guard.keeper import Keeper, Watch
@@ -108,14 +113,31 @@ def create() -> ServingService:
         lambda time: registry.get(Cost).record_gpu_time(time), scale_rules.gpu_name, utc_now
     )
 
+    forms = Forms(database.session, database.read_session, utc_now)
+    sources = Sources(
+        lambda: registry.get(Catalogue),
+        lambda: registry.get(Registry),
+        artifacts.open,
+        folder / "models",
+        forms.of,
+    )
+
+    def engine_for(plan: Plan, gpu: Gpu | None) -> Engine:
+        return Engine.VLLM if fits_vllm(compute(), plan, gpu) else Engine.LLAMA_CPP
+
+    def choose_engine(plan: Plan, gpu: Gpu | None, bound: Engine | None) -> ServerEngine:
+        if bound is Engine.VLLM and engine_for(plan, gpu) is not Engine.VLLM:
+            raise NotSupportedError(
+                "This version was tested on the model server for GPU servers, and that one does "
+                "not run here now. Another model server could answer differently.",
+                next_step="Install the add-on pack for GPU servers, or make a smaller build of "
+                "this version. The build gets its own tests.",
+            )
+        return vllm if (bound or engine_for(plan, gpu)) is Engine.VLLM else llama_cpp
+
     controller = Controller(
-        lambda plan, gpu: vllm if fits_vllm(compute(), plan, gpu) else llama_cpp,
-        Sources(
-            lambda: registry.get(Catalogue),
-            lambda: registry.get(Registry),
-            artifacts.open,
-            folder / "models",
-        ),
+        choose_engine,
+        sources,
         Door(lambda: security().egress.async_client(EgressPurpose.LOCAL_PROCESS), watch=watch),
         compute,
         utc_now,
@@ -123,6 +145,22 @@ def create() -> ServingService:
         meter=meter,
         lines_of=lines_of,
         note=note,
+        answers=forms.answers,
+    )
+    builds = Builds(
+        controller,
+        forms,
+        sources,
+        versions=lambda: registry.get(Registry),
+        evaluation=lambda: registry.get(Evaluation),
+        projects=lambda: registry.get(Projects),
+        security=security,
+        compute=compute,
+        submit=build_job.submit,
+        engine_for=engine_for,
+        check=lambda endpoint: health.check(client, endpoint),
+        measure=lambda endpoint: health.measure(client, endpoint),
+        clock=utc_now,
     )
 
     def tidy() -> None:
@@ -130,11 +168,14 @@ def create() -> ServingService:
         vllm.clean_up()
 
     def forget(digests: Collection[str] | None) -> None:
-        vllm.forget(digests)
         if digests is None:
+            vllm.forget(None)
             converter.forget_trained()
-        else:
-            converter.forget(digests)
+            return
+        # A build has the same files as its original. The last one of both takes them along.
+        gone = [digest for digest in digests if not artifacts.exists(digest)]
+        vllm.forget(gone)
+        converter.forget(gone)
 
     def lines(servers: ServingService) -> Lines:
         return Lines(
@@ -147,6 +188,7 @@ def create() -> ServingService:
             publish=events.publish,
             check=lambda endpoint: health.check(client, controller.for_own_question(endpoint)),
             clock=utc_now,
+            builds=forms.builds,
         )
 
     figures = Figures(
@@ -179,6 +221,8 @@ def create() -> ServingService:
         lines,
         figures,
         guardrails,
+        forms=forms,
+        builds=builds,
         scale_rules=scale_rules,
         meter=meter,
     )
@@ -257,6 +301,8 @@ class ServingService:
         figures: Figures,
         guardrails: Callable[[ServingService], Keeper],
         *,
+        forms: Forms,
+        builds: Builds,
         scale_rules: ScaleRules,
         meter: Meter,
     ) -> None:
@@ -269,6 +315,8 @@ class ServingService:
         self._processes = processes
         self._security = security
         self.figures = figures
+        self._forms = forms
+        self.builds = builds
         self.scale_rules = scale_rules
         self._meter = meter
         self.guardrails = guardrails(self)
@@ -337,7 +385,7 @@ class ServingService:
         for route in self.lines.routes():
             if route.version_id == version_id:
                 self.lines.take_down(route.line_id, reason=reason)
-        for endpoint in self._controller.endpoints():
+        for endpoint in self._controller.endpoints(with_trials=True):
             if endpoint.model.version_id == version_id:
                 self.end(endpoint.id, reason)
         self._forget(digests)
@@ -352,7 +400,7 @@ class ServingService:
             time.sleep(0.2)
             if not self._is_locked:
                 return
-        for endpoint in self._controller.endpoints():
+        for endpoint in self._controller.endpoints(with_trials=True):
             self._controller.stop(endpoint.id, "The key of this server is locked.")
         self._forget(None)
 
@@ -405,6 +453,28 @@ class ServingService:
 
     def memory_of(self, endpoint_id: str) -> int:
         return self._controller.memory_of(endpoint_id)
+
+    def unlike_tests(self, endpoint_id: str) -> str | None:
+        """The same weights calculate with tiny differences on other hardware, and at another
+        speed. A new version of the add-on pack can make a slightly different file from them.
+        That is no reason to stop, but people should know it."""
+        try:
+            placed = self._controller.placed(endpoint_id)
+        except ComputeError:
+            return None
+        version_id = placed.endpoint.model.version_id if placed else None
+        known = self._forms.known(version_id) if version_id else None
+        if placed is None or known is None or known.tested_on is None:
+            return None
+        others = [device for device in placed.devices if device != known.tested_on]
+        found = []
+        if others:
+            found.append(f"It was tested on {known.tested_on} and runs on {' and '.join(others)}.")
+        if known.tested_with != placed.files:
+            found.append("The app has made its files again since its tests, with another result.")
+        if not found:
+            return None
+        return " ".join([*found, "A few answers can differ, and so can the speed."])
 
     def wait_for_guardrails(self, line_id: str) -> None:
         self.guardrails.wait_until_ready(line_id)

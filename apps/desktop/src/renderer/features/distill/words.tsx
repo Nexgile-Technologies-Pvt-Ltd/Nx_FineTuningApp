@@ -51,14 +51,32 @@ const STEPS_WITH_SCORES: readonly Step[] = STEPS.flatMap((step) => {
   return step;
 });
 
-export const stepsOf = (run: Pick<Run, 'method'>): readonly Step[] =>
-  run.method === 'on_policy' ? STEPS_WITH_SCORES : STEPS;
+/** Both models did the test of the task already, in the distillation that is repaired. */
+const forRepair = (steps: readonly Step[]): readonly Step[] =>
+  steps.flatMap((step) => {
+    if (step.id === 'test') return [];
+    if (step.id === 'report')
+      return {
+        ...step,
+        about: 'The student is tested on its task and in general skills, as before the repair.',
+      };
+    return step;
+  });
+
+export function stepsOf(run: Pick<Run, 'method' | 'repairs_run_id'>): readonly Step[] {
+  const steps = run.method === 'on_policy' ? STEPS_WITH_SCORES : STEPS;
+  return run.repairs_run_id === null ? steps : forRepair(steps);
+}
 
 /** In the order in which the engine looks for them. */
 export const WHY: Readonly<Record<Why, { name: string; about: string }>> = {
   expert_answered: {
     name: 'An expert answered',
     about: 'An expert row has the same prompt, so the teacher was not asked.',
+  },
+  teacher_locked: {
+    name: 'Teacher locked',
+    about: 'The licence of the teacher of this category does not allow it, so it was not asked.',
   },
   not_asked: { name: 'Not asked', about: 'Somebody went on before the teacher had answered them.' },
   passage_gone: {
@@ -104,6 +122,7 @@ export function leftOutWords(set: PromptSet): string {
 /** Licence, size and context of a model, in one line. */
 export function aboutModel(model: ModelOption): string {
   return [
+    ...(model.kind === 'tuned' ? ['made in this project'] : []),
     model.licence ?? 'licence not known',
     model.parameters === null
       ? 'size not published'
@@ -149,6 +168,18 @@ export function timeRange(low: number | null, high: number | null): string {
   if (low === null || high === null) return NO_VALUE;
   return low === high ? formatDuration(high) : `${formatDuration(low)} to ${formatDuration(high)}`;
 }
+
+/** The part of one teacher: "“Travel” and “Home”, and everything else". */
+export function partInWords(it: { categories: readonly string[]; for_the_rest: boolean }): string {
+  const names = it.categories.map((name) => `“${name}”`);
+  const last = names.pop();
+  if (last === undefined) return 'everything else';
+  const all = names.length > 0 ? `${names.join(', ')} and ${last}` : last;
+  return it.for_the_rest ? `${all}, and everything else` : all;
+}
+
+/** With a capital letter, for a cell of a table. */
+export const asTitle = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** A gap between two scores: "35 points". */
 export const points = (value: number) => plural(value, 'point', 'points');

@@ -38,6 +38,7 @@ from transformers.trainer_callback import PrinterCallback, ProgressCallback
 from trl.chat_template_utils import get_training_chat_template
 
 from nx_trainer import __version__
+from nx_trainer.agents import Simulator, no_network
 from nx_trainer.checkpoints import Found
 from nx_trainer.failures import WorkerFailure, out_of_memory
 from nx_trainer.reinforcement import GraderDesk, Rewards
@@ -256,6 +257,13 @@ class TorchStage(StageRun):
         self.checked = Checked()
         self.rewards: Rewards | None = None
         """Only for reinforcement tuning."""
+        self.simulators: tuple[Simulator, Simulator] | None = None
+        """Only for tool-using agents: the simulator of training, and the one of the test."""
+        if (tool_set := prepared[number].tools) is not None:
+            self.simulators = (
+                Simulator(tool_set, test=False),
+                Simulator(tool_set, test=True),
+            )
         self.trainer: Any = None
         self.weights_file, self.adapter_format = "adapter_model.safetensors", AdapterFormat.PEFT
         if self.is_whole:
@@ -281,7 +289,12 @@ class TorchStage(StageRun):
             )  # Of three numbers in 32 bits, one in 16.
             self.require_room()
         self.session.phase(PhaseName.TRAINING, self.number)
-        trainer.train(resume_from_checkpoint=str(found.path) if found.path else None)
+        resume = str(found.path) if found.path else None
+        if self.simulators is None:
+            trainer.train(resume_from_checkpoint=resume)
+            return
+        with no_network():
+            trainer.train(resume_from_checkpoint=resume)
 
     def _model_with_adapter(self, model: Any) -> tuple[Any, LoraConfig | None]:
         """The model with an existing adapter, or the settings for a new one."""
@@ -378,7 +391,11 @@ class TorchStage(StageRun):
                 reinforcement,
                 desk,
                 self.rows.train,  # type: ignore[arg-type]
+                self.simulators,
+                self.max_turns,
             )
+        if self.simulators is not None:
+            check_tool_calls(self.tokenizer, self.session.spec.base_model.id)
         tools = tools_for(
             self.stage.method,
             beta=settings.beta,
@@ -388,6 +405,8 @@ class TorchStage(StageRun):
             validation=self.rows.validation,
             reinforcement=reinforcement,
             rewards=self.rewards,
+            simulator=self.simulators[0] if self.simulators else None,
+            max_turns=self.max_turns,
         )
         for name in tools.unknown:
             del shared[name]
@@ -417,6 +436,11 @@ class TorchStage(StageRun):
         trainer.add_callback(Watcher(self, trainer))
         return trainer
 
+    @property
+    def max_turns(self) -> int:
+        tools = self.stage.tools
+        return tools.max_turns if tools is not None else 0
+
     def _name_the_base(self, model: Any) -> None:
         """The adapter's own settings file names the base model by its ID and commit, and not
         by a folder on this computer."""
@@ -434,8 +458,13 @@ class TorchStage(StageRun):
         answers = self.stage.reinforcement_settings.max_answer_tokens
         size = self.stage.settings.batch_size
 
-        def write(rows: Sequence[Any]) -> list[tuple[str, list[int]]]:
-            written: list[tuple[str, list[int]]] = self.trainer.answer_questions(
+        def write(rows: Sequence[Any]) -> list[tuple[Any, list[int]]]:
+            if self.simulators is not None:
+                talks: list[tuple[Any, list[int]]] = self.trainer.converse(
+                    rows, self.simulators[1], self.max_turns, answers
+                )
+                return talks
+            written: list[tuple[Any, list[int]]] = self.trainer.answer_questions(
                 rows, answers, size
             )
             return written
@@ -600,3 +629,26 @@ def _number(value: Any) -> float | None:
 
 
 __all__ = ["TorchBackend", "memory_parts", "quantization_problem"]
+
+
+def check_tool_calls(tokenizer: Any, model_id: str) -> None:
+    """TRL 1.20.0 reads tool calls only from chat templates that it knows. Say so before the
+    weights are loaded, and not after the first step."""
+    from trl.chat_template_utils import add_response_schema, supports_tool_calling
+
+    readable = supports_tool_calling(tokenizer)
+    if readable and getattr(tokenizer, "response_template", None) is None:
+        if getattr(tokenizer, "response_schema", None) is None:
+            add_response_schema(tokenizer)
+        readable = (
+            getattr(tokenizer, "response_template", None) is not None
+            or getattr(tokenizer, "response_schema", None) is not None
+        )
+    if not readable:
+        raise WorkerFailure(
+            "model_cannot_call_tools",
+            f"The chat template of {model_id} cannot write tool calls, or the training library "
+            "cannot read the tool calls that it writes.",
+            "Choose a base model with one of the chat templates that TRL 1.20.0 knows, such as "
+            "Qwen 2.5 or 3, Llama 3.1 or 3.2, Gemma 4, GPT-OSS or DeepSeek V3.",
+        )

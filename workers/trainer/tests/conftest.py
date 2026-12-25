@@ -41,6 +41,28 @@ def mini(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return folder
 
 
+@pytest.fixture(scope="session")
+def agent_mini(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A random model with a short made-up chat template for tools, from which TRL reads the
+    tool calls as it reads those of Qwen 3. The tokenizer knows the words of the made-up tools."""
+    pytest.importorskip("torch", reason="needs the environment of the worker")
+    from nx_trainer.rows import clean_messages
+    from nx_trainer.testing import TOOL_TEMPLATE, agent_texts, make_tokenizer, sample_agent_rows
+    from trl.chat_template_utils import qwen3_template
+
+    texts = [*sample_texts(), *agent_texts()]
+    first = make_tokenizer(texts, 600, TOOL_TEMPLATE)
+    texts += [
+        first.apply_chat_template(
+            clean_messages(row["messages"]), tools=row["tools"], tokenize=False
+        )
+        for row in sample_agent_rows(range(12))
+    ]
+    folder = tmp_path_factory.mktemp("models") / "agent model"
+    build(folder, texts, vocabulary=1000, template=TOOL_TEMPLATE, response_template=qwen3_template)
+    return folder
+
+
 @pytest.fixture
 def tokenizer(mini: Path) -> Any:
     from transformers import AutoTokenizer

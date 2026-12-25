@@ -24,6 +24,7 @@ from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import TOPIC_VERSION_CHANGED, Datasets
+from nx_engine.contracts.distill import Distill
 from nx_engine.contracts.evaluation import (
     Evaluation,
     EvaluationRun,
@@ -98,6 +99,7 @@ from nx_engine.modules.monitoring.alerts import FINDINGS, WORKSPACE, Alerts, Pro
 from nx_engine.modules.monitoring.cases import TICK_SECONDS as CASES_TICK_SECONDS
 from nx_engine.modules.monitoring.cases import CaseParts, TestCases
 from nx_engine.modules.monitoring.comparisons import ANSWERS_USERS, LiveParts
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.judge import StartValue, Verdict, judge, results_of
 from nx_engine.modules.monitoring.live import TICK_SECONDS as TRAFFIC_TICK_SECONDS
 from nx_engine.modules.monitoring.live import LiveTraffic
@@ -122,6 +124,7 @@ from nx_engine.modules.monitoring.models import (
     TrafficRow,
     TrafficStartRow,
 )
+from nx_engine.modules.monitoring.one_writer import one_writer
 from nx_engine.modules.monitoring.participant import MonitorStage
 from nx_engine.modules.monitoring.ports import (
     Clock,
@@ -184,6 +187,8 @@ class Parts:
     llm: Llm
     traces: LiveTraces
     scoring: LiveScoring
+    distill: Callable[[], Distill | None]
+    """None: this version of the app has no distillation."""
     security: Security
     audit: Audit
     publish: Publish
@@ -301,6 +306,7 @@ class MonitoringService:
                 as_the_app=parts.as_the_app,
                 refreshes=self.refreshes,
                 test_cases=self.test_case_book,
+                distill=parts.distill,
             ),
             self.alert_book,
         )
@@ -343,7 +349,7 @@ class MonitoringService:
                 return
             self._failed_at[line_id] = self._now()
             _log.exception("The model line %s could not be checked", line_id)
-            detail = getattr(error, "detail", None) or "The app had an error. The log has more."
+            detail = detail_of(error) or "The app had an error. The log has more."
             self.alert_book.raise_alert(
                 Problem(
                     kind=AlertKind.NOT_RUN,
@@ -1125,7 +1131,7 @@ def _is_late(row: CheckRow, now: datetime) -> bool:
 
 
 def _did_not_start(error: Exception) -> Verdict:
-    detail = getattr(error, "detail", None)
+    detail = detail_of(error)
     if detail is None:
         _log.exception("A check of a live version did not run", exc_info=error)
     return Verdict(
@@ -1250,7 +1256,7 @@ def stop() -> None:
 def _make() -> MonitoringService:
     return MonitoringService(
         Parts(
-            session=db.session,
+            session=one_writer(db.session),
             read_session=db.read_session,
             projects=later(lambda: modules.get(Projects)),
             registry=later(lambda: modules.get(Registry)),
@@ -1268,6 +1274,7 @@ def _make() -> MonitoringService:
             llm=later(lambda: modules.get(Llm)),
             traces=StoredTraces(lambda: modules.get(Traces)),
             scoring=later(lambda: modules.get(Evaluation)),
+            distill=_distill,
             security=later(lambda: modules.get(Security)),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
@@ -1275,6 +1282,12 @@ def _make() -> MonitoringService:
             as_the_app=lambda: jobs.as_caller(None),
         )
     )
+
+
+def _distill() -> Distill | None:
+    if modules.current().source("distill") == "unavailable":
+        return None
+    return modules.get(Distill)
 
 
 def _publish(topic: str, data: Mapping[str, object]) -> None:

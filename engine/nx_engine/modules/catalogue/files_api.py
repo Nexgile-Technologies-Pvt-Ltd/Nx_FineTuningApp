@@ -56,6 +56,9 @@ class LoadOut(ContractModel):
     done_bytes: int
     total_bytes: int
     bytes_per_second: float | None
+    is_cut_off: bool = Field(
+        description="The connection is away, and the app tries again by itself."
+    )
     seconds_left: float | None
     problem: ProblemOut | None
     started_at: UtcDatetime
@@ -445,6 +448,7 @@ def _load(load: Load) -> LoadOut:
         done_bytes=load.done_bytes,
         total_bytes=load.total_bytes,
         bytes_per_second=load.bytes_per_second,
+        is_cut_off=load.is_cut_off,
         seconds_left=load.seconds_left,
         problem=_problem(load.problem),
         started_at=load.started_at,

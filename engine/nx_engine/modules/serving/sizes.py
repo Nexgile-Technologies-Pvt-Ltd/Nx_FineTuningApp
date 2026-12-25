@@ -1,8 +1,8 @@
 """How large a model may be here, and how exact its weights are.
 
-The precision follows from the total memory, so that one model always has the same
-precision on one computer. A version then answers in production as it did in its
-evaluation. Whether it can be loaded right now is another question, for the free memory.
+The precision follows from the total memory, not from what is free at the moment. Whether a
+model can be loaded right now is another question. A version keeps the precision of its first
+start (`forms.py`), so it answers in production as it did in its tests.
 """
 
 from __future__ import annotations
@@ -96,20 +96,30 @@ def cache_bytes(shape: Shape, context_tokens: int, slots: int) -> int:
     return shape.cache_values * 2 * context_tokens * slots
 
 
-def choose(shape: Shape, machine: Machine, gpu: Gpu | None) -> Plan:
-    """The most exact weights that leave enough memory for the rest of the computer."""
-    context = min(CONTEXT_TOKENS, shape.longest)
+def context_of(shape: Shape) -> int:
+    """Tokens for each request, when there is enough memory."""
+    return min(CONTEXT_TOKENS, shape.longest)
+
+
+def choose(
+    shape: Shape, machine: Machine, gpu: Gpu | None, *, only: Precision | None = None
+) -> Plan:
+    """The most exact weights that leave enough memory for the rest of the computer, or exactly
+    the wanted ones."""
+    context = context_of(shape)
     places: list[tuple[bool, float, tuple[Precision, ...]]] = []
     if gpu is not None and gpu.can_serve and gpu.memory_total_bytes:
         places.append((True, gpu.memory_total_bytes * GPU_SHARE, tuple(Precision)))
     # Numbers with 16 bits are slow on a processor, and no more exact than anyone can see.
     limit = (machine.memory_total_bytes or 0) * PROCESSOR_SHARE or math.inf
-    places.append((False, limit, (Precision.Q8, Precision.Q4)))
+    places.append((False, limit, (only,) if only else (Precision.Q8, Precision.Q4)))
     for on_gpu, limit, precisions in places:
         for precision, tokens in [
             *((p, context) for p in precisions),
             (Precision.Q4, min(context, CONTEXT_TOKENS // 2)),
         ]:
+            if only not in (None, precision):
+                continue
             size = needed(shape, precision, tokens, SLOTS)
             if size <= limit:
                 return Plan(
@@ -120,6 +130,13 @@ def choose(shape: Shape, machine: Machine, gpu: Gpu | None) -> Plan:
                     bytes=size,
                     cache_bytes=cache_bytes(shape, tokens, SLOTS),
                 )
+    if only not in (None, Precision.Q4):
+        size = needed(shape, only, context, SLOTS)
+        raise NotEnoughMemoryError(
+            f"This model needs about {text(size)} with {only.value} weights. That is too much for "
+            "this computer.",
+            next_step="Make a smaller build of this version, or use a GPU server.",
+        )
     least = needed(shape, Precision.Q4, min(context, CONTEXT_TOKENS // 2), SLOTS)
     raise NotEnoughMemoryError(
         f"This model needs about {text(least)}, even with 4-bit weights. That is too much for "

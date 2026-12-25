@@ -10,12 +10,14 @@ interface Props {
   onChange: (filter: Filter) => void;
   agents: readonly Agent[];
   choices: Choices | null;
+  /** Leaves out the state, the use and the rating of an answer. */
+  short?: boolean;
 }
 
 type Listed = 'states' | 'origins' | 'sides' | 'opinions';
 
 /** What to look for. The four that are used least often are behind "More filters". */
-export function FilterBar({ filter, onChange, agents, choices }: Props) {
+export function FilterBar({ filter, onChange, agents, choices, short = false }: Props) {
   const rare = filter.model || filter.version_id || filter.line_id || filter.task;
   const [more, setMore] = useState(Boolean(rare || filter.origins?.length));
   const change = (part: Partial<Filter>) => onChange({ ...filter, ...part });
@@ -72,9 +74,13 @@ export function FilterBar({ filter, onChange, agents, choices }: Props) {
         'Agent',
         agents.map((it) => ({ value: it.agent_id, label: it.agent_name })),
       )}
-      {list('states', 'State', STATES)}
-      {list('sides', 'Use', SIDES)}
-      {list('opinions', 'Rating', OPINIONS)}
+      {!short && (
+        <>
+          {list('states', 'State', STATES)}
+          {list('sides', 'Use', SIDES)}
+          {list('opinions', 'Rating', OPINIONS)}
+        </>
+      )}
       <TextField
         label="First day"
         type="date"
@@ -89,7 +95,7 @@ export function FilterBar({ filter, onChange, agents, choices }: Props) {
       />
       {more && (
         <>
-          {list('origins', 'From', ORIGINS)}
+          {!short && list('origins', 'From', ORIGINS)}
           {one('model', 'Model', plain(choices?.models))}
           {one('version_id', 'Version', named(choices?.versions))}
           {one('line_id', 'Model line', named(choices?.lines))}

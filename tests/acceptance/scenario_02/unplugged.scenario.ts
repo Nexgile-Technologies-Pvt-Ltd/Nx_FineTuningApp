@@ -4,11 +4,12 @@
  */
 import path from 'node:path';
 import type { EngineClient, Schemas } from '../../../packages/api-client/src/index';
-import { comparison } from '../scenario_04/own-engine';
+import { comparison, planFor } from '../scenario_04/own-engine';
 import {
   addFiles,
   askedByScreens,
   connections,
+  decide,
   documents,
   expect,
   FILES,
@@ -20,9 +21,10 @@ import {
   reviewAndFreeze,
   rowsOf,
   sample,
-  startTraining,
+  sayYes,
   test,
   unwrap,
+  writeRows,
 } from './offline';
 
 test.describe.configure({ mode: 'serial' });
@@ -139,23 +141,22 @@ test('a model on this computer writes questions and answers, and checks them', a
   await screens.getByRole('button', { name: 'New dataset' }).first().click();
   await screens.getByLabel('Name', { exact: true }).fill(DATASET);
   await screens.getByRole('button', { name: 'Create dataset' }).click();
-  await screens.getByRole('tab', { name: 'Make rows' }).click();
-  await screens.getByLabel('Teacher').selectOption({ label: TEACHER });
-  // The user reads before the run that it needs no connection.
-  await expect(screens.getByText(/^Works without a connection\./)).toBeVisible();
-  await screens.getByRole('button', { name: 'Try five passages' }).click();
-  const write = screens.getByRole('button', { name: /^Write rows for \d+ passages$/ });
-  await expect(write).toBeEnabled({ timeout: 20 * MINUTE });
-  await write.click();
+  await writeRows(screens, TEACHER, /^Works without a connection\./, 20 * MINUTE);
   const runs = screens.getByRole('list', { name: 'Runs' });
   await expect(runs.getByText('Done', { exact: true })).toBeVisible({ timeout: 20 * MINUTE });
 
   const { id: versionId } = await theVersion(engine);
   const rows = await rowsOf(engine, versionId);
   expect(rows.length).toBeGreaterThan(0);
-  await goTo(`/datasets/versions/${versionId}?part=check`);
-  await screens.getByLabel('Judge').selectOption({ label: TEACHER });
-  await screens.getByRole('button', { name: `Check ${rows.length} rows` }).click();
+  const check = async () => {
+    await goTo(`/datasets/versions/${versionId}?part=check`);
+    await screens.getByLabel('Judge').selectOption({ label: TEACHER });
+    await screens.getByRole('button', { name: `Check ${rows.length} rows` }).click();
+  };
+  // To judge training data is a second decision, although it is the same model.
+  await check();
+  await sayYes(screens, /^Let .* judge training data/, 'Sample: we check some rows ourselves');
+  await check();
   await expect(fact(screens, 'Not checked yet')).toHaveText('0', { timeout: 20 * MINUTE });
 });
 
@@ -180,19 +181,55 @@ test('a person approves the dataset, and a model learns from it on this computer
   await screens.getByRole('button', { name: 'New training' }).first().click();
   await expect(screens.getByText(/This step needs a decision first/)).toBeVisible();
   await goTo(`/registry/gates?project=${line.project_id}`);
-  await screens.getByRole('row', { name: new RegExp(DATASET) }).dblclick();
-  await screens.getByRole('radio', { name: 'Approve' }).check();
-  await screens.getByLabel('Reason').fill('Sample: I have read all of the rows');
-  await screens.getByRole('button', { name: 'Save the decision' }).click();
-  await expect(screens.getByText(/Approved/).first()).toBeVisible();
+  await decide(screens, new RegExp(DATASET), 'Sample: I have read all of the rows');
 
   const ready = { ...line, projectId: line.project_id, datasetId: (await theVersion(engine)).id };
-  const { id: launch_id } = await startTraining(engine, ready, STUDENT);
-  await goTo(`/training/launches/${launch_id}`);
+  await planFor(screens, goTo, ready, 'SAMPLE training', [STUDENT], 1);
+  await screens.getByRole('button', { name: 'Start 1 run' }).click();
   await expect(comparison(screens).getByText('Done')).toBeVisible({ timeout: 30 * MINUTE });
   const versions = await versionsOf(engine, line.id);
   expect(versions).toHaveLength(1);
   evidence.note('SmolLM2 135M Instruct learned on the processor for one epoch');
+});
+
+test('the preview of tokens has the same numbers as the log of the training (#106)', async ({
+  screens,
+  goTo,
+  engine,
+  evidence,
+}) => {
+  const { id: line_id } = await theLine(engine);
+  const [run] = await unwrap(
+    engine.GET('/api/v1/training/runs', { params: { query: { line_id } } }),
+  );
+  const path = { run_id: run?.id ?? '' };
+  const { events } = await unwrap(
+    engine.GET('/api/v1/training/runs/{run_id}/events', { params: { path } }),
+  );
+  const { parts } = await unwrap(
+    engine.GET('/api/v1/training/runs/{run_id}/settings', { params: { path } }),
+  );
+  const log = events.find((it) => it.type === 'rows');
+  const max_length = parts[0]?.settings.max_length ?? 0;
+
+  const { id: version_id } = await theVersion(engine);
+  await goTo(`/datasets/versions/${version_id}?part=tokens`);
+  await screens.getByLabel('Base model').selectOption({ label: STUDENT });
+  await screens.getByLabel('Length limit').fill(String(max_length));
+  await screens.getByRole('button', { name: 'Count all rows' }).click();
+  await expect(screens.getByText(/^Counted /)).toBeVisible({ timeout: 2 * MINUTE });
+  const { totals } = await unwrap(
+    engine.GET('/api/v1/datasets/versions/{version_id}/tokens', {
+      params: { path: { version_id }, query: { model_id: run?.model_id ?? '', max_length } },
+    }),
+  );
+  const numbers = ['train_rows', 'validation_rows', 'cut_rows', 'dropped_rows'] as const;
+  const tokens = ['longest_tokens', 'total_tokens', 'answer_tokens'] as const;
+  expect(totals).toHaveLength(1);
+  for (const name of [...numbers, ...tokens]) expect(totals[0]?.[name], name).toBe(log?.[name]);
+  evidence.note(
+    `the training and the preview both counted ${log?.total_tokens} tokens, and ${log?.answer_tokens} of them in answers`,
+  );
 });
 
 test('the tuned model and its base answer the same question', async ({ screens, goTo, engine }) => {

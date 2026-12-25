@@ -265,8 +265,33 @@ def test_a_student_of_a_restricted_teacher_says_so(world: World) -> None:
     entry = world.catalogue.get_model(version)
     assert entry.trained_on_restricted_output.value is True
     decision = world.catalogue.licence_check(version, Purpose.TEACHER)
+    assert decision.code is DecisionCode.APPROVAL_NEEDED
+    assert "learned from Claude Opus 5.6" in decision.reason
+    assert world.catalogue.licence_check(version, Purpose.BASE).allowed, (
+        "it may be served and tuned"
+    )
+
+    approval = world.approve(CLAUDE)
+    decision = world.catalogue.licence_check(version, Purpose.TEACHER)
     assert decision.allowed
+    assert (decision.model_id, decision.approval_id) == (version, approval.id)
     assert "Claude Opus 5.6" in decision.warnings[0]
+
+
+def test_what_a_teacher_learned_counts_over_several_versions(world: World) -> None:
+    taught = _tune(
+        world, "run-1", SMALL, teachers=(TeacherRef(model_id=CLAUDE, name="Claude Opus 5.6"),)
+    )
+    student = _tune(world, "run-2", SMALL, teachers=(TeacherRef(model_id=taught, name="Ours v1"),))
+    for purpose in (Purpose.TEACHER, Purpose.JUDGE_SHAPING):
+        decision = world.catalogue.licence_check(student, purpose)
+        assert not decision.allowed
+        assert "learned from Claude Opus 5.6" in decision.reason
+    gone = (TeacherRef(model_id="somebody-took-it-away", name="Another"),)
+    decision = world.catalogue.licence_check(
+        _tune(world, "run-3", SMALL, teachers=gone), Purpose.TEACHER
+    )
+    assert decision.code is DecisionCode.UNKNOWN_MODEL
 
 
 def test_unknown_facts_stay_unknown() -> None:

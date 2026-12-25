@@ -6,7 +6,7 @@ The trainer measures all of it. Nothing is stored here a second time.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from nx_engine.contracts.training import (
     Event,
@@ -22,6 +22,7 @@ from nx_engine.core import registry
 
 from .models import RunRow
 from .money import Answer
+from .several import teachers_of, working
 
 MOST_POINTS = 200
 """A chart does not get better with more."""
@@ -49,6 +50,25 @@ class DistilGpuTime(Answer):
     is_final: bool
 
 
+class DistilScoringTeacher(Answer):
+    """One of several teachers. They score one after the other, each in its own stage."""
+
+    name: str
+    categories: list[str]
+    for_the_rest: bool
+    questions: int
+    """That it scores the answers to, before any are left out."""
+    dataset_version_id: str | None
+    """The dataset version with these questions."""
+    first_step: int | None
+    """None before its stage has started."""
+    last_step: int | None
+    same: float | None
+    """At its last step."""
+    seconds: int | None
+    """Working time of this teacher."""
+
+
 class DistilScoring(Answer):
     training_run_id: str
     training_state: RunState
@@ -67,6 +87,8 @@ class DistilScoring(Answer):
     """The trainer ended early, because the student wrote the same words again and again."""
     time: DistilGpuTime | None
     """None before the first step."""
+    teachers: list[DistilScoringTeacher]
+    """Empty when there is only one."""
     sample: bool
 
 
@@ -81,23 +103,30 @@ def scoring_of(row: RunRow) -> DistilScoring | None:
         record = training.record(run.id)
     except TrainingError:  # Somebody deleted it.
         return None
-    steps = _latest([event for event in events if isinstance(event, StepEvent)])
-    checks = _latest([event for event in events if isinstance(event, ValidationEvent)])
+    # Every stage counts its steps from 1.
+    lengths: dict[int, int] = {}
+    for event in events:
+        if isinstance(event, StepEvent):
+            lengths[event.stage] = event.total_steps
+    before = {stage: sum(lengths[it] for it in lengths if it < stage) for stage in lengths}
+    steps = _latest([event for event in events if isinstance(event, StepEvent)], before)
+    checks = _latest([event for event in events if isinstance(event, ValidationEvent)], before)
     ends = [event for event in events if isinstance(event, StageEndEvent)]
-    last = steps[-1] if steps else None
+    last = max(steps) if steps else None
     return DistilScoring(
         training_run_id=run.id,
         training_state=run.state,
         reason=run.reason,
         next_step=run.next_step,
-        step=last.step if last else 0,
-        total_steps=last.total_steps if last else None,
-        steps=[_point(event) for event in _some(steps)],
-        checks=[_point(event) for event in _some(checks)],
-        result_step=ends[-1].result_step if ends else None,
+        step=last or 0,
+        total_steps=_all_steps(row, lengths),
+        steps=[_point(step, steps[step]) for step in _some(sorted(steps))],
+        checks=[_point(step, checks[step]) for step in _some(sorted(checks))],
+        result_step=ends[-1].result_step + before.get(ends[-1].stage, 0) if ends else None,
         stopped_in_loops=any(end.code == LOOPS for end in ends)
         or (record is not None and record.code == LOOPS),
         time=time_of(events, record),
+        teachers=_each_teacher(row, steps) if row.teachers else [],
         sample=run.sample,
     )
 
@@ -128,21 +157,54 @@ def _teacher_seconds(told: StepEvent | RunRecord) -> float | None:
     return seconds
 
 
-def _point(event: StepEvent | ValidationEvent) -> DistilScoringPoint:
+def _all_steps(row: RunRow, lengths: Mapping[int, int]) -> int | None:
+    """None while a later stage has not said how many steps it has."""
+    stages = [one for one in teachers_of(row) if one.dataset_version_id is not None]
+    return sum(lengths.values()) if lengths and len(lengths) >= len(stages) else None
+
+
+def _each_teacher(row: RunRow, steps: Mapping[int, StepEvent]) -> list[DistilScoringTeacher]:
+    found = []
+    scored = [one.id for one in working(row) if one.dataset_version_id is not None]
+    earlier = 0.0
+    for one in working(row):
+        stage = scored.index(one.id) if one.id in scored else None
+        mine = [step for step in sorted(steps) if steps[step].stage == stage]
+        so_far = _teacher_seconds(steps[mine[-1]]) if mine else None
+        found.append(
+            DistilScoringTeacher(
+                name=one.name,
+                categories=list(one.categories),
+                for_the_rest=one.for_the_rest,
+                questions=one.prompts,
+                dataset_version_id=one.dataset_version_id,
+                first_step=mine[0] if mine else None,
+                last_step=mine[-1] if mine else None,
+                same=_point(mine[-1], steps[mine[-1]]).same if mine else None,
+                seconds=None if so_far is None else round(so_far - earlier),
+            )
+        )
+        earlier = so_far or earlier
+    return found
+
+
+def _point(step: int, event: StepEvent | ValidationEvent) -> DistilScoringPoint:
     return DistilScoringPoint(
-        step=event.step,
+        step=step,
         same=getattr(event, "same_token_share", None),
         repeats=getattr(event, "repeats", None),
     )
 
 
-def _latest[E: (StepEvent, ValidationEvent)](events: Sequence[E]) -> list[E]:
-    """After a crash some steps come twice, and the later one counts."""
-    found = {event.step: event for event in events}
-    return [found[step] for step in sorted(found)]
+def _latest[E: (StepEvent, ValidationEvent)](
+    events: Sequence[E], before: Mapping[int, int]
+) -> dict[int, E]:
+    """Each step of the run with its event. After a crash some steps come twice, and the later one
+    counts."""
+    return {before.get(event.stage, 0) + event.step: event for event in events}
 
 
-def _some[E: (StepEvent, ValidationEvent)](events: Sequence[E]) -> list[E]:
+def _some(steps: Sequence[int]) -> list[int]:
     """At most `MOST_POINTS`, evenly spread, and always the last one."""
-    every = -(-len(events) // MOST_POINTS) or 1
-    return list(events[::-1][::every][::-1])
+    every = -(-len(steps) // MOST_POINTS) or 1
+    return list(steps[::-1][::every][::-1])

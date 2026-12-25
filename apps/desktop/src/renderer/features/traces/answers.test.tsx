@@ -401,13 +401,15 @@ it('names datasets that still have answers of deleted traces', async () => {
   const left = {
     version_id: 'v-1',
     dataset_name: 'Sample dataset',
-    traces: 2,
+    number: 1,
+    rows: 2,
     last_at: '2026-11-04T09:00:00Z',
   };
   let now = [left];
   const calls = play(
     waiting({
       'GET /review': () => [200, review({ left_in_datasets: now })],
+      'POST /review/datasets/v-1/next': () => [200, { version_id: 'v-2', number: 2 }],
       'DELETE /review/datasets/v-1': () => {
         now = [];
         return [200, review()];
@@ -416,10 +418,14 @@ it('names datasets that still have answers of deleted traces', async () => {
   );
   open(ReviewScreen);
   expect(
-    await screen.findByText('2 traces were deleted, and “Sample dataset” still has the answers'),
+    await screen.findByText('“Sample dataset”, version 1, still has 2 rows of deleted traces'),
   ).toBeTruthy();
+  press('Make a version without them');
+  const next = await screen.findByRole('link', { name: 'Version 2' });
+  expect(next.getAttribute('href')).toContain('/datasets/versions/v-2');
+  expect(screen.queryByRole('button', { name: 'Make a version without them' })).toBeNull();
   press('I took care of it');
-  await waitFor(() => expect(screen.queryByText(/still has the answers/)).toBeNull());
+  await waitFor(() => expect(screen.queryByText(/rows of deleted traces/)).toBeNull());
   expect(calls.find((it) => it.call.startsWith('DELETE'))?.query.get('project_id')).toBe(PROJECT);
 });
 

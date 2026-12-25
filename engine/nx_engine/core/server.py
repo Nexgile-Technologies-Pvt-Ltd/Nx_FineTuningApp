@@ -9,6 +9,7 @@ what is not finished: uploads, logs and the files of training runs.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import socket
 import ssl
@@ -29,7 +30,7 @@ from .errors import AppError, ConflictError, NotAvailableError, StorageError
 from .ids import new_id
 from .models import ServerRow
 from .modules import ModuleInfo
-from .settings import ServerSettings, Settings
+from .settings import Bucket, ServerSettings, Settings
 from .types import utc_now
 from .workspace import OpenWorkspace, Workspace
 
@@ -355,34 +356,74 @@ def _look_at_owner(connection: sa.Connection, server: ServerSettings) -> None:
             raise OtherInstallationError(owner)
 
 
+NOT_ENCRYPTED = "The connection is not encrypted, so whoever is in this network can read along"
+KEY_SERVICE = "key-service.json"
+"""`security` reads it, see docs/customer-keys.md."""
+
+
 @dataclass(frozen=True, slots=True)
 class Finding:
     """One thing that `--check` looked at."""
 
     what: str
     problem: AppError | None = None
+    warning: str = ""
+    """It works, but the admin should know this about it."""
 
 
 def check(settings: Settings) -> list[Finding]:
     """Look at everything that an installation needs, before anything is installed."""
     server = _server(settings)
-    steps: list[tuple[str, Callable[[], None]]] = [
-        ("The database answers, and this user may make tables", lambda: _check_database(server)),
-        ("The storage takes a file, gives it back and deletes it", lambda: _check_storage(server)),
-        ("The folder for unfinished files can be written", lambda: _check_folder(settings)),
+    in_database = "" if server.database.encrypted else NOT_ENCRYPTED
+    steps: list[tuple[str, Callable[[], None], str]] = [
+        (
+            "The database answers, and this user may make tables",
+            lambda: _check_database(server),
+            in_database,
+        ),
+        (
+            "The storage takes a file, gives it back and deletes it",
+            lambda: _check_storage(server),
+            _warn_about(server.bucket),
+        ),
+        ("The folder for unfinished files can be written", lambda: _check_folder(settings), ""),
     ]
     if server.backup:
         steps.append(
-            ("The place for backups takes a file and deletes it", lambda: _check_backups(settings))
+            (
+                "The place for backups takes a file and deletes it",
+                lambda: _check_backups(settings),
+                _warn_about(server.backup.bucket),
+            )
         )
+    if KEY_SERVICE in server.secrets:
+        steps.append((f"The file `{KEY_SERVICE}` names a key service", _check_key_service, ""))
     found = []
-    for what, step in steps:
+    for what, step, warning in steps:
         try:
             step()
-            found.append(Finding(what))
+            found.append(Finding(what, warning=warning))
         except AppError as error:
             found.append(Finding(what, error))
     return found
+
+
+def _warn_about(bucket: Bucket) -> str:
+    return NOT_ENCRYPTED if (bucket.endpoint or "").startswith("http://") else ""
+
+
+def _check_key_service() -> None:
+    """It reads the file and does not ask the key service, because the rules for connections are not there yet."""
+    settings = importlib.import_module("nx_engine.modules.security.key_service.settings")
+    try:
+        settings.from_files()
+    except Exception as error:
+        code, detail = getattr(error, "code", None), getattr(error, "detail", None)
+        if code is None or detail is None:
+            raise
+        raise NotAvailableError(
+            detail, next_step=getattr(error, "next_step", ""), code=code
+        ) from error
 
 
 def _check_database(server: ServerSettings) -> None:

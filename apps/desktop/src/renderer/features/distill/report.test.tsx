@@ -42,6 +42,10 @@ const spent = (values: Partial<Spent> = {}): Spent => ({
 function view(values: Partial<ReportView> = {}): ReportView {
   return {
     report: reports.gap_closed,
+    repair: null,
+    general: null,
+    can_repair: false,
+    repairs: [],
     teacher_cost: {
       answers: spent(),
       scoring: null,
@@ -50,6 +54,7 @@ function view(values: Partial<ReportView> = {}): ReportView {
       open_entries: 0,
       hosting: 'A provider runs Sample teacher. The price of its tokens includes the hosting.',
     },
+    teachers: [],
     can_do_without_ordinary: false,
     ...values,
   };

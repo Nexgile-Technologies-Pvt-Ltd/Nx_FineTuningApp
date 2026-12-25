@@ -15,6 +15,8 @@ from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
     TOPIC_RUN_PROGRESS,
+    ClusterAddress,
+    ClusterApi,
     Compute,
     ComputeRun,
     DoesNotFitError,
@@ -42,6 +44,7 @@ from nx_engine.core import db, events, host, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.cluster import service as cluster_module
 from nx_engine.modules.compute.cluster import setup
+from nx_engine.modules.compute.cluster.kube import open_cluster
 from nx_engine.modules.compute.cluster.place import OnCluster
 from nx_engine.modules.compute.cluster.service import RunNote
 from nx_engine.modules.compute.cluster.setup import MaybeCluster
@@ -268,6 +271,9 @@ class ComputeService:
 
     def find_program(self, key: str) -> PackProgram | None:
         return self._programs.find(key)
+
+    def open_cluster(self, address: ClusterAddress, *, for_questions: bool = False) -> ClusterApi:
+        return open_cluster(address, self._security, for_questions=for_questions)
 
     # --- estimates ---
 

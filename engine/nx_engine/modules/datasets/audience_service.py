@@ -15,7 +15,7 @@ from datetime import datetime
 from itertools import batched
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import exists, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.datasets import (
@@ -25,7 +25,6 @@ from nx_engine.contracts.datasets import (
     DatasetsError,
     Party,
     PartyKind,
-    RowPurpose,
     VersionNotFoundError,
     VersionState,
 )
@@ -42,6 +41,7 @@ from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.events import Event
 from nx_engine.core.ids import new_id
 from nx_engine.modules.datasets.audience import PROJECT, Gap, Gate, Rules, key_of, narrow_first
+from nx_engine.modules.datasets.learned import Learned, rows_without_document
 from nx_engine.modules.datasets.models import (
     CallersRecord,
     DatasetRecord,
@@ -49,7 +49,6 @@ from nx_engine.modules.datasets.models import (
     OverrideRecord,
     PassageRow,
     RowPassage,
-    RowRecord,
     VersionRecord,
 )
 from nx_engine.modules.datasets.sources_of import documents_of
@@ -151,6 +150,7 @@ class _Found:
 class Audiences:
     def __init__(self, datasets: DatasetsService) -> None:
         self._datasets = datasets
+        self._learned = Learned(datasets, models=lambda: registry.get(Registry))
         self._narrowed: dict[str, tuple[float, tuple[str, ...]]] = {}
 
     # Who may see the documents
@@ -212,39 +212,14 @@ class Audiences:
             return _Found(Rules((), rows_without_document=True), {}, {}, 0)
 
     def _look(self, version_id: str) -> _Found:
-        m = MemberRecord
         with self._datasets.reading() as session:
-            key = self._datasets.find(session, version_id)[0].key
-            names = self._names(session, key)
-            # What a person wrote or a file brought can come from anywhere. An answer that says "I do not know"
-            # holds nothing of a document.
-            without = (
-                select(RowRecord.rev)
-                .join(m, m.rev == RowRecord.rev)
-                .where(
-                    m.version_key == key,
-                    m.left_out.is_(None),
-                    RowRecord.purpose == RowPurpose.ANSWER.value,
-                    ~exists().where(RowPassage.rev == RowRecord.rev),
-                )
-            )
-            rows = len(session.scalars(without).all())
-        access = self._access(names)
-        return _Found(Rules(access.values(), rows_without_document=rows > 0), names, access, rows)
-
-    @staticmethod
-    def _names(session: Session, version_key: int) -> dict[str, str]:
-        """The documents of a version by ID, without the rows that are left out."""
-        m = MemberRecord
-        found = session.execute(
-            select(PassageRow.document_id, PassageRow.document_name)
-            .distinct()
-            .join(RowPassage, RowPassage.passage_key == PassageRow.key)
-            .join(m, m.rev == RowPassage.rev)
-            .where(m.version_key == version_key, m.left_out.is_(None))
-            .order_by(PassageRow.document_id, PassageRow.document_name)
-        )
-        return {document_id: name for document_id, name in found}
+            version = self._datasets.find(session, version_id)[0]
+            behind = self._learned.behind(session, version)
+            rows = rows_without_document(session, version.key)
+        nobody_knows = {it: DocumentAccess(it, AccessState.UNKNOWN) for it in behind.unknown}
+        access = self._access(behind.names) | nobody_knows
+        rules = Rules(access.values(), rows_without_document=rows > 0)
+        return _Found(rules, behind.names | behind.unknown, access, rows)
 
     def _access(self, document_ids: Iterable[str]) -> dict[str, DocumentAccess]:
         ids = list(document_ids)
@@ -514,7 +489,7 @@ class Audiences:
         kept = self._narrowed.get(version.id)
         if kept is not None and time.monotonic() - kept[0] < LOOK_AGAIN:
             return kept[1]
-        names = self._names(session, version.key)
+        names = self._learned.behind(session, version).names
         found = _narrowed(version.frozen_at, self._access(names), names)
         self._narrowed[version.id] = time.monotonic(), found
         return found

@@ -122,6 +122,7 @@ class TestSetChoice(ContractModel):
 @router.get("/lines/{line_id}/test-sets")
 def list_test_set_choices(line_id: Id) -> list[TestSetChoice]:
     """List the test sets of a model line."""
+    the_service().line(line_id)  # says so when the caller has no such line
     return [
         TestSetChoice(id=it.id, name=it.name, version=it.version, cases=it.open_cases)
         for it in modules.get(Evaluation).list_test_sets(line_id)

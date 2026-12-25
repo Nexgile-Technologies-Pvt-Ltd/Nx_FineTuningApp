@@ -90,6 +90,7 @@ def is_by_an_expert(row: DatasetRow, *, every_row: bool) -> bool:
         row.kind is not RowKind.CHAT
         or row.split is Split.TEST
         or row.review is ReviewState.REJECTED
+        or not any(message.role == "assistant" for message in row.messages)  # only a question
     ):
         return False
     return (
@@ -107,13 +108,13 @@ def rows_of(choice: ExpertRows) -> Iterator[DatasetRow]:
             yield row
 
 
-def as_new_row(row: DatasetRow) -> NewRow:
+def as_new_row(row: DatasetRow, *, origin: RowOrigin = RowOrigin.PERSON) -> NewRow:
     """The same row for another version. It keeps its passages, and the model that wrote it
     before a person approved it, because the terms of that model still count."""
     return NewRow(
         kind=row.kind,
         messages=row.messages,
-        origin=RowOrigin.PERSON,
+        origin=origin,
         tools=row.tools,
         category=row.category,
         split=row.split,
@@ -122,6 +123,7 @@ def as_new_row(row: DatasetRow) -> NewRow:
         citations=row.citations,
         teacher=row.teacher,
         written_by=row.written_by,
+        trace_id=row.trace_id,
     )
 
 

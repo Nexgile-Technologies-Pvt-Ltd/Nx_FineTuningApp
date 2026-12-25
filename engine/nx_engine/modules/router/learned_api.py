@@ -110,6 +110,9 @@ class RouterModelView(ContractModel):
     turned_on_at: datetime | None
     turned_on_by: str | None
     works_with: list[str] = Field(description="The rules that it beats now.")
+    moves_in_steps: bool = Field(
+        description="The task moves to another model in steps. Until the end, it decides nothing."
+    )
     use: RouterModelUse | None = Field(description="None when it is off.")
     problem: str | None
     next_step: str | None
@@ -282,6 +285,7 @@ def _view(service: RouterService, model: RouterModel) -> RouterModelView:
         turned_on_at=model.turned_on_at,
         turned_on_by=model.turned_on_by,
         works_with=[rule_names[rule_id] for rule_id in dict.fromkeys(better)],
+        moves_in_steps=any(m.task == model.task for m in service.snapshot().book.settings.moves),
         use=_use_view(use, names) if use is not None else None,
         problem=model.problem,
         next_step=model.next_step,

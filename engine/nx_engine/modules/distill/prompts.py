@@ -15,6 +15,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from pathlib import Path
 
 from nx_engine.contracts.curation import Chunk
 from nx_engine.contracts.datasets import Citation, DatasetRow
@@ -39,10 +40,16 @@ _PROMPT_NAMES = ("prompt", "question", "input", "instruction", "text")
 _CATEGORY_NAMES = ("category", "slice")
 
 
+GENERAL_PROMPTS = Path(__file__).parent / "general_prompts" / "prompts.json"
+"""docs/decisions/E13.6.md says where they come from."""
+
+
 class PromptSource(StrEnum):
     FILE = "file"
     DATASET = "dataset"
     PASSAGES = "passages"
+    GENERAL = "general"
+    """The general prompts that ship with the app."""
 
 
 class WhyLeftOut(StrEnum):
@@ -146,11 +153,6 @@ def digest_of(prompts: Iterable[Prompt]) -> str:
     return total.hexdigest()
 
 
-def same_category(name: str) -> str:
-    """Two names of a category mean the same when this is equal."""
-    return " ".join(name.split()).casefold()
-
-
 def choose(digests: Sequence[str], count: int, seed: int) -> list[int]:
     """The places of a sample. A larger sample with the same seed contains the smaller one, so
     answers that were paid for stay useful."""
@@ -168,6 +170,17 @@ def choose(digests: Sequence[str], count: int, seed: int) -> list[int]:
 
 class _LineError(Exception):
     pass
+
+
+def shipped() -> tuple[Found, str]:
+    """The general prompts of the app, and the digest of their file."""
+    content = GENERAL_PROMPTS.read_bytes()
+    found = Found()
+    for one in json.loads(content)["prompts"]:
+        found.add(
+            Prompt(messages=(Message(role="user", content=one["text"]),), category=one["category"])
+        )
+    return found, hashlib.sha256(content).hexdigest()
 
 
 def from_file(name: str, content: bytes) -> Found:

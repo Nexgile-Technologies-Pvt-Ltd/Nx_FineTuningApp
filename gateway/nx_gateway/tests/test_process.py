@@ -187,6 +187,26 @@ def test_it_goes_on_without_the_engine_and_after_its_own_restart(
     assert ask(port).json()["error"]["code"] != "router.model_key_missing"
 
 
+def test_a_request_right_after_a_restart_waits_for_the_keys(
+    start: Callable[[], Process],
+) -> None:
+    """Else it would go to the next model, perhaps outside the company, without a reason."""
+    gateway, port = start(), free_port()
+    gateway.control.put("/control/settings", json=bundle(port, revision=7))
+    gateway.until("running")
+    gateway.process.kill()
+    gateway.process.wait()
+
+    again = start()
+    again.until("running")
+    with ThreadPoolExecutor(1) as pool:
+        early = pool.submit(ask, port)
+        time.sleep(0.5)
+        assert not early.done()
+        again.control.put("/control/settings", json=bundle(port, revision=7))
+        assert early.result(timeout=4).json()["error"]["code"] != "router.model_key_missing"
+
+
 def test_settings_changed_by_hand_are_not_used(start: Callable[[], Process]) -> None:
     gateway = start()
     gateway.control.put("/control/settings", json=bundle(free_port(), revision=7))

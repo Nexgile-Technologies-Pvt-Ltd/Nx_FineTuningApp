@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -29,8 +30,9 @@ from nx_engine.contracts.distill import (
     OnPolicy,
     load_distil_file,
     on_policy_is_there,
+    same_category,
 )
-from nx_engine.contracts.evaluation import EvaluationRun, RunState
+from nx_engine.contracts.evaluation import RunState
 from nx_engine.contracts.fit import Fit, OverrideReason
 from nx_engine.contracts.fit import Override as FitOverride
 from nx_engine.contracts.projects import Projects
@@ -44,21 +46,27 @@ from nx_engine.contracts.training import (
 from nx_engine.core import registry
 from nx_engine.core.types import MAX_PAGE_SIZE, BigInt, ContractModel, Id, UtcDatetime
 
+from .by_teacher import DistilTeacherReport, report_of_each
 from .choices import SEVERAL_ANSWERS_TEMPERATURE, Choices, DistilChoices
+from .contradictions import Contradiction
 from .dataset import NOTHING_LEFT, RowsAdded
 from .experts import ExpertsError
 from .filters import WhyRejected
-from .flow import tests_of
+from .flow import test_as_it_is
 from .gap import DistilTestResult
-from .models import RunRow
+from .general import DistilGeneral, DistilRepairReport
+from .models import AnswerRow, RunRow
 from .money import DistilEstimate
 from .plan import DistilExperts, DistilModelOption, DistilPlan, experts_view
 from .prompts import MAX_FILE_BYTES, PromptsError, PromptSource, WhyLeftOut, as_line
+from .repair import DistilRepairOffer, offer_of
 from .report import DistilReport
 from .scoring import DistilScoring, scoring_of
 from .service import service
 from .sets import PromptSet
+from .several import teachers_of, working
 from .spent import DistilTeacherCost, teacher_cost
+from .withdrawn import TAKEN_OUT
 
 router = APIRouter()
 
@@ -69,6 +77,10 @@ DistilMethod = Literal["written_answers", "on_policy"]
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 
 
+class GeneralPrompts(Choices):
+    line_id: Id
+
+
 class DistilLine(ContractModel):
     id: Id
     name: str
@@ -77,6 +89,11 @@ class DistilLine(ContractModel):
 class PromptsLeftOut(ContractModel):
     reason: WhyLeftOut
     count: int
+
+
+class PromptCategory(ContractModel):
+    name: str
+    prompts: int
 
 
 class PromptSetView(ContractModel):
@@ -91,6 +108,8 @@ class PromptSetView(ContractModel):
     left_out: list[PromptsLeftOut]
     problems: list[str]
     """The first lines of the file that could not be read, with the reason."""
+    categories: list[PromptCategory]
+    """The most common first. Prompts without a category are not in them."""
     created_at: UtcDatetime
 
 
@@ -193,6 +212,18 @@ class NewDistilRunFromFile(Choices):
     override_reason: Annotated[str, Field(min_length=3, max_length=300)] | None = None
 
 
+class DistilRunTeacher(ContractModel):
+    id: str
+    name: str
+    categories: list[str]
+    """The ones that the table gives to it."""
+    for_the_rest: bool
+    """It also answers what no line of the table names."""
+    prompts: int
+    left_out: str | None
+    """Why it answers nothing."""
+
+
 class DistilRunView(ContractModel):
     id: Id
     project_id: Id
@@ -200,10 +231,14 @@ class DistilRunView(ContractModel):
     name: str
     teacher_id: str
     teacher_name: str
+    teachers: list[DistilRunTeacher]
+    """Every teacher with its categories. `teacher_name` has the names of those that work."""
     student_id: str
     student_name: str
     prompts: int
     method: DistilMethod
+    repairs_run_id: Id | None
+    """The distillation whose student wins back general skills here. It has no test at the start."""
     state: DistilState
     step: DistilStep
     code: str | None
@@ -234,6 +269,13 @@ class DistilTestRun(ContractModel):
     """Why it is paused or did not finish."""
 
 
+class DistilTeacherTest(ContractModel):
+    name: str
+    categories: list[str]
+    for_the_rest: bool
+    test: DistilTestRun | None
+
+
 class DistilOverrideView(ContractModel):
     id: Id
     overrules: str
@@ -255,6 +297,8 @@ class DistilTestView(ContractModel):
     test_set_version: int | None
     teacher: DistilTestRun | None
     student: DistilTestRun | None
+    teachers: list[DistilTeacherTest]
+    """The test of each teacher, when there are several. The first is `teacher` too."""
     result: DistilTestResult | None
     can_test_again: bool
     can_be_overruled: bool
@@ -337,9 +381,24 @@ class DistilAnswer(ContractModel):
     """The last message of the user."""
     answer: str
     characters: int
+    teacher_id: str | None
+    """Who wrote it. None when nobody was asked."""
     why: WhyRejected | None
     """None when the student learns from it."""
     detail: str | None
+
+
+class DistilContradiction(ContractModel):
+    """Two answers to nearly the same question, from two teachers. The student learns from both."""
+
+    first: DistilAnswer
+    second: DistilAnswer
+
+
+class DistilContradictions(ContractModel):
+    count: int
+    items: list[DistilContradiction]
+    """The first ones, without pairs of which one answer was left out since."""
 
 
 class DistilAnswerPage(ContractModel):
@@ -359,12 +418,32 @@ class DistilLostPrompts(ContractModel):
     next_after: int | None
 
 
+class DistilRepairRef(ContractModel):
+    """A later run that wins back general skills of this student."""
+
+    id: Id
+    name: str
+    state: DistilState
+    headline: str | None
+    """What its report says. None before it has ended."""
+
+
 class DistilReportView(ContractModel):
     """The four models side by side, and what the teacher cost."""
 
     report: DistilReport | None
-    """None before the student has been trained."""
+    """None before the student has been trained, and for a repair."""
+    repair: DistilRepairReport | None
+    """Only for a run that wins back general skills."""
+    general: DistilGeneral | None
+    """General skills before and after a distillation. None when nobody has tested them, and for
+    a repair, whose own report has them."""
+    can_repair: bool
+    repairs: list[DistilRepairRef]
+    """The newest first."""
     teacher_cost: DistilTeacherCost
+    teachers: list[DistilTeacherReport]
+    """What each one did in each of its categories, when there are several."""
     can_do_without_ordinary: bool
     """The run waits for the ordinary fine-tune, and can end without it."""
 
@@ -468,6 +547,13 @@ def add_prompts_from_dataset(body: NewPromptsFromDataset) -> PromptSetView:
     )
 
 
+@router.post("/prompt-sets/general", openapi_extra={**_ADDED, "x-right": "build"})
+def add_general_prompts(body: GeneralPrompts) -> PromptSetView:
+    """Take the general questions that ship with the app, to win back general skills. A second
+    call gives the same set."""
+    return _set_view(service().prompts.add_general(line_id=body.line_id))
+
+
 @router.post("/prompt-sets/from-passages", status_code=201, openapi_extra=_ADDED)
 def add_prompts_from_passages(body: NewPromptsFromPassages) -> PromptSetView:
     """Make one prompt for each passage of the project, or of some categories or documents."""
@@ -569,14 +655,23 @@ def cancel_distil_run(run_id: Id) -> DistilRunView:
 def get_distil_test(run_id: Id) -> DistilTestView:
     """Return how the two tests go, and what their result means."""
     row = service().row(run_id)
-    teacher, student = tests_of(row)
     waits = row.state == DistilState.PAUSED and row.step == DistilStep.TEST
     result = DistilTestResult.model_validate(row.test_result) if row.test_result else None
     return DistilTestView(
         test_set_id=row.test_set_id,
         test_set_version=row.test_set_version,
-        teacher=_test_run(teacher),
-        student=_test_run(student),
+        teacher=_test_run(row.teacher_test_id),
+        student=_test_run(row.student_test_id),
+        teachers=[
+            DistilTeacherTest(
+                name=one.name,
+                categories=list(one.categories),
+                for_the_rest=one.for_the_rest,
+                test=_test_run(one.test_id),
+            )
+            for one in working(row)
+            if row.teachers
+        ],
         result=result,
         can_test_again=waits,
         can_be_overruled=waits and result is not None and result.outcome.can_be_overruled,
@@ -690,22 +785,31 @@ def list_distil_answers(
         after=after,
         limit=limit,
     )
-    prompts = found.prompts.at(row.prompt_set_id, {one.place for one in page})
     return DistilAnswerPage(
+        items=_answers(row, page), next_after=page[-1].key if len(page) == limit else None
+    )
+
+
+@router.get("/runs/{run_id}/answers/contradictions", openapi_extra={"x-right": "read_content"})
+def list_distil_contradictions(run_id: Id) -> DistilContradictions:
+    """List pairs of answers in which two teachers say different things to nearly the same
+    question. Both are in the dataset, and nobody has decided who is right."""
+    found = service()
+    row = found.row(run_id)
+    pairs = [Contradiction.model_validate(one) for one in row.contradictions or ()]
+    wanted = {place for pair in pairs for place in (pair.first, pair.second)}
+    kept = [one for one in found.answers.some(run_id, wanted) if one.why is None]
+    shown = {(one.place, one.sample): one for one in kept}
+    answers = dict(zip(shown, _answers(row, kept), strict=True))
+    return DistilContradictions(
+        count=0
+        if row.rows_added is None
+        else RowsAdded.model_validate(row.rows_added).contradictions,
         items=[
-            DistilAnswer(
-                key=one.key,
-                number=one.place + 1,
-                sample=one.sample + 1,
-                prompt=prompts[one.place].messages[-1].content,
-                answer=one.text,
-                characters=one.characters,
-                why=None if one.why is None else WhyRejected(one.why),
-                detail=one.detail,
-            )
-            for one in page
+            DistilContradiction(first=answers[pair.first], second=answers[pair.second])
+            for pair in pairs
+            if pair.first in answers and pair.second in answers
         ],
-        next_after=page[-1].key if len(page) == limit else None,
     )
 
 
@@ -742,7 +846,8 @@ def get_prompts_without_answer(run_id: Id) -> str:
     row = found.row(run_id)
     places = [place for place, _ in found.answers.without_answer(run_id)]
     prompts = found.prompts.at(row.prompt_set_id, places)
-    return "".join(as_line(prompts[place]) for place in places)
+    texts = [prompts[place] for place in places]
+    return "".join(as_line(it) for it in texts if it.messages[-1].content != TAKEN_OUT)
 
 
 @router.post("/runs/{run_id}/pause", openapi_extra={"x-audit": ["distill.run_paused"]})
@@ -799,9 +904,31 @@ def get_distil_report(run_id: Id) -> DistilReportView:
     row = found.row(run_id)
     return DistilReportView(
         report=found.comparison.report(row),
+        repair=found.comparison.repair_report(row),
+        general=found.comparison.general(row),
+        can_repair=found.repair_offer_problem(row) is None,
+        repairs=[
+            DistilRepairRef(
+                id=one.id,
+                name=one.name,
+                state=DistilState(one.state),
+                headline=None if one.report is None else one.report["headline"],
+            )
+            for one in found.repairs_of(run_id)
+        ],
         teacher_cost=teacher_cost(row),
+        teachers=report_of_each(row, found.answers),
         can_do_without_ordinary=found.waits_for_the_ordinary_one(row),
     )
+
+
+@router.get("/runs/{run_id}/repair", openapi_extra={"x-right": "look"})
+def get_distil_repair_offer(run_id: Id) -> DistilRepairOffer:
+    """Say whether the general skills of this student can be won back, and with which choices the
+    form begins. Nothing is changed."""
+    found = service()
+    row = found.row(run_id)
+    return offer_of(row, found.repair_offer_problem(row))
 
 
 @router.post(
@@ -839,7 +966,8 @@ def _support(row: RunRow) -> SupportCounts | None:
         return None
 
 
-def _test_run(run: EvaluationRun | None) -> DistilTestRun | None:
+def _test_run(run_id: str | None) -> DistilTestRun | None:
+    run = test_as_it_is(run_id)
     if run is None:
         return None
     return DistilTestRun(
@@ -885,7 +1013,32 @@ def _override_view(
     )
 
 
+def _answers(row: RunRow, page: Sequence[AnswerRow]) -> list[DistilAnswer]:
+    prompts = service().prompts.at(row.prompt_set_id, {one.place for one in page})
+    return [
+        DistilAnswer(
+            key=one.key,
+            number=one.place + 1,
+            sample=one.sample + 1,
+            prompt=prompts[one.place].messages[-1].content,
+            answer=one.text,
+            characters=one.characters,
+            teacher_id=(one.written_with or {}).get("model_id"),
+            why=None if one.why is None else WhyRejected(one.why),
+            detail=one.detail,
+        )
+        for one in page
+    ]
+
+
 def _set_view(one: PromptSet) -> PromptSetView:
+    # The most common spelling is the one that is shown.
+    names: dict[str, str] = {}
+    counts: Counter[str] = Counter()
+    for name, count in sorted(
+        service().prompts.categories(one.id).items(), key=lambda it: (-it[1], it[0])
+    ):
+        counts[names.setdefault(same_category(name), name)] += count
     return PromptSetView(
         id=one.id,
         name=one.name,
@@ -894,6 +1047,9 @@ def _set_view(one: PromptSet) -> PromptSetView:
         found=one.found,
         left_out=[PromptsLeftOut(reason=why, count=count) for why, count in one.left_out.items()],
         problems=list(one.problems),
+        categories=[
+            PromptCategory(name=name, prompts=count) for name, count in counts.most_common()
+        ],
         created_at=one.created_at,
     )
 
@@ -905,6 +1061,9 @@ def _run_view(row: RunRow) -> DistilRunView:
     return DistilRunView.model_validate(
         {
             **values,
+            "teachers": [
+                DistilRunTeacher.model_validate(it.model_dump()) for it in teachers_of(row)
+            ],
             "prompts": row.estimate["teacher"]["prompts"],
             "headline": None if row.report is None else row.report["headline"],
         }

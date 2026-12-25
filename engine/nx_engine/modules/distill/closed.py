@@ -17,6 +17,7 @@ from statistics import NormalDist
 from nx_engine.contracts.evaluation import Difference, PairedComparison
 
 CONFIDENCE = 0.95
+_Z = NormalDist().inv_cdf(1 - (1 - CONFIDENCE) / 2)
 
 _EXTRA = 0.5
 """Added to each of the four counts of a pair before its spread is calculated: A. Agresti and
@@ -34,18 +35,24 @@ class Closed:
 
 
 @dataclass(frozen=True, slots=True)
-class _Change:
+class PairChange:
     """The mean difference of a pair, and the square of its standard error."""
 
     mean: float
     variance: float
 
     @classmethod
-    def of(cls, pair: PairedComparison) -> _Change:
+    def of(cls, pair: PairedComparison) -> PairChange:
         cases = pair.cases + 4 * _EXTRA
         up, down = (pair.fixed + _EXTRA) / cases, (pair.broken + _EXTRA) / cases
         mean = up - down
         return cls(mean, (up + down - mean * mean) / cases)
+
+    @property
+    def interval(self) -> tuple[float, float]:
+        """The true difference lies between the two, with 95% confidence."""
+        half = _Z * math.sqrt(self.variance)
+        return max(-1.0, self.mean - half), min(1.0, self.mean + half)
 
 
 def gap_closed(
@@ -59,10 +66,10 @@ def gap_closed(
     if teacher.difference is not Difference.BETTER or not teacher.change:
         return None
     assert student.change is not None
-    gain, gap, rest = (_Change.of(pair) for pair in pairs)
+    gain, gap, rest = (PairChange.of(pair) for pair in pairs)
     # The spread of a difference of two values tells how much they go together.
     together = (gain.variance + gap.variance - rest.variance) / 2
-    square = NormalDist().inv_cdf(1 - (1 - CONFIDENCE) / 2) ** 2
+    square = _Z**2
     a = gap.mean**2 - square * gap.variance
     if a <= 0:
         return None

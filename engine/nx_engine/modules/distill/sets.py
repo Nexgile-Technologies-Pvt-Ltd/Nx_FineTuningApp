@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
@@ -30,7 +30,12 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.contracts.datasets import Message as RowMessage
-from nx_engine.contracts.distill import PromptChoice, PromptSetNotFoundError
+from nx_engine.contracts.distill import (
+    Distillation,
+    PromptChoice,
+    PromptSetNotFoundError,
+    same_category,
+)
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import Security
@@ -53,7 +58,7 @@ from .prompts import (
     from_json,
     from_passage,
     from_row,
-    same_category,
+    shipped,
     without_repeats,
 )
 
@@ -75,6 +80,8 @@ class PromptSet:
     problems: tuple[str, ...]
     passage_in_prompt: bool
     created_at: datetime
+    taken_out: int = 0
+    """So many lost their text, because a document or a person was removed."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -88,11 +95,22 @@ class PassageGroup:
 class Sizes:
     """What the estimate needs to know about the prompts that somebody chose."""
 
-    count: int
-    tokens: int
-    longest_tokens: int
-    passage_tokens: int
-    longest_with_passage: int
+    count: int = 0
+    tokens: int = 0
+    longest_tokens: int = 0
+    passage_tokens: int = 0
+    longest_with_passage: int = 0
+
+    @staticmethod
+    def together(parts: Iterable[Sizes]) -> Sizes:
+        found = list(parts)
+        return Sizes(
+            count=sum(one.count for one in found),
+            tokens=sum(one.tokens for one in found),
+            longest_tokens=max((one.longest_tokens for one in found), default=0),
+            passage_tokens=sum(one.passage_tokens for one in found),
+            longest_with_passage=max((one.longest_with_passage for one in found), default=0),
+        )
 
 
 class PromptSets:
@@ -179,6 +197,24 @@ class PromptSets:
                 "category_ids": list(category_ids),
                 "document_ids": list(document_ids),
             },
+        )
+
+    def add_general(self, *, line_id: str) -> PromptSet:
+        """The general prompts that ship with the app, without those that a test set asks. A second
+        call gives the set that is there already, unless a test set or the app has changed."""
+        registry.get(Evaluation).add_general_set(line_id)  # Its questions are left out too.
+        found, file_digest = shipped()
+        prompts, _ = self._without_test_data(line_id, without_repeats(found.prompts)[0])
+        digest = digest_of(prompts)
+        for there in self.of_line(line_id):
+            if (there.source, there.digest, there.taken_out) == (PromptSource.GENERAL, digest, 0):
+                return there
+        return self._add(
+            found,
+            line_id=line_id,
+            name="General questions",
+            source=PromptSource.GENERAL,
+            details={"file_digest": file_digest},
         )
 
     def groups(self, project_id: str) -> list[PassageGroup]:
@@ -380,22 +416,43 @@ class PromptSets:
         with db.read_session() as session:
             return {name: count for name, count in session.execute(query) if name}
 
-    def sizes(self, set_id: str, use: int, seed: int, categories: Sequence[str] = ()) -> Sizes:
+    def sizes(
+        self,
+        set_id: str,
+        use: int,
+        seed: int,
+        categories: Sequence[str] = (),
+        *,
+        teacher_of: Callable[[str | None], str] = lambda _: "",
+    ) -> dict[str, Sizes]:
+        """Of the chosen prompts of each teacher. `teacher_of` gets a category."""
         places = set(self.chosen(set_id, use, seed, categories))
+        query = sa.select(
+            PromptRow.position, PromptRow.category, PromptRow.tokens, PromptRow.passage_tokens
+        ).where(PromptRow.set_id == set_id)
+        parts: dict[str, list[Sizes]] = {}
         with db.read_session() as session:
-            rows = session.execute(
-                sa.select(PromptRow.position, PromptRow.tokens, PromptRow.passage_tokens).where(
-                    PromptRow.set_id == set_id
-                )
-            ).all()
-        used = [(tokens, passage) for place, tokens, passage in rows if place in places]
-        return Sizes(
-            count=len(used),
-            tokens=sum(tokens for tokens, _ in used),
-            longest_tokens=max((tokens for tokens, _ in used), default=0),
-            passage_tokens=sum(passage for _, passage in used),
-            longest_with_passage=max((sum(pair) for pair in used), default=0),
-        )
+            for place, category, tokens, passage in session.execute(query):
+                if place in places:
+                    one = Sizes(
+                        count=1,
+                        tokens=tokens,
+                        longest_tokens=tokens,
+                        passage_tokens=passage,
+                        longest_with_passage=tokens + passage,
+                    )
+                    parts.setdefault(teacher_of(category), []).append(one)
+        return {teacher_id: Sizes.together(found) for teacher_id, found in parts.items()}
+
+    def teacher_of_each(self, set_id: str, choice: Distillation) -> Callable[[int], str]:
+        """The ID of the teacher for the prompt at a place."""
+        if not choice.teachers:
+            return lambda _: choice.teacher.id
+        query = sa.select(PromptRow.position, PromptRow.category).where(PromptRow.set_id == set_id)
+        with db.read_session() as session:
+            categories = {place: category for place, category in session.execute(query)}
+        teachers = {name: choice.teacher_for(name).id for name in set(categories.values())}
+        return lambda place: teachers[categories[place]]
 
     @staticmethod
     def _row(session: Session, set_id: str) -> PromptSetRow:
@@ -424,6 +481,7 @@ def _view(row: PromptSetRow) -> PromptSet:
         problems=tuple(row.problems),
         passage_in_prompt=row.passage_in_prompt,
         created_at=row.created_at,
+        taken_out=row.taken_out,
     )
 
 
@@ -459,5 +517,6 @@ def _citation(chunk: Chunk, document: Document | None) -> Citation:
         document_digest="" if document is None else document.digest or "",
         folder="" if document is None else document.folder,
         page=chunk.position.first_page,
+        last_page=chunk.position.last_page,
         heading=" › ".join(chunk.heading_path) or None,
     )

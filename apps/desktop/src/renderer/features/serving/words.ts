@@ -66,6 +66,9 @@ export function speed(answer: ChatAnswer): string | null {
   return `First word after ${seconds(first)}, ${all}`;
 }
 
+export type VersionBuilds = Schemas['VersionBuilds'];
+export type VersionForm = Schemas['FormOfVersion'];
+
 export type LiveLine = Schemas['LiveLine'];
 export type LiveLineDetail = Schemas['LiveLineDetail'];
 export type VersionSwitch = Schemas['VersionSwitch'];

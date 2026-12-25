@@ -39,62 +39,61 @@ export function lengthsHeadline({ lengths, experts }: LengthData): Headline {
   return { finding: now, action: null, tone: 'info' };
 }
 
-export function lengthsChart(runId: string): ChartSpec<LengthData> {
-  const name = ({ first, last }: LengthData['lengths']['parts'][number]) =>
-    first === last ? formatNumber(first) : `${formatNumber(first)}–${formatNumber(last)}`;
-  return defineChart<LengthData>({
-    id: 'teacher-answer-lengths',
-    question: 'Do the answers become longer and longer?',
-    headline: lengthsHeadline,
-    source: ({ run, lengths }) => ({
-      name: `Answers of ${run.teacher_name}`,
-      datasetVersion: null,
-      timeRange: null,
-      sampleSize: lengths.answers,
-      unit: ['answer', 'answers'],
-      madeUp: run.sample,
-    }),
-    plot: ({ lengths, experts }) => ({
-      kind: 'line',
-      x: { label: 'Prompts, by number', kind: 'category' },
-      y: { label: 'Typical length in characters', kind: 'number' },
-      series: [
-        {
-          id: 'answers',
-          name: 'Half of the answers are shorter',
-          marks: lengths.parts.map((part) => ({ x: name(part), y: part.typical })),
-        },
-      ],
-      references: experts
-        ? [
-            {
-              axis: 'y' as const,
-              at: experts.typical_characters,
-              label: `Typical expert row ${formatNumber(experts.typical_characters)}`,
-            },
-            ...(experts.most_characters === null
-              ? []
-              : [
-                  {
-                    axis: 'y' as const,
-                    at: experts.most_characters,
-                    label: `Limit ${formatNumber(experts.most_characters)}`,
-                  },
-                ]),
-          ]
-        : [],
-    }),
-    behind: ({ index }, { lengths }) => {
-      const part = lengths.parts[index];
-      if (!part) return null;
-      return (
-        <div className="nx-stack">
-          <p>
-            All answers to {plural(part.last - part.first + 1, 'prompt', 'prompts')} of this part.
-          </p>
-          <AnswersTable runId={runId} filter={{ first: part.first, last: part.last }} />
-        </div>
-      );
-    },
-  });
-}
+const name = ({ first, last }: LengthData['lengths']['parts'][number]) =>
+  first === last ? formatNumber(first) : `${formatNumber(first)}–${formatNumber(last)}`;
+
+export const lengthsChart: ChartSpec<LengthData> = defineChart<LengthData>({
+  id: 'teacher-answer-lengths',
+  question: 'Do the answers become longer and longer?',
+  headline: lengthsHeadline,
+  source: ({ run, lengths }) => ({
+    name: `Answers of ${run.teacher_name}`,
+    datasetVersion: null,
+    timeRange: null,
+    sampleSize: lengths.answers,
+    unit: ['answer', 'answers'],
+    madeUp: run.sample,
+  }),
+  plot: ({ lengths, experts }) => ({
+    kind: 'line',
+    x: { label: 'Prompts, by number', kind: 'category' },
+    y: { label: 'Typical length in characters', kind: 'number' },
+    series: [
+      {
+        id: 'answers',
+        name: 'Half of the answers are shorter',
+        marks: lengths.parts.map((part) => ({ x: name(part), y: part.typical })),
+      },
+    ],
+    references: experts
+      ? [
+          {
+            axis: 'y' as const,
+            at: experts.typical_characters,
+            label: `Typical expert row ${formatNumber(experts.typical_characters)}`,
+          },
+          ...(experts.most_characters === null
+            ? []
+            : [
+                {
+                  axis: 'y' as const,
+                  at: experts.most_characters,
+                  label: `Limit ${formatNumber(experts.most_characters)}`,
+                },
+              ]),
+        ]
+      : [],
+  }),
+  behind: ({ index }, { run, lengths }) => {
+    const part = lengths.parts[index];
+    if (!part) return null;
+    return (
+      <div className="nx-stack">
+        <p>
+          All answers to {plural(part.last - part.first + 1, 'prompt', 'prompts')} of this part.
+        </p>
+        <AnswersTable run={run} filter={{ first: part.first, last: part.last }} />
+      </div>
+    );
+  },
+});

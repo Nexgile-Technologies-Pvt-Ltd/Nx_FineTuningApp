@@ -50,7 +50,7 @@ from nx_engine.contracts.training import (
 
 from nx_trainer.checkpoints import Found, newest_good, remove_unusable, stage_folder
 from nx_trainer.environment import compute_estimate, environment
-from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full
+from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full, wanted_file
 
 STAGE_DONE = "nx_adapter.json"
 """In the folder of an adapter. Written last, so its presence means that the stage is done."""
@@ -364,6 +364,13 @@ def run_worker(
         if is_disk_full(error):
             code, message = "disk_full", "The disk is full."
             next_step = "Free some space, then resume the run from its last checkpoint."
+        elif (wanted := wanted_file(error)) is not None:
+            code = "download_wanted"
+            message = (
+                f"A library wanted to download {wanted}. This app downloads nothing by itself "
+                "while it trains."
+            )
+            next_step = "Add this file to the bundle or the add-on pack of the app."
         else:
             first_line = str(error).strip().splitlines()[0][:200] if str(error).strip() else ""
             message = f"The training software stopped with {type(error).__name__}: {first_line}"

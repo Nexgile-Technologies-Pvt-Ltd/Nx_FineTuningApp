@@ -21,6 +21,7 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from .models import OverrideRow, RunRow
+from .several import key_of
 
 
 class Overrides:
@@ -67,14 +68,14 @@ class Overrides:
         self.check(approver, reason, ends_on)
         with db.session() as session:
             self._close(
-                session, run.line_id, run.teacher_id, run.student_id, "A newer one took its place."
+                session, run.line_id, key_of(run), run.student_id, "A newer one took its place."
             )
             row = OverrideRow(
                 id=new_id(),
                 project_id=run.project_id,
                 line_id=run.line_id,
                 run_id=run.id,
-                teacher_id=run.teacher_id,
+                teacher_id=key_of(run),
                 student_id=run.student_id,
                 overrules=overrules.value,
                 approver=approver.strip(),
@@ -136,7 +137,7 @@ class Overrides:
             self._close(
                 session,
                 run.line_id,
-                run.teacher_id,
+                key_of(run),
                 run.student_id,
                 "A later test found that the teacher is clearly better.",
             )

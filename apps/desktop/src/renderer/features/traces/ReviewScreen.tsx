@@ -25,6 +25,7 @@ import type { ScreenProps } from '../../app/feature';
 import { useRights } from '../../app/rights';
 import {
   type Added,
+  beginWithout,
   decideSender,
   loadReview,
   loadRewrites,
@@ -34,6 +35,7 @@ import {
   type Sender,
   settleDataset,
   type ToReview,
+  type VersionWithout,
 } from './answers';
 import { DatasetForm } from './DatasetForm';
 import { useModelName } from './models';
@@ -215,28 +217,55 @@ function LeftBehind(props: {
 }) {
   const { left, projectId, mayBuild, onChanged } = props;
   const { busy, problem, run } = useDecision(onChanged);
+  const [next, setNext] = useState<VersionWithout | null>(null);
+  const version = `version ${left.number}`;
   return (
     <>
       <Notice
         tone="warn"
-        title={`${plural(left.traces, 'trace was', 'traces were')} deleted, and “${left.dataset_name}” still has the answers`}
+        title={`“${left.dataset_name}”, ${version}, still has ${plural(left.rows, 'row', 'rows')} of deleted traces`}
         action={
           mayBuild && (
-            <Button
-              busy={busy !== null}
-              onClick={() =>
-                void run('settle', () => settleDataset(projectId, left.version_id), 'Saved.')
-              }
-            >
-              I took care of it
-            </Button>
+            <div className="traces-buttons">
+              {next === null && (
+                <Button
+                  busy={busy === 'next'}
+                  onClick={() =>
+                    void run(
+                      'next',
+                      async () => setNext(await beginWithout(projectId, left.version_id)),
+                      'A new version begins without these rows.',
+                    )
+                  }
+                >
+                  Make a version without them
+                </Button>
+              )}
+              <Button
+                busy={busy === 'settle'}
+                onClick={() =>
+                  void run('settle', () => settleDataset(projectId, left.version_id), 'Saved.')
+                }
+              >
+                I took care of it
+              </Button>
+            </div>
           )
         }
       >
-        Look at{' '}
-        <Link to={`/datasets/versions/${left.version_id}?project=${projectId}`}>the dataset</Link>{' '}
-        and delete the rows, or make a version without them. Deleted last on{' '}
-        {formatDateTime(left.last_at)}.
+        {next ? (
+          <>
+            <Link to={`/datasets/versions/${next.version_id}?project=${projectId}`}>
+              Version {next.number}
+            </Link>{' '}
+            begins without them.{' '}
+          </>
+        ) : (
+          `Deleted last on ${formatDateTime(left.last_at)}. `
+        )}
+        The rows stay in{' '}
+        <Link to={`/datasets/versions/${left.version_id}?project=${projectId}`}>{version}</Link>{' '}
+        until somebody deletes it. A model that learned from them does not forget them.
       </Notice>
       {problem && <ErrorState problem={problem} compact />}
     </>

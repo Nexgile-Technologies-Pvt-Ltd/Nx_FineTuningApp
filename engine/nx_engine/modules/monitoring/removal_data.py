@@ -78,6 +78,8 @@ class TouchedKind(StrEnum):
     DATASET = "dataset"
     VERSION = "version"
     TEST_SET = "test_set"
+    PROMPTS = "prompts"
+    """What teachers were asked, and what they answered. Known only when it is deleted."""
     COPY = "copy"
     """An export that left the app. Nobody can delete it from here."""
 
@@ -566,9 +568,10 @@ class RemovalData:
         if runs:
             yield RemovalNote(
                 what="Training runs",
-                why=f"{amount(runs, 'training run')} learned from these rows. The checkpoints go with "
-                "the rows, but not those of a model line that stays. The settings and the figures of "
-                "the runs stay too, and hold no text.",
+                why=f"{amount(runs, 'training run')} learned from these rows. Their copies of the "
+                "rows and their checkpoints go with the dataset, but not the checkpoints of a model "
+                "line that stays. The settings and the figures of the runs stay too, and hold no "
+                "text.",
             )
         test_sets = [it for line in lines for it in self._parts.evaluation.list_test_sets(line.id)]
         if test_sets:

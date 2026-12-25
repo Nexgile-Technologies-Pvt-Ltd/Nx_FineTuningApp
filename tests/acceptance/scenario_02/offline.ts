@@ -170,28 +170,6 @@ export async function connections(engine: EngineClient): Promise<Schemas['Connec
   return items.filter((it) => it.purpose !== 'local_process');
 }
 
-/** “New training” does not offer a model that came from a folder or a server yet (#14), so the API starts it. */
-export async function startTraining(
-  engine: EngineClient,
-  line: { id: string; projectId: string; datasetId: string },
-  model_id: string,
-): Promise<{ id: string }> {
-  const choices = {
-    project_id: line.projectId,
-    line_id: line.id,
-    name: 'SAMPLE training',
-    candidates: [{ model_id }],
-    stages: [{ dataset_version_id: line.datasetId, settings: { epochs: 1 } }],
-  } as unknown as Schemas['LaunchChoices'];
-  const plan = await unwrap(engine.POST('/api/v1/training/plan', { body: choices }));
-  if (plan.blocked) throw new Error(plan.blocked.detail);
-  const confirmed = plan.candidates.flatMap((it) => it.digest ?? []);
-  const confirmed_unusual = plan.candidates.flatMap((it) => it.unusual.map((one) => one.field));
-  return unwrap(
-    engine.POST('/api/v1/training/launches', { body: { choices, confirmed, confirmed_unusual } }),
-  );
-}
-
 export async function rowsOf(engine: EngineClient, version_id: string) {
   const { items } = await unwrap(
     engine.GET('/api/v1/datasets/versions/{version_id}/rows', {
@@ -199,6 +177,50 @@ export async function rowsOf(engine: EngineClient, version_id: string) {
     }),
   );
   return items;
+}
+
+/** Follows the link of a step that needs a decision, and says yes. `question` is the title of the decision. */
+export async function sayYes(screens: Page, question: RegExp, reason: string): Promise<void> {
+  await screens.getByRole('link', { name: 'Open “Decisions”' }).click();
+  await decide(screens, question, reason);
+}
+
+/** Says yes to a question on the page “Decisions”, which is open. */
+export async function decide(screens: Page, question: RegExp, reason: string): Promise<void> {
+  await screens.getByRole('row', { name: question }).dblclick();
+  await screens.getByRole('radio', { name: 'Approve' }).check();
+  await screens.getByLabel('Reason').fill(reason);
+  await screens.getByRole('button', { name: 'Save the decision' }).click();
+  await expect(screens.getByText(/Approved/).first()).toBeVisible();
+}
+
+/**
+ * Lets a model write rows on the page “Make rows”. The first try asks a person for a decision about this model. The
+ * second one finds the answers of the first preview, so nothing is paid or waited for twice.
+ */
+export async function writeRows(
+  screens: Page,
+  teacher: string,
+  works: RegExp | string,
+  timeout: number,
+): Promise<void> {
+  const tab = screens.getByRole('tab', { name: 'Make rows' });
+  await tab.click();
+  const version = screens.url();
+  const start = async () => {
+    await tab.click();
+    await screens.getByLabel('Teacher').selectOption({ label: teacher });
+    // The user reads before the run if it needs a connection.
+    await expect(screens.getByText(works, { exact: true })).toBeVisible();
+    await screens.getByRole('button', { name: 'Try five passages' }).click();
+    const write = screens.getByRole('button', { name: /^Write rows for \d+ passages$/ });
+    await expect(write).toBeEnabled({ timeout });
+    await write.click();
+  };
+  await start();
+  await sayYes(screens, /^Let .* write training data/, 'Sample: its licence allows it');
+  await screens.goto(version);
+  await start();
 }
 
 /** Accepts every row with the keyboard, splits the rows by document, and freezes the version. */

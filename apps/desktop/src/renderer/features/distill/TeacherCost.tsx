@@ -86,6 +86,7 @@ export function TeacherCost({ run, cost }: { run: Run; cost: Cost }) {
     spent: null,
     cost: money(cost.total, cost.open_entries),
   });
+  const several = run.teachers.length > 1;
   return (
     <Card title={`What ${run.teacher_name} cost`}>
       <div className="nx-stack">
@@ -98,7 +99,7 @@ export function TeacherCost({ run, cost }: { run: Run; cost: Cost }) {
           </Notice>
         )}
         <DataTable
-          label="Cost of the teacher"
+          label={several ? 'Cost of all teachers' : 'Cost of the teacher'}
           layout="fit"
           columns={COLUMNS}
           rows={rows}

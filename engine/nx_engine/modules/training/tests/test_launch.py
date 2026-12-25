@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -14,7 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from nx_engine.contracts.catalogue import Catalogue, ModelKind
-from nx_engine.contracts.compute import RunState, price_name
+from nx_engine.contracts.compute import PackKind, RunState, price_name
 from nx_engine.contracts.cost import THIS_COMPUTER, Budget, BudgetScope, Spending
 from nx_engine.contracts.fit import RunKind
 from nx_engine.contracts.pricing import GpuPrice, Money, Pricing, PurchasePath
@@ -22,7 +23,7 @@ from nx_engine.contracts.projects import LineAction, Stage, StageState
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import AuditFilter
 from nx_engine.contracts.training import EventReader, RunFolder, load_run_file
-from nx_engine.core import artifacts, db, host, registry
+from nx_engine.core import artifacts, db, host, licence, registry
 from nx_engine.core.disks import DiskFullError
 from nx_engine.fakes.catalogue import (
     LOCKED_TEACHER_ID,
@@ -272,6 +273,63 @@ def test_a_no_of_the_fit_check_stops_the_launch(lab: Lab, choices: Make) -> None
     refused = lab.post("/launches", confirmed, status=403)
     assert refused["code"] == "fit.verdict_is_no"
     assert lab.get("/runs", line_id=BLOCKED_LINE_ID) == []
+
+
+ENDED = licence.Licence(
+    id="sample-licence",
+    customer="Sample customer",
+    issued_on=date(2026, 1, 1),
+    ends_on=date(2026, 12, 1),
+)
+"""A made-up licence of a team server that ended."""
+
+
+def test_no_new_training_starts_after_the_licence_of_the_server_ended(
+    lab: Lab, choices: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ended() -> None:
+        raise licence.LicenceEndedError(ENDED, date(2026, 12, 25))
+
+    monkeypatch.setattr(licence, "need", ended)
+    body = choices(TINY_ID)
+    plan = lab.post("/plan", body)
+    assert not plan["can_start"]
+    assert plan["blocked"]["code"] == "core.licence_ended"
+    assert "Models that are there go on answering" in plan["blocked"]["detail"]
+    refused = lab.post("/launches", {"choices": body, "confirmed": digests(plan)}, status=403)
+    assert refused["code"] == "core.licence_ended"
+    assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == [], "nothing was started"
+
+
+def test_a_run_that_waited_past_the_end_of_the_licence_does_not_start(
+    lab: Lab, choices: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def need() -> None:
+        # The plan and the click were still in time. The hand-over to compute, after a wait
+        # for the download, is not.
+        if sys._getframe(1).f_code.co_name == "_hand_over":
+            raise licence.LicenceEndedError(ENDED, date(2026, 12, 25))
+
+    body = choices(TINY_ID)
+    plan = lab.post("/plan", body)
+    monkeypatch.setattr(licence, "need", need)
+    [run] = lab.post("/launches", {"choices": body, "confirmed": digests(plan)}, status=201)["runs"]
+    ended = lab.wait(run["id"])
+    assert (ended["state"], ended["code"]) == ("failed", "core.licence_ended")
+    assert run["id"] not in lab.compute.runs, "compute never got it"
+
+
+def test_the_plan_says_when_the_add_on_pack_for_training_is_not_installed(
+    lab: Lab, choices: Make
+) -> None:
+    del lab.compute.installed[PackKind.TRAINER]
+    plan = lab.post("/plan", choices(TINY_ID))
+    assert not plan["can_start"]
+    assert plan["blocked"] == {
+        "code": "compute.pack_missing",
+        "detail": f"The add-on pack “Sample: {PackKind.TRAINER.value}” is not installed.",
+        "next_step": "Open Compute, choose Add-on packs and install it.",
+    }
 
 
 # The model line

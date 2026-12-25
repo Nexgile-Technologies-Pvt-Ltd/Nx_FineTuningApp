@@ -28,6 +28,9 @@ class WhyRejected(StrEnum):
     NOT_ASKED = "not_asked"
     """Somebody went on before the teacher had answered all prompts."""
 
+    TEACHER_LOCKED = "teacher_locked"
+    """The teacher of its category may not be a teacher, so nobody was asked."""
+
     PASSAGE_GONE = "passage_gone"
     """The passage that the prompt cites has changed since, or is not there any more."""
 
@@ -55,7 +58,11 @@ class WhyRejected(StrEnum):
     """The cited passages do not support it."""
 
 
-NOT_THE_TEACHER = (WhyRejected.EXPERT_ANSWERED, WhyRejected.NOT_ASKED)
+NOT_THE_TEACHER = (
+    WhyRejected.EXPERT_ANSWERED,
+    WhyRejected.NOT_ASKED,
+    WhyRejected.TEACHER_LOCKED,
+)
 """These say nothing about how good the teacher is, so they do not count as rejected answers when
 the app decides whether to stop and ask."""
 

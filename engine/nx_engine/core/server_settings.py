@@ -10,6 +10,8 @@ A secret is never a variable, because every program that the engine starts would
 | `NX_DATA_DIR` | a folder for unfinished files, logs and training runs |
 | `NX_SECRETS_DIR` | the folder with the files below |
 | `NX_PORT` | where the API listens, 8000 if empty |
+| `NX_TLS_DIR` | a folder with `tls.crt` and `tls.key`, so that the API speaks HTTPS itself (`core/own_certificate.py`).
+Empty: something in front of it does |
 | `NX_SIGN_IN` | `1` when people sign in through the login service of their company (docs/sign-in.md) |
 | `NX_CA_FILE` | more certificates to trust (PEM) |
 | `NX_GATEWAYS` | the name that leads to the pods of the gateway (`core/gateways.py`). Empty: the engine runs one itself |
@@ -31,6 +33,8 @@ A secret is never a variable, because every program that the engine starts would
 | --- | --- |
 | `token` | what a caller of the API has to send, at least 32 characters. Not needed with `NX_SIGN_IN` |
 | `encryption-key` | what locks the secrets and files of the server, 32 random bytes in Base64. `security` reads it |
+| `key-service.json`, `key-service-login` | in place of `encryption-key`: the key service of the customer, which locks
+the key of the server, and the password for it. See docs/customer-keys.md. `security` reads both |
 | `database-password` | |
 | `storage-access-key`, `storage-secret-key` | both or none. Without them, the pod has its own right to use the
 bucket. In Azure: the name of the storage account and its key |
@@ -45,12 +49,14 @@ keys as more lines, as long as there are backups that need them |
 from __future__ import annotations
 
 import os
+import ssl
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
 from . import pipes
 from .errors import InvalidError
+from .own_certificate import OwnCertificate
 from .settings import (
     BackupSettings,
     Bucket,
@@ -196,6 +202,7 @@ def read(environment: Mapping[str, str]) -> Settings:
         port=number("NX_PORT", 8000),
         sign_in=sign_in,
         ca_file=ca_file,
+        tls_dir=certificate_in(value("NX_TLS_DIR", ""), problems),
         secrets=_names(secrets),
         backup=backup(),
         licence=secret("licence", needed=False),
@@ -208,6 +215,22 @@ def read(environment: Mapping[str, str]) -> Settings:
         raise SettingsMissingError(problems)
     common = Settings.from_env(data_dir=data_dir, token=token)
     return replace(common, server=server)
+
+
+def certificate_in(folder: str, problems: list[str]) -> Path | None:
+    """Look at the certificate for our own port, and say what is wrong with it."""
+    if not folder:
+        return None
+    try:
+        OwnCertificate(Path(folder))
+    except FileNotFoundError as error:
+        problems.append(f"The file {error.filename} of NX_TLS_DIR does not exist.")
+    except (OSError, ssl.SSLError):
+        problems.append(
+            f"The files tls.crt and tls.key in {folder} are no certificate with its key, both in PEM and the key "
+            "without a password."
+        )
+    return Path(folder)
 
 
 def _headers(text: str, problems: list[str]) -> tuple[tuple[str, str], ...]:

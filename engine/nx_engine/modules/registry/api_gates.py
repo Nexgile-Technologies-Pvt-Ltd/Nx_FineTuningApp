@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from pydantic import Field
 
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import GateKind, GateOverride, GateState, Registry
 from nx_engine.core import registry as modules
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
@@ -121,6 +122,7 @@ def end_decision(decision_id: Id, body: ReasonRequest) -> views.DecisionView:
 @router.get("/projects/{project_id}/gates")
 def list_gate_settings(project_id: Id) -> list[views.GateSettingView]:
     """Say which steps of this project wait for a decision."""
+    modules.get(Projects).get(project_id)  # says so when the caller has no such project
     gates = real_registry().gates
     return [views.setting_view(gates, it) for it in gates.gate_settings(project_id)]
 

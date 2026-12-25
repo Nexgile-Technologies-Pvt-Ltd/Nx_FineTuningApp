@@ -410,6 +410,8 @@ export function RowPanel(props: {
               It stays in the draft and does not go into the frozen version.
               {CHECKED_OUT.has(data.row.left_out) &&
                 ' If you put it back, later checks leave it in.'}
+              {data.row.left_out === 'for_testing' &&
+                ' Each conversation is used once, so a freeze leaves this row out again unless you change its question.'}
             </Notice>
           )}
           {editing ? (

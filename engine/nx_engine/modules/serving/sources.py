@@ -28,12 +28,15 @@ from nx_engine.contracts.serving import (
     Purpose,
     ServingError,
 )
+from nx_engine.core.errors import AppError
 from nx_engine.modules.serving import from_mlx
 from nx_engine.modules.serving.conversion import AdapterSource, TrainedModel
 from nx_engine.modules.serving.engines import Weights
+from nx_engine.modules.serving.forms import Form
 from nx_engine.modules.serving.sizes import Shape, count_parameters, read_shape
 
 OpenFile = Callable[[str], BinaryIO]
+type FormOf = Callable[[versions.Version], Form | None]
 
 _PURPOSES = {
     Purpose.PRODUCTION: LoadPurpose.PRODUCTION,
@@ -58,6 +61,8 @@ class Source:
     """The folder with the safetensors files. It may be there only inside the `with` block."""
     adapter: AdapterSource | None = None
     adapter_bytes: int = 0
+    form: Form | None = None
+    """Set when this version has a form already. Then it runs in this one or not at all."""
 
 
 class Sources:
@@ -67,11 +72,13 @@ class Sources:
         registry: Callable[[], Registry],
         open_file: OpenFile,
         folder: Path,
+        form_of: FormOf = lambda version: None,
     ) -> None:
         self._catalogue = catalogue
         self._registry = registry
         self._open_file = open_file
         self._folder = folder
+        self._form_of = form_of
 
     def find(self, ref: ModelRef, purpose: Purpose) -> Source:
         """Raises NotReleasedError, NotTrustedError, LicenceRefusedError and
@@ -142,7 +149,31 @@ class Sources:
                 is_from_mlx=is_from_mlx,
             ),
             adapter_bytes=adapter.size_bytes,
+            form=self._form_of(version),
         )
+
+    def shape_of(self, version: versions.Version) -> Shape:
+        """How large it is, for a plan. Loading it needs `find`."""
+        if version.is_adapter:
+            return _shape_of(self._local(version.base.model_id))
+        weights = [file for file in version.files if file.role is FileRole.WEIGHTS]
+        config = next((file for file in version.files if file.name == "config.json"), None)
+        if not weights or config is None:
+            raise NotTrustedError("This version has no complete weights.")
+        try:
+            return self._shape(weights, config)
+        except AppError as error:
+            raise NotTrustedError(
+                "A file of this version is missing.",
+                next_step="Restore it from a backup, or choose another version.",
+            ) from error
+
+    def _shape(self, weights: list[versions.VersionFile], config: versions.VersionFile) -> Shape:
+        parameters = 0
+        for file in weights:
+            with self._open_file(file.digest) as stream:
+                parameters += count_parameters(stream)
+        return read_shape(self._json(config.digest), parameters)
 
     def _merged(
         self, ref: ModelRef, version: versions.Version, files: list[versions.VersionFile]
@@ -151,17 +182,17 @@ class Sources:
         config = next((file for file in files if file.name == "config.json"), None)
         if not weights or config is None:
             raise NotTrustedError("This version has no complete weights.")
-        parameters = 0
-        for file in weights:
-            with self._open_file(file.digest) as stream:
-                parameters += count_parameters(stream)
         digest = weights_digest({file.name: file.digest for file in weights})
 
         @contextmanager
         def folder() -> Iterator[LocalModel]:
             """The converter needs the files side by side, under their own names."""
             self._folder.mkdir(parents=True, exist_ok=True)
-            place = Path(tempfile.mkdtemp(prefix="work-", dir=self._folder))
+            work = Path(tempfile.mkdtemp(prefix="work-", dir=self._folder))
+            # The converter writes the name of the folder into the GGUF file. With the same name
+            # each time, the same weights give the same file.
+            place = work / "model"
+            place.mkdir()
             try:
                 for file in files:
                     if Path(file.name).name != file.name:
@@ -179,15 +210,16 @@ class Sources:
                     weights_digest=digest,
                 )
             finally:
-                shutil.rmtree(place, ignore_errors=True)
+                shutil.rmtree(work, ignore_errors=True)
 
         return Source(
             ref=ref,
             name=version.name,
             line_id=version.line_id,
             weights_digest=digest,
-            shape=read_shape(self._json(config.digest), parameters),
+            shape=self._shape(weights, config),
             weights=folder,
+            form=self._form_of(version),
         )
 
     def _ask_licence(

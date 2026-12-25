@@ -45,6 +45,9 @@ class PromptSetRow(Base):
     problems: Mapped[list[str]] = mapped_column(default=list)
     """The first lines of a file that could not be read."""
     passage_in_prompt: Mapped[bool]
+    taken_out: Mapped[int] = mapped_column(default=0, server_default="0")
+    """So many prompts lost their text, because a document or a person was removed."""
+
     created_at: Mapped[datetime]
 
 
@@ -67,6 +70,7 @@ class PromptRow(Base):
     """A guess, for the estimate."""
     passage_tokens: Mapped[int]
     """Of the cited passages that are not part of the prompt."""
+    taken_out: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
 
 
 class RunRow(Base):
@@ -89,6 +93,9 @@ class RunRow(Base):
     prompt_set_id: Mapped[str] = mapped_column(
         ForeignKey("distill_prompt_sets.id", ondelete="RESTRICT"), index=True
     )
+    teachers: Mapped[list[dict[str, Any]] | None]
+    """A `several.TeacherOfRun` for each one, when there are several. `teacher_id` is then the one
+    for everything that no line of the table names, and `teacher_name` has all of the names."""
     test_set_id: Mapped[str | None]
     test_set_version: Mapped[int | None]
     teacher_test_id: Mapped[str | None]
@@ -118,6 +125,9 @@ class RunRow(Base):
     """Somebody has seen that more than half of the answers were rejected, and went on."""
     rows_added: Mapped[dict[str, Any] | None]
     """A `dataset.RowsAdded`. None until the draft has all of its rows."""
+    contradictions: Mapped[list[dict[str, Any]] | None]
+    """Places of prompts that are nearly the same, and whose teachers say different things: a
+    `contradictions.Contradiction` for each. None until the draft has all of its rows."""
     dataset_version_id: Mapped[str | None]
     training_run_id: Mapped[str | None]
     version_id: Mapped[str | None]
@@ -131,8 +141,19 @@ class RunRow(Base):
     ordinary_test_id: Mapped[str | None]
     ordinary_end: Mapped[dict[str, Any] | None]
     """Why there is no result of it: a `teacher.Stopped`."""
+    general_test_id: Mapped[str | None]
+    """The run of `evaluation` about general skills, of the distilled student and of the model
+    before any tuning."""
+    general_end: Mapped[dict[str, Any] | None]
+    """Why there is no result of it: a `teacher.Stopped`."""
+    repairs_run_id: Mapped[str | None] = mapped_column(index=True)
+    """The earlier distillation whose student wins back general skills here. The tests of teacher
+    and student are then the ones of before the first and before this training."""
+    general_before_id: Mapped[str | None]
+    """The run of `evaluation` about general skills of the version that is repaired."""
     report: Mapped[dict[str, Any] | None]
-    """A `DistilReport`. None until everything has been tested."""
+    """A `DistilReport`, or a `DistilRepairReport` when `repairs_run_id` is set. None until
+    everything has been tested."""
     sample: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]

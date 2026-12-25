@@ -19,6 +19,7 @@ from nx_engine.contracts.registry import Version, VersionStatus
 from nx_engine.contracts.security import THE_APP
 from nx_engine.contracts.serving import (
     EndpointState,
+    Engine,
     ModelRef,
     NoRollbackError,
     NotReleasedError,
@@ -32,14 +33,17 @@ from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.cost import FakeCost
+from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID as LINE
 from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving import health
+from nx_engine.modules.serving.builds import Builds
 from nx_engine.modules.serving.conversion import TRAINED
 from nx_engine.modules.serving.figures import Figures
+from nx_engine.modules.serving.forms import Form
 from nx_engine.modules.serving.gpu_time import Meter
 from nx_engine.modules.serving.guard.keeper import Keeper, Watch
 from nx_engine.modules.serving.guard.rules import GuardRule
@@ -104,7 +108,30 @@ class Town(World):
         )
         self.check: Callable[..., None] = health.check
         self.registry = _ReadsTheWorkspace(self.registry, database)  # type: ignore[assignment]
+        self.evaluation = FakeEvaluation()
+        self.asked: list[tuple[Version, Form, bool]] = []
+        self.speed: Callable[..., float | None] = health.measure
+        self.builds = Builds(
+            self.controller,
+            self.forms,
+            self.sources,
+            versions=lambda: self.registry,
+            evaluation=lambda: self.evaluation,
+            projects=lambda: self.projects,
+            security=lambda: self.security,
+            compute=lambda: self.compute,
+            submit=self.submit,
+            engine_for=lambda plan, gpu: Engine.LLAMA_CPP,
+            check=lambda e: self.check(lambda: httpx.Client(trust_env=False), e),
+            measure=lambda e: self.speed(lambda: httpx.Client(trust_env=False), e),
+            clock=self.now,
+        )
         self.serving: ServingService = self.open()
+
+    def submit(self, original: Version, form: Form, with_tests: bool) -> str:
+        """Instead of a job."""
+        self.asked.append((original, form, with_tests))
+        return f"job {len(self.asked)}"
 
     def open(self) -> ServingService:
         """The app starts. The table rows stay from one start to the next."""
@@ -122,6 +149,7 @@ class Town(World):
                     lambda: httpx.Client(trust_env=False), self.controller.for_own_question(e)
                 ),
                 clock=self.now,
+                builds=self.forms.builds,
                 look_every=0.02,
             )
 
@@ -163,6 +191,8 @@ class Town(World):
             guardrails,
             scale_rules=self.scale_rules,
             meter=self.meter,
+            forms=self.forms,
+            builds=self.builds,
         )
 
     def forget(self, digests: Collection[str] | None) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import Any
 
 import pytest
@@ -170,7 +171,8 @@ def test_one_estimate_with_teacher_and_training(bench: Bench, choices: Make) -> 
     up to 4,096 for the reasoning steps that a hosted model may need. The stand-in says 1 to 2
     dollars for the training."""
     bench.catalogue.approve(HOSTED_ID)
-    estimate = bench.plan(hosted(choices(prompts=400)))["estimate"]
+    plan = bench.plan(hosted(choices(prompts=400)))
+    estimate = plan["estimate"]
     teacher = estimate["teacher"]
     assert (teacher["prompts"], teacher["answers"]) == (400, 400)
     asked = 400 * (len("Sample question 00000 about a claim?") // 4 + 8)
@@ -179,8 +181,31 @@ def test_one_estimate_with_teacher_and_training(bench: Bench, choices: Make) -> 
     low, high = asked + 400 * 1024 * 10 // 8, asked + 400 * (1024 + 4096) * 10
     assert dollars(teacher["cost"]) == (low, high)
     assert dollars(estimate["training"]["cost"]) == (DOLLAR, 2 * DOLLAR)
-    assert dollars(estimate["total"]) == (low + DOLLAR, high + 2 * DOLLAR)
+    # Before that, the teacher answers the test set. Its questions count as long as the prompts.
+    cases = bench.evaluation.get_test_set(plan["test_set_id"]).open_cases
+    asked = cases * asked // 400
+    test_low, test_high = (
+        asked + cases * 1024 * 10 // 8,
+        asked + cases * (1024 + 4096) * 10,
+    )
+    assert estimate["test"]["cases"] == cases
+    assert dollars(estimate["test"]["cost"]) == (test_low, test_high)
+    assert dollars(estimate["total"]) == (
+        low + test_low + DOLLAR,
+        high + test_high + 2 * DOLLAR,
+    )
     assert estimate["budget"]["covers_all"] is True
+
+
+def test_the_budget_does_not_pay_for_the_test(bench: Bench, choices: Make) -> None:
+    """It covers the answers and the training to the cent, and the test comes on top."""
+    bench.catalogue.approve(HOSTED_ID)
+    estimate = bench.plan(hosted(choices(prompts=400)))["estimate"]
+    needed = dollars(estimate["teacher"]["cost"])[1] + 2 * DOLLAR
+    enough = {"amount": f"{math.ceil(needed / 10_000) / 100:.2f}", "currency": "USD"}
+    plan = bench.plan(hosted(choices(prompts=400, budget=enough)))
+    assert plan["can_start"], plan["problems"]
+    assert dollars(plan["estimate"]["total"])[1] > needed
 
 
 def test_a_teacher_on_this_computer_costs_nothing(bench: Bench, choices: Make) -> None:

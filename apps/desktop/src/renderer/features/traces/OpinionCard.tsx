@@ -14,6 +14,7 @@ import { useState } from 'react';
 import { useRights } from '../../app/rights';
 import { decideOpinion, loadOpinions, type Opinions } from './answers';
 import { BetterAnswers } from './BetterAnswers';
+import { DoubtDialog } from './DoubtDialog';
 import { OpinionLabel, scoreInWords } from './opinionWords';
 import type { TraceDetails } from './requests';
 
@@ -27,7 +28,18 @@ export function OpinionCard({ trace, projectId }: { trace: TraceDetails; project
       <Card title="What people think of the answer">
         <Load state={state} loadingLabel="Loading what people think">
           {(found) => (
-            <Said traceId={trace.id} found={found} mayBuild={mayBuild} onChanged={state.reload} />
+            <>
+              <Said traceId={trace.id} found={found} mayBuild={mayBuild} onChanged={state.reload} />
+              {found.grade && (
+                <Graded
+                  grade={found.grade}
+                  traceId={trace.id}
+                  projectId={projectId}
+                  mayBuild={mayBuild}
+                  onChanged={state.reload}
+                />
+              )}
+            </>
           )}
         </Load>
       </Card>
@@ -110,6 +122,53 @@ function Said(props: {
     </div>
   );
 }
+
+/** What a grader said, and whether somebody thinks that it is wrong. */
+function Graded(props: {
+  grade: NonNullable<Opinions['grade']>;
+  traceId: string;
+  projectId: string;
+  mayBuild: boolean;
+  onChanged: () => void;
+}) {
+  const { grade, traceId, projectId, mayBuild, onChanged } = props;
+  const [doubting, setDoubting] = useState(false);
+  return (
+    <div>
+      <p>
+        <span dir="auto">{grade.grader}</span> found this answer {grade.is_good ? 'good' : 'bad'} on{' '}
+        {formatDateTime(grade.at)}. {DOUBT_WORDS[grade.doubt ?? 'none'](grade)}
+      </p>
+      {grade.note && (
+        <p className="nx-hint" dir="auto">
+          “{grade.note}”
+        </p>
+      )}
+      {mayBuild && !grade.is_good && grade.doubt === null && (
+        <Button onClick={() => setDoubting(true)}>The grader is wrong</Button>
+      )}
+      <DoubtDialog
+        open={doubting}
+        projectId={projectId}
+        which={{ trace_ids: [traceId] }}
+        count={1}
+        onClose={() => setDoubting(false)}
+        onSent={() => {
+          setDoubting(false);
+          onChanged();
+        }}
+      />
+    </div>
+  );
+}
+
+type Grade = NonNullable<Opinions['grade']>;
+const DOUBT_WORDS: Record<NonNullable<Grade['doubt']> | 'none', (grade: Grade) => string> = {
+  none: () => '',
+  waiting: (it) => `${it.doubted_by} thinks that the grader is wrong. Nobody has decided yet.`,
+  grader_wrong: (it) => `${it.answered_by} says that the grader was wrong.`,
+  grader_right: (it) => `${it.answered_by} says that the grader was right.`,
+};
 
 function inWords(found: Opinions): string {
   if (found.decided_by && found.decided_at) {

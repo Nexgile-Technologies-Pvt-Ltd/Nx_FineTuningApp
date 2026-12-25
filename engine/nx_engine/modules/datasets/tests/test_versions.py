@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,7 +22,9 @@ from nx_engine.contracts.datasets import (
     NewRow,
     ReviewState,
     RowKind,
+    RowNotValidError,
     RowOrigin,
+    RowPurpose,
     Split,
     TeacherRecord,
     VersionFrozenError,
@@ -35,7 +38,7 @@ from nx_engine.core import artifacts, registry
 from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeIdentity
-from nx_engine.modules.datasets.digest import version_digest
+from nx_engine.modules.datasets.digest import content_digest, version_digest
 from nx_engine.modules.datasets.documents import PassageState
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
 from nx_engine.modules.datasets.service import LeftOutReason, RowFilter
@@ -349,6 +352,20 @@ def test_an_edit_keeps_the_original_and_starts_the_check_again(world: World) -> 
     )
 
 
+def test_an_edited_row_still_names_the_stored_request_that_it_was_made_from(world: World) -> None:
+    version_id = draft(world, replace(chat(), trace_id="trace-a"))
+    (row_id,) = row_ids(world, version_id)
+    before = world.service.trails.details(version_id, row_id)
+    assert before.written.endswith(". It was made from a stored request of an agent")
+    # The digest of a frozen version speaks of what a model learns, and not of this.
+    assert before.row.content_digest == content_digest(chat())
+    world.service.edit_row(version_id, row_id, category="Sample claims")
+    (use,) = world.service.trace_uses(["trace-a"])
+    assert (use.version_id, use.row_id) == (version_id, row_id)
+    world.service.delete_version(version_id)
+    assert world.service.trace_uses(["trace-a"]) == ()
+
+
 def test_an_edit_that_changes_nothing_writes_nothing(world: World) -> None:
     version_id = draft(world, chat())
     (row_id,) = row_ids(world, version_id)
@@ -552,6 +569,8 @@ def test_a_version_waits_for_a_decision_before_it_is_trained_on(world: World) ->
     draft = service.create_draft(project_id=PROJECT, line_id=LINE, name="Claims").id
     service.add_rows(draft, [chat("Who files a claim?")])
     first = world.freeze(draft)
+    assert service.require_trainable(first.id, ask=False) == first
+    assert not world.gates.list_gates().items, "a list to choose from asks nobody"
     with pytest.raises(GateOpenError):
         service.require_trainable(first.id)
     (gate,) = world.gates.list_gates().items
@@ -625,3 +644,31 @@ def test_a_row_is_in_its_version_before_something_points_to_it(world: World) -> 
     )
     world.service.add_rows(version.id, [pair])
     assert written == ["datasets_member", "datasets_preference"]
+
+
+def test_a_row_can_be_only_a_question_for_on_policy_distillation(world: World) -> None:
+    """The model writes the answer itself while it trains (#117, dev12)."""
+    ask, answer = Message(role="user", content="How long?"), Message(role="assistant", content="10")
+    draft = world.service.create_draft(project_id=PROJECT, name="Sample questions")
+    only_asks = NewRow(
+        kind=RowKind.CHAT,
+        messages=(ask,),
+        origin=RowOrigin.PERSON,
+        purpose=RowPurpose.QUESTION,
+        citations=(cite(a_chunk(world)),),
+    )
+    assert world.service.add_rows(draft.id, [only_asks]) == 1
+    status = world.service.support.status(draft.id)
+    assert (status.waiting, status.without_passage) == (0, 1), "there is no answer to check"
+    for wrong in ((ask, answer), (answer,), ()):
+        with pytest.raises(RowNotValidError, match="ends with a question"):
+            world.service.add_rows(draft.id, [replace(only_asks, messages=wrong)])
+    with pytest.raises(RowNotValidError, match="no answer to learn from"):
+        world.service.add_rows(draft.id, [replace(only_asks, purpose=RowPurpose.ANSWER)])
+    both = replace(only_asks, kind=RowKind.PREFERENCE, chosen=(answer,), rejected=(answer,))
+    with pytest.raises(RowNotValidError, match="a better and a worse answer"):
+        world.service.add_rows(draft.id, [both])
+    frozen = world.service.freeze(draft.id)
+    [row] = world.service.iter_rows(frozen.id)
+    assert (row.messages, row.purpose) == ((ask,), RowPurpose.QUESTION)
+    assert world.service.support_result(frozen.id).waiting == 0

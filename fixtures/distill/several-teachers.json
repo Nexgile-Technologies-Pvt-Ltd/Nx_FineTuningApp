@@ -1,0 +1,972 @@
+{
+  "prompts": {
+    "id": "01900000-0000-7000-8000-000000d15700",
+    "name": "Sample questions",
+    "source": "file",
+    "count": 90,
+    "found": 90,
+    "left_out": [],
+    "problems": [],
+    "categories": [
+      {
+        "name": "Sample: Motor",
+        "prompts": 40
+      },
+      {
+        "name": "Sample: Travel",
+        "prompts": 30
+      },
+      {
+        "name": "Sample: Household",
+        "prompts": 20
+      }
+    ],
+    "created_at": "2026-12-25T09:00:00Z"
+  },
+  "plan": {
+    "can_start": true,
+    "problems": [],
+    "warnings": [
+      "Sample Unknown Terms 7B cannot be a teacher now, so 20 prompts about “Sample: Household” get no answer. The terms of Sample Unknown Terms 7B are unknown. Pick a model with known terms.",
+      "70 prompts are few. With fewer than 100, the student sees too little of the task, and may only learn these answers by heart. Add more prompts if you can.",
+      "Sample data"
+    ],
+    "run_file": "schema: nx.run/v1\nname: 'Distillation: Sample Open Student 4B from Sample Open Teacher 30B, Sample Locked Teacher and Sample Unknown Terms 7B'\nbase_model:\n  id: sample-open-student\n  commit: '0000000000000000000000000000000000000000'\nstart_from: null\nadapter:\n  type: lora\n  rank: 16\n  alpha: 32\n  dropout: 0.0\n  target_modules: all-linear\nprecision:\n  weights_bits: 16\n  compute: auto\nstages:\n- method: sft\n  dataset: null\n  settings:\n    epochs: 3.0\n    max_steps: null\n    learning_rate: 0.0002\n    scheduler: linear\n    warmup_ratio: 0.05\n    batch_size: 2\n    gradient_accumulation: 8\n    max_length: 2048\n    weight_decay: 0.0\n    max_grad_norm: 1.0\n    gradient_checkpointing: true\n    beta: null\nvalidation:\n  every_steps: null\n  early_stopping: true\n  patience: 3\n  min_change: 0.0\ncheckpoints:\n  every_steps: null\n  every_minutes: null\n  keep: 2\nseed: 42\ntarget:\n  kind: local_nvidia\n  id: null\ndistillation:\n  method: written_answers\n  teacher:\n    id: sample-open-teacher\n    commit: '0000000000000000000000000000000000000000'\n  prompts:\n    set_id: 01900000-0000-7000-8000-000000d15700\n    digest: sha256:5555555555555555555555555555555555555555555555555555555555555555\n    use: 90\n    categories: []\n  budget:\n    amount: '25.00'\n    currency: USD\n  teachers:\n  - categories:\n    - 'Sample: Travel'\n    teacher:\n      id: sample-locked-teacher\n      commit: null\n  - categories:\n    - 'Sample: Household'\n    teacher:\n      id: sample-unknown-terms\n      commit: '0000000000000000000000000000000000000000'\n  answers_per_prompt: 1\n  longest_answer: 1024\n  temperature: 0.0\n  keep_reasoning: false\n  show_passages: true\n  minimum_gap: 5.0\n  experts: null\n  checks:\n    judge_id: null\n    longer_than_experts: 3.0\n  ordinary: null\n",
+    "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "can_override": false,
+    "can_accept_part": false,
+    "can_write_answers": false,
+    "teacher": {
+      "id": "sample-open-teacher",
+      "name": "Sample Open Teacher 30B",
+      "kind": "open_weights",
+      "licence": "Sample-Permissive-1.0",
+      "parameters": "30000000000",
+      "context_tokens": 32768,
+      "blocked_reason": null,
+      "blocked_next_step": null,
+      "place": "this_computer",
+      "place_detail": "A model server on this computer answers.",
+      "stays_here": true,
+      "runs_here": "yes",
+      "runs_here_reason": "Sample: this model fits.",
+      "files_here": true,
+      "sample_data": true
+    },
+    "teachers": [
+      {
+        "teacher": {
+          "id": "sample-open-teacher",
+          "name": "Sample Open Teacher 30B",
+          "kind": "open_weights",
+          "licence": "Sample-Permissive-1.0",
+          "parameters": "30000000000",
+          "context_tokens": 32768,
+          "blocked_reason": null,
+          "blocked_next_step": null,
+          "place": "this_computer",
+          "place_detail": "A model server on this computer answers.",
+          "stays_here": true,
+          "runs_here": "yes",
+          "runs_here_reason": "Sample: this model fits.",
+          "files_here": true,
+          "sample_data": true
+        },
+        "categories": [],
+        "for_the_rest": true,
+        "prompts": 40,
+        "test_cases": 150,
+        "cost": {
+          "low_micros": "0",
+          "high_micros": "0",
+          "currency": "USD",
+          "basis": "It runs on this computer, and a GPU here costs nothing extra."
+        },
+        "left_out": null
+      },
+      {
+        "teacher": {
+          "id": "sample-locked-teacher",
+          "name": "Sample Locked Teacher",
+          "kind": "hosted",
+          "licence": "Sample service terms",
+          "parameters": null,
+          "context_tokens": 200000,
+          "blocked_reason": null,
+          "blocked_next_step": null,
+          "place": "connection",
+          "place_detail": "The connection “Sample service” answers.",
+          "stays_here": false,
+          "runs_here": "no",
+          "runs_here_reason": "It runs only at its provider.",
+          "files_here": true,
+          "sample_data": true
+        },
+        "categories": [
+          "Sample: Travel"
+        ],
+        "for_the_rest": false,
+        "prompts": 30,
+        "test_cases": 20,
+        "cost": {
+          "low_micros": "39020",
+          "high_micros": "1536620",
+          "currency": "USD",
+          "basis": "The price in the price book, read on 2026-12-01."
+        },
+        "left_out": null
+      },
+      {
+        "teacher": {
+          "id": "sample-unknown-terms",
+          "name": "Sample Unknown Terms 7B",
+          "kind": "open_weights",
+          "licence": null,
+          "parameters": "8000000000",
+          "context_tokens": 32768,
+          "blocked_reason": "The terms of Sample Unknown Terms 7B are unknown.",
+          "blocked_next_step": "Pick a model with known terms.",
+          "place": "this_computer",
+          "place_detail": "A model server on this computer answers.",
+          "stays_here": true,
+          "runs_here": "yes",
+          "runs_here_reason": "Sample: this model fits.",
+          "files_here": true,
+          "sample_data": true
+        },
+        "categories": [
+          "Sample: Household"
+        ],
+        "for_the_rest": false,
+        "prompts": 20,
+        "test_cases": 130,
+        "cost": {
+          "low_micros": "0",
+          "high_micros": "0",
+          "currency": "USD",
+          "basis": "It runs on this computer, and a GPU here costs nothing extra."
+        },
+        "left_out": {
+          "code": "catalogue.unknown_terms",
+          "detail": "The terms of Sample Unknown Terms 7B are unknown.",
+          "next_step": "Pick a model with known terms."
+        }
+      }
+    ],
+    "student": {
+      "id": "sample-open-student",
+      "name": "Sample Open Student 4B",
+      "kind": "open_weights",
+      "licence": "Sample-Permissive-1.0",
+      "parameters": "4000000000",
+      "context_tokens": 32768,
+      "blocked_reason": null,
+      "blocked_next_step": null,
+      "place": "this_computer",
+      "place_detail": "A model server on this computer answers.",
+      "stays_here": true,
+      "runs_here": "yes",
+      "runs_here_reason": "Sample: this model fits.",
+      "files_here": true,
+      "sample_data": true
+    },
+    "alternatives": [],
+    "prompt_set_id": "01900000-0000-7000-8000-000000d15700",
+    "test_set_id": "01900000-0000-7000-8000-000000d15701",
+    "test_set_name": "Sample: Claims triage cases",
+    "target_name": "Sample: this computer",
+    "estimate": {
+      "test": {
+        "cases": 400,
+        "cost": {
+          "low_micros": "260134",
+          "high_micros": "10244134",
+          "currency": "USD",
+          "basis": "It runs on this computer, and a GPU here costs nothing extra. The price in the price book, read on 2026-12-01."
+        },
+        "by_the_hour": false
+      },
+      "teacher": {
+        "prompts": 70,
+        "answers": 70,
+        "input_tokens": "1460",
+        "low_output_tokens": "8960",
+        "high_output_tokens": "194560",
+        "cost": {
+          "low_micros": "39020",
+          "high_micros": "1536620",
+          "currency": "USD",
+          "basis": "It runs on this computer, and a GPU here costs nothing extra. The price in the price book, read on 2026-12-01."
+        },
+        "by_the_hour": false
+      },
+      "training": {
+        "rows": 70,
+        "fit": "fits",
+        "headline": "Sample estimate. These numbers are made up.",
+        "memory_bytes": "9000000000",
+        "memory_limit_bytes": "22000000000",
+        "low_seconds": 1800,
+        "high_seconds": 3600,
+        "time_basis": "Sample data",
+        "cost": {
+          "low_micros": "1000000",
+          "high_micros": "2000000",
+          "currency": "USD",
+          "basis": "Sample data"
+        }
+      },
+      "ordinary": null,
+      "total": {
+        "low_micros": "1299154",
+        "high_micros": "13780754",
+        "currency": "USD",
+        "basis": "Teacher and training together. The tests of the student come on top."
+      },
+      "budget": {
+        "amount_micros": "25000000",
+        "currency": "USD",
+        "covers_all": true,
+        "covers_prompts": 70,
+        "needed": null
+      }
+    },
+    "experts": null,
+    "ordinary": null,
+    "why_no_ordinary": "Neither the prompts nor the expert rows come from a dataset with answers.",
+    "sample": true
+  },
+  "run": {
+    "id": "01900000-0000-7000-8000-000000d15702",
+    "project_id": "01900000-0000-7000-8000-000000d15703",
+    "line_id": "01900000-0000-7000-8000-000000d15704",
+    "name": "Distillation: Sample Open Student 4B from Sample Open Teacher 30B, Sample Locked Teacher and Sample Unknown Terms 7B",
+    "teacher_id": "sample-open-teacher",
+    "teacher_name": "Sample Open Teacher 30B and Sample Locked Teacher",
+    "teachers": [
+      {
+        "id": "sample-open-teacher",
+        "name": "Sample Open Teacher 30B",
+        "categories": [],
+        "for_the_rest": true,
+        "prompts": 40,
+        "left_out": null
+      },
+      {
+        "id": "sample-locked-teacher",
+        "name": "Sample Locked Teacher",
+        "categories": [
+          "Sample: Travel"
+        ],
+        "for_the_rest": false,
+        "prompts": 30,
+        "left_out": null
+      },
+      {
+        "id": "sample-unknown-terms",
+        "name": "Sample Unknown Terms 7B",
+        "categories": [
+          "Sample: Household"
+        ],
+        "for_the_rest": false,
+        "prompts": 20,
+        "left_out": "The terms of Sample Unknown Terms 7B are unknown."
+      }
+    ],
+    "student_id": "sample-open-student",
+    "student_name": "Sample Open Student 4B",
+    "prompts": 70,
+    "method": "written_answers",
+    "repairs_run_id": null,
+    "state": "succeeded",
+    "step": "report",
+    "code": null,
+    "reason": null,
+    "next_step": null,
+    "dataset_version_id": "01900000-0000-7000-8000-000000d15705",
+    "training_run_id": "01900000-0000-7000-8000-000000d15706",
+    "version_id": "01900000-0000-7000-8000-000000d15707",
+    "headline": "The student closed 72% of the gap to Sample Open Teacher 30B and Sample Locked Teacher.",
+    "estimate": {
+      "test": {
+        "cases": 400,
+        "cost": {
+          "low_micros": "260134",
+          "high_micros": "10244134",
+          "currency": "USD",
+          "basis": "It runs on this computer, and a GPU here costs nothing extra. The price in the price book, read on 2026-12-01."
+        },
+        "by_the_hour": false
+      },
+      "teacher": {
+        "prompts": 70,
+        "answers": 70,
+        "input_tokens": "1460",
+        "low_output_tokens": "8960",
+        "high_output_tokens": "194560",
+        "cost": {
+          "low_micros": "39020",
+          "high_micros": "1536620",
+          "currency": "USD",
+          "basis": "It runs on this computer, and a GPU here costs nothing extra. The price in the price book, read on 2026-12-01."
+        },
+        "by_the_hour": false
+      },
+      "training": {
+        "rows": 70,
+        "fit": "fits",
+        "headline": "Sample estimate. These numbers are made up.",
+        "memory_bytes": "9000000000",
+        "memory_limit_bytes": "22000000000",
+        "low_seconds": 1800,
+        "high_seconds": 3600,
+        "time_basis": "Sample data",
+        "cost": {
+          "low_micros": "1000000",
+          "high_micros": "2000000",
+          "currency": "USD",
+          "basis": "Sample data"
+        }
+      },
+      "ordinary": null,
+      "total": {
+        "low_micros": "1299154",
+        "high_micros": "13780754",
+        "currency": "USD",
+        "basis": "Teacher and training together. The tests of the student come on top."
+      },
+      "budget": {
+        "amount_micros": "25000000",
+        "currency": "USD",
+        "covers_all": true,
+        "covers_prompts": 70,
+        "needed": null
+      }
+    },
+    "created_at": "2026-12-25T09:00:00Z",
+    "started_at": "2026-12-25T09:00:00Z",
+    "ended_at": "2026-12-25T09:00:00Z",
+    "sample": true
+  },
+  "test": {
+    "test_set_id": "01900000-0000-7000-8000-000000d15701",
+    "test_set_version": 2,
+    "teacher": {
+      "run_id": "01900000-0000-7000-8000-000000d15708",
+      "state": "succeeded",
+      "cases_done": 300,
+      "cases_total": 300,
+      "waits_for": null
+    },
+    "student": {
+      "run_id": "01900000-0000-7000-8000-000000d15709",
+      "state": "succeeded",
+      "cases_done": 300,
+      "cases_total": 300,
+      "waits_for": null
+    },
+    "teachers": [
+      {
+        "name": "Sample Open Teacher 30B",
+        "categories": [],
+        "for_the_rest": true,
+        "test": {
+          "run_id": "01900000-0000-7000-8000-000000d15708",
+          "state": "succeeded",
+          "cases_done": 300,
+          "cases_total": 300,
+          "waits_for": null
+        }
+      },
+      {
+        "name": "Sample Locked Teacher",
+        "categories": [
+          "Sample: Travel"
+        ],
+        "for_the_rest": false,
+        "test": {
+          "run_id": "01900000-0000-7000-8000-000000d1570a",
+          "state": "succeeded",
+          "cases_done": 300,
+          "cases_total": 300,
+          "waits_for": null
+        }
+      }
+    ],
+    "result": {
+      "outcome": "passed",
+      "verdict": null,
+      "headline": "Together, the teachers are clearly better than the untuned student.",
+      "detail": "Sample Open Teacher 30B and Sample Locked Teacher passed 159 of 170 test cases (93.5%), and the untuned Sample Open Student 4B passed 79 of 170 test cases (46.5%). The gap is 47.1 points, and with 95% confidence it lies between 39 and 54.1 points. This run asks for at least 5 points.",
+      "next_step": "",
+      "teacher": {
+        "cases": 170,
+        "passed": 159,
+        "errors": 0,
+        "rate": 0.9352941176470588
+      },
+      "student": {
+        "cases": 170,
+        "passed": 79,
+        "errors": 0,
+        "rate": 0.4647058823529412
+      },
+      "gap": {
+        "points": 47.1,
+        "low": 39.0,
+        "high": 54.1
+      },
+      "paired": true,
+      "minimum_points": 5.0,
+      "more_cases": null,
+      "categories": [
+        {
+          "name": "Sample: Travel",
+          "teacher": {
+            "cases": 20,
+            "passed": 19,
+            "errors": 0,
+            "rate": 0.95
+          },
+          "student": {
+            "cases": 20,
+            "passed": 4,
+            "errors": 0,
+            "rate": 0.2
+          },
+          "gap": {
+            "points": 75.0,
+            "low": 41.5,
+            "high": 88.6
+          },
+          "finding": "better",
+          "prompts": 30,
+          "teacher_name": "Sample Locked Teacher"
+        },
+        {
+          "name": "Sample: Motor",
+          "teacher": {
+            "cases": 150,
+            "passed": 140,
+            "errors": 0,
+            "rate": 0.9333333333333333
+          },
+          "student": {
+            "cases": 150,
+            "passed": 75,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "gap": {
+            "points": 43.3,
+            "low": 32.5,
+            "high": 52.9
+          },
+          "finding": "better",
+          "prompts": 40,
+          "teacher_name": "Sample Open Teacher 30B"
+        }
+      ],
+      "offer": [],
+      "notes": []
+    },
+    "can_test_again": false,
+    "can_be_overruled": false,
+    "overruled": null
+  },
+  "answers": {
+    "total": 90,
+    "there": 90,
+    "kept": 70,
+    "rejected": [
+      {
+        "why": "teacher_locked",
+        "count": 20
+      }
+    ],
+    "with_reasoning": 0,
+    "prompts_without_answer": 20,
+    "input_tokens": "900",
+    "output_tokens": "1976",
+    "cost_micros": "2876",
+    "currency": "USD",
+    "lengths": {
+      "answers": 70,
+      "typical": 112,
+      "long": 113,
+      "parts": [
+        {
+          "first": 1,
+          "last": 7,
+          "typical": 112
+        },
+        {
+          "first": 8,
+          "last": 14,
+          "typical": 113
+        },
+        {
+          "first": 15,
+          "last": 21,
+          "typical": 113
+        },
+        {
+          "first": 22,
+          "last": 28,
+          "typical": 113
+        },
+        {
+          "first": 29,
+          "last": 35,
+          "typical": 113
+        },
+        {
+          "first": 36,
+          "last": 42,
+          "typical": 113
+        },
+        {
+          "first": 43,
+          "last": 49,
+          "typical": 110
+        },
+        {
+          "first": 50,
+          "last": 56,
+          "typical": 111
+        },
+        {
+          "first": 57,
+          "last": 63,
+          "typical": 111
+        },
+        {
+          "first": 64,
+          "last": 70,
+          "typical": 111
+        }
+      ]
+    },
+    "experts": null,
+    "rows": {
+      "teacher_rows": 70,
+      "expert_rows": 0,
+      "expert_copies": 0,
+      "experts_in_test_data": 0,
+      "validation_rows": 4,
+      "experts_not_supported": 0,
+      "check_run_id": null,
+      "questions": 0,
+      "questions_in_test_data": 0,
+      "contradictions": 1
+    },
+    "support": {},
+    "left_to_check": 0,
+    "without_passage": 70,
+    "can_go_on": false,
+    "can_use_answers_so_far": false
+  },
+  "locked_answer": {
+    "key": "1",
+    "number": 71,
+    "sample": 1,
+    "prompt": "Sample question 0 about a house?",
+    "answer": "",
+    "characters": 0,
+    "teacher_id": null,
+    "why": "teacher_locked",
+    "detail": "Sample Unknown Terms 7B: The terms of Sample Unknown Terms 7B are unknown."
+  },
+  "contradictions": {
+    "count": 1,
+    "items": [
+      {
+        "first": {
+          "key": "28",
+          "number": 8,
+          "sample": 1,
+          "prompt": "How many days does the check of claim kind 7 take?",
+          "answer": "The check takes 10 working days, says the sample guide about: How many days does the check of claim kind 7 take?",
+          "characters": 112,
+          "teacher_id": "sample-open-teacher",
+          "why": null,
+          "detail": null
+        },
+        "second": {
+          "key": "68",
+          "number": 48,
+          "sample": 1,
+          "prompt": "How many days does a check of claim kind 7 take?",
+          "answer": "The check takes 15 working days, says the sample guide.",
+          "characters": 55,
+          "teacher_id": "sample-locked-teacher",
+          "why": null,
+          "detail": null
+        }
+      }
+    ]
+  },
+  "report": {
+    "report": {
+      "is_final": true,
+      "verdict": "gap_closed",
+      "headline": "The student closed 72% of the gap to Sample Open Teacher 30B and Sample Locked Teacher.",
+      "detail": "With 95% confidence, the true share is between 62% and 83%. It passed 207 of 300 test cases (69%), and before the training 144 of 300 test cases (48%). That is 21 points more, and with 95% confidence the true difference is between 13.2 and 28.5 points.",
+      "next_step": "Look at the categories below, the worst first. The student is a version of this model line, and goes through its rules before a release.",
+      "test_set_id": "01900000-0000-7000-8000-000000d15701",
+      "test_set_name": "Sample: Claims triage cases",
+      "test_set_version": 2,
+      "columns": [
+        {
+          "role": "untuned",
+          "name": "Sample Open Student 4B",
+          "state": "done",
+          "reason": null,
+          "next_step": null,
+          "score": {
+            "cases": 300,
+            "passed": 144,
+            "errors": 0,
+            "rate": 0.48
+          },
+          "low": 0.42407680086272237,
+          "high": 0.5364289179862594,
+          "student_is": "better",
+          "student_lead": {
+            "points": 21.0,
+            "low": 13.2,
+            "high": 28.5
+          },
+          "rows": null,
+          "version_id": null,
+          "training_run_id": null,
+          "test_run_id": "01900000-0000-7000-8000-000000d15709",
+          "cost_per_1000_micros": "133333",
+          "currency": "USD",
+          "latency_p50_ms": 450
+        },
+        {
+          "role": "ordinary",
+          "name": "Ordinary fine-tune",
+          "state": "not_possible",
+          "reason": "There are no answers of people to train on. Neither the prompts nor the expert rows come from a dataset with answers.",
+          "next_step": "Add a dataset with such answers, freeze it, and choose it for the comparison when you start again.",
+          "score": null,
+          "low": null,
+          "high": null,
+          "student_is": null,
+          "student_lead": null,
+          "rows": null,
+          "version_id": null,
+          "training_run_id": null,
+          "test_run_id": null,
+          "cost_per_1000_micros": null,
+          "currency": null,
+          "latency_p50_ms": null
+        },
+        {
+          "role": "student",
+          "name": "Sample Open Student 4B, distilled",
+          "state": "done",
+          "reason": null,
+          "next_step": null,
+          "score": {
+            "cases": 300,
+            "passed": 207,
+            "errors": 0,
+            "rate": 0.69
+          },
+          "low": 0.6355391960366674,
+          "high": 0.739656474898005,
+          "student_is": null,
+          "student_lead": null,
+          "rows": 66,
+          "version_id": "01900000-0000-7000-8000-000000d15707",
+          "training_run_id": "01900000-0000-7000-8000-000000d15706",
+          "test_run_id": "01900000-0000-7000-8000-000000d1570b",
+          "cost_per_1000_micros": "133333",
+          "currency": "USD",
+          "latency_p50_ms": 450
+        },
+        {
+          "role": "teacher",
+          "name": "Sample Open Teacher 30B and Sample Locked Teacher",
+          "state": "done",
+          "reason": null,
+          "next_step": null,
+          "score": {
+            "cases": 170,
+            "passed": 159,
+            "errors": 0,
+            "rate": 0.9352941176470588
+          },
+          "low": 0.8878619660687935,
+          "high": 0.9634884597962595,
+          "student_is": "worse",
+          "student_lead": {
+            "points": -12.9,
+            "low": -17.9,
+            "high": -7.7
+          },
+          "rows": null,
+          "version_id": null,
+          "training_run_id": null,
+          "test_run_id": "01900000-0000-7000-8000-000000d15708",
+          "cost_per_1000_micros": null,
+          "currency": null,
+          "latency_p50_ms": null
+        }
+      ],
+      "closed": {
+        "percent": 72.5,
+        "low": 62.4,
+        "high": 82.7
+      },
+      "why_no_ratio": null,
+      "categories": [
+        {
+          "name": "Sample: Travel",
+          "scores": {
+            "untuned": {
+              "cases": 20,
+              "passed": 4,
+              "errors": 0,
+              "rate": 0.2
+            },
+            "student": {
+              "cases": 20,
+              "passed": 12,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "teacher": {
+              "cases": 20,
+              "passed": 19,
+              "errors": 0,
+              "rate": 0.95
+            }
+          },
+          "loss": "behind_teacher",
+          "behind": 35.0,
+          "teacher_name": "Sample Locked Teacher"
+        },
+        {
+          "name": "Sample: Motor",
+          "scores": {
+            "untuned": {
+              "cases": 150,
+              "passed": 75,
+              "errors": 0,
+              "rate": 0.5
+            },
+            "student": {
+              "cases": 150,
+              "passed": 125,
+              "errors": 0,
+              "rate": 0.8333333333333334
+            },
+            "teacher": {
+              "cases": 150,
+              "passed": 140,
+              "errors": 0,
+              "rate": 0.9333333333333333
+            }
+          },
+          "loss": "behind_teacher",
+          "behind": 10.0,
+          "teacher_name": "Sample Open Teacher 30B"
+        },
+        {
+          "name": "Sample: Household",
+          "scores": {
+            "untuned": {
+              "cases": 130,
+              "passed": 65,
+              "errors": 0,
+              "rate": 0.5
+            },
+            "student": {
+              "cases": 130,
+              "passed": 70,
+              "errors": 0,
+              "rate": 0.5384615384615384
+            }
+          },
+          "loss": "nothing_clear",
+          "behind": -3.8,
+          "teacher_name": null
+        }
+      ],
+      "notes": [
+        "Sample Unknown Terms 7B was left out, so nobody taught the student about “Sample: Household”. The terms of Sample Unknown Terms 7B are unknown.",
+        "The teachers answered for 170 of the 300 test cases, and the gap counts only those. The others are about categories whose teacher was left out.",
+        "There is no ordinary fine-tune to compare with, so nobody knows whether the same was possible without a teacher."
+      ],
+      "general": null
+    },
+    "repair": null,
+    "general": null,
+    "can_repair": false,
+    "repairs": [],
+    "teacher_cost": {
+      "answers": {
+        "input_tokens": "0",
+        "output_tokens": "0",
+        "gpu_seconds": "0",
+        "amounts": [],
+        "entries": 0,
+        "open_entries": 0,
+        "estimated_entries": 0
+      },
+      "scoring": null,
+      "test": {
+        "input_tokens": "0",
+        "output_tokens": "0",
+        "gpu_seconds": "0",
+        "amounts": [],
+        "entries": 0,
+        "open_entries": 0,
+        "estimated_entries": 0
+      },
+      "total": [],
+      "open_entries": 0,
+      "hosting": "Sample Open Teacher 30B runs on this computer. Its GPU hours count here, and they are free unless the price book has a price for this GPU. The time of its test includes a judge that runs on the same kind of GPU. A provider runs Sample Locked Teacher. The price of its tokens includes the hosting."
+    },
+    "teachers": [
+      {
+        "model_id": "sample-open-teacher",
+        "name": "Sample Open Teacher 30B",
+        "for_the_rest": true,
+        "left_out": null,
+        "test_run_id": "01900000-0000-7000-8000-000000d15708",
+        "test": {
+          "input_tokens": "0",
+          "output_tokens": "0",
+          "gpu_seconds": "0",
+          "amounts": [],
+          "entries": 0,
+          "open_entries": 0,
+          "estimated_entries": 0
+        },
+        "categories": [
+          {
+            "category": "Sample: Motor",
+            "prompts": 40,
+            "answers": 40,
+            "kept": 40,
+            "input_tokens": "520",
+            "output_tokens": "1150",
+            "cost_micros": "1670",
+            "currency": "USD",
+            "teacher": {
+              "cases": 150,
+              "passed": 140,
+              "errors": 0,
+              "rate": 0.9333333333333333
+            },
+            "untuned": {
+              "cases": 150,
+              "passed": 75,
+              "errors": 0,
+              "rate": 0.5
+            },
+            "student": {
+              "cases": 150,
+              "passed": 125,
+              "errors": 0,
+              "rate": 0.8333333333333334
+            }
+          }
+        ]
+      },
+      {
+        "model_id": "sample-locked-teacher",
+        "name": "Sample Locked Teacher",
+        "for_the_rest": false,
+        "left_out": null,
+        "test_run_id": "01900000-0000-7000-8000-000000d1570a",
+        "test": {
+          "input_tokens": "0",
+          "output_tokens": "0",
+          "gpu_seconds": "0",
+          "amounts": [],
+          "entries": 0,
+          "open_entries": 0,
+          "estimated_entries": 0
+        },
+        "categories": [
+          {
+            "category": "Sample: Travel",
+            "prompts": 30,
+            "answers": 30,
+            "kept": 30,
+            "input_tokens": "380",
+            "output_tokens": "826",
+            "cost_micros": "1206",
+            "currency": "USD",
+            "teacher": {
+              "cases": 20,
+              "passed": 19,
+              "errors": 0,
+              "rate": 0.95
+            },
+            "untuned": {
+              "cases": 20,
+              "passed": 4,
+              "errors": 0,
+              "rate": 0.2
+            },
+            "student": {
+              "cases": 20,
+              "passed": 12,
+              "errors": 0,
+              "rate": 0.6
+            }
+          }
+        ]
+      },
+      {
+        "model_id": "sample-unknown-terms",
+        "name": "Sample Unknown Terms 7B",
+        "for_the_rest": false,
+        "left_out": "The terms of Sample Unknown Terms 7B are unknown.",
+        "test_run_id": null,
+        "test": {
+          "input_tokens": "0",
+          "output_tokens": "0",
+          "gpu_seconds": "0",
+          "amounts": [],
+          "entries": 0,
+          "open_entries": 0,
+          "estimated_entries": 0
+        },
+        "categories": [
+          {
+            "category": "Sample: Household",
+            "prompts": 20,
+            "answers": 0,
+            "kept": 0,
+            "input_tokens": "0",
+            "output_tokens": "0",
+            "cost_micros": "0",
+            "currency": null,
+            "teacher": null,
+            "untuned": {
+              "cases": 130,
+              "passed": 65,
+              "errors": 0,
+              "rate": 0.5
+            },
+            "student": {
+              "cases": 130,
+              "passed": 70,
+              "errors": 0,
+              "rate": 0.5384615384615384
+            }
+          }
+        ]
+      }
+    ],
+    "can_do_without_ordinary": false
+  }
+}

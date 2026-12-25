@@ -35,6 +35,7 @@ from nx_engine.core.db import Database
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.cost import FakeCost
+from nx_engine.fakes.distill import FakeDistill
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, FakeEvaluation, make_score
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID, FakeProjects
@@ -213,6 +214,7 @@ class World:
         self.gates = FakeGates(on=True, clock=self.clock)
         self.street = Street(self.router, self.stored, self.judge)
         self.events: list[tuple[str, dict[str, object]]] = []
+        self.distill = FakeDistill()
         self.service = self.new_service()
 
     def new_service(
@@ -239,6 +241,7 @@ class World:
                 llm=self.llm,
                 traces=self.stored,
                 scoring=self.judge,
+                distill=lambda: self.distill,
                 security=self.security,
                 audit=self.security.audit,
                 publish=self.publish,

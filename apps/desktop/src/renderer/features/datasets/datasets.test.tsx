@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import type { Preview, Row, Run, SupportStatus } from './api';
+import feature from './feature';
 import {
   type Answer,
   details,
@@ -35,6 +36,38 @@ it('names the first step when there is no dataset, and creates one', async () =>
   await waitFor(() => expect(router.state.location.pathname).toBe(`/datasets/versions/${ID}`));
   const sent = request.mock.calls.find(([call]) => call.method === 'POST')?.[0];
   expect(JSON.parse(String(sent?.body))).toMatchObject({ name: 'Sample questions' });
+});
+
+it('finds a dataset by its name from the search box, with its newest version', async () => {
+  const other = { ...version, dataset_id: 'other', dataset_name: 'Letters' };
+  const older = { ...version, id: 'older', number: 1 };
+  let page = 0;
+  const request = playEngine({
+    'GET /versions': () => {
+      page += 1;
+      return [
+        200,
+        page === 1
+          ? { items: [other, version], next_cursor: '2' }
+          : { items: [older], next_cursor: null },
+      ];
+    },
+  });
+  const signal = new AbortController().signal;
+  const projectId = version.project_id;
+  expect(await feature.search?.('QUESTIONS', { projectId, signal })).toEqual([
+    {
+      kind: 'Dataset',
+      label: 'Sample questions',
+      note: 'Version 2, 1 row',
+      path: `/datasets/versions/${ID}`,
+    },
+  ]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[0]?.[0].path).toContain(`project_id=${projectId}`);
+  // Without a project there is nothing to look in.
+  expect(await feature.search?.('questions', { projectId: null, signal })).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it('says why a dataset cannot be made without a project', async () => {
@@ -143,16 +176,25 @@ it('says why a draft cannot be frozen, and why a used version cannot be deleted'
 
 it('points to the version that has the same rows already', async () => {
   const twin = { ...version, id: `${ID.slice(0, -1)}9`, number: 1, state: 'frozen' };
-  playEngine({
+  const request = playEngine({
     [`GET /versions/${ID}`]: [200, details],
     [`GET /versions/${ID}/rows`]: [200, one(row)],
-    [`POST /versions/${ID}/freeze`]: [200, { version: twin, already_there: true }],
+    [`POST /versions/${ID}/freeze`]: [
+      200,
+      { version: twin, already_there: true, left_out_for_testing: 1 },
+    ],
   });
   open(`/datasets/versions/${ID}`);
   fireEvent.click(await screen.findByRole('button', { name: 'Freeze version' }));
   const question = within(await screen.findByRole('alertdialog'));
   fireEvent.click(question.getByRole('button', { name: 'Freeze version' }));
   await screen.findByText('“Sample questions” version 1 already has exactly these rows');
+  // One row was a copy of a conversation that will test the model.
+  await screen.findByText('1 row was left out, because the conversation is for testing');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the rows left out' }));
+  await waitFor(() =>
+    expect(request.mock.calls.some(([call]) => call.path.includes('left_out=true'))).toBe(true),
+  );
 });
 
 it('offers no change on a frozen version', async () => {

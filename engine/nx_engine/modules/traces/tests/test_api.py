@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.security import AuditFilter, Security
-from nx_engine.contracts.traces import AnswerState, CaseSide, Delivery, LeftOut, Traces
+from nx_engine.contracts.traces import AnswerState, CaseSide, Delivery, LeftOut, TraceGrade, Traces
 from nx_engine.core import registry
 from nx_engine.fakes.catalogue import (
     LOCKED_TEACHER_ID,
@@ -28,10 +28,15 @@ from nx_engine.fakes.router import CLAIMS_AGENT_ID, FakeRouter
 from nx_engine.modules.traces import feedback, wiring
 from nx_engine.modules.traces.api import TraceLeftOut
 from nx_engine.modules.traces.api_shared import TraceSide, TraceState
+from nx_engine.modules.traces.following import Following
 from nx_engine.modules.traces.rewriting import Rewriting
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.tests.contract_checks import request
+from nx_engine.modules.traces.tests.planted import PlantedLlm, planted
 from nx_engine.modules.traces.tests.standins import SimpleCleaner
+from nx_engine.modules.traces.themes import Themes
+from nx_engine.modules.traces.theming import Theming
+from nx_engine.modules.traces.vectors import QuestionVectors
 
 BASE = "/api/v1/traces"
 FILES = Path(__file__).parents[5] / "fixtures" / "traces"
@@ -438,6 +443,121 @@ def test_a_teacher_writes_better_answers(client: TestClient) -> None:
     assert (better["writer"], better["written_by"]) == ("teacher", "Sample Open Teacher 30B")
     assert better["scores"] == {"judge": OPEN_STUDENT_ID, "first": 0, "new": 0}
     assert client.post(f"{BASE}/rewrites/{done['id']}/stop").json()["state"] == "done"
+    no_theme = client.post(f"{BASE}/rewrites", json=asked | {"theme_id": trace["id"]})
+    assert no_theme.json()["code"] == "traces.theme_not_found"
+
+
+def test_failures_become_themes(client: TestClient) -> None:
+    """With real jobs. The vectors are from the real embedding model, see ``planted.py``."""
+    here = cast(TracesService, registry.get(Traces))  # type: ignore[type-abstract]
+    llm = PlantedLlm()
+    ports = replace(here.rewriting._ports, llm=lambda: llm)
+    vectors = QuestionVectors(ports)
+    here.theming = Theming(ports, here.failures, vectors)
+    here.themes = Themes(ports, here.failures, vectors)
+    here.following = Following(ports, here.failures, vectors, here.theming)
+    capture(client)
+    questions = [row.question for row in planted("shop")]
+    for n, question in enumerate(questions[:20]):
+        send(question, is_whole=False, conversation_digest=f"talk-{n}")
+    refused = client.post(f"{BASE}/groupings", json=PROJECT)
+    assert (refused.status_code, refused.json()["code"]) == (409, "traces.too_few_failures")
+    for n, question in enumerate(questions[20:]):
+        send(question, is_whole=False, conversation_digest=f"talk-{20 + n}")
+    overview = client.get(f"{BASE}/failures/overview", params=PROJECT).json()
+    assert overview == {
+        "total": 45,
+        "by_reason": {"rated_bad": 0, "graded_bad": 0, "cut_off": 45, "no_answer": 0},
+        "least": 30,
+        "most": 5000,
+    }
+    page = client.get(f"{BASE}/failures", params=PROJECT | {"reason": "cut_off"}).json()
+    assert len(page["items"]) == 45
+    assert (page["items"][0]["reasons"], page["items"][0]["grader"]) == (["cut_off"], None)
+
+    started = client.post(f"{BASE}/groupings", json=PROJECT | {"filter": {"task": None}})
+    assert started.status_code == 200, started.text
+    [listed] = client.get(f"{BASE}/groupings", params=PROJECT).json()
+    where = f"{BASE}/groupings/{started.json()['id']}"
+    for _ in range(300):
+        found = client.get(where).json()
+        if found["grouping"]["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert listed["id"] == found["grouping"]["id"]
+    assert (found["grouping"]["state"], found["grouping"]["failures"]) == ("done", 45)
+    large, *_, other = found["themes"]
+    assert (other["kind"], other["name"]) == ("other", "Other")
+    assert (large["kind"], large["size"], large["can_split"]) == ("meaning", 41, True)
+    assert large["name"] and len(large["examples"]) == 3
+
+    theme = f"{BASE}/themes/{large['id']}"
+    first = client.get(f"{theme}/cases", params={"limit": 25}).json()
+    rest = client.get(f"{theme}/cases", params={"cursor": first["next_cursor"]}).json()
+    assert (len(first["items"]), len(rest["items"]), rest["next_cursor"]) == (25, 16, None)
+    wrong = client.get(f"{theme}/cases", params={"cursor": "somewhere"})
+    assert (wrong.status_code, wrong.json()["code"]) == (422, "traces.filter_not_valid")
+    assert client.put(f"{theme}/name", json={"name": "Late"}).json()["is_renamed"]
+    planned = client.put(f"{theme}/plan", json={"plan": "prompt", "note": "Say when."}).json()
+    assert (planned["name"], planned["plan"], planned["note"]) == ("Late", "prompt", "Say when.")
+    split = client.post(f"{theme}/parts").json()
+    assert (split["is_split"], split["can_split"], len(split["parts"]) > 2) == (True, False, True)
+    assert client.get(theme).json() == split
+    assert client.delete(f"{theme}/parts").json()["parts"] == []
+    again = client.post(f"{BASE}/themes/{other['id']}/parts")
+    assert (again.status_code, again.json()["code"]) == (409, "traces.theme_not_split")
+    nothing = client.get(f"{BASE}/themes/{listed['id']}")
+    assert (nothing.status_code, nothing.json()["code"]) == (404, "traces.theme_not_found")
+    assert client.post(f"{where}/stop").json()["state"] == "done"
+
+    assert (found["follow_up"], large["follow_up"]) == (None, None)
+    for n in range(40):
+        asked = f"Fine {n}" if n else planted("insurance")[0].question
+        send(asked, is_whole=n > 0, version_id="version-2", at=datetime.now(UTC))
+    counting = client.post(f"{where}/follow-up")
+    assert counting.status_code == 200, counting.text
+    for _ in range(300):
+        found = client.get(where).json()
+        if found["follow_up"]["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert (found["follow_up"]["state"], found["follow_up"]["requests"]) == ("done", 40)
+    [large, *_] = found["themes"]
+    assert large["follow_up"]["out_of"] == 45
+    [later] = large["follow_up"]["later"]
+    assert (later["name"], later["is_new"], later["out_of"]) == ("version-2", True, 1)
+    assert (later["cases"], later["trend"]) == (0, "too_few")
+
+
+def test_a_grader_can_be_wrong(client: TestClient) -> None:
+    capture(client)
+    send("One?")
+    send("Two?")
+    ids = [it["id"] for it in _items(client)]
+    asked = PROJECT | {"trace_ids": ids, "note": "It wants an address."}
+    nothing = client.post(f"{BASE}/grader-doubts", json=asked)
+    assert (nothing.status_code, nothing.json()["code"]) == (409, "traces.nothing_to_doubt")
+    traces = registry.get(Traces)  # type: ignore[type-abstract]
+    for trace_id in ids:
+        found = TraceGrade(grader="judge-1", grader_name="A made-up judge", is_good=False)
+        traces.note_grade(trace_id, found)
+    where = f"{BASE}/items/{ids[0]}/opinions"
+    assert client.get(where).json()["grade"]["doubt"] is None
+    assert client.post(f"{BASE}/grader-doubts", json=asked).json() == {"sent": 2}
+    grade = client.get(where).json()["grade"]
+    assert (grade["grader"], grade["is_good"]) == ("A made-up judge", False)
+    assert (grade["doubt"], grade["note"]) == ("waiting", "It wants an address.")
+    [doubted, _] = client.get(f"{BASE}/grader-doubts", params=PROJECT).json()["items"]
+    assert (doubted["grader"], doubted["doubt"]) == ("A made-up judge", "waiting")
+    assert (doubted["note"], doubted["answered_by"]) == ("It wants an address.", None)
+    [grader] = client.get(f"{BASE}/grader-doubts/graders", params=PROJECT).json()
+    assert (grader["name"], grader["waiting"]) == ("A made-up judge", 2)
+    said = PROJECT | {"trace_ids": ids[:1], "is_wrong": True}
+    [grader] = client.post(f"{BASE}/grader-doubts/decisions", json=said).json()
+    assert (grader["waiting"], grader["wrong"]) == (1, 1)
+    wrong = PROJECT | {"state": "grader_wrong"}
+    [answered] = client.get(f"{BASE}/grader-doubts", params=wrong).json()["items"]
+    assert answered["id"] == ids[0] and answered["answered_by"]
 
 
 def _items(client: TestClient) -> Any:

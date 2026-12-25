@@ -3,7 +3,7 @@
  * the middle of one (#205). The path without any network is in `unplugged.scenario.ts`.
  */
 import type { EngineClient } from '../../../packages/api-client/src/index';
-import { comparison, lineToTrain } from '../scenario_04/own-engine';
+import { lineToTrain, planFor } from '../scenario_04/own-engine';
 import type { Locator, Page } from '../support/playwright.mjs';
 import { type Outside, test } from './connected';
 import {
@@ -15,8 +15,8 @@ import {
   makePassages,
   network,
   reviewAndFreeze,
-  startTraining,
   unwrap,
+  writeRows,
 } from './offline';
 
 test.describe.configure({ mode: 'serial' });
@@ -232,11 +232,7 @@ test('a teacher that cannot be reached holds its own run and no other step', asy
   await screens.getByRole('button', { name: 'New dataset' }).first().click();
   await screens.getByLabel('Name', { exact: true }).fill('Questions about the rules');
   await screens.getByRole('button', { name: 'Create dataset' }).click();
-  await screens.getByRole('tab', { name: 'Make rows' }).click();
-  await screens.getByLabel('Teacher').selectOption({ label: TEACHER });
-  await expect(screens.getByText('Needs a connection', { exact: true })).toBeVisible();
-  await screens.getByRole('button', { name: 'Try five passages' }).click();
-  await screens.getByRole('button', { name: /^Write rows for \d+ passages$/ }).click();
+  await writeRows(screens, TEACHER, 'Needs a connection', MINUTE);
   const run = screens.getByRole('list', { name: 'Runs' }).getByRole('listitem').first();
   // The first five answers are there already, and the writer is still busy with the last one.
   await expect(run.getByText('5 of 6 passages')).toBeVisible();
@@ -318,11 +314,13 @@ test('a part that is not installed is named, with the place to get it', async ({
 
   await test.step('the training software', async () => {
     const ready = await lineToTrain(engine, 'SAMPLE without the training pack');
-    const { id } = await startTraining(engine, ready, 'large');
-    await goTo(`/training/launches/${id}`);
-    await expect(comparison(screens)).toContainText(
-      /The add-on pack “Training on .*” is not installed\./,
-    );
+    await planFor(screens, goTo, ready, 'SAMPLE training', ['large']);
+    await expect(screens.getByText('The add-on pack for training is not installed')).toBeVisible();
+    await expect(
+      screens.getByText(/^The add-on pack “Training on .*” is not installed\.$/),
+    ).toBeVisible();
+    await expect(screens.getByText(/Open Compute, choose Add-on packs/)).toBeVisible();
+    await expect(screens.getByRole('button', { name: /^Start( 1 run)?$/ })).toBeDisabled();
   });
 });
 

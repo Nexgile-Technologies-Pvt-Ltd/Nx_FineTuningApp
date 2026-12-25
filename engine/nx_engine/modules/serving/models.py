@@ -133,6 +133,30 @@ class ScalingRow(Base):
     changed_by: Mapped[str]
 
 
+class FormRow(Base):
+    """In which form a version answers: how many bits its weights have, and which server reads
+    them. It keeps the one of its first answer, so that its tests measure what users get (SRV-8)."""
+
+    __tablename__ = "serving_forms"
+
+    version_id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    original_version_id: Mapped[str] = mapped_column(index=True)
+    """The version that this one is a build of. An original names itself."""
+    engine: Mapped[str]
+    precision: Mapped[str]
+    memory_bytes: Mapped[int | None]
+    """Calculated, not measured."""
+    tested_on: Mapped[str | None]
+    """The device that gave the answers of its tests, in words."""
+    tested_with: Mapped[str | None]
+    """The SHA-256 of the files that the app had made for it then."""
+    tokens_per_second: Mapped[float | None]
+    speed_device: Mapped[str | None]
+    speed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime]
+
+
 class GuardrailsRow(Base):
     """What a user has set for one model line."""
 

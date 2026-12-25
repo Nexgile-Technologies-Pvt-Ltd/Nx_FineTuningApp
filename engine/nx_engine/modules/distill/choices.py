@@ -6,11 +6,12 @@ choices always give the same file.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from nx_engine.contracts.catalogue import ModelEntry, ModelKind
+from nx_engine.contracts.catalogue import ModelEntry
 from nx_engine.contracts.compute import LOCAL_TARGET_ID, Gpu, GpuVendor
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
@@ -22,6 +23,7 @@ from nx_engine.contracts.distill import (
     WRITTEN_ANSWERS,
     AnswerChecks,
     BudgetChoice,
+    CategoryTeacher,
     Distillation,
     DistillError,
     DistilSpec,
@@ -30,17 +32,22 @@ from nx_engine.contracts.distill import (
     OrdinaryRun,
     PromptChoice,
     TeacherChoice,
+    load_distil_file,
 )
 from nx_engine.contracts.training import (
     Adapter,
     Checkpoints,
+    FieldProblem,
     Precision,
+    RunFileError,
     Settings,
     TargetKind,
     Validation,
+    field_problems,
 )
 from nx_engine.core.types import Id
 
+from .repair import FirstRun
 from .sets import PromptSet
 
 
@@ -50,12 +57,25 @@ class Choices(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class DistilTeacherLine(Choices):
+    """These categories get another teacher than everything else."""
+
+    categories: Annotated[
+        tuple[Annotated[str, Field(min_length=1, max_length=200)], ...],
+        Field(min_length=1, max_length=200),
+    ]
+    teacher_id: str
+
+
 class DistilChoices(Choices):
     """A teacher, a student, prompts and a budget are enough. The rest has defaults."""
 
     project_id: Id
     line_id: Id
     teacher_id: str
+    """It answers every prompt, except those of the categories in `teachers`."""
+    teachers: Annotated[tuple[DistilTeacherLine, ...], Field(max_length=20)] | None = None
+    """Teachers of single categories. None means one teacher for everything."""
     student_id: str
     prompt_set_id: Id
     budget: BudgetChoice
@@ -99,6 +119,13 @@ class DistilChoices(Choices):
     """The frozen dataset version for that. None takes the one of the prompts or of the expert
     rows, when it has such answers."""
 
+    test_general_skills: bool = True
+    """Also test after the training whether the student lost general skills that it had before."""
+    repairs_run_id: Id | None = None
+    """Win back general skills that this earlier distillation cost. The student goes on from the
+    version that came out of it, with the same adapter settings, and is compared with itself. So
+    the choices about the adapter and about an ordinary fine-tune are not used."""
+
     adapter: Adapter = Adapter()
     precision: Precision = Precision()
     settings: Settings = Settings()
@@ -122,13 +149,17 @@ SEVERAL_ANSWERS_TEMPERATURE = 0.7
 def build_spec(
     choices: DistilChoices,
     *,
-    teacher: ModelEntry,
+    teachers: Mapping[str, TeacherChoice],
+    teacher_name: str,
     student: ModelEntry,
     prompts: PromptSet,
     target: ComputeTarget,
     experts: DatasetVersion | None = None,
     ordinary: OrdinaryRun | None = None,
+    first: FirstRun | None = None,
 ) -> DistilSpec:
+    """`teachers` has the one of every ID in the choices. Raises `RunFileError` when two choices
+    do not go together."""
     if student.revision is None:
         raise DistillError(
             f"The catalogue has no fixed commit for {student.name}, so the run could not be "
@@ -137,21 +168,38 @@ def build_spec(
             next_step="Import the model again, or choose another student.",
         )
     use = min(choices.use_prompts or prompts.count, prompts.count)
-    return DistilSpec.build(
-        Distillation(
-            teacher=TeacherChoice(
-                id=teacher.id,
-                commit=None if teacher.kind is ModelKind.HOSTED else teacher.revision,
+    if first is not None:
+        choices = choices.model_copy(update=_as_a_repair(first))
+    try:
+        distillation = Distillation(
+            teacher=teachers[choices.teacher_id],
+            teachers=tuple(
+                CategoryTeacher(categories=line.categories, teacher=teachers[line.teacher_id])
+                for line in choices.teachers or ()
             ),
             prompts=PromptChoice(set_id=prompts.id, digest=prompts.digest, use=use),
             budget=choices.budget,
             longest_answer=choices.longest_answer,
             minimum_gap=choices.minimum_gap,
             ordinary=ordinary,
+            general_skills=choices.test_general_skills,
+            repairs=None if first is None else first.repair,
             **(_on_policy(choices) if choices.is_on_policy else _written_answers(choices, experts)),
-        ),
-        name=f"{choices.name}: {student.name} from {teacher.name}"[:200],
+        )
+    except ValidationError as error:
+        raise RunFileError(
+            [
+                FieldProblem(f"distillation.{found.field}".rstrip("."), found.problem)
+                for found in field_problems(error)
+            ]
+        ) from None
+    return DistilSpec.build(
+        distillation,
+        name=f"{choices.name}: {student.name} from {teacher_name}"[:200],
         base_model={"id": student.id, "commit": student.revision},
+        start_from=None
+        if first is None or first.start_from is None
+        else first.start_from.model_dump(mode="json"),
         adapter=choices.adapter.model_dump(mode="json"),
         precision=choices.precision.model_dump(mode="json"),
         settings=choices.settings.model_dump(mode="json"),
@@ -160,6 +208,15 @@ def build_spec(
         seed=choices.seed,
         target=_target(target),
     )
+
+
+def _as_a_repair(first: FirstRun) -> dict[str, Any]:
+    """What nobody can choose for a repair."""
+    return {
+        "adapter": load_distil_file(first.row.run_file).run.adapter,
+        "test_general_skills": True,
+        "longer_than_experts": None,
+    }
 
 
 def _written_answers(choices: DistilChoices, experts: DatasetVersion | None) -> dict[str, Any]:

@@ -24,6 +24,7 @@ import { AnswersPart } from './AnswersPart';
 import { placeOf, type Run } from './data';
 import { EstimateView } from './PlanView';
 import { ReportPart } from './ReportPart';
+import { TeachersOfRun } from './TeachersTable';
 import { TestPart } from './TestPart';
 import { TrainingPart } from './TrainingPart';
 import { promptsInWords, stepsOf } from './words';
@@ -60,6 +61,8 @@ export function RunScreen({ params }: ScreenProps) {
 function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
   const [open, setOpen] = useState<'file' | 'cancel' | null>(null);
   const scores = run.method === 'on_policy';
+  const repairs = run.repairs_run_id;
+  const several = run.teachers.length > 1;
   const tone = run.state === 'failed' ? 'bad' : run.state === 'paused' ? 'warn' : 'info';
   return (
     <div className="nx-stack">
@@ -75,11 +78,18 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
           </>
         }
       >
-        {scores
-          ? `${run.student_name} answers ${promptsInWords(run.prompts)}, and ${run.teacher_name} scores each word.`
-          : `${run.student_name} learns from ${run.teacher_name}, with ${promptsInWords(run.prompts)}.`}{' '}
+        {repairs !== null
+          ? `A tuned ${run.student_name} learns general skills from the model before any tuning, with ${promptsInWords(run.prompts)}.`
+          : scores
+            ? `${run.student_name} answers ${promptsInWords(run.prompts)}, and ${run.teacher_name} ${several ? 'score' : 'scores'} each word.`
+            : `${run.student_name} learns from ${run.teacher_name}, with ${promptsInWords(run.prompts)}.`}{' '}
         Started {formatDateTime(run.created_at)}.
       </PageHeader>
+      {repairs !== null && (
+        <p>
+          <Link to={`/distill/runs/${repairs}`}>Open the distillation that it repairs</Link>
+        </p>
+      )}
       {run.sample && (
         <SampleDataNotice>
           The models are made up. The result is no more than a test of the path.
@@ -97,6 +107,11 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
         </div>
         <Steps run={run} />
       </Card>
+      {several && (
+        <Card title="Teachers">
+          <TeachersOfRun teachers={run.teachers} />
+        </Card>
+      )}
       {run.step !== 'test' && <ReportPart run={run} onChanged={onChanged} />}
       {run.step !== 'test' &&
         (scores ? (
@@ -104,7 +119,7 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
         ) : (
           <AnswersPart run={run} onChanged={onChanged} />
         ))}
-      <TestPart run={run} onChanged={onChanged} />
+      {repairs === null && <TestPart run={run} onChanged={onChanged} />}
       <Card title="What was estimated before the start">
         <EstimateView estimate={run.estimate} scores={scores} />
       </Card>

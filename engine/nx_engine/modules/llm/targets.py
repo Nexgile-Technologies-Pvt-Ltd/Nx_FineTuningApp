@@ -113,6 +113,8 @@ class Targets:
         """Decide what runs the model. A connection that the user set up comes first, unless the
         caller names a server on this computer that runs it already."""
         model = self._catalogue.get_model(model_id)
+        if version_id is None and model.kind is ModelKind.TUNED:
+            version_id = model.id
         if version_id is not None:
             self._check_version(model, version_id)
             return Plan(
@@ -266,7 +268,7 @@ class Targets:
         except (RegistryError, AppError) as error:
             detail = getattr(error, "detail", str(error))
             raise ModelNotAvailableError(detail, error.next_step) from error
-        if version.base.model_id != model.id:
+        if model.id not in (version.base.model_id, version.id):
             raise RequestNotValidError(
                 f"This version was not built on {model.name}.",
                 "Name the base model of the version, because its licence decides.",

@@ -39,6 +39,7 @@ from .core.api import create_app
 from .core.disks import size_text
 from .core.errors import AppError
 from .core.modules import enabled_modules
+from .core.own_certificate import OwnCertificate
 from .core.server_log import leave_out_addresses, use_json
 from .core.settings import Settings
 
@@ -181,11 +182,9 @@ def _server(args: argparse.Namespace) -> int:
         if args.check:
             found = server.check(settings)
             for finding in found:
-                answer = (
-                    f"NO. {finding.problem} {finding.problem.next_step}"
-                    if finding.problem
-                    else "yes"
-                )
+                answer = f"yes, but note: {finding.warning}." if finding.warning else "yes"
+                if finding.problem:
+                    answer = f"NO. {finding.problem} {finding.problem.next_step}"
                 sys.stdout.write(f"{finding.what}: {answer}\n")
             return 1 if any(finding.problem for finding in found) else 0
         if args.migrate:
@@ -199,14 +198,18 @@ def _server(args: argparse.Namespace) -> int:
     except AppError as error:
         log.error("%s %s", error.detail, error.next_step)
         return 1
+    certificate = OwnCertificate(settings.server.tls_dir) if settings.server.tls_dir else None
     config = uvicorn.Config(
         app,
+        ssl_context_factory=(lambda *_: certificate.context) if certificate else None,
         host="0.0.0.0",  # noqa: S104 - a pod. Who may reach it is decided by the cluster and by the token
         port=settings.server.port,
         log_config=None,
         access_log=False,
         timeout_graceful_shutdown=20,
     )
+    if certificate:
+        certificate.keep_looking()
     _QuietServer(config).run()
     return 0
 

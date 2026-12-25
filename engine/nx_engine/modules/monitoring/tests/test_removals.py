@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Collection, Iterator
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from nx_engine.contracts.datasets import DatasetVersion, VersionInUseError, VersionState
+from nx_engine.contracts.distill import DistillError, ForgottenTexts
 from nx_engine.contracts.monitoring import AlertKind, RefreshState
 from nx_engine.contracts.registry import Health, VersionStatus
-from nx_engine.contracts.security import LOCAL_USER, DataKind, StillInUseError
+from nx_engine.contracts.security import LOCAL_USER, Actor, DataKind, StillInUseError
 from nx_engine.contracts.sources import Document
 from nx_engine.core.db import Database
+from nx_engine.fakes.distill import FakeDistill
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import (
     ARCHIVED_LINE_ID,
@@ -63,6 +67,35 @@ class NoCases:
         return 0
 
 
+class Teachers(FakeDistill):
+    """A distillation whose prompts and answers hold some of the texts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.texts = ForgottenTexts(prompts=0, answers=0)
+        self.needs_texts = False
+
+    def forget_texts(
+        self,
+        project_id: str,
+        document_ids: Collection[str],
+        name: re.Pattern[str] | None = None,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+    ) -> ForgottenTexts:
+        if self.needs_texts:
+            raise DistillError(
+                "The distillation “Sample” still works with these texts.",
+                code="distill.run_needs_texts",
+                status=409,
+                next_step="Wait for its end, or cancel it.",
+            )
+        super().forget_texts(project_id, document_ids, name, reason=reason, actor=actor)
+        gone, self.texts = self.texts, ForgottenTexts(prompts=0, answers=0)
+        return gone
+
+
 class Office:
     """Somebody who handles removals, with the made-up workspace of `estate.py`."""
 
@@ -75,6 +108,7 @@ class Office:
         self.clock = FakeClock()
         self.events: list[str] = []
         self.cases = NoCases()
+        self.distill: Teachers | None = Teachers()
         self.alerts = Alerts(
             session=self.database.session,
             read_session=self.database.read_session,
@@ -101,6 +135,7 @@ class Office:
                 as_the_app=nullcontext,
                 refreshes=NoRefresh(),  # type: ignore[arg-type]
                 test_cases=self.cases,  # type: ignore[arg-type]
+                distill=lambda: self.distill,
             ),
             self.alerts,
         )
@@ -506,6 +541,82 @@ def test_a_test_that_still_runs_is_waited_for(office: Office) -> None:
     assert office.later(minutes=11).about.state is S.DONE
 
 
+def test_an_error_of_the_database_is_in_the_log(
+    office: Office, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It has an empty `detail`, so it once looked like an error that explains itself."""
+
+    def broken(*args: object, **more: object) -> None:
+        raise OperationalError("Sample statement", {}, Exception("Sample: a syntax error"))
+
+    office.withdraw("letter")
+    office.tick()
+    monkeypatch.setattr(office.estate.evaluation, "delete_cases", broken)
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    now = office.tick()
+    assert now.about.waits_for == "The app had an error. The log has more."
+    assert "Sample: a syntax error" in caplog.text
+
+
+# Prompts for teachers, and their answers
+
+
+def test_prompts_and_answers_of_teachers_go_too(office: Office) -> None:
+    office.withdraw("letter")
+    office.tick(3)
+    assert office.distill is not None
+    office.distill.texts = ForgottenTexts(prompts=1, answers=1200)
+    office.distill.needs_texts = True
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    now = office.tick()
+    assert now.about.state is S.WORKING
+    assert now.about.waits_for == "The distillation “Sample” still works with these texts."
+    assert now.about.next_step == "Wait for its end, or cancel it."
+    assert len(office.open_alerts()) == 1
+    assert RemovalOutcome.DELETED not in {it.outcome for it in now.items}
+
+    office.distill.needs_texts = False
+    now = office.later(minutes=11)
+    assert now.about.state is S.DONE
+    [texts] = [it for it in now.items if it.item.kind is TouchedKind.PROMPTS]
+    assert texts.outcome is RemovalOutcome.CHANGED
+    assert texts.detail == "The text of 1 prompt and 1,200 answers was deleted."
+    assert {call[1:] for call in office.distill.forgotten} == {
+        ((office.estate.letter.id,), None),
+    }
+    assert now.report is not None
+    assert now.report.is_clean
+
+
+def test_the_texts_of_a_teacher_are_counted_over_several_rounds(office: Office) -> None:
+    datasets = office.estate.datasets
+    office.withdraw("letter")
+    office.tick(3)
+    assert office.distill is not None
+    office.distill.texts = ForgottenTexts(prompts=2, answers=4)
+    as_it_was = datasets.delete_version
+
+    def refuses(version_id: str, *, although_in_use: bool = False) -> None:
+        raise VersionInUseError("It is used by a sample.", next_step="Wait.")
+
+    datasets.delete_version = refuses  # type: ignore[method-assign]
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    assert office.tick().has_rest
+    datasets.delete_version = as_it_was  # type: ignore[method-assign]
+    office.distill.texts = ForgottenTexts(prompts=1, answers=0)
+    now = office.later(minutes=11)
+    [texts] = [it for it in now.items if it.item.kind is TouchedKind.PROMPTS]
+    assert texts.detail == "The text of 3 prompts and 4 answers was deleted."
+
+
+def test_an_app_without_distillation_can_remove(office: Office) -> None:
+    office.distill = None
+    office.withdraw("letter")
+    office.tick(3)
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    assert office.tick().about.state is S.DONE
+
+
 # A legal hold
 
 
@@ -609,6 +720,9 @@ def test_a_name_that_is_nowhere_ends_at_once(office: Office) -> None:
     assert now.end_reason == "The app found these names nowhere in the project."
     assert now.report is not None
     assert now.report.is_clean
+    [stay] = now.report.stays
+    assert stay.what == "Prompts and answers of distillations"
+    assert "were not searched for the name" in stay.why
 
 
 def test_new_documents_with_the_name_are_asked_about(office: Office) -> None:

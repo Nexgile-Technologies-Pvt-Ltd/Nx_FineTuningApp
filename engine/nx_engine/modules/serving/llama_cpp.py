@@ -81,14 +81,16 @@ class LlamaCpp:
         if made is None:
             with weights() as source:
                 made = self._converter.model(source, precision, is_cancelled=is_cancelled)
-        return LoadedModel(made.path, made.size_bytes, made.reads)
+        return LoadedModel(
+            made.path, made.size_bytes, made.reads, sha256=made.sha256, made_with=made.converter
+        )
 
     def prepare_adapter(
         self, source: AdapterSource, base: Weights, is_cancelled: IsCancelled
     ) -> LoadedAdapter:
         with base() as model:
             made = self._converter.adapter(source, model, is_cancelled=is_cancelled)
-        return LoadedAdapter(source.digest, made.path, made.size_bytes)
+        return LoadedAdapter(source.digest, made.path, made.size_bytes, sha256=made.sha256)
 
     def let_go(self, model: LoadedModel) -> None:
         """Nothing to do. Making a GGUF file takes minutes, so it stays for the next time."""

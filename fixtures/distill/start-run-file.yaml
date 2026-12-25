@@ -66,3 +66,4 @@ distillation:
     judge_id: null
     longer_than_experts: 3.0
   ordinary: null
+  general_skills: true

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -152,6 +153,17 @@ def test_a_changed_file_is_not_loaded(world: World, monkeypatch: pytest.MonkeyPa
     file.write_bytes(file.read_bytes() + b" and more")
     with pytest.raises(StartFailedError, match="missing or was changed"):
         world.ready(world.controller.start(ModelRef.base(BASE), CHAT))
+
+
+def test_a_changed_adapter_with_its_old_date_is_written_again(world: World) -> None:
+    ref = version(world, "first")
+    world.controller.stop(world.ready(world.controller.start(ref, CHAT)).id)
+    (file,) = (world.folder / "vllm").glob("adapter-*/files/adapter_model.safetensors")
+    right, state = file.read_bytes(), file.stat()
+    file.write_bytes(right[:-1] + b"?")
+    os.utime(file, ns=(state.st_atime_ns, state.st_mtime_ns))
+    world.ready(world.controller.start(ref, CHAT))
+    assert file.read_bytes() == right
 
 
 # --- what vLLM is told ---

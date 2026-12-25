@@ -74,6 +74,7 @@ function Version({ loaded }: { loaded: VersionDetail }) {
   const firstOpen = useFirstOpenPath();
   const chat = firstOpen('/serving/chat');
   const publish = firstOpen('/publishing/versions/:id');
+  const builds = firstOpen('/serving/builds/:versionId');
   const release = version.decisions.find((it) => it.is_valid);
   const evidence = useRequest((signal) => loadEvidence(version.id, signal), [version.id]);
 
@@ -158,6 +159,9 @@ function Version({ loaded }: { loaded: VersionDetail }) {
                 )}
                 {chat && version.status !== 'retired' && (
                   <Link to={`${chat}?version=${version.id}`}>Chat with this version</Link>
+                )}
+                {builds && version.status !== 'retired' && (
+                  <Link to={`/serving/builds/${version.id}`}>Smaller builds</Link>
                 )}
                 <Button busy={checking} onClick={checkFiles}>
                   Check the files
@@ -481,7 +485,9 @@ function MadeOf({ version }: { version: VersionDetail }) {
                   label: 'Made from',
                   value: (
                     <Link to={`/registry/versions/${version.parent_version_id}`}>
-                      An earlier version
+                      {version.origin === 'build'
+                        ? 'The version before the build'
+                        : 'An earlier version'}
                     </Link>
                   ),
                 },
@@ -497,7 +503,7 @@ function MadeOf({ version }: { version: VersionDetail }) {
       />
       {settings.length > 0 && (
         <details>
-          <summary>Settings of the run</summary>
+          <summary>Settings of the {version.origin === 'build' ? 'build' : 'run'}</summary>
           <KeyValueList
             items={settings.map(([label, value]) => ({
               label: label.replaceAll('_', ' '),

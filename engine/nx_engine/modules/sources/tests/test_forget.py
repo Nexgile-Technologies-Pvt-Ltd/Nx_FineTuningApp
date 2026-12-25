@@ -23,6 +23,7 @@ from nx_engine.fakes.registry import FakeGates
 from nx_engine.modules.sources.connect import KINDS, secret_name
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.models import Base
+from nx_engine.modules.sources.ports import USE_READING
 from nx_engine.modules.sources.reading import Reading
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Every, Schedule
@@ -142,6 +143,10 @@ def test_deleting_a_project_deletes_all_of_it_and_nothing_else(
     world.work()
     world.security.secrets.put(secret_name(source_id, "none"), "x")
 
+    def readings() -> set[str]:
+        return {name.split("/")[0] for kind, name in world.artifacts.uses if kind == USE_READING}
+
+    assert readings() == {"project-1", "project-2"}, "each keeps the text that both share"
     part = world.service.of_a_project
     assert isinstance(part, ProjectParticipant)
     assert {h.kind: h.count for h in part.project_holdings("project-1")} == {
@@ -154,6 +159,7 @@ def test_deleting_a_project_deletes_all_of_it_and_nothing_else(
     part.delete_project("project-1")
 
     assert part.project_holdings("project-1") == []
+    assert readings() == {"project-2"}
     assert (mine / "own.txt").read_text() == "only here", "the files at the source stay"
     assert world.service.get_text(documents(world, "project-2")["same.txt"].id).text
     assert world.artifacts.unused() == set()

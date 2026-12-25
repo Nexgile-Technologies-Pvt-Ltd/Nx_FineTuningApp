@@ -23,6 +23,7 @@ import { useLiveReload } from '../../app/live';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { type AnswersView, type Run, type Scoring, useRefresh } from './data';
 import { followsChart } from './follows';
+import { partInWords } from './words';
 import { WhatNow } from './WhatNow';
 
 export function TrainingPart({ run, onChanged }: { run: Run; onChanged: () => void }) {
@@ -96,8 +97,84 @@ function Details({ run, scoring }: { run: Run; scoring: Scoring }) {
           loop. The training stops by itself when it is more than half of them.
         </p>
       )}
+      {scoring.teachers.length > 1 && <OneAfterTheOther teachers={scoring.teachers} />}
       {time && <GpuTime run={run} time={time} />}
     </>
+  );
+}
+
+type ScoringTeacher = Scoring['teachers'][number];
+
+/** Several teachers never need the memory at the same time, because each has its own stage. */
+function OneAfterTheOther({ teachers }: { teachers: readonly ScoringTeacher[] }) {
+  const versions = useFirstOpenPath()('/datasets/versions/:id') !== null;
+  const columns: Column<ScoringTeacher>[] = [
+    {
+      id: 'name',
+      header: 'Teacher',
+      minWidth: 11,
+      grow: 2,
+      cell: (it) => (
+        <>
+          <strong>{it.name}</strong>
+          <div className="nx-hint">For {partInWords(it)}</div>
+        </>
+      ),
+    },
+    {
+      id: 'questions',
+      header: 'Questions',
+      align: 'end',
+      minWidth: 6,
+      cell: (it) => formatNumber(it.questions),
+    },
+    {
+      id: 'steps',
+      header: 'Steps',
+      minWidth: 7,
+      cell: (it) =>
+        it.first_step === null || it.last_step === null
+          ? 'not yet'
+          : `${formatNumber(it.first_step)} to ${formatNumber(it.last_step)}`,
+    },
+    {
+      id: 'same',
+      header: 'Same next word at its last step',
+      align: 'end',
+      minWidth: 8,
+      cell: (it) => (it.same === null ? 'no data' : formatShare(it.same)),
+    },
+    {
+      id: 'time',
+      header: 'Time it scored',
+      align: 'end',
+      minWidth: 6,
+      cell: (it) => (it.seconds === null ? 'no data' : formatDuration(it.seconds)),
+    },
+  ];
+  if (versions)
+    columns.push({
+      id: 'dataset',
+      header: 'Dataset',
+      minWidth: 7,
+      cell: (it) =>
+        it.dataset_version_id && (
+          <Link
+            to={`/datasets/versions/${it.dataset_version_id}`}
+            aria-label={`Open the questions for ${it.name}`}
+          >
+            Open the questions
+          </Link>
+        ),
+    });
+  return (
+    <DataTable
+      label="Teachers, one after the other"
+      layout="fit"
+      columns={columns}
+      rows={teachers}
+      rowId={(it) => it.name}
+    />
   );
 }
 
@@ -116,7 +193,7 @@ function GpuTime({ run, time }: { run: Run; time: Time }) {
   const rows: TimeRow[] = [
     {
       id: 'teacher',
-      who: `Teacher, ${run.teacher_name}`,
+      who: `${run.teachers.length > 1 ? 'Teachers' : 'Teacher'}, ${run.teacher_name}`,
       what: 'Reads the answers and scores each word',
       seconds: time.teacher_seconds,
     },
@@ -172,7 +249,9 @@ function GpuTime({ run, time }: { run: Run; time: Time }) {
       />
       <p className="nx-hint">
         {onGpu
-          ? 'Both stay in the memory of the GPU all the time. This says who worked.'
+          ? run.teachers.length > 1
+            ? 'One teacher at a time is in the memory of the GPU, together with the student. This says who worked.'
+            : 'Both stay in the memory of the GPU all the time. This says who worked.'
           : 'This training runs on the processor, without a GPU.'}
       </p>
     </>

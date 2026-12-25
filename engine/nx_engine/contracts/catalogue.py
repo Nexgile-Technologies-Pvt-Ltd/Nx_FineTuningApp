@@ -411,7 +411,8 @@ class Catalogue(Protocol):
         ...
 
     def list_models(self, *, project_id: str | None = None) -> Sequence[ModelEntry]:
-        """Return every entry that the rules of this project do not block, sorted by ID."""
+        """Return every entry that the rules of this project do not block, sorted by ID. The versions
+        of the model registry are not among them: `get_model` knows each by its ID."""
         ...
 
     def licence_check(
@@ -422,6 +423,7 @@ class Catalogue(Protocol):
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        route_id: str | None = None,
         only_look: bool = False,
     ) -> LicenceDecision:
         """Say whether this model may be used for this purpose. Never raises for an unknown model.
@@ -431,6 +433,10 @@ class Catalogue(Protocol):
         The one exception is a route: a call without any of the three counts as an answer for
         users, and goes on under the terms from before a change until somebody decides (CAT-6).
         Whoever starts something new passes the project, or it can get an old answer.
+
+        `router` passes the ID of its entry for the model as `route_id`. Then only an entry that
+        was there when the change was found keeps the old terms, and a new one gets those of
+        today. Without it, one old entry speaks for every other one of the same model.
 
         A newer list of models never stops what is there: a version that was registered before
         the change and a job that already asked keep their old terms, with a warning. A new use,

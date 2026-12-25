@@ -1,5 +1,5 @@
 title = "Datasets"
 owner = "dev24"
-enabled = false
+enabled = true
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry", "evaluation", "compute"]
+depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry", "evaluation", "compute", "traces"]

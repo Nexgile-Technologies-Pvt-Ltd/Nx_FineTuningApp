@@ -38,6 +38,7 @@ from nx_engine.modules.sources.work import Report, ShouldStop, Task, Works
 class _Artifacts:
     """The file store of the core, as this module needs it."""
 
+    working_for = staticmethod(artifacts.working_for)
     put = staticmethod(artifacts.put)
     open = staticmethod(artifacts.open)
     use = staticmethod(artifacts.use)
@@ -179,12 +180,25 @@ def begin_work(job_id: str, kind: str, payload: Mapping[str, Any]) -> bool:
     # One sync of a source at a time, and one reading in all, because it needs much memory.
     reads = kind in {JOB_READ, JOB_COMPARE}
     lane = JOB_READ if reads else f"{kind}/{payload['source_id']}"
-    return here.works.begin(job_id, lane, _explained(here.tasks[kind]), payload)
+    task = _in_project(jobs.get(job_id).project_id, _explained(here.tasks[kind]))
+    return here.works.begin(job_id, lane, task, payload)
 
 
 def stop_work(job_id: str) -> None:
     if _open is not None:
         _open.works.stop(job_id)
+
+
+def _in_project(project_id: str | None, task: Task) -> Task:
+    """A thread does not know the project of its job, and its files would be for everybody."""
+
+    def run(
+        payload: Mapping[str, Any], report: Report, should_stop: ShouldStop
+    ) -> Mapping[str, Any]:
+        with artifacts.working_for(project_id):
+            return task(payload, report, should_stop)
+
+    return run
 
 
 def _explained(task: Task) -> Task:

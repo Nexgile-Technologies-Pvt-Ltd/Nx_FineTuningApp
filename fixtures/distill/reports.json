@@ -154,7 +154,8 @@
           }
         },
         "loss": "ordinary_better",
-        "behind": 24.0
+        "behind": 24.0,
+        "teacher_name": null
       },
       {
         "name": "Motor",
@@ -185,10 +186,12 @@
           }
         },
         "loss": "better",
-        "behind": -8.0
+        "behind": -8.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "student_worse": {
     "is_final": true,
@@ -345,7 +348,8 @@
           }
         },
         "loss": "worse_than_before",
-        "behind": 70.0
+        "behind": 70.0,
+        "teacher_name": null
       },
       {
         "name": "Travel",
@@ -376,10 +380,12 @@
           }
         },
         "loss": "worse_than_before",
-        "behind": 40.0
+        "behind": 40.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "ordinary_better": {
     "is_final": true,
@@ -536,7 +542,8 @@
           }
         },
         "loss": "ordinary_better",
-        "behind": 18.0
+        "behind": 18.0,
+        "teacher_name": null
       },
       {
         "name": "Travel",
@@ -567,10 +574,12 @@
           }
         },
         "loss": "ordinary_better",
-        "behind": 8.0
+        "behind": 8.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "not_better": {
     "is_final": true,
@@ -727,7 +736,8 @@
           }
         },
         "loss": "behind_teacher",
-        "behind": 50.0
+        "behind": 50.0,
+        "teacher_name": null
       },
       {
         "name": "Travel",
@@ -758,10 +768,12 @@
           }
         },
         "loss": "behind_teacher",
-        "behind": 30.0
+        "behind": 30.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "ordinary_as_good": {
     "is_final": true,
@@ -918,7 +930,8 @@
           }
         },
         "loss": "behind_teacher",
-        "behind": 24.0
+        "behind": 24.0,
+        "teacher_name": null
       },
       {
         "name": "Motor",
@@ -949,10 +962,12 @@
           }
         },
         "loss": "better",
-        "behind": 0.0
+        "behind": 0.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "better_than_teacher": {
     "is_final": true,
@@ -1109,7 +1124,8 @@
           }
         },
         "loss": "better",
-        "behind": -2.0
+        "behind": -2.0,
+        "teacher_name": null
       },
       {
         "name": "Motor",
@@ -1140,10 +1156,12 @@
           }
         },
         "loss": "better",
-        "behind": -8.0
+        "behind": -8.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "better": {
     "is_final": true,
@@ -1296,7 +1314,8 @@
           }
         },
         "loss": "ordinary_better",
-        "behind": 8.0
+        "behind": 8.0,
+        "teacher_name": null
       },
       {
         "name": "Motor",
@@ -1327,10 +1346,12 @@
           }
         },
         "loss": "better",
-        "behind": -32.0
+        "behind": -32.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "incomplete": {
     "is_final": true,
@@ -1487,7 +1508,8 @@
           }
         },
         "loss": "ordinary_better",
-        "behind": 24.0
+        "behind": 24.0,
+        "teacher_name": null
       },
       {
         "name": "Motor",
@@ -1518,10 +1540,12 @@
           }
         },
         "loss": "better",
-        "behind": -8.0
+        "behind": -8.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   },
   "under_way": {
     "is_final": false,
@@ -1663,7 +1687,8 @@
           }
         },
         "loss": "behind_teacher",
-        "behind": 24.0
+        "behind": 24.0,
+        "teacher_name": null
       },
       {
         "name": "Motor",
@@ -1688,9 +1713,11 @@
           }
         },
         "loss": "better",
-        "behind": -8.0
+        "behind": -8.0,
+        "teacher_name": null
       }
     ],
-    "notes": []
+    "notes": [],
+    "general": null
   }
 }

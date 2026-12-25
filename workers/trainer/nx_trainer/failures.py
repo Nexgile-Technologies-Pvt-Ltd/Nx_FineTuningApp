@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import re
 
 from nx_engine.contracts.training import Settings, Stage
 
@@ -69,3 +70,28 @@ def is_disk_full(error: BaseException) -> bool:
             return True
         seen = seen.__cause__ or seen.__context__
     return False
+
+
+_ADDRESS = re.compile(r"https?://\S+?(?=:? |$)")
+
+HUB_FILE = "a file of the Hugging Face Hub"
+"""When the library does not say which one."""
+
+
+def wanted_file(error: BaseException) -> str | None:
+    """The address that a library tried to download, although a worker never downloads anything.
+
+    With `HF_HUB_OFFLINE=1`, `huggingface_hub` 2.8.0 names the address only in the cause of its
+    error (`OfflineModeIsEnabled: Cannot reach <address>: offline mode is enabled.`), and
+    `transformers` 5.27.1 does not name it at all (`LocalEntryNotFoundError`).
+    """
+    seen: BaseException | None = error
+    from_the_hub = False
+    while seen is not None:
+        name = type(seen).__name__
+        if name == "OfflineModeIsEnabled":
+            found = _ADDRESS.search(str(seen))
+            return found[0] if found else str(seen)
+        from_the_hub = from_the_hub or name == "LocalEntryNotFoundError"
+        seen = seen.__cause__ or seen.__context__
+    return HUB_FILE if from_the_hub else None

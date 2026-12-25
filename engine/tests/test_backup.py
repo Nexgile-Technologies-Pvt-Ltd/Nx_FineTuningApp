@@ -235,6 +235,8 @@ def test_a_restore_brings_everything_back(
         # These are the ones that a restore changes, the backup that was still running, and what goes on meanwhile.
         for name in ("core_server", "core_jobs", "core_events", "projects_message_heard"):
             del before[name], after[name]
+        # The old server goes on sending its messages, and notes each attempt.
+        assert after.pop("projects_deliveries")[0] == before.pop("projects_deliveries")[0]
         assert after == before
         assert report.rows_by_part["registry"] == sum(
             rows for name, (rows, _) in before.items() if name.startswith("registry_")

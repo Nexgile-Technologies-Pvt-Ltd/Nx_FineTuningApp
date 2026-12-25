@@ -57,6 +57,7 @@ _REASONS = {
     "prompt_limit": "The same question has enough pairs already",
     "copy": "Another row asks and answers the same",
     "contradicts": "A person decided that another answer is right",
+    "for_testing": "It asks nearly the same as a conversation that is for testing",
 }
 _NAME = 200
 

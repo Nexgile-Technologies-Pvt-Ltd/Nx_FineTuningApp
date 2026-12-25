@@ -122,6 +122,7 @@ const model: Model = {
   upstream_model: 'sample-large',
   has_key: true,
   pause: null,
+  warnings: [],
 };
 
 it('shows the time that the gateway adds apart from the time of the model', async () => {
@@ -258,6 +259,18 @@ it('says in words why a model gets no requests', async () => {
   screen.getByText('Not known');
 });
 
+it('shows what to know about the terms beside a model that goes on', async () => {
+  const warning = 'Sample: The terms changed on 2026-12-01. This was there before, so it goes on.';
+  const ready = { ...model, target: { ...model.target, ready: true }, warnings: [warning] };
+  playEngine({ 'GET /targets': () => [200, [ready]] });
+  open(ModelsScreen);
+  await screen.findByText('Look at its terms');
+  screen.getByText('Ready');
+  screen.getByText(warning);
+  const link = screen.getByRole('link', { name: /in the catalogue/ });
+  expect(link.getAttribute('href')).toBe('/catalogue/models/sample-large');
+});
+
 it('says that a model is paused, why, and when it is tried again', async () => {
   const pause = {
     target_id: 't1',
@@ -293,6 +306,35 @@ it('keeps the stored key of a service when the field stays empty', async () => {
     const sent = request.mock.calls.find(([call]) => call.method === 'PUT')?.[0].body;
     expect(JSON.parse(sent ?? '{}')).toMatchObject({ name: 'Sample: New name', api_key: null });
   });
+});
+
+it('leads to the decision before requests go to another model or address', async () => {
+  const wait: Answer = [
+    409,
+    { code: 'registry.gate_open', detail: 'Sample: Ask first.', next_step: 'Decide.' },
+  ];
+  playEngine({
+    'GET /targets': () => [200, [model]],
+    'PUT /targets/t1': () => wait,
+    'GET /gateway': () => [200, running],
+    'GET /agents': () => [200, [agent]],
+    'GET /choices': () => [200, [choice]],
+    'GET /policy': () => [200, { active: { version: { policy } } }],
+    'PUT /agents/a1': () => wait,
+  });
+  open(ModelsScreen);
+  fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+  const link = await screen.findByRole('link', { name: 'Open “Decisions”' });
+  expect(link.getAttribute('href')).toBe('/registry/gates');
+  expect(screen.getByLabelText('Address of the service')).toBeTruthy();
+  cleanup();
+
+  open(AgentsScreen);
+  fireEvent.click(await screen.findByText('Sample: Claims agent'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+  await screen.findByRole('link', { name: 'Open “Decisions”' });
+  screen.getByText(/Sample: Ask first\./);
 });
 
 it('shows the reason and the next step when the engine refuses', async () => {

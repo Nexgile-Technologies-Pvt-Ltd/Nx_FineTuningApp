@@ -4,4 +4,4 @@ owner = "dev177"
 # `uv run nx dev --enable monitoring` starts it on your computer only.
 enabled = true
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "evaluation", "registry", "training", "datasets", "curation", "sources", "catalogue", "llm"]
+depends_on = ["projects", "security", "evaluation", "registry", "training", "datasets", "curation", "sources", "catalogue", "llm", "distill"]

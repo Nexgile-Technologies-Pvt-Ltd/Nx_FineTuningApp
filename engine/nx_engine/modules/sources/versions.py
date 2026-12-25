@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from nx_engine.modules.sources.intake import Content
-from nx_engine.modules.sources.models import DocumentRow, VersionRow
+from nx_engine.modules.sources.models import DocumentRow, ReadingRow, VersionRow
 from nx_engine.modules.sources.ports import USE_VERSION, Ports
 
 
@@ -72,6 +72,12 @@ def use_version(row: DocumentRow, version: VersionRow) -> None:
     row.page_count = version.page_count
     row.confidence = version.confidence
     row.corrected = version.corrected
+
+
+def reading_in(project_id: str, reading: ReadingRow) -> str:
+    """The name under which a project keeps the files of a reading. Projects with the same
+    document share the reading, and each of them can be deleted."""
+    return f"{project_id}/{reading.digest}/{reading.settings_key}"
 
 
 def keep_file(ports: Ports, version: VersionRow) -> None:

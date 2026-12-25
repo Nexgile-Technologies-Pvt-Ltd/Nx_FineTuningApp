@@ -297,7 +297,11 @@ function RoundForm(props: {
           />
         ))}
       </fieldset>
-      <p>The app takes rows that nobody has reviewed, and gives each one to several experts.</p>
+      <p>
+        The app gives each row to several experts. It takes rows that nobody has reviewed. When too
+        few of them are left, it takes reviewed rows too, and the new decision replaces the old one.
+        Rows that experts have judged with this rubric do not come again.
+      </p>
       {dropped > 0 && (
         <Notice tone="warn">
           {plural(dropped, 'answer is', 'answers are')} still missing from the last round of these
@@ -400,7 +404,7 @@ function Categories(props: {
                 <Agreement it={it} />
                 {it.earlier.length > 0 && (
                   <div className="nx-hint">
-                    Before:{' '}
+                    With earlier rubrics:{' '}
                     {it.earlier
                       .map((one) => (one.alpha === null ? '–' : alphaOf(one.alpha)))
                       .join(', ')}
@@ -539,8 +543,8 @@ function Explained({ plan }: { plan: SharedPlan }) {
         </p>
         <p>
           It counts rows that all of their experts have judged, and only if a row is good as it is
-          written. A version can be frozen when each category here has at least{' '}
-          {alphaOf(plan.minimum)}.
+          written. All rounds with the same rubric count together. A version can be frozen when each
+          category here has at least {alphaOf(plan.minimum)}.
         </p>
       </div>
     </details>

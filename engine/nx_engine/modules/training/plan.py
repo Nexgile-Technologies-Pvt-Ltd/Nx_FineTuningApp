@@ -32,6 +32,8 @@ from nx_engine.contracts.compute import (
     Estimate,
     Gpu,
     GpuVendor,
+    PackKind,
+    PackState,
 )
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
@@ -44,7 +46,7 @@ from nx_engine.contracts.datasets import (
     Split,
     VersionState,
 )
-from nx_engine.contracts.fit import Fit, RunKind
+from nx_engine.contracts.fit import Fit, RunKind, StartDecision
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
     ON_A_SERVER,
@@ -58,6 +60,8 @@ from nx_engine.contracts.training import (
     dump_run_file,
     tuning_name,
 )
+from nx_engine.core import licence
+from nx_engine.core.errors import AppError
 from nx_engine.core.types import BigInt
 
 from .apple import DPO, MLX_ADAPTER, REINFORCEMENT, check_mac, is_apple, mlx_problem
@@ -301,6 +305,7 @@ class Planner:
         lanes = lanes_of(target)
         started = [plans[n] for n in ready]
         may_start = self._fit.may_start(choices.line_id, RunKind.TUNE)
+        blocked = self._blocked(may_start, target)
         warnings = list(may_start.notes)
         warnings += [text for version in versions if (text := validation_warning(version))]
         if len({plan.model_id for plan in started}) > 1:
@@ -328,14 +333,8 @@ class Planner:
         )
         return LaunchPlan(
             candidates=plans,
-            can_start=bool(ready) and may_start.allowed,
-            blocked=None
-            if may_start.allowed
-            else PlanProblem(
-                code=f"fit.{may_start.code}",
-                detail=may_start.reason,
-                next_step=may_start.next_step,
-            ),
+            can_start=bool(ready) and blocked is None,
+            blocked=blocked,
             target_name=target.name,
             at_the_same_time=min(lanes, max(1, len(ready))),
             low_seconds=low,
@@ -348,6 +347,32 @@ class Planner:
             validation_rows=sum(v.rows_by_split.get(Split.VALIDATION, 0) for v in versions),
             warnings=warnings,
             sample=any(version.sample_data for version in versions),
+        )
+
+    def _blocked(self, may_start: StartDecision, target: ComputeTarget) -> PlanProblem | None:
+        """What stops every candidate: the fit check of the line, the licence of a team server,
+        or the add-on pack of this computer. The start asks again, because the plan can be old."""
+        if not may_start.allowed:
+            return PlanProblem(
+                code=f"fit.{may_start.code}",
+                detail=may_start.reason,
+                next_step=may_start.next_step,
+            )
+        try:
+            licence.need()
+        except AppError as error:  # LicenceEndedError, LicenceNotValidError or ClockError
+            return PlanProblem(code=error.code, detail=error.detail, next_step=error.next_step)
+        if target.id != LOCAL_TARGET_ID:
+            return None  # A server and the cluster bring their own pack.
+        kind = PackKind.TRAINER_MLX if is_apple(target) else PackKind.TRAINER
+        pack = next((one for one in self._compute.packs() if one.kind is kind), None)
+        # While a newer version is installed, the one that is there still trains.
+        if pack is None or (pack.installed_versions and pack.state is not PackState.DAMAGED):
+            return None
+        return PlanProblem(
+            code="compute.pack_missing",
+            detail=pack.reason or f"The add-on pack “{pack.name}” is not installed.",
+            next_step=pack.next_step or "Open Compute, choose Add-on packs and install it.",
         )
 
     def _advice(

@@ -20,13 +20,18 @@ import pytest
 from nx_engine.contracts.cost import GroupBy
 from nx_engine.contracts.evaluation import GateStatus, Subject
 from nx_engine.contracts.router import DecisionFilter, GatewayState, Result, Verdict
-from nx_engine.contracts.serving import RequestOutcome
+from nx_engine.contracts.serving import (
+    ENDPOINT_CHANGED_TOPIC,
+    ROUTE_CHANGED_TOPIC,
+    RequestOutcome,
+)
 from nx_engine.contracts.traces import CaptureRule, ConsentSign, LeftOut
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
+from nx_engine.modules.router import link as link_module
 from nx_engine.modules.router.agents import AgentValues, KeyValues
 from nx_engine.modules.router.copies import capture_of
 from nx_engine.modules.router.link import ModelGaveNoAnswerError, NoGatewayError
@@ -246,6 +251,35 @@ def test_the_gateway_goes_on_while_the_engine_restarts(
 
     world.router.stop()
     assert not psutil.pid_exists(before)
+
+
+def test_a_switch_in_serving_reaches_the_gateway_at_once(
+    world: World, gateway_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version that somebody has just taken back must not answer until the next look."""
+    monkeypatch.setattr(link_module, "REFRESH_SECONDS", 60.0)
+    target = world.add_model("http://127.0.0.1:9/v1")
+    world.add_agent(target)
+    world.router.start()
+    running(world)
+    link = world.router._link
+    assert link is not None
+    until(lambda: link._sent)
+    before = link.raw_status()["settings_revision"]
+    # Nobody has told the router about this change of another module.
+    row = world.router.targets.row(target)
+    assert row is not None
+    with world.database.session() as session:
+        session.merge(row).name = "Sample: another name"
+    time.sleep(0.3)
+    assert link.raw_status()["settings_revision"] == before
+    began = time.monotonic()
+    for topic in (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC):
+        world.listeners[topic]([])
+    until(lambda: link.raw_status()["settings_revision"] > before)
+    assert time.monotonic() - began < 5
+    world.router.stop()
+    assert world.listeners == {}
 
 
 def test_a_gateway_that_crashes_is_started_again(

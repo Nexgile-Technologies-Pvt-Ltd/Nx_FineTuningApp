@@ -31,7 +31,7 @@ from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.projects import Projects, ProjectsError
-from nx_engine.contracts.registry import Registry, RegistryError
+from nx_engine.contracts.registry import Registry, RegistryError, TeacherRef
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import LOCAL_USER, AuditCategory, Security
 from nx_engine.contracts.training import Training
@@ -306,6 +306,7 @@ class CatalogueService:
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        route_id: str | None = None,
         only_look: bool = False,
     ) -> LicenceDecision:
         purpose = Purpose(purpose)
@@ -318,7 +319,9 @@ class CatalogueService:
         decision = self._check(model, purpose, project_id, line_id, permit)
         if not decision.allowed and purpose not in SHAPES_TRAINING_DATA:
             is_route = project_id is None and line_id is None and job_id is None
-            decision = self._go_on(decision, project_id, line_id, permit, is_route=is_route)
+            decision = self._go_on(
+                decision, project_id, line_id, permit, is_route=is_route, route_id=route_id
+            )
         if decision.allowed:
             self._remember(model, purpose, project_id, line_id, None if permit else job_id)
         return decision
@@ -356,6 +359,7 @@ class CatalogueService:
         permit: Permit | None,
         *,
         is_route: bool,
+        route_id: str | None,
     ) -> LicenceDecision:
         """A newer list never stops what was there before it. So a version of our own keeps the
         terms that its base model had when the version was made, a job those that it started
@@ -375,7 +379,7 @@ class CatalogueService:
             base = self._base_of(entry.id) or entry
             change = self.updates.kept_since(base.id, since) if since else None
             if change is None and is_route:
-                change = self.updates.kept_for_route(base.id)
+                change = self.updates.kept_for_route(base.id, route_id)
             older.append(entry if change is None else put(entry, change.before))
             found = found or change
         if found is None:
@@ -719,7 +723,48 @@ class CatalogueService:
         self, chain: Sequence[ModelEntry], purpose: Purpose, situation: Situation
     ) -> LicenceDecision:
         bases = {entry.id: base.id for entry in chain if (base := self._base_of(entry.id))}
-        return decide(chain, purpose, replace(situation, terms_from=bases))
+        decision = decide(chain, purpose, replace(situation, terms_from=bases))
+        if decision.allowed and purpose in SHAPES_TRAINING_DATA:
+            return self._with_its_data(decision, chain, purpose, situation)
+        return decision
+
+    def _with_its_data(
+        self,
+        decision: LicenceDecision,
+        chain: Sequence[ModelEntry],
+        purpose: Purpose,
+        situation: Situation,
+    ) -> LicenceDecision:
+        """What a version of our own learned from other models goes on to its students, so each of
+        those models needs the permission too, and an approval of one of them counts here."""
+        for entry in chain:
+            for teacher in self._teachers_of(entry):
+                its = self._chain(teacher.model_id)
+                found = (
+                    self._refuse_unknown(teacher.model_id, purpose)
+                    if its is None
+                    else self._decide(its, purpose, situation)
+                )
+                if not found.allowed:
+                    return replace(
+                        found,
+                        model_id=chain[0].id,
+                        reason=f"{entry.name} learned from {teacher.name}, and what it learned goes "
+                        f"on to its students. {found.reason}",
+                    )
+                if decision.approval_id is None and found.approval_id is not None:
+                    decision = replace(
+                        decision,
+                        approval_id=found.approval_id,
+                        approved_by=found.approved_by,
+                        approval_ends_on=found.approval_ends_on,
+                    )
+        return decision
+
+    def _teachers_of(self, entry: ModelEntry) -> Sequence[TeacherRef]:
+        if self._versions is None or entry.kind is not ModelKind.TUNED:
+            return ()
+        return self._versions.get(entry.id).teachers
 
     def _base_of(self, version_id: str) -> ModelEntry | None:
         """The base model of a version of our own. None for every other model."""

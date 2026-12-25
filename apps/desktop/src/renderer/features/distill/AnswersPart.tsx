@@ -20,12 +20,13 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { Chart, downloadFile } from '@nexgile/ui/charts';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import { useLiveReload } from '../../app/live';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { AnswersTable } from './AnswersTable';
+import { Contradictions } from './Contradictions';
 import { type AnswersView, big, type LostPrompt, type Run, useAction, type Why } from './data';
 import { lengthsChart } from './lengths';
 import { promptsInWords, WHY } from './words';
@@ -44,7 +45,7 @@ export function AnswersPart({ run, onChanged }: { run: Run; onChanged: () => voi
   );
   useLiveReload(['distill.run', 'jobs.changed'], answers.reload);
   return (
-    <Card title="Answers of the teacher">
+    <Card title={run.teachers.length > 1 ? 'Answers of the teachers' : 'Answers of the teacher'}>
       <Load state={answers} loadingLabel="Loading the answers">
         {(data) => (
           <Details
@@ -63,8 +64,7 @@ export function AnswersPart({ run, onChanged }: { run: Run; onChanged: () => voi
 
 function Details(props: { run: Run; answers: AnswersView; onChanged: () => void }) {
   const { run, answers, onChanged } = props;
-  const [open, setOpen] = useState<Why | 'kept' | 'lost' | null>(null);
-  const chart = useMemo(() => lengthsChart(run.id), [run.id]);
+  const [open, setOpen] = useState<Why | 'kept' | 'lost' | 'pairs' | null>(null);
   return (
     <div className="nx-stack">
       <WhatNow run={run} answers={answers} onChanged={onChanged} />
@@ -87,8 +87,25 @@ function Details(props: { run: Run; answers: AnswersView; onChanged: () => void 
           The student learns nothing about them. An expert can answer them, or another teacher.
         </Notice>
       )}
+      {answers.rows !== null && answers.rows.contradictions > 0 && (
+        <Notice
+          tone="warn"
+          title={`${plural(answers.rows.contradictions, 'pair', 'pairs')} of answers from two teachers may contradict each other`}
+          action={
+            <Button size="small" onClick={() => setOpen('pairs')}>
+              Show these answers
+            </Button>
+          }
+        >
+          They answer nearly the same question, and the student learned from both. Give such prompts
+          one category, so that one teacher answers them.
+        </Notice>
+      )}
       {answers.lengths && answers.lengths.parts.length > 1 && (
-        <Chart chart={chart} data={{ run, lengths: answers.lengths, experts: answers.experts }} />
+        <Chart
+          chart={lengthsChart}
+          data={{ run, lengths: answers.lengths, experts: answers.experts }}
+        />
       )}
       <Facts run={run} answers={answers} />
       <SidePanel
@@ -97,15 +114,18 @@ function Details(props: { run: Run; answers: AnswersView; onChanged: () => void 
         title={
           open === 'lost'
             ? 'Prompts without any answer'
-            : open === 'kept'
-              ? 'Answers that the student learns from'
-              : `Left out: ${open === null ? '' : WHY[open].name.toLowerCase()}`
+            : open === 'pairs'
+              ? 'Answers that may contradict each other'
+              : open === 'kept'
+                ? 'Answers that the student learns from'
+                : `Left out: ${open === null ? '' : WHY[open].name.toLowerCase()}`
         }
         onClose={() => setOpen(null)}
       >
         {open === 'lost' && <LostPrompts run={run} />}
-        {open !== null && open !== 'lost' && (
-          <AnswersTable runId={run.id} filter={open === 'kept' ? { kept: true } : { why: open }} />
+        {open === 'pairs' && <Contradictions run={run} />}
+        {open !== null && open !== 'lost' && open !== 'pairs' && (
+          <AnswersTable run={run} filter={open === 'kept' ? { kept: true } : { why: open }} />
         )}
       </SidePanel>
     </div>
@@ -237,7 +257,7 @@ function Facts({ run, answers }: { run: Run; answers: AnswersView }) {
       ? [
           {
             label: 'In the dataset',
-            value: `${plural(rows.teacher_rows, 'row', 'rows')} of the teacher${rows.expert_rows > 0 ? `, and ${plural(rows.expert_rows, 'row', 'rows')} of experts that stand there ${formatNumber(rows.expert_copies)} times in all` : ''}`,
+            value: `${plural(rows.teacher_rows, 'row', 'rows')} of the ${run.teachers.length > 1 ? 'teachers' : 'teacher'}${rows.expert_rows > 0 ? `, and ${plural(rows.expert_rows, 'row', 'rows')} of experts that stand there ${formatNumber(rows.expert_copies)} times in all` : ''}`,
           },
           {
             label: 'Check against the passages',

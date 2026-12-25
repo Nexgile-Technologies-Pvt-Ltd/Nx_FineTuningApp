@@ -27,15 +27,14 @@ from nx_engine.contracts.evaluation import (
 )
 from nx_engine.modules.distill.closed import Closed, gap_closed
 from nx_engine.modules.distill.gap import score_of
+from nx_engine.modules.distill.general import DistilColumnState, TestUsed
 from nx_engine.modules.distill.report import (
-    DistilColumnState,
     DistilLoss,
     DistilReport,
     DistilRole,
     DistilVerdict,
     Entry,
     Pairs,
-    TestUsed,
     report_of,
 )
 from nx_engine.modules.distill.tests.test_gap import score

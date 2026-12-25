@@ -183,6 +183,9 @@ class RoutedModelView(ContractModel):
     pause: PausedModel | None = Field(
         description="It failed several times in a row, so the next models get its requests."
     )
+    warnings: list[str] = Field(
+        description="What to know about its terms, although it may be used. Written for people."
+    )
 
 
 class AgentModelChoice(ContractModel):
@@ -468,6 +471,7 @@ def _target_view(
         upstream_model=row.upstream_model if row else None,
         has_key=row is not None and row.secret_name is not None,
         pause=pause,
+        warnings=list(service.targets.warnings(target.id)),
     )
 
 

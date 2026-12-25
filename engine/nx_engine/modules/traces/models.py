@@ -280,17 +280,152 @@ class RewriteRow(Base):
     done_at: Mapped[datetime | None]
 
 
-class LeftInDatasetRow(Base):
-    """A dataset with rows of traces that were deleted since then. A person has to look at it,
-    because nobody but them can say what happens to a dataset that a model learned from."""
+class GradeRow(Base):
+    """What a grader says about one answer (MON-3). It goes with its trace."""
 
-    __tablename__ = "traces_left_in_dataset"
+    __tablename__ = "traces_grade"
+    __table_args__ = (Index(None, "project_id", "doubt"),)
+
+    trace_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    grader: Mapped[str]
+    """What tells this grader from others, such as its version."""
+    grader_name: Mapped[str]
+    is_good: Mapped[bool]
+    at: Mapped[datetime]
+    doubt: Mapped[str | None]
+    """See ``GraderDoubt``. None: nobody doubts it."""
+    doubt_note: Mapped[str | None]
+    doubted_by: Mapped[str | None]
+    doubted_at: Mapped[datetime | None]
+    answered_by: Mapped[str | None]
+    answered_at: Mapped[datetime | None]
+
+
+class VectorRow(Base):
+    """What the question of a trace means, as numbers. It goes with its trace."""
+
+    __tablename__ = "traces_vector"
+
+    trace_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    model: Mapped[str]
+    """The model and its version. Vectors of two models cannot be compared."""
+    numbers: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class GroupingRow(Base):
+    """One time that the failures were grouped into themes (TRC-7)."""
+
+    __tablename__ = "traces_grouping"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    wanted: Mapped[dict[str, Any]]
+    """See ``filters.py``."""
+    state: Mapped[str]
+    """See ``TraceWorkState``."""
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    done: Mapped[int]
+    total: Mapped[int]
+    failures: Mapped[int]
+    """All that fitted. One go takes only the newest ones, see ``failures.py``."""
+    model: Mapped[str | None]
+    """What made the vectors."""
+    shape: Mapped[bytes | None] = mapped_column(LargeBinary)
+    """Where the themes are, see ``grouping.py``."""
+    job_id: Mapped[str | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+    done_at: Mapped[datetime | None]
+
+
+class ThemeRow(Base):
+    """Failures that ask nearly the same, or have the same error. It is a suggestion."""
+
+    __tablename__ = "traces_theme"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    grouping_id: Mapped[str] = mapped_column(index=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    parent_id: Mapped[str | None]
+    """The theme that this one is a part of."""
+    kind: Mapped[str]
+    """See ``ThemeKind``."""
+    place: Mapped[int]
+    """Its row in the shape of the grouping, or of its parent."""
+    words: Mapped[list[str]] = mapped_column(JSON)
+    """The name that the app gives it."""
+    error_code: Mapped[str | None]
+    size: Mapped[int]
+    """How many cases it had. Some of their traces can be gone by now."""
+    shape: Mapped[bytes | None] = mapped_column(LargeBinary)
+    """Where its parts are, when somebody has split it."""
+    name: Mapped[str | None]
+    """The name that a person gave it."""
+    plan: Mapped[str | None]
+    """See ``ThemePlan``."""
+    note: Mapped[str | None]
+    planned_by: Mapped[str | None]
+    planned_at: Mapped[datetime | None]
+
+
+class ThemeCaseRow(Base):
+    """One failure in a theme. It goes with its trace."""
+
+    __tablename__ = "traces_theme_case"
+
+    theme_id: Mapped[str] = mapped_column(primary_key=True)
+    trace_id: Mapped[str] = mapped_column(primary_key=True, index=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    place: Mapped[int]
+    """The case that stands best for the theme comes first."""
+
+
+class FollowUpRow(Base):
+    """Whether the themes got smaller since they were made. The last count replaces the one
+    before."""
+
+    __tablename__ = "traces_follow_up"
+
+    grouping_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    state: Mapped[str]
+    """See ``TraceWorkState``."""
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    done: Mapped[int]
+    total: Mapped[int]
+    counts: Mapped[list[dict[str, Any]]]
+    """See ``Period`` in ``following.py``. The first one is the time before."""
+    counted_at: Mapped[datetime | None]
+    """When these counts were made. Requests that came later are not in them."""
+    job_id: Mapped[str | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
+class DeletedInDatasetRow(Base):
+    """A trace that was deleted after its better answer went into a dataset. Only its ID stays,
+    because `datasets` finds the rows by it."""
+
+    __tablename__ = "traces_deleted_in_dataset"
+
+    trace_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    at: Mapped[datetime]
+
+
+class DatasetCheckedRow(Base):
+    """Somebody has decided what happens to the rows of deleted traces in this version, for all
+    traces that were deleted until then."""
+
+    __tablename__ = "traces_dataset_checked"
 
     project_id: Mapped[str] = mapped_column(primary_key=True)
     dataset_version_id: Mapped[str] = mapped_column(primary_key=True)
-    dataset_name: Mapped[str]
-    traces: Mapped[int]
-    last_at: Mapped[datetime]
+    at: Mapped[datetime]
 
 
 class ViewRow(Base):

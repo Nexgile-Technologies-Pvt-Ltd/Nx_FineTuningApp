@@ -29,6 +29,8 @@ import {
   useAction,
 } from './data';
 import { against, costOfAnswers, passed, ROLES, reportChart, timeOfAnswer } from './reportChart';
+import { EachTeacher } from './EachTeacher';
+import { GeneralPart, RepairPart } from './GeneralPart';
 import { TeacherCost } from './TeacherCost';
 
 type Category = Schemas['DistilReportCategory'];
@@ -45,23 +47,22 @@ export function ReportPart({ run, onChanged }: { run: Run; onChanged: () => void
     [run.id, run.state, run.step],
   );
   useLiveReload(['distill.run', 'evaluation.run'], report.reload);
+  const changed = () => {
+    report.reload();
+    onChanged();
+  };
   return (
     <Load state={report} loadingLabel="Loading the comparison">
       {(view) => (
         <>
           {view.report && (
             <Card title="Result">
-              <Details
-                run={run}
-                view={view}
-                report={view.report}
-                onChanged={() => {
-                  report.reload();
-                  onChanged();
-                }}
-              />
+              <Details run={run} view={view} report={view.report} onChanged={changed} />
             </Card>
           )}
+          {view.repair && <RepairPart run={run} report={view.repair} onChanged={changed} />}
+          <GeneralPart run={run} view={view} />
+          <EachTeacher run={run} teachers={view.teachers} />
           <TeacherCost run={run} cost={view.teacher_cost} />
         </>
       )}
@@ -343,7 +344,15 @@ function Categories({ report }: { report: Report }) {
       minWidth: 9,
       cell: (it: Category) => {
         const score = it.scores[role];
-        return score ? passed(score) : 'not tested';
+        if (!score) return 'not tested';
+        return (
+          <>
+            {passed(score)}
+            {role === 'teacher' && it.teacher_name !== null && (
+              <div className="nx-hint">{it.teacher_name}</div>
+            )}
+          </>
+        );
       },
     })),
   ];

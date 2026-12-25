@@ -31,7 +31,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import Purpose
@@ -45,6 +45,7 @@ from nx_engine.contracts.datasets import (
     TeacherRecord,
 )
 from nx_engine.contracts.llm import CallContext, GenerateRequest, GenerateResult, ResultStatus
+from nx_engine.contracts.registry import GateOpenError
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.datasets import prompts, store
 from nx_engine.modules.datasets.answers import only_adds, text_of, why_same
@@ -413,8 +414,8 @@ class Support:
                 self._datasets.runs.start(
                     version_id, RunKind.SUPPORT, settings.model_dump(mode="json"), now
                 )
-            except RunNotPossibleError:
-                later = waiting
+            except (RunNotPossibleError, GateOpenError):
+                later = waiting  # Another run is busy, or a person has to say yes to the judge.
             except DatasetsError:
                 return  # Frozen or deleted in the meantime.
             if later:
@@ -422,15 +423,22 @@ class Support:
 
     @staticmethod
     def _can_be_checked() -> Any:
-        """The row cites a passage, or it says that no passage has the answer."""
-        return or_(
-            exists().where(RowPassage.rev == MemberRecord.rev),
-            exists()
-            .where(
-                RowRecord.rev == MemberRecord.rev,
-                RowRecord.purpose == RowPurpose.NOT_IN_DOCUMENTS.value,
+        """The row cites a passage, or it says that no passage has the answer. A row that is only
+        a question has no answer to check."""
+
+        def is_for(purpose: RowPurpose) -> Any:
+            return (
+                exists()
+                .where(RowRecord.rev == MemberRecord.rev, RowRecord.purpose == purpose.value)
+                .correlate(MemberRecord)
             )
-            .correlate(MemberRecord),
+
+        return and_(
+            or_(
+                exists().where(RowPassage.rev == MemberRecord.rev),
+                is_for(RowPurpose.NOT_IN_DOCUMENTS),
+            ),
+            ~is_for(RowPurpose.QUESTION),
         )
 
     def waiting(self, session: Session, version_key: int) -> int:

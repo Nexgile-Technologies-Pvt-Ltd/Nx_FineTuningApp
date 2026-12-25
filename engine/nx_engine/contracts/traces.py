@@ -45,6 +45,9 @@ TOPIC_CAPTURE_CHANGED = "traces.capture.changed"
 """An agent was switched on or off, or capture had to stop, or goes on."""
 TOPIC_TRACES_STORED = "traces.stored"
 TOPIC_TRACES_REMOVED = "traces.removed"
+TOPIC_GRADER_DOUBTED = "traces.grader_doubted"
+"""Somebody thinks that a grader is wrong about some answers, with ``project_id`` and ``count``. A
+person with the right ``set_rules`` decides, on ``/traces/doubts``."""
 
 
 # --- What the gateway gives ---------------------------------------------------
@@ -346,6 +349,17 @@ class TraceCounts:
     """By day, agent and reason only. A filter by task, version or state does not count here."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TraceGrade:
+    """What a grader says about one stored answer."""
+
+    grader: str
+    """What tells it from other graders, such as a key that holds its version."""
+    grader_name: str
+    """For people. No text of the answer."""
+    is_good: bool
+
+
 # --- Errors -------------------------------------------------------------------
 
 
@@ -455,12 +469,19 @@ class Traces(Protocol):
         back to it, such as rows from a file."""
         ...
 
+    def note_grade(self, trace_id: str, grade: TraceGrade) -> None:
+        """A grader looked at this answer (MON-3). A bad one shows up among the failures (TRC-7),
+        where people can say that the grader is wrong. A newer grade replaces the one before.
+        Nothing happens when the trace is gone."""
+        ...
+
 
 __all__ = [
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
     "TEXT_KINDS",
     "TOPIC_CAPTURE_CHANGED",
+    "TOPIC_GRADER_DOUBTED",
     "TOPIC_TRACES_REMOVED",
     "TOPIC_TRACES_STORED",
     "AgentTrace",
@@ -481,6 +502,7 @@ __all__ = [
     "PartKind",
     "TraceCounts",
     "TraceFilter",
+    "TraceGrade",
     "TraceMessage",
     "TraceNotFoundError",
     "TracePage",

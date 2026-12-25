@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import socket
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -14,7 +14,7 @@ from sqlalchemy import make_url
 
 from nx_engine.contracts.router import ModelKind, TargetSpec
 from nx_engine.contracts.security import EgressPurpose
-from nx_engine.core import db
+from nx_engine.core import db, events
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
 from nx_engine.core.types import utc_now
@@ -24,7 +24,7 @@ from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import FakeProjects
-from nx_engine.fakes.registry import FakeRegistry
+from nx_engine.fakes.registry import FakeGates, FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.serving import FakeServing
 from nx_engine.fakes.traces import FakeTraces
@@ -65,6 +65,7 @@ class World:
         self.projects = FakeProjects()
         self.serving = FakeServing()
         self.registry = FakeRegistry()
+        self.gates = FakeGates()
         self.catalogue = FakeCatalogue()
         self.pricing = FakePricing()
         self.evaluation = FakeEvaluation()
@@ -75,6 +76,8 @@ class World:
         # The stand-in never connects. The gateway is our own process on this computer.
         self.security.egress.client = own_process_client  # type: ignore[method-assign]
         self.published: list[str] = []
+        self.listeners: dict[str, events.Listener] = {}
+        """Who listens to a topic. A test plays the other module."""
         self.events: list[Mapping[str, object]] = []
         """What each of the published topics said."""
         self.now: datetime | None = None
@@ -90,6 +93,7 @@ class World:
                 projects=self.projects,
                 serving=self.serving,
                 registry=self.registry,
+                gates=self.gates,
                 catalogue=self.catalogue,
                 pricing=self.pricing,
                 evaluation=self.evaluation,
@@ -100,8 +104,18 @@ class World:
                 publish=self._publish,
                 folder=lambda: self.folder / "gateway",
                 clock=lambda: self.now or utc_now(),
+                listen=self._listen,
             )
         )
+
+    def _listen(self, topics: Sequence[str], listener: events.Listener) -> Callable[[], None]:
+        self.listeners |= dict.fromkeys(topics, listener)
+
+        def stop() -> None:
+            for topic in topics:
+                self.listeners.pop(topic, None)
+
+        return stop
 
     def _publish(self, topic: str, data: Mapping[str, object]) -> None:
         self.published.append(topic)

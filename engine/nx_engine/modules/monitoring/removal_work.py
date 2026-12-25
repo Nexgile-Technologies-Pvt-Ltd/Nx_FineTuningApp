@@ -18,17 +18,26 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.curation import ChunkFilter, CurationError
 from nx_engine.contracts.datasets import Datasets, DatasetVersion, VersionState
+from nx_engine.contracts.distill import Distill
 from nx_engine.contracts.monitoring import RefreshState
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import THE_APP, DataKind, StoredItem
 from nx_engine.modules.monitoring.cases import TestCases
 from nx_engine.modules.monitoring.eraser import Erased, Eraser
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import pattern
 from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount
 from nx_engine.modules.monitoring.refresh import Refreshes
 from nx_engine.modules.monitoring.refresh_data import DataParts
-from nx_engine.modules.monitoring.removal_data import Found, RemovalData, RowFilter, TouchedKind
+from nx_engine.modules.monitoring.removal_data import (
+    Found,
+    RemovalData,
+    RemovalNote,
+    RowFilter,
+    TouchedItem,
+    TouchedKind,
+)
 from nx_engine.modules.monitoring.removal_state import (
     ACTOR,
     APP_ERROR,
@@ -87,6 +96,8 @@ class WorkParts:
     clock: Clock
     refreshes: Refreshes
     test_cases: TestCases
+    distill: Callable[[], Distill | None]
+    """None: this version of the app has no distillation."""
 
 
 class RemovalWork:
@@ -103,6 +114,7 @@ class RemovalWork:
         steps: Sequence[Callable[[RemovalRow], Wait | None]] = (
             self._holds,
             self._cases,
+            self._prompts,
             self._clean_datasets,
             self._documents,
             self._versions,
@@ -120,7 +132,7 @@ class RemovalWork:
                 if wait is not None:
                     return wait
         except Exception as error:
-            detail = getattr(error, "detail", None)
+            detail = detail_of(error)
             if detail is None:
                 _log.exception("The removal %s could not go on", removal_id)
             return Wait(
@@ -129,6 +141,13 @@ class RemovalWork:
                 needs_somebody=True,
             )
         return None
+
+    def not_searched(self) -> Sequence[RemovalNote]:
+        """For a report without any work, because the name was found nowhere."""
+        if self._parts.distill() is None:
+            return ()
+        why = "They were not searched for the name, because nobody confirmed a spelling."
+        return (RemovalNote(what="Prompts and answers of distillations", why=why),)
 
     def add_items(self, session: Session, row: RemovalRow, found: Found) -> list[RemovalItemRow]:
         """Only what is not in the list yet."""
@@ -197,6 +216,50 @@ class RemovalWork:
         name = pattern(row.spellings) if row.spellings else None
         self._parts.test_cases.forget(row.project_id, row.document_ids, name, actor=THE_APP)
         return None
+
+    def _prompts(self, row: RemovalRow) -> None:
+        """What teachers were asked about these documents or this person, and what they answered.
+        `distill` refuses while a run works with one of the texts, and the removal then waits."""
+        distill = self._parts.distill()
+        if distill is None:
+            return
+        name = pattern(row.spellings) if row.spellings else None
+        gone = distill.forget_texts(
+            row.project_id, row.document_ids, name, reason=_why(row), actor=THE_APP
+        )
+        if not gone.prompts and not gone.answers:
+            return
+        with self._session() as session:
+            kind = TouchedKind.PROMPTS
+            stored = session.get(RemovalItemRow, (row.id, kind, kind.value))
+            before = None if stored is None else ITEM.validate_python(stored.found)
+            prompts = gone.prompts + (before.count if before else 0)
+            answers = gone.answers + (before.total if before else 0)
+            item = TouchedItem(
+                kind=kind,
+                id=kind.value,
+                name="Distillation",
+                why="A passage of these documents, or the name, was in the texts.",
+                count=prompts,
+                total=answers,
+            )
+            if stored is None:
+                stored = RemovalItemRow(
+                    removal_id=row.id,
+                    kind=kind,
+                    object_id=item.id,
+                    project_id=row.project_id,
+                    line_id=None,
+                    place=len(items_of(session, row.id)),
+                    left=[],
+                )
+                session.add(stored)
+            stored.found, stored.outcome = (
+                ITEM.dump_python(item, mode="json"),
+                RemovalOutcome.CHANGED,
+            )
+            stored.detail = f"The text of {amount(prompts, 'prompt')} and {amount(answers, 'answer')} was deleted."
+            stored.at = self._now()
 
     def _clean_datasets(self, row: RemovalRow) -> None:
         """People go on with the newest version of a dataset, so it gets a draft without the rows. What

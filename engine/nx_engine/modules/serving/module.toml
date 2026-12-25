@@ -4,4 +4,4 @@ owner = "dev223"
 # `uv run nx dev --enable serving` starts it on your computer.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "compute", "registry", "catalogue", "llm", "datasets", "cost", "pricing"]
+depends_on = ["projects", "security", "compute", "registry", "catalogue", "llm", "datasets", "cost", "pricing", "evaluation"]

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
+from nx_engine.contracts.catalogue import CatalogueError
 from nx_engine.contracts.cost import (
     THIS_COMPUTER,
     Activity,
@@ -27,6 +28,7 @@ from nx_engine.core.types import BigInt
 from .models import RunRow
 from .money import Answer
 from .scoring import time_of
+from .several import TeacherOfRun, teachers_of, working
 
 SCORES = (
     "The teacher runs in the same program as the training of the student, on the same GPU. Its part "
@@ -73,11 +75,11 @@ def teacher_cost(row: RunRow) -> DistilTeacherCost:
     answers = cost.totals(
         GroupBy.NOTHING, CostFilter(job_id=row.id, activity=Activity.GENERATION)
     ).total
-    test = None
-    if row.teacher_test_id is not None:
-        test = _of_the_teacher(
-            cost.totals(GroupBy.MODEL, CostFilter(job_id=row.teacher_test_id)).rows, row.teacher_id
-        )
+    tests = []
+    if row.repairs_run_id is None:  # The first run paid it.
+        found = (_its_test(cost, one.id, one.test_id) for one in teachers_of(row))
+        tests = [one for one in found if one is not None]
+    test = _together(tests) if tests else None
     scoring = _share_of_the_training(cost, row) if row.is_on_policy else None
     parts = [part for part in (answers, scoring, test) if part is not None]
     return DistilTeacherCost(
@@ -86,8 +88,22 @@ def teacher_cost(row: RunRow) -> DistilTeacherCost:
         test=_spent(test),
         total=_amounts(_add_up(parts)),
         open_entries=sum(part.open_entries for part in parts),
-        hosting=SCORES if row.is_on_policy else _hosting(row),
+        hosting=SCORES
+        if row.is_on_policy
+        else " ".join(dict.fromkeys(_hosting(one) for one in working(row))),
     )
+
+
+def test_of(cost: Cost, teacher_id: str, test_id: str | None) -> DistilSpent:
+    """What the test of one teacher cost."""
+    return _spent(_its_test(cost, teacher_id, test_id))
+
+
+def _its_test(cost: Cost, teacher_id: str, test_id: str | None) -> TotalRow | None:
+    if test_id is None:
+        return None
+    rows = cost.totals(GroupBy.MODEL, CostFilter(job_id=test_id)).rows
+    return _of_the_teacher(rows, teacher_id)
 
 
 def _share_of_the_training(cost: Cost, row: RunRow) -> TotalRow | None:
@@ -118,15 +134,24 @@ def _of_the_teacher(rows: Sequence[TotalRow], teacher_id: str) -> TotalRow | Non
     its = [one for one in rows if one.key == teacher_id or one.gpu_seconds]
     if not its:
         return None
-    return TotalRow(
+    return replace(
+        _together(its),
         key=teacher_id,
-        amounts=tuple(_add_up(its)),
-        entries=sum(one.entries for one in its),
-        open_entries=sum(one.open_entries for one in its),
-        estimated_entries=sum(one.estimated_entries for one in its),
         input_tokens=sum(one.input_tokens for one in its if one.key == teacher_id),
         output_tokens=sum(one.output_tokens for one in its if one.key == teacher_id),
-        gpu_seconds=sum(one.gpu_seconds for one in its),
+    )
+
+
+def _together(rows: Sequence[TotalRow]) -> TotalRow:
+    return TotalRow(
+        key=None,
+        amounts=tuple(_add_up(rows)),
+        entries=sum(one.entries for one in rows),
+        open_entries=sum(one.open_entries for one in rows),
+        estimated_entries=sum(one.estimated_entries for one in rows),
+        input_tokens=sum(one.input_tokens for one in rows),
+        output_tokens=sum(one.output_tokens for one in rows),
+        gpu_seconds=sum(one.gpu_seconds for one in rows),
     )
 
 
@@ -160,18 +185,22 @@ def _amounts(amounts: Iterable[Money]) -> list[DistilAmount]:
     ]
 
 
-def _hosting(row: RunRow) -> str:
-    route = registry.get(Llm).find_route(row.teacher_id)
+def _hosting(teacher: TeacherOfRun) -> str:
+    gone = f"Nothing runs {teacher.name} any more."
+    try:
+        route = registry.get(Llm).find_route(teacher.id)
+    except CatalogueError:  # The model was removed. What it cost stays.
+        return gone
     if route.place is Place.NOWHERE or route.price_path is None:
-        return f"Nothing runs {row.teacher_name} any more."
+        return gone
     if route.price_path == THIS_COMPUTER:
         return (
-            f"{row.teacher_name} runs on this computer. Its GPU hours count here, and they are "
+            f"{teacher.name} runs on this computer. Its GPU hours count here, and they are "
             f"free unless the price book has a price for this GPU. {JUDGES}"
         )
     if PurchasePath.parse(route.price_path).kind is PathKind.OWN_GPU:
         return (
-            f"{row.teacher_name} runs on a GPU server that is paid by the hour. Only the time in "
+            f"{teacher.name} runs on a GPU server that is paid by the hour. Only the time in "
             f"which it answered counts here. Hours in which it waited come on top. {JUDGES}"
         )
-    return f"A provider runs {row.teacher_name}. The price of its tokens includes the hosting."
+    return f"A provider runs {teacher.name}. The price of its tokens includes the hosting."
