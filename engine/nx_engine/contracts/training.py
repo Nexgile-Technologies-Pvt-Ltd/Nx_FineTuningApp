@@ -1142,7 +1142,7 @@ class CheckpointState(_Report):
 class CheckpointVersionError(TrainingError):
     """The checkpoint is good, but another version of the app wrote it."""
 
-    code = "checkpoint_of_another_version"
+    code = "training.checkpoint_of_another_version"
     next_step = "Update the app, or start this run again from its first step."
 
 

@@ -277,7 +277,8 @@ def run_worker(
     except WorkerFailure as failure:
         code, message, next_step = failure.code, failure.message, failure.next_step
     except TrainingError as error:
-        code, message, next_step = error.code, error.detail, error.next_step
+        code = error.code.removeprefix("training.")
+        message, next_step = error.detail, error.next_step
     except Exception as error:
         traceback.print_exc()
         if is_disk_full(error):
