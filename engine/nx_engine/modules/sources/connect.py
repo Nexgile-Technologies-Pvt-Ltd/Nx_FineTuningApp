@@ -29,6 +29,11 @@ class SettingsError(SourcesError):
     status = 422
 
 
+class InvalidInputError(SourcesError):
+    code = "sources.input_not_valid"
+    status = 422
+
+
 class Settings(BaseModel):
     """What a source needs to know. Passwords and tokens are never in here."""
 

@@ -8,6 +8,7 @@ from nx_engine.contracts.security import EgressPurpose
 from nx_engine.contracts.sources import SourcesError
 from nx_engine.modules.sources.connect import (
     Address,
+    InvalidInputError,
     addresses,
     find_kind,
     is_allowed,
@@ -20,11 +21,6 @@ from nx_engine.modules.sources.ports import Ports
 from nx_engine.modules.sources.signin import SignIns
 
 _NOTE = "Source"
-
-
-class SecretNameError(SourcesError):
-    code = "sources.input_not_valid"
-    status = 422
 
 
 class NoPlacesError(SourcesError):
@@ -108,7 +104,7 @@ class Connections:
         allowed = find_kind(source.kind).secrets
         for field, value in secrets.items():
             if field not in allowed:
-                raise SecretNameError(
+                raise InvalidInputError(
                     f"A source of this kind has no secret named “{field}”.", "Leave it out."
                 )
             self._ports.security.secrets.put(

@@ -46,6 +46,7 @@ from nx_engine.modules.sources.archives import clean_path
 from nx_engine.modules.sources.connect import (
     SIGN_IN,
     UPLOADS,
+    InvalidInputError,
     addresses,
     check_settings,
     find_kind,
@@ -109,11 +110,6 @@ class SyncNotFoundError(SourcesError):
 class NotAllowedHereError(SourcesError):
     code = "sources.not_allowed_here"
     status = 409
-
-
-class InvalidInputError(SourcesError):
-    code = "sources.input_not_valid"
-    status = 422
 
 
 class KnownFiles(StrEnum):
