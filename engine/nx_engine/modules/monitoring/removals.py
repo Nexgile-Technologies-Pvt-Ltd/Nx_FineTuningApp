@@ -32,7 +32,12 @@ from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import MAX_NAMES, SpellingKind
 from nx_engine.modules.monitoring.ports import one_line
 from nx_engine.modules.monitoring.refresh_data import documents_now
-from nx_engine.modules.monitoring.removal_data import IN_SERVICE, ItemKind, RemovalData, TouchedItem
+from nx_engine.modules.monitoring.removal_data import (
+    IN_SERVICE,
+    RemovalData,
+    TouchedItem,
+    TouchedKind,
+)
 from nx_engine.modules.monitoring.removal_report import REPORT, make_report
 from nx_engine.modules.monitoring.removal_state import (
     ACTOR,
@@ -41,7 +46,6 @@ from nx_engine.modules.monitoring.removal_state import (
     NOTE,
     OUT,
     SPELLING,
-    ItemOutcome,
     LineChoice,
     LineDecision,
     NamedDocument,
@@ -49,6 +53,7 @@ from nx_engine.modules.monitoring.removal_state import (
     RemovalKind,
     RemovalLine,
     RemovalNotValidError,
+    RemovalOutcome,
     RemovalState,
     RemovalStateError,
     RemovalSummary,
@@ -351,8 +356,8 @@ class Removals:
             self._decided(row, reason, actor)
             row.risk_until = until
             for it in items_of(session, removal_id):
-                if it.outcome == ItemOutcome.OPEN:
-                    it.outcome, it.at = ItemOutcome.KEPT, self._now()
+                if it.outcome == RemovalOutcome.OPEN:
+                    it.outcome, it.at = RemovalOutcome.KEPT, self._now()
             self._record(
                 session,
                 "monitoring.removal_risk_accepted",
@@ -371,8 +376,8 @@ class Removals:
         with self._lock, self._session() as session:
             row = self._need(session, removal_id, RemovalState.WORKING)
             for it in items_of(session, removal_id):
-                if it.outcome == ItemOutcome.LEFT:
-                    it.outcome, it.detail, it.left = ItemOutcome.OPEN, None, []
+                if it.outcome == RemovalOutcome.LEFT:
+                    it.outcome, it.detail, it.left = RemovalOutcome.OPEN, None, []
             # A refresh that gave no new version is started again.
             row.lines = {
                 id: {**it, "refresh_id": None}
@@ -390,7 +395,7 @@ class Removals:
         with self._lock, self._session() as session:
             row = self._need(session, removal_id, RemovalState.WORKING)
             items = items_of(session, removal_id)
-            if not has_rest(items) or any(it.outcome == ItemOutcome.OPEN for it in items):
+            if not has_rest(items) or any(it.outcome == RemovalOutcome.OPEN for it in items):
                 raise RemovalStateError(
                     "The app still works on this removal.",
                     next_step="Wait until only things are left that it cannot delete.",
@@ -575,8 +580,8 @@ class Removals:
         with self._session() as session:
             row = load(session, removal_id)
             for it in items_of(session, removal_id):
-                if it.outcome == ItemOutcome.KEPT:
-                    it.outcome = ItemOutcome.OPEN
+                if it.outcome == RemovalOutcome.KEPT:
+                    it.outcome = RemovalOutcome.OPEN
             row.state, row.ended_at, row.risk_until = RemovalState.TO_DECIDE, None, None
             row.lines = {}
             row.waits_for, row.next_step = text, "Decide again what happens."
@@ -585,7 +590,7 @@ class Removals:
         tell(self._parts.publish, row)
 
     def _finish(self, session: Session, row: RemovalRow, actor: Actor, reason: str | None) -> None:
-        keeps = any(it.outcome == ItemOutcome.KEPT for it in items_of(session, row.id))
+        keeps = any(it.outcome == RemovalOutcome.KEPT for it in items_of(session, row.id))
         go_on(row)
         if not keeps:
             forget_names(session, row)
@@ -659,7 +664,10 @@ class Removals:
     def _lines(self, row: RemovalRow, items: Sequence[RemovalItemRow]) -> Iterator[RemovalLine]:
         own: dict[str, list[TouchedItem]] = {}
         for it in items:
-            if it.kind == ItemKind.VERSION and it.outcome in (ItemOutcome.OPEN, ItemOutcome.KEPT):
+            if it.kind == TouchedKind.VERSION and it.outcome in (
+                RemovalOutcome.OPEN,
+                RemovalOutcome.KEPT,
+            ):
                 own.setdefault(it.line_id or "", []).append(ITEM.validate_python(it.found))
         registry = self._parts.data.registry
         for line_id, versions in own.items():
@@ -690,8 +698,8 @@ class Removals:
         """The model line was deleted with all its versions, so nothing is open there any more."""
         query = select(RemovalItemRow).where(RemovalItemRow.line_id == line_id)
         for it in session.scalars(query):
-            if it.kind != ItemKind.DATASET and it.outcome not in (*OUT, ItemOutcome.NOTED):
-                it.outcome, it.detail, it.left = ItemOutcome.GONE, None, []
+            if it.kind != TouchedKind.DATASET and it.outcome not in (*OUT, RemovalOutcome.NOTED):
+                it.outcome, it.detail, it.left = RemovalOutcome.GONE, None, []
         for row in session.scalars(select(RemovalRow)):
             if line_id in row.lines:
                 row.lines = {id: it for id, it in row.lines.items() if id != line_id}

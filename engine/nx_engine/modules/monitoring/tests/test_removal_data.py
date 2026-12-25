@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from nx_engine.modules.monitoring.names import SpellingKind
-from nx_engine.modules.monitoring.removal_data import Found, ItemKind
+from nx_engine.modules.monitoring.removal_data import Found, TouchedKind
 
 from .estate import LETTER_LINES, PERSON, Estate
 
@@ -15,20 +15,20 @@ def estate() -> Estate:
     return Estate()
 
 
-def ids(found: Found, kind: ItemKind) -> set[str]:
+def ids(found: Found, kind: TouchedKind) -> set[str]:
     return {it.id for it in found.of(kind)}
 
 
 def test_a_document_leads_to_every_dataset_and_version_and_to_no_other(estate: Estate) -> None:
     found = estate.data.find(estate.subject(estate.letter))
-    assert ids(found, ItemKind.DOCUMENT) == {estate.letter.id}
-    assert ids(found, ItemKind.DATASET) == {
+    assert ids(found, TouchedKind.DOCUMENT) == {estate.letter.id}
+    assert ids(found, TouchedKind.DATASET) == {
         estate.claims_1.id,
         estate.claims_2.id,
         estate.notes.id,
         estate.answers.id,
     }
-    assert ids(found, ItemKind.VERSION) == {
+    assert ids(found, TouchedKind.VERSION) == {
         it.id for it in (estate.v1, estate.v2, estate.v3, estate.v5, estate.s1, estate.s2)
     }
     assert found.notes == ()
@@ -53,18 +53,18 @@ def test_each_thing_says_why_it_is_in_the_list(estate: Estate) -> None:
 
 def test_what_answers_users_is_marked(estate: Estate) -> None:
     found = estate.data.find(estate.subject(estate.letter))
-    busy = {it.id for it in found.of(ItemKind.VERSION) if it.is_in_service}
+    busy = {it.id for it in found.of(TouchedKind.VERSION) if it.is_in_service}
     assert busy == {estate.v1.id, estate.v2.id, estate.s1.id}
 
 
 def test_test_cases_are_counted_and_blind_ones_not_shown(estate: Estate) -> None:
-    [tests] = estate.data.find(estate.subject(estate.letter)).of(ItemKind.TEST_SET)
+    [tests] = estate.data.find(estate.subject(estate.letter)).of(TouchedKind.TEST_SET)
     assert (tests.count, tests.blind, tests.keys) == (1, 1, ("case-0",))
     assert tests.why == "1 case made from the documents, 1 blind case made from the documents."
 
 
 def test_exports_by_people_are_listed(estate: Estate) -> None:
-    copies = estate.data.find(estate.subject(estate.letter)).of(ItemKind.COPY)
+    copies = estate.data.find(estate.subject(estate.letter)).of(TouchedKind.COPY)
     assert {(it.name, it.why) for it in copies} == {
         ("“Claims”, version 1", "Rows of a dataset. Sample Dana exported it."),
         (
@@ -91,9 +91,9 @@ def test_a_document_that_nobody_used_touches_only_itself(estate: Estate) -> None
 def test_a_document_that_is_gone_already_still_shows_what_it_touched(estate: Estate) -> None:
     estate.sources.drop_original(estate.letter.id, reason="It was withdrawn.")
     found = estate.data.find(estate.subject(estate.letter))
-    [document] = found.of(ItemKind.DOCUMENT)
+    [document] = found.of(TouchedKind.DOCUMENT)
     assert document.is_gone
-    assert estate.v2.id in ids(found, ItemKind.VERSION)
+    assert estate.v2.id in ids(found, TouchedKind.VERSION)
 
 
 def test_a_person_is_found_under_every_spelling_with_its_place(estate: Estate) -> None:
@@ -115,20 +115,20 @@ def test_a_confirmed_name_takes_its_rows_and_cases_too(estate: Estate) -> None:
     documents = estate.data.documents_with(estate.letter.project_id, spellings)
     assert [it.id for it in documents] == [estate.letter.id]
     found = estate.data.find(estate.subject(estate.letter, spellings=spellings))
-    assert estate.typed.id in ids(found, ItemKind.DATASET)
-    assert estate.s4.id in ids(found, ItemKind.VERSION)
-    assert not {estate.rules.id} & ids(found, ItemKind.DATASET)
-    assert not {estate.v4.id, estate.s3.id} & ids(found, ItemKind.VERSION)
-    [tests] = found.of(ItemKind.TEST_SET)
+    assert estate.typed.id in ids(found, TouchedKind.DATASET)
+    assert estate.s4.id in ids(found, TouchedKind.VERSION)
+    assert not {estate.rules.id} & ids(found, TouchedKind.DATASET)
+    assert not {estate.v4.id, estate.s3.id} & ids(found, TouchedKind.VERSION)
+    [tests] = found.of(TouchedKind.TEST_SET)
     assert tests.keys == ("case-0", "case-3")
     assert "1 blind test case could not be searched for the name" in found.notes[0].why
 
 
 def test_only_the_name_without_a_document(estate: Estate) -> None:
     found = estate.data.find(estate.subject(spellings=("Anna Müller",)))
-    assert ids(found, ItemKind.DATASET) == {estate.typed.id}
-    assert ids(found, ItemKind.VERSION) == {estate.s4.id}
-    assert found.of(ItemKind.DOCUMENT) == []
+    assert ids(found, TouchedKind.DATASET) == {estate.typed.id}
+    assert ids(found, TouchedKind.VERSION) == {estate.s4.id}
+    assert found.of(TouchedKind.DOCUMENT) == []
 
 
 def test_exact_copies_at_another_place_are_known(estate: Estate) -> None:

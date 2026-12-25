@@ -68,7 +68,7 @@ _COPIES = {
 }
 
 
-class ItemKind(StrEnum):
+class TouchedKind(StrEnum):
     DOCUMENT = "document"
     DATASET = "dataset"
     VERSION = "version"
@@ -89,7 +89,7 @@ class Subject:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TouchedItem:
-    kind: ItemKind
+    kind: TouchedKind
     id: str
     name: str
     why: str
@@ -112,7 +112,7 @@ class TouchedItem:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Note:
+class RemovalNote:
     """A place where the app could not look, or cannot delete."""
 
     what: str
@@ -122,9 +122,9 @@ class Note:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Found:
     items: tuple[TouchedItem, ...]
-    notes: tuple[Note, ...]
+    notes: tuple[RemovalNote, ...]
 
-    def of(self, kind: ItemKind) -> list[TouchedItem]:
+    def of(self, kind: TouchedKind) -> list[TouchedItem]:
         return [it for it in self.items if it.kind is kind]
 
 
@@ -386,11 +386,11 @@ class RemovalData:
         for id, document in documents_now(self._parts.sources, subject.document_ids).items():
             if document is None:
                 yield TouchedItem(
-                    kind=ItemKind.DOCUMENT, id=id, name=id, why="It was withdrawn.", is_gone=True
+                    kind=TouchedKind.DOCUMENT, id=id, name=id, why="It was withdrawn.", is_gone=True
                 )
                 continue
             yield TouchedItem(
-                kind=ItemKind.DOCUMENT,
+                kind=TouchedKind.DOCUMENT,
                 id=id,
                 name=document.name,
                 why="The name of the person is in it."
@@ -409,7 +409,7 @@ class RemovalData:
         for found in rows.values():
             version = found.version
             yield TouchedItem(
-                kind=ItemKind.DATASET,
+                kind=TouchedKind.DATASET,
                 id=version.id,
                 name=_dataset_name(version),
                 why=found.why(),
@@ -423,7 +423,7 @@ class RemovalData:
             )
         for id, node in gone.items():
             yield TouchedItem(
-                kind=ItemKind.DATASET,
+                kind=TouchedKind.DATASET,
                 id=id,
                 name=node.label,
                 why="It had rows made from the documents. It was deleted before.",
@@ -437,7 +437,7 @@ class RemovalData:
         for id, reason in why.items():
             version = versions[id]
             yield TouchedItem(
-                kind=ItemKind.VERSION,
+                kind=TouchedKind.VERSION,
                 id=id,
                 name=f"{lines[version.line_id].name}, {version.name}",
                 why=reason,
@@ -473,7 +473,7 @@ class RemovalData:
                 if blind:
                     parts.append(f"{amount(blind, 'blind case')} made from the documents")
                 yield TouchedItem(
-                    kind=ItemKind.TEST_SET,
+                    kind=TouchedKind.TEST_SET,
                     id=test_set.id,
                     name=test_set.name,
                     why=_sentence(parts),
@@ -486,7 +486,7 @@ class RemovalData:
 
     def _copies(self, project_id: str, items: Sequence[TouchedItem]) -> Iterator[TouchedItem]:
         """The exports of these things, from the activity log. Older entries can be gone."""
-        names = {it.id: it.name for it in items if it.kind is not ItemKind.DOCUMENT}
+        names = {it.id: it.name for it in items if it.kind is not TouchedKind.DOCUMENT}
         for action, what in _COPIES.items():
             wanted = AuditFilter(action=action, project_id=project_id)
             cursor = None
@@ -495,7 +495,7 @@ class RemovalData:
                 for entry in page.entries:
                     if entry.object_id in names and _is_person(entry.actor):
                         yield TouchedItem(
-                            kind=ItemKind.COPY,
+                            kind=TouchedKind.COPY,
                             id=entry.id,
                             name=names[entry.object_id],
                             why=f"{what}. {entry.actor.name} exported it.",
@@ -507,14 +507,14 @@ class RemovalData:
 
     def _notes(
         self, subject: Subject, lines: Collection[ModelLine], datasets: Collection[str]
-    ) -> Iterator[Note]:
+    ) -> Iterator[RemovalNote]:
         runs = sum(
             any(stage.dataset.version_id in datasets for stage in run.spec.stages)
             for line in lines
             for run in self._training.list_runs(line.id)
         )
         if runs:
-            yield Note(
+            yield RemovalNote(
                 what="Training runs",
                 why=f"{amount(runs, 'training run')} learned from these rows. What a run keeps to go "
                 "on from, such as its checkpoints, stays until its time limit is over.",
@@ -527,17 +527,17 @@ class RemovalData:
             for test_set in self._parts.evaluation.list_test_sets(line.id)
         )
         if blind:
-            yield Note(
+            yield RemovalNote(
                 what="Blind test cases",
                 why=f"{amount(blind, 'blind test case')} could not be searched for the name, because "
                 "nobody may read them.",
             )
-        yield Note(
+        yield RemovalNote(
             what="Deleted datasets",
             why="Dataset versions that were deleted before cannot be searched for the name, so a "
             "model that was trained on one of them is not in this list.",
         )
-        yield Note(
+        yield RemovalNote(
             what="Captured requests",
             why="The requests and answers of daily use were not searched for the name. The app "
             "removes personal data from them before it stores them.",

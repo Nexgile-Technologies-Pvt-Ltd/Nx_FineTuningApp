@@ -18,11 +18,11 @@ from nx_engine.core.errors import ConflictError, InvalidError, NotFoundError
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import Spelling, pattern
 from nx_engine.modules.monitoring.ports import Publish
-from nx_engine.modules.monitoring.removal_data import Note, Subject, TouchedItem
+from nx_engine.modules.monitoring.removal_data import RemovalNote, Subject, TouchedItem
 
 ACTOR = TypeAdapter(Actor)
 ITEM = TypeAdapter(TouchedItem)
-NOTE = TypeAdapter(Note)
+NOTE = TypeAdapter(RemovalNote)
 SPELLING = TypeAdapter(Spelling)
 APP_ERROR = "The app had an error. The log has more."
 BY_ITSELF = "Nothing to do. It goes on by itself."
@@ -57,7 +57,7 @@ class LineChoice(StrEnum):
     """Accept the risk until a date."""
 
 
-class ItemOutcome(StrEnum):
+class RemovalOutcome(StrEnum):
     OPEN = "open"
     DELETED = "deleted"
     CHANGED = "changed"
@@ -72,7 +72,7 @@ class ItemOutcome(StrEnum):
     """An export. Nobody can delete it from here."""
 
 
-OUT = (ItemOutcome.DELETED, ItemOutcome.CHANGED, ItemOutcome.GONE)
+OUT = (RemovalOutcome.DELETED, RemovalOutcome.CHANGED, RemovalOutcome.GONE)
 """A search must not find these any more."""
 
 
@@ -118,7 +118,7 @@ class SpellingsToConfirm:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RemovalItem:
     item: TouchedItem
-    outcome: ItemOutcome
+    outcome: RemovalOutcome
     detail: str | None
     left: tuple[str, ...]
     certificate_id: str | None
@@ -157,7 +157,7 @@ class RemovalSummary:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Stay:
+class RemovalStay:
     """One thing that stays after the removal."""
 
     what: str
@@ -175,7 +175,7 @@ class RemovalReport:
     is_clean: bool
     """The search found nothing in the active data, apart from what somebody decided to keep."""
     deleted: int
-    stays: tuple[Stay, ...]
+    stays: tuple[RemovalStay, ...]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -184,7 +184,7 @@ class Removal:
     request: str
     items: tuple[RemovalItem, ...]
     lines: tuple[RemovalLine, ...]
-    notes: tuple[Note, ...]
+    notes: tuple[RemovalNote, ...]
     searched_at: datetime | None
     decided_by: str | None
     decided_at: datetime | None
@@ -244,7 +244,7 @@ def can_cancel(row: RemovalRow) -> bool:
 
 
 def has_rest(items: Iterable[RemovalItemRow]) -> bool:
-    return any(it.outcome == ItemOutcome.LEFT for it in items)
+    return any(it.outcome == RemovalOutcome.LEFT for it in items)
 
 
 def shown(row: RemovalRow, it: RemovalItemRow) -> str:
@@ -294,7 +294,7 @@ def to_summary(row: RemovalRow) -> RemovalSummary:
 def to_item(row: RemovalItemRow) -> RemovalItem:
     return RemovalItem(
         item=ITEM.validate_python(row.found),
-        outcome=ItemOutcome(row.outcome),
+        outcome=RemovalOutcome(row.outcome),
         detail=row.detail,
         left=tuple(row.left),
         certificate_id=row.certificate_id,

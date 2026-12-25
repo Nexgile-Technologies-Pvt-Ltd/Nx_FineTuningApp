@@ -12,17 +12,17 @@ from pydantic import TypeAdapter
 from nx_engine.modules.monitoring.eraser import Eraser
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.ports import amount
-from nx_engine.modules.monitoring.removal_data import ItemKind
+from nx_engine.modules.monitoring.removal_data import TouchedKind
 from nx_engine.modules.monitoring.removal_state import (
     ITEM,
-    ItemOutcome,
     LineChoice,
     Removal,
     RemovalItem,
     RemovalNotValidError,
+    RemovalOutcome,
     RemovalReport,
     RemovalState,
-    Stay,
+    RemovalStay,
     has_rest,
 )
 
@@ -30,21 +30,21 @@ REPORT = TypeAdapter(RemovalReport)
 
 
 def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser) -> dict[str, Any]:
-    deleted = sum(it.outcome in (ItemOutcome.DELETED, ItemOutcome.CHANGED) for it in items)
+    deleted = sum(it.outcome in (RemovalOutcome.DELETED, RemovalOutcome.CHANGED) for it in items)
     stays = [stay for it in items for stay in _of_item(row, it)]
     stays += [
-        Stay(
+        RemovalStay(
             what=it["name"],
             why="The name is in it, and somebody decided that this document stays.",
         )
         for it in row.kept_documents
     ]
-    stays += [Stay(what=it["what"], why=it["why"]) for it in row.notes]
+    stays += [RemovalStay(what=it["what"], why=it["why"]) for it in row.notes]
     if deleted:
         backups = eraser.backups()
-        stays.append(Stay(what="Backups", why=backups.says, until=backups.until))
+        stays.append(RemovalStay(what="Backups", why=backups.says, until=backups.until))
         stays.append(
-            Stay(
+            RemovalStay(
                 what="Names and digests",
                 why="The activity log and this report keep the names of what was deleted, and no "
                 "content.",
@@ -60,21 +60,23 @@ def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser
     return dumped
 
 
-def _of_item(row: RemovalRow, it: RemovalItemRow) -> Iterator[Stay]:
+def _of_item(row: RemovalRow, it: RemovalItemRow) -> Iterator[RemovalStay]:
     item = ITEM.validate_python(it.found)
-    if it.outcome == ItemOutcome.KEPT:
-        yield Stay(what=item.name, why="Somebody accepted the risk.", until=_until(row, it.line_id))
-    elif it.outcome == ItemOutcome.LEFT:
-        yield Stay(what=item.name, why=" ".join([it.detail or "", *it.left]).strip())
-    elif it.outcome == ItemOutcome.NOTED:
-        yield Stay(
+    if it.outcome == RemovalOutcome.KEPT:
+        yield RemovalStay(
+            what=item.name, why="Somebody accepted the risk.", until=_until(row, it.line_id)
+        )
+    elif it.outcome == RemovalOutcome.LEFT:
+        yield RemovalStay(what=item.name, why=" ".join([it.detail or "", *it.left]).strip())
+    elif it.outcome == RemovalOutcome.NOTED:
+        yield RemovalStay(
             what=f"An exported copy of {item.name}",
             why=f"{item.why} The app cannot delete it. Ask whoever has it.",
             since=item.since,
         )
     else:
         for says in it.left:
-            yield Stay(what=item.name, why=says)
+            yield RemovalStay(what=item.name, why=says)
 
 
 def _until(row: RemovalRow, line_id: str | None) -> datetime | None:
@@ -100,20 +102,20 @@ thead th{overflow-wrap:normal}td{white-space:pre-line}
 """
 _POLICY = "default-src 'none'; style-src 'unsafe-inline'"
 _KINDS = {
-    ItemKind.DOCUMENT: "Document",
-    ItemKind.DATASET: "Dataset version",
-    ItemKind.VERSION: "Model version",
-    ItemKind.TEST_SET: "Test set",
-    ItemKind.COPY: "Exported copy",
+    TouchedKind.DOCUMENT: "Document",
+    TouchedKind.DATASET: "Dataset version",
+    TouchedKind.VERSION: "Model version",
+    TouchedKind.TEST_SET: "Test set",
+    TouchedKind.COPY: "Exported copy",
 }
 _OUTCOMES = {
-    ItemOutcome.OPEN: "Not done",
-    ItemOutcome.DELETED: "Deleted",
-    ItemOutcome.CHANGED: "Changed",
-    ItemOutcome.KEPT: "Kept, the risk is accepted",
-    ItemOutcome.GONE: "Was deleted before",
-    ItemOutcome.LEFT: "Not deleted completely",
-    ItemOutcome.NOTED: "Outside of the app",
+    RemovalOutcome.OPEN: "Not done",
+    RemovalOutcome.DELETED: "Deleted",
+    RemovalOutcome.CHANGED: "Changed",
+    RemovalOutcome.KEPT: "Kept, the risk is accepted",
+    RemovalOutcome.GONE: "Was deleted before",
+    RemovalOutcome.LEFT: "Not deleted completely",
+    RemovalOutcome.NOTED: "Outside of the app",
 }
 _CHOICES = {
     LineChoice.REPLACE: "A new version without the data comes first",
@@ -200,12 +202,12 @@ def _cells(it: RemovalItem) -> tuple[str, ...]:
     if it.at is not None:
         result[0] += f", {_day(it.at)}"
     result += [it.detail or "", *it.left]
-    if it.item.digest and it.outcome is ItemOutcome.DELETED:
+    if it.item.digest and it.outcome is RemovalOutcome.DELETED:
         result.append(f"Digest {it.item.digest}")
     if it.certificate_id:
         result.append(f"Certificate {it.certificate_id}")
     name = it.item.name
-    if it.item.kind is ItemKind.DATASET and it.item.total:
+    if it.item.kind is TouchedKind.DATASET and it.item.total:
         name += f"\n{it.item.count:,} of {amount(it.item.total, 'row')}"
     return (_KINDS[it.item.kind], name, it.item.why, "\n".join(filter(None, result)))
 

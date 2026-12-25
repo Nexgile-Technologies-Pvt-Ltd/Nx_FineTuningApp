@@ -29,7 +29,7 @@ from nx_engine.modules.monitoring.names import pattern
 from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount
 from nx_engine.modules.monitoring.refresh import Refreshes
 from nx_engine.modules.monitoring.refresh_data import DataParts, copy_of
-from nx_engine.modules.monitoring.removal_data import Found, ItemKind, RemovalData, RowFilter
+from nx_engine.modules.monitoring.removal_data import Found, RemovalData, RowFilter, TouchedKind
 from nx_engine.modules.monitoring.removal_state import (
     ACTOR,
     APP_ERROR,
@@ -38,9 +38,9 @@ from nx_engine.modules.monitoring.removal_state import (
     NOTE,
     OUT,
     SPELLING,
-    ItemOutcome,
     LineChoice,
     RemovalKind,
+    RemovalOutcome,
     RemovalState,
     items_of,
     load,
@@ -126,11 +126,11 @@ class RemovalWork:
         new = [it for it in found.items if (it.kind, it.id) not in known]
         added = []
         for place, item in enumerate(new, start=len(known)):
-            outcome = ItemOutcome.OPEN
+            outcome = RemovalOutcome.OPEN
             if item.is_gone:
-                outcome = ItemOutcome.GONE
-            elif item.kind is ItemKind.COPY:
-                outcome = ItemOutcome.NOTED
+                outcome = RemovalOutcome.GONE
+            elif item.kind is TouchedKind.COPY:
+                outcome = RemovalOutcome.NOTED
             made = RemovalItemRow(
                 removal_id=row.id,
                 kind=item.kind,
@@ -170,7 +170,7 @@ class RemovalWork:
         evaluation: Any = self._parts.data.evaluation
         can_delete = hasattr(evaluation, "delete_cases")  # asked for in #16
         reason = f"Removal “{row.title}”"
-        open_items = self._open_items(row, ItemKind.TEST_SET)
+        open_items = self._open_items(row, TouchedKind.TEST_SET)
         now = {it.id: it for it in self._data.test_sets(subject_of(row))} if open_items else {}
         for it in open_items:
             item, blind, left = now.get(it.object_id), 0, []
@@ -198,7 +198,9 @@ class RemovalWork:
                     "removes them."
                 )
             said = f"{amount(count, 'case')} went out." if count else None
-            self._mark(row, it, ItemOutcome.LEFT if blind else ItemOutcome.CHANGED, said, left)
+            self._mark(
+                row, it, RemovalOutcome.LEFT if blind else RemovalOutcome.CHANGED, said, left
+            )
         name = pattern(row.spellings) if row.spellings else None
         self._parts.test_cases.forget(row.project_id, row.document_ids, name, actor=THE_APP)
         return None
@@ -214,7 +216,7 @@ class RemovalWork:
                 newest[version.dataset_id] = version
         needed = self._behind_kept_models(row)
         wanted = needed | {it.id for it in newest.values()}
-        for it in self._open_items(row, ItemKind.DATASET):
+        for it in self._open_items(row, TouchedKind.DATASET):
             if it.object_id not in wanted or it.detail is not None:
                 continue
             version = datasets.get_version(it.object_id)
@@ -246,7 +248,7 @@ class RemovalWork:
         return found
 
     def _documents(self, row: RemovalRow) -> None:
-        self._erase(row, self._open_items(row, ItemKind.DOCUMENT), DataKind.DOCUMENT)
+        self._erase(row, self._open_items(row, TouchedKind.DOCUMENT), DataKind.DOCUMENT)
 
     def _versions(self, row: RemovalRow) -> Wait | None:
         """Every new version starts at once. The old ones of a model line go when nothing affected
@@ -254,11 +256,11 @@ class RemovalWork:
         waits: list[Wait] = []
         going: list[RemovalItemRow] = []
         for line_id, decision in row.lines.items():
-            own = [it for it in self._open_items(row, ItemKind.VERSION) if it.line_id == line_id]
+            own = [it for it in self._open_items(row, TouchedKind.VERSION) if it.line_id == line_id]
             choice = LineChoice(decision["choice"])
             if choice is LineChoice.KEEP:
                 for it in own:
-                    self._mark(row, it, ItemOutcome.KEPT, None)
+                    self._mark(row, it, RemovalOutcome.KEPT, None)
             elif choice is LineChoice.REPLACE and (
                 wait := self._replace(row, line_id, own, decision["refresh_id"])
             ):
@@ -327,7 +329,7 @@ class RemovalWork:
     def _rows_out(self, row: RemovalRow, line_id: str) -> list[str]:
         """The digests of the rows that go for another reason than their document."""
         wanted, found = self._filter(row), set[str]()
-        for it in self._open_items(row, ItemKind.DATASET):
+        for it in self._open_items(row, TouchedKind.DATASET):
             if it.line_id in (line_id, None):
                 for line in self._parts.data.datasets.iter_rows(it.object_id):
                     if not wanted.is_from_documents(line) and wanted.takes_out(line):
@@ -335,7 +337,7 @@ class RemovalWork:
         return sorted(found)
 
     def _old_datasets(self, row: RemovalRow) -> None:
-        self._erase(row, self._open_items(row, ItemKind.DATASET), DataKind.DATASET)
+        self._erase(row, self._open_items(row, TouchedKind.DATASET), DataKind.DATASET)
 
     # The proof
 
@@ -349,25 +351,27 @@ class RemovalWork:
             for it in items_of(session, row.id):
                 if it.outcome not in OUT:
                     continue
-                again = still.get((ItemKind(it.kind), it.object_id))
-                count = passages.get(it.object_id, 0) if it.kind == ItemKind.DOCUMENT else 0
+                again = still.get((TouchedKind(it.kind), it.object_id))
+                count = passages.get(it.object_id, 0) if it.kind == TouchedKind.DOCUMENT else 0
                 if again is not None:
-                    it.found, it.outcome = ITEM.dump_python(again, mode="json"), ItemOutcome.LEFT
+                    it.found, it.outcome = ITEM.dump_python(again, mode="json"), RemovalOutcome.LEFT
                     it.detail = "The search still finds it."
                 elif count:
-                    it.outcome = ItemOutcome.LEFT
+                    it.outcome = RemovalOutcome.LEFT
                     it.detail = f"{amount(count, 'passage')} of it can still be found in Curation."
             new = [
                 it
                 for it in self.add_items(session, stored, found)
-                if it.outcome == ItemOutcome.OPEN
+                if it.outcome == RemovalOutcome.OPEN
             ]
             stored.notes = [NOTE.dump_python(it, mode="json") for it in found.notes]
             stored.searched_at = self._now()
             rest = [
-                shown(row, it) for it in items_of(session, row.id) if it.outcome == ItemOutcome.LEFT
+                shown(row, it)
+                for it in items_of(session, row.id)
+                if it.outcome == RemovalOutcome.LEFT
             ]
-        if any(it.kind == ItemKind.VERSION and it.line_id not in row.lines for it in new):
+        if any(it.kind == TouchedKind.VERSION and it.line_id not in row.lines for it in new):
             return self._ask_again(
                 row.id,
                 RemovalState.TO_DECIDE,
@@ -447,28 +451,30 @@ class RemovalWork:
             )
         for done in self._eraser.delete(wanted, why=f"Removal “{row.title}”"):
             it = by_id[done.item.id]
-            outcome = ItemOutcome.DELETED if done.is_deleted else ItemOutcome.LEFT
+            outcome = RemovalOutcome.DELETED if done.is_deleted else RemovalOutcome.LEFT
             detail = done.problem or it.detail
             self._mark(row, it, outcome, detail, done.left, done.certificate_id)
 
     def _filter(self, row: RemovalRow) -> RowFilter:
         with self._read() as session:
-            ids = [it.object_id for it in items_of(session, row.id) if it.kind == ItemKind.VERSION]
+            ids = [
+                it.object_id for it in items_of(session, row.id) if it.kind == TouchedKind.VERSION
+            ]
         return RowFilter(subject_of(row), [self._parts.data.registry.get(id) for id in ids])
 
-    def _open_items(self, row: RemovalRow, *kinds: ItemKind) -> list[RemovalItemRow]:
+    def _open_items(self, row: RemovalRow, *kinds: TouchedKind) -> list[RemovalItemRow]:
         with self._read() as session:
             return [
                 it
                 for it in items_of(session, row.id)
-                if it.outcome == ItemOutcome.OPEN and (not kinds or it.kind in kinds)
+                if it.outcome == RemovalOutcome.OPEN and (not kinds or it.kind in kinds)
             ]
 
     def _mark(
         self,
         row: RemovalRow,
         it: RemovalItemRow,
-        outcome: ItemOutcome,
+        outcome: RemovalOutcome,
         detail: str | None,
         left: Sequence[str] = (),
         certificate_id: str | None = None,

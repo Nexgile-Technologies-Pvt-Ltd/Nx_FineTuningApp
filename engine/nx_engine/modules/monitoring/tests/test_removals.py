@@ -26,13 +26,13 @@ from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.monitoring.alerts import Alerts
 from nx_engine.modules.monitoring.models import Base
 from nx_engine.modules.monitoring.names import SpellingKind
-from nx_engine.modules.monitoring.removal_data import ItemKind
+from nx_engine.modules.monitoring.removal_data import TouchedKind
 from nx_engine.modules.monitoring.removal_state import (
-    ItemOutcome,
     LineChoice,
     LineDecision,
     Removal,
     RemovalNotValidError,
+    RemovalOutcome,
     RemovalState,
     RemovalStateError,
 )
@@ -181,7 +181,7 @@ class Office:
     def now(self) -> Removal:
         return self.removals.get(self.id)
 
-    def names(self, *outcomes: ItemOutcome) -> set[str]:
+    def names(self, *outcomes: RemovalOutcome) -> set[str]:
         return {it.item.name for it in self.now().items if it.outcome in outcomes}
 
     def open_alerts(self) -> list[str]:
@@ -213,9 +213,9 @@ def test_nothing_is_deleted_before_somebody_has_decided(office: Office) -> None:
     plan = office.tick(3)
     assert plan.about.state is S.TO_DECIDE
     assert {it.outcome for it in plan.items} == {
-        ItemOutcome.OPEN,
-        ItemOutcome.GONE,
-        ItemOutcome.NOTED,
+        RemovalOutcome.OPEN,
+        RemovalOutcome.GONE,
+        RemovalOutcome.NOTED,
     }
     assert office.estate.sources.get_text(office.estate.letter.id).text
     assert office.estate.registry.live(CLAIMS_LINE_ID) is not None
@@ -235,7 +235,7 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
     assert done.report is not None
     assert done.report.is_clean
     found = estate.data.find(estate.subject(estate.letter))
-    assert {it.kind for it in found.items if not it.is_gone} == {ItemKind.COPY}
+    assert {it.kind for it in found.items if not it.is_gone} == {TouchedKind.COPY}
     for version in (estate.v1, estate.v2, estate.v3, estate.v5, estate.s1, estate.s2):
         assert estate.registry.get(version.id).health is Health.DELETED
     for version in (estate.v4, estate.s3, estate.s4):
@@ -292,11 +292,11 @@ def test_an_exact_copy_at_another_place_goes_too(office: Office) -> None:
     copy = office.add("Copy of the letter.pdf", *LETTER_LINES)
     office.estate.also_at(office.estate.letter, copy)
     started = office.withdraw("letter", with_copies=True)
-    names = {it.item.name for it in office.tick().items if it.item.kind is ItemKind.DOCUMENT}
+    names = {it.item.name for it in office.tick().items if it.item.kind is TouchedKind.DOCUMENT}
     assert names == {"Letter 4711.pdf", "Copy of the letter.pdf"}
     office.removals.cancel(started.about.id, reason="", actor=LOCAL_USER)
     office.withdraw("letter")
-    names = {it.item.name for it in office.tick().items if it.item.kind is ItemKind.DOCUMENT}
+    names = {it.item.name for it in office.tick().items if it.item.kind is TouchedKind.DOCUMENT}
     assert names == {"Letter 4711.pdf"}
 
 
@@ -333,7 +333,7 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
         now.about.waits_for or ""
     )
     assert len(office.open_alerts()) == 1
-    [left] = [it for it in now.items if it.outcome is ItemOutcome.LEFT]
+    [left] = [it for it in now.items if it.outcome is RemovalOutcome.LEFT]
     assert left.item.id == claims.id
     assert "it is used by Claims, v1" in (left.detail or "")
     assert office.later(minutes=11).about.state is S.WORKING
@@ -355,14 +355,14 @@ def test_a_legal_hold_stops_everything_and_shows_the_conflict(office: Office) ->
     estate.security.retention.holds[estate.letter.id] = CLAIMS_PROJECT_ID
     office.withdraw("letter")
     plan = office.tick()
-    [document] = [it for it in plan.items if it.item.kind is ItemKind.DOCUMENT]
+    [document] = [it for it in plan.items if it.item.kind is TouchedKind.DOCUMENT]
     assert document.item.held == "A legal hold protects this, so nobody can delete it."
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     now = office.tick()
     assert now.about.state is S.WORKING
     assert "“Letter 4711.pdf”: A legal hold protects this" in (now.about.waits_for or "")
     assert not now.has_rest
-    assert office.names(ItemOutcome.DELETED, ItemOutcome.CHANGED) == set()
+    assert office.names(RemovalOutcome.DELETED, RemovalOutcome.CHANGED) == set()
     assert estate.registry.live(CLAIMS_LINE_ID) is not None
     assert len(office.open_alerts()) == 1
     estate.security.retention.holds.clear()
@@ -393,9 +393,9 @@ def test_the_user_confirms_the_spellings(office: Office) -> None:
     office.confirm("Anna Müller", "Müller, Anna")
     plan = office.tick()
     assert plan.about.state is S.TO_DECIDE
-    documents = {it.item.name for it in plan.items if it.item.kind is ItemKind.DOCUMENT}
+    documents = {it.item.name for it in plan.items if it.item.kind is TouchedKind.DOCUMENT}
     assert documents == {"Letter 4711.pdf"}
-    datasets = {it.item.name for it in plan.items if it.item.kind is ItemKind.DATASET}
+    datasets = {it.item.name for it in plan.items if it.item.kind is TouchedKind.DATASET}
     assert "“Typed”, version 1" in datasets
     assert "“Rules”, version 1" not in datasets
 
@@ -430,7 +430,7 @@ def test_the_name_is_forgotten_at_the_end(office: Office) -> None:
                 assert "Müller" not in str(row), table.name
     for entry in office.estate.security.audit.entries:
         assert "Müller" not in str(entry), entry.action
-    assert "Mail ….pdf" in office.names(ItemOutcome.DELETED)
+    assert "Mail ….pdf" in office.names(RemovalOutcome.DELETED)
 
 
 def test_a_name_that_is_nowhere_ends_at_once(office: Office) -> None:
@@ -459,7 +459,7 @@ def test_new_documents_with_the_name_are_asked_about(office: Office) -> None:
     assert office.tick().about.state is S.TO_DECIDE
     office.decide()
     assert office.tick().about.state is S.DONE
-    assert {"Letter 4711.pdf", "Second letter.pdf"} <= office.names(ItemOutcome.DELETED)
+    assert {"Letter 4711.pdf", "Second letter.pdf"} <= office.names(RemovalOutcome.DELETED)
 
 
 # The decision
@@ -505,7 +505,7 @@ def test_the_risk_is_accepted_and_nothing_changes(office: Office) -> None:
     )
     assert (now.about.state, now.about.risk_until) == (S.ACCEPTED, until)
     assert (now.decided_by, now.decision_reason) == (LOCAL_USER.name, "The contract ends in March.")
-    assert office.names(ItemOutcome.OPEN) == set()
+    assert office.names(RemovalOutcome.OPEN) == set()
     assert now.report is not None
     assert now.report.deleted == 0
     assert {it.until for it in now.report.stays if "accepted the risk" in it.why} == {until}
