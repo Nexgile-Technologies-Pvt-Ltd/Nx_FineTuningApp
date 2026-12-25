@@ -16,6 +16,8 @@ import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import (
+    TOPIC_RUN_CHANGED,
+    TOPIC_RUN_PROGRESS,
     Compute,
     ComputeRun,
     DoesNotFitError,
@@ -27,7 +29,7 @@ from nx_engine.contracts.compute import (
 )
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.security import AuditFilter, Security
-from nx_engine.core import registry
+from nx_engine.core import events, registry
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, FakeDatasets
 from nx_engine.modules.compute import service as module
@@ -38,7 +40,7 @@ from nx_engine.modules.compute.runs.places import ThisComputer
 from nx_engine.modules.compute.service import ComputeService
 from nx_engine.modules.compute.tests import sample_systems as systems
 from nx_engine.modules.compute.tests.test_estimates import MODEL, Desk
-from nx_engine.modules.compute.tests.test_runs import fake_worker
+from nx_engine.modules.compute.tests.test_runs import fake_worker, wait_for
 
 PACK = InstalledPack(
     kind=PackKind.TRAINER,
@@ -113,6 +115,20 @@ def test_an_override_for_a_run_that_fits_is_not_written_down(
     entries = registry.get(Security).audit.search(AuditFilter(), limit=200).entries
     entry = next(e for e in entries if e.action == "compute.run_submitted")
     assert entry.details["over_the_limit"] is False
+
+
+def test_others_hear_of_each_run(app: ComputeService, start: Start) -> None:
+    """`training` waits for these two topics (#134)."""
+    heard: list[events.Event] = []
+    stop = events.subscribe([TOPIC_RUN_CHANGED, TOPIC_RUN_PROGRESS], heard.extend)
+    start()
+    app._runs.join("run-1")
+    wait_for(lambda: any(e.data.get("state") == "succeeded" for e in heard))
+    stop()
+    states = [e.data["state"] for e in heard if e.topic == TOPIC_RUN_CHANGED]
+    assert states == ["running", "succeeded"]
+    numbers = [e.data["number"] for e in heard if e.topic == TOPIC_RUN_PROGRESS]
+    assert numbers and numbers[-1] <= app.events("run-1")[-1].number
 
 
 def test_the_report_has_each_estimate_beside_its_measurement(

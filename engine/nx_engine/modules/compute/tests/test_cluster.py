@@ -450,6 +450,23 @@ def test_servers_and_their_gpus(tmp_path: Path, token: Path) -> None:
     assert (given.gpus, given.gpu.name) == (3, "Given")
 
 
+def test_the_region_of_the_servers(tmp_path: Path, token: Path) -> None:
+    there = SampleCluster(tmp_path / "cluster", nodes=2)
+    settings = SETTINGS.model_copy(update={"token_file": token})
+
+    def regions(**changes: Any) -> Any:
+        used = settings.model_copy(update=changes)
+        return View(used, Kube(used, lambda: SECURITY, transport=there.transport)).servers().regions
+
+    assert regions() == {None}
+    there.set_region("node-1", "eu-central-1")
+    assert regions() == {"eu-central-1", None}  # A run can get either of them.
+    there.set_region("node-2", "eu-central-1")
+    assert regions() == {"eu-central-1"}
+    assert regions(region="eu-west-1") == {"eu-west-1"}
+    assert regions(node_selector={"none": "has it"}) == {None}
+
+
 # --- the job ---------------------------------------------------------------
 
 

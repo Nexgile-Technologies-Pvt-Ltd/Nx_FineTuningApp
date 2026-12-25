@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from nx_engine.contracts.compute import RunPriority, RunState
+from nx_engine.contracts.security import OutsideRegionError
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     RowsFile,
@@ -590,6 +591,27 @@ def test_a_cluster_that_is_not_ready_for_runs(bench: Bench, problem: str, words:
     target = bench.cluster.target()
     assert target.is_reachable == (problem == "no rights")
     assert target.is_reachable or words in str(target.problem)
+
+
+def test_no_data_goes_to_another_region(bench: Bench) -> None:
+    """NFR-12. The organisation chose its regions while a run waited for the cluster."""
+    bench.there.is_away = True
+    runs = bench.start()
+    bench.submit(runs, "run-1")
+    wait_for(lambda: "does not answer" in str(runs.get("run-1").reason))
+    bench.security.residency.regions = ("eu-central-1",)
+    bench.there.is_away = False
+    run = runs.join("run-1", 60)
+    assert run.state is RunState.FAILED and run.reason and "The cluster is in" in run.reason
+    assert not bench.there.job("run-1")
+    target = bench.cluster.target()
+    assert not target.is_reachable and "The cluster is in" in str(target.problem)
+    with pytest.raises(OutsideRegionError):
+        bench.cluster.pack()
+    for node in ("node-1", "node-2"):
+        bench.there.set_region(node, "eu-central-1")
+    assert bench.start()
+    assert bench.cluster.target().is_reachable
 
 
 def test_somebody_removes_the_job(bench: Bench) -> None:

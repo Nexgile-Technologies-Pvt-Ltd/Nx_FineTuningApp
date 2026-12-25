@@ -7,12 +7,14 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from nx_engine import __version__
 from nx_engine.contracts import training
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
+    TOPIC_RUN_PROGRESS,
     Compute,
     ComputeRun,
     DoesNotFitError,
@@ -36,7 +38,7 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.security import EgressPurpose, Security
-from nx_engine.core import db, host, registry
+from nx_engine.core import db, events, host, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.cluster import service as cluster_module
 from nx_engine.modules.compute.cluster import setup
@@ -132,6 +134,7 @@ def create() -> ComputeService:
         database.read_session,
         place,
         security,
+        publish=tell,
         ended=measurements.measured,
     )
     reader = Reader(lambda: registry.get(Catalogue), lambda: registry.get(Datasets))
@@ -139,6 +142,15 @@ def create() -> ComputeService:
     return ComputeService(
         probe, packs, programs, runs, servers, cluster, security, reader, calculator, measurements
     )
+
+
+def tell(topic: str, data: Mapping[str, Any]) -> None:
+    """For screens and other modules. A run goes on when nobody could be told."""
+    latest = str(data["run_id"]) if topic == TOPIC_RUN_PROGRESS else None
+    try:
+        events.publish(topic, data, latest=latest)
+    except Exception:
+        log.exception("Nobody could be told about a run (%s)", topic)
 
 
 def start() -> None:

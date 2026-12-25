@@ -89,6 +89,7 @@ function server(values: Partial<GpuServer> = {}): GpuServer {
     install_problem: null,
     install_next_step: null,
     software_offered: '2026.12.2',
+    software_hosts: ['files.example.com', 'packs.example.com'],
     download_bytes: 3.3e9,
     runs: [],
     ...values,
@@ -341,6 +342,7 @@ it('installs the software after a question, and shows how far it is', async () =
   fireEvent.click(await screen.findByRole('button', { name: 'Install version 2026.12.2' }));
   const question = await screen.findByRole('alertdialog');
   expect(within(question).getByText(/The server needs no internet/)).toBeTruthy();
+  expect(within(question).getByText('files.example.com, packs.example.com')).toBeTruthy();
   fireEvent.click(within(question).getByRole('button', { name: 'Allow and install' }));
   await screen.findByText('1 GB of 3.3 GB');
   expect(screen.getByRole('button', { name: 'Cancel the installation' })).toBeTruthy();

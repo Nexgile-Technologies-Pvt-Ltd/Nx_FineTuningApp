@@ -23,7 +23,7 @@ from nx_engine.contracts.compute import (
     TargetKind,
     TargetUnreachableError,
 )
-from nx_engine.contracts.security import Security
+from nx_engine.contracts.security import OutsideRegionError, Security
 from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.cluster import manifests, reasons
 from nx_engine.modules.compute.cluster.kube import KUEUE, Kube, Thing
@@ -171,8 +171,9 @@ class Cluster:
     def target(self) -> Target:
         try:
             servers = self._view.servers()
+            self.check_region()
             self._look()
-        except ComputeError as error:
+        except (ComputeError, OutsideRegionError) as error:
             return self.missing(error)
         if servers.gpu is None:
             return self._target(
@@ -183,7 +184,7 @@ class Cluster:
         return replace(self._target(), gpus=(servers.gpu,), is_reachable=True)
 
     @classmethod
-    def missing(cls, problem: ComputeError) -> Target:
+    def missing(cls, problem: ComputeError | OutsideRegionError) -> Target:
         """The cluster as a target that cannot be used now."""
         return cls._target(problem=problem.detail, next_step=problem.next_step)
 
@@ -214,9 +215,18 @@ class Cluster:
             gpus=(servers.gpu,) if servers.gpu else (),
         )
 
+    def check_region(self) -> None:
+        """A run brings the data of the customer to every server that it can get (NFR-12).
+        Raises OutsideRegionError."""
+        residency = self._security().residency
+        for region in sorted(self._view.servers().regions, key=str):
+            residency.check(region, "The cluster")
+
     def pack(self) -> InstalledPack:
         """The software that comes with each start of a run. Raises PackError, or
-        PackMissingError when an administrator has to load it first."""
+        PackMissingError when an administrator has to load it first. Also raises
+        OutsideRegionError, because this is what the start of a run asks for."""
+        self.check_region()
         signed = self._offered()
         self._supply.require(signed)
         return InstalledPack(kind=PackKind.TRAINER, version=signed.manifest.version, root=Path())
@@ -416,6 +426,10 @@ class Cluster:
         return self._settings.engine
 
     def make(self, job: Job, start: str) -> None:
+        try:
+            self.check_region()  # The run may have waited since the start was allowed.
+        except OutsideRegionError as error:
+            raise ComputeError(error.detail, next_step=error.next_step) from None
         unit = job.unit or NO_UNIT
         queue = self._queues.names.queue(unit)
         if queue not in self._look().picture.shares:

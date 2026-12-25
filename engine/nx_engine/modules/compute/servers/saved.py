@@ -44,7 +44,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.models import RunRow, ServerRow
 from nx_engine.modules.compute.packs.download import Downloader
 from nx_engine.modules.compute.packs.lists import PackLists
-from nx_engine.modules.compute.packs.manager import allow_hosts
+from nx_engine.modules.compute.packs.manager import allow_hosts, hosts_of
 from nx_engine.modules.compute.packs.progress import CancelledError, Work
 from nx_engine.modules.compute.servers import software
 from nx_engine.modules.compute.servers.agent import KeyFileError, KeyPasswordError, read_key
@@ -183,6 +183,8 @@ class Server:
     install_next_step: str | None = None
     software_offered: str | None = None
     """The version that the app would install."""
+    software_hosts: tuple[str, ...] = ()
+    """Where this computer would load it from."""
     download_bytes: int | None = None
     runs: tuple[str, ...] = ()
     """The names of the runs that need this server."""
@@ -266,7 +268,7 @@ class Servers:
         offered = None
         if checked:
             with contextlib.suppress(ComputeError):
-                offered = software.offered(self._lists, checked.looked.machine).manifest
+                offered = software.offered(self._lists, checked.looked.machine)
         return Server(
             id=row.id,
             name=row.name,
@@ -291,8 +293,11 @@ class Servers:
             installing=task.progress if task else None,
             install_problem=ending[0] if ending and not task else None,
             install_next_step=ending[1] if ending and not task else None,
-            software_offered=offered.version if offered else None,
-            download_bytes=self._downloads.missing_bytes(offered.parts) if offered else None,
+            software_offered=offered.manifest.version if offered else None,
+            software_hosts=hosts_of(offered) if offered else (),
+            download_bytes=self._downloads.missing_bytes(offered.manifest.parts)
+            if offered
+            else None,
             runs=tuple(name for name, _ in self._runs(row.id, *NEEDED)),
         )
 

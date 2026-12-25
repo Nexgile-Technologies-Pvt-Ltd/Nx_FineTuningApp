@@ -62,6 +62,10 @@ class SampleCluster:
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._answer)
 
+    def set_region(self, node: str, region: str) -> None:
+        labels = self.things[f"/api/v1/nodes/{node}"]["metadata"]["labels"]
+        labels["topology.kubernetes.io/region"] = region
+
     def add_node(self, name: str, gpus: int, product: str = "Sample-GPU", mib: int = 24576) -> None:
         labels = {
             "kubernetes.io/hostname": name,

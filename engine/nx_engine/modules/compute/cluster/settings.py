@@ -52,6 +52,9 @@ class ClusterSettings(BaseModel):
     node_selector: Mapping[str, str] = {}
     """To choose one kind of GPU, when the cluster has several."""
     tolerations: tuple[Mapping[str, Any], ...] = ()
+    region: str | None = None
+    """Where the GPU servers stand, such as `eu-central-1`. Only needed when they have no label
+    `topology.kubernetes.io/region`, and the organisation keeps its data in chosen regions."""
     runtime_class: str | None = None
     cpu: Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?m?$")] = "4"
     memory: _Size = "32Gi"

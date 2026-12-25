@@ -107,6 +107,10 @@ class Picture:
         return next((run for run in self.runs.values() if run.uid == uid), None) if uid else None
 
 
+REGION_LABEL = "topology.kubernetes.io/region"
+"""https://kubernetes.io/docs/reference/labels-annotations-taints/#topologykubernetesioregion"""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Servers:
     """The GPUs that runs can use."""
@@ -115,6 +119,8 @@ class Servers:
     gpu: Gpu | None
     architecture: str = "amd64"
     note: str | None = None
+    regions: frozenset[str | None] = frozenset({None})
+    """None stands for a server that does not say where it is."""
 
 
 class View:
@@ -239,7 +245,14 @@ class View:
             gpu=gpu,
             architecture=first,
             note=note if len(kinds) > 1 else None,
+            regions=self._regions([node for node, _ in with_gpus]),
         )
+
+    def _regions(self, nodes: Sequence[Thing]) -> frozenset[str | None]:
+        if self._settings.region:
+            return frozenset({self._settings.region})
+        labels = [node["metadata"].get("labels") or {} for node in nodes]
+        return frozenset(one.get(REGION_LABEL) for one in labels) or frozenset({None})
 
     def _card(self, node: Thing | None) -> Gpu | None:
         """From the settings, or from the labels of NVIDIA's GPU Feature Discovery

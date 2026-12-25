@@ -22,6 +22,8 @@ import sqlalchemy as sa
 
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
+    TOPIC_RUN_CHANGED,
+    TOPIC_RUN_PROGRESS,
     ComputeError,
     ComputeRun,
     InstalledPack,
@@ -395,7 +397,7 @@ class Runs:
         return True
 
     def _say(self, run_id: str, state: RunState) -> None:
-        self._publish("compute.run_changed", {"run_id": run_id, "state": state.value})
+        self._publish(TOPIC_RUN_CHANGED, {"run_id": run_id, "state": state.value})
 
     # --- workers ---
 
@@ -628,8 +630,8 @@ class Runs:
                 self._note_waiting(run_id, waiting)
             if waiting is not None:
                 followed.ends_at = None
-            for event in events:
-                self._publish(f"compute.run.{run_id}", event)
+            if events:
+                self._publish(TOPIC_RUN_PROGRESS, {"run_id": run_id, "number": file.last_number})
             followed.connected, followed.step = running.is_connected, running.step
             followed.memory_bytes = max(
                 (size for size in (followed.memory_bytes, running.memory_bytes()) if size),
