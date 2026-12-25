@@ -39,6 +39,7 @@ from nx_engine.core.errors import InvalidError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.evaluation.cases import (
+    EXPORT_FORMAT,
     NOT_ASSIGNED,
     SMALL_SLICE,
     BlindUse,
@@ -279,7 +280,7 @@ class TestSets:
         `drop_blind` takes out all blind cases of the base version. That is the way to
         replace a used-up blind part: nobody can name its cases, because they are hidden.
         """
-        reason = _need_reason(reason, "A change of a test set")
+        reason = need_reason(reason, "A change of a test set")
         with self._session() as db:
             row = self._writable(db, test_set_id)
             if row.latest_version != base_version:
@@ -608,8 +609,9 @@ class TestSets:
         first = self.cases(test_set_id, version=test_set.version, limit=200)
         yield json.dumps(
             {
-                "format": "nx.test_set/v1",
+                "format": EXPORT_FORMAT,
                 "name": test_set.name,
+                "kind": test_set.kind.value,
                 "test_set_id": test_set.id,
                 "version": test_set.version,
                 "created_at": test_set.created_at.isoformat(),
@@ -619,6 +621,7 @@ class TestSets:
                     for g in info.graders
                 ],
                 "grader_rule": info.grader_rule.value,
+                "blind_run_limit": test_set.blind_run_limit,
                 "blind_cases_left_out": first.hidden_blind_cases,
             },
             ensure_ascii=False,
@@ -675,7 +678,7 @@ class TestSets:
     def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
         """Show the blind cases of a version. This cannot be taken back: from now on
         they count as blind in no version and for no gate."""
-        reason = _need_reason(reason, "Opening the blind set")
+        reason = need_reason(reason, "Opening the blind set")
         with self._session() as db:
             self._writable(db, test_set_id)
             if self._version_row(db, test_set_id, version).blind_cases == 0:
@@ -1025,7 +1028,7 @@ def one_line(text: str) -> str:
     return text if len(text) <= 300 else text[:299] + "…"
 
 
-def _need_reason(reason: str, what: str) -> str:
+def need_reason(reason: str, what: str) -> str:
     reason = reason.strip()
     if not reason:
         raise ReasonNeededError(f"{what} needs a reason.")

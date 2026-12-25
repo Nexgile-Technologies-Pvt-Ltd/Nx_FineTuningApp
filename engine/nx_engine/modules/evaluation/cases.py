@@ -14,6 +14,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+EXPORT_FORMAT = "nx.test_set/v1"
+"""In the first line of an exported test set."""
+
 NOT_ASSIGNED = "not assigned"
 """The slice of a case that came without a category. It is never dropped (EVL-1)."""
 

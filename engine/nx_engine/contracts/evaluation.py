@@ -24,7 +24,7 @@ currency unit.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -333,6 +333,15 @@ class PairedComparison:
     """One plain sentence."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RunComparison:
+    """The model of one run against the model of another run."""
+
+    overall: PairedComparison
+    slices: Mapping[str, PairedComparison] = field(default_factory=dict)
+    """With the names of `EvaluationRun.slices`. Empty when the runs cannot be compared."""
+
+
 class ReferenceKind(StrEnum):
     FRONTIER = "frontier"
     LIVE = "live"
@@ -588,6 +597,15 @@ class Evaluation(Protocol):
         """The newest first."""
         ...
 
+    def compare_runs(self, run_id: str, reference_run_id: str) -> RunComparison:
+        """The model of the first run against the model of the second, case by case.
+
+        Both runs have to be finished, with the same version of the same test set, and both
+        with the blind part or both without it. Otherwise `overall.difference` is
+        `not_comparable`, and `detail` says why. Raises RunNotFoundError.
+        """
+        ...
+
     def cancel_run(self, run_id: str) -> EvaluationRun:
         """A finished run stays as it is. Raises RunNotFoundError."""
         ...
@@ -611,6 +629,16 @@ class Evaluation(Protocol):
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
         """Each test set of a model line, in the version that is in use."""
+        ...
+
+    def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:
+        """Make a test set for a model line from the lines of an export.
+
+        The new set has the name, the graders and the system prompt of the exported one, and
+        `note` says where it comes from. Results do not come along. Blind cases that the
+        export left out are missing. Nothing is made when a line cannot be read.
+        Raises EvaluationError.
+        """
         ...
 
     def hidden_dataset_rows(self) -> frozenset[str]:

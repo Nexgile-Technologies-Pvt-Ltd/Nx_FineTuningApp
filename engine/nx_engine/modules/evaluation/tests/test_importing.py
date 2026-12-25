@@ -68,6 +68,13 @@ def test_our_own_export_can_be_read_again() -> None:
     assert [c.text for c in found.cases] == [open_case(n).text for n in range(3)]
 
 
+def test_signs_that_some_programs_take_for_a_line_end_do_not_cut_a_line() -> None:
+    line = json.dumps({"question": "One\u2028two\x85three?"}, ensure_ascii=False)
+    found = read_file("cases.jsonl", f"{line}\r\n{line}\r\n".encode())
+    assert not found.problems
+    assert [case.text.question for case in found.cases] == ["One\u2028two\x85three?"] * 2
+
+
 def test_the_test_part_of_a_dataset_becomes_cases_with_their_passages() -> None:
     datasets = FakeDatasets()
     found = from_dataset(datasets, CHAT_VERSION_ID)

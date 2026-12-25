@@ -19,8 +19,10 @@ and then call `finish`.
 from __future__ import annotations
 
 import itertools
+import json
 import math
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -29,6 +31,7 @@ from nx_engine.contracts.evaluation import (
     BlindLimitReachedError,
     BlindState,
     Difference,
+    EvaluationError,
     EvaluationRun,
     GateNotPassedError,
     GateResult,
@@ -42,6 +45,7 @@ from nx_engine.contracts.evaluation import (
     Rule,
     RuleResult,
     RuleStatus,
+    RunComparison,
     RunNotFoundError,
     RunState,
     Score,
@@ -119,6 +123,29 @@ def make_score(passed: int, cases: int, *, errors: int = 0) -> Score:
             method="Clopper-Pearson",
         ),
         failure_limit=_upper(missed, cases, 0.05),
+    )
+
+
+def _compare(ours: Score, theirs: Score) -> PairedComparison:
+    """As if each case that one of them passed were also passed by the better one."""
+    cases = min(ours.cases, theirs.cases)
+    fixed, broken = max(0, ours.passed - theirs.passed), max(0, theirs.passed - ours.passed)
+    if fixed + broken >= 6:  # The fewest for a clear result in a sign test with 95%.
+        difference = Difference.BETTER if fixed else Difference.WORSE
+    elif cases < 30:
+        difference = Difference.NOT_ENOUGH_CASES
+    else:
+        difference = Difference.NO_CLEAR_DIFFERENCE
+    return PairedComparison(
+        difference=difference,
+        cases=cases,
+        fixed=fixed,
+        broken=broken,
+        both_passed=min(ours.passed, theirs.passed),
+        both_failed=max(0, cases - max(ours.passed, theirs.passed)),
+        change=(fixed - broken) / cases if cases else None,
+        interval=None,
+        detail=f"Sample: {fixed} of {cases} cases got better and {broken} got worse.",
     )
 
 
@@ -458,6 +485,29 @@ class FakeEvaluation:
         ]
         return found[:limit]
 
+    def compare_runs(self, run_id: str, reference_run_id: str) -> RunComparison:
+        run, reference = self.get_run(run_id), self.get_run(reference_run_id)
+        same = (
+            run.test_set_id == reference.test_set_id
+            and run.test_set_version == reference.test_set_version
+            and run.included_blind == reference.included_blind
+        )
+        if not same or run.score is None or reference.score is None:
+            nothing = _compare(make_score(0, 0), make_score(0, 0))
+            detail = "Sample: there is no comparison, because the two runs were not alike."
+            return RunComparison(
+                overall=replace(nothing, difference=Difference.NOT_COMPARABLE, detail=detail)
+            )
+        theirs = {part.name: part.score for part in reference.slices}
+        return RunComparison(
+            overall=_compare(run.score, reference.score),
+            slices={
+                part.name: _compare(part.score, theirs[part.name])
+                for part in run.slices
+                if part.name in theirs
+            },
+        )
+
     def cancel_run(self, run_id: str) -> EvaluationRun:
         run = self.get_run(run_id)
         if not run.is_finished:
@@ -525,6 +575,33 @@ class FakeEvaluation:
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
         return [t for t in self.test_sets.values() if t.line_id == line_id]
+
+    def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:
+        """Counts the cases, and keeps none of their text."""
+        try:
+            head, *cases = [json.loads(line) for line in lines if line.strip()]
+            name = str(head["name"])
+        except (KeyError, TypeError, ValueError):
+            raise EvaluationError("Sample: this is not an export of a test set.") from None
+        if not cases or not note.strip():
+            raise EvaluationError("Sample: an import needs a case and a note.")
+        counts = Counter(str(case.get("slice", "not assigned")) for case in cases)
+        made = TestSet(
+            id=f"01900000-0000-7000-a000-{next(self._numbers):012d}",
+            line_id=line_id,
+            name=name,
+            version=1,
+            created_at=_NOW,
+            open_cases=len(cases),
+            blind_cases=0,
+            critical_cases=sum(bool(case.get("critical")) for case in cases),
+            blind_state=BlindState.NONE,
+            blind_runs_used=0,
+            blind_run_limit=10,
+            slices=tuple(SliceInfo(name=slice, cases=n) for slice, n in sorted(counts.items())),
+        )
+        self.test_sets[made.id] = made
+        return made
 
     def hidden_dataset_rows(self) -> frozenset[str]:
         return frozenset(self.hidden_rows)

@@ -7,7 +7,7 @@ with the frontier reference and the one with the live version. Nothing here adds
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from nx_engine.contracts.evaluation import (
@@ -17,6 +17,8 @@ from nx_engine.contracts.evaluation import (
     Performance,
     ReferenceKind,
     ReferenceResult,
+    RunComparison,
+    RunState,
     Score,
     SliceResult,
 )
@@ -176,6 +178,30 @@ def compare_slices(
         name: compare_cases(ours[name], theirs.get(name, []), who=who, level=levels[name])
         for name in ours
     }
+
+
+def compare_runs(
+    run: EvaluationRun,
+    reference: EvaluationRun,
+    cases_of: Callable[[str], Sequence[RunCase]],
+) -> RunComparison:
+    """The subject of one run against the subject of another one."""
+    who = f"“{reference.subject.label}”"
+    reason = None
+    if any(one.state is not RunState.SUCCEEDED for one in (run, reference)):
+        reason = "one of the two test runs has no result"
+    elif run.test_set_id != reference.test_set_id:
+        reason = "the two runs used different test sets"
+    elif run.test_set_version != reference.test_set_version:
+        reason = "the two runs used different versions of the test set"
+    elif run.included_blind != reference.included_blind:
+        reason = "only one of the two runs used the blind part"
+    if reason is not None:
+        return RunComparison(overall=stats.not_comparable(who, reason))
+    ours, theirs = cases_of(run.id), cases_of(reference.id)
+    return RunComparison(
+        overall=compare_cases(ours, theirs, who=who), slices=compare_slices(ours, theirs, who=who)
+    )
 
 
 def _reference(

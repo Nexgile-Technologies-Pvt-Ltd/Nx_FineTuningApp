@@ -233,7 +233,7 @@ def test_a_run_without_the_blind_part_is_not_enough(world: World) -> None:
 def test_opened_cases_do_not_count_as_blind_for_any_gate(world: World) -> None:
     quality, _ = run_everything(world)
     assert gate(world).passed
-    world.service.open_blind(quality.id, 1, "Sample reason")
+    world.service.open_blind(quality.id, 1, reason="Sample reason")
     found = gate(world)
     assert found.status is GateStatus.OUT_OF_DATE
     assert statuses(found)[Rule.BLIND_SET] == {RuleStatus.NOT_MEASURED}

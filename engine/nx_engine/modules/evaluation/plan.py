@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from pydantic import TypeAdapter
@@ -65,6 +65,8 @@ class Side:
     settings: AnswerSettings = field(default_factory=AnswerSettings)
     asked_key: str = ""
     """A digest of everything that shapes an answer. Equal keys can share stored answers."""
+    ask_again: bool = False
+    """Only answers that were made after the start of the run count."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -73,6 +75,15 @@ class Plan:
     sides: tuple[Side, ...]
     missing: Mapping[SideName, str] = field(default_factory=dict)
     """The references that cannot take part, with the reason in words."""
+
+    def asking_again(self) -> Plan:
+        """The subject answers every case now. The references keep their stored answers."""
+        return replace(
+            self,
+            sides=tuple(
+                replace(side, ask_again=side.name is SideName.SUBJECT) for side in self.sides
+            ),
+        )
 
     def without(self, name: SideName, reason: str) -> Plan:
         return Plan(

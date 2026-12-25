@@ -256,6 +256,20 @@ RESOLUTION = 0.10
 this (proposed). Otherwise the sample is too small to say even that."""
 
 
+def not_comparable(who: str, reason: str) -> PairedComparison:
+    return PairedComparison(
+        difference=Difference.NOT_COMPARABLE,
+        cases=0,
+        fixed=0,
+        broken=0,
+        both_passed=0,
+        both_failed=0,
+        change=None,
+        interval=None,
+        detail=f"There is no comparison with {who}, because {reason}.",
+    )
+
+
 def compare(
     subject: Mapping[str, bool],
     reference: Mapping[str, bool],
@@ -270,17 +284,7 @@ def compare(
     are compared at once. `left_out` cases had no result on the side of the reference.
     """
     if set(subject) != set(reference):
-        return PairedComparison(
-            difference=Difference.NOT_COMPARABLE,
-            cases=0,
-            fixed=0,
-            broken=0,
-            both_passed=0,
-            both_failed=0,
-            change=None,
-            interval=None,
-            detail=f"There is no comparison with {who}, because the cases were not the same.",
-        )
+        return not_comparable(who, "the cases were not the same")
     pairs = len(subject)
     fixed = sum(subject[key] and not reference[key] for key in subject)
     broken = sum(reference[key] and not subject[key] for key in subject)

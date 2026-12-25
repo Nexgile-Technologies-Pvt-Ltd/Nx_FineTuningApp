@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from types import EllipsisType
 from typing import cast
@@ -18,6 +18,7 @@ from nx_engine.contracts.evaluation import (
     GateNotPassedError,
     GateResult,
     PassageProvider,
+    RunComparison,
     Subject,
     TestSet,
     TestSetKind,
@@ -29,7 +30,7 @@ from nx_engine.contracts.security import Audit
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, events, registry
 from nx_engine.core.types import PageRequest, utc_now
-from nx_engine.modules.evaluation import importing, safety
+from nx_engine.modules.evaluation import importing, results, safety
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
 from nx_engine.modules.evaluation.gates import Gates
@@ -72,12 +73,15 @@ from nx_engine.modules.evaluation.safety import SafetyReport
 from nx_engine.modules.evaluation.sealing import Sealer
 from nx_engine.modules.evaluation.servers import Servers
 from nx_engine.modules.evaluation.testsets import (
+    BLIND_RUN_LIMIT,
     DEFAULT_GRADERS,
     CaseChange,
     CaseFilter,
     CasePage,
+    CasesNotValidError,
     SessionFactory,
     TestSets,
+    need_reason,
     workspace_sealer,
 )
 from nx_engine.modules.evaluation.worker import Worker
@@ -233,6 +237,7 @@ class EvaluationService:
         *,
         test_set_version: int | None = None,
         include_blind: bool = False,
+        ask_again: bool = False,
         trigger: str = "",
         idempotency_key: str | None = None,
     ) -> EvaluationRun:
@@ -241,6 +246,7 @@ class EvaluationService:
             subject,
             test_set_version=test_set_version,
             include_blind=include_blind,
+            ask_again=ask_again,
             trigger=trigger,
             idempotency_key=idempotency_key,
         )
@@ -252,6 +258,11 @@ class EvaluationService:
         self, line_id: str, *, version_id: str | None = None, limit: int = 50
     ) -> Sequence[EvaluationRun]:
         return self.runs.list(line_id, version_id=version_id, limit=limit)
+
+    def compare_runs(self, run_id: str, reference_run_id: str) -> RunComparison:
+        return results.compare_runs(
+            self.runs.get(run_id), self.runs.get(reference_run_id), self.runs.subject_cases
+        )
 
     def cancel_run(self, run_id: str) -> EvaluationRun:
         return self.runs.cancel(run_id)
@@ -362,7 +373,7 @@ class EvaluationService:
         self.decide_again(used.line_id)
         return used
 
-    def open_blind(self, test_set_id: str, version: int, reason: str) -> TestSet:
+    def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
         opened = self.test_sets.open_blind(test_set_id, version, reason=reason)
         self.decide_again(opened.line_id)
         return opened
@@ -432,12 +443,42 @@ class EvaluationService:
         self._read("test_case", case_id, 1)
         return case
 
-    def export_test_set(self, test_set_id: str, version: int | None) -> Iterator[str]:
+    def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
+        """JSON lines: a head with the version, then every case that may be shown."""
         info = self.test_sets.info(test_set_id, version)
         self._read(
             "test_set", test_set_id, info.test_set.open_cases, action="evaluation.test_set_exported"
         )
         return self.test_sets.export(test_set_id, info.test_set.version)
+
+    def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:
+        head, found = importing.read_export(lines)
+        if head is None:
+            raise CasesNotValidError(
+                "This is not an export of a test set.",
+                ["The first line does not say what the test set is."],
+            )
+        if found.problems or not found.cases:
+            raise CasesNotValidError(
+                "The test set cannot be read completely, so nothing was brought in.",
+                found.problems or ["There is no case in it."],
+            )
+        self.check_graders(head.graders)
+        left_out = head.blind_cases_left_out
+        made = self.test_sets.create(
+            line_id=line_id,
+            name=head.name,
+            cases=found.cases,
+            graders=head.graders,
+            grader_rule=head.grader_rule,
+            system_prompt=head.system_prompt,
+            blind_run_limit=head.blind_run_limit or BLIND_RUN_LIMIT,
+            reason=need_reason(note, "Bringing in a test set")
+            + (f" (without {left_out} blind cases)" if left_out else ""),
+            kind=head.kind,
+        )
+        self.test_sets.check_overlap(made.id, made.version)
+        return made
 
     # --- Runs ---
 

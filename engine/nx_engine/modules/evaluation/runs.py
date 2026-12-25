@@ -130,6 +130,7 @@ class Runs:
         *,
         test_set_version: int | None = None,
         include_blind: bool = False,
+        ask_again: bool = False,
         trigger: str = "",
         idempotency_key: str | None = None,
     ) -> EvaluationRun:
@@ -149,6 +150,8 @@ class Runs:
             providers=self._providers,
             kind=test_set.kind,
         )
+        if ask_again:
+            plan = plan.asking_again()
         blind = include_blind and test_set.blind_cases > 0
         cases = test_set.open_cases + (test_set.blind_cases if blind else 0)
         if cases == 0:

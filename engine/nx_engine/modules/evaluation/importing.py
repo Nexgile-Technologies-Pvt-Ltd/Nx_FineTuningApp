@@ -12,14 +12,19 @@ import random
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 from nx_engine.contracts.datasets import Citation, DatasetRow, Datasets, RowKind, Split
+from nx_engine.contracts.evaluation import TestSetKind
 from nx_engine.modules.evaluation.cases import (
+    EXPORT_FORMAT,
     NOT_ASSIGNED,
     CaseCheck,
     CaseOrigin,
     CaseText,
     Expect,
+    GraderConfig,
+    GraderRule,
     Importance,
     NewCase,
     Passage,
@@ -88,6 +93,19 @@ class Imported:
         ]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExportHead:
+    """The first line of an export: what the test set is, beside its cases."""
+
+    name: str
+    kind: TestSetKind
+    graders: tuple[GraderConfig, ...]
+    grader_rule: GraderRule
+    system_prompt: str | None
+    blind_run_limit: int | None
+    blind_cases_left_out: int
+
+
 class _LineError(Exception):
     pass
 
@@ -114,6 +132,39 @@ def read_file(name: str, content: bytes) -> Imported:
     )
 
 
+def read_export(lines: Iterable[str]) -> tuple[ExportHead | None, Imported]:
+    """The lines of `TestSets.export`. Without a head they are no export of ours."""
+    every = [line for line in lines if line.strip()]
+    found = _collect(_json_lines("\n".join(line.rstrip("\r\n") for line in every)))
+    try:
+        return _head(json.loads(every[0])), found
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None, found
+
+
+def _head(line: Mapping[str, Any]) -> ExportHead:
+    if line["format"] != EXPORT_FORMAT:
+        raise ValueError("another format")
+    limit = line.get("blind_run_limit")
+    return ExportHead(
+        name=str(line["name"]),
+        kind=TestSetKind(line.get("kind", TestSetKind.QUALITY)),
+        graders=tuple(
+            GraderConfig(
+                id=str(one["id"]),
+                kind=str(one["kind"]),
+                name=str(one.get("name", "")),
+                settings=dict(one.get("settings", {})),
+            )
+            for one in line["graders"]
+        ),
+        grader_rule=GraderRule(line.get("grader_rule", GraderRule.ALL)),
+        system_prompt=_text(line.get("system_prompt")),
+        blind_run_limit=int(limit) if limit else None,
+        blind_cases_left_out=int(line.get("blind_cases_left_out", 0)),
+    )
+
+
 def _collect(lines: Iterable[tuple[int, Mapping[str, object] | str]]) -> Imported:
     cases: list[NewCase] = []
     problems: list[str] = []
@@ -133,7 +184,8 @@ def _collect(lines: Iterable[tuple[int, Mapping[str, object] | str]]) -> Importe
 
 
 def _json_lines(text: str) -> Iterable[tuple[int, Mapping[str, object] | str]]:
-    for number, line in enumerate(text.splitlines(), start=1):
+    # Not `splitlines`: it also cuts at signs such as U+2028, which JSON has inside a text.
+    for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
         try:
@@ -143,7 +195,7 @@ def _json_lines(text: str) -> Iterable[tuple[int, Mapping[str, object] | str]]:
             continue
         if not isinstance(value, dict):
             yield number, "a JSON object with named fields is needed."
-        elif value.get("format") == "nx.test_set/v1":
+        elif value.get("format") == EXPORT_FORMAT:
             continue  # The head of our own export.
         else:
             yield number, value
@@ -206,6 +258,8 @@ def _case(line: Mapping[str, object]) -> NewCase:
         blind=_flag(find("blind"), "blind"),
         group=_text(find("group")) or _text(find("document")),
         origin=CaseOrigin.IMPORT,
+        source_name=_text(lower.get("source")),
+        licence=_text(lower.get("licence")),
     )
 
 

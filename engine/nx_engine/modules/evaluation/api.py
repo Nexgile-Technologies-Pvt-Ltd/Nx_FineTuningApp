@@ -699,7 +699,7 @@ def list_blind_uses(test_set_id: Id) -> BlindUseList:
 @router.post("/test-sets/{test_set_id}/open-blind")
 def open_blind_set(test_set_id: Id, body: OpenBlindBody) -> TestSet:
     """Show the blind cases of a version. This cannot be taken back."""
-    return _service().open_blind(test_set_id, body.version, body.reason)
+    return _service().open_blind(test_set_id, body.version, reason=body.reason)
 
 
 # --- Runs -----------------------------------------------------------------

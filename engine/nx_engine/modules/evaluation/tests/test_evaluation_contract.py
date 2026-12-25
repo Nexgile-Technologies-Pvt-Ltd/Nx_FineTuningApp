@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ import pytest
 
 from nx_engine.contracts.evaluation import (
     BlindLimitReachedError,
+    Difference,
     Evaluation,
     EvaluationError,
     EvaluationRun,
@@ -49,6 +51,8 @@ class Given:
         self.finish(run.id)
         return self.evaluation.get_run(run.id)
 
+
+GRADERS = [{"id": "same", "kind": "exact", "name": "Same text", "settings": {}}]
 
 type Make = Callable[[GateStatus | str], Given]
 """Takes the state of the gate: a status, `"critical case"` or `"too few cases"`."""
@@ -188,6 +192,46 @@ def test_only_a_passed_gate_lets_a_version_through(
         assert refused.value.result.status is status
 
 
+def test_two_runs_are_compared_case_by_case(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    first, second = given.run(idempotency_key="a"), given.run(idempotency_key="b")
+    found = given.evaluation.compare_runs(first.id, second.id)
+    assert found.overall.difference is not Difference.NOT_COMPARABLE
+    assert (found.overall.fixed, found.overall.broken) == (0, 0)
+    assert first.score is not None
+    assert found.overall.cases == first.score.cases
+    assert set(found.slices) == {part.name for part in first.slices}
+
+
+@pytest.mark.parametrize("other", [{"test_set_version": 1}, {"include_blind": True}])
+def test_runs_on_other_cases_are_not_compared(make: Make, other: dict[str, Any]) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    found = given.evaluation.compare_runs(given.run().id, given.run(**other).id)
+    assert found.overall.difference is Difference.NOT_COMPARABLE
+    assert found.overall.detail and found.overall.change is None
+    assert not found.slices
+
+
+def test_an_exported_test_set_can_be_brought_in(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    line_id = given.evaluation.get_test_set(given.test_set_id).line_id
+    before = len(given.evaluation.list_test_sets(line_id))
+    lines = [
+        json.dumps({"format": "nx.test_set/v1", "name": "Sample: moved", "graders": GRADERS}),
+        json.dumps({"question": "Sample question?", "reference": "Yes", "slice": "Motor"}),
+        json.dumps({"question": "Another one?", "reference": "No", "critical": True}),
+    ]
+    made = given.evaluation.import_test_set(line_id, lines, note="Sample: from the old app")
+    assert (made.name, made.version, made.open_cases) == ("Sample: moved", 1, 2)
+    assert (made.critical_cases, made.blind_cases) == (1, 0)
+    assert made in given.evaluation.list_test_sets(line_id)
+    for wrong in ([], lines[1:], lines[:1], [*lines, "{ broken"]):
+        with pytest.raises(EvaluationError) as refused:
+            given.evaluation.import_test_set(line_id, wrong, note="Sample")
+        assert refused.value.detail and refused.value.next_step
+    assert len(given.evaluation.list_test_sets(line_id)) == before + 1
+
+
 def test_a_failed_rule_names_its_value_and_limit(make: Make) -> None:
     given = make("critical case")
     failed = [r for r in given.evaluation.gate(given.version_id).rules if not r.is_ok]
@@ -213,6 +257,7 @@ def test_errors_say_what_to_do(make: Make) -> None:
         (TestSetNotFoundError, lambda: evaluation.get_test_set(given.test_set_id, version=9)),
         (RunNotFoundError, lambda: evaluation.get_run("nope")),
         (RunNotFoundError, lambda: evaluation.assess("nope")),
+        (RunNotFoundError, lambda: evaluation.compare_runs("nope", "nope")),
         (
             SubjectNotUsableError,
             lambda: evaluation.run(

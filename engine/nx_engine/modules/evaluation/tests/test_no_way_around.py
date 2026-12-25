@@ -232,7 +232,7 @@ def test_the_router_sends_nothing_to_a_version_that_lost_its_pass(
     assert [one["verdict"] for one in chosen["candidates"]] == ["chosen"], chosen
     assert chosen["candidates"][0]["evaluation_id"] == app.evaluation.gate(version).run_id
 
-    app.evaluation.open_blind(app.quality.id, 1, "Sample reason")
+    app.evaluation.open_blind(app.quality.id, 1, reason="Sample reason")
     refused = ask()
     assert refused["target_id"] is None
     assert [one["reason_code"] for one in refused["candidates"]] == ["router.not_passed"]

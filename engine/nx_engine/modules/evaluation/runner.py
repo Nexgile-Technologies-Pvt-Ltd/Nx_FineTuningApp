@@ -260,6 +260,8 @@ class Runner:
         ) or self._answers.newest_version(side.asked_key, self._not_before(job, side))
 
     def _not_before(self, job: Job, side: Side) -> datetime | None:
+        if side.ask_again:
+            return job.created_at
         return job.created_at - HOSTED_ANSWERS_LAST if side.hosted else None
 
     def _ask(

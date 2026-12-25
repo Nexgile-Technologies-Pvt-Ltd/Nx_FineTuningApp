@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -223,6 +224,21 @@ def test_a_hosted_model_that_changed_is_asked_again(world: World) -> None:
     assert frontier.model_version == "sample-2"
     assert frontier.answers_reused == 0
     assert live_of(run).answers_reused == 20
+
+
+def test_a_check_of_a_live_version_asks_every_case_again(world: World) -> None:
+    test_set = world.test_set(40)
+    assert world.run(test_set).score.passed == 40  # type: ignore[union-attr]
+    world.asked()
+    world.clock.now += timedelta(hours=1)
+    # What runs today is worse, for example because the server got another quantized file.
+    world.llm.wrong[CANDIDATE] = set(range(10))
+    run = world.run(test_set, ask_again=True)
+    assert world.asked() == {CANDIDATE: 40}
+    assert run.answers_reused == 0
+    assert run.score is not None
+    assert run.score.passed == 30
+    assert frontier_of(run).answers_reused == 40
 
 
 def test_a_model_that_changes_during_the_run_gives_a_warning(world: World) -> None:
