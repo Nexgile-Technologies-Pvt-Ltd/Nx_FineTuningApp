@@ -1,0 +1,41 @@
+{
+  "note": "Made-up data.",
+  "passages": [
+    {"document_name": "Sample travel guide.pdf", "document_id": "doc-1", "page": 4, "text": "Lost luggage is covered up to 1,500 EUR for each traveller. Report the loss within 21 days."},
+    {"document_name": "Sample home guide.pdf", "document_id": "doc-2", "page": 2, "text": "Water damage from a broken pipe is covered. Water damage from a flood is not covered."}
+  ],
+  "groups": [
+    {
+      "settings": {},
+      "rows": [
+        ["Lost luggage is covered up to 1,500 EUR [1].", null, "passed"],
+        ["Lost luggage is covered up to 1500 EUR. [1]", null, "passed", "the mark after the full stop"],
+        ["Report the loss within 21 days [Sample travel guide.pdf, page 4].", null, "passed", "by name and page"],
+        ["Report the loss within 21 days (Sample travel guide.pdf).", null, "passed", "by name"],
+        ["Lost luggage is covered up to 1,500 EUR [1]. Water damage from a broken pipe is covered [2].", null, "passed", "two citations"],
+        ["The guide says “Report the loss within 21 days” [1].", null, "passed", "a true quote"],
+        ["Lost luggage is covered up to 2,500 EUR [1].", null, "failed", "another number"],
+        ["Report the loss within 30 days [1].", null, "failed", "another number"],
+        ["Water damage from a broken pipe is covered [1].", null, "failed", "the passage exists but says something else"],
+        ["Lost luggage is covered up to 1,500 EUR [2].", null, "failed", "the wrong passage"],
+        ["The guide says “Report the loss within two weeks” [1].", null, "failed", "a false quote"],
+        ["Lost luggage is covered up to 1,500 EUR [3].", null, "failed", "a passage that does not exist"],
+        ["Lost luggage is covered up to 1,500 EUR [Another guide.pdf].", null, "failed", "a document that does not exist"],
+        ["Report the loss within 21 days [Sample travel guide.pdf, page 9].", null, "failed", "the wrong page"],
+        ["Lost luggage is covered up to 1,500 EUR.", null, "failed", "no citation"],
+        ["Report the loss (at once) within 21 days.", null, "failed", "ordinary brackets are no citation"],
+        ["", null, "failed", "empty"],
+        ["Lost luggage is covered [1][2].", null, "failed", "one of two citations is wrong"],
+        ["Lost luggage is covered up to 1,500 EUR [1]. Fire is covered [2].", null, "failed", "the second is wrong"],
+        ["Water damage from a flood is covered [2].", null, "passed", "borderline and known limit: the words fit, the meaning does not"]
+      ]
+    },
+    {
+      "settings": {"min_overlap": 0.8},
+      "rows": [
+        ["Travellers must quickly report every loss within 21 days [1].", null, "failed", "a stricter share"],
+        ["Report the loss within 21 days [1].", null, "passed"]
+      ]
+    }
+  ]
+}

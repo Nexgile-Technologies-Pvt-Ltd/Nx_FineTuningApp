@@ -1,0 +1,51 @@
+{
+  "note": "Made-up data.",
+  "groups": [
+    {
+      "settings": {},
+      "rows": [
+        ["Motor", "motor", "passed", "the example that the screen starts with"],
+        ["Travel", "motor", "failed"],
+        ["", "motor", "failed", "empty"]
+      ]
+    },
+    {
+      "settings": {"code": "import re\ndef grade(question, answer, reference):\n    return bool(re.search(r'\\bREF-\\d{3}\\b', answer))\n"},
+      "rows": [
+        ["See REF-123.", null, "passed"],
+        ["See REF-12.", null, "failed"],
+        ["See REF-1234.", null, "failed", "one digit too many"]
+      ]
+    },
+    {
+      "settings": {"code": "def grade(question, answer, reference):\n    words = set(answer.lower().split())\n    wanted = set(reference.lower().split())\n    return len(words & wanted) / len(wanted)\n", "pass_mark": 0.5},
+      "rows": [
+        ["alpha beta", "alpha beta", "passed", "score 1"],
+        ["alpha", "alpha beta", "passed", "borderline: exactly the pass mark"],
+        ["gamma", "alpha beta", "failed", "score 0"],
+        ["alpha", "", "error", "the code divides by zero"]
+      ]
+    },
+    {
+      "settings": {"code": "def grade(question, answer, reference):\n    space = {}\n    exec(answer, space)\n    good = space['add'](2, 3) == 5\n    return {'passed': good, 'reason': 'add(2, 3) was checked.'}\n"},
+      "rows": [
+        ["def add(a, b):\n    return a + b", null, "passed", "the answer is code"],
+        ["def add(a, b):\n    return a - b", null, "failed", "wrong code"],
+        ["def add(a, b):\n    while True:\n        pass", null, "error", "code that never ends"],
+        ["import socket\ndef add(a, b):\n    return a + b", null, "error", "no network"],
+        ["def add(a, b):\n    return open('/etc/hostname').read()", null, "error", "no files"],
+        ["def add(a, b):\n    return [0] * (10 ** 10)", null, "error", "too much memory"],
+        ["This is no code", null, "error", "not code"]
+      ]
+    },
+    {
+      "settings": {"code": "def grade(question, answer, reference):\n    if answer == 'none':\n        return None\n    if answer == 'text':\n        return 'yes'\n    if answer == 'big':\n        return 7\n    return {'passed': True, 'score': 0.9}\n"},
+      "rows": [
+        ["none", null, "error", "no result"],
+        ["text", null, "error", "text is no result"],
+        ["big", null, "error", "a score over 1"],
+        ["other", null, "passed"]
+      ]
+    }
+  ]
+}

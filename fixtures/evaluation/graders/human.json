@@ -1,0 +1,222 @@
+{
+  "note": "Made-up data. The fifth field of a row is the label of a made-up person.",
+  "groups": [
+    {
+      "settings": {},
+      "rows": [
+        [
+          "Sample answer 1",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 1",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 2",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 2",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 3",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 3",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 4",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 4",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 5",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 5",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 6",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 6",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 7",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 7",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 8",
+          null,
+          "passed",
+          "",
+          {
+            "passed": true,
+            "reason": "Sample reason 8",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 9",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 9",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 10",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 10",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 11",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 11",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 12",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 12",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 13",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 13",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 14",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 14",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 15",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 15",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 16",
+          null,
+          "failed",
+          "",
+          {
+            "passed": false,
+            "reason": "Sample reason 16",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 17",
+          null,
+          "passed",
+          "no reason given",
+          {
+            "passed": true,
+            "reason": "",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "",
+          null,
+          "failed",
+          "an empty answer that a person saw",
+          {
+            "passed": false,
+            "reason": "Nothing there.",
+            "by": "Sample Expert"
+          }
+        ],
+        [
+          "Sample answer 19",
+          null,
+          "waiting",
+          "nobody looked yet",
+          null
+        ],
+        [
+          "Sample answer 20",
+          null,
+          "waiting",
+          "nobody looked yet",
+          null
+        ]
+      ]
+    }
+  ]
+}

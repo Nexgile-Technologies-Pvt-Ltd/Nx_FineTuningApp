@@ -1,0 +1,82 @@
+{
+  "note": "Made-up data.",
+  "groups": [
+    {
+      "settings": {"region": "en"},
+      "rows": [
+        ["1,000", "1000", "passed", "grouped"],
+        ["1.000", "1", "passed", "three decimals in English"],
+        ["1.000", "1000", "failed", "German form with the English setting"],
+        ["one thousand", "1,000", "passed", "words"],
+        ["One thousand two hundred and five", "1205", "passed", "longer words"],
+        ["twenty-five days", "25", "passed", "hyphen"],
+        ["You have 30 days.", "30 days", "passed", "in a sentence"],
+        ["You have 31 days.", "30 days", "failed", "wrong"],
+        ["$1.5 million", "1,500,000", "passed", "scale word"],
+        ["EUR500", "500", "passed", "currency code before it"],
+        ["−5", "-5", "passed", "minus sign"],
+        ["On page 3, the limit is 500 EUR.", "500", "failed", "two numbers"],
+        ["The limit is 500 EUR, so 500.", "500", "passed", "the same number twice"],
+        ["1,00", "1", "failed", "not a number in this region"],
+        ["There is a limit.", "500", "failed", "no number"],
+        ["500", "a limit", "error", "the right answer has no number"],
+        ["500", null, "error", "no right answer"],
+        ["", "500", "failed", "empty"]
+      ]
+    },
+    {
+      "settings": {"region": "de"},
+      "rows": [
+        ["1.000", "1000", "passed", "grouped"],
+        ["1,000", "1", "passed", "three decimals in German"],
+        ["1.234.567,89 €", "1.234.567,89", "passed"],
+        ["1,000.50", "1000,5", "failed", "English form with the German setting"],
+        ["5 Millionen", "5000000", "passed", "scale word"]
+      ]
+    },
+    {
+      "settings": {"region": "fr"},
+      "rows": [["1 000,5 €", "1000,5", "passed", "narrow space"]]
+    },
+    {
+      "settings": {"region": "ch"},
+      "rows": [["CHF 1’000.50", "1'000.5", "passed", "another apostrophe"]]
+    },
+    {
+      "settings": {"region": "in"},
+      "rows": [
+        ["1,00,000", "100000", "passed", "Indian groups"],
+        ["2 lakh", "2,00,000", "passed", "scale word"]
+      ]
+    },
+    {
+      "settings": {"tolerance": 0.5},
+      "rows": [
+        ["10.5", "10", "passed", "borderline: exactly at the limit"],
+        ["10.51", "10", "failed", "just over the limit"]
+      ]
+    },
+    {
+      "settings": {"tolerance_percent": 1},
+      "rows": [
+        ["101", "100", "passed", "borderline: exactly 1%"],
+        ["98.9", "100", "failed", "1.1% away"]
+      ]
+    },
+    {
+      "settings": {"pick": "last"},
+      "rows": [["First 20, then 30.", "30", "passed"], ["First 30, then 20.", "30", "failed"]]
+    },
+    {
+      "settings": {"pick": "any"},
+      "rows": [["Between 20 and 30.", "20", "passed"], ["Between 20 and 30.", "25", "failed"]]
+    },
+    {
+      "settings": {"unit": "days"},
+      "rows": [
+        ["30 days", "30 days", "passed"],
+        ["30 weeks", "30 days", "failed", "right number, wrong unit"]
+      ]
+    }
+  ]
+}

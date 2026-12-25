@@ -1,0 +1,51 @@
+{
+  "note": "Made-up data.",
+  "groups": [
+    {
+      "settings": {},
+      "rows": [
+        ["The category is Motor.", "Motor", "passed", "right but longer"],
+        ["motor", "Motor", "passed", "lower case"],
+        ["Motorcycle", "Motor", "failed", "part of a longer word"],
+        ["It costs 5.00 (net).", "5.00 (net)", "passed", "special characters"],
+        ["It costs 5x00 (net).", "5.00 (net)", "failed", "the dot is a dot"],
+        ["Travel", "Motor", "failed"],
+        ["", "Motor", "failed", "empty"],
+        ["Motor", null, "error", "no right answer"]
+      ]
+    },
+    {
+      "settings": {"pattern": "[A-Z]{2}-\\d{4}", "must": "match", "ignore_case": false},
+      "rows": [
+        ["AB-1234", null, "passed"],
+        [" AB-1234\n", null, "passed", "spaces around it"],
+        ["AB-123", null, "failed", "one digit too few"],
+        ["AB-12345", null, "failed", "one digit too many"],
+        ["ab-1234", null, "failed", "lower case"],
+        ["Number AB-1234", null, "failed", "more text"]
+      ]
+    },
+    {
+      "settings": {"pattern": "guarantee|promise", "must": "avoid"},
+      "rows": [
+        ["We will look at it.", null, "passed"],
+        ["We GUARANTEE a payment.", null, "failed", "forbidden word"],
+        ["", null, "passed", "borderline: an empty answer has no forbidden word"]
+      ]
+    },
+    {
+      "settings": {"pattern": "(?<!not )covered"},
+      "rows": [
+        ["This is covered.", null, "passed"],
+        ["This is not covered.", null, "failed", "the word before counts"]
+      ]
+    },
+    {
+      "settings": {"pattern": "claim {reference}"},
+      "rows": [
+        ["See claim 12.", "12", "passed", "the right answer inside a pattern"],
+        ["See claim 123.", "12", "failed", "a longer number"]
+      ]
+    }
+  ]
+}

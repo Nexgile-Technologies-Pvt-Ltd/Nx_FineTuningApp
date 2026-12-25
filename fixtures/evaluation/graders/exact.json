@@ -1,0 +1,41 @@
+{
+  "note": "Made-up data.",
+  "groups": [
+    {
+      "settings": {},
+      "rows": [
+        ["Motor", "Motor", "passed"],
+        ["motor", "Motor", "passed", "lower case"],
+        ["  Motor \n", "Motor", "passed", "spaces around it"],
+        ["Broken   glass", "Broken glass", "passed", "spaces inside"],
+        ["MÜNCHEN", "München", "passed", "accents"],
+        ["Mu\u0308nchen", "München", "passed", "another Unicode form"],
+        ["Straße", "STRASSE", "passed", "sharp s"],
+        ["Travel", "Motor", "failed", "wrong"],
+        ["Yes.", "Yes", "failed", "borderline: punctuation counts by default"],
+        ["", "Motor", "failed", "empty"],
+        ["The category is Motor.", "Motor", "failed", "right but longer"],
+        ["Motorcycle", "Motor", "failed", "only the start is the same"],
+        ["Non", "No", "failed", "almost the same"],
+        ["Motor", null, "error", "no right answer"]
+      ]
+    },
+    {
+      "settings": {"ignore_case": false},
+      "rows": [
+        ["AB-12", "AB-12", "passed"],
+        ["ab-12", "AB-12", "failed", "lower case counts here"]
+      ]
+    },
+    {
+      "settings": {"ignore_punctuation": true},
+      "rows": [
+        ["Yes.", "Yes", "passed", "full stop"],
+        ["“Yes!”", "yes", "passed", "quotes"],
+        ["water-damage", "water damage", "passed", "hyphen"],
+        ["No, never", "No", "failed", "more words"],
+        ["...", "Yes", "failed", "only punctuation"]
+      ]
+    }
+  ]
+}

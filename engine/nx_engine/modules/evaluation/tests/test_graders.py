@@ -59,7 +59,7 @@ def all_rows() -> Iterator[Any]:
             yield pytest.param(kind, settings, row, data, id=f"{kind}-{number}")
 
 
-@pytest.mark.parametrize(("kind", "settings", "row", "data"), all_rows())
+@pytest.mark.parametrize(("kind", "settings", "row", "data"), list(all_rows()))
 def test_the_sample_answers(
     kind: str, settings: dict[str, Any], row: list[Any], data: dict[str, Any], sandbox: Sandbox
 ) -> None:
