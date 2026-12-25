@@ -138,3 +138,101 @@ class MeasurementRow(Base):
     rules_version: Mapped[str]
     report: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
     created_at: Mapped[datetime]
+
+
+class SettingsRow(Base):
+    """What a user chose for one step of a project, such as the limit for low confidence."""
+
+    __tablename__ = "curation_settings"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    #: `classification`, `duplicates` or `chunks`.
+    step: Mapped[str] = mapped_column(primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    updated_at: Mapped[datetime]
+
+
+class CategoryRow(Base):
+    """A category that documents can belong to."""
+
+    __tablename__ = "curation_categories"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    name: Mapped[str]
+    #: What belongs here. The model reads it.
+    description: Mapped[str]
+    created_at: Mapped[datetime]
+    #: Set when it was merged, split or removed. The row stays for older chunk sets.
+    ended_at: Mapped[datetime | None]
+    merged_into: Mapped[str | None]
+
+
+class FolderRuleRow(Base):
+    """Every document in this folder, and below it, belongs to a category."""
+
+    __tablename__ = "curation_folder_rules"
+    __table_args__ = (sa.UniqueConstraint("project_id", "folder"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: With `/` between the parts. Empty means every folder.
+    folder: Mapped[str]
+    category_id: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class AssignmentRow(Base):
+    """The category of one document, or why it waits for a person."""
+
+    __tablename__ = "curation_assignments"
+    __table_args__ = (
+        sa.UniqueConstraint("document_id"),
+        sa.Index(None, "project_id", "present", "status"),
+        sa.Index(None, "project_id", "category_id"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    document_id: Mapped[str]
+    document_version: Mapped[int]
+    #: False while the document is not ready at its source. A decision by hand is kept.
+    present: Mapped[bool]
+    #: `assigned` or `review`. Only assigned documents go on.
+    status: Mapped[str]
+    category_id: Mapped[str | None]
+    #: Who decided: `hand`, `folder` or `model`. Empty while it waits.
+    decided_by: Mapped[str | None]
+    #: Why it waits, see `ReviewReason`.
+    review_reason: Mapped[str | None]
+
+    # What the model said. It stays here when a person decides something else.
+    first_category_id: Mapped[str | None]
+    confidence: Mapped[float | None]
+    second_category_id: Mapped[str | None]
+    second_confidence: Mapped[float | None]
+    reason: Mapped[str | None]
+    #: The passage that decided it, as a place in the original text.
+    evidence_start: Mapped[int | None]
+    evidence_end: Mapped[int | None]
+    model_id: Mapped[str | None]
+    model_version: Mapped[str | None]
+    #: Digest over everything that went into the answer. Equal means: do not ask again.
+    asked_with: Mapped[str | None]
+    updated_at: Mapped[datetime]
+
+
+class LabelRow(Base):
+    """A document that a person sorts without seeing the answer of the app."""
+
+    __tablename__ = "curation_labels"
+    __table_args__ = (sa.UniqueConstraint("document_id"), sa.Index(None, "project_id"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    document_id: Mapped[str]
+    #: Empty until the person has decided.
+    category_id: Mapped[str | None]
+    created_at: Mapped[datetime]
+    labelled_at: Mapped[datetime | None]

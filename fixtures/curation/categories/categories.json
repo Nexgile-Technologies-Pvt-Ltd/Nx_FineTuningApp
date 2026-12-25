@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Travel expenses",
+    "description": "Trips for work: claims, limits, receipts and approvals."
+  },
+  {
+    "name": "Complaints",
+    "description": "A customer is not satisfied and wants something put right."
+  },
+  {
+    "name": "Contracts",
+    "description": "Agreements between companies, their terms and their end."
+  },
+  {
+    "name": "Safety instructions",
+    "description": "How to work with machines and materials without getting hurt."
+  },
+  {
+    "name": "Job applications",
+    "description": "People who want to work here, and answers to them."
+  }
+]

@@ -30,6 +30,10 @@ log = logging.getLogger(__name__)
 class RunKind(StrEnum):
     #: Look for personal data in every document.
     PRIVACY = "privacy"
+    #: Sort every document into a category.
+    CLASSIFY = "classify"
+    #: Ask a model for a list of categories.
+    SUGGEST = "suggest"
 
 
 class RunState(StrEnum):
@@ -52,6 +56,7 @@ class Progress:
     #: What to tell the user at the end, such as how many documents are on hold.
     counts: Counter[str] = field(default_factory=Counter)
     _stop: threading.Event = field(default_factory=threading.Event)
+    _on_stop: list[Callable[[], None]] = field(default_factory=list)
 
     def step(self, count: int = 1) -> None:
         """Count finished work. Raises `Cancelled` when the user stopped the run."""
@@ -62,8 +67,14 @@ class Progress:
         if self._stop.is_set():
             raise Cancelled
 
+    def on_stop(self, callback: Callable[[], None]) -> None:
+        """Call this when the user stops the run, for example to close a call to a model."""
+        self._on_stop.append(callback)
+
     def stop(self) -> None:
         self._stop.set()
+        for callback in self._on_stop:
+            callback()
 
 
 type Work = Callable[[Progress], None]
