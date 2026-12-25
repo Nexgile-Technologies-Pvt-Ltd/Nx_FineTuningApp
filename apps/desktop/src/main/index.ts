@@ -45,7 +45,9 @@ import { setStartAtLogin, startedAtLogin } from './jobs/login';
 import { PowerGuard } from './jobs/power';
 import { SmallWindow } from './jobs/small-window';
 import { AppTray } from './jobs/tray';
-import { isWorking, type Job, JobWatcher } from './jobs/watcher';
+import { isWorking, type Job } from './jobs/job';
+import { JobWatcher } from './jobs/watcher';
+import { LiveAlerts } from './live-alerts';
 import { jobRoute, lowBattery, pluggedIn } from './jobs/words';
 import { APP_NAME, dataFolderFromArguments, defaultDataFolder } from './folders';
 import { Bridge } from './ipc';
@@ -212,7 +214,11 @@ async function main(): Promise<void> {
       background.windowOpened();
     },
     onClosed: () => {
-      if (!stopped && !leaving && !background.windowClosed()) app.quit();
+      if (stopped || leaving) return;
+      void background.windowClosed().then((stays) => {
+        if (stays) void alerts.look();
+        else app.quit();
+      });
     },
     onCrash: (reason) => note(`A screen crashed (${reason}) and was loaded again.`),
   });
@@ -234,6 +240,10 @@ async function main(): Promise<void> {
   // Work without a window
   const client = new EngineClient(engine);
   const jobs = new JobWatcher(engine, client);
+  const alerts = new LiveAlerts(engine, client, {
+    hasWindow: () => mainWindow.current !== null,
+    notify,
+  });
   const openJob = (job: Job): void => command({ command: 'navigate', route: jobRoute(job) });
   const tray = new AppTray({ open: () => mainWindow.show(), openJob, quit: () => app.quit() });
   const smallWindow = new SmallWindow({
@@ -513,7 +523,9 @@ async function main(): Promise<void> {
         void power.look();
       },
       away: () => settings.get('awaySince') || null,
-      seen: () => settings.set('awaySince', ''),
+      seen: () => background.seen(),
+      jobs: () => jobs.active(),
+      endedRuns: () => background.endedRuns,
     },
     updates: updater,
     backups,
@@ -557,6 +569,7 @@ async function main(): Promise<void> {
     updater.close();
     power.close();
     jobs.close();
+    alerts.close();
     tray.hide();
     smallWindow.close();
     diagnosticsWindow.close();
@@ -606,6 +619,7 @@ async function main(): Promise<void> {
   updater.start();
   backups.start();
   jobs.start();
+  alerts.start();
   power.start();
   if (!attached) supervisor.start();
   const withoutWindow = startedAtLogin(process.argv);

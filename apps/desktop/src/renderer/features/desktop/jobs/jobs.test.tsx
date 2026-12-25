@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import type { BackgroundSettings, NxBridge } from '../../../../preload/contract';
+import type { BackgroundSettings, EndedRun, NxBridge } from '../../../../preload/contract';
 import { BackgroundCard } from './BackgroundCard';
 import { WhileAway } from './WhileAway';
 
@@ -41,6 +41,7 @@ const job = (values: object) => ({
 });
 
 let jobs: ReturnType<typeof job>[];
+let runs: EndedRun[];
 let away: string | null;
 let fails: boolean;
 const calls: string[] = [];
@@ -49,6 +50,7 @@ let settings: BackgroundSettings;
 
 beforeEach(() => {
   jobs = [];
+  runs = [];
   away = null;
   fails = false;
   calls.length = 0;
@@ -70,6 +72,7 @@ beforeEach(() => {
     request,
     background: {
       away: async () => away,
+      endedRuns: async () => runs,
       seen,
       settings: async () => settings,
       change: async (part: Partial<BackgroundSettings>) => {
@@ -141,6 +144,27 @@ it('tells what ended while the window was closed, and nothing older', async () =
     expect(screen.queryByText(title)).toBeNull();
   press('Continue');
   expect(seen).toHaveBeenCalledOnce();
+});
+
+it('tells about training runs, which are not in the list of jobs', async () => {
+  away = '2026-12-25T02:00:00Z';
+  runs = [
+    {
+      id: 'run:1',
+      title: 'Train Claims: Sample 4B',
+      state: 'failed',
+      reason: 'The GPU ran out of memory.',
+      next_step: 'Choose a smaller batch.',
+      screen_path: '/training/runs/1',
+      finished_at: '2026-12-25T03:00:00Z',
+    },
+  ];
+  render(<WhileAway />);
+  const dialog = await screen.findByRole('dialog', { name: 'While the window was closed' });
+  expect(within(dialog).getByText('Failed')).toBeTruthy();
+  expect(within(dialog).getByText(/The GPU ran out of memory\. Choose a smaller/)).toBeTruthy();
+  const link = within(dialog).getByRole('link', { name: 'Train Claims: Sample 4B' });
+  expect(link.getAttribute('href')).toBe('#/training/runs/1');
 });
 
 it('stays quiet when nothing happened', async () => {

@@ -13,6 +13,8 @@ import {
   type AppInfo,
   type BackupChoice,
   type BackupState,
+  type BackgroundJob,
+  type EndedRun,
   type BackgroundSettings,
   type ChooseOptions,
   type ChooseSaveOptions,
@@ -131,6 +133,8 @@ export interface HandlerParts {
     change(settings: Partial<BackgroundSettings>): void;
     away(): string | null;
     seen(): void;
+    jobs(): readonly BackgroundJob[];
+    endedRuns(): readonly EndedRun[];
   };
   updates: {
     state(): UpdateState;
@@ -401,6 +405,8 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   );
   bridge.handle(CHANNELS.backgroundAway, nothing, () => parts.background.away());
   bridge.handle(CHANNELS.backgroundSeen, nothing, () => parts.background.seen());
+  bridge.handle(CHANNELS.backgroundJobs, nothing, () => parts.background.jobs());
+  bridge.handle(CHANNELS.backgroundEndedRuns, nothing, () => parts.background.endedRuns());
 
   // Updates
   const { updates } = parts;

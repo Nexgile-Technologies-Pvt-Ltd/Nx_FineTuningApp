@@ -1,31 +1,23 @@
 /** For tests: made-up jobs, and an engine that answers with them. */
 import type { ApiRequest, ApiResponse } from '../../preload/contract';
-import type { Job, JobClient } from './watcher';
+import type { Job } from './job';
+import type { JobClient } from './watcher';
 
 export function job(values: Partial<Job> = {}): Job {
   return {
     id: 'job-1',
-    kind: 'sample.train',
     title: 'Sample: Train Claims',
     state: 'running',
-    project_id: null,
     screen_path: null,
     done: '42',
     total: '100',
-    note: null,
     seconds_left: null,
     seconds: 100,
     code: null,
     reason: null,
     next_step: null,
     can_pause: true,
-    can_start_again: false,
     stopping: null,
-    is_saved: true,
-    created_at: '2026-12-25T09:00:00Z',
-    started_at: '2026-12-25T09:00:00Z',
-    finished_at: null,
-    changed_at: '2026-12-25T09:00:00Z',
     ...values,
   };
 }
@@ -66,7 +58,7 @@ export class FakeJobs implements JobClient {
   }
 }
 
-const answer = (status: number, value: unknown): Promise<ApiResponse> =>
+export const answer = (status: number, value: unknown): Promise<ApiResponse> =>
   Promise.resolve({
     status,
     ok: status < 300,

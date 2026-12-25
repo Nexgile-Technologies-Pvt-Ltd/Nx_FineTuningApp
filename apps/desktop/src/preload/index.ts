@@ -96,6 +96,8 @@ const bridge: NxBridge = {
     change: (settings) => ipcRenderer.invoke(CHANNELS.backgroundChange, settings),
     away: () => ipcRenderer.invoke(CHANNELS.backgroundAway),
     seen: () => ipcRenderer.invoke(CHANNELS.backgroundSeen),
+    jobs: () => ipcRenderer.invoke(CHANNELS.backgroundJobs),
+    endedRuns: () => ipcRenderer.invoke(CHANNELS.backgroundEndedRuns),
   },
   updates: {
     state: () => ipcRenderer.invoke(CHANNELS.updatesState),

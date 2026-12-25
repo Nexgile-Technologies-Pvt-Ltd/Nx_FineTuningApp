@@ -17,19 +17,27 @@ import { useAction } from '../workspaces/useAction';
 import { background } from './background';
 
 type Job = Schemas['JobInfo'];
+type Ended = Pick<
+  Job,
+  'id' | 'title' | 'state' | 'reason' | 'next_step' | 'screen_path' | 'finished_at'
+>;
 
 /** The engine gives this code to a paused job that a crash or a power cut stopped. */
 const INTERRUPTED = 'core.job_interrupted';
 
-async function whatHappened(signal: AbortSignal): Promise<{ stopped: Job[]; ended: Job[] }> {
+async function whatHappened(signal: AbortSignal): Promise<{ stopped: Job[]; ended: Ended[] }> {
   const list = (state: 'paused' | 'ended') =>
     unwrap(engine.GET('/api/v1/core/jobs', { params: { query: { state, limit: 100 } }, signal }));
   const since = (await background()?.away()) ?? null;
-  const [paused, ended] = await Promise.all([list('paused'), since ? list('ended') : null]);
+  const [paused, ended, runs] = await Promise.all([
+    list('paused'),
+    since ? list('ended') : null,
+    since ? background()?.endedRuns() : null,
+  ]);
   const from = since ? Date.parse(since) : 0;
   return {
     stopped: paused.items.filter((job) => job.code === INTERRUPTED),
-    ended: (ended?.items ?? []).filter(
+    ended: [...(ended?.items ?? []), ...(runs ?? [])].filter(
       ({ state, finished_at }) =>
         state !== 'cancelled' && finished_at !== null && Date.parse(finished_at) >= from,
     ),

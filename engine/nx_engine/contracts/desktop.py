@@ -4,11 +4,14 @@ The app has no way to the network of its own. It asks here for the files of an u
 through `security.egress` like every other connection. See docs/decisions/E03.6.md.
 
 It also asks here for what a backup needs beside the files of the workspace. See docs/decisions/E03.7.md.
+
+And it asks which training runs have a worker, so that it does not close while more of them wait. See
+docs/decisions/E03.4.md.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +48,19 @@ class BackupCopy:
     """The text of a `workspace-key.json` that this recovery key opens."""
     own_key_file: str
     """The one that the workspace has now. It takes its place back after the restore."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RunAtWork:
+    """A training run that has a worker now, and how far it is. None means not known yet."""
+
+    run_id: str
+    step: int | None = None
+    total_steps: int | None = None
+    """Of the part that it is in. A run with preferences has two parts."""
+    seconds: float | None = None
+    """Working time so far, without pauses."""
+    seconds_left: float | None = None
 
 
 class UpdateAddressInvalidError(InvalidError):
@@ -136,6 +152,15 @@ class Desktop(Protocol):
 
         Raises `BackupNotReadyError`.
         """
+        ...
+
+    def training_at_work(self) -> Sequence[RunAtWork]:
+        """The runs that have a worker now, at most one for each computer."""
+        ...
+
+    def pause_waiting_run(self, run_id: str) -> None:
+        """Pause a run that has no worker yet. `Training.pause` refuses that. Raises the errors of
+        `Compute.pause`."""
         ...
 
     def note_restored(self, made_at: datetime, app_version: str) -> None:

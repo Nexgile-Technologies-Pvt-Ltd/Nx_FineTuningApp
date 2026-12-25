@@ -43,6 +43,8 @@ export const CHANNELS = {
   backgroundChange: 'nx:background:change',
   backgroundAway: 'nx:background:away',
   backgroundSeen: 'nx:background:seen',
+  backgroundJobs: 'nx:background:jobs',
+  backgroundEndedRuns: 'nx:background:ended-runs',
   updatesState: 'nx:updates:state',
   updatesStateChanged: 'nx:updates:state-changed',
   updatesChange: 'nx:updates:change',
@@ -237,6 +239,28 @@ export interface EngineState {
 
 /** When the computer stays awake while a job works. */
 export type KeepAwake = 'always' | 'plugged_in' | 'never';
+
+/** A job or a training run that works, waits or is paused, for the small window. */
+export interface BackgroundJob {
+  id: string;
+  title: string;
+  state: string;
+  done: string | null;
+  total: string | null;
+  /** The screen that shows it. Null for one that has none of its own. */
+  screen_path: string | null;
+}
+
+/** A training run that ended while no window was open. The list of jobs in the engine does not have those. */
+export interface EndedRun {
+  id: string;
+  title: string;
+  state: 'succeeded' | 'failed';
+  reason: string | null;
+  next_step: string | null;
+  screen_path: string | null;
+  finished_at: string;
+}
 
 /** How jobs go on without a window. */
 export interface BackgroundSettings {
@@ -466,6 +490,10 @@ export interface NxBridge extends Bridge {
     away(): Promise<string | null>;
     /** The user has seen what happened in that time. */
     seen(): Promise<void>;
+    /** What the app knew a moment ago, without a question to the engine. */
+    jobs(): Promise<readonly BackgroundJob[]>;
+    /** Since the time that `away` says. The app forgets them with `seen`, and when it quits. */
+    endedRuns(): Promise<readonly EndedRun[]>;
   };
   /** Every call resolves to the state as it is then. A step that fails sets `problem`. */
   updates: {

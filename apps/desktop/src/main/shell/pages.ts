@@ -217,21 +217,12 @@ function row(job) {
 }
 
 async function load() {
-  const answer = await window.nx.api.request({ path: '/api/v1/core/jobs', query: { state: 'active', limit: 20 } })
-  if (!answer.ok) return
-  const jobs = JSON.parse(new TextDecoder().decode(answer.body)).items
+  const jobs = await window.nx.background.jobs()
   byId('jobs').replaceChildren(...jobs.map(row))
   byId('none').hidden = jobs.length > 0
 }
 
-let waiting = false
-function loadSoon() {
-  if (waiting) return
-  waiting = true
-  setTimeout(() => { waiting = false; load() }, 1000)
-}
-window.nx.events.subscribe({ topics: ['jobs'] }, loadSoon, loadSoon)
-window.nx.engine.onState(loadSoon)
+setInterval(load, 1000)
 load()
 `;
 

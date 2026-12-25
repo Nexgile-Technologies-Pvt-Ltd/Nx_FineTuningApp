@@ -1,20 +1,18 @@
 /**
  * Knows which jobs are active, whether a window is open or not, and says when one ends.
  */
-import type { Schemas } from '@nexgile/api-client';
-
 import type { ApiRequest, ApiResponse } from '../../preload/contract';
 import { EventStream } from '../engine/events';
 import type { EngineLink } from '../engine/link';
-
-export type Job = Schemas['JobInfo'];
-export type JobAction = 'pause' | 'resume' | 'cancel';
+import { isActive, type Job, type JobAction, waitsForAnAnswer } from './job';
+import { TrainingWork } from './training';
 
 const JOBS = '/api/v1/core/jobs';
 /** Progress arrives twice a second for each job. One look in this time is enough. */
 const LOOK_EVERY = 1000;
-/** In case an event was lost. */
-const LOOK_ANYWAY = 30_000;
+/** No event says that a training run began or how far it is, and any event can be lost. */
+const LOOK_ANYWAY = 10_000;
+const RUN_FINISHED = 'training.run.finished';
 const STEP = 250;
 
 export interface JobClient {
@@ -28,12 +26,6 @@ export interface JobListener {
   onNews?(job: Job): void;
 }
 
-/** It works on something now, or will as soon as another job is done. */
-export const isWorking = (job: Job): boolean => job.state === 'running' || job.state === 'queued';
-const isActive = (job: Job): boolean => isWorking(job) || job.state === 'paused';
-/** The engine paused it and says why. When the user pauses a job, there is no reason. */
-export const waitsForAnAnswer = (job: Job): boolean => job.state === 'paused' && job.code !== null;
-
 export class JobWatcher {
   private readonly listeners = new Set<JobListener>();
   private jobs = new Map<string, Job>();
@@ -44,6 +36,12 @@ export class JobWatcher {
   private lastLook = 0;
   private looking: Promise<void> | null = null;
   private started = false;
+  /** The training runs changed since the last look, or somebody wants to know now. */
+  private isStale = true;
+  private readonly training = new TrainingWork(async (method, path) => {
+    const answer = await this.client.request({ method, path });
+    return { status: answer.status, value: answer.ok ? read(answer) : null };
+  });
 
   constructor(
     private readonly link: EngineLink,
@@ -56,10 +54,11 @@ export class JobWatcher {
     });
     this.stream = new EventStream(
       this.link,
-      { topics: ['jobs', 'events'] },
+      { topics: ['jobs', 'events', RUN_FINISHED] },
       {
         onEvents: (events) => {
-          for (const { data } of events) {
+          for (const { topic, data } of events) {
+            if (topic === RUN_FINISHED) this.isStale = true;
             const id = (data as { id?: unknown } | null)?.id;
             if (typeof id === 'string') this.touched.add(id);
           }
@@ -90,16 +89,22 @@ export class JobWatcher {
 
   /** Asks the engine now. While it does not answer, the last answer stays. */
   look(): Promise<void> {
-    this.looking ??= this.load().finally(() => {
-      this.looking = null;
-    });
-    return this.looking;
+    this.isStale = true;
+    return this.update();
+  }
+
+  /** Also looks after these from now on, which the app remembers from an earlier start. */
+  follow(ids: readonly string[]): Promise<void> {
+    this.training.follow(ids);
+    return this.look();
   }
 
   async act(id: string, action: JobAction): Promise<boolean> {
-    const answer = await this.client.request({ method: 'POST', path: `${JOBS}/${id}/${action}` });
+    const isDone = TrainingWork.owns(id)
+      ? await this.training.act(id, action)
+      : (await this.client.request({ method: 'POST', path: `${JOBS}/${id}/${action}` })).ok;
     await this.look();
-    return answer.ok;
+    return isDone;
   }
 
   /** Waits until none of these jobs has a process any more. Returns false when it takes too long. */
@@ -113,52 +118,73 @@ export class JobWatcher {
     }
   }
 
+  private update(): Promise<void> {
+    const load = async (): Promise<void> => {
+      // Somebody may ask in the middle of a look, after a change that this look did not see.
+      do await this.load();
+      while (this.isStale);
+    };
+    this.looking ??= load().finally(() => {
+      this.looking = null;
+    });
+    return this.looking;
+  }
+
   private lookSoon(): void {
     this.timer ??= setTimeout(
       () => {
         this.timer = null;
-        void this.look();
+        void this.update();
       },
       Math.max(0, this.lastLook + LOOK_EVERY - Date.now()),
     );
   }
 
   private async load(): Promise<void> {
+    const isStale = this.isStale;
+    this.isStale = false;
     if (!this.link.address()) return;
     this.lastLook = Date.now();
     const touched = [...this.touched];
     this.touched.clear();
     const list = await this.get<{ items: Job[] }>(JOBS, { state: 'active', limit: 200 });
     if (!list) return;
+    const training = await this.training.look(isStale);
     const before = this.jobs;
-    const now = new Map(list.items.map((job) => [job.id, job]));
+    const now = new Map([...list.items, ...training.active].map((job) => [job.id, job]));
 
     const news = list.items.filter((job) => {
       const old = before.get(job.id);
       // At the first look, the screens show what waits. A notification is for what happens now.
       return waitsForAnAnswer(job) && this.started && !(old && waitsForAnAnswer(old));
     });
-    const gone = new Set([...before.keys(), ...touched].filter((id) => !now.has(id)));
+    const gone = new Set(
+      [...before.keys(), ...touched].filter((id) => !now.has(id) && !TrainingWork.owns(id)),
+    );
     for (const id of gone) {
       const job = await this.get<Job>(`${JOBS}/${id}`);
       if (job && !isActive(job)) news.push(job);
     }
+    news.push(...training.news);
 
     this.jobs = now;
     this.started = true;
     for (const listener of this.listeners) {
-      listener.onActive?.(list.items);
+      listener.onActive?.(this.active());
       for (const job of news) listener.onNews?.(job);
     }
   }
 
   private async get<T>(path: string, query?: ApiRequest['query']): Promise<T | null> {
     const answer = await this.client.request({ path, ...(query ? { query } : {}) });
-    if (!answer.ok) return null;
-    try {
-      return JSON.parse(new TextDecoder().decode(answer.body)) as T;
-    } catch {
-      return null;
-    }
+    return answer.ok ? (read(answer) as T | null) : null;
+  }
+}
+
+function read(answer: ApiResponse): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(answer.body));
+  } catch {
+    return null;
   }
 }

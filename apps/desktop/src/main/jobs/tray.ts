@@ -6,7 +6,7 @@ import color32 from '../../../build/icons/tray/color-32.png?inline';
 import template16 from '../../../build/icons/tray/template-16.png?inline';
 import template32 from '../../../build/icons/tray/template-32.png?inline';
 import { APP_NAME } from '../folders';
-import type { Job } from './watcher';
+import type { Job } from './job';
 import { line, percent, summary } from './words';
 
 const MOST_JOBS = 5;

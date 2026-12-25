@@ -1,7 +1,7 @@
 /** What the tray, the small window, the questions and the notifications say about jobs. */
 import { APP_NAME } from '../folders';
 import { safeRoute } from '../shell/pages';
-import { isWorking, type Job } from './watcher';
+import { isWorking, type Job } from './job';
 
 /** How far a job is, from 0 to 1, or null when it cannot say. */
 export function share(job: Job): number | null {

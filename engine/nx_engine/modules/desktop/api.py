@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Query
@@ -10,7 +11,7 @@ from pydantic import StringConstraints
 
 from nx_engine.contracts.desktop import Desktop
 from nx_engine.core import registry
-from nx_engine.core.types import ContractModel, UtcDatetime
+from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.desktop.service import can_back_up
 
 router = APIRouter()
@@ -37,6 +38,40 @@ def get_update_file(
         media_type="application/octet-stream",
         headers={"Cache-Control": "no-store"},
     )
+
+
+class RunAtWorkView(ContractModel):
+    run_id: Id
+    step: int | None
+    total_steps: int | None
+    seconds: float | None
+    seconds_left: float | None
+
+
+class TrainingAtWork(ContractModel):
+    runs: list[RunAtWorkView]
+
+
+@router.get("/training-at-work", openapi_extra={"x-right": "desktop_only"})
+def get_training_at_work() -> TrainingAtWork:
+    """List the training runs that have a worker now, on this computer and on servers, and how far they
+    are. The app starts from them when it looks for the work that is still open."""
+    found = registry.get(Desktop).training_at_work()
+    return TrainingAtWork(runs=[RunAtWorkView(**asdict(run)) for run in found])
+
+
+@router.post(
+    "/training-waiting/{run_id}/pause",
+    status_code=204,
+    openapi_extra={
+        "x-right": "desktop_only",
+        "x-audit": "`compute` records `compute.run_paused`.",
+    },
+)
+def pause_waiting_run(run_id: Id) -> None:
+    """Pause a run that waits for the GPU. When the user pauses everything and quits, it would
+    otherwise start as soon as the run before it has stopped."""
+    registry.get(Desktop).pause_waiting_run(run_id)
 
 
 class BackupReady(ContractModel):

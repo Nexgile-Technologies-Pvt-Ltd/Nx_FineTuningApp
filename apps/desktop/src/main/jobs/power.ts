@@ -1,6 +1,6 @@
 /** Keeps the computer awake while a job works, and pauses the jobs before the battery is empty. */
 import type { KeepAwake } from '../../preload/contract';
-import { isWorking, type Job, type JobAction, waitsForAnAnswer } from './watcher';
+import { isWorking, type Job, type JobAction, waitsForAnAnswer } from './job';
 
 /** Below this share of the battery, jobs pause (proposed). Systems warn at 10 to 20 percent. */
 export const LOW = 0.15;

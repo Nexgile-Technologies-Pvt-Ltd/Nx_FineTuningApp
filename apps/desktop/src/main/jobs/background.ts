@@ -1,17 +1,22 @@
 /** What happens to jobs when the window closes, the user quits, or the computer shuts down. */
+import type { EndedRun } from '../../preload/contract';
 import { APP_NAME } from '../folders';
-import { isWorking, type Job, type JobAction } from './watcher';
+import { isWorking, type Job, type JobAction } from './job';
+import { TrainingWork } from './training';
 import { count, installQuestion, names, news, quitQuestion, type Question } from './words';
 
 /** Saving a large checkpoint to a slow disk takes this long at most (proposed). */
 const PAUSE_WITHIN = 180_000;
 /** Linux waits 5 seconds before it shuts down, Windows and macOS a little longer. */
 const SHUTDOWN_WITHIN = 4000;
+/** An engine that hangs must not keep an app without a window. */
+const LOOK_WITHIN = 3000;
 
 export interface BackgroundParts {
   jobs: {
     active(): readonly Job[];
     look(): Promise<void>;
+    follow(ids: readonly string[]): Promise<void>;
     act(id: string, action: JobAction): Promise<boolean>;
     untilStill(ids: readonly string[], within: number): Promise<boolean>;
   };
@@ -42,11 +47,18 @@ export class Background {
   private asking = false;
   private endsNow = false;
   private told = false;
+  private ended: EndedRun[] = [];
 
   constructor(private readonly parts: BackgroundParts) {}
 
   /** The big window was closed. Returns false when there is no work, so that the app can quit. */
-  windowClosed(): boolean {
+  async windowClosed(): Promise<boolean> {
+    // The last look may be some seconds old, and a training run may have begun since then.
+    await Promise.race([
+      this.parts.jobs.look(),
+      new Promise((resolve) => setTimeout(resolve, LOOK_WITHIN)),
+    ]);
+    if (this.parts.hasWindow()) return true;
     if (!this.working().length) return false;
     this.stayBehind();
     return true;
@@ -66,7 +78,19 @@ export class Background {
     if (this.behind) this.parts.showBehind(jobs);
   }
 
+  /** The training runs that ended while no window was open. The engine tells about its own jobs itself. */
+  get endedRuns(): readonly EndedRun[] {
+    return this.ended;
+  }
+
+  /** The user knows what happened while no window was open. */
+  seen(): void {
+    this.ended = [];
+    this.parts.settings.set('awaySince', '');
+  }
+
   jobNews(job: Job): void {
+    if (this.behind && TrainingWork.owns(job.id)) this.keep(job);
     // On the screen, the list of jobs in the top bar says it.
     if (this.parts.isWatched()) return;
     const text = news(job);
@@ -114,7 +138,7 @@ export class Background {
   async goOn(): Promise<void> {
     const paused = this.parts.settings.get('goOn');
     if (paused.length === 0) return;
-    await this.parts.jobs.look();
+    await this.parts.jobs.follow(paused);
     for (const job of this.parts.jobs.active())
       if (paused.includes(job.id) && job.state === 'paused') {
         await this.parts.jobs.act(job.id, 'resume');
@@ -124,6 +148,13 @@ export class Background {
 
   private working(): readonly Job[] {
     return this.parts.jobs.active().filter(isWorking);
+  }
+
+  private keep({ id, title, state, reason, next_step, screen_path }: Job): void {
+    if (state !== 'succeeded' && state !== 'failed') return;
+    const finished_at = new Date().toISOString();
+    this.ended = this.ended.filter((run) => run.id !== id);
+    this.ended.push({ id, title, state, reason, next_step, screen_path, finished_at });
   }
 
   private stayBehind(): void {
@@ -165,7 +196,7 @@ export class Background {
     // Written first: whatever happens in the next seconds, the jobs go on at the next start.
     settings.set('goOn', [...new Set([...settings.get('goOn'), ...ids])]);
     const still = (async () => {
-      await Promise.all(ids.map((id) => jobs.act(id, 'pause')));
+      await this.actOn(paused, 'pause');
       return jobs.untilStill(ids, within);
     })();
     const inTime = await Promise.race([
@@ -184,10 +215,18 @@ export class Background {
 
   private async stopAll(): Promise<void> {
     const working = this.working();
-    await Promise.all(working.map((job) => this.parts.jobs.act(job.id, 'cancel')));
+    await this.actOn(working, 'cancel');
     await this.parts.jobs.untilStill(
       working.map((job) => job.id),
       15_000,
     );
+  }
+
+  /** Those that wait come first. Otherwise the next one starts as soon as the one before it has stopped. */
+  private async actOn(jobs: readonly Job[], action: JobAction): Promise<void> {
+    for (const state of ['queued', 'running'])
+      await Promise.all(
+        jobs.filter((job) => job.state === state).map((job) => this.parts.jobs.act(job.id, action)),
+      );
   }
 }

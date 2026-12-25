@@ -6,7 +6,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from nx_engine.contracts.desktop import BackupCopy, UpdateFile, UpdateServerAwayError
+from nx_engine.contracts.desktop import BackupCopy, RunAtWork, UpdateFile, UpdateServerAwayError
 from nx_engine.contracts.security import Secret
 
 
@@ -33,6 +33,11 @@ class FakeDesktop:
             key_file="{}",
             own_key_file="{}",
         )
+
+    def training_at_work(self) -> tuple[RunAtWork, ...]:
+        return ()
+
+    def pause_waiting_run(self, run_id: str) -> None: ...
 
     def note_restored(self, made_at: datetime, app_version: str) -> None:
         self.restored = (made_at, app_version)

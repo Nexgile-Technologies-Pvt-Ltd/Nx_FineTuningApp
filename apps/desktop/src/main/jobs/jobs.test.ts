@@ -5,8 +5,9 @@ import type { KeepAwake } from '../../preload/contract';
 import type { EngineLink } from '../engine/link';
 import { Background, type BackgroundParts } from './background';
 import { FakeJobs, job } from './fake-jobs';
+import type { Job } from './job';
 import { PowerGuard } from './power';
-import { type Job, JobWatcher } from './watcher';
+import { JobWatcher } from './watcher';
 import { duration, jobRoute, line, news, quitQuestion, short, summary } from './words';
 
 const link: EngineLink = {
@@ -241,20 +242,20 @@ describe('when the user quits', () => {
 
 describe('without a window', () => {
   it('stays while there is work, says so once, and remembers since when', async () => {
-    const { background, watcher, said, stored } = setUp(job());
-    await watcher.look();
-    expect(background.windowClosed()).toBe(true);
+    const { background, said, stored, state } = setUp(job());
+    state.window = false;
+    await expect(background.windowClosed()).resolves.toBe(true);
     expect(said).toEqual(['behind: 1', 'told: Nx FineTuningApp keeps working']);
     expect(Date.parse(stored.awaySince)).toBeGreaterThan(0);
     background.windowOpened();
-    background.windowClosed();
+    await background.windowClosed();
     expect(said.filter((text) => text.startsWith('told'))).toHaveLength(1);
   });
 
   it('lets the app quit when nothing works', async () => {
-    const { background, watcher } = setUp(job({ state: 'paused' }));
-    await watcher.look();
-    expect(background.windowClosed()).toBe(false);
+    const { background, state } = setUp(job({ state: 'paused' }));
+    state.window = false;
+    await expect(background.windowClosed()).resolves.toBe(false);
   });
 
   it('tells about the end of a job only when the user does not look', () => {
