@@ -621,7 +621,8 @@ def test_the_card_of_a_dataset_over_the_routes(client: TestClient, version: Vers
 
 
 def test_the_list_of_all_models_over_the_routes(client: TestClient, version: Version) -> None:
-    assert client.get(f"{CARDS}/inventory").json() == {"rows": [], "not_filled_in": 0}
+    empty = client.get(f"{CARDS}/inventory").json()
+    assert (empty["rows"], empty["not_filled_in"]) == ([], 0)
     found = client.get(f"{CARDS}/inventory", params={"also_never_live": True}).json()
     assert [it["version_id"] for it in found["rows"]] == [version.id]
     assert found["not_filled_in"] == 1

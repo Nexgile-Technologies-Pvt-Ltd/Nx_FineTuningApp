@@ -24,7 +24,7 @@ from nx_engine.modules.registry.cards import (
     ModelCard,
 )
 from nx_engine.modules.registry.evidence_page import NOT_FILLED_IN, facts, note, page, table
-from nx_engine.modules.registry.export_texts import markdown_text
+from nx_engine.modules.registry.export_texts import folder_name, markdown_text
 
 NOT_KNOWN = "Not known"
 _MODEL = {
@@ -139,6 +139,8 @@ class CardSection(ContractModel):
 class CardPage(ContractModel):
     title: str
     subtitle: str
+    file_stem: str
+    """The name of a file with this card, without its ending."""
     sample_data: bool
     sections: list[CardSection]
 
@@ -155,13 +157,14 @@ class CardPage(ContractModel):
 
 
 def model_page(card: ModelCard) -> CardPage:
-    release = card.release
+    release, number = card.release, int(card.version_name.removeprefix("v"))
     ended = (
         "" if release is None or release.ended_at is None else f", ended {day(release.ended_at)}"
     )
     return CardPage(
         title=f"{card.line_name}, {card.version_name}",
         subtitle=f"Model card, made {when(card.made_at)}",
+        file_stem=f"model-card-{folder_name(card.line_name, number)}-{day(card.made_at)}",
         sample_data=card.sample_data,
         sections=[
             CardSection(title="Purpose and responsibility", fields=_texts(_MODEL, card.texts)),
@@ -271,10 +274,14 @@ def model_page(card: ModelCard) -> CardPage:
 def dataset_page(card: DatasetCard) -> CardPage:
     allowed = _CLASSES[card.documents_class]
     if card.documents_class is DocumentClass.RESTRICTED:
-        allowed += f" to {card.allowed_groups or 0} groups and {card.allowed_people or 0} people"
+        groups, people = card.allowed_groups or 0, card.allowed_people or 0
+        allowed += (
+            f" to {_count(groups, 'group', 'groups')} and {_count(people, 'person', 'people')}"
+        )
     return CardPage(
         title=f"{card.name}, version {card.number}",
         subtitle=f"Dataset card, made {when(card.made_at)}",
+        file_stem=f"dataset-card-{folder_name(card.name, card.number)}-{day(card.made_at)}",
         sample_data=card.sample_data,
         sections=[
             CardSection(title="Purpose and responsibility", fields=_texts(_DATASET, card.texts)),
@@ -306,9 +313,9 @@ def dataset_page(card: DatasetCard) -> CardPage:
                     ),
                 ],
                 tables=[
-                    _numbers("rows_by_split", card.rows_by_split, _SPLITS),
-                    _numbers("rows_by_category", card.rows_by_category, {}),
-                    _numbers("rows_by_check", card.rows_by_check, _CHECKS),
+                    _numbers("rows_by_split", "Use", card.rows_by_split, _SPLITS),
+                    _numbers("rows_by_category", "Category", card.rows_by_category, {}),
+                    _numbers("rows_by_check", "Result", card.rows_by_check, _CHECKS),
                 ],
             ),
             CardSection(
@@ -355,6 +362,10 @@ def _field(words: Mapping[str, str], key: str, value: str | None) -> CardField:
     return CardField(key=key, label=words[key], value=value or None)
 
 
+def _count(number: int, one: str, many: str) -> str:
+    return f"{number:,} {one if number == 1 else many}"
+
+
 def _licence(card: ModelCard) -> str | None:
     return None if card.base_licence == "unknown" else card.base_licence
 
@@ -369,13 +380,14 @@ def _teachers(teachers: Sequence[CardTeacher]) -> CardTable:
     )
 
 
-def _numbers(key: str, counts: Mapping[str, int], words: Mapping[str, str]) -> CardTable:
+def _numbers(key: str, head: str, counts: Mapping[str, int], words: Mapping[str, str]) -> CardTable:
     return CardTable(
         key=key,
         label=_DATASET[key],
-        heads=["", "Rows"],
+        heads=[head, "Rows"],
         rows=[
-            [words.get(name, name.replace("_", " ").capitalize()), f"{count:,}"]
+            # The name of a category stays as the customer wrote it.
+            [words.get(name, name.replace("_", " ")), f"{count:,}"]
             for name, count in counts.items()
         ],
         none="Not known.",
@@ -523,7 +535,11 @@ def csv_text(heads: Sequence[str], rows: Iterable[Sequence[str]], *, delimiter: 
     return "\ufeff" + out.getvalue()
 
 
+_FORMULA = (*"=+-@\t\r\n", *"\uff1d\uff0b\uff0d\uff20")
+"""The last four are the wide forms of the first four. The list is the one of OWASP."""
+
+
 def plain_cell(value: str) -> str:
     """A spreadsheet runs a cell that starts with one of these as a formula. Names come from
     people and from outside. The quote makes it plain text."""
-    return f"'{value}" if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+    return f"'{value}" if value.startswith(_FORMULA) else value

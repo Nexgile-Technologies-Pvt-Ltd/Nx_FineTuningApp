@@ -82,3 +82,37 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* A text that a person wrote keeps its lines. */
+.registry-written {
+  white-space: pre-line;
+}
+
+.registry-templates {
+  display: grid;
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.registry-templates > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nx-3);
+  padding-block-end: var(--nx-3);
+  border-block-end: 1px solid var(--nx-line);
+}
+
+.registry-templates p {
+  margin: var(--nx-1) 0 0;
+  color: var(--nx-text-2);
+}
+
+.registry-places {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: var(--nx-3);
+}

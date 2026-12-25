@@ -32,6 +32,7 @@ from nx_engine.modules.registry.ports import Clock, FileStore, OpenSession
 MAX_TEMPLATE = 5 * 1024 * 1024
 MAX_UNPACKED = 50 * 1024 * 1024
 MAX_PLACES = 200
+MAX_COLUMN = 200
 _PLACE = re.compile(r"\{\{\s*([^{}\n]{1,100}?)\s*\}\}")
 _WORD_TEXT = re.compile(r"(<w:t(?:\s[^>]*)?>)([^<]*)(</w:t>)|<w:p[\s>]|</w:p>|<w:tab/>|<w:br/>")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -108,8 +109,13 @@ def find_places(kind: CardKind, file_name: str, data: bytes) -> tuple[TemplateFo
             next_step="Save your template in that format, and add it again.",
         )
     if found is TemplateFormat.CSV:
-        head = next(csv.reader(io.StringIO(_decode(data)), _dialect(_decode(data))), [])
+        try:
+            head = next(csv.reader(io.StringIO(_decode(data)), _dialect(_decode(data))), [])
+        except csv.Error:  # A field that is too long, such as a quote that nobody closed.
+            head = []
         places = [it.strip() for it in head if it.strip()]
+        if any(len(it) > MAX_COLUMN for it in places):
+            places = []
     elif found is TemplateFormat.WORD:
         texts = _word_parts(data).values()
         places = [it for text in texts for it in _PLACE.findall(_joined(text)[0])]

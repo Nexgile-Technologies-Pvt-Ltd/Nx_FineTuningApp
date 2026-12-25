@@ -189,6 +189,8 @@ def test_a_wrong_match_is_refused(world: World) -> None:
         (CardKind.INVENTORY, "a.docx", word(), "CSV"),
         (MODEL, "a.md", b"no place at all", "found no place"),
         (CardKind.INVENTORY, "a.csv", b"\n", "no names of columns"),
+        (CardKind.INVENTORY, "a.csv", b"a" * 201, "no names of columns"),
+        (CardKind.INVENTORY, "a.csv", b'"' + b"a" * 1_000_000, "no names of columns"),
         (MODEL, "a.docx", b"{{ Purpose }}", "can read"),
         (MODEL, "a.docx", word()[:-200], "can read"),
         (MODEL, "a.md", b"{{ Purpose }}" + b" " * MAX_TEMPLATE, "5 MB"),

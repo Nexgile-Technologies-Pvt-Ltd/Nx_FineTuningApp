@@ -17,7 +17,7 @@ import {
 import type { ChartAttachment } from '@nexgile/ui/charts';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import { saveFile } from './save';
+import { base64, saveFile } from './save';
 
 type Evidence = Schemas['VersionEvidence'];
 type Pack = Schemas['EvidencePackView'];
@@ -48,16 +48,6 @@ export async function attachChart(versionId: string, chart: ChartAttachment): Pr
       },
     }),
   );
-}
-
-async function base64(content: Blob): Promise<string> {
-  const bytes = new Uint8Array(await content.arrayBuffer());
-  let text = '';
-  // `fromCharCode` takes only so many arguments at once.
-  for (let start = 0; start < bytes.length; start += 0x8000) {
-    text += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  }
-  return btoa(text);
 }
 
 export function EvidenceCard({ evidence }: { evidence: Loadable<Evidence> }) {

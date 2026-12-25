@@ -7,6 +7,7 @@ import base64
 import binascii
 import json
 from collections.abc import Callable
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Response
@@ -41,7 +42,6 @@ from nx_engine.modules.registry.cards import (
     InventoryRow,
     ModelCard,
 )
-from nx_engine.modules.registry.export_texts import folder_name
 
 router = APIRouter()
 
@@ -137,8 +137,7 @@ def get_model_card_file(
         card = cards.model_card(version_id)
     else:
         card = cards.released_with(version_id, decision_id).model
-    stem = f"model-card-{_stem(card.line_name, card.version_name)}-{day(card.made_at)}"
-    return _card_file(CardKind.MODEL, card, model_page(card), stem, format, template_id)
+    return _card_file(CardKind.MODEL, card, model_page(card), format, template_id)
 
 
 @router.get("/datasets/{dataset_version_id}/card")
@@ -165,14 +164,14 @@ def get_dataset_card_file(
 ) -> Response:
     """Return the dataset card as a file, or in a template of your own."""
     card = real_registry().cards.dataset_card(dataset_version_id)
-    stem = f"dataset-card-{folder_name(card.name, card.number)}-{day(card.made_at)}"
-    return _card_file(CardKind.DATASET, card, dataset_page(card), stem, format, template_id)
+    return _card_file(CardKind.DATASET, card, dataset_page(card), format, template_id)
 
 
 # The list of all models
 
 
 class ModelInventory(ContractModel):
+    file_stem: str
     rows: list[InventoryRow]
     not_filled_in: int
     """How many versions have no purpose or no risk class. The owner is always known."""
@@ -183,7 +182,12 @@ def get_inventory(also_never_live: bool = False) -> ModelInventory:
     """List every version that answers real users now or did so before."""
     rows = real_registry().cards.inventory(also_never_live=also_never_live)
     empty = [it for it in rows if not (it.risk_class and it.purpose)]
-    return ModelInventory(rows=rows, not_filled_in=len(empty))
+    stem = _inventory_stem(utc_now())
+    return ModelInventory(file_stem=stem, rows=rows, not_filled_in=len(empty))
+
+
+def _inventory_stem(now: datetime) -> str:
+    return f"model-inventory-{day(now)}"
 
 
 @router.get("/inventory/file", response_class=Response)
@@ -195,7 +199,7 @@ def get_inventory_file(
     """Return the list of all models as CSV or JSON, or with the columns of your own file."""
     now = utc_now()
     rows = real_registry().cards.inventory(also_never_live=also_never_live)
-    stem = f"model-inventory-{day(now)}"
+    stem = _inventory_stem(now)
     if template_id is not None:
         template, data = _read_template(template_id, CardKind.INVENTORY)
         return _file(fill_list(data, template.matches, rows), "csv", stem)
@@ -310,20 +314,20 @@ def _card_file(
     kind: CardKind,
     card: ModelCard | DatasetCard,
     found: CardPage,
-    stem: str,
     format: CardFormat,
     template_id: str | None,
 ) -> Response:
     if template_id is not None:
         template, data = _read_template(template_id, kind)
         filled = fill(template.format, data, template.matches, found.values())
-        return _file(filled, template.format.value, stem, MEDIA_TYPES[template.format])
+        media_type = MEDIA_TYPES[template.format]
+        return _file(filled, template.format.value, found.file_stem, media_type)
     write: dict[str, Callable[[], bytes]] = {
         "html": lambda: html(found).encode(),
         "md": lambda: markdown(found).encode(),
         "json": lambda: _json(card.model_dump(mode="json")),
     }
-    return _file(write[format](), format, stem)
+    return _file(write[format](), format, found.file_stem)
 
 
 def _read_template(template_id: str, kind: CardKind) -> tuple[CardTemplate, bytes]:
@@ -334,10 +338,6 @@ def _read_template(template_id: str, kind: CardKind) -> tuple[CardTemplate, byte
             next_step="Choose a template that was made for this page.",
         )
     return template, data
-
-
-def _stem(line_name: str, version_name: str) -> str:
-    return folder_name(line_name, int(version_name.removeprefix("v")))
 
 
 def _json(content: object) -> bytes:

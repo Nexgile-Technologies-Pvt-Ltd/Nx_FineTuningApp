@@ -1,4 +1,4 @@
-/** Saves what the engine writes as a file, where the person chooses. */
+/** Files between the person and the engine: saved where they choose, or sent inside a request. */
 import type { NxBridge } from '../../../preload/contract';
 import { formatBytes, type Problem, toProblem } from '@nexgile/ui';
 
@@ -47,4 +47,15 @@ function noSpace(needed: number, free: number): Problem {
     detail: `There is not enough space at this place. The file needs ${formatBytes(needed)}. Only ${formatBytes(free)} are free there.`,
     next_step: 'Choose another drive, or leave out the base model or the datasets.',
   };
+}
+
+/** A small file as text, for a request. Larger ones go through `receive.ts`. */
+export async function base64(content: Blob): Promise<string> {
+  const bytes = new Uint8Array(await content.arrayBuffer());
+  let text = '';
+  // `fromCharCode` takes only so many arguments at once.
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
+  }
+  return btoa(text);
 }

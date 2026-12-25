@@ -34,6 +34,7 @@ from nx_engine.modules.registry.card_pages import (
     inventory_csv,
     markdown,
     model_page,
+    plain_cell,
 )
 from nx_engine.modules.registry.cards import (
     METHOD_WORDS,
@@ -279,7 +280,7 @@ def test_restricted_documents_appear_only_as_counts_and_classes(world: World) ->
         2,
     )
     page = dataset_page(card)
-    assert field(page, "documents_class") == "Restricted to 1 groups and 2 people"
+    assert field(page, "documents_class") == "Restricted to 1 group and 2 people"
     everything = card.model_dump_json() + html(page) + markdown(page)
     for name in (
         *("merger", "salaries", "Board", "example.com", "Secret heading"),
@@ -379,6 +380,12 @@ def test_a_cell_cannot_run_as_a_formula(world: World) -> None:
     [line] = csv.DictReader(StringIO(text.removeprefix("\ufeff")))
     assert line["Owner"].startswith("'=")
     assert line["Purpose"] == "Ünïcode"
+
+
+@pytest.mark.parametrize("first", ["=", "+", "-", "@", "\t", "\r", "\n", "\uff1d", "\uff20"])
+def test_each_start_of_a_formula_gets_a_quote(first: str) -> None:
+    assert plain_cell(f"{first}1+2") == f"'{first}1+2"
+    assert plain_cell(f"1{first}2") == f"1{first}2"
 
 
 # Files and words

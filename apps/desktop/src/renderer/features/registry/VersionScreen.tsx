@@ -132,6 +132,7 @@ function Version({ loaded }: { loaded: VersionDetail }) {
         actions={
           <>
             <Link to={tracePath('version', version.id, 'backward')}>Trace to its sources</Link>
+            <Link to={`/registry/versions/${version.id}/card`}>Model card</Link>
             <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
             <Button busy={checking} onClick={checkFiles}>
               Check the files

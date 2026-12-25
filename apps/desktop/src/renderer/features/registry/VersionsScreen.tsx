@@ -84,6 +84,7 @@ export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
         title="Model versions"
         actions={
           <>
+            <Link to="/registry/inventory">Model inventory</Link>
             <Link to="/registry/keys">Signing keys</Link>
             <Link to="/registry/import">Import a version</Link>
           </>
