@@ -26,6 +26,14 @@ from nx_engine.contracts.router import GatewayState, GatewayStatus
 
 log = logging.getLogger(__name__)
 
+
+def _not_our_own_calls(record: logging.LogRecord) -> bool:
+    return "/control/" not in record.getMessage()
+
+
+# This module asks the gateway every few seconds. A line for each call hides the others.
+logging.getLogger("httpx").addFilter(_not_our_own_calls)
+
 START_SECONDS = 20.0
 CALL_SECONDS = 5.0
 #: While nothing happens, one call waits this long at the gateway for new entries.
@@ -95,7 +103,9 @@ class GatewayLink:
 
     def stop(self, *, stop_gateway: bool = True, drain_seconds: float = 5.0) -> None:
         self._stop.set()
-        address, pid = self._address, self._pid
+        with self._lock:
+            # When the gateway is starting right now, wait for it. Else it would stay behind.
+            address, pid = self._address, self._pid
         if stop_gateway and address is not None and pid is not None:
             try:
                 self._request("POST", "/control/stop", json={"drain_seconds": drain_seconds})
@@ -174,6 +184,8 @@ class GatewayLink:
         while not self._stop.is_set():
             try:
                 with self._lock:
+                    if self._stop.is_set():
+                        return
                     if not self._alive():
                         self._find_or_start()
                     self._push(force=False)

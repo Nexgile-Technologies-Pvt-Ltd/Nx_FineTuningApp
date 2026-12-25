@@ -72,6 +72,7 @@ class EntryLog:
         self._last = 0
         self._max_waiting = max_waiting
         self._new = asyncio.Event()
+        self._closed = False
 
     @property
     def waiting(self) -> int:
@@ -85,11 +86,16 @@ class EntryLog:
         self._entries.append((self._last, entry.as_dict()))
         self._new.set()
 
+    def close(self) -> None:
+        """The gateway stops. A reader that waits gets its answer now."""
+        self._closed = True
+        self._new.set()
+
     async def read(self, *, after: int, limit: int, wait_seconds: float) -> dict[str, Any]:
         """Forget what the reader has stored, up to ``after``, and return what follows."""
         while self._entries and self._entries[0][0] <= after:
             self._entries.popleft()
-        if not self._entries and wait_seconds > 0:
+        if not self._entries and wait_seconds > 0 and not self._closed:
             self._new.clear()
             try:
                 async with asyncio.timeout(wait_seconds):

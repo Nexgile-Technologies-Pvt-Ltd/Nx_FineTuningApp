@@ -1,0 +1,238 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { Bridge } from '../../../shared/bridge';
+import type { ScreenProps } from '../../app/feature';
+import { AgentsScreen } from './AgentsScreen';
+import { ModelsScreen } from './ModelsScreen';
+import type { Agent, Gateway, Model } from './words';
+
+// The simulated browser has no dialogs yet.
+HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
+  this.open = false;
+};
+
+type Answer = [status: number, body: unknown];
+
+/** Play the engine. The key is the method and the path without the query. */
+function playEngine(answers: Record<string, (body: string | null) => Answer>) {
+  const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
+    const plain = path.split('?')[0]?.replace('/api/v1/router', '');
+    const [status, value] = answers[`${method} ${plain}`]?.(body) ?? [404, {}];
+    return { status, contentType: 'application/json', body: JSON.stringify(value) };
+  });
+  window.nx = { request };
+  return request;
+}
+
+function open(Screen: typeof AgentsScreen, query = 'project=p1') {
+  const props: ScreenProps = { params: {}, query: new URLSearchParams(query) };
+  render(
+    <MemoryRouter>
+      <Screen {...props} />
+    </MemoryRouter>,
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  window.nx = undefined;
+});
+
+// Every name and number in this file is made up.
+const running: Gateway = {
+  state: 'running',
+  address: 'http://127.0.0.1:17860',
+  reason: 'The gateway answers on this computer.',
+  next_step: null,
+  network_access: false,
+  added_ms_p50: 1.3,
+  added_ms_p95: 2.26,
+  measured_requests: 1000,
+  waiting_entries: 0,
+  lost_entries: 0,
+};
+const agent: Agent = {
+  agent: {
+    id: 'a1',
+    name: 'Sample: Claims agent',
+    project_id: 'p1',
+    address: 'http://127.0.0.1:17860/agents/sample-claims/v1',
+    created_at: '2026-12-25T09:00:00Z',
+    archived_at: null,
+    details: {},
+  },
+  model: 'line:l1',
+  model_name: 'Sample: Claims triage v3',
+  model_problem: null,
+  data_class: null,
+  region: null,
+  user_group: null,
+  keys: [],
+};
+const key = {
+  id: 'k1',
+  agent_id: 'a1',
+  ending: 'wxyz',
+  is_test: false,
+  created_at: '2026-12-25T09:00:00Z',
+  expires_at: null,
+  revoked_at: null,
+};
+const choice = {
+  model: 'line:l1',
+  name: 'Sample: Claims triage v3',
+  kind: 'tuned',
+  ready: true,
+  reason: null,
+};
+const model: Model = {
+  target: {
+    id: 't1',
+    name: 'Sample: Frontier model',
+    kind: 'frontier',
+    model_id: 'sample-large',
+    line_id: null,
+    version_id: null,
+    region: null,
+    price_path: null,
+    ready: false,
+    not_ready_reason: 'Nobody allowed this address.',
+  },
+  base_url: 'https://models.example/v1',
+  upstream_model: 'sample-large',
+  has_key: true,
+};
+
+it('shows the time that the gateway adds apart from the time of the model', async () => {
+  playEngine({ 'GET /gateway': () => [200, running], 'GET /agents': () => [200, []] });
+  open(AgentsScreen);
+  await screen.findByText('Running');
+  expect(screen.getByText(/2.3 ms/).textContent).toContain('for 95 of 100 requests');
+  screen.getByText('Below the limit of 100 ms');
+  screen.getByText('Only programs on this computer');
+  screen.getByText('No agent yet');
+});
+
+it('says what to do when another program has the port', async () => {
+  const taken = {
+    ...running,
+    state: 'port_taken',
+    reason: 'Another program uses the port 17860.',
+    next_step: 'Close that program, or choose another port here.',
+    added_ms_p95: null,
+  };
+  playEngine({ 'GET /gateway': () => [200, taken], 'GET /agents': () => [200, []] });
+  open(AgentsScreen);
+  await screen.findByText('Port taken');
+  screen.getByText('Another program uses the port 17860.');
+  screen.getByText('Close that program, or choose another port here.');
+  screen.getByText('Not measured yet');
+});
+
+it('warns before the port changes, because the agents have the address stored', async () => {
+  const request = playEngine({
+    'GET /gateway': () => [200, running],
+    'PUT /gateway': () => [200, running],
+    'GET /agents': () => [200, []],
+  });
+  open(AgentsScreen);
+  await screen.findByText('Running');
+  fireEvent.click(screen.getByRole('button', { name: 'Change port and access' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).queryByText(/old address stored/)).toBeNull();
+  fireEvent.change(within(dialog).getByLabelText('Port'), { target: { value: '80' } });
+  within(dialog).getByText(/old address stored/);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await within(dialog).findByText('Enter a number from 1024 to 65535.');
+  fireEvent.change(within(dialog).getByLabelText('Port'), { target: { value: '18000' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith({
+      method: 'PUT',
+      path: '/api/v1/router/gateway',
+      body: JSON.stringify({ port: 18000, network_access: false }),
+    }),
+  );
+});
+
+it('adds an agent, opens it, and shows a new key once', async () => {
+  const agents: Agent[] = [];
+  playEngine({
+    'GET /gateway': () => [200, running],
+    'GET /agents': () => [200, agents],
+    'GET /choices': () => [200, [choice]],
+    'POST /agents': () => {
+      agents.push(agent);
+      return [201, agent];
+    },
+    'POST /agents/a1/keys': () => {
+      agents[0] = { ...agent, keys: [key] };
+      return [201, { info: key, key: 'nx-sample-key-wxyz' }];
+    },
+  });
+  open(AgentsScreen);
+  await screen.findByText('No agent yet');
+  fireEvent.click(screen.getByRole('button', { name: 'Add an agent' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add the agent' }));
+  await screen.findByText('Enter a name.');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sample: Claims agent' } });
+  fireEvent.change(screen.getByLabelText('Usual model'), { target: { value: 'line:l1' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add the agent' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Make a key' }));
+  await screen.findByText('nx-sample-key-wxyz');
+  await screen.findByText('…wxyz');
+  fireEvent.click(screen.getByRole('button', { name: 'I have stored it' }));
+  expect(screen.queryByText('nx-sample-key-wxyz')).toBeNull();
+});
+
+it('says why no agent can be added without a project', async () => {
+  playEngine({ 'GET /gateway': () => [200, running], 'GET /agents': () => [200, [agent]] });
+  open(AgentsScreen, '');
+  await screen.findByText('Sample: Claims agent');
+  screen.getByText(/Open a project first/);
+});
+
+it('says in words why a model gets no requests', async () => {
+  playEngine({ 'GET /targets': () => [200, [model]] });
+  open(ModelsScreen);
+  await screen.findByText('Nobody allowed this address.');
+  screen.getByText('Not known');
+});
+
+it('keeps the stored key of a service when the field stays empty', async () => {
+  const request = playEngine({
+    'GET /targets': () => [200, [model]],
+    'PUT /targets/t1': () => [200, model],
+  });
+  open(ModelsScreen);
+  fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
+  await screen.findByText(/Leave this empty to keep it/);
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sample: New name' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => {
+    const sent = request.mock.calls.find(([call]) => call.method === 'PUT')?.[0].body;
+    expect(JSON.parse(sent ?? '{}')).toMatchObject({ name: 'Sample: New name', api_key: null });
+  });
+});
+
+it('shows the reason and the next step when the engine refuses', async () => {
+  playEngine({
+    'GET /targets': () => [
+      503,
+      {
+        title: 'Not available',
+        status: 503,
+        code: 'core.workspace_not_open',
+        detail: 'No workspace is open.',
+        next_step: 'Open a workspace.',
+      },
+    ],
+  });
+  open(ModelsScreen);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Open a workspace.');
+});

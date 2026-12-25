@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +146,18 @@ def test_settings_entries_and_stop(start: Callable[[], Process]) -> None:
     assert gateway.control.post("/control/stop", json={"drain_seconds": 1}).status_code == 200
     assert gateway.process.wait(timeout=10) == 0
     assert not (gateway.folder / "gateway.json").exists()
+
+
+def test_a_reader_that_waits_does_not_hold_up_the_stop(start: Callable[[], Process]) -> None:
+    gateway = start()
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(gateway.control.get, "/control/entries", params={"wait": 20})
+        time.sleep(0.3)
+        began = time.monotonic()
+        gateway.control.post("/control/stop", json={"drain_seconds": 0})
+        assert waiting.result(timeout=5).json()["entries"] == []
+        assert gateway.process.wait(timeout=5) == 0
+        assert time.monotonic() - began < 2
 
 
 def test_it_goes_on_without_the_engine_and_after_its_own_restart(

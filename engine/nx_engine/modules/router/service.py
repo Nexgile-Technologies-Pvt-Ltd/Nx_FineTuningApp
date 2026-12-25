@@ -153,7 +153,7 @@ class RouterService:
                 self._link = GatewayLink(
                     self._link_options(), build=lambda: self.snapshot().bundle, entries=self
                 )
-                # Until the core calls stop() (#25), this covers the normal end of the engine.
+                # For an engine that ends without closing the workspace first.
                 atexit.register(self.stop)
             self._link.start()
 

@@ -23,8 +23,8 @@ router = APIRouter()
 
 
 def _started() -> RouterService:
-    """Until the core starts the modules (#25), the first call from the app starts the
-    gateway. Starting twice does nothing."""
+    """The core starts the router with the workspace. If that failed, the screen tries it
+    again. Starting twice does nothing."""
     service = current()
     service.start()
     return service
@@ -97,7 +97,7 @@ class AgentView(ContractModel):
     keys: list[KeyInfo]
 
 
-class NewKey(ContractModel):
+class NewAgentKey(ContractModel):
     expires_at: UtcDatetime | None = None
 
 
@@ -138,7 +138,7 @@ def archive_agent(agent_id: str, service: Service) -> Response:
 
 
 @router.post("/agents/{agent_id}/keys", status_code=201, openapi_extra=_logs("router.key_issued"))
-def issue_key(agent_id: str, body: NewKey, service: Service) -> IssuedKey:
+def issue_key(agent_id: str, body: NewAgentKey, service: Service) -> IssuedKey:
     """Make a key for an agent. The answer is the only place where it is ever shown."""
     info, key = service.add_key(agent_id, expires_at=body.expires_at)
     return IssuedKey(info=info, key=key)
@@ -167,14 +167,14 @@ class TargetBody(ContractModel):
     session_only: bool = Field(default=False, description="Keep the key only until the app closes.")
 
 
-class TargetView(ContractModel):
+class RoutedModelView(ContractModel):
     target: Target
     base_url: str | None = Field(description="None for a version that the app runs itself.")
     upstream_model: str | None
     has_key: bool
 
 
-class Choice(ContractModel):
+class ModelChoice(ContractModel):
     """What can be the usual model of an agent."""
 
     model: str = Field(description="The ID of a model, or `line:` and the ID of a model line.")
@@ -185,13 +185,13 @@ class Choice(ContractModel):
 
 
 @router.get("/targets")
-def list_targets(service: Service) -> list[TargetView]:
+def list_targets(service: Service) -> list[RoutedModelView]:
     """List the models that can get requests."""
     return [_target_view(service, target) for target in service.list_targets()]
 
 
 @router.get("/choices")
-def list_choices(service: Service, project_id: str) -> list[Choice]:
+def list_choices(service: Service, project_id: str) -> list[ModelChoice]:
     """List what an agent of this project can use: the model lines of the project, each with
     the version that is live, and the models that the app does not run itself."""
     lines = [LINE + line.id for line in service.lines(project_id)]
@@ -200,7 +200,7 @@ def list_choices(service: Service, project_id: str) -> list[Choice]:
     for model in (*lines, *outside):
         found = service.targets.resolve(model).target
         choices.append(
-            Choice(
+            ModelChoice(
                 model=model,
                 name=found.name,
                 kind=ModelKind(found.kind),
@@ -216,7 +216,7 @@ def list_choices(service: Service, project_id: str) -> list[Choice]:
     status_code=201,
     openapi_extra=_logs("router.model_added", "router.model_key_changed"),
 )
-def add_target(body: TargetBody, service: Service) -> TargetView:
+def add_target(body: TargetBody, service: Service) -> RoutedModelView:
     """Add a model that the app does not run itself, such as a frontier model."""
     return _save_target(body, service, None)
 
@@ -224,7 +224,7 @@ def add_target(body: TargetBody, service: Service) -> TargetView:
 @router.put(
     "/targets/{target_id}", openapi_extra=_logs("router.model_changed", "router.model_key_changed")
 )
-def change_target(target_id: str, body: TargetBody, service: Service) -> TargetView:
+def change_target(target_id: str, body: TargetBody, service: Service) -> RoutedModelView:
     """Change a model that the app does not run itself."""
     return _save_target(body, service, target_id)
 
@@ -236,7 +236,9 @@ def remove_target(target_id: str, service: Service) -> Response:
     return Response(status_code=204)
 
 
-def _save_target(body: TargetBody, service: RouterService, target_id: str | None) -> TargetView:
+def _save_target(
+    body: TargetBody, service: RouterService, target_id: str | None
+) -> RoutedModelView:
     target = service.register_target(
         TargetSpec(
             name=body.name,
@@ -255,9 +257,9 @@ def _save_target(body: TargetBody, service: RouterService, target_id: str | None
     return _target_view(service, service.get_target(target.id))
 
 
-def _target_view(service: RouterService, target: Target) -> TargetView:
+def _target_view(service: RouterService, target: Target) -> RoutedModelView:
     row = service.targets.row(target.id)
-    return TargetView(
+    return RoutedModelView(
         target=target,
         base_url=row.base_url if row else None,
         upstream_model=row.upstream_model if row else None,

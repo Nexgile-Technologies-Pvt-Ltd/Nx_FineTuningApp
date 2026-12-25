@@ -61,6 +61,7 @@ async def serve(token: str, folder: Path) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await listen_task
         await listener.close(drain_seconds=control.drain_seconds)
+        runtime.log.close()
         door_server.should_exit = True
         await asyncio.gather(door_task, return_exceptions=True)
         stopping.cancel()

@@ -258,6 +258,25 @@ def test_a_token_from_another_start_is_refused_and_the_old_gateway_ends(
     assert not psutil.pid_exists(before)
 
 
+def test_no_gateway_stays_behind_when_the_app_closes_at_once(
+    world: World, gateway_port: int
+) -> None:
+    world.router.start()
+    world.router.stop()
+    here = str(world.folder / "gateway")
+    left = [p for p in psutil.process_iter() if _runs_in(p, here)]
+    assert left == []
+
+
+def _runs_in(process: psutil.Process, folder: str) -> bool:
+    try:
+        return "nx_gateway" in process.cmdline() and any(
+            file.path.startswith(folder) for file in process.open_files()
+        )
+    except psutil.Error:
+        return False
+
+
 def test_the_port_can_change_while_it_runs(world: World, gateway_port: int) -> None:
     world.router.start()
     running(world)
