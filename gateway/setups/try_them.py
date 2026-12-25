@@ -19,7 +19,7 @@ import socket
 import struct
 import subprocess
 import sys
-import urllib.request
+import urllib.request  # egress: for developers only, no part of the app
 from pathlib import Path
 
 #: What the guide names as tested. Nothing newer than this day comes with them.
@@ -56,7 +56,7 @@ def fetch_kong(folder: Path) -> None:
     if (folder / "root/usr/local/kong").exists():
         return
     folder.mkdir(exist_ok=True)
-    with urllib.request.urlopen(KONG_FROM) as answer:  # noqa: S310
+    with urllib.request.urlopen(KONG_FROM) as answer:  # noqa: S310  # egress: a fixed address
         package = answer.read()
     if hashlib.sha256(package).hexdigest() != KONG_SHA256:
         sys.exit("Kong: the package is not the one that was tested.")
@@ -99,7 +99,7 @@ def main() -> None:
     fetch_litellm(folder / "litellm")
     fetch_kong(folder / "kong")
     fetch_portkey(folder / "portkey")
-    again = (sys.executable, HERE, "--closed-off", folder, *sys.argv[2:])
+    again: tuple[str | Path, ...] = (sys.executable, HERE, "--closed-off", folder, *sys.argv[2:])
     try:
         run("unshare", "--net", "--mount", *again)
     except subprocess.CalledProcessError as error:

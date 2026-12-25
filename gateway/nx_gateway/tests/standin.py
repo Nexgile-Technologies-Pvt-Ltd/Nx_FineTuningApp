@@ -28,6 +28,8 @@ class Plan:
     error_body: bytes = b'{"error": {"message": "Sample: context too long", "code": "too_long"}}'
     wait_seconds: float = 0
     """Before the first byte."""
+    hold: asyncio.Event | None = None
+    """No first byte before this is set."""
     piece_seconds: float = 0
     """Before each piece of a stream."""
     break_after: int | None = None
@@ -86,6 +88,8 @@ class StandIn:
     async def _answer(self, path: str, payload: dict[str, Any], send: Any) -> None:
         plan = self.plan
         await asyncio.sleep(plan.wait_seconds)
+        if plan.hold is not None:
+            await plan.hold.wait()
         failing = self.fail_first is None or len(self.requests) <= self.fail_first
         if plan.status != 200 and failing:
             await _whole(send, plan.status, plan.error_body, plan.headers)

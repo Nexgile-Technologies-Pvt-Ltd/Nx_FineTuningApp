@@ -11,11 +11,12 @@ import hashlib
 import hmac
 import os
 import time
+from typing import Any
 
-from litellm.integrations.custom_logger import CustomLogger
+from litellm.integrations.custom_logger import CustomLogger  # type: ignore # llm: only headers
 
 
-def _headers(agent, task, request_id, key):
+def _headers(agent: str, task: str, request_id: str, key: str) -> dict[str, str]:
     at = int(time.time())
     text = f"{at}\n{agent}\n{task}".encode()
     headers = {
@@ -27,8 +28,10 @@ def _headers(agent, task, request_id, key):
     return headers | ({"x-nx-task": task} if task else {})
 
 
-class NxHeaders(CustomLogger):
-    async def async_pre_call_deployment_hook(self, kwargs, call_type):
+class NxHeaders(CustomLogger):  # type: ignore[misc]
+    async def async_pre_call_deployment_hook(
+        self, kwargs: dict[str, Any], call_type: Any
+    ) -> dict[str, Any] | None:
         if str(kwargs.get("api_base", "")).rstrip("/") != os.environ["NX_ADDRESS"].rstrip("/"):
             return None
         about = kwargs.get("metadata") or kwargs.get("litellm_metadata") or {}

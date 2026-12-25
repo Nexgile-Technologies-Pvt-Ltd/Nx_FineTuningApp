@@ -162,19 +162,22 @@ async def test_many_requests_at_once_near_the_limit(
     values = {"requests_per_minute": 40} if limit == "requests" else {"tokens_per_minute": 4_000}
     gateway.document["keys"][0] |= values
     gateway.apply()
-    standin.plan.wait_seconds = 0.3
+    standin.plan.hold = asyncio.Event()
     needed = len(gateway.http.build_request("POST", "/", json=request(max_tokens=99)).content) // 4
     exact = request(max_tokens=100 - needed)
 
     async def ask() -> int:
         return (await gateway.http.post(gateway.path, json=exact)).status_code
 
-    first = await asyncio.gather(*(ask() for _ in range(300)))
+    # No model answers before the last of them was let in or refused.
+    asking = [asyncio.create_task(ask()) for _ in range(300)]
+    await until(lambda: sum(one.done() for one in asking) + len(standin.requests) == 300, 20)
+    standin.plan.hold.set()
+    first = await asyncio.gather(*asking)
     assert sorted(set(first)) == [200, 429]
     assert first.count(200) == len(standin.requests) == 40
 
     # The answers were shorter than they could be, so more fit in: 4,000 - 40 x 17 tokens.
-    standin.plan.wait_seconds = 0
     second = await asyncio.gather(*(ask() for _ in range(300)))
     if limit == "requests":
         assert second.count(200) == 0
