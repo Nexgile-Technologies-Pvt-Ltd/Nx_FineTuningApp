@@ -55,8 +55,14 @@ export function bridgeFetch(bridge: NxBridge): typeof fetch {
       query,
       headers,
     };
-    const body = new Uint8Array(await request.arrayBuffer());
-    if (body.byteLength > 0) message.body = body;
+    if (/\bjson\b/.test(headers['content-type'] ?? '')) {
+      // As text, so that the main process finds each `{ $handle }` in it (contract.ts).
+      const text = await request.text();
+      if (text !== '') message.body = text;
+    } else {
+      const body = new Uint8Array(await request.arrayBuffer());
+      if (body.byteLength > 0) message.body = body;
+    }
 
     const cancelled = new Promise<never>((_resolve, reject) => {
       request.signal.addEventListener(

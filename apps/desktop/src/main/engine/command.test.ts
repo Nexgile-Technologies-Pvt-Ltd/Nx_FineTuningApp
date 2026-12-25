@@ -45,18 +45,21 @@ describe('the command that starts the engine', () => {
 
 describe('the environment of the engine', () => {
   it("has nothing of the user's own Python in it", () => {
-    const env = engineEnvironment({
-      PATH: '/usr/bin',
-      PYTHONPATH: '/home/me/lib',
-      PYTHONHOME: '/home/me',
-      PYTHONSTARTUP: '/home/me/x.py',
-      VIRTUAL_ENV: '/home/me/venv',
-      CONDA_PREFIX: '/home/me/conda',
-      LD_PRELOAD: '/home/me/x.so',
-      DYLD_INSERT_LIBRARIES: '/home/me/x.dylib',
-      NODE_OPTIONS: '--require x',
-      LANG: 'de_DE.UTF-8',
-    });
+    const env = engineEnvironment(
+      {
+        PATH: '/usr/bin',
+        PYTHONPATH: '/home/me/lib',
+        PYTHONHOME: '/home/me',
+        PYTHONSTARTUP: '/home/me/x.py',
+        VIRTUAL_ENV: '/home/me/venv',
+        CONDA_PREFIX: '/home/me/conda',
+        LD_PRELOAD: '/home/me/x.so',
+        DYLD_INSERT_LIBRARIES: '/home/me/x.dylib',
+        NODE_OPTIONS: '--require x',
+        LANG: 'de_DE.UTF-8',
+      },
+      true,
+    );
     expect(env).toEqual({
       PATH: '/usr/bin',
       LANG: 'de_DE.UTF-8',
@@ -66,13 +69,22 @@ describe('the environment of the engine', () => {
   });
 
   it('keeps the proxy of the company, but not for local traffic', () => {
-    const env = engineEnvironment({
-      HTTPS_PROXY: 'http://proxy:8080',
-      no_proxy: 'intranet, localhost',
-    });
+    const env = engineEnvironment(
+      {
+        HTTPS_PROXY: 'http://proxy:8080',
+        no_proxy: 'intranet, localhost',
+      },
+      true,
+    );
     expect(env['HTTPS_PROXY']).toBe('http://proxy:8080');
     expect(env['NO_PROXY']).toBe('intranet,localhost,127.0.0.1,::1');
   });
+});
+
+it('takes the switches for developers only in a development build', () => {
+  const env = { NX_ENABLE_MODULES: 'x', NX_ALLOW_FAKES: '1', NX_TEST_SECRET_STORE: 'memory' };
+  expect(engineEnvironment(env, false)).toMatchObject(env);
+  expect(Object.keys(engineEnvironment(env, true)).filter((name) => /nx_/i.test(name))).toEqual([]);
 });
 
 describe('the engine folder', () => {

@@ -29,13 +29,20 @@ const PYTHON_OPTIONS = ['-I', '-B', '-u', '-X', 'utf8'];
 const REMOVED =
   /^(PYTHON.*|VIRTUAL_ENV.*|CONDA_.*|PIP_.*|UV_.*|LD_PRELOAD|DYLD_.*|ELECTRON_.*|NODE_.*|CHROME_.*)$/i;
 
+/** Switches for development and tests, such as made-up data or a secret store without protection. */
+const FOR_DEVELOPERS = /^NX_/i;
+
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
 
-export function engineEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
+export function engineEnvironment(
+  env: NodeJS.ProcessEnv,
+  packaged: boolean,
+): Record<string, string> {
   const result: Record<string, string> = {};
   let noProxy: string[] = [];
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined || REMOVED.test(name)) continue;
+    if (packaged && FOR_DEVELOPERS.test(name)) continue;
     if (name.toLowerCase() === 'no_proxy') {
       noProxy = noProxy.concat(value.split(',').map((host) => host.trim()));
       continue;
@@ -66,7 +73,7 @@ export interface CommandOptions {
 }
 
 export function engineCommand(options: CommandOptions): EngineCommand {
-  const common = { cwd: options.dataFolder, env: engineEnvironment(options.env) };
+  const common = { cwd: options.dataFolder, env: engineEnvironment(options.env, options.packaged) };
   const ours = ['--mode', 'desktop', '--data-dir', options.dataFolder];
 
   // `nx dev` and the tests name another program here. A packaged app never looks at it.

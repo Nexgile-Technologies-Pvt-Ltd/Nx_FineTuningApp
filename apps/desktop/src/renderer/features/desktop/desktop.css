@@ -1,0 +1,24 @@
+.desktop-list {
+  display: grid;
+  gap: var(--nx-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.desktop-top {
+  flex: none;
+}
+
+.desktop-workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nx-1);
+  max-inline-size: 14rem;
+}
+
+.desktop-workspace > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

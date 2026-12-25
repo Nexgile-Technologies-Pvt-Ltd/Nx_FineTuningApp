@@ -36,8 +36,16 @@ describe('fetch over the bridge', () => {
       path: '/api/v1/projects',
       query: { limit: ['5'], tag: ['a', 'b'] },
       headers: { 'content-type': 'application/json' },
-      body: new TextEncoder().encode('{"name":"ü"}'),
+      // As text, because the main process looks for handles of files in it.
+      body: '{"name":"ü"}',
     });
+  });
+
+  it('sends anything else than JSON as bytes', async () => {
+    const { fetch, request } = setup(() => answer(200));
+    const body = new Uint8Array([0, 255, 34]);
+    await fetch('/api/v1/files', { method: 'POST', body });
+    expect(request.mock.calls[0]?.[0].body).toEqual(body);
   });
 
   it('takes a Request object, as generated clients send', async () => {
