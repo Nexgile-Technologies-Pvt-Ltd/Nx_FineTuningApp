@@ -485,11 +485,13 @@ class TestSets:
             row = self._row(db, test_set_id)
             return self._test_set(db, test_set_id, version or row.in_use_version or 1)
 
-    def for_line(self, line_id: str) -> list[TestSet]:
+    def for_line(self, line_id: str | None) -> list[TestSet]:
+        """The test sets of one model line, or of all lines."""
+        query = select(TestSetRow).order_by(TestSetRow.id)
+        if line_id is not None:
+            query = query.where(TestSetRow.line_id == line_id)
         with self._read() as db:
-            rows = db.scalars(
-                select(TestSetRow).where(TestSetRow.line_id == line_id).order_by(TestSetRow.id)
-            ).all()
+            rows = db.scalars(query).all()
             return [self._test_set(db, row.id, row.in_use_version or 1) for row in rows]
 
     def info(self, test_set_id: str, version: int | None = None) -> VersionInfo:

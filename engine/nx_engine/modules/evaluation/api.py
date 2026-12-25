@@ -222,10 +222,18 @@ class TryGradersBody(ContractModel):
 # --- What goes out --------------------------------------------------------
 
 
+class TestSetEntry(ContractModel):
+    __test__ = False
+
+    test_set: TestSet
+    line_name: str | None
+    """None when the model line cannot be read now."""
+
+
 class TestSetList(ContractModel):
     __test__ = False
 
-    items: list[TestSet]
+    items: list[TestSetEntry]
 
 
 class VersionList(ContractModel):
@@ -263,9 +271,12 @@ class ImportCheck(ContractModel):
 
 
 @router.get("/test-sets")
-def list_test_sets(line_id: Id) -> TestSetList:
-    """The test sets of a model line, each in the version that is in use."""
-    return TestSetList(items=_service().test_sets.for_line(line_id))
+def list_test_sets(line_id: Id | None = None) -> TestSetList:
+    """The test sets of one model line, or of all, each in the version that is in use."""
+    service = _service()
+    found = service.test_sets.for_line(line_id)
+    names = {line: service.line_name(line) for line in {t.line_id for t in found}}
+    return TestSetList(items=[TestSetEntry(test_set=t, line_name=names[t.line_id]) for t in found])
 
 
 @router.post("/test-sets", status_code=201)

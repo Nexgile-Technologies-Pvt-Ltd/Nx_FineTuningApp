@@ -163,8 +163,11 @@ def test_an_archived_line_is_read_only(client: TestClient) -> None:
 def test_the_list_names_small_slices(client: TestClient) -> None:
     make(client)
     listed = client.get(f"{BASE}/test-sets", params={"line_id": CLAIMS_LINE_ID}).json()["items"]
-    assert [(s["name"], s["cases"]) for s in listed[0]["slices"]] == [("Motor", 5)]
-    assert "Only 5 cases" in listed[0]["slices"][0]["warning"]
+    assert listed[0]["line_name"] == "Sample: Claims triage"
+    slices = listed[0]["test_set"]["slices"]
+    assert [(s["name"], s["cases"]) for s in slices] == [("Motor", 5)]
+    assert "Only 5 cases" in slices[0]["warning"]
+    assert len(client.get(f"{BASE}/test-sets").json()["items"]) == 1
 
 
 # --- Files and datasets ---------------------------------------------------

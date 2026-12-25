@@ -7,7 +7,7 @@ from collections.abc import Iterator, Sequence
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import TestSet
 from nx_engine.contracts.llm import Llm
-from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.security import Audit
 from nx_engine.core import db, registry
 from nx_engine.modules.evaluation import importing
@@ -34,12 +34,26 @@ class EvaluationService:
     """The parts of this module, for its own routes and for the contract."""
 
     def __init__(
-        self, *, test_sets: TestSets, tools: Tools, datasets: Datasets, audit: Audit
+        self,
+        *,
+        test_sets: TestSets,
+        tools: Tools,
+        projects: Projects,
+        datasets: Datasets,
+        audit: Audit,
     ) -> None:
         self.test_sets = test_sets
         self._tools = tools
+        self._projects = projects
         self._datasets = datasets
         self._audit = audit
+
+    def line_name(self, line_id: str) -> str | None:
+        """None when the model line is gone, or the projects cannot be read."""
+        try:
+            return self._projects.get_line(line_id).name
+        except ProjectsError:
+            return None
 
     # --- Test sets ---
 
@@ -127,16 +141,18 @@ class EvaluationService:
 
 def create() -> EvaluationService:
     datasets, audit = registry.get(Datasets), registry.get(Audit)
+    projects = registry.get(Projects)
     return EvaluationService(
         test_sets=TestSets(
             db.session,
             workspace_sealer(db.session),
             audit,
             read=db.read_session,
-            projects=registry.get(Projects),
+            projects=projects,
             datasets=datasets,
         ),
         tools=Tools(sandbox=Sandbox(), llm=registry.get(Llm)),
+        projects=projects,
         datasets=datasets,
         audit=audit,
     )
