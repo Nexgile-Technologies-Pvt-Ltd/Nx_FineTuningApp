@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -165,18 +165,19 @@ def running(
     folder: Path,
     *,
     says: Callable[[GenerateRequest], str] | None = None,
-    real_serving: bool = False,
+    real: Collection[str] = (),
 ) -> Iterator[Engine]:
     """An engine that answers on a port of its own until the block ends.
 
-    `says` gives the answers of the made-up models. With `real_serving`, the real module decides who
-    may answer real users. No model server can start, so the tests of a version do not wait for one."""
+    `says` gives the answers of the made-up models. `real` names more modules that are the real
+    ones. The real `serving` decides who may answer real users, but no model server can start here,
+    so the tests of a version do not wait for one."""
     settings = Settings(
         data_dir=folder / "data",
         token="sample-token",
         allow_fakes=True,
-        enable_modules=PARTS | {"serving"} if real_serving else PARTS,
-        disable_modules=PLAYED - {"serving"} if real_serving else PLAYED,
+        enable_modules=PARTS.union(real),
+        disable_modules=PLAYED.difference(real),
     )
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
@@ -189,7 +190,7 @@ def running(
             while not server.started:
                 assert thread.is_alive() and time.monotonic() < until, "the engine did not start"
                 time.sleep(0.05)
-            if real_serving:
+            if "serving" in real:
                 evaluation = cast(EvaluationService, registry.get(Evaluation))
                 evaluation.judges._servers._serving = FakeServing()
             yield Engine(f"http://127.0.0.1:{listener.getsockname()[1]}", settings.token)

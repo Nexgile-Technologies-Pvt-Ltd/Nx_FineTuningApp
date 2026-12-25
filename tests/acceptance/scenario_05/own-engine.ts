@@ -16,12 +16,17 @@ const SAMPLE = fileURLToPath(
   new URL('../../../docs/api/examples/sample-claims.jsonl', import.meta.url),
 );
 
-interface Address {
+/** What `engine.py` says about itself. */
+export interface OwnEngine {
   url: string;
   token: string;
+  /** While a file with this name is there, the disk of the engine is full. */
+  full_disk: string;
+  /** The routes for people who may approve something. */
+  approving: string[];
 }
 
-export const test = base.extend<{ standIns: undefined }, { own: Address }>({
+export const test = base.extend<{ standIns: undefined }, { own: OwnEngine }>({
   own: [
     // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures from this pattern.
     async ({}, use) => {
@@ -36,7 +41,7 @@ export const test = base.extend<{ standIns: undefined }, { own: Address }>({
       ]);
       const line = (first as { value?: string } | null)?.value;
       if (!line) throw new Error('The engine of this scenario did not start. The reason is above.');
-      const own = JSON.parse(line) as Address;
+      const own = JSON.parse(line) as OwnEngine;
       process.env.NX_ENGINE_URL = own.url; // Read by the fixtures in `../support/app.ts`.
       process.env.NX_ENGINE_TOKEN = own.token;
       await use(own);

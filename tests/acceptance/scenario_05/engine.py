@@ -5,25 +5,31 @@ the model server are stand-ins, see `tests/api/live.py`. This file plans the res
 case each made-up version gets wrong. Everything after an answer is real: the grades, the numbers,
 the rules and the release.
 
-It prints one line with its address, and stops when its standard input ends.
+It prints one line about itself, see `about`, and stops when its standard input ends.
 """
 
 from __future__ import annotations
 
+import errno
 import importlib
 import json
 import os
 import re
 import sys
 import tempfile
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any, BinaryIO
 from unittest.mock import patch
 
+import httpx
 from nx_engine.contracts.llm import GenerateRequest
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Registry, RegistryError
-from nx_engine.core import registry
+from nx_engine.contracts.security import Right
+from nx_engine.core import disks, registry
+from nx_engine.modules.security.identity import rights
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
 live = importlib.import_module("live")
@@ -42,14 +48,45 @@ def says(request: GenerateRequest) -> str:
     return "other" if case and int(case[1]) in wrong else live.answer(request)
 
 
+def about(engine: Any, full_disk: Path) -> dict[str, Any]:
+    signed_in = {"Authorization": f"Bearer {engine.token}"}
+    api = httpx.get(f"{engine.url}/api/v1/openapi.json", headers=signed_in).json()
+    return {
+        "url": engine.url,
+        "token": engine.token,
+        # While this file is there, every new file of the workspace meets a full disk.
+        "full_disk": str(full_disk),
+        # The routes for people who may approve. A new one could be a new way to a release.
+        "approving": [
+            f"{method} {path}"
+            for method, path, need in rights.needs(api["paths"], rights.written_down())
+            if need is not None and need.right is Right.APPROVE and method != "GET"
+        ],
+    }
+
+
+@contextmanager
+def disk_that_fills_up(full_disk: Path) -> Iterator[None]:
+    sync = disks.sync
+
+    def sync_if_there_is_room(opened: BinaryIO) -> None:
+        if full_disk.exists():
+            raise OSError(errno.ENOSPC, "No space left on device")
+        sync(opened)
+
+    with patch.object(disks, "sync", sync_if_there_is_room):
+        yield
+
+
 def main() -> None:
     with (
         tempfile.TemporaryDirectory(prefix="nx é ", ignore_cleanup_errors=True) as folder,
         # A computer that runs tests may have no secret store.
         patch.dict(os.environ, NX_TEST_SECRET_STORE=f"file:{Path(folder) / 'secrets.json'}"),
-        live.running(Path(folder), says=says, real_serving=True) as engine,
+        disk_that_fills_up(full_disk := Path(folder) / "the disk is full"),
+        live.running(Path(folder), says=says, real={"serving", "router"}) as engine,
     ):
-        print(json.dumps({"url": engine.url, "token": engine.token}), flush=True)
+        print(json.dumps(about(engine, full_disk)), flush=True)
         sys.stdin.read()
 
 
