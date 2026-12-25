@@ -13,9 +13,11 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from enum import StrEnum
 from itertools import islice
 from pathlib import Path
 from typing import Any, Self
+from uuid import UUID
 
 import numpy as np
 from sqlalchemy import delete, select
@@ -53,22 +55,88 @@ class NothingCountedError(ProjectsError):
     next_step = "Count the tokens first."
 
 
+type Numbers = np.ndarray[Any, np.dtype[np.uint32]]
+type Ids = np.ndarray[Any, np.dtype[np.void]]
+type Mask = np.ndarray[Any, np.dtype[np.bool_]]
+
+
+class Fate(StrEnum):
+    """What a length limit does to a row. The training cuts a long row at its end."""
+
+    WHOLE = "whole"
+    ANSWER_CUT = "answer_cut"
+    """The end of the answer is lost. The model learns an answer that stops too early."""
+    NO_ANSWER = "no_answer"
+    """The question and its document text alone fill the limit. The training leaves the row out."""
+
+
+@dataclass(frozen=True, slots=True)
+class Group:
+    """The rows between two lengths. Both ends belong to it."""
+
+    at_least: int
+    at_most: int
+    rows: dict[Fate, int]
+
+
 @dataclass(frozen=True, slots=True)
 class Lengths:
     """One number for each counted row, in the order of the dataset."""
 
-    positions: np.ndarray[Any, np.dtype[np.uint32]]
-    tokens: np.ndarray[Any, np.dtype[np.uint32]]
-    answer_at: np.ndarray[Any, np.dtype[np.uint32]]
+    positions: Numbers
+    tokens: Numbers
+    answer_at: Numbers
+    row_ids: Ids
+    """The 16 bytes of each ID, so that a list of long rows need not read the dataset."""
+
+    @property
+    def longest(self) -> int:
+        return int(self.tokens.max(initial=0))
+
+    def with_fate(self, fate: Fate, limit: int) -> Mask:
+        if fate is Fate.WHOLE:
+            return self.tokens <= limit
+        if fate is Fate.NO_ANSWER:
+            return self.answer_at >= limit
+        return (self.tokens > limit) & (self.answer_at < limit)
+
+    def groups(self, limit: int) -> list[Group]:
+        """At most 24 groups of nearly the same width. The limit is always a border between two.
+
+        The last group takes the few rows that are far longer than all others.
+        """
+        if len(self.tokens) == 0:
+            return []
+        borders = _borders(limit, self.longest, float(np.quantile(self.tokens, 0.995)))
+        where = np.searchsorted(borders, self.tokens, side="left")
+        counts = {
+            fate: np.bincount(where[self.with_fate(fate, limit)], minlength=len(borders))
+            for fate in Fate
+        }
+        return [
+            Group(
+                at_least=borders[at - 1] + 1 if at else 1,
+                at_most=border,
+                rows={fate: int(count[at]) for fate, count in counts.items()},
+            )
+            for at, border in enumerate(borders)
+        ]
 
     def pack(self) -> bytes:
-        return zlib.compress(
-            np.stack([self.positions, self.tokens, self.answer_at]).astype("<u4").tobytes()
-        )
+        numbers = np.stack([self.positions, self.tokens, self.answer_at]).astype("<u4")
+        return zlib.compress(numbers.tobytes() + self.row_ids.tobytes())
 
     @classmethod
     def unpack(cls, packed: bytes) -> Self:
-        return cls(*np.frombuffer(zlib.decompress(packed), dtype="<u4").reshape(3, -1))
+        content = zlib.decompress(packed)
+        rows = len(content) // 28
+        numbers = np.frombuffer(content, dtype="<u4", count=3 * rows).reshape(3, rows)
+        return cls(
+            positions=numbers[0],
+            tokens=numbers[1],
+            answer_at=numbers[2],
+            row_ids=np.frombuffer(content, dtype="V16", offset=12 * rows),
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -109,9 +177,29 @@ class Answer:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LongRow:
-    row: DatasetRow
+    row_id: str
+    position: int
     tokens: int
     answer_at: int
+
+
+def _borders(limit: int, longest: int, usual: float) -> list[int]:
+    """The upper ends of the groups."""
+    if limit <= 2 * longest:
+        top = max(usual, limit)
+        wanted = max(1, round(limit * 16 / top))
+        near = range(max(1, wanted * 2 // 3), wanted * 4 // 3 + 1)
+        # Groups of the same whole width are easier to read, when the limit allows them.
+        parts = min(near, key=lambda n: (limit % n > 0, abs(n - wanted), -n))
+        borders = [limit * at // parts for at in range(1, 24)]
+    else:  # The limit is so far away that it would squeeze all rows into the first group.
+        width = 2 ** (int(usual) // 16).bit_length()
+        top = usual
+        borders = [width * at for at in range(1, 24)]
+    kept = [border for border in borders if border > 0]
+    enough = next((at for at, border in enumerate(kept) if border >= top), len(kept) - 1)
+    kept = sorted(set(kept[: enough + 1]))
+    return [*kept, longest] if longest > kept[-1] else kept
 
 
 def look(version_id: str, model_id: str) -> Answer:
@@ -188,36 +276,36 @@ def rows(
     *,
     at_least: int = 0,
     at_most: int | None = None,
-    answer_from: int = 0,
+    fate: Fate | None = None,
+    limit_tokens: int = 0,
     skip: int = 0,
     limit: int = 50,
 ) -> tuple[list[LongRow], int]:
     """The rows with this many tokens, the longest first, and how many there are in all.
 
-    `answer_from` leaves only those whose answer starts at this token or later.
+    `fate` leaves only those to which a limit of `limit_tokens` does this.
     """
     with db.read_session() as session:
         packed = session.scalar(_query(version_id, model_id, TokenCountRow.lengths))
     if packed is None:
         raise NothingCountedError("The tokens of this dataset were not counted for this model yet.")
     lengths = Lengths.unpack(packed)
-    wanted = (lengths.tokens >= at_least) & (lengths.answer_at >= answer_from)
+    wanted = lengths.tokens >= at_least
+    if fate is not None:
+        wanted &= lengths.with_fate(fate, limit_tokens)
     if at_most is not None:
         wanted &= lengths.tokens <= at_most
     found = np.flatnonzero(wanted)
     found = found[np.argsort(-lengths.tokens[found].astype(np.int64), kind="stable")]
-    datasets = registry.get(Datasets)
-    result = []
-    for at in found[skip : skip + limit]:
-        position = int(lengths.positions[at])
-        row = next(iter(datasets.iter_rows(version_id, after=position - 1)), None)
-        if row is not None and row.position == position:  # A draft may have changed since.
-            result.append(
-                LongRow(
-                    row=row, tokens=int(lengths.tokens[at]), answer_at=int(lengths.answer_at[at])
-                )
-            )
-    return result, len(found)
+    return [
+        LongRow(
+            row_id=str(UUID(bytes=lengths.row_ids[at].tobytes())),
+            position=int(lengths.positions[at]),
+            tokens=int(lengths.tokens[at]),
+            answer_at=int(lengths.answer_at[at]),
+        )
+        for at in found[skip : skip + limit]
+    ], len(found)
 
 
 # --- The job ----------------------------------------------------------------------------------------
@@ -240,6 +328,7 @@ def count_tokens(job: jobs.Running, payload: dict[str, Any]) -> None:
     job.progress(0, expected)
     tokenizer = ChatTokenizer(plan.folder)
     positions, tokens, answer_at = array("I"), array("I"), array("I")
+    row_ids = bytearray()
     refused: Counter[str] = Counter()
     measured = tokenizer.measure(job.in_engine(_rows, version_id, plan.step))
     for number, (row, length) in enumerate(measured, 1):
@@ -249,9 +338,15 @@ def count_tokens(job: jobs.Running, payload: dict[str, Any]) -> None:
             positions.append(row.position)
             tokens.append(length.tokens)
             answer_at.append(length.answer_at)
+            row_ids += UUID(row.row_id).bytes
         if number % 500 == 0:
             job.progress(number, expected)
-    lengths = Lengths(*(np.array(one, dtype=np.uint32) for one in (positions, tokens, answer_at)))
+    lengths = Lengths(
+        positions=np.array(positions, dtype=np.uint32),
+        tokens=np.array(tokens, dtype=np.uint32),
+        answer_at=np.array(answer_at, dtype=np.uint32),
+        row_ids=np.frombuffer(row_ids, dtype="V16"),
+    )
     job.in_engine(
         _save, version_id, model_id, plan, tokenizer.is_exact, dict(refused), lengths.pack()
     )

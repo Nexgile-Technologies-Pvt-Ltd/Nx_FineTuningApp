@@ -53,6 +53,8 @@ export interface Series {
   muted?: boolean;
   /** Fixes the colour, from 0 to 7. Left out, it is the place in the list. */
   colour?: number;
+  /** The meaning of the whole series. A mark can have its own. */
+  tone?: MarkTone;
 }
 
 /** A line across the chart: a limit, a gate, a cut-off or a moment. */

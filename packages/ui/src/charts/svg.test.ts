@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 
+import { fold } from './option';
 import { toSvg } from './render';
 import { SAMPLE_PLOTS, SAMPLE_SOURCE } from './samples';
 
@@ -23,3 +24,11 @@ it.each(Object.entries(SAMPLE_PLOTS))(
     expect(picture.querySelector('b, script, image, foreignObject')).toBeNull();
   },
 );
+
+it('writes long names on two lines, and cuts what does not fit', () => {
+  expect(fold('Read documents', 150, 2)).toBe('Read documents');
+  expect(fold('Lost: Copy of another document', 150, 2)).toBe('Lost: Copy of another\ndocument');
+  expect(fold('Lost: The passage does not support what the answer says', 150, 2)).toBe(
+    'Lost: The passage does\nnot support what the…',
+  );
+});

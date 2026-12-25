@@ -1,3 +1,5 @@
+import LENGTHS from '../../../fixtures/charts/row-lengths.json';
+import STEPS from '../../../fixtures/charts/row-steps.json';
 import { useMemo, useState } from 'react';
 
 import {
@@ -16,6 +18,11 @@ import {
   type Mark,
   shareDifference,
   shareInterval,
+  type RowLengths,
+  type RowStep,
+  type RowSteps,
+  rowLengthsChart,
+  rowStepsChart,
 } from '../src/charts';
 import { type SampleRow, sampleRow } from './data';
 
@@ -105,43 +112,22 @@ const lossChart = defineChart<Loss>({
   behind: ({ mark }) => rowsBehind(Number(mark.x), 40),
 });
 
-// 2. Bars: how many rows have which length.
-const LENGTHS: Array<[string, number]> = [
-  ['up to 256', 620],
-  ['up to 512', 1480],
-  ['up to 1K', 1910],
-  ['up to 2K', 840],
-  ['up to 4K', 130],
-  ['up to 8K', 20],
-];
-const lengthChart = defineChart<Array<[string, number]>>({
-  id: 'sample-lengths',
-  question: 'Will long rows be cut off?',
-  headline: () => ({
-    finding: '150 of 5,000 rows are longer than 2,048 tokens',
-    action: 'Raise the limit, or shorten these rows.',
-    tone: 'warn',
-  }),
-  source: () => SOURCE,
-  plot: (data) => ({
-    kind: 'bar',
-    x: { label: 'Tokens per row', kind: 'category' },
-    y: { label: 'Rows', kind: 'number' },
-    series: [
-      {
-        id: 'rows',
-        name: 'Rows',
-        marks: data.map(([x, y], index) => ({
-          x,
-          y,
-          ...(index < 4 ? { tone: 'muted' as const } : { note: 'will be cut' }),
-        })),
-      },
-    ],
-    references: [{ axis: 'x', at: 3.5, label: 'Cut-off 2,048' }],
-  }),
-  behind: ({ index, mark }) => rowsBehind(index * 1000, mark.y ?? 0),
-});
+// 2. Bars: how many rows have which length, and where they were lost.
+const ROW_LENGTHS: RowLengths = {
+  ...LENGTHS,
+  dataset: 'Sample claims, version 3',
+  model: 'Sample 7B',
+  contextLength: 32_768,
+  madeUp: true,
+};
+const lengthChart = rowLengthsChart((wanted) => rowsBehind(wanted.atLeast ?? 0, 40));
+const ROW_STEPS: RowSteps = {
+  line: 'Sample claims',
+  dataset: null,
+  madeUp: true,
+  steps: STEPS.steps as RowStep[],
+};
+const stepsChart = rowStepsChart((step, loss) => rowsBehind(0, loss?.count ?? step.left));
 
 // 3. Parts of a whole against a limit.
 const PARTS = [
@@ -270,7 +256,8 @@ export function ChartKinds() {
       <SampleDataNotice />
       <div className="g-charts">
         <Chart chart={lossChart} data={LOSS} />
-        <Chart chart={lengthChart} data={LENGTHS} />
+        <Chart chart={lengthChart} data={ROW_LENGTHS} />
+        <Chart chart={stepsChart} data={ROW_STEPS} />
         <Chart chart={memoryChart} data={PARTS} />
         <Chart chart={sliceChart} data={SLICES} />
         <Chart chart={tradeChart} data={MODELS} />

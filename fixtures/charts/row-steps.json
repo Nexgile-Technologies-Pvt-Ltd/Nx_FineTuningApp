@@ -1,0 +1,118 @@
+{
+  "made_up": "Everything in this file is made up. Nothing is a result.",
+  "steps": [
+    {
+      "module": "sources",
+      "id": "read",
+      "stage": "connect",
+      "title": "Read documents",
+      "unit": "document",
+      "start": 120,
+      "left": 114,
+      "losses": [
+        {
+          "id": "no_text",
+          "reason": "No text could be read",
+          "count": 5,
+          "is_waiting": false
+        },
+        {
+          "id": "too_large",
+          "reason": "File is too large",
+          "count": 1,
+          "is_waiting": false
+        }
+      ],
+      "screen_path": null,
+      "too_many": 0
+    },
+    {
+      "module": "curation",
+      "id": "documents",
+      "stage": "curate",
+      "title": "Check documents",
+      "unit": "document",
+      "start": 114,
+      "left": 92,
+      "losses": [
+        {
+          "id": "copy",
+          "reason": "Copy of another document",
+          "count": 14,
+          "is_waiting": false
+        },
+        {
+          "id": "held",
+          "reason": "Held back because of personal data",
+          "count": 6,
+          "is_waiting": false
+        },
+        {
+          "id": "projects.not_yet",
+          "reason": "Not looked at yet",
+          "count": 2,
+          "is_waiting": true
+        }
+      ],
+      "screen_path": null,
+      "too_many": 0
+    },
+    {
+      "module": "curation",
+      "id": "passages",
+      "stage": "curate",
+      "title": "Cut into passages",
+      "unit": "passage",
+      "start": 1310,
+      "left": 1200,
+      "losses": [
+        {
+          "id": "short",
+          "reason": "Too short to ask about",
+          "count": 96,
+          "is_waiting": false
+        },
+        {
+          "id": "harmed",
+          "reason": "Too much was redacted",
+          "count": 14,
+          "is_waiting": false
+        }
+      ],
+      "screen_path": null,
+      "too_many": 0
+    },
+    {
+      "module": "datasets",
+      "id": "rows",
+      "stage": "build_dataset",
+      "title": "Check and review rows",
+      "unit": "row",
+      "start": 3200,
+      "left": 2310,
+      "losses": [
+        {
+          "id": "no_support",
+          "reason": "The passage does not support the answer",
+          "count": 640,
+          "is_waiting": false
+        },
+        {
+          "id": "rejected",
+          "reason": "Rejected by a reviewer",
+          "count": 170,
+          "is_waiting": false
+        },
+        {
+          "id": "test_copy",
+          "reason": "Also in the test data",
+          "count": 80,
+          "is_waiting": false
+        }
+      ],
+      "screen_path": null,
+      "too_many": 0
+    }
+  ],
+  "missing": []
+}

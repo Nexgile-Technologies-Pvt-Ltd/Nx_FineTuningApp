@@ -18,7 +18,9 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+
 import { LineForm } from './forms';
+import { LineData } from './LineData';
 import { PipelineDiagram, StageTracker, usePipeline } from './Pipeline';
 import { LineParts } from './parts';
 import { type Removal, RemoveDialog } from './RemoveDialog';
@@ -29,6 +31,7 @@ import './projects.css';
 const VIEWS = [
   { id: 'overview', label: 'Overview' },
   { id: 'pipeline', label: 'Pipeline' },
+  { id: 'data', label: 'Data' },
   { id: 'log', label: 'Run log' },
 ] as const;
 type View = (typeof VIEWS)[number]['id'];
@@ -163,6 +166,7 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
       >
         {view === 'overview' && <Overview line={line} />}
         {view === 'pipeline' && <PipelineDiagram pipeline={pipeline} />}
+        {view === 'data' && <LineData line={line} />}
         {view === 'log' && <RunLog line={line} />}
       </Tabs>
 

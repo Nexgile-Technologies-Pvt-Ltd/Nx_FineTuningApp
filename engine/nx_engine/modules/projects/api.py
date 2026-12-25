@@ -15,13 +15,10 @@ from nx_engine.contracts.projects import (
     ModelLine,
     Outcome,
     Project,
-    Projects,
     Stage,
     StageState,
     TriggerKind,
 )
-from nx_engine.core import registry
-from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import ContractModel, Id, Money, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
@@ -30,7 +27,8 @@ from .models import RunRow
 from .names import MAX_LENGTH
 from .pipeline import StageReport
 from .run_log import CLOSED_AT, CLOSED_AT_IS_KNOWN, RunFilter
-from .service import LineDraft, Loss, ProjectDraft, ProjectsService
+from .service import LineDraft, Loss, ProjectDraft
+from .service import current as _service
 
 router = APIRouter()
 # First, because `/{project_id}` below would take these paths too.
@@ -182,15 +180,6 @@ class RunEntryView(ContractModel):
     """Set when the entry says that the app was closed: since when."""
     closed_from_is_known: bool = True
     """False after a crash. Then `closed_from` is the last time that something is known of."""
-
-
-def _service() -> ProjectsService:
-    service = registry.get(Projects)
-    if not isinstance(service, ProjectsService):  # a stand-in in a test
-        raise NotAvailableError(
-            "Projects cannot be changed here.", next_step="Switch the module `projects` on."
-        )
-    return service
 
 
 # --- Model lines. These come first, because "lines" would also fit `{project_id}`. ---------------

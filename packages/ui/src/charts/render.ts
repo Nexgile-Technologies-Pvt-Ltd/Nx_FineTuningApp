@@ -4,7 +4,7 @@ import { type EChartsType, graphic, init, use } from 'echarts/core';
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 
 import { NOBODY_ACTS, sentence } from './headline';
-import { drawPlot, FONT, scalePath, seriesColour, seriesDash, textWidth } from './option';
+import { drawPlot, FONT, scalePath, seriesColour, seriesDash, textWidth, wrap } from './option';
 import { type ChartTheme, getPalette, type Palette, SHAPE_PATHS, SHAPES } from './palette';
 import { describeSource } from './table';
 import type { ChartSource, Headline, Plot } from './types';
@@ -43,20 +43,6 @@ export interface PictureInput {
 
 const WIDTH = 960;
 const EDGE = 28;
-
-function wrap(text: string, width: number, size: number): string[] {
-  const lines: string[] = [];
-  let line = '';
-  for (const word of text.split(/\s+/)) {
-    const longer = line ? `${line} ${word}` : word;
-    if (textWidth(longer, size) > width && line) {
-      lines.push(line);
-      line = word;
-    } else line = longer;
-  }
-  if (line) lines.push(line);
-  return lines;
-}
 
 type Element = Record<string, unknown>;
 

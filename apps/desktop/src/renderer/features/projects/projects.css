@@ -319,3 +319,8 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* The data of a line ------------------------------------------------------------- */
+.nx-toolbar > .nx-field.projects-version {
+  flex-basis: 22rem;
+}

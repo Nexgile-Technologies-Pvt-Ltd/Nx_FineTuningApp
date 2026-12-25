@@ -28,6 +28,7 @@ from nx_engine.contracts.projects import (
     ProjectNotFoundError,
     ProjectParticipant,
     Stage,
+    StepParticipant,
 )
 
 IS_FAKE = True
@@ -128,7 +129,7 @@ class FakeProjects:
         self.projects = {p.id: p for p in (_projects() if projects is None else projects)}
         self.lines = {x.id: x for x in (_lines() if lines is None else lines)}
         self.entries: list[LogEntry] = []
-        self.participants: dict[str, LineParticipant | ProjectParticipant] = {}
+        self.participants: dict[str, LineParticipant | ProjectParticipant | StepParticipant] = {}
         self._numbers = itertools.count(1)
 
     def get(self, project_id: str) -> Project:
@@ -184,5 +185,5 @@ class FakeProjects:
         self.entries.append(entry)
         return entry
 
-    def register(self, participant: LineParticipant | ProjectParticipant) -> None:
+    def register(self, participant: LineParticipant | ProjectParticipant | StepParticipant) -> None:
         self.participants[participant.module] = participant

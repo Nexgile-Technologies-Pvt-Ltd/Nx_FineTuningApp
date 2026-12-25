@@ -24,25 +24,31 @@ from nx_engine.contracts.projects import (
     LineNotFoundError,
     LineParticipant,
     LogEntry,
+    LostItem,
     ModelLine,
     NameTakenError,
     Outcome,
     Project,
     ProjectNotFoundError,
     ProjectParticipant,
+    Projects,
     ProjectsError,
+    RowScope,
     Stage,
+    StepParticipant,
     Trigger,
     TriggerKind,
     WrongNameError,
 )
 from nx_engine.contracts.security import Audit, AuditResult
 from nx_engine.core import db, events, registry
+from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 
 from . import (
     lengths,  # noqa: F401 - a job finds its handler through this file
+    losses,
     names,
     pipeline,
     run_log,
@@ -51,7 +57,7 @@ from .models import LineRow, LogRow, ProjectRow, RunRow
 
 log = logging.getLogger(__name__)
 
-Participant = LineParticipant | ProjectParticipant
+Participant = LineParticipant | ProjectParticipant | StepParticipant
 
 STAGES = list(Stage)
 
@@ -420,6 +426,20 @@ class ProjectsService:
         self.get_line(line_id)
         return pipeline.report(line_id, self._of_lines())
 
+    def row_steps(self, line_id: str, version_id: str | None) -> losses.Funnel:
+        """The way from documents to approved rows, as the modules count it now."""
+        return losses.count(self._scope(line_id, version_id), self._of_steps())
+
+    def lost_items(
+        self, line_id: str, version_id: str | None, wanted: losses.Wanted, page: PageRequest
+    ) -> Page[LostItem]:
+        """The items that one step left out for one reason."""
+        return losses.items(self._scope(line_id, version_id), self._of_steps(), wanted, page)
+
+    def _scope(self, line_id: str, version_id: str | None) -> RowScope:
+        line = self.get_line(line_id)
+        return RowScope(project_id=line.project_id, line_id=line.id, version_id=version_id)
+
     def runs(self, line_id: str, page: PageRequest, wanted: run_log.RunFilter) -> Page[RunRow]:
         """The run log, newest first."""
         self.get_line(line_id)
@@ -441,6 +461,9 @@ class ProjectsService:
 
     def _of_projects(self) -> list[ProjectParticipant]:
         return [one for one in self.participants() if isinstance(one, ProjectParticipant)]
+
+    def _of_steps(self) -> list[StepParticipant]:
+        return [one for one in self.participants() if isinstance(one, StepParticipant)]
 
     def _record(
         self,
@@ -667,3 +690,13 @@ def _ask(
         reason = f"The part “{module}” could not say whether something is running."
         blocker = LineBlocker(reason=reason, next_step="Restart the app, then try again.")
         return Loss(blockers=[blocker], holdings=[])
+
+
+def current() -> ProjectsService:
+    """The real module, for the routes."""
+    service = registry.get(Projects)
+    if not isinstance(service, ProjectsService):  # a stand-in in a test
+        raise NotAvailableError(
+            "Projects cannot be changed here.", next_step="Switch the module `projects` on."
+        )
+    return service

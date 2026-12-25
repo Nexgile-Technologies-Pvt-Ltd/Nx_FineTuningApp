@@ -7,7 +7,8 @@ import { expectAccessible, expectNothingCutOff } from './helpers';
 
 const KINDS = [
   'sample-loss',
-  'sample-lengths',
+  'row-lengths',
+  'row-steps',
   'sample-memory',
   'sample-slices',
   'sample-trade-off',
@@ -53,7 +54,7 @@ for (const id of KINDS) {
     await plotOf(chart).focus();
     const size = Number(await mark.getAttribute('aria-setsize'));
     expect(size).toBeGreaterThan(1);
-    const horizontal = id === 'sample-memory' || id === 'sample-slices';
+    const horizontal = ['row-steps', 'sample-memory', 'sample-slices'].includes(id);
     const [next, across] = horizontal ? ['ArrowDown', 'ArrowRight'] : ['ArrowRight', 'ArrowUp'];
     const place = async () => Number(await mark.getAttribute('aria-posinset'));
 
@@ -91,31 +92,31 @@ for (const id of KINDS) {
 
 test('the opened rows say where they come from', async ({ page }) => {
   await openCharts(page);
-  const chart = chartIn(page, 'sample-lengths');
+  const chart = chartIn(page, 'row-lengths');
   await plotOf(chart).focus();
   await page.keyboard.press('Enter');
   const dialog = page.locator('dialog[open]');
-  await expect(dialog).toContainText('Sample: Claims triage, version 3');
+  await expect(dialog).toContainText('Sample claims, version 3');
   await expect(dialog).toContainText('Time range');
   await expect(dialog).toContainText('5,000 rows');
-  await expect(dialog).toContainText('up to 256, Rows: 620');
+  await expect(dialog).toContainText('up to 128, Kept whole: 180');
   await expectAccessible(page);
 });
 
 test('a click opens the rows of the mark under the pointer', async ({ page }) => {
   await openCharts(page);
-  const chart = chartIn(page, 'sample-lengths');
+  const chart = chartIn(page, 'row-lengths');
   const plot = plotOf(chart);
   await plot.focus();
-  await page.keyboard.press('End');
+  for (let i = 0; i < 15; i += 1) await page.keyboard.press('ArrowRight');
   const ring = await chart.locator('.nx-chart-ring').boundingBox();
   if (!ring) throw new Error('The mark has no focus ring.');
   await page.mouse.move(ring.x - 200, ring.y - 100);
-  // The bar is 20 rows high, so hardly to be seen. The pointer may be above it.
+  // The bar is 40 rows high, so hardly to be seen. The pointer may be above it.
   await page.mouse.move(ring.x + ring.width / 2, ring.y - 10);
-  await expect(chart.locator('.nx-chart-tip')).toContainText('up to 8K');
+  await expect(chart.locator('.nx-chart-tip')).toContainText('up to 2,048');
   await page.mouse.click(ring.x + ring.width / 2, ring.y - 10);
-  await expect(page.locator('dialog[open]')).toContainText('up to 8K, Rows: 20');
+  await expect(page.locator('dialog[open]')).toContainText('up to 2,048, Kept whole: 40');
 });
 
 test('the table shows the numbers of the chart', async ({ page }) => {

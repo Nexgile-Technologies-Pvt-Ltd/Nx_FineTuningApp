@@ -20,3 +20,18 @@ export {
   type Reference,
   type Series,
 } from './types';
+export {
+  FATES,
+  type LongRows,
+  type RowFate,
+  type RowLengths,
+  rowLengthsChart,
+} from './ready/row-lengths';
+export {
+  type CountedUnit,
+  largestLoss,
+  type RowStep,
+  type RowStepLoss,
+  type RowSteps,
+  rowStepsChart,
+} from './ready/row-steps';

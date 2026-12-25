@@ -313,6 +313,91 @@ class ProjectParticipant(Protocol):
         ...
 
 
+class CountedUnit(StrEnum):
+    """What a step of the data work counts."""
+
+    DOCUMENT = "document"
+    PASSAGE = "passage"
+    ROW = "row"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RowScope:
+    """Which data is meant."""
+
+    project_id: str
+    line_id: str
+    version_id: str | None = None
+    """A dataset version. None means everything that the line has now."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StepLoss:
+    """Items that a step left out for one reason."""
+
+    id: str
+    """Stable, for example `copy`."""
+    reason: str
+    """Why, as a short sentence without a full stop, for example "Copy of another document"."""
+    count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RowStep:
+    """One step from documents to approved rows. It counts one unit from its start to its end.
+
+    Count an item that was left out for two reasons once, under the first of them. `lost_items`
+    names both. What stays is `start` without the losses, so the numbers always add up.
+    """
+
+    id: str
+    """Stable and unique in the module, for example `documents`."""
+    stage: Stage
+    title: str
+    """What the step does, for example "Remove copies"."""
+    unit: CountedUnit
+    start: int
+    """How many items came in."""
+    losses: Sequence[StepLoss] = ()
+    screen_path: str | None = None
+    """The screen that shows what stays."""
+
+    @property
+    def left(self) -> int:
+        return self.start - sum(loss.count for loss in self.losses)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LostItem:
+    """One item that was left out."""
+
+    id: str
+    name: str
+    """For example the name of the document. Never the text of a blind test case."""
+    reasons: Sequence[str]
+    """Every reason, the one that counts first."""
+    screen_path: str | None = None
+
+
+@runtime_checkable
+class StepParticipant(Protocol):
+    """Registered by the modules between a document and an approved row: `sources`,
+    `curation` and `datasets`. One class can be this and a `LineParticipant`."""
+
+    @property
+    def module(self) -> str: ...
+
+    def row_steps(self, scope: RowScope) -> Sequence[RowStep]:
+        """The steps of this module in their order. Be quick: a screen waits for it."""
+        ...
+
+    def lost_items(
+        self, scope: RowScope, step_id: str, loss_id: str, *, after: str | None, limit: int
+    ) -> Sequence[LostItem]:
+        """The items behind one loss, in a fixed order. `after` is the ID of the last one shown."""
+        ...
+
+
 @runtime_checkable
 class Projects(Protocol):
     def get(self, project_id: str) -> Project:
@@ -341,6 +426,7 @@ class Projects(Protocol):
         when the line or its project is archived, and LineNotFoundError."""
         ...
 
-    def register(self, participant: LineParticipant | ProjectParticipant) -> None:
-        """Call this in `start()` of your `service.py`. A second call replaces the first."""
+    def register(self, participant: LineParticipant | ProjectParticipant | StepParticipant) -> None:
+        """Call this in `start()` of your `service.py`, once for your module: a second call
+        replaces the first. One object can be all three kinds of participant."""
         ...

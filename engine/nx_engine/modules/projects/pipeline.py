@@ -103,7 +103,7 @@ def _ask(line_id: str, stage: Stage, participants: Sequence[LineParticipant]) ->
                 StageStatus(
                     stage=stage,
                     state=StageState.NEEDS_ATTENTION,
-                    reason=f"The part “{_title(one.module)}” could not say how far it is. {because}",
+                    reason=f"The part “{title_of(one.module)}” could not say how far it is. {because}",
                     next_step="Load this page again.",
                 )
             )
@@ -121,11 +121,11 @@ def _ask(line_id: str, stage: Stage, participants: Sequence[LineParticipant]) ->
 def _not_available(stage: Stage) -> StageStatus:
     owner = OWNERS[stage]
     if registry.current().source(owner) == "real":
-        reason = f"The part “{_title(owner)}” does not say yet how far it is."
+        reason = f"The part “{title_of(owner)}” does not say yet how far it is."
     else:
-        reason = f"The part “{_title(owner)}” is not in this version of the app yet."
+        reason = f"The part “{title_of(owner)}” is not in this version of the app yet."
     return StageStatus(stage=stage, state=StageState.NOT_AVAILABLE, reason=reason)
 
 
-def _title(module: str) -> str:
+def title_of(module: str) -> str:
     return next((info.title for info in all_modules() if info.name == module), module)

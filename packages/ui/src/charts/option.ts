@@ -10,7 +10,7 @@ import {
 } from './geometry';
 import { DASHES, SHAPE_PATHS, SHAPES, TONE_SHAPES, type Palette, type Shape } from './palette';
 import { reduceMarks, value } from './reduce';
-import { valueScale } from './scale';
+import { type ValueScale, valueScale } from './scale';
 import { axisFormat } from './table';
 import type { Mark, Plot, Series } from './types';
 
@@ -39,8 +39,31 @@ export function shorten(text: string, most: number, size = FONT_SIZE): string {
   return `${chars.join('').trimEnd()}…`;
 }
 
+/** Breaks at spaces. What does not fit into the last line is cut with an ellipsis. */
+export function fold(text: string, most: number, lines: number): string {
+  const all = wrap(text, most, FONT_SIZE);
+  const kept = all.slice(0, lines - 1);
+  const rest = all.slice(lines - 1).join(' ');
+  return [...kept, ...(rest ? [rest] : [])].map((line) => shorten(line, most)).join('\n');
+}
+
+export function wrap(text: string, width: number, size: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    const longer = line ? `${line} ${word}` : word;
+    if (textWidth(longer, size) > width && line) {
+      lines.push(line);
+      line = word;
+    } else line = longer;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 export function seriesColour(series: Series, index: number, palette: Palette): string {
-  if (series.muted) return palette.muted;
+  if (series.muted || series.tone === 'muted') return palette.muted;
+  if (series.tone && series.tone !== 'normal') return palette.tones[series.tone];
   return palette.series[(series.colour ?? index) % palette.series.length] as string;
 }
 
@@ -51,7 +74,8 @@ export function markColour(mark: Mark, series: Series, index: number, palette: P
 }
 
 export function markShape(mark: Mark, series: Series, index: number): Shape {
-  if (mark.tone && mark.tone !== 'normal' && mark.tone !== 'muted') return TONE_SHAPES[mark.tone];
+  const tone = mark.tone ?? series.tone;
+  if (tone && tone !== 'normal' && tone !== 'muted') return TONE_SHAPES[tone];
   return SHAPES[(series.colour ?? index) % SHAPES.length] as Shape;
 }
 
@@ -149,12 +173,23 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
   const layout: Layout = { plot, scale, names, drawn: reduced.drawn, band: 0 };
 
   const axisText = { color: palette.text2, fontSize: FONT_SIZE, fontFamily: FONT };
-  const nameSpace = Math.max(80, Math.min(240, size.width * 0.32));
+  const nameSpace = Math.max(80, Math.min(240, size.width * 0.34));
+  /** On a narrow window the words beside a bar take two lines. */
+  const wordSpace = horizontal ? Math.min(180, size.width * 0.27) : Number.POSITIVE_INFINITY;
+  const wordsOf = (mark: Mark) => fold(markText(mark, plot, formatY), wordSpace, 2);
+  const ends = endLabels(plot);
+  const longestName = ends ? Math.max(...plot.series.map((one) => textWidth(one.name))) : 0;
+  const right = ends
+    ? Math.min(size.width * 0.3, longestName + 16)
+    : horizontal
+      ? rightSpace(plot, wordsOf)
+      : 16;
+  const step = horizontal ? widerStep(scale, formatY, size.width - nameSpace - right) : scale.step;
   const valueAxis = {
     type: scale.kind === 'log' ? 'log' : 'value',
     min: scale.min,
     max: scale.max,
-    ...(scale.kind === 'log' ? {} : { interval: scale.step }),
+    ...(scale.kind === 'log' ? {} : { interval: step }),
     name: scale.kind === 'log' ? `${plot.y.label} (log axis)` : plot.y.label,
     nameLocation: 'middle',
     nameGap: horizontal ? 10 : 14,
@@ -185,7 +220,8 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
             ...(!horizontal && names.length <= 12
               ? { width: Math.max(30, size.width / names.length - 14), overflow: 'break' }
               : {}),
-            formatter: (name: string) => shorten(name, horizontal ? nameSpace : 140),
+            formatter: (name: string) =>
+              horizontal ? fold(name, nameSpace, 2) : shorten(name, 140),
           },
         }
       : {
@@ -229,7 +265,6 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
     layout.band = bandWidth(layout, params.coordSys);
   };
 
-  const ends = endLabels(plot);
   const series: unknown[] = [
     custom(4, (params, api) =>
       references
@@ -280,19 +315,13 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
       custom(3, (params, api) => {
         measureBand(params);
         const placed = placeMarks(layout, toPixel(api));
-        if (plot.kind === 'bar') return bars(placed, layout, params, palette, formatY);
-        if (plot.kind === 'interval') return intervals(placed, layout, params, palette, formatY);
+        if (plot.kind === 'bar') return bars(placed, layout, params, palette, formatY, wordsOf);
+        if (plot.kind === 'interval') return intervals(placed, layout, params, palette, wordsOf);
         return [...placed.flatMap((item) => dot(item, palette, params.coordSys, 'name'))];
       }),
     );
   }
 
-  const longestName = ends ? Math.max(...plot.series.map((one) => textWidth(one.name))) : 0;
-  const right = ends
-    ? Math.min(size.width * 0.3, longestName + 16)
-    : horizontal
-      ? rightSpace(plot, formatY)
-      : 16;
   const above = references.some((reference) => reference.axis === (horizontal ? 'y' : 'x'));
 
   return {
@@ -351,14 +380,25 @@ function endLabels(plot: Plot): boolean {
   return plot.kind === 'line' && plot.series.length > 1 && plot.series.length <= 4;
 }
 
-function rightSpace(plot: Plot, format: (value: number) => string): number {
+/** Every second number is left out until the others fit, so that their distances stay even. */
+function widerStep(scale: ValueScale, format: (value: number) => string, room: number): number {
+  let step = scale.step;
+  for (;;) {
+    const count = Math.round((scale.max - scale.min) / step);
+    const widest = Math.max(textWidth(format(scale.max)), textWidth(format(scale.min + step)));
+    if (count < 2 || count % 2 === 1 || (widest + 12) * count <= room) return step;
+    step *= 2;
+  }
+}
+
+function rightSpace(plot: Plot, wordsOf: (mark: Mark) => string): number {
   let longest = 0;
   for (const series of plot.series) {
     for (const mark of series.marks) {
-      longest = Math.max(longest, textWidth(markText(mark, plot, format)));
+      for (const line of wordsOf(mark).split('\n')) longest = Math.max(longest, textWidth(line));
     }
   }
-  return Math.min(180, longest + 14);
+  return longest + 14;
 }
 
 export function markText(mark: Mark, plot: Plot, format: (value: number) => string): string {
@@ -531,6 +571,7 @@ function bars(
   params: RenderParams,
   palette: Palette,
   format: (value: number) => string,
+  wordsOf: (mark: Mark) => string,
 ): Element[] {
   const { plot, scale } = layout;
   const elements: Element[] = [];
@@ -575,7 +616,7 @@ function bars(
       }
       continue;
     }
-    const words = `${markText(mark, plot, format)}${isCut ? ' (cut)' : ''}`;
+    const words = `${wordsOf(mark)}${isCut ? ' (cut)' : ''}`;
     if (textWidth(words) > roomPerLabel + 8) continue;
     elements.push(
       horizontal
@@ -657,7 +698,7 @@ function intervals(
   layout: Layout,
   params: RenderParams,
   palette: Palette,
-  format: (value: number) => string,
+  wordsOf: (mark: Mark) => string,
 ): Element[] {
   const elements: Element[] = [];
   const horizontal = Boolean(layout.plot.horizontal);
@@ -684,7 +725,7 @@ function intervals(
       }
     }
     elements.push(...dot(item, palette, area, 'none'));
-    const words = markText(mark, layout.plot, format);
+    const words = wordsOf(mark);
     if (words && horizontal) {
       elements.push(
         text(words, area.x + area.width + 10, item.point.y, {

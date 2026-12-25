@@ -1,0 +1,217 @@
+{
+  "made_up": "Everything in this file is made up. Nothing is a result.",
+  "rows_total": 5000,
+  "rows_counted": 5000,
+  "step": 1,
+  "is_exact": true,
+  "is_current": true,
+  "counted_at": "2026-12-25T09:00:00Z",
+  "limit": 2048,
+  "longest": 9120,
+  "rows": {
+    "whole": 4850,
+    "answer_cut": 125,
+    "no_answer": 25
+  },
+  "groups": [
+    {
+      "at_least": 1,
+      "at_most": 128,
+      "rows": {
+        "whole": 180,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 129,
+      "at_most": 256,
+      "rows": {
+        "whole": 420,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 257,
+      "at_most": 384,
+      "rows": {
+        "whole": 610,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 385,
+      "at_most": 512,
+      "rows": {
+        "whole": 700,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 513,
+      "at_most": 640,
+      "rows": {
+        "whole": 640,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 641,
+      "at_most": 768,
+      "rows": {
+        "whole": 520,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 769,
+      "at_most": 896,
+      "rows": {
+        "whole": 430,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 897,
+      "at_most": 1024,
+      "rows": {
+        "whole": 340,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1025,
+      "at_most": 1152,
+      "rows": {
+        "whole": 260,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1153,
+      "at_most": 1280,
+      "rows": {
+        "whole": 200,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1281,
+      "at_most": 1408,
+      "rows": {
+        "whole": 150,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1409,
+      "at_most": 1536,
+      "rows": {
+        "whole": 120,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1537,
+      "at_most": 1664,
+      "rows": {
+        "whole": 100,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1665,
+      "at_most": 1792,
+      "rows": {
+        "whole": 80,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1793,
+      "at_most": 1920,
+      "rows": {
+        "whole": 60,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 1921,
+      "at_most": 2048,
+      "rows": {
+        "whole": 40,
+        "answer_cut": 0,
+        "no_answer": 0
+      }
+    },
+    {
+      "at_least": 2049,
+      "at_most": 2176,
+      "rows": {
+        "whole": 0,
+        "answer_cut": 50,
+        "no_answer": 2
+      }
+    },
+    {
+      "at_least": 2177,
+      "at_most": 2304,
+      "rows": {
+        "whole": 0,
+        "answer_cut": 34,
+        "no_answer": 4
+      }
+    },
+    {
+      "at_least": 2305,
+      "at_most": 2432,
+      "rows": {
+        "whole": 0,
+        "answer_cut": 20,
+        "no_answer": 5
+      }
+    },
+    {
+      "at_least": 2433,
+      "at_most": 2560,
+      "rows": {
+        "whole": 0,
+        "answer_cut": 10,
+        "no_answer": 3
+      }
+    },
+    {
+      "at_least": 2561,
+      "at_most": 2688,
+      "rows": {
+        "whole": 0,
+        "answer_cut": 6,
+        "no_answer": 2
+      }
+    },
+    {
+      "at_least": 2689,
+      "at_most": 9120,
+      "rows": {
+        "whole": 0,
+        "answer_cut": 5,
+        "no_answer": 9
+      }
+    }
+  ],
+  "refused": []
+}

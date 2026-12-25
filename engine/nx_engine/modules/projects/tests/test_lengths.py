@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -87,8 +88,9 @@ def version_of(datasets: FakeDatasets, rows: Sequence[NewRow]) -> str:
     return draft.id
 
 
-def ask(client: TestClient, version_id: str, model_id: str) -> dict[str, Any]:
-    answer = client.get(URL, params={"version_id": version_id, "model_id": model_id})
+def ask(client: TestClient, version_id: str, model_id: str, limit: int = 2048) -> dict[str, Any]:
+    question: dict[str, str | int] = {"version_id": version_id, "model_id": model_id}
+    answer = client.get(URL, params=question | {"limit_tokens": limit})
     assert answer.status_code == 200, answer.text
     found: dict[str, Any] = answer.json()
     return found
@@ -102,11 +104,6 @@ def long(client: TestClient, version_id: str, model_id: str, **more: Any) -> dic
     params = {"version_id": version_id, "model_id": model_id, **more}
     found: dict[str, Any] = client.get(f"{URL}/rows", params=params).json()
     return found
-
-
-def over(groups: dict[str, list[int]], limit: int) -> int:
-    pairs = zip(groups["tokens"], groups["rows"], strict=True)
-    return sum(rows for tokens, rows in pairs if tokens > limit)
 
 
 def test_counts_whole_rows_and_where_the_answers_start(
@@ -125,16 +122,40 @@ def test_counts_whole_rows_and_where_the_answers_start(
     count(version_id, model_id)
     found = ask(client, version_id, model_id)["count"]
     assert (found["rows_total"], found["rows_counted"], found["step"]) == (4, 4, 1)
-    assert found["lengths"] == {"tokens": [21, 76, 109], "rows": [2, 1, 1]}
-    assert found["answer_starts"] == {"tokens": [15, 25, 105], "rows": [2, 1, 1]}
-    assert found["is_current"] and found["is_exact"]
+    assert (found["longest"], found["is_current"], found["is_exact"]) == (109, True, True)
 
-    # A limit of 76 cuts one row, and nothing of its answer is left.
-    assert over(found["lengths"], 76) == 1
-    assert over(found["answer_starts"], 76 - 1) == 1
-    # A limit of 60 cuts the answer of one more row, and leaves the start of it.
-    assert over(found["lengths"], 60) == 2
-    assert over(found["answer_starts"], 60 - 1) == 1
+    def fates(limit: int) -> tuple[int, int, int]:
+        count = ask(client, version_id, model_id, limit)["count"]
+        for group in count["groups"]:
+            assert group["at_most"] <= limit or group["at_least"] > limit
+        for fate in ("whole", "answer_cut", "no_answer"):
+            assert sum(group["rows"][fate] for group in count["groups"]) == count["rows"][fate]
+        rows = count["rows"]
+        return rows["whole"], rows["answer_cut"], rows["no_answer"]
+
+    assert fates(109) == (4, 0, 0)
+    assert fates(106) == (3, 1, 0)  # One token of the answer is left.
+    assert fates(105) == (3, 0, 1)
+    assert fates(60) == (2, 1, 1)
+    assert fates(15) == (0, 0, 4)
+
+
+def test_groups_cover_all_rows_and_stay_few(
+    client: TestClient, datasets: FakeDatasets, model_id: str
+) -> None:
+    rows = [chat(10, answer) for answer in range(1, 300)]
+    version_id = version_of(datasets, [*rows, chat(10, 9000)])
+    count(version_id, model_id)
+    for limit in (8, 100, 257, 700, 2048, 1_048_576):
+        groups = ask(client, version_id, model_id, limit)["count"]["groups"]
+        assert 1 < len(groups) <= 24, limit
+        assert groups[0]["at_least"] == 1
+        assert groups[-1]["at_most"] >= 9016
+        for one, following in pairwise(groups):
+            assert following["at_least"] == one["at_most"] + 1
+        assert sum(sum(group["rows"].values()) for group in groups) == 300
+        # One very long row does not press all others into one group.
+        assert limit < 100 or max(sum(group["rows"].values()) for group in groups) < 200
 
 
 def test_lists_the_long_rows(client: TestClient, datasets: FakeDatasets, model_id: str) -> None:
@@ -148,12 +169,18 @@ def test_lists_the_long_rows(client: TestClient, datasets: FakeDatasets, model_i
     assert third["next_cursor"] is None
     row = first["items"][0]
     assert (row["position"], row["answer_starts"]) == (129, 15)
+    longest = list(datasets.iter_rows(version_id))[-1]
+    assert row["row_id"] == longest.row_id
     assert row["row_id"] in row["screen_path"]
     assert "word" not in json.dumps(first)
 
     between = long(client, version_id, model_id, at_least=20, at_most=22)
     assert [row["tokens"] for row in between["items"]] == [22, 21, 20]
-    assert long(client, version_id, model_id, answer_from=16)["items"] == []
+    lost = long(client, version_id, model_id, fate="no_answer", limit_tokens=15, limit=200)
+    assert len(lost["items"]) == 130
+    assert long(client, version_id, model_id, fate="no_answer", limit_tokens=16)["items"] == []
+    cut = long(client, version_id, model_id, fate="answer_cut", limit_tokens=143)
+    assert [row["tokens"] for row in cut["items"]] == [146, 145, 144]
 
 
 def test_another_model_has_a_count_of_its_own(
@@ -170,8 +197,8 @@ def test_another_model_has_a_count_of_its_own(
     count(version_id, model_id)
     assert ask(client, version_id, other)["count"] is None
     count(version_id, other)
-    assert ask(client, version_id, model_id)["count"]["lengths"]["tokens"] == [21]
-    assert ask(client, version_id, other)["count"]["lengths"]["tokens"] == [23]
+    assert ask(client, version_id, model_id)["count"]["longest"] == 21
+    assert ask(client, version_id, other)["count"]["longest"] == 23
 
 
 def test_says_when_the_tokenizer_is_not_on_this_computer(
@@ -212,7 +239,7 @@ def test_a_large_dataset_is_counted_from_an_even_sample(
     count(version_id, model_id)
     found = ask(client, version_id, model_id)["count"]
     assert (found["rows_total"], found["rows_counted"], found["step"]) == (35, 9, 4)
-    assert found["lengths"]["tokens"] == list(range(17, 52, 4))
+    assert (found["longest"], found["rows"]["whole"]) == (49, 9)
 
 
 def test_rows_that_the_template_refuses_are_counted_with_the_reason(
@@ -229,7 +256,7 @@ def test_rows_that_the_template_refuses_are_counted_with_the_reason(
     count(version_id, model)
     found = ask(client, version_id, model)["count"]
     assert found["rows_counted"] == 3
-    assert found["lengths"]["rows"] == [1]
+    assert found["rows"]["whole"] == 1
     assert [(one["rows"], one["reason"]) for one in found["refused"]] == [
         (2, "The chat template does not accept it: Start with the user")
     ]
@@ -295,7 +322,7 @@ def test_counts_in_a_job_of_its_own(
     assert job.state is jobs.JobState.SUCCEEDED, job.reason
     assert job.title == "Count tokens of Sample: claims, version 1"
     found = ask(client, version_id, model_id)
-    assert found["count"]["lengths"] == {"tokens": [21], "rows": [450]}
+    assert found["count"]["rows"]["whole"] == 450
     assert (found["job_id"], found["failed"]) == (None, None)
 
 
@@ -310,3 +337,19 @@ def test_says_why_a_count_failed(
     failed = ask(client, version_id, model)["failed"]
     assert failed["code"] == "projects.tokenizer_not_usable"
     assert "no chat template" in failed["detail"]
+
+
+@pytest.mark.parametrize(
+    ("limit", "longest", "usual", "first"),
+    [
+        (2048, 2944, 2800, 128),
+        (600, 2944, 2800, 200),
+        (2048, 9120, 2688, 128),
+        (997, 2000, 1500, 90),
+    ],
+)
+def test_the_borders_are_easy_to_read(limit: int, longest: int, usual: float, first: int) -> None:
+    borders = lengths._borders(limit, longest, usual)
+    assert borders[0] == first
+    assert limit in borders
+    assert borders[-1] >= longest
