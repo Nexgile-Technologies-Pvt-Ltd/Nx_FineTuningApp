@@ -102,6 +102,79 @@ const watch: Schemas['LineWatch'] = {
   alerts: [],
 };
 
+const step: Schemas['BackStep'] = {
+  id: 's1',
+  version_id: VERSION,
+  version_name: 'v3',
+  rule: 'errors',
+  reason: '45 of 100 requests in the last 10 minutes got no answer from it.',
+  cause: 'computer',
+  cause_detail: 'Sample: Fraud flags, v1 fails at the same time.',
+  to: 'next_model',
+  to_name: '“Sample: Frontier model”',
+  to_version_id: null,
+  passed_over: 'An earlier version would run on the same computer, and fail as well.',
+  state: 'done',
+  problem: null,
+  started_at: '2026-12-03T09:00:00Z',
+  ended_at: '2026-12-03T09:00:01Z',
+};
+
+const steppedBack: Schemas['StepBack'] = {
+  id: '01900000-0000-7000-8018-000000000011',
+  line_id: LINE,
+  state: 'stepped_back',
+  summary: 'v3 failed and is held back. Now “Sample: Frontier model” answers.',
+  steps: [step],
+  opened_at: '2026-12-03T09:00:00Z',
+  closed_at: null,
+  closed_by: null,
+  close_reason: null,
+};
+
+const longAgo: Schemas['StepBack'] = {
+  ...steppedBack,
+  id: '01900000-0000-7000-8018-000000000010',
+  state: 'closed',
+  summary: 'v3 failed. Now v2 took over again.',
+  steps: [],
+  opened_at: '2026-12-02T09:00:00Z',
+  closed_at: '2026-12-02T10:00:00Z',
+  closed_by: 'Sample: Dana',
+  close_reason: 'The disk was full.',
+};
+
+const stepBack: Schemas['StepBackWatch'] = {
+  line_id: LINE,
+  line_name: 'Sample: Claims triage',
+  rules: {
+    is_on: true,
+    off_reason: null,
+    minutes: 10,
+    fewest_requests: 20,
+    most_errors: 0.25,
+    slowest_seconds: null,
+    quality_drop: 0.1,
+  },
+  looked_at: '2026-12-03T09:00:00Z',
+  problem: null,
+  next_step: null,
+  versions: [
+    {
+      version_id: VERSION,
+      version_name: 'v3',
+      state: 'works',
+      reason: '1,180 of 1,200 requests in the last 10 minutes got an answer from it.',
+      since: '2026-12-03T08:50:00Z',
+      requests: 1200,
+      failed: 20,
+      p95_seconds: 1.42,
+    },
+  ],
+  open: null,
+  earlier: [],
+};
+
 type Bridge = NonNullable<Window['nx']>;
 type Answers = Record<string, [number, unknown]>;
 
@@ -133,6 +206,7 @@ const page = (parts: Answers = {}): Answers => ({
     [{ id: 't1', name: 'Sample: Claims', version: 2, cases: 200 }],
   ],
   'GET /alerts': [200, []],
+  [`GET /lines/${LINE}/step-back`]: [200, stepBack],
   ...parts,
 });
 
@@ -624,5 +698,119 @@ it('leaves a gap in the chart where nothing was scored', () => {
 it('leads from an alert about live traffic to its page', () => {
   expect(alertPath({ ...alert, kind: 'inputs_changed', check_id: null })).toBe(
     `/monitoring/lines/${LINE}/traffic`,
+  );
+});
+
+// The way back
+
+it('says how the live version answers now, and when the app steps back', async () => {
+  playEngine(page());
+  showLine();
+  const table = await screen.findByRole('grid', { name: 'Live versions in the last minutes' });
+  const row = within(table).getAllByRole('row')[1];
+  expect(row?.textContent).toContain('Works');
+  expect(row?.textContent).toContain('1,200');
+  expect(row?.textContent).toContain('20 (1.7%)');
+  expect(row?.textContent).toContain('1.4 seconds');
+  expect(
+    screen.getByText(/clearly more than 25% of at least 20 requests in 10 minutes/),
+  ).toBeTruthy();
+  expect(screen.getByText(/10 points fewer good answers/)).toBeTruthy();
+  expect(screen.queryByText(/take longer than/)).toBeNull();
+});
+
+it('names why nobody can see it, and that the step back is off', async () => {
+  const blind: Schemas['StepBackWatch'] = {
+    ...stepBack,
+    rules: { ...stepBack.rules, is_on: false, off_reason: 'We move the server.' },
+    problem: 'The gateway does not run.',
+    next_step: 'Start it.',
+    versions: [],
+    looked_at: null,
+  };
+  playEngine(page({ [`GET /lines/${LINE}/step-back`]: [200, blind] }));
+  showLine();
+  await screen.findByText('Nobody can see whether the live version fails');
+  expect(screen.getByText('The gateway does not run.')).toBeTruthy();
+  expect(screen.getByText('We move the server.')).toBeTruthy();
+  expect(screen.getByText('The app has not looked yet')).toBeTruthy();
+});
+
+it('closes a step back with a reason, and lets the version answer again', async () => {
+  const { sent } = playEngine(
+    page({
+      [`GET /lines/${LINE}/step-back`]: [
+        200,
+        { ...stepBack, open: steppedBack, earlier: [longAgo] },
+      ],
+      'GET /alerts': [200, [{ ...alert, kind: 'stepped_back', title: 'It stepped back' }]],
+      [`POST /step-backs/${steppedBack.id}/close`]: [200, { ...steppedBack, state: 'closed' }],
+    }),
+  );
+  showLine();
+  await screen.findByText(steppedBack.summary);
+  expect(screen.getByText(/v2 took over again/).textContent).toContain('Dec 2, 2026');
+  expect(screen.queryByText('It stepped back'), 'the alert says the same').toBeNull();
+  const [steps] = screen.getAllByRole('list', { name: 'What happened' });
+  expect(steps?.textContent).toContain('“Sample: Frontier model” took over from v3');
+  expect(steps?.textContent).toContain('The computer, its GPU or its network.');
+  expect(steps?.textContent).toContain(step.passed_over);
+  fireEvent.click(screen.getByRole('button', { name: 'I have looked at it' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close it' }));
+  await screen.findByText('Write a reason.');
+  fireEvent.click(screen.getByLabelText('Let v3 answer real users again'));
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'The disk was full.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Close it' }));
+  await waitFor(() =>
+    expect(sent('POST')).toEqual([
+      [`/step-backs/${steppedBack.id}/close`, { reason: 'The disk was full.', let_answer: true }],
+    ]),
+  );
+});
+
+it('does not close a step back while the traffic moves', async () => {
+  const moving: Schemas['StepBack'] = {
+    ...steppedBack,
+    state: 'moving',
+    summary: 'v3 fails, so the app moves the traffic to v2.',
+    steps: [{ ...step, to: 'last_good_version', to_name: 'v2', state: 'running' }],
+  };
+  playEngine(page({ [`GET /lines/${LINE}/step-back`]: [200, { ...stepBack, open: moving }] }));
+  showLine();
+  await screen.findByText(moving.summary);
+  expect(screen.getByText(/v2 takes over from v3/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /I have looked at it/ }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('changes the rules, and asks why when the step back is turned off', async () => {
+  const { sent } = playEngine(page({ [`PUT /lines/${LINE}/step-back/rules`]: [200, stepBack] }));
+  showLine();
+  fireEvent.click(await screen.findByRole('button', { name: 'Change the rules' }));
+  fireEvent.change(screen.getByLabelText(/Look at the last/), { target: { value: '1' } });
+  fireEvent.click(screen.getByLabelText('Step back by itself'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save the rules' }));
+  await screen.findByText('Enter a whole number from 2 to 1,440.');
+  expect(screen.getByText('Write why the app may not step back by itself.')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(/Look at the last/), { target: { value: '5' } });
+  fireEvent.change(screen.getByLabelText('Why not?'), { target: { value: 'We watch it.' } });
+  fireEvent.change(screen.getByLabelText(/95 of 100/), { target: { value: '2.5' } });
+  fireEvent.change(screen.getByLabelText(/Fewer good answers/), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save the rules' }));
+  await waitFor(() =>
+    expect(sent('PUT')).toEqual([
+      [
+        `/lines/${LINE}/step-back/rules`,
+        {
+          is_on: false,
+          off_reason: 'We watch it.',
+          minutes: 5,
+          fewest_requests: 20,
+          most_errors: 0.25,
+          slowest_seconds: 2.5,
+          quality_drop: null,
+        },
+      ],
+    ]),
   );
 });

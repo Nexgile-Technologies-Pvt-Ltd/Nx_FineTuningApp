@@ -19,13 +19,14 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { Chart } from '@nexgile/ui/charts';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
 import { AlertCards, ClosedAlerts } from './AlertCards';
 import { ScheduleDialog } from './ScheduleDialog';
+import { OpenStepBack, StepBackCard, type StepBackWatch } from './StepBack';
 import { comparable, trendChart } from './trendChart';
 import {
   type Alert,
@@ -41,13 +42,15 @@ import {
 } from './words';
 
 const SHOWN = 100;
+/** The app counts the live requests twice a minute, and tells nobody when nothing is wrong. */
+const LOOK_EVERY_MS = 30_000;
 
 export function LineScreen({ params }: ScreenProps) {
   const id = params.id ?? '';
   const path = { line_id: id };
   const state = useRequest(
     async (signal) => {
-      const [watch, checks, alerts] = await Promise.all([
+      const [watch, checks, alerts, stepBack] = await Promise.all([
         unwrap(engine.GET('/api/v1/monitoring/lines/{line_id}', { params: { path }, signal })),
         unwrap(
           engine.GET('/api/v1/monitoring/lines/{line_id}/checks', {
@@ -61,15 +64,23 @@ export function LineScreen({ params }: ScreenProps) {
             signal,
           }),
         ),
+        unwrap(
+          engine.GET('/api/v1/monitoring/lines/{line_id}/step-back', { params: { path }, signal }),
+        ),
       ]);
-      return { watch, checks, alerts };
+      return { watch, checks, alerts, stepBack };
     },
     [id],
   );
-  useLiveReload(TOPICS, state.reload);
+  const { reload } = state;
+  useLiveReload(TOPICS, reload);
+  useEffect(() => {
+    const timer = setInterval(reload, LOOK_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [reload]);
   return (
     <Load state={state} loadingLabel="Loading the checks">
-      {(loaded) => <Line {...loaded} reload={state.reload} />}
+      {(loaded) => <Line {...loaded} reload={reload} />}
     </Load>
   );
 }
@@ -78,14 +89,16 @@ interface LineProps {
   watch: Watch;
   checks: readonly LiveCheck[];
   alerts: readonly Alert[];
+  stepBack: StepBackWatch;
   reload: () => void;
 }
 
-function Line({ watch, checks, alerts, reload }: LineProps) {
+function Line({ watch, checks, alerts, stepBack, reload }: LineProps) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem>();
   const isLive = watch.live_versions.length > 0;
+  const open = alerts.filter((it) => it.is_open);
 
   async function checkNow() {
     setBusy(true);
@@ -130,10 +143,12 @@ function Line({ watch, checks, alerts, reload }: LineProps) {
         <WatchLabel state={watch.state} />
       </PageHeader>
       {problem && <ErrorState problem={problem} compact />}
-      <AlertCards alerts={alerts.filter((it) => it.is_open)} onClosed={reload} />
+      <OpenStepBack watch={stepBack} onChanged={reload} />
+      <AlertCards alerts={open.filter((it) => it.kind !== 'stepped_back')} onClosed={reload} />
       {watch.state !== 'fine' && watch.alerts.length === 0 && (
         <Notice tone={watchTone(watch.state)}>{watch.reason}</Notice>
       )}
+      <StepBackCard watch={stepBack} onChanged={reload} />
       <Card title="Schedule">
         <KeyValueList items={facts(watch)} />
       </Card>
