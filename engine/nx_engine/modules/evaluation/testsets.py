@@ -340,7 +340,7 @@ class TestSets:
                 "One case is named twice in this change.", ["Name each case only once."]
             )
         missing = dict(endings)
-        for keys in _batches(list(endings)):
+        for keys in batches(list(endings)):
             rows = db.scalars(
                 select(CaseRow).where(
                     CaseRow.test_set_id == test_set_id,
@@ -755,6 +755,7 @@ class TestSets:
                 )
                 for case in self.cases_for_run(test_set_id, version, include_blind=True)
             ),
+            test_set_id=test_set_id,
         )
         found = len({overlap.case_id for overlap in report.overlaps})
         with self._session() as db:
@@ -993,7 +994,8 @@ def _search_text(text: CaseText) -> str:
     return normalise(f"{text.question} {text.reference or ''}")
 
 
-def _batches(keys: Sequence[str], size: int = 500) -> Iterator[Sequence[str]]:
+def batches[T](keys: Sequence[T], size: int = 500) -> Iterator[Sequence[T]]:
+    """SQLite takes only so many values in one query."""
     for start in range(0, len(keys), size):
         yield keys[start : start + size]
 

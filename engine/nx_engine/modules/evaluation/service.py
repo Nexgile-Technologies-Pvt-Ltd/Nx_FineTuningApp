@@ -2,15 +2,33 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime
+from typing import cast
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.datasets import Datasets
-from nx_engine.contracts.evaluation import TestSet
+from nx_engine.contracts.evaluation import (
+    Assessment,
+    Evaluation,
+    EvaluationRun,
+    GateNotPassedError,
+    GateResult,
+    GateStatus,
+    PassageProvider,
+    Subject,
+    TestSet,
+)
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.projects import Projects, ProjectsError
+from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import Audit
+from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, registry
+from nx_engine.core.ids import new_id
+from nx_engine.core.types import utc_now
 from nx_engine.modules.evaluation import importing
+from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
 from nx_engine.modules.evaluation.graders import (
     CombinedGrade,
@@ -21,13 +39,19 @@ from nx_engine.modules.evaluation.graders import (
     make_grader,
 )
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
+from nx_engine.modules.evaluation.plan import Planner
+from nx_engine.modules.evaluation.runner import WAIT_SECONDS, Runner
+from nx_engine.modules.evaluation.runs import RunNotFinishedError, Runs
+from nx_engine.modules.evaluation.sealing import Sealer
 from nx_engine.modules.evaluation.testsets import (
     DEFAULT_GRADERS,
     CaseFilter,
     CasePage,
+    SessionFactory,
     TestSets,
     workspace_sealer,
 )
+from nx_engine.modules.evaluation.worker import Worker
 
 
 class EvaluationService:
@@ -36,17 +60,133 @@ class EvaluationService:
     def __init__(
         self,
         *,
-        test_sets: TestSets,
-        tools: Tools,
+        session: SessionFactory,
+        read: SessionFactory,
+        sealer: Sealer,
         projects: Projects,
         datasets: Datasets,
         audit: Audit,
+        llm: Llm,
+        catalogue: Catalogue,
+        serving: Serving,
+        registry: Registry,
+        sandbox: Sandbox,
+        clock: Callable[[], datetime] = utc_now,
+        wait_seconds: float = WAIT_SECONDS,
     ) -> None:
-        self.test_sets = test_sets
-        self._tools = tools
         self._projects = projects
         self._datasets = datasets
         self._audit = audit
+        self._clock = clock
+        self._sandbox = sandbox
+        self._tools = Tools(sandbox=sandbox, llm=llm)
+        self._providers: dict[str, PassageProvider] = {}
+        self.test_sets = TestSets(
+            session, sealer, audit, read=read, projects=projects, datasets=datasets, clock=clock
+        )
+        self.answers = Answers(session, read, sealer)
+        self.worker = Worker(lambda run_id: self.runs.work(run_id))
+        self.runs = Runs(
+            session=session,
+            read=read,
+            test_sets=self.test_sets,
+            answers=self.answers,
+            planner=Planner(registry, catalogue),
+            runner=Runner(
+                session=session,
+                read=read,
+                test_sets=self.test_sets,
+                answers=self.answers,
+                llm=llm,
+                catalogue=catalogue,
+                serving=serving,
+                sandbox=sandbox,
+                providers=self._providers,
+                clock=clock,
+                wait_seconds=wait_seconds,
+            ),
+            registry=registry,
+            projects=projects,
+            audit=audit,
+            providers=self._providers,
+            submit=self.worker.submit,
+            clock=clock,
+        )
+
+    def start(self) -> None:
+        """Go on with the runs that the end of the app interrupted, and take new ones."""
+        self.worker.start(self.runs.unfinished())
+
+    def stop(self) -> None:
+        self.runs.stop_all()
+        self.worker.stop()
+        self._sandbox.close()
+
+    # --- The contract ---
+
+    def run(
+        self,
+        test_set_id: str,
+        subject: Subject,
+        *,
+        test_set_version: int | None = None,
+        include_blind: bool = False,
+        trigger: str = "",
+        idempotency_key: str | None = None,
+    ) -> EvaluationRun:
+        return self.runs.start(
+            test_set_id,
+            subject,
+            test_set_version=test_set_version,
+            include_blind=include_blind,
+            trigger=trigger,
+            idempotency_key=idempotency_key,
+        )
+
+    def get_run(self, run_id: str) -> EvaluationRun:
+        return self.runs.get(run_id)
+
+    def list_runs(
+        self, line_id: str, *, version_id: str | None = None, limit: int = 50
+    ) -> Sequence[EvaluationRun]:
+        return self.runs.list(line_id, version_id=version_id, limit=limit)
+
+    def cancel_run(self, run_id: str) -> EvaluationRun:
+        return self.runs.cancel(run_id)
+
+    def gate(self, version_id: str) -> GateResult:
+        # The policy arrives with #151. Until then no version passes.
+        return GateResult(
+            id=new_id(),
+            version_id=version_id,
+            line_id=None,
+            status=GateStatus.NOT_MEASURED,
+            summary="Not measured: the rules for a release are not ready yet.",
+            next_step="Wait for the promotion policy.",
+            decided_at=self._clock(),
+        )
+
+    def require_passed(self, version_id: str) -> GateResult:
+        result = self.gate(version_id)
+        if not result.passed:
+            raise GateNotPassedError(result)
+        return result
+
+    def assess(self, run_id: str) -> Assessment:
+        run = self.runs.get(run_id)
+        raise RunNotFinishedError(f"The rules for a release are not ready yet ({run.id}).")
+
+    def get_test_set(self, test_set_id: str, *, version: int | None = None) -> TestSet:
+        return self.test_sets.get(test_set_id, version)
+
+    def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
+        return self.test_sets.for_line(line_id)
+
+    def hidden_dataset_rows(self) -> frozenset[str]:
+        return self.test_sets.hidden_source_rows()
+
+    def register_passage_provider(self, name: str, provider: PassageProvider) -> None:
+        self._providers[name] = provider
 
     def line_name(self, line_id: str) -> str | None:
         """None when the model line is gone, or the projects cannot be read."""
@@ -140,19 +280,29 @@ class EvaluationService:
 
 
 def create() -> EvaluationService:
-    datasets, audit = registry.get(Datasets), registry.get(Audit)
-    projects = registry.get(Projects)
     return EvaluationService(
-        test_sets=TestSets(
-            db.session,
-            workspace_sealer(db.session),
-            audit,
-            read=db.read_session,
-            projects=projects,
-            datasets=datasets,
-        ),
-        tools=Tools(sandbox=Sandbox(), llm=registry.get(Llm)),
-        projects=projects,
-        datasets=datasets,
-        audit=audit,
+        session=db.session,
+        read=db.read_session,
+        sealer=workspace_sealer(db.session),
+        projects=registry.get(Projects),
+        datasets=registry.get(Datasets),
+        audit=registry.get(Audit),
+        llm=registry.get(Llm),
+        catalogue=registry.get(Catalogue),
+        serving=registry.get(Serving),
+        registry=registry.get(Registry),
+        sandbox=Sandbox(),
     )
+
+
+def _service() -> EvaluationService:
+    return cast(EvaluationService, registry.get(Evaluation))
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    _service().start()
+
+
+def stop() -> None:
+    _service().stop()

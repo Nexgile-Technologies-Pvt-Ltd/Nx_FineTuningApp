@@ -25,6 +25,7 @@ from nx_engine.contracts.llm import (
     Message,
     ModelNotReadyError,
     ResultStatus,
+    TextTooLongError,
 )
 from nx_engine.modules.evaluation.graders.base import (
     Grade,
@@ -204,8 +205,14 @@ class JudgeGrader:
             )
         except ModelNotReadyError as refused:
             return error(f"The judge is not ready. {refused.detail}", can_retry=True)
+        except TextTooLongError as refused:
+            return error(f"The judge cannot read this answer. {refused.detail}")
         except CallRefusedError as refused:
-            return error(f"The judge could not be asked. {refused.detail} {refused.next_step}")
+            # It would refuse every other answer too, so a run stops here and says why.
+            return error(
+                f"The judge could not be asked. {refused.detail} {refused.next_step}",
+                details={"refused": refused.code},
+            )
         return self._read(result)
 
     def _read(self, result: GenerateResult) -> Grade:

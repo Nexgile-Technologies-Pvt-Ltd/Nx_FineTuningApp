@@ -112,3 +112,125 @@ class KeyRow(Base):
 
     name: Mapped[str] = mapped_column(primary_key=True)
     key: Mapped[bytes]
+
+
+class LineSettingsRow(Base):
+    """What the user chose for a model line."""
+
+    __tablename__ = "evaluation_line_settings"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    frontier_model_id: Mapped[str | None]
+    frontier_prompt: Mapped[str | None]
+    changed_at: Mapped[datetime]
+
+
+class RunRow(Base):
+    __tablename__ = "evaluation_runs"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    test_set_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_test_sets.id", ondelete="CASCADE"), index=True
+    )
+    test_set_version: Mapped[int]
+    version_id: Mapped[str | None] = mapped_column(index=True)
+    """The registered version that was tested, when it was one."""
+    subject: Mapped[dict[str, Any]] = mapped_column(JSON)
+    state: Mapped[str] = mapped_column(index=True)
+    included_blind: Mapped[bool]
+    trigger: Mapped[str]
+    idempotency_key: Mapped[str | None] = mapped_column(unique=True)
+    created_at: Mapped[datetime]
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+    cases_done: Mapped[int]
+    cases_total: Mapped[int]
+    failure_reason: Mapped[str | None]
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """The references, fixed at the start. A paused run goes on with the same ones."""
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """The finished `EvaluationRun`. It holds counts and never a text."""
+
+
+class AnswerRow(Base):
+    """One answer of one model. It is used again while model, version and settings are the same."""
+
+    __tablename__ = "evaluation_answers"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    asked_key: Mapped[str]
+    """A digest of everything that shapes an answer: model, prompt and settings."""
+    case_id: Mapped[str] = mapped_column(ForeignKey("evaluation_cases.id", ondelete="CASCADE"))
+    sample: Mapped[int]
+    run_id: Mapped[str]
+    """The run that asked. An error counts only in that run."""
+    status: Mapped[str]
+    body: Mapped[str | None]
+    """JSON with the text, and the passages that the model got. NULL for a blind case."""
+    sealed: Mapped[bytes | None]
+    """The same for a blind case, encrypted: an answer often repeats the question."""
+    problem: Mapped[str | None]
+    """Why there is no answer, in words. Never any text of the case."""
+    model_version: Mapped[str | None]
+    asked_at: Mapped[datetime]
+    duration_ms: Mapped[int | None]
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    cost_micros: Mapped[int | None]
+    currency: Mapped[str | None]
+    sample_data: Mapped[bool]
+
+    __table_args__ = (Index("ix_evaluation_answers_asked", "asked_key", "case_id", "sample"),)
+
+
+class GradeRow(Base):
+    __tablename__ = "evaluation_grades"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    answer_id: Mapped[str] = mapped_column(ForeignKey("evaluation_answers.id", ondelete="CASCADE"))
+    grader_key: Mapped[str]
+    """A digest of the grader's kind and settings, and of the judge behind it."""
+    run_id: Mapped[str]
+    status: Mapped[str]
+    score: Mapped[float | None]
+    body: Mapped[str | None]
+    """JSON with the reason, the suggestion and the details. NULL for a blind case."""
+    sealed: Mapped[bytes | None]
+    judge_key: Mapped[str | None] = mapped_column(index=True)
+    judge_version: Mapped[str | None]
+    """The version that the judge's provider reported."""
+    graded_at: Mapped[datetime]
+
+    __table_args__ = (Index("ix_evaluation_grades_answer", "answer_id", "grader_key"),)
+
+
+class RunCaseRow(Base):
+    """What one side of a run did on one case. Enough for every total and every filter."""
+
+    __tablename__ = "evaluation_run_cases"
+
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    side: Mapped[str] = mapped_column(primary_key=True)
+    """"subject", "frontier" or "live"."""
+    case_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_cases.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int]
+    status: Mapped[str]
+    slice: Mapped[str]
+    critical: Mapped[bool]
+    blind: Mapped[bool]
+    group: Mapped[str | None] = mapped_column("group_key")
+    answers: Mapped[list[str]] = mapped_column(JSON)
+    """The IDs of the answers, one for each repeat."""
+    passed_answers: Mapped[int]
+    disagree: Mapped[bool]
+    """True when the graders did not agree on at least one answer."""
+    reused: Mapped[bool]
+    """True when every answer was stored before this run."""
+    score: Mapped[float | None]
+
+    __table_args__ = (Index("ix_evaluation_run_cases_order", "run_id", "side", "position"),)
