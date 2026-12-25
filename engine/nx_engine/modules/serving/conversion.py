@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.catalogue import LocalModel
 from nx_engine.contracts.compute import Compute, ComputeError, InstalledPack, PackKind
 from nx_engine.contracts.serving import NotSupportedError, NotTrustedError, ServingError
+from nx_engine.modules.serving import from_mlx
 from nx_engine.modules.serving.models import ModelFileRow
 from nx_engine.modules.serving.tools import convert as tool
 
@@ -75,9 +76,11 @@ class AdapterSource:
     """An adapter that `registry.check_load` has allowed."""
 
     digest: str
-    """SHA-256 of `adapter_model.safetensors`."""
+    """SHA-256 of the file with its weights."""
     open_weights: Callable[[], BinaryIO]
     config: Mapping[str, object]
+    """The settings as PEFT writes them, also for an adapter from a Mac."""
+    is_from_mlx: bool = False
 
 
 class Converter:
@@ -139,9 +142,15 @@ class Converter:
             key, "model", source.weights_digest, None, precision, pack, make, is_cancelled
         )
 
-    def known_model(self, weights_digest: str, precision: Precision) -> ModelFile | None:
+    def known_model(
+        self,
+        weights_digest: str,
+        precision: Precision,
+        is_cancelled: Callable[[], bool] = lambda: False,
+    ) -> ModelFile | None:
         """The file from before, without a look at the safetensors files."""
-        return self._known(_key("model", weights_digest, None, precision, self._pack()))
+        key = _key("model", weights_digest, None, precision, self._pack())
+        return self._known(key, is_cancelled)
 
     def adapter(
         self,
@@ -207,7 +216,7 @@ class Converter:
             if is_cancelled():
                 raise CancelledError
         try:
-            if found := self._known(key):
+            if found := self._known(key, is_cancelled):
                 return found
             self.folder.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix="work-", dir=self.folder))
@@ -220,7 +229,6 @@ class Converter:
                 raise disk_error(error) from None
             finally:
                 shutil.rmtree(work, ignore_errors=True)
-            state = target.stat()
             row = ModelFileRow(
                 id=key,
                 kind=kind,
@@ -229,8 +237,7 @@ class Converter:
                 precision=precision.value,
                 converter=_converter(pack),
                 sha256=_sha256(target),
-                size_bytes=state.st_size,
-                changed_ns=state.st_mtime_ns,
+                size_bytes=target.stat().st_size,
                 created_at=self._clock(),
             )
             with self._session() as session:
@@ -239,21 +246,23 @@ class Converter:
         finally:
             self._lock.release()
 
-    def _known(self, key: str) -> ModelFile | None:
-        """The file from before, when it is still the one that the app made."""
+    def _known(self, key: str, is_cancelled: Callable[[], bool]) -> ModelFile | None:
+        """The file from before, when it is still the one that the app made. All of it is read
+        each time, because the date of a file proves nothing. The server then finds it in the
+        memory, so little time is lost."""
         with self._read_session() as session:
             row = session.get(ModelFileRow, key)
         if row is None:
             return None
         try:
-            state = self._place(key).stat()
+            place = self._place(key)
+            if place.stat().st_size != row.size_bytes:
+                return None
+            if _sha256(place, is_cancelled) != row.sha256:
+                return None
         except OSError:
             return None
-        if state.st_size == row.size_bytes and (
-            state.st_mtime_ns == row.changed_ns or _sha256(self._place(key)) == row.sha256
-        ):
-            return self._as_file(row)
-        return None
+        return self._as_file(row)
 
     def _as_file(self, row: ModelFileRow) -> ModelFile:
         return ModelFile(
@@ -346,7 +355,7 @@ def check_source(
             continue
         if ending == ".safetensors" and not also_weights:
             continue
-        if not path.is_file() or _sha256(path) != digest:
+        if not path.is_file() or _sha256(path, is_cancelled) != digest:
             raise NotTrustedError(
                 f"“{name}” of this model is missing or was changed.",
                 next_step="Load the model again in the model catalogue.",
@@ -364,6 +373,8 @@ def write_adapter(source: AdapterSource, config: Mapping[str, object], folder: P
             target.write(block)
     if digest.hexdigest() != source.digest:
         raise NotTrustedError("The file of this adapter was changed after its training.")
+    if source.is_from_mlx:
+        from_mlx.rewrite(weights)
     (folder / "adapter_config.json").write_text(json.dumps(config), encoding="utf-8")
     return weights.stat().st_size
 
@@ -482,9 +493,14 @@ def _weights(files: Mapping[str, str]) -> list[str]:
     return [name for name in files if name.lower().endswith(".safetensors")]
 
 
-def _sha256(path: Path) -> str:
+def _sha256(path: Path, is_cancelled: Callable[[], bool] = lambda: False) -> str:
+    digest = hashlib.sha256()
     with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+        while block := file.read(1 << 22):
+            if is_cancelled():
+                raise CancelledError
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def tail(log: Path) -> bytes:

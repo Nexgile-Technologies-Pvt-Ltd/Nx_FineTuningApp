@@ -7,7 +7,6 @@ evaluation. Whether it can be loaded right now is another question, for the free
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from typing import BinaryIO
 from nx_engine.contracts.compute import Gpu, Machine
 from nx_engine.contracts.serving import NotEnoughMemoryError, NotSupportedError
 from nx_engine.modules.serving.conversion import BYTES_PER_WEIGHT, Precision
+from nx_engine.modules.serving.tensor_files import read_head
 
 GB = 1024**3
 CONTEXT_TOKENS = 8192
@@ -29,8 +29,6 @@ PROCESSOR_SHARE = 0.5
 FIXED_BYTES = GB // 2
 SPARE_SHARE = 0.05
 """As in the estimates of `compute`: for the driver, and space lost between blocks."""
-MAX_HEADER_BYTES = 100_000_000
-"""The limit of the safetensors format."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -84,11 +82,7 @@ def read_shape(config: Mapping[str, object], parameters: int) -> Shape:
 
 def count_parameters(weights: BinaryIO) -> int:
     """From the head of a safetensors file. The weights themselves are not read."""
-    length = int.from_bytes(weights.read(8), "little")
-    if not 2 <= length <= MAX_HEADER_BYTES:
-        raise NotSupportedError("The weights of this model are not a safetensors file.")
-    head = json.loads(weights.read(length))
-    return sum(math.prod(part["shape"]) for name, part in head.items() if name != "__metadata__")
+    return sum(math.prod(part["shape"]) for part in read_head(weights).values())
 
 
 def needed(shape: Shape, precision: Precision, context_tokens: int, slots: int) -> int:

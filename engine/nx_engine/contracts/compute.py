@@ -570,6 +570,11 @@ class Compute(Protocol):
         """Stop now. A run that has ended stays as it is."""
         ...
 
+    def run_at_work(self, target_id: str = LOCAL_TARGET_ID) -> ComputeRun | None:
+        """The run whose worker uses that computer now, for a warning before something else
+        takes the same memory."""
+        ...
+
     def targets(self) -> Sequence[Target]:
         """This computer first, then the servers the user added."""
         ...

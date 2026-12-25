@@ -12,6 +12,8 @@ from sqlalchemy import delete, select
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute, ComputeError, Gpu, GpuVendor, PackKind
+from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.serving import (
@@ -30,6 +32,7 @@ from nx_engine.contracts.serving import (
 )
 from nx_engine.core import artifacts, db, host, registry
 from nx_engine.core.types import utc_now
+from nx_engine.modules.serving.chats import Chats
 from nx_engine.modules.serving.controller import Controller
 from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
 from nx_engine.modules.serving.door import Door
@@ -152,6 +155,15 @@ class ServingService:
         self._clean_up = clean_up
         self._processes = processes
         self._security = security
+        self.chats = Chats(
+            self,
+            llm=lambda: registry.get(Llm),
+            versions=lambda: registry.get(Registry),
+            catalogue=lambda: registry.get(Catalogue),
+            compute=lambda: registry.get(Compute),
+            datasets=lambda: registry.get(Datasets),
+            security=security,
+        )
 
     def open(self) -> None:
         keys = self._processes.from_before()  # Read now, before a new one is added.
@@ -167,11 +179,14 @@ class ServingService:
         threading.Thread(target=tidy, name="serving-clean-up", daemon=True).start()
 
     def close(self) -> None:
+        self.chats.end()
         self._controller.close()
 
     # --- model servers ---
 
     def start(self, model_ref: ModelRef, purpose: Purpose) -> Endpoint:
+        if purpose is Purpose.EVALUATION and (of_chat := self.chats.server_for(model_ref)):
+            return self._controller.get(of_chat)
         before = {endpoint.id for endpoint in self._controller.endpoints()}
         endpoint = self._controller.start(model_ref, purpose)
         if endpoint.id not in before:

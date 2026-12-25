@@ -10,9 +10,11 @@ from pydantic import Field, model_validator
 
 from nx_engine.contracts.serving import Endpoint, EndpointState, Engine, ModelRef, Purpose
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
+from nx_engine.modules.serving import chat_api
 from nx_engine.modules.serving.service import service
 
 router = APIRouter()
+router.include_router(chat_api.router)
 
 
 class ModelServer(ContractModel):

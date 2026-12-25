@@ -28,6 +28,7 @@ from nx_engine.contracts.serving import (
     Purpose,
     ServingError,
 )
+from nx_engine.modules.serving import from_mlx
 from nx_engine.modules.serving.conversion import AdapterSource
 from nx_engine.modules.serving.engines import Weights
 from nx_engine.modules.serving.sizes import Shape, count_parameters, read_shape
@@ -124,6 +125,8 @@ class Sources:
         config = by_role.get(FileRole.ADAPTER_CONFIG)
         if adapter is None or config is None:
             raise NotTrustedError("This version has no complete adapter.")
+        settings = self._json(config.digest)
+        is_from_mlx = from_mlx.is_from_mlx(settings)
         return Source(
             ref=ref,
             name=version.name,
@@ -134,7 +137,8 @@ class Sources:
             adapter=AdapterSource(
                 digest=adapter.digest,
                 open_weights=lambda: self._open_file(adapter.digest),
-                config=self._json(config.digest),
+                config=from_mlx.as_peft(settings) if is_from_mlx else settings,
+                is_from_mlx=is_from_mlx,
             ),
             adapter_bytes=adapter.size_bytes,
         )

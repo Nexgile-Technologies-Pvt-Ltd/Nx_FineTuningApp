@@ -32,8 +32,6 @@ class ModelFileRow(Base):
     converter: Mapped[str]
     sha256: Mapped[str]
     size_bytes: Mapped[int]
-    changed_ns: Mapped[int]
-    """When the file was written. If this is the same, the content is not read again."""
     created_at: Mapped[datetime]
 
 

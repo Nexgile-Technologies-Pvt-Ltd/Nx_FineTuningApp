@@ -59,7 +59,7 @@ def main() -> int:
             said = " + ".join(words_of(name) for name in on or [options.model]) or "the base"
             with slots:
                 if body.get("stream"):
-                    self.stream(said, text)
+                    self.stream(said, text, body.get("max_tokens"))
                     return
                 if text.startswith("think"):
                     time.sleep(float(text.split()[1]))
@@ -87,19 +87,26 @@ def main() -> int:
             self.end_headers()
             self.wfile.write(data)
 
-        def stream(self, said: str, text: str) -> None:
+        def stream(self, said: str, text: str, longest: int | None) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             words = said.split() * (1000 if text == "on and on" else 1)
+            is_cut = longest is not None and longest < len(words)
+            end = json.dumps(
+                {"choices": [{"delta": {}, "finish_reason": "length" if is_cut else "stop"}]}
+            )
+            pieces = [
+                json.dumps({"choices": [{"delta": {"content": f"{word} "}}]})
+                for word in words[:longest]
+            ]
             try:
-                for word in [*words, None]:
-                    piece = {"choices": [{"delta": {"content": word}}]}
-                    line = f"data: {json.dumps(piece) if word else '[DONE]'}\n\n".encode()
+                for piece in [*pieces, end, "[DONE]"]:
+                    line = f"data: {piece}\n\n".encode()
                     self.wfile.write(f"{len(line):x}\r\n".encode() + line + b"\r\n")
                     if text == "on and on":
-                        time.sleep(0.01)
+                        time.sleep(0.03)
                 self.wfile.write(b"0\r\n\r\n")
             except OSError:
                 Path("hung-up.txt").write_text("the caller has gone")

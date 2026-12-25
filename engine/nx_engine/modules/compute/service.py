@@ -297,6 +297,10 @@ class ComputeService:
     def events(self, run_id: str, *, after: int = 0, limit: int = 1000) -> Sequence[RunEvent]:
         return self._runs.events(run_id, after=after, limit=limit)
 
+    def run_at_work(self, target_id: str = LOCAL_TARGET_ID) -> ComputeRun | None:
+        found = self._runs.at_work(target_id)
+        return self._runs.get(found[0]) if found else None
+
     def pause(self, run_id: str) -> ComputeRun:
         return self._runs.pause(run_id)
 

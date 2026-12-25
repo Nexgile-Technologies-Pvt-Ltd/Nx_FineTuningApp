@@ -29,14 +29,15 @@ BASE = "made-up-base"
 
 
 @pytest.fixture
-def stand_ins(client: TestClient) -> tuple[FakeCompute, FakeSecurity]:
+def stand_ins(client: TestClient) -> Iterator[tuple[FakeCompute, FakeSecurity]]:
     """The other modules, also when they are enabled in this version of the app."""
     packs = {PackKind.MODEL_SERVER: Path("/sample/packs/model_server")}
-    compute, security = FakeCompute(packs=packs), FakeSecurity()
+    real, compute, security = registry.get(Compute), FakeCompute(packs=packs), FakeSecurity()
     registry.current().provide(Compute, compute)
     registry.current().provide(Security, security)
     registry.current().provide(Registry, FakeRegistry(samples=False))
-    return compute, security
+    yield compute, security
+    registry.current().provide(Compute, real)  # So that it can stop with the app.
 
 
 @pytest.fixture

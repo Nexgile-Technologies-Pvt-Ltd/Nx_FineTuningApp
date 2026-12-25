@@ -58,7 +58,7 @@ class LlamaCpp:
     def prepare_model(
         self, digest: str, weights: Weights, precision: Precision, is_cancelled: IsCancelled
     ) -> LoadedModel:
-        made = self._converter.known_model(digest, precision)
+        made = self._converter.known_model(digest, precision, is_cancelled)
         if made is None:
             with weights() as source:
                 made = self._converter.model(source, precision, is_cancelled=is_cancelled)

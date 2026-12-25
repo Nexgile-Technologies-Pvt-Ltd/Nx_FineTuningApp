@@ -347,6 +347,12 @@ class FakeCompute:
 
     # targets and packs
 
+    def run_at_work(self, target_id: str = LOCAL_TARGET_ID) -> ComputeRun | None:
+        for run in self.runs.values():
+            if run.target_id == target_id and run.state is RunState.RUNNING:
+                return run
+        return None
+
     def targets(self) -> list[Target]:
         return [
             Target(
