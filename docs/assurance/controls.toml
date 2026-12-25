@@ -1,0 +1,351 @@
+# Which control has which proof. `uv run python -m nx_engine.modules.security.assurance` reads it (docs/decisions/E20.14.md).
+#
+# [[control]]
+#   id, says (what we do, in our own words), soc2, iso (numbers of the criteria and controls)
+#   tests    test files or single tests that show it
+#   files    documents or settings in the repository that show it
+#   limits   what these proofs do not show
+#   missing  what is not there yet, and `issue`, where it is worked on
+#   company  a question that only the company can answer (label `needs-aryan`)
+#   by_hand  proofs that a person made: what, link, by, on, and for how many days it counts
+# A control without tests, files and by_hand is missing, and has to say so.
+
+[editions]
+soc2 = "Trust Services Criteria of 2017, with the points of focus of 2022"
+soc2_source = "https://www.aicpa-cima.com/resources/download/2017-trust-services-criteria-with-revised-points-of-focus-2022"
+soc2_next = "The AICPA published a draft of new criteria on 27 October 2026. Comments end on 15 January 2027. It is proposed for engagements that begin on or after 31 December 2027. The numbers below change then."
+soc2_next_source = "https://www.a-lign.com/articles/proposed-soc-2-trust-services-criteria-updates-what-you-need-to-know"
+iso = "ISO/IEC 27001:2022 with Amendment 1:2024"
+iso_source = "https://www.iso.org/standard/27001"
+iso_next = "No newer edition was announced when we looked."
+looked_on = 2026-12-25
+
+# Who gets in
+
+[[control]]
+id = "ACC-1"
+says = "Passwords and keys lie in the secret store of the operating system, and never in the database, a file or a log."
+soc2 = ["CC6.1"]
+iso = ["A.5.17", "A.8.24"]
+tests = ["engine/nx_engine/modules/security/tests/test_secrets.py"]
+files = ["docs/decisions/E20.1.md"]
+limits = "The stores of Windows and macOS were not tried on a real computer yet."
+
+[[control]]
+id = "ACC-2"
+says = "People sign in through the identity provider of the customer, with its second factor. Sessions end."
+soc2 = ["CC6.1", "CC6.2"]
+iso = ["A.5.16", "A.8.5"]
+missing = "Login comes with the team server. The desktop app has one local user and no login of its own."
+issue = 190
+
+[[control]]
+id = "ACC-3"
+says = "Four roles for each project, with no more rights than each one needs. Each project keeps its data apart."
+soc2 = ["CC6.1", "CC6.3"]
+iso = ["A.5.15", "A.5.18", "A.8.2", "A.8.3"]
+missing = "Roles come with the team server."
+issue = 191
+
+[[control]]
+id = "ACC-4"
+says = "No model goes live without a decision of a person, and the record names what was decided and by whom."
+soc2 = ["CC6.3", "PI1.3"]
+iso = ["A.5.3"]
+tests = ["engine/nx_engine/modules/registry/tests/test_gates.py"]
+limits = "The desktop app has one user, so nobody else checks this decision there."
+missing = "The rule that nobody approves their own work needs a second user."
+issue = 163
+
+[[control]]
+id = "ACC-5"
+says = "Whoever is removed at the identity provider loses access within minutes."
+soc2 = ["CC6.2"]
+iso = ["A.5.11", "A.5.18"]
+missing = "SCIM comes after login and roles."
+issue = 195
+
+[[control]]
+id = "ACC-6"
+says = "Programs have accounts of their own, with a role, a project and an end date."
+soc2 = ["CC6.1", "CC6.3"]
+iso = ["A.5.16", "A.5.17"]
+missing = "Service accounts come after the roles."
+issue = 192
+
+[[control]]
+id = "ACC-7"
+says = "Emergency access needs a reason, warns others at once and ends by itself."
+soc2 = ["CC6.3", "CC7.2"]
+iso = ["A.8.2", "A.8.18"]
+missing = "Not built yet."
+issue = 196
+
+[[control]]
+id = "ACC-8"
+says = "Only named people with a second factor can change our source code, and each change shows who made it."
+soc2 = ["CC6.1", "CC6.3", "CC8.1"]
+iso = ["A.5.16", "A.8.4", "A.8.5"]
+missing = "Several developers work with the same GitHub account. So the history does not show which person made a change, and access cannot be taken away from one person alone."
+company = "Give each developer a GitHub account of their own, and ask for a second factor in the organisation."
+
+# What happens to the data
+
+[[control]]
+id = "DAT-1"
+says = "The workspace on a computer is encrypted. A copy of the folder is of no use without the key."
+soc2 = ["CC6.1", "CC6.7", "C1.1", "PI1.5"]
+iso = ["A.7.9", "A.8.1", "A.8.24"]
+tests = [
+    "engine/nx_engine/modules/security/tests/test_encryption.py",
+    "engine/nx_engine/modules/security/tests/test_workspace_key.py",
+]
+files = ["docs/decisions/E20.2.md"]
+limits = "Not against a program that runs as the same user. Some modules still leave readable working files in the workspace, see #186."
+
+[[control]]
+id = "DAT-2"
+says = "On the team server, data is encrypted with keys that the customer controls and can take back."
+soc2 = ["CC6.1", "C1.1"]
+iso = ["A.8.24"]
+missing = "Comes with the team server."
+issue = 193
+
+[[control]]
+id = "DAT-3"
+says = "Nothing leaves the computer without a permission for this address and this purpose. Outside the own network it is always encrypted."
+soc2 = ["CC6.6", "CC6.7", "C1.1"]
+iso = ["A.5.14", "A.8.12", "A.8.20", "A.8.21"]
+tests = [
+    "engine/nx_engine/modules/security/tests/test_egress.py",
+    "engine/nx_engine/modules/security/tests/test_network.py",
+    "engine/nx_engine/modules/security/tests/test_architecture.py",
+]
+files = ["docs/decisions/E20.4.md"]
+limits = "A library in another language could connect past the check. A test that watches the whole system finds that, but does not stop it."
+
+[[control]]
+id = "DAT-4"
+says = "Names, numbers and other personal data in documents are found and replaced before training."
+soc2 = ["C1.1"]
+iso = ["A.5.34", "A.8.11"]
+tests = [
+    "engine/nx_engine/modules/curation/tests/test_privacy_detect.py",
+    "engine/nx_engine/modules/curation/tests/test_privacy_redact.py",
+    "engine/nx_engine/modules/curation/tests/test_screening.py",
+]
+limits = "No search finds everything. The app shows how much it found in a sample, and a person decides."
+
+[[control]]
+id = "DAT-5"
+says = "Each kind of data has a time limit. Deletion is proven, and a legal hold stops it."
+soc2 = ["CC6.5", "C1.2"]
+iso = ["A.5.33", "A.8.10"]
+missing = "Not built yet."
+issue = 197
+
+[[control]]
+id = "DAT-6"
+says = "The app copies the database every day and before each upgrade, and goes back to a good copy after damage."
+soc2 = ["CC7.5", "A1.2", "PI1.5"]
+iso = ["A.8.13"]
+tests = ["engine/tests/test_workspace.py", "engine/tests/test_kill.py"]
+limits = "These copies are on the same disk. They do not help when the computer is lost."
+missing = "Backup to another place (#41) and for the team server, with a restore that is tried regularly."
+issue = 31
+
+[[control]]
+id = "DAT-7"
+says = "Training, serving, storage and logs stay in the region that the customer chose."
+soc2 = ["C1.1"]
+iso = ["A.5.23", "A.5.31"]
+missing = "Comes with the team server."
+issue = 193
+
+[[control]]
+id = "DAT-8"
+says = "Each stored file has a digest, and a changed file is found when it is read."
+soc2 = ["PI1.4", "PI1.5"]
+iso = ["A.5.33"]
+tests = ["engine/tests/test_artifacts.py", "engine/nx_engine/modules/registry/tests/test_signing.py"]
+
+[[control]]
+id = "DAT-9"
+says = "We build and test only with made-up data. No customer data is in the repository."
+soc2 = ["CC8.1", "C1.1"]
+iso = ["A.8.31", "A.8.33"]
+files = ["AGENTS.md"]
+limits = "This is a rule for people. No check looks for customer data in the repository."
+
+# What we see and can prove
+
+[[control]]
+id = "LOG-1"
+says = "Every change leaves an entry in the activity log, and a changed or removed entry is found."
+soc2 = ["CC7.2", "CC7.3"]
+iso = ["A.5.28", "A.8.15"]
+tests = [
+    "engine/nx_engine/modules/security/tests/test_audit.py",
+    "engine/nx_engine/modules/security/tests/test_routes.py",
+]
+files = ["docs/decisions/E20.3.md"]
+limits = "The owner of a computer could replace the whole log. A copy of its last digest elsewhere shows that."
+
+[[control]]
+id = "LOG-2"
+says = "The events go to the monitoring tool of the customer, and none is lost when the connection breaks."
+soc2 = ["CC7.2"]
+iso = ["A.8.15", "A.8.16"]
+missing = "Not built yet."
+issue = 196
+
+[[control]]
+id = "LOG-3"
+says = "Admins see the health, the capacity and the last backup of every part."
+soc2 = ["CC7.2", "A1.1"]
+iso = ["A.8.6", "A.8.16"]
+missing = "The console comes after the roles."
+issue = 194
+
+# How we build it
+
+[[control]]
+id = "DEV-1"
+says = "Each change is checked by tests, types and rules. All tests run on three systems several times a day."
+soc2 = ["CC7.1", "CC8.1", "PI1.3"]
+iso = ["A.8.25", "A.8.27", "A.8.28", "A.8.29"]
+tests = ["tools/tests/test_changed.py"]
+files = [
+    ".github/workflows/checks.yml",
+    ".github/workflows/systems.yml",
+    "docs/decisions/E01.2.md",
+]
+limits = "The checks on GitHub start only while the account has minutes left."
+
+[[control]]
+id = "DEV-2"
+says = "A second person looks at each change before it ships."
+soc2 = ["CC8.1"]
+iso = ["A.5.3", "A.8.4", "A.8.32"]
+missing = "Developers push to `main` without a review."
+company = "Before the first release: who reviews changes, and does GitHub ask for it on `main` or on a release branch?"
+
+[[control]]
+id = "DEV-3"
+says = "Known holes, licences and the age of every outside package are checked on each change and each day."
+soc2 = ["CC7.1", "CC9.2"]
+iso = ["A.5.7", "A.5.21", "A.5.32", "A.8.8"]
+tests = ["engine/nx_engine/modules/security/tests/test_supply.py"]
+files = [
+    ".github/workflows/daily.yml",
+    "engine/nx_engine/modules/security/supply/decisions.toml",
+    "docs/decisions/E20.5.md",
+]
+limits = "Holes in libraries inside another package are found only when its makers report them."
+
+[[control]]
+id = "DEV-4"
+says = "Release files and imported models are checked for malware, and nothing that could run is taken in with a model."
+soc2 = ["CC6.8"]
+iso = ["A.8.7"]
+tests = ["engine/nx_engine/modules/security/tests/test_scanner.py"]
+files = ["docs/decisions/E20.5.md"]
+limits = "On macOS there is no antivirus program that the app could ask. The programs of Windows were not tried yet."
+
+[[control]]
+id = "DEV-5"
+says = "Each release file has a signature and leads back to its commit and its build run. A list names everything inside."
+soc2 = ["CC6.8", "CC8.1"]
+iso = ["A.5.9", "A.5.21", "A.8.19"]
+tests = [
+    "engine/nx_engine/modules/security/tests/test_release.py",
+    "engine/nx_engine/modules/security/tests/test_licences.py",
+]
+limits = "There was no real release yet."
+missing = "The two signing keys and the certificates."
+issue = 189
+company = "Who makes and keeps the two signing keys (#189), and who buys the certificates (#39)?"
+
+[[control]]
+id = "DEV-6"
+says = "No password or key gets into the repository."
+soc2 = ["CC6.1"]
+iso = ["A.5.17", "A.8.4"]
+tests = ["engine/nx_engine/modules/security/tests/test_architecture.py"]
+files = ["AGENTS.md"]
+limits = "It knows the usual forms of keys. A password in plain words it cannot find. GitHub's own search is a setting of the company."
+
+[[control]]
+id = "DEV-7"
+says = "The window of the app has no more rights than it needs, and opens only its own pages."
+soc2 = ["CC6.6"]
+iso = ["A.8.26", "A.8.27"]
+files = ["docs/decisions/E03.1.md"]
+limits = "The tests of the window are in TypeScript. This command does not run them, `uv run nx check` does."
+
+[[control]]
+id = "DEV-8"
+says = "An outside company tries to break in once a year, and we close what it finds."
+soc2 = ["CC4.1", "CC7.1"]
+iso = ["A.5.35", "A.8.29", "A.8.34"]
+missing = "There was no test yet. The plan is a draft: docs/assurance/drafts/penetration-test.md."
+company = "Choose the testers, the date and the budget."
+
+# What only the company can do
+
+[[control]]
+id = "ORG-1"
+says = "Somebody outside can report a hole to us, and we have a plan for incidents: who decides, who tells customers, and how fast."
+soc2 = ["CC2.3", "CC7.3", "CC7.4", "CC7.5"]
+iso = ["A.5.5", "A.5.24", "A.5.25", "A.5.26", "A.5.27", "A.6.8"]
+missing = "There is no address for reports and no plan."
+company = "Name an address, and the people who answer. We can write the plan as a draft."
+
+[[control]]
+id = "ORG-2"
+says = "Contracts say what we do with personal data and which other companies are involved."
+soc2 = ["CC2.3", "CC9.2", "P6.4"]
+iso = ["A.5.19", "A.5.20", "A.5.22", "A.5.34"]
+missing = "Both texts are drafts for counsel, in docs/assurance/drafts/."
+company = "Counsel has to check the drafts."
+
+[[control]]
+id = "ORG-3"
+says = "Leadership, risks and rules: goals for security, a yearly look at the risks, written rules, internal audits."
+soc2 = ["CC1.1", "CC1.2", "CC1.3", "CC1.5", "CC2.1", "CC2.2", "CC3.1", "CC3.2", "CC3.3", "CC3.4", "CC4.1", "CC4.2", "CC5.1", "CC5.2", "CC5.3", "CC9.1"]
+iso = ["A.5.1", "A.5.2", "A.5.4", "A.5.6", "A.5.8", "A.5.10", "A.5.12", "A.5.13", "A.5.35", "A.5.36", "A.5.37"]
+missing = "Nothing in this repository shows it."
+company = "Name a person who is responsible for security in the company."
+
+[[control]]
+id = "ORG-4"
+says = "People: checks before they start, duties in the contract, training, and what happens when they leave."
+soc2 = ["CC1.4", "CC2.2"]
+iso = ["A.5.11", "A.6.1", "A.6.2", "A.6.3", "A.6.4", "A.6.5", "A.6.6", "A.6.7"]
+missing = "Nothing in this repository shows it."
+company = "The company has to show this from its own papers."
+
+[[control]]
+id = "ORG-5"
+says = "Offices, devices and the networks of the company are protected."
+soc2 = ["CC6.4", "CC6.5"]
+iso = ["A.7.1", "A.7.2", "A.7.3", "A.7.4", "A.7.5", "A.7.6", "A.7.7", "A.7.8", "A.7.10", "A.7.11", "A.7.12", "A.7.13", "A.7.14", "A.8.9", "A.8.17", "A.8.22", "A.8.23", "A.8.30"]
+missing = "Nothing in this repository shows it."
+company = "The company has to show this from its own papers."
+
+[[control]]
+id = "ORG-6"
+says = "Work goes on after a failure, and the plan for it is tried."
+soc2 = ["CC9.1", "A1.2", "A1.3"]
+iso = ["A.5.29", "A.5.30", "A.8.14"]
+missing = "The product part comes with the team server. The company needs a plan of its own."
+issue = 31
+company = "Who writes the plan, and how long may a service be away?"
+
+[[control]]
+id = "ORG-7"
+says = "People can ask what we hold about them, correct it and have it deleted."
+soc2 = ["P1.1", "P2.1", "P3.1", "P3.2", "P4.1", "P4.2", "P4.3", "P5.1", "P5.2", "P6.1", "P6.2", "P6.3", "P6.5", "P6.6", "P6.7", "P7.1", "P8.1", "PI1.1", "PI1.2"]
+iso = ["A.5.34"]
+missing = "The documents stay with the customer, who answers such questions. What the company itself holds about customers is not written down."
+company = "Does the SOC 2 report cover privacy and processing integrity at all? I recommend security, availability and confidentiality for the first one."
