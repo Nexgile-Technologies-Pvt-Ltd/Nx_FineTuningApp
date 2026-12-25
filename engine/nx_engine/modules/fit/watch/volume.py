@@ -52,12 +52,25 @@ class Volume:
 
 
 def from_imports(
-    session: Session, project_id: str, inputs: FitEstimateInputs, price_of: PriceOf
+    session: Session,
+    project_id: str,
+    inputs: FitEstimateInputs,
+    price_of: PriceOf,
+    *,
+    after: datetime | None = None,
+    until: datetime | None = None,
 ) -> Volume | None:
-    """From the imported token use of the model that the estimate replaces, or of the largest one."""
+    """From the imported token use of the model that the estimate replaces, or of the largest one.
+    With ``after`` and ``until``, only from the days in between."""
     if not inputs.task:
         return None
-    found = recent_use(session, project_id, inputs.task)
+    found = recent_use(
+        session,
+        project_id,
+        inputs.task,
+        after=after.date() if after else None,
+        until=until.date() if until else None,
+    )
     if found is None or found.span < LAST_DAYS:
         return None
     named = [
@@ -78,38 +91,55 @@ def from_imports(
     )
 
 
-def from_gateway(router: Router, project_id: str, line_id: str, now: datetime) -> Volume | None:
+def from_gateway(
+    router: Router,
+    project_id: str,
+    line_id: str,
+    now: datetime,
+    *,
+    after: datetime | None = None,
+    task: str | None = None,
+) -> Volume | None:
     """From the log of the gateway: all requests of the tasks that this model line answers, whichever
-    model answered them. None before the log is four weeks old."""
+    model answered them. None before the log is four weeks old.
+
+    ``after`` leaves out what came before it. ``task`` counts when the line has answered nothing.
+    """
+    most = MOST_DAYS if after is None else min(MOST_DAYS, (now - after).days)
 
     def tokens(since: datetime, until: datetime | None = None) -> tuple[int, int]:
         """Tokens and requests."""
         rows = [
             row
-            for task in tasks
+            for name in tasks
             for row in router.usage(
-                DecisionFilter(project_id=project_id, task=task, since=since, until=until)
+                DecisionFilter(project_id=project_id, task=name, since=since, until=until)
             )
         ]
         return sum(row.input_tokens + row.output_tokens for row in rows), sum(
             row.requests for row in rows
         )
 
-    started = now - timedelta(days=MOST_DAYS)
-    rows = router.usage(DecisionFilter(line_id=line_id, since=started), by=(UsageGroup.TASK,))
-    tasks = sorted({task for row in rows if (task := row.keys[UsageGroup.TASK])})
+    started = now - timedelta(days=most)
+    rows = router.usage(
+        DecisionFilter(line_id=line_id, since=started, until=now), by=(UsageGroup.TASK,)
+    )
+    tasks = sorted({name for row in rows if (name := row.keys[UsageGroup.TASK])})
+    if not tasks and task:
+        tasks = [task]
     if not tasks:
         return None
     week = timedelta(days=7)
-    for days in (MOST_DAYS, 2 * LAST_DAYS, LAST_DAYS):
+    for days in sorted({most, 2 * LAST_DAYS, LAST_DAYS}, reverse=True):
         since = now - timedelta(days=days)
-        if tokens(since, since + week)[1]:  # the log is at least this old
+        # the log is at least this old
+        if LAST_DAYS <= days <= most and tokens(since, since + week)[1]:
             break
     else:
         return None
-    lately = tokens(now - timedelta(days=LAST_DAYS))[0]
+    lately = tokens(now - timedelta(days=LAST_DAYS), now)[0]
     return Volume(
-        per_month=a_month(tokens(since)[0], days),
+        per_month=a_month(tokens(since, now)[0], days),
         days=days,
         note=f"From the log of the gateway, the {days} days up to {_day(now)}",
         lately=a_month(lately, LAST_DAYS) if days > LAST_DAYS else None,

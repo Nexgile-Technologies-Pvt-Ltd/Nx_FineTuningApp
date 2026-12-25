@@ -339,6 +339,27 @@ class CheckRow(Base):
     __table_args__ = (Index("ix_fit_checks_line", "line_id", "id"),)
 
 
+class ReviewRow(Base):
+    """Whether an answer was right, worked out once after its check date (FIT-15)."""
+
+    __tablename__ = "fit_reviews"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    verdict_id: Mapped[str] = mapped_column(unique=True)
+    """The first answer of the case."""
+    rules_version: Mapped[str]
+    checked_at: Mapped[datetime]
+    group: Mapped[str] = mapped_column("case_group")
+    outcome: Mapped[str]
+    reason: Mapped[str]
+    expected: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """A `FitReviewExpected`."""
+    measured: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """A `FitReviewMeasured`."""
+
+
 class WatchRow(Base):
     """When the answers of a project are worked out again. Without a row, the usual limit counts."""
 

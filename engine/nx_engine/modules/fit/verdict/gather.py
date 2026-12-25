@@ -170,10 +170,11 @@ class Finder:
             test_set_version=comparison.test_set_version,
             running=comparison.is_running,
             newer_version=comparison.newer_test_set,
-            options=[self._option(one) for one in comparison.results],
+            options=[self.option(one) for one in comparison.results],
         )
 
-    def _option(self, result: OptionResult) -> FitOptionFact:
+    def option(self, result: OptionResult) -> FitOptionFact:
+        """What a result of the test of the cheaper options says."""
         option, run = result.option, result.run
         state, why = _state_of(result)
         performance = run.performance if run else None

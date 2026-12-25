@@ -121,6 +121,7 @@ def forget() -> FitService:
         "verdict_service",
         "baselines_service",
         "watch",
+        "reviews",
     ):
         vars(service).pop(name, None)
     return service

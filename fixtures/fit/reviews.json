@@ -1,0 +1,192 @@
+{
+  "about": "Made up. The answers, tests, volumes and savings here do not exist.",
+  "how_to_read": "Each case has an answer of the fit check, what was measured until its check date, and the result that a person worked out from the rules in docs/decisions/E06.10.md. `tuned` and `option` are a test: cases right, cases, and whether it passes. `volume` and `break_even` are tokens a month, `saving` is USD a month after all costs.",
+  "cases": {
+    "tuned model passes and saves": {
+      "answer": "fine_tune",
+      "tuned": [188, 200, true],
+      "saving": "412.50",
+      "outcome": "right",
+      "says": "passed its test, with 188 of 200 cases right, and saved 412 USD a month"
+    },
+    "distilled model passes and saves": {
+      "answer": "distil",
+      "tuned": [181, 200, true],
+      "saving": "95.00",
+      "bound": "at_least",
+      "outcome": "right",
+      "says": "saved 95.00 USD a month"
+    },
+    "tuned model fails its test": {
+      "answer": "fine_tune",
+      "tuned": [121, 200, false],
+      "saving": "412.50",
+      "outcome": "wrong",
+      "says": "did not pass its test, with 121 of 200 cases right"
+    },
+    "tuned model costs more": {
+      "answer": "fine_tune",
+      "tuned": [188, 200, true],
+      "saving": "-199.95",
+      "outcome": "wrong",
+      "says": "cost 200 USD a month more than the model before it, after all costs"
+    },
+    "tuned model costs more, and a cost is missing": {
+      "answer": "distil",
+      "tuned": [188, 200, true],
+      "saving": "-10.00",
+      "bound": "at_most",
+      "outcome": "wrong",
+      "says": "cost 10.00 USD a month more"
+    },
+    "tuned model saves at most this": {
+      "answer": "fine_tune",
+      "tuned": [188, 200, true],
+      "saving": "412.50",
+      "bound": "at_most",
+      "outcome": "cannot_be_judged",
+      "says": "a cost is missing"
+    },
+    "tuned model costs more, but its old cost is not complete": {
+      "answer": "fine_tune",
+      "tuned": [188, 200, true],
+      "saving": "-10.00",
+      "bound": "at_least",
+      "outcome": "cannot_be_judged",
+      "says": "a part of what the old model would have cost is not known"
+    },
+    "tuned model saves without a test": {
+      "answer": "fine_tune",
+      "saving": "412.50",
+      "outcome": "cannot_be_judged",
+      "says": "no test says whether its answers are good enough"
+    },
+    "nobody trained": {
+      "answer": "fine_tune",
+      "outcome": "cannot_be_judged",
+      "says": "Sample: no saving was measured."
+    },
+    "better prompt passes again": {
+      "answer": "improve_prompt",
+      "option": [179, 200, true],
+      "outcome": "right",
+      "says": "A better prompt was tested again after the answer, with 179 of 200 cases right. It passes."
+    },
+    "documents no longer pass": {
+      "answer": "use_retrieval",
+      "option": [140, 200, false],
+      "outcome": "wrong",
+      "says": "The model with your documents was tested again after the answer, with 140 of 200 cases right. It fails."
+    },
+    "smaller model has too few cases": {
+      "answer": "use_smaller_model",
+      "option": [18, 20, null],
+      "outcome": "cannot_be_judged",
+      "says": "with 18 of 20 cases right. That is not enough to say whether it passes."
+    },
+    "no was followed and nothing was measured": {
+      "answer": "improve_prompt",
+      "outcome": "cannot_be_judged",
+      "says": "Nobody tested a better prompt after the answer."
+    },
+    "prompt was advised, somebody trained and lost money": {
+      "answer": "improve_prompt",
+      "tuned": [188, 200, true],
+      "saving": "-50.00",
+      "outcome": "right",
+      "says": "So not tuning was the better advice."
+    },
+    "prompt was advised, somebody trained and saved money": {
+      "answer": "improve_prompt",
+      "tuned": [188, 200, true],
+      "saving": "50.00",
+      "outcome": "cannot_be_judged",
+      "says": "Nobody tested a better prompt after the answer."
+    },
+    "volume stayed below break-even": {
+      "answer": "no_payback",
+      "volume": 3100000000,
+      "break_even": 26100000000,
+      "outcome": "right",
+      "says": "3.1 billion tokens a month, which is below the break-even of 26.1 billion"
+    },
+    "volume reached break-even": {
+      "answer": "no_payback",
+      "volume": 26100000000,
+      "break_even": 26100000000,
+      "outcome": "wrong",
+      "says": "which is not below the break-even"
+    },
+    "no volume pays": {
+      "answer": "no_payback",
+      "volume": 3100000000,
+      "break_even": "never",
+      "outcome": "cannot_be_judged",
+      "says": "a measured volume cannot show whether that was right"
+    },
+    "volume was not measured": {
+      "answer": "no_payback",
+      "break_even": 26100000000,
+      "outcome": "cannot_be_judged",
+      "says": "Sample: no volume was measured."
+    },
+    "no payback, somebody trained and saved money": {
+      "answer": "no_payback",
+      "tuned": [188, 200, true],
+      "saving": "50.00",
+      "volume": 3100000000,
+      "break_even": 26100000000,
+      "outcome": "wrong",
+      "says": "So tuning was worth it."
+    },
+    "no payback, somebody trained and lost money": {
+      "answer": "no_payback",
+      "tuned": [188, 200, true],
+      "saving": "-50.00",
+      "outcome": "right",
+      "says": "cost 50.00 USD a month more"
+    },
+    "not yet was followed": {
+      "answer": "not_yet",
+      "outcome": "cannot_be_judged",
+      "says": "“Not yet” names what is missing."
+    },
+    "not yet, somebody trained and it failed the test": {
+      "answer": "not_yet",
+      "tuned": [99, 200, false],
+      "outcome": "right",
+      "says": "did not pass its test"
+    },
+    "not yet, somebody trained and it was worth it": {
+      "answer": "not_yet",
+      "tuned": [188, 200, true],
+      "saving": "50.00",
+      "outcome": "wrong",
+      "says": "So tuning was worth it."
+    }
+  },
+  "project": [
+    { "rules": "2", "group": "kept", "case": "tuned model passes and saves", "times": 5 },
+    { "rules": "2", "group": "kept", "case": "volume stayed below break-even", "times": 3 },
+    { "rules": "2", "group": "kept", "case": "better prompt passes again", "times": 1 },
+    { "rules": "2", "group": "kept", "case": "tuned model costs more", "times": 2 },
+    { "rules": "2", "group": "kept", "case": "documents no longer pass", "times": 1 },
+    { "rules": "2", "group": "kept", "case": "no was followed and nothing was measured", "times": 4 },
+    { "rules": "2", "group": "overruled", "case": "no payback, somebody trained and lost money", "times": 3 },
+    { "rules": "2", "group": "overruled", "case": "no payback, somebody trained and saved money", "times": 2 },
+    { "rules": "2", "group": "stopped_early", "case": "tuned model costs more", "times": 1 },
+    { "rules": "2", "group": "stopped_early", "case": "nobody trained", "times": 1 },
+    { "rules": "1", "group": "kept", "case": "tuned model passes and saves", "times": 8 },
+    { "rules": "1", "group": "kept", "case": "tuned model fails its test", "times": 1 }
+  ],
+  "report_by_hand": {
+    "2": {
+      "kept": { "right": 9, "wrong": 3, "cannot_be_judged": 4, "percent": 75 },
+      "overruled": { "right": 3, "wrong": 2, "cannot_be_judged": 0, "percent": null },
+      "stopped_early": { "right": 0, "wrong": 1, "cannot_be_judged": 1, "percent": null }
+    },
+    "1": {
+      "kept": { "right": 8, "wrong": 1, "cannot_be_judged": 0, "percent": null }
+    }
+  }
+}

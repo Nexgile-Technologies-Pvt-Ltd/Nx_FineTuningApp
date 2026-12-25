@@ -39,6 +39,7 @@ from .options.prompts import Examples, PromptService
 from .options.service import ComparisonService
 from .overrides import Overrides
 from .probe.service import ProbeService
+from .review.service import ReviewService
 from .rivals.service import RivalService
 from .usage.service import UsageService
 from .verdict.gather import Finder
@@ -96,13 +97,18 @@ class FitService:
         registry.get(Projects).register(FitOfALine(self.comparisons))
         self.comparisons.go_on()
         self.probes.go_on()
-        ticker = Ticker(self.watch.look, LOOK_EVERY)
+        ticker = Ticker(self._look, LOOK_EVERY)
         self._stop = [
             events.subscribe([PRICES_CHANGED], lambda _: ticker.wake()),
             ticker.close,
             self.probes.close,
         ]
         ticker.start()
+
+    def _look(self) -> None:
+        """A new answer ends the case of the one before it, so the answers are compared first."""
+        self.watch.look()
+        self.reviews.look()
 
     def stop(self) -> None:
         while self._stop:
@@ -244,6 +250,25 @@ class FitService:
             overrides=self._overrides,
             versions=lambda: _if_real("registry", Registry),
             gateway=lambda: _if_real("router", Router),
+            now=self._now,
+            new_id=self._new_id,
+        )
+
+    @cached_property
+    def reviews(self) -> ReviewService:
+        """How often the answers were right."""
+        return ReviewService(
+            projects=registry.get(Projects),
+            audit=registry.get(Security).audit,
+            evaluation=registry.get(Evaluation),
+            estimates=self.estimates,
+            comparisons=self.comparisons,
+            finder=self._finder,
+            verdicts=self.verdict_service,
+            overrides=self._overrides,
+            volume_of=self.watch.volume_between,
+            cost=lambda: _if_real("cost", Cost),
+            versions=lambda: _if_real("registry", Registry),
             now=self._now,
             new_id=self._new_id,
         )

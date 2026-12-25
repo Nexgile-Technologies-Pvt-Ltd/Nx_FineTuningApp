@@ -30,6 +30,7 @@ from .models import (
     ProbeMarkRow,
     ProbeRow,
     PromptRow,
+    ReviewRow,
     UsageImportRow,
     UsageModelRow,
     UsageRow,
@@ -43,6 +44,7 @@ type Kept = tuple[type[Base], str]
 
 _OF_A_LINE: tuple[Kept, ...] = (
     (CheckRow, "repeated fit checks"),
+    (ReviewRow, "checks whether an answer was right"),
     (BaselineRow, "frozen cost baselines"),
     (VerdictRow, "answers of the fit check"),
     (OverrideRow, "overrides of a “no”"),

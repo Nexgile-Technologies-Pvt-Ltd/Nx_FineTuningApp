@@ -30,6 +30,7 @@ from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from ..estimate import words
 from ..estimate.inputs import FitEstimateInputs, FitTrainingInput
 from ..estimate.payback import FitCaseName
+from ..estimate.proposal import PriceOf
 from ..estimate.result import FitEstimate, FitEstimateResult
 from ..estimate.service import EstimateService
 from ..models import CheckRow, VerdictRow, WatchRow
@@ -262,13 +263,34 @@ class WatchService:
         found = from_gateway(gateway, project_id, line_id, now) if gateway else None
         if found is None and inputs.volume_note:
             with db.read_session() as session:
+                found = from_imports(session, project_id, inputs, self._price_of(project_id))
+        return found
+
+    def volume_between(
+        self,
+        project_id: str,
+        line_id: str,
+        inputs: FitEstimateInputs,
+        after: datetime,
+        until: datetime,
+    ) -> Volume | None:
+        """What was measured in this time, whether somebody had entered another volume or not."""
+        gateway = self._gateway()
+        found = (
+            from_gateway(gateway, project_id, line_id, until, after=after, task=inputs.task)
+            if gateway
+            else None
+        )
+        if found is None:
+            price_of = self._price_of(project_id)
+            with db.read_session() as session:
                 found = from_imports(
-                    session,
-                    project_id,
-                    inputs,
-                    lambda model, day: self._usage.price_of(project_id, model, day),
+                    session, project_id, inputs, price_of, after=after, until=until
                 )
         return found
+
+    def _price_of(self, project_id: str) -> PriceOf:
+        return lambda model, day: self._usage.price_of(project_id, model, day)
 
     # --- checking
 

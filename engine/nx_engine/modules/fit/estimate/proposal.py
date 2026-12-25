@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -184,15 +184,26 @@ def a_month(tokens: int, days: int) -> int:
     return round(tokens * DAYS_IN_A_MONTH / days)
 
 
-def recent_use(session: Session, project_id: str, task: str) -> RecentUse | None:
-    """Of the last days with data, because the newest import can be older than today."""
-    every = UsageFilter(project_id=project_id, task=task)
+def recent_use(
+    session: Session,
+    project_id: str,
+    task: str,
+    *,
+    after: date | None = None,
+    until: date | None = None,
+) -> RecentUse | None:
+    """Of the last days with data, because the newest import can be older than today. ``after`` and
+    ``until`` leave out what was used on that first day and before it, or after that last day."""
+    begin = after + timedelta(days=1) if after else None
+    every = UsageFilter(project_id=project_id, task=task, first_day=begin, last_day=until)
     query = select(func.min(UsageRow.day), func.max(UsageRow.day)).where(*every.conditions())
     oldest, last = session.execute(query).one()
     if last is None:
         return None
     since = last - timedelta(days=MOST_DAYS - 1)
-    chosen = UsageFilter(project_id=project_id, task=task, first_day=since)
+    if begin is not None:
+        since = max(since, begin)
+    chosen = replace(every, first_day=since)
     uses = _uses(session, chosen)
     first = min(day for use in uses.values() for day in use.days)
     return RecentUse(uses=uses, first=first, last=last, has_older=oldest < since)
