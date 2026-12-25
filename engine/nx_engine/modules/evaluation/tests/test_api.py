@@ -47,7 +47,7 @@ def settings(tmp_path: Path) -> Settings:
         token="test-token",
         allow_fakes=True,
         enable_modules=frozenset({"evaluation"}),
-        disable_modules=frozenset({"catalogue", "llm"}),
+        disable_modules=frozenset({"catalogue", "llm", "projects"}),
     )
 
 
