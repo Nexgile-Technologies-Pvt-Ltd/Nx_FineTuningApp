@@ -462,10 +462,16 @@ def test_it_waits_for_a_decision_and_the_way_back_does_not(
     assert change.before == "By the rule: 100% to “Sample: Small”"
     assert change.after is not None and "to “Sample: Large”" in change.after
     assert "good answers" in exam.value
+    assert stage.world.router.approval.refresh(gate.request) == gate.request
     gates.approve_all()
     assert stage.learned.turn_on(trained.id).is_on
     assert not stage.learned.turn_off(trained.id).is_on
+    assert stage.learned.turn_on(trained.id).is_on, "the same one, against the same rules"
     assert not gates.list_gates(states=(GateState.OPEN,)).items
+    newer = stage.train()
+    with pytest.raises(GateOpenError):
+        stage.learned.turn_on(newer.id)
+    assert stage.learned.get(trained.id).is_on, "the old one goes on until somebody said yes"
 
 
 def test_too_few_cases_say_how_many_are_missing(stage: Stage) -> None:

@@ -21,6 +21,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useDecision } from './Decision';
 import { errorWords } from './log';
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 import { KINDS, type Model } from './words';
@@ -184,6 +185,7 @@ type OutsideKind = 'open' | 'frontier';
 
 function ModelForm(props: { model: Model | null; onSaved: () => void; onCancel: () => void }) {
   const { model } = props;
+  const { notice, orWait } = useDecision();
   const form = useForm({
     initial: {
       name: model?.target.name ?? '',
@@ -216,7 +218,7 @@ function ModelForm(props: { model: Model | null; onSaved: () => void; onCancel: 
         api_key: values.api_key.trim() || null,
         session_only: values.session_only,
       };
-      await unwrap(
+      const step = unwrap(
         model
           ? engine.PUT('/api/v1/router/targets/{target_id}', {
               params: { path: { target_id: model.target.id } },
@@ -224,11 +226,12 @@ function ModelForm(props: { model: Model | null; onSaved: () => void; onCancel: 
             })
           : engine.POST('/api/v1/router/targets', { body }),
       );
-      props.onSaved();
+      if (await orWait(step)) props.onSaved();
     },
   });
   return (
     <Form form={form} submitLabel={model ? 'Save' : 'Add the model'} onCancel={props.onCancel}>
+      {notice}
       <TextField label="Name" maxLength={200} {...form.field('name')} />
       <RadioField<OutsideKind>
         label="Kind"

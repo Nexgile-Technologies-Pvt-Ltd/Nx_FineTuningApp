@@ -308,6 +308,35 @@ it('keeps the stored key of a service when the field stays empty', async () => {
   });
 });
 
+it('leads to the decision before requests go to another model or address', async () => {
+  const wait: Answer = [
+    409,
+    { code: 'registry.gate_open', detail: 'Sample: Ask first.', next_step: 'Decide.' },
+  ];
+  playEngine({
+    'GET /targets': () => [200, [model]],
+    'PUT /targets/t1': () => wait,
+    'GET /gateway': () => [200, running],
+    'GET /agents': () => [200, [agent]],
+    'GET /choices': () => [200, [choice]],
+    'GET /policy': () => [200, { active: { version: { policy } } }],
+    'PUT /agents/a1': () => wait,
+  });
+  open(ModelsScreen);
+  fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+  const link = await screen.findByRole('link', { name: 'Open “Decisions”' });
+  expect(link.getAttribute('href')).toBe('/registry/gates');
+  expect(screen.getByLabelText('Address of the service')).toBeTruthy();
+  cleanup();
+
+  open(AgentsScreen);
+  fireEvent.click(await screen.findByText('Sample: Claims agent'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+  await screen.findByRole('link', { name: 'Open “Decisions”' });
+  screen.getByText(/Sample: Ask first\./);
+});
+
 it('shows the reason and the next step when the engine refuses', async () => {
   playEngine({
     'GET /targets': () => [

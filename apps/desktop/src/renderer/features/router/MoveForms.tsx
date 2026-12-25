@@ -18,6 +18,7 @@ import {
 } from '@nexgile/ui';
 import { useEffect } from 'react';
 import { engine } from '../../app/engine';
+import { useDecision } from './Decision';
 import { LimitFields } from './LimitFields';
 import { type LimitProposal, type LimitRow, limitsOf, rowsOf, wrongLimits } from './limits';
 import { ModelHint, namesOf } from './ModelHint';
@@ -70,6 +71,7 @@ interface Row {
 
 function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: () => void }) {
   const { tasks, usual_steps: usual } = props.choices;
+  const { notice, orWait } = useDecision();
   /** The models that get the task now and are not the new one. */
   const giversOf = (task: string, to: string) =>
     (tasks.find((choice) => choice.task === task)?.now ?? []).filter(
@@ -122,8 +124,7 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
         limits: limitsOf(values.limits),
         goes_on_alone: values.goesOnAlone && values.limits.some((row) => row.isOn),
       };
-      await unwrap(engine.POST('/api/v1/router/rollouts', { body }));
-      props.onSaved();
+      if (await orWait(unwrap(engine.POST('/api/v1/router/rollouts', { body })))) props.onSaved();
     },
   });
   const { values } = form;
@@ -153,6 +154,7 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
 
   return (
     <Form form={form} submitLabel="Start the move" onCancel={props.onClose}>
+      {notice}
       <SelectField
         label="Task"
         placeholder="Choose a task"
