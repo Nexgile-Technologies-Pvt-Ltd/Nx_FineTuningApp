@@ -29,7 +29,8 @@ def row_content(row: DatasetRow | NewRow) -> dict[str, object]:
         "messages": [message_record(m) for m in row.messages],
         "chosen": [message_record(m) for m in row.chosen],
         "rejected": [message_record(m) for m in row.rejected],
-        "tools": row.tools,
+        # The same tools count as the same, however their JSON is written.
+        "tools": None if row.tools is None else json.loads(row.tools),
         "category": row.category,
         "origin": row.origin.value,
         "purpose": row.purpose.value,

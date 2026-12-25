@@ -33,6 +33,7 @@ from nx_engine.contracts.datasets import (
     DocumentUse,
     ExportFile,
     ExportFormat,
+    FormatNotPossibleError,
     Message,
     NewRow,
     Overlap,
@@ -51,7 +52,7 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.modules.datasets.digest import content_digest, version_digest
-from nx_engine.modules.datasets.export import jsonl_lines
+from nx_engine.modules.datasets.export import FILE_KINDS, JSON_LINES, write
 from nx_engine.modules.datasets.validate import require_valid
 
 IS_FAKE = True
@@ -283,19 +284,28 @@ class FakeDatasets:
         self, version_id: str, format: ExportFormat, *, splits: Iterable[Split] | None = None
     ) -> DatasetExport:
         version = self.get_version(version_id)
+        if format is ExportFormat.PARQUET:
+            # A test of the registry reads each exported file as lines (asked on #17 to change it).
+            raise FormatNotPossibleError(
+                "The stand-in for datasets does not write Parquet files.",
+                next_step="Export the rows as JSON lines.",
+            )
+        kind = FILE_KINDS.get(format, JSON_LINES)
         files = []
         for split in Split if splits is None else splits:
             rows = list(self.iter_rows(version_id, split=split))
             if not rows:
                 continue
-            data = b"".join(jsonl_lines(rows, format))
+            file = io.BytesIO()
+            write(rows, format, file)
+            data = file.getvalue()
             digest = hashlib.sha256(data).hexdigest()
             self.files[digest] = data
             files.append(
                 ExportFile(
                     split=split,
-                    name=f"{split.value}.jsonl",
-                    media_type="application/x-ndjson",
+                    name=f"{split.value}.{kind.ending}",
+                    media_type=kind.media_type,
                     digest=digest,
                     size=len(data),
                     row_count=len(rows),

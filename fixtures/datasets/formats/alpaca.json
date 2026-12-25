@@ -1,0 +1,19 @@
+[
+  {
+    "instruction": "Translate into German.",
+    "input": "storm",
+    "output": "Sturm",
+    "system": "This is made-up sample data."
+  },
+  {
+    "instruction": "And the other way round?",
+    "input": "",
+    "output": "From German into English.",
+    "history": [
+      [
+        "What can you do?",
+        "I translate."
+      ]
+    ]
+  }
+]

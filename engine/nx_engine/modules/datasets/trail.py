@@ -13,7 +13,7 @@ from nx_engine.contracts.curation import ChunkNotFoundError
 from nx_engine.contracts.datasets import CheckResult, DatasetRow, ReviewState, RowOrigin
 from nx_engine.contracts.sources import DocumentFilter, DocumentState
 from nx_engine.modules.datasets import store
-from nx_engine.modules.datasets.models import RowRecord
+from nx_engine.modules.datasets.models import ImportRecord, RowRecord
 from nx_engine.modules.datasets.support import SupportDetails
 
 if TYPE_CHECKING:
@@ -74,6 +74,9 @@ class Trails:
             original = None
             if found.previous_rev is not None:
                 original = self._stored_row(session, found.previous_rev, row)
+            file = None
+            if found.import_key is not None:
+                file = session.get_one(ImportRecord, found.import_key).file_name
             support = None
             if found.support_key is not None:
                 support = self._datasets.support.details(session, found.support_key, row)
@@ -81,7 +84,7 @@ class Trails:
             row=row,
             left_out=found.left_out,
             original=original,
-            written=self._written(row),
+            written=self._written(row, file),
             steps=self._steps(row),
             support=support,
         )
@@ -105,14 +108,20 @@ class Trails:
         return store.load(session, [record])[0]  # type: ignore[list-item]
 
     @staticmethod
-    def _written(row: DatasetRow) -> str:
+    def _written(row: DatasetRow, file: str | None) -> str:
         day = "" if row.written_at is None else f" on {row.written_at.date().isoformat()}"
         if row.origin is RowOrigin.PERSON:
             return f"Written by {row.written_by}{day}"
         if row.origin is RowOrigin.TEACHER and row.teacher is not None:
             first = f"Written by the model {row.teacher.model_id}"
-        else:
+        elif file is None:
             first = "Imported from a file"
+        else:
+            first = f"Imported from “{file}”"
+        if file is not None and row.origin is RowOrigin.TEACHER:
+            first += f", and imported from “{file}”"
+        elif row.origin is RowOrigin.IMPORT and row.teacher is not None:
+            first += f", written by the model {row.teacher.model_id}"
         return first if row.written_by is None else f"{first}, edited by {row.written_by}{day}"
 
     def _steps(self, row: DatasetRow) -> tuple[TrailStep, ...]:

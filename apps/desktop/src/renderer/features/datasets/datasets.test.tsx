@@ -56,8 +56,8 @@ const row: Row = {
   kind: 'chat',
   hidden: false,
   messages: [
-    { role: 'user', content: 'What does it pay for hail?' },
-    { role: 'assistant', content: 'The repair.' },
+    { role: 'user', content: 'What does it pay for hail?', learn: true },
+    { role: 'assistant', content: 'The repair.', learn: true },
   ],
   chosen: [],
   rejected: [],
@@ -375,8 +375,8 @@ const preview: Preview = {
       text: 'The policy pays the repair.',
       pairs: [
         [
-          { role: 'user', content: 'What is paid after hail?' },
-          { role: 'assistant', content: 'The repair.' },
+          { role: 'user', content: 'What is paid after hail?', learn: true },
+          { role: 'assistant', content: 'The repair.', learn: true },
         ],
       ],
       failure: null,

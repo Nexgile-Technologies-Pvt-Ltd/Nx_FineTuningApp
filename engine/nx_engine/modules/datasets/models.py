@@ -146,7 +146,54 @@ class RowRecord(Base):
     written_by: Mapped[str | None]
     written_at: Mapped[datetime | None]
     previous_rev: Mapped[int | None] = mapped_column(BigInt, index=True)
+    # The file that the row came from.
+    import_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_import.key"))
     created_at: Mapped[datetime]
+
+
+class ImportRecord(Base):
+    """A file that was read into a version. It stays when the version is deleted, because
+    another version can still hold its rows."""
+
+    __tablename__ = "datasets_import"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True)
+    version_key: Mapped[int] = mapped_column(ForeignKey("datasets_version.key"), index=True)
+    job_id: Mapped[str] = mapped_column(String(36))
+    file_digest: Mapped[str] = mapped_column(String(64))
+    file_name: Mapped[str]
+    file_size: Mapped[int] = mapped_column(BigInt)
+    # What the user chose and said about the data, as JSON.
+    settings: Mapped[str]
+    # The model that wrote the answers, as the user says.
+    teacher_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_teacher.key"))
+    active: Mapped[bool] = mapped_column(Boolean)
+    # Records of the file that are done. The job goes on behind them.
+    read: Mapped[int] = mapped_column(BigInt, default=0)
+    added: Mapped[int] = mapped_column(BigInt, default=0)
+    skipped: Mapped[int] = mapped_column(BigInt, default=0)
+    noted: Mapped[int] = mapped_column(BigInt, default=0)
+    # Counts by field and by format, as JSON.
+    ignored: Mapped[str]
+    shapes: Mapped[str]
+    created_by: Mapped[str]
+    created_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+
+
+class ImportNoteRecord(Base):
+    """A record of a file that was left out, or that lost something, with its place."""
+
+    __tablename__ = "datasets_import_note"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    import_key: Mapped[int] = mapped_column(ForeignKey("datasets_import.key"), primary_key=True)
+    number: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=False)
+    place: Mapped[int] = mapped_column(BigInt)
+    skipped: Mapped[bool] = mapped_column(Boolean)
+    reason: Mapped[str]
+    excerpt: Mapped[str]
 
 
 class RowPassage(Base):

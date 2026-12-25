@@ -26,13 +26,17 @@ from nx_engine.contracts.datasets import (
     ToolCall,
     VersionState,
 )
+from nx_engine.core.jobs import JobState
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, RowChange
 from nx_engine.modules.datasets.facts import FactKind, FactState
+from nx_engine.modules.datasets.imports import Import, ImportSettings, Look, StoredFile
 from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
 from nx_engine.modules.datasets.pairs import PassageGroup, Preview
+from nx_engine.modules.datasets.reading import Container
 from nx_engine.modules.datasets.runs import Run, RunKind, RunState
+from nx_engine.modules.datasets.shapes import ColumnMap, Shape
 from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
 from nx_engine.modules.datasets.support import SampleRow, SupportDetails, SupportStatus
@@ -187,6 +191,7 @@ class DatasetMessage(ContractModel):
     name: str | None = None
     tool_calls: list[DatasetToolCall] = Field(default_factory=list)
     tool_call_id: str | None = None
+    learn: bool = Field(default=True, description="False for an answer that is only context")
 
     def to_contract(self) -> Message:
         return Message(
@@ -197,6 +202,7 @@ class DatasetMessage(ContractModel):
                 ToolCall(id=c.id, name=c.name, arguments=c.arguments) for c in self.tool_calls
             ),
             tool_call_id=self.tool_call_id,
+            learn=self.learn,
         )
 
 
@@ -217,6 +223,7 @@ def message_views(messages: Iterable[Message]) -> list[DatasetMessage]:
                 DatasetToolCall(id=c.id, name=c.name, arguments=c.arguments) for c in m.tool_calls
             ],
             tool_call_id=m.tool_call_id,
+            learn=m.learn,
         )
         for m in messages
     ]
@@ -673,3 +680,145 @@ def sample_view(row: SampleRow) -> DatasetSampleRow:
 
 class DatasetJudgement(ContractModel):
     supported: bool = Field(description="Whether the passages support the answer")
+
+
+# Files that come in and go out
+
+
+class NewDatasetPackage(ContractModel):
+    format: ExportFormat
+
+
+class DatasetFile(ContractModel):
+    """A stored file. Download an exported one with `GET /exports/{digest}`."""
+
+    digest: str
+    name: str
+    size: int
+
+
+def file_view(file: StoredFile) -> DatasetFile:
+    return DatasetFile(**asdict(file))
+
+
+Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+class DatasetFileQuestion(ContractModel):
+    settings: ImportSettings
+    project_id: Id | None = None
+    line_id: Id | None = None
+
+
+class NewDatasetImport(ContractModel):
+    digest: Digest
+    name: Annotated[str, StringConstraints(min_length=1, max_length=400)]
+    settings: ImportSettings
+
+
+class DatasetSampleRecord(ContractModel):
+    """One record of a file, as the import would read it."""
+
+    place: int = Field(description="The line, or the row number in a Parquet file")
+    excerpt: str
+    shape: Shape | None = Field(description="Empty when the format is not known")
+    problem: str | None = Field(description="Why it would be left out")
+    notes: list[str]
+    messages: list[DatasetMessage]
+    chosen: list[DatasetMessage]
+    rejected: list[DatasetMessage]
+    category: str | None
+
+
+class DatasetFileModel(ContractModel):
+    """A model that the file names as the writer of rows."""
+
+    model_id: str
+    refused: str | None = Field(description="Why the licence gate says no. Empty when it says yes")
+
+
+class DatasetFilePreview(ContractModel):
+    container: Container
+    encoding: str | None
+    encoding_guessed: bool
+    looked_at: int = Field(description="Records behind the counts. The rest was not read yet")
+    skipped: int
+    shapes: dict[Shape, int]
+    ignored: dict[str, int] = Field(description="Fields that no row keeps")
+    columns: list[str] = Field(
+        description="Fields of the records whose format is not known. Say in `columns` of the "
+        "settings what they hold"
+    )
+    suggested: ColumnMap | None
+    unknown_roles: list[str]
+    models: list[DatasetFileModel]
+    records: list[DatasetSampleRecord]
+
+
+def look_view(look: Look) -> DatasetFilePreview:
+    records = []
+    for record in look.records:
+        found, row = record.reading, record.reading.row
+        records.append(
+            DatasetSampleRecord(
+                place=record.place,
+                excerpt=record.excerpt,
+                shape=found.shape,
+                problem=found.problem,
+                notes=list(found.notes),
+                messages=message_views(row.messages if row else ()),
+                chosen=message_views(row.chosen if row else ()),
+                rejected=message_views(row.rejected if row else ()),
+                category=row.category if row else None,
+            )
+        )
+    return DatasetFilePreview(
+        container=look.layout.container,
+        encoding=look.layout.encoding,
+        encoding_guessed=look.layout.encoding_guessed,
+        looked_at=look.looked_at,
+        skipped=look.skipped,
+        shapes=dict(look.shapes),
+        ignored=dict(look.ignored),
+        columns=list(look.columns),
+        suggested=look.suggested,
+        unknown_roles=list(look.unknown_roles),
+        models=[DatasetFileModel(model_id=k, refused=v) for k, v in look.models.items()],
+        records=records,
+    )
+
+
+class DatasetImport(ContractModel):
+    id: str
+    version_id: str
+    job_id: str
+    file: DatasetFile
+    settings: ImportSettings
+    state: JobState
+    reason: str | None
+    next_step: str | None
+    percent: int
+    read: int
+    added: int
+    skipped: int = Field(description="Records that were left out. The notes say why")
+    noted: int = Field(description="Rows that came in and lost something. The notes say what")
+    ignored: dict[str, int]
+    shapes: dict[str, int]
+    created_by: str
+    created_at: UtcDatetime
+    finished_at: UtcDatetime | None
+
+
+def import_view(item: Import) -> DatasetImport:
+    return DatasetImport(
+        **{name: getattr(item, name) for name in DatasetImport.model_fields if name != "file"},
+        file=file_view(item.file),
+    )
+
+
+class DatasetImportNote(ContractModel):
+    number: int
+    place: int
+    skipped: bool
+    reason: str
+    excerpt: str

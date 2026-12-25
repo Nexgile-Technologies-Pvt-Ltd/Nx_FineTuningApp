@@ -103,6 +103,11 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         ("post", f"/versions/{version}/split"): {},
         ("post", f"/versions/{version}/freeze"): None,
         ("post", f"/versions/{version}/support"): {"model_id": None},
+        ("post", f"/versions/{version}/imports"): {
+            "digest": "0" * 64,
+            "name": "rows.jsonl",
+            "settings": {},
+        },
         ("post", f"/versions/{version}/pairs"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/pairs/preview"): {"model_id": "sample-open-teacher"},
     }
@@ -119,6 +124,7 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         "/overlaps/keep",
         "/overlaps/reopen",
         "/exports",
+        "/package",
         "",
     }
     start = f"{BASE}/versions/{{version_id}}"

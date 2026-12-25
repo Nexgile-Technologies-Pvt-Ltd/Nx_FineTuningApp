@@ -6,7 +6,8 @@ from collections.abc import Iterator
 from dataclasses import asdict
 from typing import Annotated, BinaryIO
 
-from fastapi import APIRouter, Path, Query
+from anyio import from_thread, to_thread
+from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import StreamingResponse
 
 from nx_engine.contracts.datasets import CheckResult, Datasets, ReviewState, Split
@@ -16,6 +17,7 @@ from nx_engine.core.types import Id, Page
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.datasets import views as v
 from nx_engine.modules.datasets.compare import Change
+from nx_engine.modules.datasets.imports import StoredFile, file_in_form, whole_body
 from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOut, RowFilter
 from nx_engine.modules.datasets.support import SupportSettings
@@ -297,6 +299,16 @@ def export_dataset_version(version_id: Id, body: v.NewDatasetExport) -> v.Datase
     )
 
 
+@router.post(
+    "/versions/{version_id}/package",
+    status_code=201,
+    openapi_extra=_logs("datasets.version_exported"),
+)
+def package_dataset_version(version_id: Id, body: v.NewDatasetPackage) -> v.DatasetFile:
+    """Write one ZIP file with all parts of the split and a description of the dataset."""
+    return v.file_view(_service().package(version_id, body.format))
+
+
 def _blocks(file: BinaryIO) -> Iterator[bytes]:
     with file:
         while block := file.read(1024 * 1024):
@@ -309,7 +321,94 @@ def download_dataset_export(
 ) -> StreamingResponse:
     """Return an exported file."""
     return StreamingResponse(
-        _blocks(_service().open_export(digest)), media_type="application/x-ndjson"
+        _blocks(_service().open_export(digest)), media_type="application/octet-stream"
+    )
+
+
+# Import
+
+
+@router.post(
+    "/files",
+    status_code=201,
+    openapi_extra={
+        "x-audit": "Changes no dataset. The import of the file is noted.",
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {"file": {"type": "string", "format": "binary"}},
+                    }
+                },
+            },
+        },
+    },
+)
+async def store_dataset_file(
+    request: Request, name: Annotated[str | None, Query(max_length=400)] = None
+) -> v.DatasetFile:
+    """Keep a file for a preview and an import.
+
+    A browser sends the file as the body, with its `name`. The desktop app sends a form.
+    """
+    blocks = request.stream()
+    content_type = request.headers.get("content-type", "")
+
+    async def following() -> bytes | None:
+        return await anext(blocks, None)
+
+    def block() -> bytes | None:
+        """The next part of the body, or None at its end."""
+        return from_thread.run(following)
+
+    def store() -> StoredFile:
+        if content_type.lower().startswith("multipart/form-data"):
+            found, stream = file_in_form(content_type, block)
+            return _service().imports.store(name or found, stream)
+        return _service().imports.store(name or "file", whole_body(block))
+
+    return v.file_view(await to_thread.run_sync(store))
+
+
+@router.post(
+    "/files/{digest}/preview",
+    openapi_extra={"x-audit": "Changes nothing: it reads the first records."},
+)
+def preview_dataset_file(digest: v.Digest, body: v.DatasetFileQuestion) -> v.DatasetFilePreview:
+    """Read the first 1,000 records, and show 20 of them as the import would read them."""
+    return v.look_view(
+        _service().imports.look(digest, body.settings, body.project_id, body.line_id)
+    )
+
+
+@router.get("/versions/{version_id}/imports")
+def list_dataset_imports(version_id: Id) -> list[v.DatasetImport]:
+    """List the files that were read into a version, newest first. There are only a few."""
+    return [v.import_view(item) for item in _service().imports.of_version(version_id)]
+
+
+@router.post(
+    "/versions/{version_id}/imports",
+    status_code=201,
+    openapi_extra=_logs("datasets.import_started", "datasets.import_ended"),
+)
+def import_dataset_file(version_id: Id, body: v.NewDatasetImport) -> v.DatasetImport:
+    """Start to read a stored file into a draft."""
+    return v.import_view(
+        _service().imports.start(version_id, body.digest, body.name, body.settings)
+    )
+
+
+@router.get("/imports/{import_id}/notes")
+def list_dataset_import_notes(import_id: Id, page: PageQuery) -> Page[v.DatasetImportNote]:
+    """List the records that were left out or that lost something, in the order of the file."""
+    notes = _service().imports.notes(import_id, after=_after(page.cursor), limit=page.limit)
+    return Page(
+        items=[v.DatasetImportNote(**asdict(note)) for note in notes],
+        next_cursor=str(notes[-1].number) if len(notes) == page.limit else None,
     )
 
 

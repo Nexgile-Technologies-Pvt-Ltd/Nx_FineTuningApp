@@ -19,6 +19,13 @@ export type SupportStatus = Schemas['DatasetSupportStatus'];
 export type SampleRow = Schemas['DatasetSampleRow'];
 export type PairSettings = Schemas['PairSettings'];
 export type QuestionKind = Schemas['QuestionKind'];
+export type StoredFile = Schemas['DatasetFile'];
+export type FilePreview = Schemas['DatasetFilePreview'];
+export type SampleRecord = Schemas['DatasetSampleRecord'];
+export type ImportSettings = Schemas['ImportSettings'];
+export type Import = Schemas['DatasetImport'];
+export type ImportNote = Schemas['DatasetImportNote'];
+export type ExportFormat = Schemas['ExportFormat'];
 export type Side = Row['split'];
 
 /** One page of the engine, as the tables want it. */

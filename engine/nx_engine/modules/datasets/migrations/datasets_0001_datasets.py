@@ -205,48 +205,6 @@ def upgrade() -> None:
         batch_op.create_index("ix_datasets_test_case_line_id", ["line_id"], unique=False)
 
     op.create_table(
-        "datasets_row",
-        sa.Column(
-            "rev",
-            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
-            autoincrement=False,
-            nullable=False,
-        ),
-        sa.Column("row_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
-        sa.Column("row_id", sa.String(length=36), nullable=False),
-        sa.Column("digest", sa.String(length=64), nullable=False),
-        sa.Column("kind", sa.String(length=16), nullable=False),
-        sa.Column("messages", sa.Text(), nullable=False),
-        sa.Column("chosen", sa.Text(), nullable=True),
-        sa.Column("rejected", sa.Text(), nullable=True),
-        sa.Column("tools", sa.Text(), nullable=True),
-        sa.Column("category", sa.Text(), nullable=True),
-        sa.Column("origin", sa.String(length=16), nullable=False),
-        sa.Column("purpose", sa.String(length=24), nullable=False),
-        sa.Column("synthetic", sa.Boolean(), nullable=False),
-        sa.Column(
-            "teacher_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
-        ),
-        sa.Column("written_by", sa.Text(), nullable=True),
-        sa.Column("written_at", UtcDateTime(), nullable=True),
-        sa.Column(
-            "previous_rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
-        ),
-        sa.Column("created_at", UtcDateTime(), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["teacher_key"],
-            ["datasets_teacher.key"],
-            name=op.f("fk_datasets_row_teacher_key_datasets_teacher"),
-        ),
-        sa.PrimaryKeyConstraint("rev", name=op.f("pk_datasets_row")),
-    )
-    with op.batch_alter_table("datasets_row", schema=None) as batch_op:
-        batch_op.create_index(
-            batch_op.f("ix_datasets_row_previous_rev"), ["previous_rev"], unique=False
-        )
-        batch_op.create_index(batch_op.f("ix_datasets_row_row_id"), ["row_id"], unique=False)
-
-    op.create_table(
         "datasets_version",
         sa.Column(
             "key",
@@ -316,6 +274,56 @@ def upgrade() -> None:
         sa.UniqueConstraint("id", name=op.f("uq_datasets_comparison_id")),
     )
     op.create_table(
+        "datasets_import",
+        sa.Column(
+            "key",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=True,
+            nullable=False,
+        ),
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column(
+            "version_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.Column("job_id", sa.String(length=36), nullable=False),
+        sa.Column("file_digest", sa.String(length=64), nullable=False),
+        sa.Column("file_name", sa.Text(), nullable=False),
+        sa.Column(
+            "file_size", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.Column("settings", sa.Text(), nullable=False),
+        sa.Column(
+            "teacher_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
+        ),
+        sa.Column("active", sa.Boolean(), nullable=False),
+        sa.Column("read", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("added", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("skipped", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("noted", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("ignored", sa.Text(), nullable=False),
+        sa.Column("shapes", sa.Text(), nullable=False),
+        sa.Column("created_by", sa.Text(), nullable=False),
+        sa.Column("created_at", UtcDateTime(), nullable=False),
+        sa.Column("finished_at", UtcDateTime(), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["teacher_key"],
+            ["datasets_teacher.key"],
+            name=op.f("fk_datasets_import_teacher_key_datasets_teacher"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["version_key"],
+            ["datasets_version.key"],
+            name=op.f("fk_datasets_import_version_key_datasets_version"),
+        ),
+        sa.PrimaryKeyConstraint("key", name=op.f("pk_datasets_import")),
+        sa.UniqueConstraint("id", name=op.f("uq_datasets_import_id")),
+    )
+    with op.batch_alter_table("datasets_import", schema=None) as batch_op:
+        batch_op.create_index(
+            batch_op.f("ix_datasets_import_version_key"), ["version_key"], unique=False
+        )
+
+    op.create_table(
         "datasets_overlap",
         sa.Column(
             "version_key",
@@ -368,27 +376,6 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("version_key", name=op.f("pk_datasets_overlap_check")),
     )
     op.create_table(
-        "datasets_row_passage",
-        sa.Column("rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
-        sa.Column("ordinal", sa.Integer(), nullable=False),
-        sa.Column(
-            "passage_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
-        ),
-        sa.ForeignKeyConstraint(
-            ["passage_key"],
-            ["datasets_passage.key"],
-            name=op.f("fk_datasets_row_passage_passage_key_datasets_passage"),
-        ),
-        sa.ForeignKeyConstraint(
-            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_row_passage_rev_datasets_row")
-        ),
-        sa.PrimaryKeyConstraint("rev", "ordinal", name=op.f("pk_datasets_row_passage")),
-        sqlite_with_rowid=False,
-    )
-    with op.batch_alter_table("datasets_row_passage", schema=None) as batch_op:
-        batch_op.create_index("ix_datasets_row_passage_passage_key", ["passage_key"], unique=False)
-
-    op.create_table(
         "datasets_run",
         sa.Column(
             "key",
@@ -435,22 +422,6 @@ def upgrade() -> None:
         )
 
     op.create_table(
-        "datasets_sketch",
-        sa.Column(
-            "rev",
-            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
-            autoincrement=False,
-            nullable=False,
-        ),
-        sa.Column("numbers", sa.LargeBinary(length=8), nullable=False),
-        sa.Column("words", sa.LargeBinary(), nullable=False),
-        sa.Column("sketch", sa.LargeBinary(length=128), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_sketch_rev_datasets_row")
-        ),
-        sa.PrimaryKeyConstraint("rev", name=op.f("pk_datasets_sketch")),
-    )
-    op.create_table(
         "datasets_split",
         sa.Column(
             "version_key",
@@ -469,6 +440,174 @@ def upgrade() -> None:
             name=op.f("fk_datasets_split_version_key_datasets_version"),
         ),
         sa.PrimaryKeyConstraint("version_key", name=op.f("pk_datasets_split")),
+    )
+    op.create_table(
+        "datasets_use",
+        sa.Column(
+            "version_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.Column("user_kind", sa.String(length=32), nullable=False),
+        sa.Column("user_id", sa.Text(), nullable=False),
+        sa.Column("user_name", sa.Text(), nullable=False),
+        sa.Column("recorded_at", UtcDateTime(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["version_key"],
+            ["datasets_version.key"],
+            name=op.f("fk_datasets_use_version_key_datasets_version"),
+        ),
+        sa.PrimaryKeyConstraint(
+            "version_key", "user_kind", "user_id", name=op.f("pk_datasets_use")
+        ),
+    )
+    op.create_table(
+        "datasets_comparison_item",
+        sa.Column(
+            "comparison_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.Column("change", sa.String(length=8), nullable=False),
+        sa.Column("number", sa.Integer(), nullable=False),
+        sa.Column("old_position", sa.Integer(), nullable=True),
+        sa.Column("new_position", sa.Integer(), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["comparison_key"],
+            ["datasets_comparison.key"],
+            name=op.f("fk_datasets_comparison_item_comparison_key_datasets_comparison"),
+        ),
+        sa.PrimaryKeyConstraint(
+            "comparison_key", "change", "number", name=op.f("pk_datasets_comparison_item")
+        ),
+        sqlite_with_rowid=False,
+    )
+    op.create_table(
+        "datasets_import_note",
+        sa.Column(
+            "import_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.Column(
+            "number",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=False,
+            nullable=False,
+        ),
+        sa.Column("place", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("skipped", sa.Boolean(), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=False),
+        sa.Column("excerpt", sa.Text(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["import_key"],
+            ["datasets_import.key"],
+            name=op.f("fk_datasets_import_note_import_key_datasets_import"),
+        ),
+        sa.PrimaryKeyConstraint("import_key", "number", name=op.f("pk_datasets_import_note")),
+        sqlite_with_rowid=False,
+    )
+    op.create_table(
+        "datasets_row",
+        sa.Column(
+            "rev",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=False,
+            nullable=False,
+        ),
+        sa.Column("row_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("row_id", sa.String(length=36), nullable=False),
+        sa.Column("digest", sa.String(length=64), nullable=False),
+        sa.Column("kind", sa.String(length=16), nullable=False),
+        sa.Column("messages", sa.Text(), nullable=False),
+        sa.Column("chosen", sa.Text(), nullable=True),
+        sa.Column("rejected", sa.Text(), nullable=True),
+        sa.Column("tools", sa.Text(), nullable=True),
+        sa.Column("category", sa.Text(), nullable=True),
+        sa.Column("origin", sa.String(length=16), nullable=False),
+        sa.Column("purpose", sa.String(length=24), nullable=False),
+        sa.Column("synthetic", sa.Boolean(), nullable=False),
+        sa.Column(
+            "teacher_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
+        ),
+        sa.Column("written_by", sa.Text(), nullable=True),
+        sa.Column("written_at", UtcDateTime(), nullable=True),
+        sa.Column(
+            "previous_rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
+        ),
+        sa.Column(
+            "import_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
+        ),
+        sa.Column("created_at", UtcDateTime(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["import_key"],
+            ["datasets_import.key"],
+            name=op.f("fk_datasets_row_import_key_datasets_import"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["teacher_key"],
+            ["datasets_teacher.key"],
+            name=op.f("fk_datasets_row_teacher_key_datasets_teacher"),
+        ),
+        sa.PrimaryKeyConstraint("rev", name=op.f("pk_datasets_row")),
+    )
+    with op.batch_alter_table("datasets_row", schema=None) as batch_op:
+        batch_op.create_index(
+            batch_op.f("ix_datasets_row_previous_rev"), ["previous_rev"], unique=False
+        )
+        batch_op.create_index(batch_op.f("ix_datasets_row_row_id"), ["row_id"], unique=False)
+
+    op.create_table(
+        "datasets_run_item",
+        sa.Column("run_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("position", sa.Integer(), nullable=False),
+        sa.Column("target", sa.Text(), nullable=False),
+        sa.Column("state", sa.String(length=8), nullable=False),
+        sa.Column("made", sa.Integer(), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["run_key"],
+            ["datasets_run.key"],
+            name=op.f("fk_datasets_run_item_run_key_datasets_run"),
+        ),
+        sa.PrimaryKeyConstraint("run_key", "position", name=op.f("pk_datasets_run_item")),
+        sqlite_with_rowid=False,
+    )
+    with op.batch_alter_table("datasets_run_item", schema=None) as batch_op:
+        batch_op.create_index(
+            "ix_datasets_run_item_state", ["run_key", "state", "position"], unique=False
+        )
+
+    op.create_table(
+        "datasets_row_passage",
+        sa.Column("rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("ordinal", sa.Integer(), nullable=False),
+        sa.Column(
+            "passage_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.ForeignKeyConstraint(
+            ["passage_key"],
+            ["datasets_passage.key"],
+            name=op.f("fk_datasets_row_passage_passage_key_datasets_passage"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_row_passage_rev_datasets_row")
+        ),
+        sa.PrimaryKeyConstraint("rev", "ordinal", name=op.f("pk_datasets_row_passage")),
+        sqlite_with_rowid=False,
+    )
+    with op.batch_alter_table("datasets_row_passage", schema=None) as batch_op:
+        batch_op.create_index("ix_datasets_row_passage_passage_key", ["passage_key"], unique=False)
+
+    op.create_table(
+        "datasets_sketch",
+        sa.Column(
+            "rev",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=False,
+            nullable=False,
+        ),
+        sa.Column("numbers", sa.LargeBinary(length=8), nullable=False),
+        sa.Column("words", sa.LargeBinary(), nullable=False),
+        sa.Column("sketch", sa.LargeBinary(length=128), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_sketch_rev_datasets_row")
+        ),
+        sa.PrimaryKeyConstraint("rev", name=op.f("pk_datasets_sketch")),
     )
     op.create_table(
         "datasets_support",
@@ -529,43 +668,6 @@ def upgrade() -> None:
         batch_op.create_index("ix_datasets_text_key_rev", ["rev"], unique=False)
 
     op.create_table(
-        "datasets_use",
-        sa.Column(
-            "version_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
-        ),
-        sa.Column("user_kind", sa.String(length=32), nullable=False),
-        sa.Column("user_id", sa.Text(), nullable=False),
-        sa.Column("user_name", sa.Text(), nullable=False),
-        sa.Column("recorded_at", UtcDateTime(), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["version_key"],
-            ["datasets_version.key"],
-            name=op.f("fk_datasets_use_version_key_datasets_version"),
-        ),
-        sa.PrimaryKeyConstraint(
-            "version_key", "user_kind", "user_id", name=op.f("pk_datasets_use")
-        ),
-    )
-    op.create_table(
-        "datasets_comparison_item",
-        sa.Column(
-            "comparison_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
-        ),
-        sa.Column("change", sa.String(length=8), nullable=False),
-        sa.Column("number", sa.Integer(), nullable=False),
-        sa.Column("old_position", sa.Integer(), nullable=True),
-        sa.Column("new_position", sa.Integer(), nullable=True),
-        sa.ForeignKeyConstraint(
-            ["comparison_key"],
-            ["datasets_comparison.key"],
-            name=op.f("fk_datasets_comparison_item_comparison_key_datasets_comparison"),
-        ),
-        sa.PrimaryKeyConstraint(
-            "comparison_key", "change", "number", name=op.f("pk_datasets_comparison_item")
-        ),
-        sqlite_with_rowid=False,
-    )
-    op.create_table(
         "datasets_member",
         sa.Column(
             "version_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
@@ -603,27 +705,6 @@ def upgrade() -> None:
     with op.batch_alter_table("datasets_member", schema=None) as batch_op:
         batch_op.create_index("ix_datasets_member_rev", ["rev"], unique=False)
 
-    op.create_table(
-        "datasets_run_item",
-        sa.Column("run_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
-        sa.Column("position", sa.Integer(), nullable=False),
-        sa.Column("target", sa.Text(), nullable=False),
-        sa.Column("state", sa.String(length=8), nullable=False),
-        sa.Column("made", sa.Integer(), nullable=False),
-        sa.Column("reason", sa.Text(), nullable=True),
-        sa.ForeignKeyConstraint(
-            ["run_key"],
-            ["datasets_run.key"],
-            name=op.f("fk_datasets_run_item_run_key_datasets_run"),
-        ),
-        sa.PrimaryKeyConstraint("run_key", "position", name=op.f("pk_datasets_run_item")),
-        sqlite_with_rowid=False,
-    )
-    with op.batch_alter_table("datasets_run_item", schema=None) as batch_op:
-        batch_op.create_index(
-            "ix_datasets_run_item_state", ["run_key", "state", "position"], unique=False
-        )
-
     for statement in _trigger_statements(op.get_bind().dialect.name):
         op.execute(statement)
 
@@ -634,16 +715,10 @@ def downgrade() -> None:
         for name, table, *_ in _RULES:
             op.execute(f"DROP TRIGGER {name} ON {table}")
             op.execute(f"DROP FUNCTION {name}()")
-    with op.batch_alter_table("datasets_run_item", schema=None) as batch_op:
-        batch_op.drop_index("ix_datasets_run_item_state")
-
-    op.drop_table("datasets_run_item")
     with op.batch_alter_table("datasets_member", schema=None) as batch_op:
         batch_op.drop_index("ix_datasets_member_rev")
 
     op.drop_table("datasets_member")
-    op.drop_table("datasets_comparison_item")
-    op.drop_table("datasets_use")
     with op.batch_alter_table("datasets_text_key", schema=None) as batch_op:
         batch_op.drop_index("ix_datasets_text_key_rev")
 
@@ -653,31 +728,42 @@ def downgrade() -> None:
         batch_op.drop_index(batch_op.f("ix_datasets_support_rev"))
 
     op.drop_table("datasets_support")
-    op.drop_table("datasets_split")
     op.drop_table("datasets_sketch")
-    with op.batch_alter_table("datasets_run", schema=None) as batch_op:
-        batch_op.drop_index(batch_op.f("ix_datasets_run_version_key"))
-
-    op.drop_table("datasets_run")
     with op.batch_alter_table("datasets_row_passage", schema=None) as batch_op:
         batch_op.drop_index("ix_datasets_row_passage_passage_key")
 
     op.drop_table("datasets_row_passage")
-    op.drop_table("datasets_overlap_check")
-    with op.batch_alter_table("datasets_overlap", schema=None) as batch_op:
-        batch_op.drop_index(batch_op.f("ix_datasets_overlap_pair"))
+    with op.batch_alter_table("datasets_run_item", schema=None) as batch_op:
+        batch_op.drop_index("ix_datasets_run_item_state")
 
-    op.drop_table("datasets_overlap")
-    op.drop_table("datasets_comparison")
-    with op.batch_alter_table("datasets_version", schema=None) as batch_op:
-        batch_op.drop_index(batch_op.f("ix_datasets_version_digest"))
-
-    op.drop_table("datasets_version")
+    op.drop_table("datasets_run_item")
     with op.batch_alter_table("datasets_row", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_datasets_row_row_id"))
         batch_op.drop_index(batch_op.f("ix_datasets_row_previous_rev"))
 
     op.drop_table("datasets_row")
+    op.drop_table("datasets_import_note")
+    op.drop_table("datasets_comparison_item")
+    op.drop_table("datasets_use")
+    op.drop_table("datasets_split")
+    with op.batch_alter_table("datasets_run", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_datasets_run_version_key"))
+
+    op.drop_table("datasets_run")
+    op.drop_table("datasets_overlap_check")
+    with op.batch_alter_table("datasets_overlap", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_datasets_overlap_pair"))
+
+    op.drop_table("datasets_overlap")
+    with op.batch_alter_table("datasets_import", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_datasets_import_version_key"))
+
+    op.drop_table("datasets_import")
+    op.drop_table("datasets_comparison")
+    with op.batch_alter_table("datasets_version", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_datasets_version_digest"))
+
+    op.drop_table("datasets_version")
     with op.batch_alter_table("datasets_test_case", schema=None) as batch_op:
         batch_op.drop_index("ix_datasets_test_case_line_id")
 

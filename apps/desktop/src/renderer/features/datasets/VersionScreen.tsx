@@ -21,12 +21,13 @@ import type { ScreenProps } from '../../app/feature';
 import { useAction, type Version, type VersionDetails } from './api';
 import { CheckTab } from './CheckTab';
 import './datasets.css';
+import { FilesTab } from './FilesTab';
 import { SIDE, SIDES, VersionState, versionName } from './labels';
 import { MakeTab } from './MakeTab';
 import { RowsTab } from './RowsTab';
 import { SplitTab } from './SplitTab';
 
-type TabId = 'rows' | 'make' | 'check' | 'split';
+type TabId = 'rows' | 'make' | 'files' | 'check' | 'split';
 
 function facts(version: Version) {
   const teachers = version.teachers.map((teacher) => teacher.model_id);
@@ -163,6 +164,7 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
         tabs={[
           { id: 'rows', label: 'Rows', note: formatNumber(version.row_count) },
           { id: 'make', label: 'Make rows' },
+          { id: 'files', label: 'Import and export' },
           { id: 'check', label: 'Checks' },
           {
             id: 'split',
@@ -180,6 +182,7 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
           />
         )}
         {tab === 'make' && <MakeTab details={details} onChanged={reload} />}
+        {tab === 'files' && <FilesTab details={details} onChanged={reload} />}
         {tab === 'check' && (
           <CheckTab
             details={details}

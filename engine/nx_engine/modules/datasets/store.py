@@ -109,6 +109,7 @@ def write_rows(
     row_ids: Sequence[str] | None = None,
     row_keys: Sequence[int] | None = None,
     previous: Sequence[int] | None = None,
+    import_key: int | None = None,
 ) -> list[tuple[int, int]]:
     """Store the text of rows. Returns `(rev, row_key)` for each. Adds them to no version."""
     if not rows:
@@ -150,6 +151,7 @@ def write_rows(
                 "written_by": row.written_by,
                 "written_at": None if row.written_by is None else now,
                 "previous_rev": None if previous is None else previous[index],
+                "import_key": import_key,
                 "created_at": now,
             }
         )
@@ -258,11 +260,16 @@ def member_query() -> Select[*tuple[Any, ...]]:
         r.written_by,
         r.written_at,
         r.previous_rev,
+        r.import_key,
     ).join(r, r.rev == m.rev)
 
 
 def teacher(stored: TeacherRow) -> TeacherRecord:
     return TeacherRecord(**{name: getattr(stored, name) for name in TeacherRecord.__slots__})
+
+
+def teacher_of_key(session: Session, key: int | None) -> TeacherRecord | None:
+    return None if key is None else teacher(session.get_one(TeacherRow, key))
 
 
 def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:

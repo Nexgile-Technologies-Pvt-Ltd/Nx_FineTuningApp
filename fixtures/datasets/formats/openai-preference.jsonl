@@ -1,0 +1,1 @@
+{"input": {"messages": [{"role": "system", "content": "You answer questions about claims. This is made-up sample data."}, {"role": "user", "content": "Is a stolen bicycle insured?"}]}, "preferred_output": [{"role": "assistant", "content": "Yes, when it was locked."}], "non_preferred_output": [{"role": "assistant", "content": "Maybe."}]}

@@ -1,6 +1,6 @@
 /** The words for every state. One place, so that a state has the same name on each screen. */
 import { StatusLabel } from '@nexgile/ui';
-import type { Message, QuestionKind, Row, Run, Side, Version } from './api';
+import type { ExportFormat, FilePreview, Message, QuestionKind, Row, Run, Side, Version } from './api';
 
 export const SIDE: Record<Side, string> = {
   train: 'Training',
@@ -149,3 +149,32 @@ export const RUN_RESULT: Record<
   },
   support: { step: 'row', steps: 'rows', made: 'Rows with support' },
 };
+
+/** The formats that a record of a file can have. */
+export const SHAPE: Record<keyof FilePreview['shapes'] & string, string> = {
+  rows: 'Rows of this app',
+  chat: 'Chat (OpenAI)',
+  preference: 'Better and worse answer',
+  sharegpt: 'ShareGPT',
+  alpaca: 'Alpaca',
+  prompt: 'Prompt and completion',
+  table: 'Table of questions and answers',
+  columns: 'Table with your columns',
+};
+
+export const FORMATS: Record<ExportFormat, string> = {
+  chat: 'Chat, as OpenAI and most trainers read it (JSONL)',
+  preference: 'Better and worse answers (JSONL)',
+  alpaca: 'Alpaca (JSONL)',
+  sharegpt: 'ShareGPT (JSONL)',
+  csv: 'Table for a spreadsheet (CSV)',
+  rows: 'Everything the app knows (JSONL)',
+  parquet: 'Everything the app knows (Parquet)',
+};
+
+export const ROLE_NAMES = [
+  { value: 'user', label: 'The person who asks' },
+  { value: 'assistant', label: 'The model that answers' },
+  { value: 'system', label: 'The instruction for the model' },
+  { value: 'tool', label: 'The result of a tool' },
+] as const;

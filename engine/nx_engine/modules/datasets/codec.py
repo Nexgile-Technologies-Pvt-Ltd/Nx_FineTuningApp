@@ -17,6 +17,8 @@ def message_record(message: Message) -> dict[str, Any]:
         out["tool_calls"] = [[c.id, c.name, c.arguments] for c in message.tool_calls]
     if message.tool_call_id is not None:
         out["tool_call_id"] = message.tool_call_id
+    if not message.learn:
+        out["learn"] = False
     return out
 
 
@@ -43,6 +45,7 @@ def decode(text: str | None) -> tuple[Message, ...]:
                 ToolCall(id=c[0], name=c[1], arguments=c[2]) for c in m.get("tool_calls", ())
             ),
             tool_call_id=m.get("tool_call_id"),
+            learn=m.get("learn", True),
         )
         for m in json.loads(text)
     )

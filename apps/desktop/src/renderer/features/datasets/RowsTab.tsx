@@ -100,8 +100,8 @@ function AddRow(props: { versionId: string; onSaved: () => void; onCancel: () =>
           params: { path: { version_id: props.versionId } },
           body: {
             messages: [
-              { role: 'user', content: values.question.trim() },
-              { role: 'assistant', content: values.answer.trim() },
+              { role: 'user', content: values.question.trim(), learn: true },
+              { role: 'assistant', content: values.answer.trim(), learn: true },
             ],
             category: values.category.trim() || null,
             split: values.side,

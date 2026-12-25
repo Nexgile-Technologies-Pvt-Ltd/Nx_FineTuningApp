@@ -1,0 +1,24 @@
+[
+  {
+    "conversations": [
+      {
+        "from": "human",
+        "value": "What is the state of claim S-17?"
+      },
+      {
+        "from": "function_call",
+        "value": "{\"name\": \"claim_status\", \"arguments\": {\"claim_id\": \"S-17\"}}"
+      },
+      {
+        "from": "observation",
+        "value": "{\"state\": \"paid\"}"
+      },
+      {
+        "from": "gpt",
+        "value": "Claim S-17 is paid."
+      }
+    ],
+    "system": "This is made-up sample data.",
+    "tools": "[{\"name\": \"claim_status\", \"description\": \"Look up a claim\", \"parameters\": {\"type\": \"object\", \"properties\": {\"claim_id\": {\"type\": \"string\"}}, \"required\": [\"claim_id\"]}}]"
+  }
+]

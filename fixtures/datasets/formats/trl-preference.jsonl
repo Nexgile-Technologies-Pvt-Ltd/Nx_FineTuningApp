@@ -1,0 +1,2 @@
+{"prompt": [{"role": "user", "content": "Is a stolen bicycle insured?"}], "chosen": [{"role": "assistant", "content": "Yes, when it was locked."}], "rejected": [{"role": "assistant", "content": "Maybe."}]}
+{"chosen": [{"role": "user", "content": "Who pays the glass?"}, {"role": "assistant", "content": "The household policy does."}], "rejected": [{"role": "user", "content": "Who pays the glass?"}, {"role": "assistant", "content": "No idea."}]}

@@ -64,7 +64,7 @@ class ReviewState(StrEnum):
 
 
 class ExportFormat(StrEnum):
-    """`rows` is our own JSONL format and the only one that keeps every field."""
+    """`rows` is our own JSONL format. Only `rows` and `parquet` keep every field."""
 
     ROWS = "rows"
     PARQUET = "parquet"
@@ -162,6 +162,9 @@ class Message:
     name: str | None = None
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
+    # False for an answer that is only context: the model reads it and does not learn from
+    # it. OpenAI's files say this with `"weight": 0`.
+    learn: bool = True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
+from typing import Any
+
 import pytest
-from nx_engine.contracts.datasets import DatasetVersion
-from nx_engine.core import db
+from nx_engine.contracts.datasets import Datasets, DatasetVersion
+from nx_engine.core import db, jobs, registry
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.evaluation import FakeEvaluation
@@ -13,6 +16,7 @@ from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.fakes.sources import FakeSources
+from nx_engine.modules.datasets.imports import Import, ImportSettings, WrittenBy
 from nx_engine.modules.datasets.service import DatasetsService, LeftOut, RowFilter
 from nx_engine.modules.datasets.support import SupportSettings
 from sqlalchemy import Engine
@@ -50,6 +54,22 @@ class World:
             gates=lambda: self.gates,
         )
 
+    def store(self, data: bytes | str, name: str = "SAMPLE.jsonl") -> str:
+        """Keep a file as an upload does, and return its digest."""
+        content = data.encode("utf-8") if isinstance(data, str) else data
+        return self.service.imports.store(name, io.BytesIO(content)).digest
+
+    def read_file(
+        self, version_id: str, data: bytes | str, name: str = "SAMPLE.jsonl", **settings: Any
+    ) -> Import:
+        """Import a file for real, with a job in a process of its own."""
+        said = {"written_by": WrittenBy.PEOPLE, "licence": "Made up for a test"} | settings
+        started = self.service.imports.start(
+            version_id, self.store(data, name), name, ImportSettings(**said)
+        )
+        jobs.wait(started.job_id, 60)
+        return self.service.imports.get(started.id)
+
     def freeze(self, version_id: str) -> DatasetVersion:
         """Freeze a draft after its rows were checked with the rules alone.
 
@@ -67,4 +87,7 @@ class World:
 
 @pytest.fixture
 def world(workspace: db.Database) -> World:
-    return World(workspace)
+    world = World(workspace)
+    # A job hands its rows to the service that the app knows.
+    registry.current().provide(Datasets, world.service)
+    return world

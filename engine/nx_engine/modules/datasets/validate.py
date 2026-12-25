@@ -29,6 +29,11 @@ def problem(row: NewRow | DatasetRow) -> tuple[str, str] | None:
             )
         if not any(_is_answer(m) for m in row.messages):
             return ("The row has no answer to learn from.", "Add an answer from the assistant.")
+        if not any(_is_answer(m) and m.learn for m in row.messages):
+            return (
+                "The model would learn from none of its answers.",
+                "Every answer is there only as context (weight 0). Change that for one of them.",
+            )
         return None
     if not row.messages:
         return ("The row has no prompt.", "Add the question that both answers belong to.")

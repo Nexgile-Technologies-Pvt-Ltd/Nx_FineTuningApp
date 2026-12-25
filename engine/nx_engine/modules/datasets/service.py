@@ -6,8 +6,11 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
+import shutil
 import tempfile
 import threading
+import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
@@ -67,9 +70,12 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.comparisons import Comparisons
 from nx_engine.modules.datasets.digest import version_digest
-from nx_engine.modules.datasets.export import jsonl_lines
+from nx_engine.modules.datasets.export import FILE_KINDS, JSON_LINES, write
+from nx_engine.modules.datasets.imports import Imports, ImportSettings, StoredFile
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
+    ImportNoteRecord,
+    ImportRecord,
     MemberRecord,
     OverlapCheckRecord,
     PassageRow,
@@ -214,12 +220,14 @@ class DatasetsService:
         self.runs = Runs(self, llm)
         self.pairs = Pairs(self)
         self.support = Support(self)
+        self.imports = Imports(self)
         self.runs.register(RunKind.PAIRS, self.pairs)
         self.runs.register(RunKind.SUPPORT, self.support)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
         # Large drafts whose check was asked for and has not begun.
         self._checking: set[str] = set()
+        self._check_threads: list[threading.Thread] = []
         self._checking_lock = threading.Lock()
 
     @property
@@ -522,6 +530,14 @@ class DatasetsService:
                     next_step="Wait until it is done, or cancel it.",
                 )
             )
+        if self.imports.is_active(session, version.key):
+            found.append(
+                Blocker(
+                    code="datasets.import_active",
+                    detail="A file is still being read into this draft.",
+                    next_step="Wait until the import is done, or cancel it.",
+                )
+            )
         if waiting := self.support.waiting(session, version.key):
             rows = "1 row was" if waiting == 1 else f"{waiting:,} rows were"
             found.append(
@@ -728,6 +744,14 @@ class DatasetsService:
                     artifacts.release(_FILE_USE, f"{version_id} {format.value} {split.value}")
             version.state = _DELETED
             version.deleted_at = self.now()
+            # They hold pieces of the data.
+            session.execute(
+                delete(ImportNoteRecord).where(
+                    ImportNoteRecord.import_key.in_(
+                        select(ImportRecord.key).where(ImportRecord.version_key == version.key)
+                    )
+                )
+            )
             self.audit.record(
                 "datasets.version_deleted",
                 "dataset_version",
@@ -937,9 +961,15 @@ class DatasetsService:
         self.after_change(version_id)
         return total
 
-    def append(self, session: Session, version_key: int, rows: Sequence[NewRow]) -> None:
+    def append(
+        self,
+        session: Session,
+        version_key: int,
+        rows: Sequence[NewRow],
+        import_key: int | None = None,
+    ) -> None:
         """Add checked rows to a draft in the given session. Call `after_change` at the end."""
-        written = store.write_rows(session, rows, now=self.now())
+        written = store.write_rows(session, rows, now=self.now(), import_key=import_key)
         store.add_members(session, version_key, rows, written)
         store.touch(session, version_key)
 
@@ -961,21 +991,32 @@ class DatasetsService:
         """
         if self.get_version(version_id).row_count <= CHECK_AT_ONCE:
             self.after_change(version_id)
-            return
+        else:
+            self.check_in_background(version_id)
+
+    def check_in_background(self, version_id: str) -> None:
+        """`after_change` in a thread of its own. Several calls in a row need only one."""
         with self._checking_lock:
             waiting = version_id in self._checking
             self._checking.add(version_id)
         if not waiting:
-            threading.Thread(
+            thread = threading.Thread(
                 target=self._check_later, args=(version_id,), name="datasets-check", daemon=True
-            ).start()
+            )
+            self._check_threads = [t for t in self._check_threads if t.is_alive()] + [thread]
+            thread.start()
+
+    def wait_for_checks(self) -> None:
+        """Wait until the checks in the background are done. For tests."""
+        for thread in self._check_threads:
+            thread.join(60)
 
     def _check_later(self, version_id: str) -> None:
         with self._checking_lock:
             # An edit from now on starts another check, because this one may not see it.
             self._checking.discard(version_id)
         try:
-            self.overlaps.check(version_id)
+            self.after_change(version_id)
         except DatasetsError:
             pass  # The version was deleted in the meantime.
         except Exception:
@@ -1077,6 +1118,7 @@ class DatasetsService:
                 row_ids=[row.row_id],
                 row_keys=[found.row_key],
                 previous=[found.rev],
+                import_key=found.import_key,
             )
             session.execute(
                 update(MemberRecord)
@@ -1265,6 +1307,7 @@ class DatasetsService:
     ) -> DatasetExport:
         version = self.get_version(version_id)
         hidden = self.hidden_rows()
+        kind = FILE_KINDS.get(format, JSON_LINES)
         blind = 0
         files = []
         for split in Split if splits is None else splits:
@@ -1282,8 +1325,7 @@ class DatasetsService:
             if not version.rows_by_split.get(split, 0):
                 continue
             with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as file:
-                for line in jsonl_lines(shown(), format):
-                    file.write(line)
+                write(shown(), format, cast(BinaryIO, file))
                 if not count:
                     continue
                 size = file.tell()
@@ -1292,8 +1334,8 @@ class DatasetsService:
             files.append(
                 ExportFile(
                     split=split,
-                    name=f"{split.value}.jsonl",
-                    media_type="application/x-ndjson",
+                    name=f"{split.value}.{kind.ending}",
+                    media_type=kind.media_type,
                     digest=digest,
                     size=size,
                     row_count=count,
@@ -1331,9 +1373,89 @@ class DatasetsService:
                 "blind_rows_left_out": blind,
                 "synthetic_count": version.synthetic_count,
                 "teachers": [asdict(t) for t in version.teachers],
+                "kept_overlap_reasons": list(version.accepted_overlaps),
+                "sources": self._origins(version_id),
+                "note": "Before you train a model with this data, check the licence of each "
+                "source and the terms of each teacher. This is not legal advice.",
                 "created_at": version.created_at.isoformat(),
                 "frozen_at": None if version.frozen_at is None else version.frozen_at.isoformat(),
             },
+        )
+
+    def _origins(self, version_id: str) -> list[dict[str, Any]]:
+        """Where the rows come from: imported files with what allows their use, and documents."""
+        m, r, i = MemberRecord, RowRecord, ImportRecord
+        with self.reading() as session:
+            key = self.find(session, version_id)[0].key
+            mine = (m.version_key == key, m.left_out.is_(None))
+            files = session.execute(
+                select(i.file_name, i.file_digest, i.settings, func.count())
+                .join(r, r.import_key == i.key)
+                .join(m, m.rev == r.rev)
+                .where(*mine)
+                .group_by(i.key, i.file_name, i.file_digest, i.settings)
+                .order_by(i.key)
+            ).all()
+            documents = session.execute(
+                select(
+                    PassageRow.document_name,
+                    PassageRow.document_version,
+                    PassageRow.document_digest,
+                    func.count(m.rev.distinct()),
+                )
+                .join(RowPassage, RowPassage.passage_key == PassageRow.key)
+                .join(m, m.rev == RowPassage.rev)
+                .where(*mine)
+                .group_by(
+                    PassageRow.document_id,
+                    PassageRow.document_name,
+                    PassageRow.document_version,
+                    PassageRow.document_digest,
+                )
+                .order_by(PassageRow.document_name)
+            ).all()
+        out: list[dict[str, Any]] = []
+        for name, digest, settings, count in files:
+            said = ImportSettings.model_validate_json(settings)
+            out.append(
+                {
+                    "kind": "file",
+                    "name": name,
+                    "digest": digest,
+                    "rows": count,
+                    "licence": said.licence,
+                    "written_by": None if said.written_by is None else said.written_by.value,
+                    "model_id": said.model_id,
+                }
+            )
+        out += [
+            {"kind": "document", "name": name, "version": version, "digest": digest, "rows": count}
+            for name, version, digest, count in documents
+        ]
+        return out
+
+    def package(self, version_id: str, format: ExportFormat) -> StoredFile:
+        """One ZIP file with every part of the split and the description of the dataset."""
+        export = self.export(version_id, format)
+        version = self.get_version(version_id)
+        with tempfile.TemporaryFile() as file:
+            with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as pack:
+                for part in export.files:
+                    with (
+                        artifacts.open(part.digest) as source,
+                        pack.open(part.name, "w", force_zip64=True) as target,
+                    ):
+                        shutil.copyfileobj(source, target, 1024 * 1024)
+                description = dict(export.description) | {
+                    "files": [asdict(f) for f in export.files]
+                }
+                pack.writestr("dataset.json", json.dumps(description, ensure_ascii=False, indent=2))
+            size = file.tell()
+            file.seek(0)
+            digest = artifacts.put(cast(BinaryIO, file), _FILE_KIND, size=size)
+        words = re.sub(r"[^\w]+", "-", version.dataset_name).strip("-")[:80] or "dataset"
+        return StoredFile(
+            digest=digest, name=f"{words}-v{version.number}-{format.value}.zip", size=size
         )
 
     def open_export(self, digest: str) -> BinaryIO:
