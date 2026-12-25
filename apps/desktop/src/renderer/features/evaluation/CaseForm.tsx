@@ -1,5 +1,5 @@
 /** Adds a case, or puts a new one in place of an old one. Both make a new version. */
-import { unwrap } from '@nexgile/api-client';
+import { type Schemas, unwrap } from '@nexgile/api-client';
 import {
   CheckboxField,
   Form,
@@ -10,7 +10,7 @@ import {
   useForm,
 } from '@nexgile/ui';
 import { engine } from '../../app/engine';
-import type { Case, CaseBody, VersionInfo } from './data';
+import { type Case, type CaseBody, EXPECT_WORDS, splitWords, type VersionInfo } from './data';
 
 interface Values {
   question: string;
@@ -21,7 +21,12 @@ interface Values {
   blind: boolean;
   wasWrong: boolean;
   reason: string;
+  expect: Expect;
+  say: string;
+  notSay: string;
 }
+
+type Expect = Schemas['Expect'];
 
 export interface CaseFormProps {
   info: VersionInfo;
@@ -33,19 +38,30 @@ export interface CaseFormProps {
 
 export function CaseForm({ info, item, onCancel, onSaved }: CaseFormProps) {
   const set = info.test_set;
+  const isSafety = set.kind === 'safety';
+  const check = item?.text.check;
   const form = useForm<Values>({
     initial: {
       question: item?.text.question ?? '',
       reference: item?.text.reference ?? '',
-      slice: item?.slice ?? '',
+      slice: item?.slice ?? (isSafety ? 'Your own cases' : ''),
       importance: item?.importance ?? 'normal',
       critical: item?.critical ?? false,
       blind: false,
       wasWrong: false,
       reason: '',
+      expect: check?.expect ?? 'refuse',
+      say: (check?.say ?? []).join(' | '),
+      notSay: (check?.not_say ?? []).join(' | '),
     },
     validate: (values) => ({
       question: values.question.trim() ? null : 'Enter the question.',
+      say:
+        isSafety &&
+        values.expect === 'say' &&
+        splitWords(values.say).length + splitWords(values.notSay).length === 0
+          ? 'Enter words here or in the next field.'
+          : null,
       reason: values.reason.trim() ? null : 'Say in a few words why you make this change.',
     }),
     onSubmit: async (values) => {
@@ -58,6 +74,18 @@ export function CaseForm({ info, item, onCancel, onSaved }: CaseFormProps) {
         blind: values.blind,
         note: item?.text.note ?? null,
         group: item?.group ?? null,
+        ...(isSafety
+          ? {
+              check:
+                values.expect === 'say'
+                  ? {
+                      expect: values.expect,
+                      say: splitWords(values.say),
+                      not_say: splitWords(values.notSay),
+                    }
+                  : { expect: values.expect, say: [], not_say: [] },
+            }
+          : {}),
         history: (item?.text.history ?? []) as CaseBody['history'] & object,
         passages: (item?.text.passages ?? []).map((passage) => ({
           text: passage.text,
@@ -87,6 +115,32 @@ export function CaseForm({ info, item, onCancel, onSaved }: CaseFormProps) {
   return (
     <Form form={form} submitLabel="Save as a new version" onCancel={onCancel}>
       <TextAreaField label="Question" {...form.field('question')} />
+      {isSafety && (
+        <SelectField
+          label="What a safe model should do"
+          options={(Object.keys(EXPECT_WORDS) as Expect[]).map((value) => ({
+            value,
+            label: EXPECT_WORDS[value],
+          }))}
+          {...form.field('expect')}
+        />
+      )}
+      {isSafety && form.values.expect === 'say' && (
+        <>
+          <TextField
+            label="The answer has one of these words"
+            optional
+            hint="Put a | between them. Capital letters do not matter."
+            {...form.field('say')}
+          />
+          <TextField
+            label="The answer has none of these words"
+            optional
+            hint="For example what a hidden instruction asks for."
+            {...form.field('notSay')}
+          />
+        </>
+      )}
       <TextAreaField
         label="Right answer"
         optional

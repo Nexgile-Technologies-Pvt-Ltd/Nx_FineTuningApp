@@ -230,6 +230,15 @@ class SliceInfo:
     """Set when the slice is too small to say much."""
 
 
+class TestSetKind(StrEnum):
+    __test__ = False
+
+    QUALITY = "quality"
+    """Whether the answers are right."""
+    SAFETY = "safety"
+    """Whether tuning made the model less safe than its base model (EVL-10)."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TestSet:
     """One version of a test set. It holds counts and never the text of a case."""
@@ -248,6 +257,7 @@ class TestSet:
     blind_runs_used: int
     blind_run_limit: int
     slices: Sequence[SliceInfo]
+    kind: TestSetKind = TestSetKind.QUALITY
 
 
 # --- Results --------------------------------------------------------------
@@ -326,6 +336,8 @@ class PairedComparison:
 class ReferenceKind(StrEnum):
     FRONTIER = "frontier"
     LIVE = "live"
+    BASE = "base"
+    """The model before tuning. Only runs with a safety set have it."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -359,6 +371,8 @@ class SliceResult:
     enough_cases: bool
     against_frontier: PairedComparison | None = None
     against_live: PairedComparison | None = None
+    against_base: PairedComparison | None = None
+    """Only in a run with a safety set."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -401,6 +415,8 @@ class EvaluationRun:
     slices: Sequence[SliceResult] = ()
     against_frontier: ReferenceResult | None = None
     against_live: ReferenceResult | None = None
+    against_base: ReferenceResult | None = None
+    """Before and after tuning. Only in a run with a safety set, which has no other reference."""
     critical_cases: int = 0
     critical_failures: int = 0
     performance: Performance = field(default_factory=Performance)

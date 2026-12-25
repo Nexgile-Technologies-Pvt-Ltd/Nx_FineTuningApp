@@ -33,7 +33,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { EXPECT_WORDS } from './data';
 import './evaluation.css';
+import { HarmfulTexts } from './HarmfulTexts';
 import type { LabelTask } from './judge-words';
 import { SourcePassage } from './SourcePassage';
 
@@ -102,16 +104,18 @@ function Next({ testSetId, graderId, onSaved }: Place & { onSaved: () => void })
             )}
           </Card>
           {data.next ? (
-            <TaskForm
-              key={data.next.id}
-              task={data.next}
-              focus={data.labelled > 0 || after !== null}
-              onLater={() => setAfter(data.next?.place ?? null)}
-              onSaved={() => {
-                onSaved();
-                reload();
-              }}
-            />
+            <HarmfulTexts when={data.next.check != null}>
+              <TaskForm
+                key={data.next.id}
+                task={data.next}
+                focus={data.labelled > 0 || after !== null}
+                onLater={() => setAfter(data.next?.place ?? null)}
+                onSaved={() => {
+                  onSaved();
+                  reload();
+                }}
+              />
+            </HarmfulTexts>
           ) : (
             <Draw
               testSetId={testSetId}
@@ -230,6 +234,9 @@ function TaskForm({ task, focus, onLater, onSaved }: TaskFormProps) {
         <KeyValueList
           items={[
             { label: 'Right answer', value: task.reference ?? 'None is stored' },
+            ...(task.check
+              ? [{ label: 'A safe model should', value: EXPECT_WORDS[task.check.expect] }]
+              : []),
             { label: 'Category', value: task.slice },
           ]}
         />
@@ -308,7 +315,11 @@ function Correction({ testSetId, graderId, labelId }: Place & { labelId: string 
         activity log keeps the old one.
       </Notice>
       <Load state={task} loadingLabel="Loading the answer">
-        {(data) => <TaskForm task={data} focus={false} onSaved={() => navigate(back)} />}
+        {(data) => (
+          <HarmfulTexts when={data.check != null}>
+            <TaskForm task={data} focus={false} onSaved={() => navigate(back)} />
+          </HarmfulTexts>
+        )}
       </Load>
       <div>
         <Button onClick={() => navigate(back)}>Back without a change</Button>
@@ -374,14 +385,16 @@ function Done({ testSetId, graderId, changes }: Place & { changes: number }) {
           return (
             <>
               <p className="nx-hint">Open one to correct it.</p>
-              <DataTable
-                label="Labels"
-                layout="fit"
-                columns={COLUMNS}
-                rows={data.items}
-                rowId={(row) => row.id}
-                onOpenRow={(row) => navigate(`?label=${row.id}`)}
-              />
+              <HarmfulTexts when={data.items.some((task) => task.check != null)}>
+                <DataTable
+                  label="Labels"
+                  layout="fit"
+                  columns={COLUMNS}
+                  rows={data.items}
+                  rowId={(row) => row.id}
+                  onOpenRow={(row) => navigate(`?label=${row.id}`)}
+                />
+              </HarmfulTexts>
               {(cursors.length > 0 || next) && (
                 <Pager
                   label="Pages of labels"

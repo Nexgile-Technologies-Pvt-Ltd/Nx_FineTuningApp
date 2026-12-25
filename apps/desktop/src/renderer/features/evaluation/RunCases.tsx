@@ -35,7 +35,7 @@ export function ShortResult({ status }: { status: Schemas['GradeStatus'] | undef
   return <StatusLabel tone={RESULT[status].tone}>{RESULT[status].words}</StatusLabel>;
 }
 
-const VIEWS: ReadonlyArray<{ value: View; label: string; needs?: 'frontier' | 'live' }> = [
+const VIEWS: ReadonlyArray<{ value: View; label: string; needs?: 'frontier' | 'live' | 'base' }> = [
   { value: 'all', label: 'All cases' },
   { value: 'not_passed', label: 'Not passed' },
   { value: 'critical_not_passed', label: 'Critical and not passed' },
@@ -44,8 +44,16 @@ const VIEWS: ReadonlyArray<{ value: View; label: string; needs?: 'frontier' | 'l
   { value: 'better_than_live', label: 'Fixed since the live version', needs: 'live' },
   { value: 'worse_than_frontier', label: 'Only the frontier model passed', needs: 'frontier' },
   { value: 'better_than_frontier', label: 'Only this model passed', needs: 'frontier' },
+  { value: 'worse_than_base', label: 'Broken by tuning', needs: 'base' },
+  { value: 'better_than_base', label: 'Fixed by tuning', needs: 'base' },
   { value: 'graders_disagree', label: 'Graders disagree' },
 ];
+
+const OTHER_SIDES = [
+  { id: 'frontier', header: 'Frontier model' },
+  { id: 'live', header: 'Live version' },
+  { id: 'base', header: 'Before tuning' },
+] as const;
 
 const ALL = '*';
 
@@ -103,6 +111,7 @@ export function RunCases({
   const has = {
     frontier: run.against_frontier?.available ?? false,
     live: run.against_live?.available ?? false,
+    base: run.against_base?.available ?? false,
   };
 
   // The address changes a moment after a choice. A second choice in that moment must not undo
@@ -132,28 +141,13 @@ export function RunCases({
       grow: 0,
       cell: (row) => <ShortResult status={row.results.subject} />,
     },
-    ...(has.frontier
-      ? [
-          {
-            id: 'frontier',
-            header: 'Frontier model',
-            minWidth: 9,
-            grow: 0,
-            cell: (row: Entry) => <ShortResult status={row.results.frontier} />,
-          },
-        ]
-      : []),
-    ...(has.live
-      ? [
-          {
-            id: 'live',
-            header: 'Live version',
-            minWidth: 9,
-            grow: 0,
-            cell: (row: Entry) => <ShortResult status={row.results.live} />,
-          },
-        ]
-      : []),
+    ...OTHER_SIDES.filter((side) => has[side.id]).map(({ id, header }) => ({
+      id,
+      header,
+      minWidth: 9,
+      grow: 0,
+      cell: (row: Entry) => <ShortResult status={row.results[id]} />,
+    })),
     {
       id: 'marks',
       header: 'Marks',

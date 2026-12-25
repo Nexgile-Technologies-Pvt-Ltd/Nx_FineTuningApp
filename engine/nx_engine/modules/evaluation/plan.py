@@ -21,6 +21,7 @@ from nx_engine.contracts.evaluation import (
     Subject,
     SubjectKind,
     SubjectNotUsableError,
+    TestSetKind,
 )
 from nx_engine.contracts.registry import Health, Registry, Version, VersionNotFoundError
 
@@ -32,11 +33,13 @@ class SideName(StrEnum):
     SUBJECT = "subject"
     FRONTIER = "frontier"
     LIVE = "live"
+    BASE = "base"
 
 
 REFERENCES = {
     ReferenceKind.FRONTIER: SideName.FRONTIER,
     ReferenceKind.LIVE: SideName.LIVE,
+    ReferenceKind.BASE: SideName.BASE,
 }
 
 
@@ -101,9 +104,18 @@ class Planner:
         prompt: str | None,
         settings: LineSettings,
         providers: Collection[str],
+        kind: TestSetKind = TestSetKind.QUALITY,
     ) -> tuple[Subject, Plan]:
         """`prompt` is the test set's own. Raises SubjectNotUsableError."""
         subject, tested = self._subject(run_id, line_id, subject, prompt, providers)
+        if kind is TestSetKind.SAFETY:
+            # The question is what tuning did, so only the model before it counts.
+            base = self._base(subject, tested)
+            if isinstance(base, str):
+                return subject, Plan(
+                    project_id=project_id, sides=(tested,), missing={SideName.BASE: base}
+                )
+            return subject, Plan(project_id=project_id, sides=(tested, base))
         sides, missing = [tested], {}
         for name, found in (
             (SideName.FRONTIER, self._frontier(settings, prompt, subject.settings)),
@@ -119,6 +131,24 @@ class Planner:
             else:
                 sides.append(found)
         return subject, Plan(project_id=project_id, sides=tuple(sides), missing=missing)
+
+    def _base(self, subject: Subject, tested: Side) -> Side | str:
+        if subject.kind is not SubjectKind.VERSION:
+            return "This is not a tuned model, so there is no model before tuning."
+        base = self._registry.get(tested.model_id).base
+        try:
+            entry = self._catalogue.get_model(base.model_id)
+        except UnknownModelError:
+            return f"The base model “{base.name}” is not in the catalogue any more."
+        return make_side(
+            SideName.BASE,
+            entry.name,
+            entry.id,
+            tested.settings,
+            is_version=entry.kind is ModelKind.TUNED,
+            hosted=entry.kind is ModelKind.HOSTED,
+            prompt=tested.prompt,
+        )
 
     def _subject(
         self,

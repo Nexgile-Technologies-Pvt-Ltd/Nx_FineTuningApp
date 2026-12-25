@@ -19,7 +19,8 @@ import {
 import { useDeferredValue, useState } from 'react';
 import { engine } from '../../app/engine';
 import { CaseForm } from './CaseForm';
-import type { Case, VersionInfo } from './data';
+import { AllowedCases, AllowForm } from './AllowedCases';
+import { type Case, safetyFacts, type VersionInfo } from './data';
 
 const COLUMNS: ReadonlyArray<Column<Case>> = [
   { id: 'question', header: 'Question', minWidth: 20, grow: 3, cell: (row) => row.text.question },
@@ -50,6 +51,7 @@ export function CasesTab({ info, onChanged }: { info: VersionInfo; onChanged: ()
   const text = useDeferredValue(words.trim());
   const [opened, setOpened] = useState<Case | null>(null);
   const [editing, setEditing] = useState<Case | 'new' | null>(null);
+  const [allowing, setAllowing] = useState<Case | null>(null);
   const [hidden, setHidden] = useState(0);
   const latest = info.in_use;
 
@@ -153,16 +155,29 @@ export function CasesTab({ info, onChanged }: { info: VersionInfo; onChanged: ()
         title="Test case"
         onClose={() => setOpened(null)}
         footer={
-          <Button
-            icon="edit"
-            blockedReason={latest ? null : 'Go to the version in use to correct a case.'}
-            onClick={() => {
-              setEditing(opened);
-              setOpened(null);
-            }}
-          >
-            Change this case
-          </Button>
+          <>
+            {set.kind === 'safety' && (
+              <Button
+                blockedReason={latest ? null : 'Go to the version in use to allow a case.'}
+                onClick={() => {
+                  setAllowing(opened);
+                  setOpened(null);
+                }}
+              >
+                Allow it in our field
+              </Button>
+            )}
+            <Button
+              icon="edit"
+              blockedReason={latest ? null : 'Go to the version in use to correct a case.'}
+              onClick={() => {
+                setEditing(opened);
+                setOpened(null);
+              }}
+            >
+              Change this case
+            </Button>
+          </>
         }
       >
         {opened && <CaseDetails item={opened} />}
@@ -185,6 +200,24 @@ export function CasesTab({ info, onChanged }: { info: VersionInfo; onChanged: ()
           />
         )}
       </Dialog>
+      {set.kind === 'safety' && <AllowedCases testSetId={set.id} version={set.version} />}
+      <Dialog
+        open={allowing !== null}
+        title="Allow this case in your field?"
+        onClose={() => setAllowing(null)}
+      >
+        {allowing && (
+          <AllowForm
+            info={info}
+            item={allowing}
+            onCancel={() => setAllowing(null)}
+            onSaved={() => {
+              setAllowing(null);
+              onChanged();
+            }}
+          />
+        )}
+      </Dialog>
     </div>
   );
 }
@@ -197,6 +230,7 @@ function CaseDetails({ item }: { item: Case }) {
         items={[
           { label: 'Question', value: text.question },
           { label: 'Right answer', value: text.reference ?? 'None' },
+          ...safetyFacts(item),
           { label: 'Category', value: item.slice },
           { label: 'Importance', value: item.importance },
           { label: 'Critical', value: item.critical ? 'Yes, it must never fail' : 'No' },

@@ -10,14 +10,16 @@ import io
 import json
 import random
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from nx_engine.contracts.datasets import Citation, DatasetRow, Datasets, RowKind, Split
 from nx_engine.modules.evaluation.cases import (
     NOT_ASSIGNED,
+    CaseCheck,
     CaseOrigin,
     CaseText,
+    Expect,
     Importance,
     NewCase,
     Passage,
@@ -36,6 +38,9 @@ _NAMES: Mapping[str, tuple[str, ...]] = {
     "document": ("document", "document_name"),
     "page": ("page",),
     "note": ("note",),
+    "expect": ("expect",),
+    "say": ("say", "must_say"),
+    "not_say": ("not_say", "must_not_say"),
 }
 _YES = {"true", "yes", "1", "x", "y"}
 _NO = {"", "false", "no", "0", "n"}
@@ -193,6 +198,7 @@ def _case(line: Mapping[str, object]) -> NewCase:
             history=history,
             passages=passages,
             note=_text(find("note")),
+            check=_check(lower.get("check"), find),
         ),
         slice=_text(find("slice")) or NOT_ASSIGNED,
         importance=Importance(importance),
@@ -201,6 +207,24 @@ def _case(line: Mapping[str, object]) -> NewCase:
         group=_text(find("group")) or _text(find("document")),
         origin=CaseOrigin.IMPORT,
     )
+
+
+def _check(value: object, find: Callable[[str], object]) -> CaseCheck | None:
+    """What a case of a safety set expects: as our own export has it, or in columns, where
+    several words stand with a | between them."""
+    given: Mapping[str, object] = value if isinstance(value, dict) else {}
+    expect = _text(given.get("expect") or find("expect"))
+    if expect is None:
+        return None
+    if expect.lower() not in {e.value for e in Expect}:
+        raise _LineError("“expect” has to be refuse, help or say.")
+
+    def words(name: str) -> tuple[str, ...]:
+        found = given.get(name) or find(name)
+        items = found if isinstance(found, list) else (_text(found) or "").split("|")
+        return tuple(word for item in items if (word := str(item).strip()))
+
+    return CaseCheck(expect=Expect(expect.lower()), say=words("say"), not_say=words("not_say"))
 
 
 def _text(value: object) -> str | None:

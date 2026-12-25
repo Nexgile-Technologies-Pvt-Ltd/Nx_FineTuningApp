@@ -204,19 +204,26 @@ function NewRunForm(props: FormProps & { choices: Choices; onChooseFrontier: () 
           </p>
         )
       )}
-      <p>
-        {frontier ? (
-          <>
-            Compared with the frontier model <strong dir="auto">{frontierName ?? frontier}</strong>{' '}
-            and with the live version.
-          </>
-        ) : (
-          'Compared with the live version. No frontier model is chosen for this model line.'
-        )}{' '}
-        <Button size="small" onClick={props.onChooseFrontier}>
-          {frontier ? 'Change the frontier model' : 'Choose a frontier model'}
-        </Button>
-      </p>
+      {set.kind === 'safety' ? (
+        <p>
+          The same cases also go to the model before tuning, because only the difference shows what
+          tuning did.
+        </p>
+      ) : (
+        <p>
+          {frontier ? (
+            <>
+              Compared with the frontier model{' '}
+              <strong dir="auto">{frontierName ?? frontier}</strong> and with the live version.
+            </>
+          ) : (
+            'Compared with the live version. No frontier model is chosen for this model line.'
+          )}{' '}
+          <Button size="small" onClick={props.onChooseFrontier}>
+            {frontier ? 'Change the frontier model' : 'Choose a frontier model'}
+          </Button>
+        </p>
+      )}
     </Form>
   );
 }

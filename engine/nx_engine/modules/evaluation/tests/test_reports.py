@@ -78,6 +78,8 @@ def test_every_filter_shows_its_cases(world: World) -> None:
         CaseView.WORSE_THAN_FRONTIER: [1, 2, 9],
         CaseView.BETTER_THAN_LIVE: [5],
         CaseView.WORSE_THAN_LIVE: [2, 3, 9],
+        CaseView.BETTER_THAN_BASE: [],
+        CaseView.WORSE_THAN_BASE: [],
         CaseView.GRADERS_DISAGREE: [],
     }
     assert numbers(cases(world, run, CaseView.NOT_PASSED, slice="Travel")) == [1, 3, 9]

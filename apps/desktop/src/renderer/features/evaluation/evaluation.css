@@ -102,7 +102,11 @@
   border-block-start: 1px solid var(--nx-line);
 }
 
-/* The focus comes here after each label, and the ring would go around half the screen. */
+.ev-address {
+  overflow-wrap: anywhere;
+}
+
+/* The focus comes here after each label or warning, and the ring would go around half the screen. */
 .ev-task:focus {
   outline: none;
 }

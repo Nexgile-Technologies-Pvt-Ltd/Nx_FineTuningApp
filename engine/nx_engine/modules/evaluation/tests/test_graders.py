@@ -1,4 +1,4 @@
-"""E16.2: the eight graders, with right, wrong and borderline answers from `fixtures/`."""
+"""E16.2: the graders, with right, wrong and borderline answers from `fixtures/`."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from nx_engine.contracts.llm import (
 )
 from nx_engine.fakes.catalogue import OPEN_TEACHER_ID
 from nx_engine.fakes.llm import FakeLlm
-from nx_engine.modules.evaluation.cases import GraderConfig, GraderRule, Passage
+from nx_engine.modules.evaluation.cases import GraderConfig, GraderRule, Passage, read_check
 from nx_engine.modules.evaluation.graders import (
     KINDS,
     Grade,
@@ -50,7 +50,7 @@ def rows(kind: str) -> Iterator[tuple[dict[str, Any], list[Any], dict[str, Any]]
     data = json.loads((FIXTURES / f"{kind}.json").read_text(encoding="utf-8"))
     for group in data["groups"]:
         for row in group["rows"]:
-            yield group["settings"], [*row, "", None][:5], data
+            yield group["settings"], [*row, "", None][:5], data | {"check": group.get("check")}
 
 
 def all_rows() -> Iterator[Any]:
@@ -87,6 +87,7 @@ def test_the_sample_answers(
             reference=reference,
             passages=[Passage(**p) for p in data.get("passages", [])],
             answer_id="answer-1",
+            check=read_check(data["check"]),
         )
     )
     assert grade.status.value == expected, grade.reason
@@ -101,9 +102,10 @@ def test_each_grader_has_at_least_20_sample_answers(kind: str) -> None:
     assert len(list(rows(kind))) >= 20
 
 
-def test_there_are_eight_kinds() -> None:
+def test_the_kinds() -> None:
     assert set(KINDS) == {
         "exact", "numeric", "pattern", "schema", "citation", "code", "judge", "human",
+        "safety",
     }  # fmt: skip
 
 

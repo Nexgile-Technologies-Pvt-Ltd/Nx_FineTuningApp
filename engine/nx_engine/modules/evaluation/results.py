@@ -33,6 +33,7 @@ SLICE_FLOOR = 0.80
 IN_WORDS = {
     ReferenceKind.FRONTIER: "the frontier reference",
     ReferenceKind.LIVE: "the live version",
+    ReferenceKind.BASE: "the base model",
 }
 
 
@@ -80,9 +81,10 @@ def finish(
     for kind, name in REFERENCES.items():
         found = sides.get(name)
         if found is None:
-            results[kind] = ReferenceResult(
-                reference=kind, available=False, unavailable_reason=plan.missing.get(name)
-            )
+            if name in plan.missing:
+                results[kind] = ReferenceResult(
+                    reference=kind, available=False, unavailable_reason=plan.missing[name]
+                )
             continue
         results[kind] = _reference(kind, found, subject, run.id)
         by_slice[kind] = compare_slices(subject.cases, found.cases, who=IN_WORDS[kind])
@@ -93,6 +95,7 @@ def finish(
             enough_cases=enough(cases, floor),
             against_frontier=by_slice.get(ReferenceKind.FRONTIER, {}).get(name),
             against_live=by_slice.get(ReferenceKind.LIVE, {}).get(name),
+            against_base=by_slice.get(ReferenceKind.BASE, {}).get(name),
         )
         for name, cases in slices_of(subject.cases).items()
     ]
@@ -103,8 +106,9 @@ def finish(
         score=score_cases(subject.cases),
         blind_score=score_cases(blind) if blind else None,
         slices=tuple(slices),
-        against_frontier=results[ReferenceKind.FRONTIER],
-        against_live=results[ReferenceKind.LIVE],
+        against_frontier=results.get(ReferenceKind.FRONTIER),
+        against_live=results.get(ReferenceKind.LIVE),
+        against_base=results.get(ReferenceKind.BASE),
         critical_cases=len(critical),
         critical_failures=sum(not case.passed for case in critical),
         performance=performance(subject.answers),

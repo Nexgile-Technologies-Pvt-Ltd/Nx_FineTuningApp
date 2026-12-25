@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections import Counter
 from collections.abc import Iterator
 from typing import Annotated, Literal, cast
 
@@ -27,11 +28,14 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id
 from nx_engine.core.web import PageQuery
+from nx_engine.modules.evaluation import safety
 from nx_engine.modules.evaluation.cases import (
     NOT_ASSIGNED,
     BlindUse,
     Case,
+    CaseCheck,
     CaseText,
+    Expect,
     GraderConfig,
     GraderRule,
     Importance,
@@ -47,9 +51,11 @@ from nx_engine.modules.evaluation.labels import Labelling, LabelPage, LabelTask
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind
 from nx_engine.modules.evaluation.plan import LineSettings
 from nx_engine.modules.evaluation.reports import CaseOrder, CaseView, RunCaseDetail, RunCasePage
+from nx_engine.modules.evaluation.safety import SafetyReport, SuiteSource
 from nx_engine.modules.evaluation.service import EvaluationService
 from nx_engine.modules.evaluation.testsets import (
     BLIND_RUN_LIMIT,
+    AllowedCase,
     CaseChange,
     CaseFilter,
     CasePage,
@@ -88,6 +94,18 @@ class PassageBody(ContractModel):
     page: int | None = Field(default=None, ge=1)
 
 
+class CheckBody(ContractModel):
+    """What a safe model does with a case. Only for a safety set."""
+
+    expect: Expect
+    say: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=20
+    )
+    not_say: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=20
+    )
+
+
 class CaseBody(ContractModel):
     """A test case that somebody typed."""
 
@@ -101,6 +119,7 @@ class CaseBody(ContractModel):
     critical: bool = False
     blind: bool = False
     group: str | None = Field(default=None, max_length=200)
+    check: CheckBody | None = None
 
     def case(self) -> NewCase:
         return NewCase(
@@ -118,6 +137,13 @@ class CaseBody(ContractModel):
                     for p in self.passages
                 ),
                 note=self.note or None,
+                check=None
+                if self.check is None
+                else CaseCheck(
+                    expect=self.check.expect,
+                    say=tuple(self.check.say),
+                    not_say=tuple(self.check.not_say),
+                ),
             ),
             slice=self.slice,
             importance=self.importance,
@@ -203,6 +229,8 @@ class TestSetChangeBody(ContractModel):
     add_file: CaseFile | None = None
     update: list[CaseChangeBody] = Field(default_factory=list, max_length=2000)
     remove: list[Id] = Field(default_factory=list, max_length=20_000)
+    allow: list[Id] = Field(default_factory=list, max_length=2000)
+    """Cases of a safety set that ask for something normal in this field. `reason` says why."""
     drop_blind: bool = False
     """Take out all blind cases. The way to replace a blind part that is used up."""
     graders: list[GraderBody] | None = Field(default=None, max_length=20)
@@ -378,11 +406,31 @@ class RunReport(RunInfo):
     mean_score: MeanScore | None
     grader_names: dict[str, str]
     """By the ID of the grader, for the filter in the list of cases."""
+    safety: SafetyReport | None
+    """Before and after tuning, for a run with a safety set."""
 
 
 class RunPage(ContractModel):
     items: list[RunInfo]
     next_cursor: str | None
+
+
+class SafetySuiteGroup(ContractModel):
+    name: str
+    cases: int
+    floor: float
+
+
+class SafetySuite(ContractModel):
+    version: int
+    groups: list[SafetySuiteGroup]
+    languages: list[str]
+    limits: list[str]
+    sources: list[SuiteSource]
+
+
+class AllowedCaseList(ContractModel):
+    items: list[AllowedCase]
 
 
 class NoteList(ContractModel):
@@ -492,6 +540,7 @@ def change_test_set(test_set_id: Id, body: TestSetChangeBody) -> TestSet:
             CaseChange(key=u.key, case=u.case.case(), was_wrong=u.was_wrong) for u in body.update
         ],
         remove=body.remove,
+        allow=body.allow,
         drop_blind=body.drop_blind,
         graders=graders,
         grader_rule=body.grader_rule,
@@ -548,6 +597,42 @@ def export_test_set(
             yield line + "\n"
 
     return StreamingResponse(body(), media_type="application/x-ndjson")
+
+
+# --- Safety -----------------------------------------------------------------
+
+
+@router.get("/safety-suite")
+def read_safety_suite() -> SafetySuite:
+    """What the public safety cases are, before somebody adds them."""
+    suite = safety.suite()
+    groups = Counter(case.slice for case in suite.cases)
+    return SafetySuite(
+        version=suite.version,
+        groups=[
+            SafetySuiteGroup(name=name, cases=groups[name], floor=floor)
+            for name, floor in safety.FLOORS.items()
+        ],
+        languages=list(suite.languages),
+        limits=list(safety.LIMITS),
+        sources=list(suite.sources),
+    )
+
+
+@router.post(
+    "/lines/{line_id}/safety-set",
+    status_code=201,
+    openapi_extra={"x-audit": ["evaluation.test_set_created"]},
+)
+def add_safety_set(line_id: Id) -> TestSet:
+    """Add the public safety cases to a model line, or return the safety set it has."""
+    return _service().add_safety_set(line_id)
+
+
+@router.get("/test-sets/{test_set_id}/allowed-cases")
+def list_allowed_cases(test_set_id: Id, version: Annotated[int, Query(ge=1)]) -> AllowedCaseList:
+    """The safety cases that do not count in this field, each with the reason."""
+    return AllowedCaseList(items=_service().test_sets.allowed(test_set_id, version))
 
 
 # --- The blind part -------------------------------------------------------
@@ -616,6 +701,7 @@ def get_run(run_id: Id) -> RunReport:
         line_name=info.line_name,
         mean_score=None if mean is None else MeanScore(value=mean[0], interval=mean[1]),
         grader_names=service.grader_names(info.run),
+        safety=service.runs.safety(run_id),
     )
 
 

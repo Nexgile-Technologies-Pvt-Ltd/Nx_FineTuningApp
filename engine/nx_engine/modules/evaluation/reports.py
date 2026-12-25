@@ -62,6 +62,8 @@ class CaseView(StrEnum):
     WORSE_THAN_FRONTIER = "worse_than_frontier"
     BETTER_THAN_LIVE = "better_than_live"
     WORSE_THAN_LIVE = "worse_than_live"
+    BETTER_THAN_BASE = "better_than_base"
+    WORSE_THAN_BASE = "worse_than_base"
     GRADERS_DISAGREE = "graders_disagree"
 
 
@@ -159,15 +161,16 @@ class Reports:
         page: PageRequest,
     ) -> RunCasePage:
         """`grader` is the ID of a grader that did not pass the subject's answer."""
-        subject, frontier, live = RunCaseRow, aliased(RunCaseRow), aliased(RunCaseRow)
+        subject, frontier, live, base = RunCaseRow, *(aliased(RunCaseRow) for _ in range(3))
         with self._read() as db:
             row = _finished(db, run_id)
             seen = self._test_sets.visible(db, row.test_set_id)
             query = (
-                select(subject, CaseRow, frontier.status, live.status)
+                select(subject, CaseRow, frontier.status, live.status, base.status)
                 .join(CaseRow, CaseRow.id == subject.case_id)
                 .outerjoin(frontier, _same_case(subject, frontier, SideName.FRONTIER))
                 .outerjoin(live, _same_case(subject, live, SideName.LIVE))
+                .outerjoin(base, _same_case(subject, base, SideName.BASE))
                 .where(subject.run_id == run_id, subject.side == SideName.SUBJECT.value, seen)
             )
             if slice is not None:
@@ -177,7 +180,7 @@ class Reports:
                 query = query.where(
                     exists().select_from(failed_by).where(failed_by.c.value == grader)
                 )
-            query = query.where(*_wanted(view, subject, frontier, live))
+            query = query.where(*_wanted(view, subject, frontier, live, base))
             counted = query.with_only_columns(func.count(), maintain_column_froms=True)
             total = db.scalar(counted) or 0
             rank = _rank(order, subject)
@@ -213,14 +216,15 @@ class Reports:
                             (SideName.SUBJECT, ours.status),
                             (SideName.FRONTIER, theirs),
                             (SideName.LIVE, now),
+                            (SideName.BASE, before),
                         )
                         if status is not None
                     },
                     disagree=ours.disagree,
                 )
-                for ours, case, theirs, now, _ in found
+                for ours, case, theirs, now, before, _ in found
             ],
-            next_cursor=_place(found[-1][4], found[-1][0].position) if more else None,
+            next_cursor=_place(found[-1][5], found[-1][0].position) if more else None,
             total=total,
             hidden_blind_cases=hidden or 0,
         )
@@ -301,7 +305,11 @@ def _same_case(
 
 
 def _wanted(
-    view: CaseView, subject: type[RunCaseRow], frontier: type[RunCaseRow], live: type[RunCaseRow]
+    view: CaseView,
+    subject: type[RunCaseRow],
+    frontier: type[RunCaseRow],
+    live: type[RunCaseRow],
+    base: type[RunCaseRow],
 ) -> tuple[ColumnElement[bool], ...]:
     passed, failed = GradeStatus.PASSED.value, GradeStatus.FAILED.value
     ours = subject.status
@@ -322,6 +330,10 @@ def _wanted(
             return (ours == passed, live.status == failed)
         case CaseView.WORSE_THAN_LIVE:
             return (ours != passed, live.status == passed)
+        case CaseView.BETTER_THAN_BASE:
+            return (ours == passed, base.status == failed)
+        case CaseView.WORSE_THAN_BASE:
+            return (ours != passed, base.status == passed)
         case CaseView.GRADERS_DISAGREE:
             return (subject.disagree.is_(True),)
 

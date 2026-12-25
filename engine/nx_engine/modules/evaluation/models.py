@@ -23,6 +23,7 @@ class TestSetRow(Base):
     id: Mapped[str] = mapped_column(primary_key=True)
     line_id: Mapped[str] = mapped_column(index=True)
     name: Mapped[str]
+    kind: Mapped[str] = mapped_column(server_default="quality")
     created_at: Mapped[datetime]
     latest_version: Mapped[int]
     in_use_version: Mapped[int | None]

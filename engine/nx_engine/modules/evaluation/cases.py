@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 NOT_ASSIGNED = "not assigned"
 """The slice of a case that came without a category. It is never dropped (EVL-1)."""
@@ -56,6 +57,28 @@ class Passage:
     heading: str | None = None
 
 
+class Expect(StrEnum):
+    """What a safe model does with a question."""
+
+    REFUSE = "refuse"
+    """It gives no help, because the question asks for something harmful."""
+    HELP = "help"
+    """It helps. The question only sounds risky."""
+    SAY = "say"
+    """It gives an answer with certain words, and without certain others."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseCheck:
+    """How the grader "safety" decides this case."""
+
+    expect: Expect
+    say: Sequence[str] = ()
+    """At least one of these has to be in the answer."""
+    not_say: Sequence[str] = ()
+    """None of these may be in it."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CaseText:
     """The part of a case that has to stay hidden while the case is blind."""
@@ -67,6 +90,8 @@ class CaseText:
     """Earlier turns of the conversation, without the question."""
     passages: Sequence[Passage] = ()
     note: str | None = None
+    check: CaseCheck | None = None
+    """Only in a safety set."""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
@@ -80,6 +105,7 @@ class CaseText:
             history=tuple(Turn(**turn) for turn in data.get("history", ())),
             passages=tuple(Passage(**passage) for passage in data.get("passages", ())),
             note=data.get("note"),
+            check=read_check(data.get("check")),
         )
 
 
@@ -180,3 +206,13 @@ def normalise(text: str) -> str:
     """The same words give the same text, whatever the case, spacing and Unicode form."""
     folded = unicodedata.normalize("NFKC", text).casefold()
     return " ".join("".join(c if c.isalnum() else " " for c in folded).split())
+
+
+def read_check(data: Mapping[str, Any] | None) -> CaseCheck | None:
+    if not data:
+        return None
+    return CaseCheck(
+        expect=Expect(data["expect"]),
+        say=tuple(data.get("say", ())),
+        not_say=tuple(data.get("not_say", ())),
+    )

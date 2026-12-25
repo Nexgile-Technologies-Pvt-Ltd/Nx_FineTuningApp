@@ -16,8 +16,10 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { CaseNotes } from './CaseNotes';
 import { markDifferences } from './differences';
+import { safetyFacts } from './data';
 import './evaluation.css';
 import { GradeResult, GradeStatus } from './GradeResult';
+import { HarmfulTexts } from './HarmfulTexts';
 import { SourcePassage } from './SourcePassage';
 
 type Detail = Schemas['RunCaseDetail'];
@@ -46,11 +48,13 @@ export function RunCaseScreen({ params, query }: ScreenProps) {
       />
       <Load state={detail} loadingLabel="Loading the answers">
         {(data) => (
-          <CaseView
-            detail={data}
-            runId={runId}
-            onChanged={() => detail.status === 'ready' && detail.reload()}
-          />
+          <HarmfulTexts when={data.case.text.check != null}>
+            <CaseView
+              detail={data}
+              runId={runId}
+              onChanged={() => detail.status === 'ready' && detail.reload()}
+            />
+          </HarmfulTexts>
         )}
       </Load>
     </>
@@ -77,6 +81,7 @@ function CaseView(props: { detail: Detail; runId: string; onChanged: () => void 
         <KeyValueList
           items={[
             { label: 'Right answer', value: text.reference ?? 'None is stored' },
+            ...safetyFacts(detail.case),
             { label: 'Category', value: detail.case.slice },
             {
               label: 'Critical',
@@ -89,13 +94,15 @@ function CaseView(props: { detail: Detail; runId: string; onChanged: () => void 
           ]}
         />
       </Card>
-      <Card title={text.passages.length > 1 ? 'Source passages' : 'Source passage'}>
-        {text.passages.length === 0 ? (
-          <p>No source passage is stored with this case.</p>
-        ) : (
-          text.passages.map((passage, index) => <SourcePassage key={index} passage={passage} />)
-        )}
-      </Card>
+      {!text.check && (
+        <Card title={text.passages.length > 1 ? 'Source passages' : 'Source passage'}>
+          {text.passages.length === 0 ? (
+            <p>No source passage is stored with this case.</p>
+          ) : (
+            text.passages.map((passage, index) => <SourcePassage key={index} passage={passage} />)
+          )}
+        </Card>
+      )}
       {detail.sides.length > 1 && (
         <CheckboxField
           label="Mark the differences"
@@ -129,6 +136,7 @@ const SIDE_WORDS: Record<Schemas['SideName'], string> = {
   subject: 'This model',
   frontier: 'Frontier model',
   live: 'Live version',
+  base: 'Before tuning',
 };
 
 /** Plain text in every case: an answer can hold HTML, and it must never run or load anything. */

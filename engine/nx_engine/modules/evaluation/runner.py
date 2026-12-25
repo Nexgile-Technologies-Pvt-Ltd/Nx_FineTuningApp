@@ -832,6 +832,7 @@ def item_of(case: Case, answer: StoredAnswer) -> GraderInput:
         reference=text.reference,
         history=text.history,
         passages=answer.passages or text.passages,
+        check=text.check,
         answer_id=answer.id,
     )
 

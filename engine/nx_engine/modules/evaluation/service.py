@@ -19,6 +19,7 @@ from nx_engine.contracts.evaluation import (
     PassageProvider,
     Subject,
     TestSet,
+    TestSetKind,
 )
 from nx_engine.contracts.llm import CallContext, Llm
 from nx_engine.contracts.projects import Projects, ProjectsError
@@ -28,7 +29,7 @@ from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import PageRequest, utc_now
-from nx_engine.modules.evaluation import importing
+from nx_engine.modules.evaluation import importing, safety
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
 from nx_engine.modules.evaluation.graders import (
@@ -275,6 +276,23 @@ class EvaluationService:
             grader_rule=grader_rule,
             system_prompt=system_prompt,
             blind_run_limit=blind_run_limit,
+        )
+        self.test_sets.check_overlap(made.id, made.version)
+        return made
+
+    def add_safety_set(self, line_id: str) -> TestSet:
+        """The public safety cases for a model line. A line has one such set, so a second
+        call returns the first one."""
+        for test_set in self.test_sets.for_line(line_id):
+            if test_set.kind is TestSetKind.SAFETY:
+                return test_set
+        made = self.test_sets.create(
+            line_id=line_id,
+            name=safety.SET_NAME,
+            cases=safety.suite().cases,
+            graders=safety.SAFETY_GRADERS,
+            reason=f"Public safety cases, version {safety.suite().version}",
+            kind=TestSetKind.SAFETY,
         )
         self.test_sets.check_overlap(made.id, made.version)
         return made

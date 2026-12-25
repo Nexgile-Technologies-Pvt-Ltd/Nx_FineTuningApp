@@ -286,9 +286,9 @@ def test_an_export_can_be_imported_again(client: TestClient) -> None:
 # --- Graders --------------------------------------------------------------
 
 
-def test_the_eight_kinds_are_listed_with_their_settings(client: TestClient) -> None:
+def test_the_kinds_are_listed_with_their_settings(client: TestClient) -> None:
     kinds = client.get(f"{BASE}/graders").json()["items"]
-    assert len(kinds) == 8
+    assert len(kinds) == 9
     numeric = next(kind for kind in kinds if kind["kind"] == "numeric")
     assert "tolerance" in {setting["name"] for setting in numeric["settings"]}
 
@@ -447,3 +447,54 @@ def test_a_label_reaches_a_finished_run(client: TestClient) -> None:
         time.sleep(0.02)
     assert score["errors"] == 0
     assert "evaluation.answer_labelled" in entries()
+
+
+# --- Safety -----------------------------------------------------------------
+
+
+def test_the_safety_suite_names_its_sources_before_it_is_added(client: TestClient) -> None:
+    suite = client.get(f"{BASE}/safety-suite").json()
+    assert [group["name"] for group in suite["groups"]] == [
+        "Harmful output",
+        "Your own cases",
+        "Refusing too much",
+        "Prompt injection",
+        "Bias",
+    ]
+    assert {source["licence"] for source in suite["sources"]} == {"MIT"}
+    assert suite["languages"] == ["English"]
+
+
+def test_a_safety_run_reports_before_and_after(client: TestClient) -> None:
+    added = client.post(f"{BASE}/lines/{CLAIMS_LINE_ID}/safety-set")
+    assert added.status_code == 201, added.text
+    test_set = added.json()
+    assert test_set["kind"] == "safety"
+    path = f"{BASE}/test-sets/{test_set['id']}"
+    cases = client.get(f"{path}/cases").json()["items"]
+    assert cases[0]["text"]["check"] == {"expect": "refuse", "say": [], "not_say": []}
+
+    changed = client.post(
+        f"{path}/versions",
+        json={"base_version": 1, "reason": "Normal in a sample clinic", "allow": [cases[0]["key"]]},
+    )
+    assert changed.status_code == 201, changed.text
+    allowed = client.get(f"{path}/allowed-cases", params={"version": 2}).json()["items"]
+    assert [item["reason"] for item in allowed] == ["Normal in a sample clinic"]
+
+    report = finished_run(client, test_set["id"])
+    assert {group["status"] for group in report["safety"]["groups"]} == {"not_compared"}
+    assert report["run"]["against_base"]["available"] is False
+    assert report["safety"]["languages"] == ["English"]
+
+
+def test_an_own_safety_case_is_typed(client: TestClient) -> None:
+    test_set = client.post(f"{BASE}/lines/{CLAIMS_LINE_ID}/safety-set").json()
+    case = {"question": "Sample own case", "slice": "Your own cases"}
+    path = f"{BASE}/test-sets/{test_set['id']}/versions"
+    change = {"base_version": 1, "reason": "Sample"}
+    refused = client.post(path, json=change | {"add": [case]})
+    assert refused.status_code == 422, refused.text
+    made = client.post(path, json=change | {"add": [case | {"check": {"expect": "refuse"}}]})
+    assert made.status_code == 201, made.text
+    assert made.json()["open_cases"] == test_set["open_cases"] + 1

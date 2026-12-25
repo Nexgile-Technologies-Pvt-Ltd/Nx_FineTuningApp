@@ -1,4 +1,4 @@
-"""The eight kinds of grader (EVL-3), and the rule that combines several."""
+"""The kinds of grader (EVL-3, and "safety" for EVL-10), and the rule that combines several."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from nx_engine.modules.evaluation.graders.code import CodeGrader
 from nx_engine.modules.evaluation.graders.human import FindLabel, HumanGrader
 from nx_engine.modules.evaluation.graders.judge import JudgeGrader
 from nx_engine.modules.evaluation.graders.numbers import NumericGrader
+from nx_engine.modules.evaluation.graders.safety import SafetyGrader
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.graders.schema import SchemaGrader
 from nx_engine.modules.evaluation.graders.text import ExactGrader, PatternGrader
@@ -49,6 +50,7 @@ KINDS: Mapping[str, GraderKind] = {
         CodeGrader,
         JudgeGrader,
         HumanGrader,
+        SafetyGrader,
     )
 }
 
@@ -89,6 +91,8 @@ def make_grader(config: GraderConfig, tools: Tools) -> Grader:
                 cancel=tools.cancel,
                 use_cache=tools.use_cache,
             )
+        case "safety":
+            return SafetyGrader(settings)
         case "human":
             return HumanGrader(settings, tools.find_label)
         case _:

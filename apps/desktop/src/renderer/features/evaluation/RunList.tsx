@@ -55,6 +55,12 @@ const COLUMNS: ReadonlyArray<Column<RunInfo>> = [
     cell: ({ run }) => <DifferenceLabel comparison={run.against_live?.comparison ?? null} />,
   },
   {
+    id: 'base',
+    header: 'Against the model before tuning',
+    minWidth: 11,
+    cell: ({ run }) => <DifferenceLabel comparison={run.against_base?.comparison ?? null} />,
+  },
+  {
     id: 'made',
     header: 'Started',
     minWidth: 10,
@@ -62,6 +68,14 @@ const COLUMNS: ReadonlyArray<Column<RunInfo>> = [
     cell: ({ run }) => formatDateTime(run.created_at),
   },
 ];
+
+/** A run with a safety set is compared with the model before tuning, and with nothing else. */
+function fits(column: string, runs: readonly RunInfo[]): boolean {
+  if (column === 'base') return runs.some(({ run }) => run.against_base);
+  if (column === 'frontier' || column === 'live')
+    return runs.length === 0 || runs.some(({ run }) => !run.against_base);
+  return true;
+}
 
 const PAGE = 50;
 
@@ -108,7 +122,7 @@ export function RunList({ lineId, testSetId }: { lineId: string; testSetId?: str
         <div className="nx-stack">
           <DataTable
             label="Runs"
-            columns={COLUMNS}
+            columns={COLUMNS.filter((column) => fits(column.id, data.items))}
             rows={data.items}
             rowId={(row) => row.run.id}
             onOpenRow={(row) => navigate(`/evaluation/runs/${row.run.id}`)}

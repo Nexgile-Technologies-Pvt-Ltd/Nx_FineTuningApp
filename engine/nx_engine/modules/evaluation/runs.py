@@ -11,7 +11,7 @@ import threading
 import traceback
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +30,7 @@ from nx_engine.contracts.evaluation import (
     RunState,
     Subject,
     SubjectKind,
+    TestSetKind,
 )
 from nx_engine.contracts.llm import CancelToken
 from nx_engine.contracts.projects import (
@@ -45,13 +46,14 @@ from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.contracts.security import Audit, AuditCategory, AuditResult
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
-from nx_engine.modules.evaluation import results
+from nx_engine.modules.evaluation import results, safety
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.graders import GradeStatus
 from nx_engine.modules.evaluation.labels import Labels, rule_of
 from nx_engine.modules.evaluation.models import LineSettingsRow, RunCaseRow, RunRow
 from nx_engine.modules.evaluation.plan import PLAN, LineSettings, Plan, Planner, SideName
 from nx_engine.modules.evaluation.runner import RunFailedError, Runner, StoppedError
+from nx_engine.modules.evaluation.safety import Pairs, SafetyReport
 from nx_engine.modules.evaluation.servers import PauseError
 from nx_engine.modules.evaluation.testsets import (
     CasesNotValidError,
@@ -145,6 +147,7 @@ class Runs:
             prompt=info.system_prompt,
             settings=self.line_settings(line.id),
             providers=self._providers,
+            kind=test_set.kind,
         )
         blind = include_blind and test_set.blind_cases > 0
         cases = test_set.open_cases + (test_set.blind_cases if blind else 0)
@@ -239,6 +242,15 @@ class Runs:
         """The average of the graders' own scores. A pass rate says something else."""
         result = self.row(run_id).result
         return None if result is None else MEAN.validate_python(result["mean_score"])
+
+    def safety(self, run_id: str) -> SafetyReport | None:
+        """Only for a finished run with a safety set."""
+        row = self.row(run_id)
+        kind = self._test_sets.get(row.test_set_id, row.test_set_version).kind
+        if row.result is None or kind is not TestSetKind.SAFETY:
+            return None
+        pairs = {name: Pairs(**found) for name, found in row.result.get("pairs", {}).items()}
+        return safety.report(self._run(row), pairs)
 
     def _run(self, row: RunRow) -> EvaluationRun:
         if row.result is not None:
@@ -420,7 +432,8 @@ class Runs:
         self._announce(row, RunState.SUCCEEDED)
 
     def _tell_registry(self, row: RunRow, run: EvaluationRun) -> None:
-        if row.version_id is not None:
+        # The registry shows how good a version is. How safe it is stands in the gate.
+        if row.version_id is not None and run.against_base is None:
             try:
                 self._registry.add_scores(row.version_id, results.for_registry(run))
             except RegistryError as problem:
@@ -464,6 +477,12 @@ class Runs:
             "mean_score": MEAN.dump_python(
                 results.mean_score(sides[SideName.SUBJECT].cases), mode="json"
             ),
+            "pairs": {
+                name.value: asdict(pairs)
+                for name, side in sides.items()
+                if info.test_set.kind is TestSetKind.SAFETY
+                and (pairs := safety.count_pairs(side.cases)) is not None
+            },
         }
 
     # --- Labels of people ---

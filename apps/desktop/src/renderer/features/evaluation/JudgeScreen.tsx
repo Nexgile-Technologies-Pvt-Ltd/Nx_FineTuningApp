@@ -19,6 +19,7 @@ import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import './evaluation.css';
+import { HarmfulTexts } from './HarmfulTexts';
 import { useJudges } from './JudgesTab';
 import {
   CompareJudge,
@@ -244,7 +245,7 @@ function Mistakes({ testSetId, report }: { testSetId: string; report: JudgeRepor
         whenEmpty={<p>They agree on every labelled answer.</p>}
       >
         {(data) => (
-          <>
+          <HarmfulTexts when={data.items.some(({ task }) => task.check != null)}>
             <ul className="ev-notes">
               {data.items.slice(0, all ? undefined : FEW).map((mistake) => (
                 <MistakeItem
@@ -261,7 +262,7 @@ function Mistakes({ testSetId, report }: { testSetId: string; report: JudgeRepor
                 </Button>
               </div>
             )}
-          </>
+          </HarmfulTexts>
         )}
       </Load>
     </Card>

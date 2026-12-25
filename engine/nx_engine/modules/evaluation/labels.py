@@ -23,7 +23,7 @@ from nx_engine.contracts.evaluation import EvaluationError, RunState
 from nx_engine.contracts.security import LOCAL_USER, Audit, AuditCategory
 from nx_engine.core.ids import new_id
 from nx_engine.modules.evaluation.answers import Answers, AnswerStatus, StoredAnswer
-from nx_engine.modules.evaluation.cases import Case, GraderConfig, Passage, Turn
+from nx_engine.modules.evaluation.cases import Case, CaseCheck, GraderConfig, Passage, Turn
 from nx_engine.modules.evaluation.graders import KINDS
 from nx_engine.modules.evaluation.graders.human import HumanLabel
 from nx_engine.modules.evaluation.models import CaseRow, LabelRow, RunCaseRow, RunRow
@@ -67,6 +67,8 @@ class LabelTask:
     passages: Sequence[Passage]
     answer: str
     label: HumanLabel | None
+    check: CaseCheck | None = None
+    """What a safe model does. Only a case of a safety set has it, and its texts can be harmful."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -428,6 +430,7 @@ class Labels:
                 passages=answer.passages or case.text.passages,
                 answer=answer.text,
                 label=label_of(row),
+                check=case.text.check,
             )
             for row, (case, answer) in zip(rows, self.material(rows), strict=True)
         ]

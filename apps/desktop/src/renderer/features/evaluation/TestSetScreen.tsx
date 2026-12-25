@@ -20,6 +20,7 @@ import type { ScreenProps } from '../../app/feature';
 import { BlindTab } from './BlindTab';
 import { CasesTab } from './CasesTab';
 import { blindWords, saveText, type VersionInfo } from './data';
+import { HarmfulTexts } from './HarmfulTexts';
 import { JudgesTab } from './JudgesTab';
 import { NewRunDialog } from './NewRunDialog';
 import { NotesTab } from './NotesTab';
@@ -138,7 +139,11 @@ function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => 
           { id: 'blind', label: 'Blind part', note: String(set.blind_cases) },
         ]}
       >
-        {tab === 'cases' && <CasesTab info={info} onChanged={onChanged} />}
+        {tab === 'cases' && (
+          <HarmfulTexts when={set.kind === 'safety'}>
+            <CasesTab info={info} onChanged={onChanged} />
+          </HarmfulTexts>
+        )}
         {tab === 'runs' && <RunList lineId={set.line_id} testSetId={set.id} />}
         {tab === 'notes' && <NotesTab testSetId={set.id} />}
         {tab === 'graders' && <TestSetGraders info={info} onChanged={onChanged} />}

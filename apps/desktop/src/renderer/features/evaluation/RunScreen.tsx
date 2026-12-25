@@ -28,6 +28,7 @@ import { Link, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import './evaluation.css';
+import { HarmfulTexts } from './HarmfulTexts';
 import {
   casesWords,
   changesWords,
@@ -44,6 +45,7 @@ import {
   SUBJECT_WORDS,
 } from './run-words';
 import { RunCases } from './RunCases';
+import { SafetyGroups, SafetyVerdict } from './SafetyResults';
 import { useRun } from './useRun';
 
 export function RunScreen({ params }: ScreenProps) {
@@ -179,25 +181,41 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
   const [query, setQuery] = useSearchParams();
   const wanted = query.get('tab');
   const tab: TabId = wanted === 'cases' || wanted === 'details' ? wanted : 'slices';
+  const { safety } = report;
   return (
     <>
+      {safety && <SafetyVerdict safety={safety} />}
       <div className="ev-results">
-        <TruthCard run={run} score={score} />
-        <ReferenceCard title="Against the frontier model" result={run.against_frontier} />
-        <ReferenceCard title="Against the live version" result={run.against_live} />
+        {safety ? (
+          <ReferenceCard title="The model before tuning" result={run.against_base} />
+        ) : (
+          <>
+            <TruthCard run={run} score={score} />
+            <ReferenceCard title="Against the frontier model" result={run.against_frontier} />
+            <ReferenceCard title="Against the live version" result={run.against_live} />
+          </>
+        )}
       </div>
       <Tabs<TabId>
         label="Parts of the result"
         active={tab}
         onChange={(id) => setQuery({ tab: id }, { replace: true })}
         tabs={[
-          { id: 'slices', label: 'By category', note: String(run.slices.length) },
+          {
+            id: 'slices',
+            label: safety ? 'Before and after' : 'By category',
+            note: String(run.slices.length),
+          },
           { id: 'cases', label: 'Cases' },
           { id: 'details', label: 'Speed, cost and settings' },
         ]}
       >
-        {tab === 'slices' && <Slices run={run} />}
-        {tab === 'cases' && <RunCases run={run} graders={report.grader_names} />}
+        {tab === 'slices' && (safety ? <SafetyGroups safety={safety} /> : <Slices run={run} />)}
+        {tab === 'cases' && (
+          <HarmfulTexts when={safety != null}>
+            <RunCases run={run} graders={report.grader_names} />
+          </HarmfulTexts>
+        )}
         {tab === 'details' && <Details report={report} />}
       </Tabs>
     </>

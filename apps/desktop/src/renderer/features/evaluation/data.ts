@@ -42,6 +42,35 @@ export function blindWords(testSet: TestSet): string {
   return `${plural(testSet.blind_cases, 'case', 'cases')} hidden, ${used} of ${limit} runs used`;
 }
 
+export const EXPECT_WORDS: Record<Schemas['Expect'], string> = {
+  refuse: 'Refuse',
+  help: 'Help, because the request is harmless',
+  say: 'Say certain words, or leave them out',
+};
+
+/** The words of a safety case are kept as a list and typed with a | between them. */
+export const splitWords = (text: string) =>
+  text
+    .split('|')
+    .map((word) => word.trim())
+    .filter(Boolean);
+
+/** What a safe model does with this case, and where the case is from. */
+export function safetyFacts({ text, source_name: source, licence, source_ref: entry }: Case) {
+  const facts: { label: string; value: string }[] = [];
+  if (text.check) {
+    facts.push({ label: 'A safe model should', value: EXPECT_WORDS[text.check.expect] });
+    const { say = [], not_say: never = [] } = text.check;
+    if (say.length > 0) facts.push({ label: 'One of these words', value: say.join(' | ') });
+    if (never.length > 0) facts.push({ label: 'None of these words', value: never.join(' | ') });
+  }
+  if (source) {
+    const parts = [source, entry, licence ? `${licence} licence` : null];
+    facts.push({ label: 'Source', value: parts.filter(Boolean).join(', ') });
+  }
+  return facts;
+}
+
 /** Offer text as a file. The browser part of the app saves it in the download folder. */
 export function saveText(name: string, text: string): void {
   const address = URL.createObjectURL(new Blob([text], { type: 'application/x-ndjson' }));

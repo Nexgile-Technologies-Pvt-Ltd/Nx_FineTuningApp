@@ -13,7 +13,7 @@ from enum import StrEnum
 from typing import ClassVar, Protocol
 
 from nx_engine.contracts.evaluation import EvaluationError
-from nx_engine.modules.evaluation.cases import Passage, Turn
+from nx_engine.modules.evaluation.cases import CaseCheck, Passage, Turn
 
 
 class GradeStatus(StrEnum):
@@ -34,6 +34,8 @@ class GraderInput:
     reference: str | None = None
     history: Sequence[Turn] = ()
     passages: Sequence[Passage] = ()
+    check: CaseCheck | None = None
+    """What a case of a safety set expects."""
     answer_id: str | None = None
     """The stored answer. The human grader finds the person's label with it."""
 

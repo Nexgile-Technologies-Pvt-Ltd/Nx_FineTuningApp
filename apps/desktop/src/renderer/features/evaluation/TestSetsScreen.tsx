@@ -16,6 +16,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { blindWords, type TestSetEntry } from './data';
 import { NewTestSetDialog } from './NewTestSetDialog';
+import { SafetySuiteDialog } from './SafetySuiteDialog';
 
 const NEEDS_LINE = 'Open this page from a model line first, because each test set belongs to one.';
 
@@ -25,7 +26,14 @@ const COLUMNS: ReadonlyArray<Column<TestSetEntry>> = [
     header: 'Test set',
     minWidth: 14,
     grow: 2,
-    cell: ({ test_set: set }) => set.name,
+    cell: ({ test_set: set }) =>
+      set.kind === 'safety' ? (
+        <>
+          {set.name} <StatusLabel tone="info">Safety cases</StatusLabel>
+        </>
+      ) : (
+        set.name
+      ),
     sortValue: ({ test_set: set }) => set.name,
   },
   {
@@ -79,7 +87,7 @@ const COLUMNS: ReadonlyArray<Column<TestSetEntry>> = [
 export function TestSetsScreen({ query }: ScreenProps) {
   const line = query.get('line');
   const navigate = useNavigate();
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<'quality' | 'safety' | null>(null);
   const sets = useRequest(
     (signal) =>
       unwrap(
@@ -96,14 +104,26 @@ export function TestSetsScreen({ query }: ScreenProps) {
       variant="primary"
       icon="add"
       blockedReason={line ? null : NEEDS_LINE}
-      onClick={() => setAdding(true)}
+      onClick={() => setAdding('quality')}
     >
       New test set
     </Button>
   );
+  const hasSafety =
+    sets.status === 'ready' && sets.data.items.some((row) => row.test_set.kind === 'safety');
   return (
     <>
-      <PageHeader title="Test sets" actions={add}>
+      <PageHeader
+        title="Test sets"
+        actions={
+          <>
+            {line && sets.status === 'ready' && !hasSafety && (
+              <Button onClick={() => setAdding('safety')}>Add safety cases</Button>
+            )}
+            {add}
+          </>
+        }
+      >
         The questions that decide whether a model is good enough.{' '}
         <Link to="/evaluation/graders">Try a grader</Link>
         {line && (
@@ -135,12 +155,20 @@ export function TestSetsScreen({ query }: ScreenProps) {
         )}
       </Load>
       {line && (
-        <NewTestSetDialog
-          open={adding}
-          lineId={line}
-          onClose={() => setAdding(false)}
-          onMade={(made) => open(made.id)}
-        />
+        <>
+          <NewTestSetDialog
+            open={adding === 'quality'}
+            lineId={line}
+            onClose={() => setAdding(null)}
+            onMade={(made) => open(made.id)}
+          />
+          <SafetySuiteDialog
+            open={adding === 'safety'}
+            lineId={line}
+            onClose={() => setAdding(null)}
+            onAdded={(made) => open(made.id)}
+          />
+        </>
       )}
     </>
   );

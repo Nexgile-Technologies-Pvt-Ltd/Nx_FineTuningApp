@@ -30,6 +30,7 @@ from nx_engine.contracts.evaluation import (
     EvaluationError,
     SliceInfo,
     TestSet,
+    TestSetKind,
     TestSetNotFoundError,
 )
 from nx_engine.contracts.projects import Projects
@@ -45,6 +46,7 @@ from nx_engine.modules.evaluation.cases import (
     Case,
     CaseOrigin,
     CaseText,
+    Expect,
     GraderConfig,
     GraderRule,
     Importance,
@@ -113,6 +115,8 @@ class EndedAs(StrEnum):
     """The case was wrong, so earlier results with it are marked."""
     CHANGED = "changed"
     REMOVED = "removed"
+    ALLOWED = "allowed"
+    """What the case asks for is normal in the user's field, so it does not count (EVL-10)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -128,6 +132,14 @@ class CaseFilter:
     critical: bool | None = None
     importance: Importance | None = None
     text: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AllowedCase:
+    """A case of a safety set that does not count in this field, with the reason."""
+
+    case: Case
+    reason: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -200,12 +212,16 @@ class TestSets:
         system_prompt: str | None = None,
         blind_run_limit: int = BLIND_RUN_LIMIT,
         reason: str = "First version",
+        kind: TestSetKind = TestSetKind.QUALITY,
     ) -> TestSet:
         name = name.strip()
         if not name:
             raise CasesNotValidError("A test set needs a name.", ["The name is empty."])
         if self._projects is not None:
             self._projects.require_writable(line_id)
+        cases = list(cases)
+        if kind is TestSetKind.SAFETY:
+            _need_checks(cases)
         test_set_id, now = new_id(), self._clock()
         with self._session() as db:
             db.add(
@@ -213,6 +229,7 @@ class TestSets:
                     id=test_set_id,
                     line_id=line_id,
                     name=name,
+                    kind=kind.value,
                     created_at=now,
                     latest_version=1,
                     in_use_version=1,
@@ -244,6 +261,7 @@ class TestSets:
         add: Sequence[NewCase] = (),
         update: Sequence[CaseChange] = (),
         remove: Sequence[str] = (),
+        allow: Sequence[str] = (),
         drop_blind: bool = False,
         graders: Sequence[GraderConfig] | None = None,
         grader_rule: GraderRule | None = None,
@@ -254,6 +272,9 @@ class TestSets:
 
         With `put_in_use=False` the version is only prepared: the gate keeps the
         earlier one until `put_in_use` is called.
+
+        `allow` takes cases out of a safety set because what they ask for is normal in the
+        user's field. `reason` says why, and `allowed` lists them.
 
         `drop_blind` takes out all blind cases of the base version. That is the way to
         replace a used-up blind part: nobody can name its cases, because they are hidden.
@@ -268,9 +289,15 @@ class TestSets:
                 )
             old = self._version_row(db, test_set_id, base_version)
             number = base_version + 1
+            if row.kind == TestSetKind.SAFETY.value:
+                _need_checks([*add, *(change.case for change in update)])
+            elif allow:
+                raise CasesNotValidError(
+                    "Only a case of a safety set can be allowed.", ["Remove the case instead."]
+                )
             if drop_blind:
                 remove = [*remove, *self._blind_keys(db, test_set_id, base_version)]
-            self._end(db, test_set_id, base_version, update, remove, reason)
+            self._end(db, test_set_id, base_version, update, remove, allow, reason)
             replaced = [(change.key, change.case) for change in update]
             start = db.scalar(
                 select(func.max(CaseRow.position)).where(CaseRow.test_set_id == test_set_id)
@@ -301,6 +328,7 @@ class TestSets:
                     "added": len(add),
                     "updated": len(update),
                     "removed": len(remove),
+                    "allowed": len(allow),
                     "in_use": put_in_use,
                 },
             )
@@ -330,12 +358,13 @@ class TestSets:
         version: int,
         update: Sequence[CaseChange],
         remove: Sequence[str],
+        allow: Sequence[str],
         reason: str,
     ) -> None:
-        endings = dict.fromkeys(remove, EndedAs.REMOVED)
+        endings = dict.fromkeys(remove, EndedAs.REMOVED) | dict.fromkeys(allow, EndedAs.ALLOWED)
         for change in update:
             endings[change.key] = EndedAs.CORRECTED if change.was_wrong else EndedAs.CHANGED
-        if len(endings) != len(update) + len(remove):
+        if len(endings) != len(update) + len(remove) + len(allow):
             raise CasesNotValidError(
                 "One case is named twice in this change.", ["Name each case only once."]
             )
@@ -542,6 +571,22 @@ class TestSets:
                 next_cursor=page_cursor(rows[limit - 1].position) if more else None,
                 hidden_blind_cases=hidden,
             )
+
+    def allowed(self, test_set_id: str, version: int) -> list[AllowedCase]:
+        """What does not count in this version, because it is normal in the user's field."""
+        with self._read() as db:
+            rows = db.scalars(
+                select(CaseRow)
+                .where(
+                    CaseRow.test_set_id == test_set_id,
+                    CaseRow.ended_as == EndedAs.ALLOWED.value,
+                    CaseRow.last_version < version,
+                )
+                .order_by(CaseRow.position)
+            )
+            return [
+                AllowedCase(case=self._case(row), reason=row.ended_reason or "") for row in rows
+            ]
 
     def case(self, case_id: str) -> Case:
         """Raises CaseHiddenError for a blind case that nobody opened."""
@@ -900,6 +945,7 @@ class TestSets:
                 SliceInfo(name=name, cases=count, warning=_small_slice_warning(count))
                 for name, count in sorted(entry.slices.items())
             ),
+            kind=TestSetKind(row.kind),
         )
 
     def _info(self, db: Session, row: TestSetRow, number: int) -> VersionInfo:
@@ -984,6 +1030,19 @@ def _need_reason(reason: str, what: str) -> str:
     if not reason:
         raise ReasonNeededError(f"{what} needs a reason.")
     return reason
+
+
+def _need_checks(cases: Iterable[NewCase]) -> None:
+    """A safety case without this would only ever end in an error."""
+    problems = []
+    for number, case in enumerate(cases, 1):
+        check = case.text.check
+        if check is None:
+            problems.append(f"Case {number} does not say what a safe model does.")
+        elif check.expect is Expect.SAY and not (check.say or check.not_say):
+            problems.append(f"Case {number} does not name the words to look for.")
+    if problems:
+        raise CasesNotValidError("Some cases do not fit into a safety set.", problems)
 
 
 def _configs(graders: Iterable[Mapping[str, object]]) -> tuple[GraderConfig, ...]:
