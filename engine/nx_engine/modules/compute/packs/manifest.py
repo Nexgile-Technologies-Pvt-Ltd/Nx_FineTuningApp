@@ -28,6 +28,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from nx_engine.contracts.compute import (
     GpuVendor,
+    Machine,
     OperatingSystem,
     PackKind,
     PackNotTrustedError,
@@ -143,6 +144,12 @@ class Manifest(_Part):
     def to_bytes(self) -> bytes:
         data = self.model_dump(mode="json", by_alias=True)
         return (json.dumps(data, indent=1, ensure_ascii=False, sort_keys=True) + "\n").encode()
+
+
+def architecture(machine: Machine) -> str:
+    """One name for each processor type. Systems call the same one by different names."""
+    name = (machine.architecture or "").lower()
+    return {"amd64": "x86_64", "x64": "x86_64", "aarch64": "arm64"}.get(name, name)
 
 
 @dataclass(frozen=True, slots=True)

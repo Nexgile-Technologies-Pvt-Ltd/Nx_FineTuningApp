@@ -50,11 +50,18 @@ class Probe:
                 self._report = self._check()
             return self._report
 
+    def find(self, gpu_id: str) -> Gpu:
+        """Raises GpuNotFoundError."""
+        for gpu in self.report().machine.gpus:
+            if gpu.id == gpu_id:
+                return gpu
+        raise GpuNotFoundError("This GPU is not in the computer any more.")
+
     def choose(self, gpu_id: str | None) -> ProbeReport:
         """Use this GPU from now on. None goes back to the strongest one."""
+        if gpu_id is not None:
+            self.find(gpu_id)
         report = self.report()
-        if gpu_id is not None and all(gpu.id != gpu_id for gpu in report.machine.gpus):
-            raise GpuNotFoundError("This GPU is not in the computer any more.")
         with self._lock:
             self._settings.put(_CHOSEN, gpu_id)
             self._report = self._judge(report.machine, report)

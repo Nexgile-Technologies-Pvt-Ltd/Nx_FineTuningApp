@@ -44,6 +44,7 @@ from nx_engine.modules.compute.packs.manifest import (
     Manifest,
     SignedManifest,
     TrustedKeys,
+    architecture,
     open_manifest,
 )
 from nx_engine.modules.compute.packs.progress import NO_REPORT, CancelledError, Work
@@ -332,10 +333,10 @@ def _write_error(error: OSError, needed: int) -> PackError:
 
 def _check_computer(manifest: Manifest, report: ProbeReport) -> None:
     machine = report.machine
-    architecture = {"amd64": "x86_64", "x64": "x86_64", "aarch64": "arm64"}.get(
-        (machine.architecture or "").lower(), (machine.architecture or "").lower()
-    )
-    if (machine.os, architecture) != (manifest.platform.os, manifest.platform.architecture):
+    if (machine.os, architecture(machine)) != (
+        manifest.platform.os,
+        manifest.platform.architecture,
+    ):
         raise PackError(
             f"This pack is for {manifest.platform.os.value} on "
             f"{manifest.platform.architecture}, and this computer is different.",

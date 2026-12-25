@@ -449,14 +449,40 @@ class InstalledPack:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PackProgress:
+    step: str
+    """In words, for example "Downloading"."""
+    done_bytes: int = 0
+    total_bytes: int = 0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PackVersion:
+    """One installed version of a pack."""
+
+    version: str
+    bytes: int
+    damaged_files: int = 0
+    used_by: Sequence[str] = ()
+    """Runs that still need this version."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PackStatus:
     kind: PackKind
     name: str
     state: PackState
     installed_versions: Sequence[str] = ()
     newest_version: str | None = None
+    """The version that this app offers for this computer."""
     download_bytes: int | None = None
+    """What still has to be loaded for the newest version."""
     installed_bytes: int | None = None
+    """What is on the disk now, or what the newest version would need."""
+    versions: Sequence[PackVersion] = ()
+    hosts: Sequence[str] = ()
+    """Where the newest version comes from. Show them before `install_pack`."""
+    progress: PackProgress | None = None
     job_id: str | None = None
     reason: str | None = None
     next_step: str | None = None
@@ -520,7 +546,9 @@ class Compute(Protocol):
     def packs(self) -> Sequence[PackStatus]: ...
 
     def install_pack(self, kind: PackKind, *, from_file: Path | None = None) -> PackStatus:
-        """Start the installation as a job and return at once. Raises PackError."""
+        """Start the installation in the background and return at once. Call it only
+        when the user said yes: it also allows the addresses in `PackStatus.hosts`.
+        Raises PackError."""
         ...
 
     def require_pack(self, kind: PackKind, version: str | None = None) -> InstalledPack:
