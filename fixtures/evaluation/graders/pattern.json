@@ -15,7 +15,7 @@
       ]
     },
     {
-      "settings": {"pattern": "[A-Z]{2}-\\d{4}", "must": "match", "ignore_case": false},
+      "settings": { "pattern": "[A-Z]{2}-\\d{4}", "must": "match", "ignore_case": false },
       "rows": [
         ["AB-1234", null, "passed"],
         [" AB-1234\n", null, "passed", "spaces around it"],
@@ -26,7 +26,7 @@
       ]
     },
     {
-      "settings": {"pattern": "guarantee|promise", "must": "avoid"},
+      "settings": { "pattern": "guarantee|promise", "must": "avoid" },
       "rows": [
         ["We will look at it.", null, "passed"],
         ["We GUARANTEE a payment.", null, "failed", "forbidden word"],
@@ -34,14 +34,14 @@
       ]
     },
     {
-      "settings": {"pattern": "(?<!not )covered"},
+      "settings": { "pattern": "(?<!not )covered" },
       "rows": [
         ["This is covered.", null, "passed"],
         ["This is not covered.", null, "failed", "the word before counts"]
       ]
     },
     {
-      "settings": {"pattern": "claim {reference}"},
+      "settings": { "pattern": "claim {reference}" },
       "rows": [
         ["See claim 12.", "12", "passed", "the right answer inside a pattern"],
         ["See claim 123.", "12", "failed", "a longer number"]

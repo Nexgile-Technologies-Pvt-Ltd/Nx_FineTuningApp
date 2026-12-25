@@ -10,7 +10,9 @@
       ]
     },
     {
-      "settings": {"code": "import re\ndef grade(question, answer, reference):\n    return bool(re.search(r'\\bREF-\\d{3}\\b', answer))\n"},
+      "settings": {
+        "code": "import re\ndef grade(question, answer, reference):\n    return bool(re.search(r'\\bREF-\\d{3}\\b', answer))\n"
+      },
       "rows": [
         ["See REF-123.", null, "passed"],
         ["See REF-12.", null, "failed"],
@@ -18,7 +20,10 @@
       ]
     },
     {
-      "settings": {"code": "def grade(question, answer, reference):\n    words = set(answer.lower().split())\n    wanted = set(reference.lower().split())\n    return len(words & wanted) / len(wanted)\n", "pass_mark": 0.5},
+      "settings": {
+        "code": "def grade(question, answer, reference):\n    words = set(answer.lower().split())\n    wanted = set(reference.lower().split())\n    return len(words & wanted) / len(wanted)\n",
+        "pass_mark": 0.5
+      },
       "rows": [
         ["alpha beta", "alpha beta", "passed", "score 1"],
         ["alpha", "alpha beta", "passed", "borderline: exactly the pass mark"],
@@ -27,7 +32,9 @@
       ]
     },
     {
-      "settings": {"code": "def grade(question, answer, reference):\n    space = {}\n    exec(answer, space)\n    good = space['add'](2, 3) == 5\n    return {'passed': good, 'reason': 'add(2, 3) was checked.'}\n"},
+      "settings": {
+        "code": "def grade(question, answer, reference):\n    space = {}\n    exec(answer, space)\n    good = space['add'](2, 3) == 5\n    return {'passed': good, 'reason': 'add(2, 3) was checked.'}\n"
+      },
       "rows": [
         ["def add(a, b):\n    return a + b", null, "passed", "the answer is code"],
         ["def add(a, b):\n    return a - b", null, "failed", "wrong code"],
@@ -39,7 +46,9 @@
       ]
     },
     {
-      "settings": {"code": "def grade(question, answer, reference):\n    if answer == 'none':\n        return None\n    if answer == 'text':\n        return 'yes'\n    if answer == 'big':\n        return 7\n    return {'passed': True, 'score': 0.9}\n"},
+      "settings": {
+        "code": "def grade(question, answer, reference):\n    if answer == 'none':\n        return None\n    if answer == 'text':\n        return 'yes'\n    if answer == 'big':\n        return 7\n    return {'passed': True, 'score': 0.9}\n"
+      },
       "rows": [
         ["none", null, "error", "no result"],
         ["text", null, "error", "text is no result"],

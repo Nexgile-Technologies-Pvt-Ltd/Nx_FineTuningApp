@@ -21,14 +21,11 @@
       ]
     },
     {
-      "settings": {"ignore_case": false},
-      "rows": [
-        ["AB-12", "AB-12", "passed"],
-        ["ab-12", "AB-12", "failed", "lower case counts here"]
-      ]
+      "settings": { "ignore_case": false },
+      "rows": [["AB-12", "AB-12", "passed"], ["ab-12", "AB-12", "failed", "lower case counts here"]]
     },
     {
-      "settings": {"ignore_punctuation": true},
+      "settings": { "ignore_punctuation": true },
       "rows": [
         ["Yes.", "Yes", "passed", "full stop"],
         ["“Yes!”", "yes", "passed", "quotes"],

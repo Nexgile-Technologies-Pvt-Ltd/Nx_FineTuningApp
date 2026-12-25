@@ -2,7 +2,7 @@
   "note": "Made-up data.",
   "groups": [
     {
-      "settings": {"region": "en"},
+      "settings": { "region": "en" },
       "rows": [
         ["1,000", "1000", "passed", "grouped"],
         ["1.000", "1", "passed", "three decimals in English"],
@@ -25,7 +25,7 @@
       ]
     },
     {
-      "settings": {"region": "de"},
+      "settings": { "region": "de" },
       "rows": [
         ["1.000", "1000", "passed", "grouped"],
         ["1,000", "1", "passed", "three decimals in German"],
@@ -35,44 +35,44 @@
       ]
     },
     {
-      "settings": {"region": "fr"},
+      "settings": { "region": "fr" },
       "rows": [["1 000,5 €", "1000,5", "passed", "narrow space"]]
     },
     {
-      "settings": {"region": "ch"},
+      "settings": { "region": "ch" },
       "rows": [["CHF 1’000.50", "1'000.5", "passed", "another apostrophe"]]
     },
     {
-      "settings": {"region": "in"},
+      "settings": { "region": "in" },
       "rows": [
         ["1,00,000", "100000", "passed", "Indian groups"],
         ["2 lakh", "2,00,000", "passed", "scale word"]
       ]
     },
     {
-      "settings": {"tolerance": 0.5},
+      "settings": { "tolerance": 0.5 },
       "rows": [
         ["10.5", "10", "passed", "borderline: exactly at the limit"],
         ["10.51", "10", "failed", "just over the limit"]
       ]
     },
     {
-      "settings": {"tolerance_percent": 1},
+      "settings": { "tolerance_percent": 1 },
       "rows": [
         ["101", "100", "passed", "borderline: exactly 1%"],
         ["98.9", "100", "failed", "1.1% away"]
       ]
     },
     {
-      "settings": {"pick": "last"},
+      "settings": { "pick": "last" },
       "rows": [["First 20, then 30.", "30", "passed"], ["First 30, then 20.", "30", "failed"]]
     },
     {
-      "settings": {"pick": "any"},
+      "settings": { "pick": "any" },
       "rows": [["Between 20 and 30.", "20", "passed"], ["Between 20 and 30.", "25", "failed"]]
     },
     {
-      "settings": {"unit": "days"},
+      "settings": { "unit": "days" },
       "rows": [
         ["30 days", "30 days", "passed"],
         ["30 weeks", "30 days", "failed", "right number, wrong unit"]

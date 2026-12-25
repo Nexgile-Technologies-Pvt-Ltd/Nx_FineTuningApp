@@ -5,13 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator, Mapping
-from typing import Any, ClassVar
-
-from jsonschema import Draft202012Validator, ValidationError
-from jsonschema.exceptions import SchemaError
-from jsonschema.validators import extend
-from referencing import Registry
-from referencing.exceptions import Unresolvable
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from nx_engine.modules.evaluation.graders.base import (
     Grade,
@@ -25,6 +19,9 @@ from nx_engine.modules.evaluation.graders.base import (
     shorten,
 )
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox, SandboxError
+
+if TYPE_CHECKING:
+    from jsonschema import ValidationError  # type: ignore[import-untyped]
 
 _FENCE = re.compile(r"\A\s*```[a-zA-Z]*\s*\n(.*?)\n?\s*```\s*\Z", re.DOTALL)
 
@@ -59,6 +56,17 @@ class SchemaGrader:
     )
 
     def __init__(self, settings: Mapping[str, object], sandbox: Sandbox) -> None:
+        try:
+            from jsonschema import Draft202012Validator, ValidationError
+            from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
+            from jsonschema.validators import extend  # type: ignore[import-untyped]
+            from referencing import Registry  # type: ignore[import-not-found]
+            from referencing.exceptions import Unresolvable  # type: ignore[import-not-found]
+        except ImportError:
+            raise GraderSettingsError(
+                "This version of the app cannot check the form of JSON answers."
+            ) from None
+        self._no_such_reference = Unresolvable
         values = self.about.read(settings)
         self._compare = [f.strip() for f in str(values["compare"]).split(",") if f.strip()]
         self._allow_fence = bool(values["allow_fence"])
@@ -96,8 +104,10 @@ class SchemaGrader:
             return failed("The answer is not valid JSON.")
         try:
             problems = sorted(self._validator.iter_errors(value), key=lambda e: list(e.path))
-        except Unresolvable as problem:
-            return error(f"The schema points to “{problem.ref}”, which is not in it.")
+        except self._no_such_reference as problem:
+            return error(
+                f"The schema points to “{getattr(problem, 'ref', '')}”, which is not in it."
+            )
         except SandboxError as problem:
             return error(f"A pattern of the schema could not be checked. {problem.reason}")
         if problems:

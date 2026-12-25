@@ -6,9 +6,9 @@
         "schema": {
           "type": "object",
           "properties": {
-            "category": {"enum": ["motor", "travel"]},
-            "amount": {"type": "number", "minimum": 0},
-            "code": {"type": "string", "pattern": "^[A-Z]{2}[0-9]+$"}
+            "category": { "enum": ["motor", "travel"] },
+            "amount": { "type": "number", "minimum": 0 },
+            "code": { "type": "string", "pattern": "^[A-Z]{2}[0-9]+$" }
           },
           "required": ["category"],
           "additionalProperties": false
@@ -16,7 +16,12 @@
       },
       "rows": [
         ["{\"category\": \"motor\"}", null, "passed"],
-        ["{\"category\": \"motor\", \"amount\": 0}", null, "passed", "borderline: the lowest value"],
+        [
+          "{\"category\": \"motor\", \"amount\": 0}",
+          null,
+          "passed",
+          "borderline: the lowest value"
+        ],
         ["{\"category\": \"motor\", \"amount\": -1}", null, "failed", "below the lowest value"],
         ["{\"category\": \"fire\"}", null, "failed", "not in the list"],
         ["{\"amount\": 5}", null, "failed", "a field is missing"],
@@ -33,17 +38,41 @@
       ]
     },
     {
-      "settings": {"schema": {"type": "object"}, "allow_fence": false},
+      "settings": { "schema": { "type": "object" }, "allow_fence": false },
       "rows": [["```\n{}\n```", null, "failed", "a code block is not allowed here"]]
     },
     {
-      "settings": {"schema": {"type": "object"}, "compare": "category, amount"},
+      "settings": { "schema": { "type": "object" }, "compare": "category, amount" },
       "rows": [
-        ["{\"category\": \"motor\", \"amount\": 5, \"note\": \"x\"}", "{\"category\": \"motor\", \"amount\": 5.0}", "passed"],
-        ["{\"category\": \"motor\", \"amount\": 6}", "{\"category\": \"motor\", \"amount\": 5}", "failed", "wrong value"],
-        ["{\"category\": \"motor\"}", "{\"category\": \"motor\", \"amount\": 5}", "failed", "missing value"],
-        ["{\"category\": \"motor\", \"amount\": 5}", "{\"category\": \"motor\"}", "error", "the right answer has no such field"],
-        ["{\"category\": \"motor\", \"amount\": 5}", "motor", "error", "the right answer is not JSON"]
+        [
+          "{\"category\": \"motor\", \"amount\": 5, \"note\": \"x\"}",
+          "{\"category\": \"motor\", \"amount\": 5.0}",
+          "passed"
+        ],
+        [
+          "{\"category\": \"motor\", \"amount\": 6}",
+          "{\"category\": \"motor\", \"amount\": 5}",
+          "failed",
+          "wrong value"
+        ],
+        [
+          "{\"category\": \"motor\"}",
+          "{\"category\": \"motor\", \"amount\": 5}",
+          "failed",
+          "missing value"
+        ],
+        [
+          "{\"category\": \"motor\", \"amount\": 5}",
+          "{\"category\": \"motor\"}",
+          "error",
+          "the right answer has no such field"
+        ],
+        [
+          "{\"category\": \"motor\", \"amount\": 5}",
+          "motor",
+          "error",
+          "the right answer is not JSON"
+        ]
       ]
     }
   ]

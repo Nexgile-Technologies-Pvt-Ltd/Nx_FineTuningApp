@@ -202,20 +202,8 @@
             "by": "Sample Expert"
           }
         ],
-        [
-          "Sample answer 19",
-          null,
-          "waiting",
-          "nobody looked yet",
-          null
-        ],
-        [
-          "Sample answer 20",
-          null,
-          "waiting",
-          "nobody looked yet",
-          null
-        ]
+        ["Sample answer 19", null, "waiting", "nobody looked yet", null],
+        ["Sample answer 20", null, "waiting", "nobody looked yet", null]
       ]
     }
   ]

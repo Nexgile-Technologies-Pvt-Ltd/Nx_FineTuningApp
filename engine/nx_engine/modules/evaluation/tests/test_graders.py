@@ -6,6 +6,7 @@ import json
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -37,6 +38,13 @@ from nx_engine.modules.evaluation.graders.judge import JudgeGrader
 from nx_engine.modules.evaluation.graders.numbers import find_numbers
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 
+needs_monty = pytest.mark.skipif(
+    find_spec("pydantic_monty") is None, reason="not run: pydantic-monty is not installed yet"
+)
+needs_jsonschema = pytest.mark.skipif(
+    find_spec("jsonschema") is None, reason="not run: jsonschema is not installed yet"
+)
+NEEDS = {"code": needs_monty, "pattern": needs_monty, "schema": needs_jsonschema}
 FIXTURES = Path(__file__).parents[5] / "fixtures" / "evaluation" / "graders"
 
 
@@ -56,7 +64,8 @@ def rows(kind: str) -> Iterator[tuple[dict[str, Any], list[Any], dict[str, Any]]
 def all_rows() -> Iterator[Any]:
     for kind in KINDS:
         for number, (settings, row, data) in enumerate(rows(kind), start=1):
-            yield pytest.param(kind, settings, row, data, id=f"{kind}-{number}")
+            marks = [NEEDS[kind]] if kind in NEEDS else []
+            yield pytest.param(kind, settings, row, data, id=f"{kind}-{number}", marks=marks)
 
 
 @pytest.mark.parametrize(("kind", "settings", "row", "data"), list(all_rows()))
@@ -137,6 +146,7 @@ def test_one_of_several_words_is_not_an_amount() -> None:
     assert [n.value for n in found] == [30]
 
 
+@needs_monty
 def test_code_that_never_ends_is_stopped_and_the_next_one_works(sandbox: Sandbox) -> None:
     code = "def grade(question, answer, reference):\n    while answer == 'loop':\n        pass\n"
     code += "    return True\n"
@@ -148,6 +158,7 @@ def test_code_that_never_ends_is_stopped_and_the_next_one_works(sandbox: Sandbox
     assert grade("code", {"code": code}, sandbox, answer="go").passed
 
 
+@needs_monty
 def test_code_that_needs_too_much_memory_is_stopped(sandbox: Sandbox) -> None:
     code = (
         "def grade(question, answer, reference):\n"
@@ -158,6 +169,7 @@ def test_code_that_needs_too_much_memory_is_stopped(sandbox: Sandbox) -> None:
     assert "32 MB of memory" in stopped.reason
 
 
+@needs_monty
 @pytest.mark.parametrize(
     "body",
     [
@@ -183,6 +195,7 @@ def test_code_reaches_no_file_no_network_and_no_program(
     assert list(tmp_path.iterdir()) == []
 
 
+@needs_monty
 def test_what_the_code_prints_does_not_reach_our_output(
     sandbox: Sandbox, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -191,18 +204,21 @@ def test_what_the_code_prints_does_not_reach_our_output(
     assert capfd.readouterr().out == ""
 
 
+@needs_monty
 def test_a_run_leaves_nothing_behind_for_the_next(sandbox: Sandbox) -> None:
     sandbox.run("left = 1\nleft", {})
     leak = "def grade(question, answer, reference):\n    return left == 1\n"
     assert grade("code", {"code": leak}, sandbox, answer="x").status is GradeStatus.ERROR
 
 
+@needs_monty
 def test_a_slow_pattern_cannot_stop_the_app(sandbox: Sandbox) -> None:
     started = time.monotonic()
     grade("pattern", {"pattern": r"(x+x+)+y"}, sandbox, answer="x" * 5_000)
     assert time.monotonic() - started < 5
 
 
+@needs_jsonschema
 def test_a_schema_loads_no_web_address(sandbox: Sandbox) -> None:
     schema = json.dumps({"$ref": "https://example.com/schema.json"})
     result = grade("schema", {"schema": schema}, sandbox, answer="{}")
@@ -305,9 +321,11 @@ def test_a_judge_without_a_reference_is_told_what_counts() -> None:
         ("numeric", {"tolerance": -1}, "at least 0"),
         ("numeric", {"region": "mars"}, "one of these"),
         ("pattern", {"pattern": "("}, "regular expression"),
-        ("schema", {}, "missing"),
-        ("schema", {"schema": "{"}, "line 1"),
-        ("schema", {"schema": '{"type": "sample"}'}, "JSON schema"),
+        pytest.param("schema", {}, "missing", marks=needs_jsonschema),
+        pytest.param("schema", {"schema": "{"}, "line 1", marks=needs_jsonschema),
+        pytest.param(
+            "schema", {"schema": '{"type": "sample"}'}, "JSON schema", marks=needs_jsonschema
+        ),
         ("code", {"code": "def grade(:"}, "line 1"),
         ("code", {"code": "x = 1"}, "no function"),
         ("judge", {}, "missing"),
