@@ -4,7 +4,7 @@
  */
 import path from 'node:path';
 import type { EngineClient, Schemas } from '../../../packages/api-client/src/index';
-import { comparison } from '../scenario_04/own-engine';
+import { comparison, planFor } from '../scenario_04/own-engine';
 import {
   addFiles,
   askedByScreens,
@@ -22,7 +22,6 @@ import {
   rowsOf,
   sample,
   sayYes,
-  startTraining,
   test,
   unwrap,
   writeRows,
@@ -185,8 +184,8 @@ test('a person approves the dataset, and a model learns from it on this computer
   await decide(screens, new RegExp(DATASET), 'Sample: I have read all of the rows');
 
   const ready = { ...line, projectId: line.project_id, datasetId: (await theVersion(engine)).id };
-  const { id: launch_id } = await startTraining(engine, ready, STUDENT);
-  await goTo(`/training/launches/${launch_id}`);
+  await planFor(screens, goTo, ready, 'SAMPLE training', [STUDENT], 1);
+  await screens.getByRole('button', { name: 'Start 1 run' }).click();
   await expect(comparison(screens).getByText('Done')).toBeVisible({ timeout: 30 * MINUTE });
   const versions = await versionsOf(engine, line.id);
   expect(versions).toHaveLength(1);

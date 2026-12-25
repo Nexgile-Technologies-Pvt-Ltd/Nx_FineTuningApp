@@ -170,7 +170,7 @@ export async function connections(engine: EngineClient): Promise<Schemas['Connec
   return items.filter((it) => it.purpose !== 'local_process');
 }
 
-/** “New training” does not offer a model that came from a folder or a server yet (#14), so the API starts it. */
+/** Starts a training without the screens, for a test of what comes after it. */
 export async function startTraining(
   engine: EngineClient,
   line: { id: string; projectId: string; datasetId: string },
