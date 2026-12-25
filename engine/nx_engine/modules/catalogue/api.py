@@ -171,7 +171,9 @@ class ModelDetails(ContractModel):
     trained_on_restricted_output: FactOut[bool]
     retires_on: FactOut[date]
     terms: list[LicenceOut] = Field(description="Every licence that applies, the strictest first.")
-    has_own_code_licence: bool
+    further_terms: list[LicenceOut] = Field(
+        description="Terms on another route to the same model, such as a marketplace."
+    )
     repository: str | None
     revision: str | None
     aliases: list[str]
@@ -364,7 +366,7 @@ def get_model(
         trained_on_restricted_output=_fact(entry.trained_on_restricted_output),
         retires_on=_fact(entry.retires_on),
         terms=[_licence(item) for item in terms_of(entry)],
-        has_own_code_licence=entry.code_licence is not None,
+        further_terms=[_licence(item) for item in entry.further_terms],
         repository=entry.repository,
         revision=entry.revision,
         aliases=list(entry.aliases),

@@ -1,9 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import { _electron, expect, test } from '@playwright/test';
 
-test('the desktop window opens on the hello screen', async () => {
+test('the desktop window opens and shows the hello screen', async () => {
   const app = await _electron.launch({ args: [fileURLToPath(new URL('..', import.meta.url))] });
   const window = await app.firstWindow();
+  await window.getByRole('link', { name: 'Hello' }).click();
   await expect(window.getByRole('heading', { name: 'Hello' })).toBeVisible();
   await window.getByLabel('Name').fill('Ada');
   await window.keyboard.press('Enter');

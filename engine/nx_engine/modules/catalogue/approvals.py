@@ -24,7 +24,7 @@ from nx_engine.modules.catalogue import store
 from nx_engine.modules.catalogue.gate import terms_of
 from nx_engine.modules.catalogue.records import Approval, Scope, ScopeKind
 
-MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 20_000_000
 
 
 class DocumentStore(Protocol):
