@@ -5,6 +5,7 @@ import type { Bridge } from '../../../shared/bridge';
 import type { ScreenProps } from '../../app/feature';
 import { AgentsScreen } from './AgentsScreen';
 import { ModelsScreen } from './ModelsScreen';
+import { EMPTY_POLICY } from './policy';
 import type { Agent, Gateway, Model } from './words';
 
 // The simulated browser has no dialogs yet.
@@ -82,6 +83,11 @@ const key = {
   created_at: '2026-12-25T09:00:00Z',
   expires_at: null,
   revoked_at: null,
+};
+const policy = {
+  ...EMPTY_POLICY,
+  tasks: [{ name: 'Claims triage', line_id: 'l1' }],
+  data_classes: ['personal'],
 };
 const choice = {
   model: 'line:l1',
@@ -162,10 +168,11 @@ it('warns before the port changes, because the agents have the address stored', 
 
 it('adds an agent, opens it, and shows a new key once', async () => {
   const agents: Agent[] = [];
-  playEngine({
+  const request = playEngine({
     'GET /gateway': () => [200, running],
     'GET /agents': () => [200, agents],
     'GET /choices': () => [200, [choice]],
+    'GET /policy': () => [200, { active: { version: { policy } } }],
     'POST /agents': () => {
       agents.push(agent);
       return [201, agent];
@@ -184,8 +191,13 @@ it('adds an agent, opens it, and shows a new key once', async () => {
   fireEvent.change(screen.getByLabelText('Usual model'), { target: { value: 'line:l1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add the agent' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Make a key' }));
+  fireEvent.click(await screen.findByLabelText('Claims triage'));
+  fireEvent.click(screen.getByRole('button', { name: 'Make the key' }));
   await screen.findByText('nx-sample-key-wxyz');
   await screen.findByText('…wxyz');
+  const path = '/api/v1/router/agents/a1/keys';
+  const body = request.mock.calls.find(([call]) => call.path === path)?.[0].body;
+  expect(JSON.parse(body ?? '{}')).toEqual({ tasks: ['Claims triage'], expires_at: null });
   fireEvent.click(screen.getByRole('button', { name: 'I have stored it' }));
   expect(screen.queryByText('nx-sample-key-wxyz')).toBeNull();
 });

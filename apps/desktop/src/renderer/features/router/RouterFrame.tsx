@@ -7,6 +7,7 @@ import type { ScreenProps } from '../../app/feature';
 const TABS = [
   { id: '/router', label: 'Agents' },
   { id: '/router/models', label: 'Models' },
+  { id: '/router/policy', label: 'Policy' },
 ] as const;
 
 export type Place = (typeof TABS)[number]['id'];

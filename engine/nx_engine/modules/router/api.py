@@ -189,7 +189,7 @@ class RoutedModelView(ContractModel):
     has_key: bool
 
 
-class ModelChoice(ContractModel):
+class AgentModelChoice(ContractModel):
     """What can be the usual model of an agent."""
 
     model: str = Field(description="The ID of a model, or `line:` and the ID of a model line.")
@@ -206,7 +206,7 @@ def list_targets(service: Service) -> list[RoutedModelView]:
 
 
 @router.get("/choices")
-def list_choices(service: Service, project_id: str) -> list[ModelChoice]:
+def list_choices(service: Service, project_id: str) -> list[AgentModelChoice]:
     """List what an agent or a rule can use: the model lines of the project, each with the
     version that is live, and the models that the app does not run itself."""
     lines = [LINE + line.id for line in service.lines(project_id)]
@@ -215,7 +215,7 @@ def list_choices(service: Service, project_id: str) -> list[ModelChoice]:
     for model in (*lines, *outside):
         found = service.targets.resolve(model).target
         choices.append(
-            ModelChoice(
+            AgentModelChoice(
                 model=model,
                 name=found.name,
                 kind=ModelKind(found.kind),

@@ -17,9 +17,6 @@ import {
   SidePanel,
   StatusLabel,
   TextField,
-  toProblem,
-  ErrorState,
-  type Problem,
   useForm,
   useRequest,
 } from '@nexgile/ui';
@@ -27,6 +24,8 @@ import { useState } from 'react';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { GatewayCard } from './GatewayCard';
+import { ManyField } from './ManyField';
+import { EMPTY_POLICY } from './policy';
 import { projectOf, RouterFrame } from './RouterFrame';
 import type { Agent } from './words';
 
@@ -156,25 +155,35 @@ function AgentForm(props: {
 }) {
   const { projectId, agent, onSaved, onCancel } = props;
   const choices = useRequest(
-    (signal) => {
+    async (signal) => {
       const query = { project_id: projectId };
-      return unwrap(engine.GET('/api/v1/router/choices', { params: { query }, signal }));
+      const [models, policy] = await Promise.all([
+        unwrap(engine.GET('/api/v1/router/choices', { params: { query }, signal })),
+        unwrap(engine.GET('/api/v1/router/policy', { signal })),
+      ]);
+      return { models, known: policy.active.version.policy ?? EMPTY_POLICY };
     },
     [projectId],
   );
   const form = useForm({
-    initial: { name: agent?.agent.name ?? '', model: agent?.model ?? '' },
+    initial: {
+      name: agent?.agent.name ?? '',
+      model: agent?.model ?? '',
+      data_class: agent?.data_class ?? '',
+      region: agent?.region ?? '',
+      user_group: agent?.user_group ?? '',
+    },
     validate: (values) => ({
       name: values.name.trim() ? null : 'Enter a name.',
       model: values.model ? null : 'Choose the model that answers now.',
     }),
-    onSubmit: async ({ name, model }) => {
+    onSubmit: async (values) => {
       const body = {
-        name: name.trim(),
-        model,
-        data_class: agent?.data_class ?? null,
-        region: agent?.region ?? null,
-        user_group: agent?.user_group ?? null,
+        name: values.name.trim(),
+        model: values.model,
+        data_class: values.data_class || null,
+        region: values.region || null,
+        user_group: values.user_group || null,
       };
       const saved = agent
         ? engine.PUT('/api/v1/router/agents/{agent_id}', {
@@ -189,14 +198,14 @@ function AgentForm(props: {
     <Load
       state={choices}
       loadingLabel="Loading the models"
-      isEmpty={(list) => list.length === 0}
+      isEmpty={({ models }) => models.length === 0}
       whenEmpty={
         <EmptyState title="There is no model yet">
           Add a model on the tab “Models”, or make a model line in this project.
         </EmptyState>
       }
     >
-      {(list) => (
+      {({ models, known }) => (
         <Form
           form={form}
           submitLabel={agent ? 'Save' : 'Add the agent'}
@@ -207,15 +216,54 @@ function AgentForm(props: {
             label="Usual model"
             placeholder="Choose a model"
             hint="It answers everything that no rule sends to another model. For a model line, the version that is live answers."
-            options={list.map((choice) => ({
+            options={models.map((choice) => ({
               value: choice.model,
               label: choice.ready ? choice.name : `${choice.name} (cannot answer now)`,
             }))}
             {...form.field('model')}
           />
+          <FixedField
+            label="Data class of all its requests"
+            known={known.data_classes}
+            {...form.field('data_class')}
+          />
+          <FixedField
+            label="Region of all its requests"
+            known={known.regions}
+            {...form.field('region')}
+          />
+          <FixedField
+            label="User group of all its requests"
+            known={known.user_groups}
+            {...form.field('user_group')}
+          />
         </Form>
       )}
     </Load>
+  );
+}
+
+/** A value that counts for an agent whatever its requests say. */
+function FixedField(props: {
+  label: string;
+  known: readonly string[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const { label, known, value, onChange } = props;
+  if (known.length === 0 && !value) return null;
+  const all = known.includes(value) || !value ? known : [...known, value];
+  return (
+    <SelectField
+      label={label}
+      hint="When you set it here, it counts more than what the agent says."
+      options={[
+        { value: '', label: 'What each request says' },
+        ...all.map((one) => ({ value: one, label: one })),
+      ]}
+      value={value}
+      onChange={onChange}
+    />
   );
 }
 
@@ -269,38 +317,19 @@ function AgentDetails(props: { agent: Agent; onChanged: () => void; onArchived: 
 
 function Keys({ agent, onChanged }: { agent: Agent; onChanged: () => void }) {
   const [key, setKey] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<Problem | null>(null);
+  const [making, setMaking] = useState(false);
   const [revoking, setRevoking] = useState<Agent['keys'][number] | null>(null);
-
-  async function issue() {
-    setBusy(true);
-    setProblem(null);
-    try {
-      const path = { path: { agent_id: agent.agent.id } };
-      const issued = await unwrap(
-        engine.POST('/api/v1/router/agents/{agent_id}/keys', { params: path, body: {} }),
-      );
-      setKey(issued.key);
-      onChanged();
-    } catch (error) {
-      setProblem(toProblem(error));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <Card
       title="Keys"
       actions={
-        <Button icon="add" busy={busy} onClick={issue}>
+        <Button icon="add" onClick={() => setMaking(true)}>
           Make a key
         </Button>
       }
     >
       <div className="nx-stack">
-        {problem && <ErrorState problem={problem} compact />}
         {key && (
           <Notice tone="warn" title="Copy this key now. The app does not keep it.">
             <CodeView label="New key" text={key} />
@@ -315,13 +344,25 @@ function Keys({ agent, onChanged }: { agent: Agent; onChanged: () => void }) {
           whenEmpty={<EmptyState title="No key yet">Without a key, nobody can ask.</EmptyState>}
           columns={[
             { id: 'ending', header: 'Key', cell: (row) => <code>…{row.ending}</code> },
+            {
+              id: 'tasks',
+              header: 'For',
+              cell: (row) => row.tasks?.join(', ') ?? 'Every task',
+            },
             { id: 'made', header: 'Made on', cell: (row) => formatDateTime(row.created_at) },
+            {
+              id: 'end',
+              header: 'Ends on',
+              cell: (row) => (row.expires_at ? formatDateTime(row.expires_at) : 'No end'),
+            },
             {
               id: 'state',
               header: 'State',
               cell: (row) =>
                 row.revoked_at ? (
                   <StatusLabel tone="quiet">Taken back</StatusLabel>
+                ) : row.expires_at && Date.parse(row.expires_at) <= Date.now() ? (
+                  <StatusLabel tone="warn">Ended</StatusLabel>
                 ) : (
                   <Button size="small" onClick={() => setRevoking(row)}>
                     Take back
@@ -331,6 +372,17 @@ function Keys({ agent, onChanged }: { agent: Agent; onChanged: () => void }) {
           ]}
         />
       </div>
+      <Dialog open={making} title="Make a key" onClose={() => setMaking(false)}>
+        <KeyForm
+          agent={agent}
+          onCancel={() => setMaking(false)}
+          onIssued={(issued) => {
+            setKey(issued);
+            setMaking(false);
+            onChanged();
+          }}
+        />
+      </Dialog>
       <ConfirmDialog
         open={revoking !== null}
         title={`Take back the key that ends in “${revoking?.ending ?? ''}”?`}
@@ -348,5 +400,50 @@ function Keys({ agent, onChanged }: { agent: Agent; onChanged: () => void }) {
         Programs that use it get an error from their next request on.
       </ConfirmDialog>
     </Card>
+  );
+}
+
+function KeyForm(props: { agent: Agent; onIssued: (key: string) => void; onCancel: () => void }) {
+  const { agent, onIssued, onCancel } = props;
+  const policy = useRequest(
+    (signal) => unwrap(engine.GET('/api/v1/router/policy', { signal })),
+    [],
+  );
+  const form = useForm({
+    initial: { tasks: [] as string[], last_day: '' },
+    onSubmit: async ({ tasks, last_day }) => {
+      const issued = await unwrap(
+        engine.POST('/api/v1/router/agents/{agent_id}/keys', {
+          params: { path: { agent_id: agent.agent.id } },
+          body: {
+            tasks: tasks.length > 0 ? tasks : null,
+            // Until the end of this day, by the clock of this computer.
+            expires_at: last_day ? new Date(`${last_day}T23:59:59`).toISOString() : null,
+          },
+        }),
+      );
+      onIssued(issued.key);
+    },
+  });
+  return (
+    <Load state={policy} loadingLabel="Loading the tasks">
+      {({ active }) => (
+        <Form form={form} submitLabel="Make the key" onCancel={onCancel}>
+          {active.version.policy && active.version.policy.tasks.length > 0 && (
+            <ManyField
+              label="Only for these tasks"
+              hint="None chosen: every task. With one task, each request counts as this task, whatever the agent says."
+              options={active.version.policy.tasks.map(({ name }) => ({
+                value: name,
+                label: name,
+              }))}
+              value={form.values.tasks}
+              onChange={(tasks) => form.set('tasks', tasks)}
+            />
+          )}
+          <TextField label="Last day" type="date" optional {...form.field('last_day')} />
+        </Form>
+      )}
+    </Load>
   );
 }
