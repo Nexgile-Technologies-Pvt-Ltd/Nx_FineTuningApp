@@ -10,6 +10,7 @@ from fastapi import Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
+from .errors import AppError
 from .types import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, ContractModel, PageRequest
 
 PROBLEM_JSON = "application/problem+json"
@@ -37,10 +38,19 @@ def use_mask(mask: Callable[[str], str]) -> None:
 
 def problem(status: int, title: str, code: str, detail: str, next_step: str) -> JSONResponse:
     """Return an error in the one format that every route uses."""
-    body = Problem(
+    body = _problem(status, title, code, detail, next_step)
+    return JSONResponse(body.model_dump(mode="json"), status_code=status, media_type=PROBLEM_JSON)
+
+
+def _problem(status: int, title: str, code: str, detail: str, next_step: str) -> Problem:
+    return Problem(
         title=title, status=status, code=code, detail=_mask(detail), next_step=_mask(next_step)
     )
-    return JSONResponse(body.model_dump(mode="json"), status_code=status, media_type=PROBLEM_JSON)
+
+
+def as_problem(error: AppError) -> Problem:
+    """Return an error as data, for a route that reports it inside a normal answer."""
+    return _problem(error.status, error.title, error.code, error.detail, error.next_step)
 
 
 def problem_from(error: Exception) -> JSONResponse | None:

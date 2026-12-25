@@ -31,6 +31,8 @@ class Settings:
     mode: Literal["desktop"] = "desktop"
     allow_fakes: bool = False
     """Let a stand-in answer for a module that is not enabled. Only for development and tests."""
+    database_url: str | None = field(default=None, repr=False)
+    """A PostgreSQL database instead of the SQLite file, for the team server (R2) and for tests."""
     enable_modules: frozenset[str] = frozenset()
     disable_modules: frozenset[str] = frozenset()
 

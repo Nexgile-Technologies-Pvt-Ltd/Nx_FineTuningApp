@@ -24,11 +24,15 @@ class ModuleInfo:
 
     @property
     def package(self) -> str:
-        return f"nx_engine.modules.{self.name}"
+        return "nx_engine.core" if self.name == "core" else f"nx_engine.modules.{self.name}"
 
     @property
     def migrations(self) -> Path:
         return self.path / "migrations"
+
+
+CORE = ModuleInfo("core", "Core", "dev209", True, (), Path(__file__).resolve().parent)
+"""The core itself. It has tables and migrations like a module, but no `module.toml`."""
 
 
 class ModuleFileError(Exception):

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from nx_engine.contracts.security import Audit, Egress, Secrets, Security
-from nx_engine.core import db, web
+from nx_engine.core import db, host, web
 from nx_engine.core.ids import new_id
 from nx_engine.modules.security.audit.last_seen import LastSeen
 from nx_engine.modules.security.audit.service import AuditService
@@ -51,6 +51,9 @@ _lock = threading.Lock()
 _open: tuple[db.Database, SecurityService] | None = None
 _logs_are_masked = False
 
+REQUIRED = True
+"""The engine does not run without this module, and starts it before the others (NFR-7)."""
+
 
 def create(contract: type[Any] = Security) -> Any:
     """Return the implementation of `contract`: `Security`, `Audit`, `Secrets` or `Egress`.
@@ -73,7 +76,7 @@ def for_workspace() -> SecurityService:
         if _open is None or _open[0] is not database:
             # The note of the last entry is outside the folder of the workspace, so that a
             # restored folder does not bring its own.
-            folder = database.path.parent.parent
+            folder = host.workspace().folder.parent
             _open = (database, SecurityService(database, notes_folder=folder, store=choose_store()))
         return _open[1]
 
@@ -87,6 +90,7 @@ def start() -> None:
         _logs_are_masked = True
     web.use_mask(_masker.mask)
     service = for_workspace()
+    host.use_log(service.audit.record)
     service.egress.protect_this_process()
     service.last_seen.compare()
 

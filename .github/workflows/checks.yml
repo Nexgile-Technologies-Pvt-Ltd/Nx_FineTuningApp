@@ -21,6 +21,14 @@ jobs:
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
+      NX_TEST_POSTGRES_URL: postgresql+pg8000://postgres:only-for-tests@localhost/postgres
+    services:
+      postgres: # every migration also runs here, because the team server (R2) uses it
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: only-for-tests
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v7
         with:

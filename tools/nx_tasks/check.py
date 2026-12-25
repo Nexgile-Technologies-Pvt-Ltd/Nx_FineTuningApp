@@ -94,7 +94,7 @@ def _python_steps(scope: Scope) -> list[Step]:
         Step("Python types", _command(python_module("mypy", *code))),
     ]
     if tests:
-        steps.append(_python_tests(tests))
+        steps.append(_python_tests(tests, slow=scope.slow))
     return steps
 
 
@@ -121,8 +121,9 @@ def _test_paths(scope: Scope) -> list[str]:
     return [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
 
 
-def _python_tests(paths: Sequence[str]) -> Step:
+def _python_tests(paths: Sequence[str], *, slow: bool = True) -> Step:
     workers = str(min(8, os.cpu_count() or 1))
+    paths = [*([] if slow else ["-m", "not slow"]), *paths]
     return Step(
         "Python tests",
         _command(python_module("pytest", "-q", "-n", workers, *paths), passing=(0, NO_TESTS)),

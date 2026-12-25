@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from nx_engine.core.api import create_app
-from nx_engine.core.modules import all_modules
+from nx_engine.core.modules import CORE, all_modules
 from nx_engine.core.settings import Settings
 from nx_engine.modules.security.audit.routes import (
     CHANGING,
@@ -33,7 +33,7 @@ def paths(tmp_path_factory: pytest.TempPathFactory) -> Mapping[str, Mapping[str,
 
 
 def test_each_changing_route_names_its_entry(paths: Mapping[str, Mapping[str, Any]]) -> None:
-    recorded = {module.name: texts_in(module.path) for module in all_modules()}
+    recorded = {module.name: texts_in(module.path) for module in (CORE, *all_modules())}
     problems = list(undeclared(paths, recorded, known_routes()))
     assert not problems, "\n" + "\n".join(problems)
 

@@ -214,8 +214,8 @@ def work(settings: Settings, entries: int) -> list[str]:
 
 
 def test_a_restored_backup_is_noted_in_the_log(opened: Settings) -> None:
-    file = opened.data_dir / "workspaces" / "default" / "workspace.db"
     assert "security.older_workspace_opened" not in work(opened, 3)
+    (file,) = opened.data_dir.glob("workspaces/*/workspace.db")
     backup = file.read_bytes()
     assert "security.older_workspace_opened" not in work(opened, 4)
     file.write_bytes(backup)

@@ -5,20 +5,21 @@ from __future__ import annotations
 import importlib
 import logging
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from types import ModuleType
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from .. import __version__
-from . import db, registry, routes
-from .modules import ModuleInfo, enabled_modules, in_start_order
+from . import host, routes
+from .host import Host
+from .modules import ModuleInfo, enabled_modules
 from .settings import Settings
 from .web import PROBLEM_JSON, Problem, problem, problem_from
 
@@ -34,27 +35,21 @@ def create_app(settings: Settings) -> FastAPI:
     """Build the API. The workspace opens when the app starts, not here."""
     modules = enabled_modules(settings.enable_modules, settings.disable_modules)
 
+    engine = Host(settings, modules)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
-            database = db.Database(settings.data_dir / "workspaces" / "default" / "workspace.db")
-            database.migrate(modules)
+            host.use(engine)
+            await run_in_threadpool(engine.start)
         except Exception as error:
             app.state.start_error = error  # so that the start screen can say what is wrong
             raise
         try:
-            db.use(database)
-            registry.use(
-                registry.Registry([m.name for m in modules], allow_fakes=settings.allow_fakes)
-            )
-            started = _start(modules)
-            try:
-                yield
-            finally:
-                _stop(started)
+            yield
         finally:
-            db.use(None)
-            database.close()
+            await run_in_threadpool(engine.close)
+            host.use(None)
 
     app = FastAPI(
         title="Nx FineTuningApp engine",
@@ -86,33 +81,6 @@ def _router_of(module: ModuleInfo) -> APIRouter:
     if not isinstance(router, APIRouter):
         raise TypeError(f"{module.package}.api.router must be a fastapi.APIRouter")
     return router
-
-
-def _start(modules: Collection[ModuleInfo]) -> list[ModuleInfo]:
-    """Call `start()` in each module's `service.py` that has one. The modules it depends on come first."""
-    started = []
-    for module in in_start_order(modules):
-        try:
-            if start := getattr(_service_of(module), "start", None):
-                start()
-            started.append(module)
-        except Exception:
-            log.exception("The part `%s` could not start. The others go on.", module.name)
-    return started
-
-
-def _stop(started: list[ModuleInfo]) -> None:
-    """Call `stop()` in the reverse order."""
-    for module in reversed(started):
-        try:
-            if stop := getattr(_service_of(module), "stop", None):
-                stop()
-        except Exception:
-            log.exception("The part `%s` could not stop cleanly.", module.name)
-
-
-def _service_of(module: ModuleInfo) -> ModuleType:
-    return importlib.import_module(f"{module.package}.service")
 
 
 def _operation_id(route: APIRoute) -> str:

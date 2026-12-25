@@ -12,17 +12,24 @@ Use it from a service like this:
 
 `session()` commits when the block ends and rolls back when it raises. SQLite allows one writer at a time,
 so writers wait in line inside the engine. Keep a `session()` block short: no model calls, no downloads.
+
+A service that calls another one inside its block, for example to write to the activity log, needs nothing
+special: the second block joins the first, and both are saved together or not at all.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
 import sqlite3
 import threading
+import time
+from collections import deque
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,14 +37,24 @@ from typing import Any
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
-from .errors import InvalidError, NotAvailableError
-from .modules import ModuleInfo
+from .disks import NEEDED_FREE, DiskFullError, size_text
+from .errors import AppError, ConflictError, InvalidError, NotAvailableError, StorageError
+from .modules import CORE, ModuleInfo, all_modules
 from .types import Page, PageRequest
 
 log = logging.getLogger(__name__)
+
+BUSY_TIMEOUT = 15.0
+"""Seconds that SQLite waits for a lock before it gives up."""
+WAIT_FOR_TURN = 60.0
+"""Seconds that a thread waits for the writers before it (proposed)."""
+WAL_WARNING = 256 * 1024 * 1024
+"""Size of the write-ahead log that is worth a warning (proposed)."""
+VERSION_TABLE = "alembic_version_"
 
 _NAMING = {
     "ix": "ix_%(table_name)s_%(column_0_N_name)s",
@@ -86,48 +103,276 @@ def metadata_for(module: str) -> sa.MetaData:
     return metadata
 
 
-class Database:
-    """One open workspace database."""
+class WorkspaceDamagedError(StorageError):
+    """The database file cannot be read any more."""
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.engine = sa.create_engine(
-            sa.URL.create("sqlite+pysqlite", database=str(path)),
-            # SQLAlchemy opens a connection for each session, and SQLite connections may move between threads.
-            connect_args={"check_same_thread": False, "timeout": 15, "isolation_level": None},
+    code = "core.workspace_damaged"
+    status = 409
+    title = "The workspace is damaged"
+
+    def __init__(self, detail: str = "The database of this workspace is damaged.") -> None:
+        super().__init__(
+            detail, next_step="Go back to the latest good copy. The damaged file is kept."
         )
-        sa.event.listen(self.engine, "connect", _prepare_sqlite)
-        sa.event.listen(self.engine, "begin", _begin_sqlite)
-        self._write_lock = threading.RLock()
+
+
+class DatabaseBusyError(StorageError):
+    """Something else holds the database for too long."""
+
+    code = "core.database_busy"
+    status = 503
+    title = "The workspace is busy"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The workspace was busy for too long, so this step was not saved.",
+            next_step="Wait a moment, then try again.",
+        )
+
+
+class _WriteQueue:
+    """Lets one thread write at a time, in the order in which they asked."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting: deque[threading.Event] = deque()
+        self._taken = False
+
+    @contextmanager
+    def turn(self) -> Iterator[None]:
+        with self._lock:
+            mine = threading.Event()
+            if self._taken:
+                self._waiting.append(mine)
+            else:
+                self._taken = True
+                mine.set()
+        if not mine.wait(WAIT_FOR_TURN):
+            with self._lock:
+                if not mine.is_set():
+                    self._waiting.remove(mine)
+                    raise DatabaseBusyError
+        try:
+            yield
+        finally:
+            with self._lock:
+                if self._waiting:
+                    self._waiting.popleft().set()
+                else:
+                    self._taken = False
+
+
+@dataclass(frozen=True)
+class _Open:
+    """The `session()` block that this thread is in."""
+
+    session: Session
+    task: object | None
+
+
+class Database:
+    """One open workspace database: a SQLite file, or a PostgreSQL database for the team server."""
+
+    def __init__(self, source: Path | sa.URL) -> None:
+        self.file = source if isinstance(source, Path) else None
+        if isinstance(source, Path):
+            source.parent.mkdir(parents=True, exist_ok=True)
+            self.engine = sa.create_engine(
+                sa.URL.create("sqlite+pysqlite", database=str(source)),
+                # SQLite connections may move between threads.
+                connect_args={
+                    "check_same_thread": False,
+                    "timeout": BUSY_TIMEOUT,
+                    "isolation_level": None,
+                },
+                pool_size=10,
+                max_overflow=50,
+            )
+            sa.event.listen(self.engine, "connect", _prepare_sqlite)
+            sa.event.listen(self.engine, "begin", _begin_sqlite)
+        else:
+            self.engine = sa.create_engine(source)
+        self._queue = _WriteQueue() if self.file else None
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
+        self._here = threading.local()
+        self._readers: dict[int, float] = {}
+        self._warned_at = 0
+
+    @property
+    def path(self) -> Path:
+        """The SQLite file. For the folder of the workspace use `host.workspace().folder`, which the server has too."""
+        if self.file is None:
+            raise RuntimeError("A PostgreSQL database has no file. Use `host.workspace().folder`.")
+        return self.file
 
     @contextmanager
     def session(self) -> Iterator[Session]:
-        """Read and write. Commits at the end of the block, rolls back when the block raises."""
-        with (
-            self._write_lock,
-            self._sessions.begin() as session,
-        ):
-            session.connection(execution_options={"nx_write": True})
-            yield session
+        """Read and write. Commits at the end of the block, rolls back when the block raises.
+
+        A block inside another block of the same thread joins it: both are saved, or neither is. When the inner
+        block raises and the outer one catches it, only the inner one is rolled back.
+        """
+        with self._explained():
+            if outer := self._open_here():
+                with outer.begin_nested():
+                    yield outer
+                return
+            with (
+                self._queue.turn() if self._queue else nullcontext(),
+                self._sessions.begin() as session,
+            ):
+                session.connection(execution_options={"nx_write": True})
+                self._here.open = _Open(session, _task())
+                try:
+                    yield session
+                finally:
+                    self._here.open = None
+        self._watch_wal()
 
     @contextmanager
     def read_session(self) -> Iterator[Session]:
-        """Read only. Any number can run at once, also while a write is running."""
-        with self._sessions() as session:
-            yield session
+        """Read only. Any number can run at once, also while a write is running.
+
+        Inside a `session()` block of the same thread it also sees what that block has changed so far.
+        """
+        with self._explained():
+            if outer := self._open_here():
+                yield outer
+                return
+            mark = object()
+            self._readers[id(mark)] = time.monotonic()
+            try:
+                with self._sessions() as session:
+                    yield session
+            finally:
+                self._readers.pop(id(mark), None)
+
+    def _open_here(self) -> Session | None:
+        found: _Open | None = getattr(self._here, "open", None)
+        if found is None:
+            return None
+        if found.task is not _task():
+            raise RuntimeError(
+                "Another task is inside `db.session()`. Do not `await` in that block, or call the service "
+                "from a normal `def` route."
+            )
+        return found.session
+
+    @contextmanager
+    def _explained(self) -> Iterator[None]:
+        """Turn errors that a person can act on into words."""
+        try:
+            yield
+        except sa.exc.DBAPIError as error:
+            if problem := self._problem(error.orig):
+                raise problem from error
+            raise
+
+    def _problem(self, error: BaseException | None) -> StorageError | None:
+        # https://www.sqlite.org/rescode.html
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if code == sqlite3.SQLITE_FULL and self.file:
+            return DiskFullError(self.file.parent, max(NEEDED_FREE, 2 * self.wal_bytes()))
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return WorkspaceDamagedError()
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return DatabaseBusyError()
+        return None
+
+    # --- The write-ahead log ---
+
+    def wal_bytes(self) -> int:
+        """Return the size of the write-ahead log. It cannot shrink while an old read is still open."""
+        try:
+            return self.file.with_name(f"{self.file.name}-wal").stat().st_size if self.file else 0
+        except OSError:
+            return 0
+
+    def longest_read(self) -> float:
+        """Return for how many seconds the oldest open `read_session()` has been open."""
+        started = min(list(self._readers.values()), default=None)
+        return 0.0 if started is None else time.monotonic() - started
+
+    def _watch_wal(self) -> None:
+        size = self.wal_bytes()
+        if size < WAL_WARNING:
+            self._warned_at = 0
+        elif size >= 2 * self._warned_at:
+            self._warned_at = size
+            log.warning(
+                "The write-ahead log has grown to %s. A read has been open for %.0f seconds, and it cannot shrink "
+                "before that read ends.",
+                size_text(size),
+                self.longest_read(),
+            )
+
+    # --- Tables ---
+
+    def pending(self, modules: Iterable[ModuleInfo]) -> list[ModuleInfo]:
+        """Return the modules whose tables are not at the newest version. Raises `WorkspaceTooNewError`."""
+        with self._explained(), self.engine.connect() as connection:
+            versions = {
+                name.removeprefix(VERSION_TABLE): set(
+                    connection.scalars(sa.text(f'SELECT version_num FROM "{name}"'))  # noqa: S608
+                )
+                for name in sa.inspect(connection).get_table_names()
+                if name.startswith(VERSION_TABLE)
+            }
+        waiting = []
+        wanted = {CORE.name, *(module.name for module in modules)}
+        known = {module.name: module for module in (CORE, *all_modules())}
+        for name, revisions in versions.items():
+            if name not in known or not revisions <= _revisions(known[name]):
+                raise WorkspaceTooNewError(name)
+        for name, module in known.items():
+            if name in wanted and versions.get(name, set()) != _newest(module):
+                waiting.append(module)
+        return waiting
 
     def migrate(self, modules: Iterable[ModuleInfo]) -> None:
-        """Bring every module's tables to the newest version."""
-        with self._write_lock:
-            for module in modules:
+        """Bring the tables of the core and of these modules to the newest version."""
+        with self._queue.turn() if self._queue else nullcontext(), self._explained():
+            for module in (CORE, *modules):
                 if any(module.migrations.glob("*.py")):
                     with self.engine.connect().execution_options(nx_write=True) as connection:
                         command.upgrade(alembic_config(module, connection), "head")
 
     def close(self) -> None:
+        """Close every connection. SQLite then folds the write-ahead log into the database."""
         self.engine.dispose()
+
+
+class WorkspaceTooNewError(ConflictError):
+    """A newer version of the app has changed this workspace."""
+
+    code = "core.workspace_too_new"
+    title = "This workspace needs a newer version of the app"
+
+    def __init__(self, part: str) -> None:
+        super().__init__(
+            f"This workspace was last used with a newer version of the app (part “{part}”). It was not changed.",
+            next_step="Update the app, then open the workspace again.",
+        )
+
+
+def _revisions(module: ModuleInfo) -> set[str]:
+    if not any(module.migrations.glob("*.py")):
+        return set()
+    scripts = ScriptDirectory.from_config(alembic_config(module))
+    return {script.revision for script in scripts.walk_revisions()}
+
+
+def _newest(module: ModuleInfo) -> set[str]:
+    if not any(module.migrations.glob("*.py")):
+        return set()
+    return set(ScriptDirectory.from_config(alembic_config(module)).get_heads())
+
+
+def _task() -> object | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:  # not in an event loop
+        return None
 
 
 def _prepare_sqlite(connection: sqlite3.Connection, _record: object) -> None:
@@ -162,17 +407,23 @@ def alembic_config(module: ModuleInfo, connection: sa.Connection | None = None) 
 # --- The open workspace -------------------------------------------------------------------------------
 
 _current: Database | None = None
+_reason: AppError | None = None
 
 
-def use(database: Database | None) -> None:
-    """Make this the workspace that `session()` works on. Called at start, and by tests."""
-    global _current
-    _current = database
+def use(database: Database | None, *, reason: AppError | None = None) -> None:
+    """Make this the workspace that `session()` works on. Called at start, and by tests.
+
+    Without a database, `reason` says why none is open.
+    """
+    global _current, _reason
+    _current, _reason = database, reason
 
 
 def current() -> Database:
     """Return the open workspace database."""
     if _current is None:
+        if _reason is not None:
+            raise _reason.with_traceback(None)
         raise NotAvailableError(
             "No workspace is open.",
             next_step="Open or create a workspace, then try again.",

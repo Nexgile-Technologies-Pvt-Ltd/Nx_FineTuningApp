@@ -89,7 +89,7 @@ def test_modules_that_depend_on_each_other_still_start() -> None:
 def test_every_module_starts_and_stops_and_one_that_fails_does_not_stop_the_others(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from nx_engine.core import api
+    from nx_engine.core import host
 
     calls: list[str] = []
 
@@ -101,7 +101,7 @@ def test_every_module_starts_and_stops_and_one_that_fails_does_not_stop_the_othe
 
         return SimpleNamespace(start=start, stop=lambda: calls.append(f"stop {module.name}"))
 
-    monkeypatch.setattr(api, "_service_of", service_of)
+    monkeypatch.setattr(host, "_service_of", service_of)
     chosen = Settings(
         data_dir=settings.data_dir, token="t", enable_modules=frozenset({"projects", "hello"})
     )

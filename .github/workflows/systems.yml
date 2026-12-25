@@ -70,3 +70,31 @@ jobs:
       - name: Report unstable tests
         if: always() && hashFiles('.nx/unstable.json') != ''
         run: uv run nx report-unstable
+
+  postgres:
+    name: Every engine test on PostgreSQL
+    # Prepares the team server (#29). Modules may still use SQLite only, so this does not turn the run red.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NX_TEST_DATABASE: postgres
+      NX_TEST_POSTGRES_URL: postgresql+pg8000://postgres:only-for-tests@localhost/postgres
+      NX_SKIP_ELECTRON: "1"
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: only-for-tests
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv run nx setup --ci
+      - run: uv run pytest engine -q -n 4 -m "not slow"

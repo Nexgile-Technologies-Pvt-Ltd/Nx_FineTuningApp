@@ -37,6 +37,8 @@ class Scope:
     """Test all of the TypeScript code, because something shared changed."""
     packages_changed: bool = False
     """Check the licences, because a lockfile changed."""
+    slow: bool = False
+    """Also run the tests marked `slow`."""
     contract_users: dict[str, list[str]] = field(default_factory=dict)
     """For each changed contract: the modules that call it."""
 
@@ -61,6 +63,7 @@ def everything() -> Scope:
         engine=True,
         web=True,
         packages_changed=True,
+        slow=True,
         packages={name for name in packages if has_python(name)},
     )
 
