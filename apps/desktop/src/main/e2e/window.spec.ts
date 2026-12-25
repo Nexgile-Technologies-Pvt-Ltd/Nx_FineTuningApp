@@ -1,6 +1,8 @@
 /// <reference lib="dom" />
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 
@@ -285,4 +287,20 @@ test('a message with the wrong content is refused', async ({ launch }) => {
       .catch(() => 'refused'),
   );
   expect(attempt).toBe('refused');
+});
+
+test('shows the screens of the development server, still under its own address', async ({
+  launch,
+}) => {
+  const server = http.createServer((_request, response) => {
+    response.setHeader('content-type', 'text/html');
+    response.end('<h1>From Vite</h1><script>document.title = "inline script"</script>');
+  });
+  await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve));
+  const { port } = server.address() as AddressInfo;
+  const { page } = await launch({ env: { ELECTRON_RENDERER_URL: `http://localhost:${port}` } });
+  await expect(page.getByRole('heading', { name: 'From Vite' })).toBeVisible();
+  expect(await page.title()).toBe('inline script');
+  expect(page.url()).toBe('nx-app://app/');
+  server.close();
 });

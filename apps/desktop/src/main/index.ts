@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { app, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from 'electron';
+import { app, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell } from 'electron';
 
 import { APP_SCHEME, CHANNELS, type AppCommand, type AppInfo } from '../preload/contract';
 import { createAppProtocol } from './app-protocol';
@@ -73,7 +73,8 @@ async function main(): Promise<void> {
     createAppProtocol({
       root: rendererFolder(),
       developmentServer,
-      fetch: (input, init) => net.fetch(input as string, init),
+      // The one of Node. Electron's own would go through the network lock of the window.
+      fetch,
     }),
   );
   await lockSession(session.defaultSession, developmentServer);
