@@ -119,6 +119,8 @@ class ApprovalPart(ContractModel):
     name: str
     at: datetime
     reason: str
+    named_by: str = ""
+    """Who let this person stand in while an approver was away. Empty for an approver."""
 
 
 class DecisionPart(ContractModel):
@@ -320,7 +322,7 @@ class Facts:
                     BuilderPart(name=it.actor.name, did=list(it.did)) for it in decision.made_by
                 ),
                 approved_by=tuple(
-                    ApprovalPart(name=it.by.name, at=it.at, reason=it.reason)
+                    ApprovalPart(name=it.by.name, at=it.at, reason=it.reason, named_by=it.named_by)
                     for it in decision.approvals
                 ),
             ),

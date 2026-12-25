@@ -329,6 +329,95 @@ class ApprovalRow(Base):
     reason: Mapped[str]
     approver_name: Mapped[str | None]
     override_ends_at: Mapped[datetime | None]
+    named_by: Mapped[str] = mapped_column(default="", server_default="")
+    """Who let this person stand in for an approver. Empty for an approver."""
+
+
+class StandInRow(Base):
+    """Somebody who may decide at the gates of a project while an approver is away."""
+
+    __tablename__ = "registry_stand_ins"
+    __table_args__ = (Index("ix_registry_stand_ins_project", "project_id", "until"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    person_id: Mapped[str]
+    person_name: Mapped[str]
+    until: Mapped[datetime]
+    reason: Mapped[str]
+    named_by_kind: Mapped[str]
+    named_by_name: Mapped[str]
+    named_by_id: Mapped[str]
+    named_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    ended_by: Mapped[str | None]
+
+
+class TicketToolRow(Base):
+    """The ticket tool in which people of a project also decide. Its password is in the secret
+    store."""
+
+    __tablename__ = "registry_ticket_tools"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    url: Mapped[str]
+    account: Mapped[str]
+    place: Mapped[str]
+    ticket_type: Mapped[str]
+    approved_status: Mapped[str]
+    refused_status: Mapped[str]
+    assignment_group: Mapped[str]
+    gates: Mapped[list[str]] = mapped_column(JSON)
+    """The kinds of gates that get a ticket."""
+    changed_by: Mapped[str]
+    changed_at: Mapped[datetime]
+    worked_at: Mapped[datetime | None]
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    failed_since: Mapped[datetime | None]
+    tries: Mapped[int]
+    next_try_at: Mapped[datetime | None]
+
+
+class TicketRow(Base):
+    """One ticket, about one gate and exactly the evidence that the gate had."""
+
+    __tablename__ = "registry_tickets"
+    __table_args__ = (Index("ix_registry_tickets_open", "project_id", "state"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    gate_id: Mapped[str] = mapped_column(ForeignKey("registry_gates.id"), index=True)
+    project_id: Mapped[str]
+    digest: Mapped[str]
+    tool: Mapped[str]
+    state: Mapped[str]
+    added_at: Mapped[datetime]
+    asked_at: Mapped[datetime | None]
+    """When the app first asked the tool to make it. With no ``key`` beside it, the answer got
+    lost, and the ticket may exist."""
+    ticket_id: Mapped[str | None]
+    key: Mapped[str | None]
+    url: Mapped[str | None]
+    status: Mapped[str | None]
+    read_at: Mapped[datetime | None]
+    note: Mapped[str | None]
+    """What a person has to know, for example why an answer does not count."""
+
+
+class TicketAccountRow(Base):
+    """Which user of the app an account in the ticket tool belongs to."""
+
+    __tablename__ = "registry_ticket_accounts"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    account_id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    person_id: Mapped[str | None]
+    person_name: Mapped[str | None]
+    matched_by: Mapped[str | None]
+    """The admin who said so. None when both have the same mail."""
+    seen_at: Mapped[datetime]
 
 
 class DecisionSubjectRow(Base):

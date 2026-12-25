@@ -34,7 +34,7 @@ def real_registry() -> RegistryService:
 def ask_release(version_id: Id) -> views.GateView:
     """Open the page where a person decides whether this version may answer real users."""
     registry = real_registry()
-    return views.gate_view(registry.gates, registry.ask_release(version_id))
+    return views.gate_view(registry, registry.ask_release(version_id))
 
 
 @router.get("/gates")
@@ -60,8 +60,8 @@ def list_gates(
 @router.get("/gates/{gate_id}")
 def get_gate(gate_id: Id) -> views.GateView:
     """Return what will change and the evidence of this moment, or the decision that was made."""
-    gates = real_registry().gates
-    return views.gate_view(gates, gates.get_gate(gate_id))
+    registry = real_registry()
+    return views.gate_view(registry, registry.gates.get_gate(gate_id))
 
 
 class OverrideRequest(ContractModel):
@@ -95,18 +95,21 @@ def decide(gate_id: Id, body: DecisionRequest) -> views.GateView:
         override = GateOverride(
             approver_name=body.override.approver_name, ends_at=body.override.ends_at
         )
-    gates = real_registry().gates
-    gates.decide(
+    registry = real_registry()
+    registry.gates.decide(
         gate_id, seen=body.seen, approve=body.approve, reason=body.reason, override=override
     )
-    return views.gate_view(gates, gates.get_gate(gate_id))
+    registry.tickets.wake()
+    return views.gate_view(registry, registry.gates.get_gate(gate_id))
 
 
 @router.post("/gates/{gate_id}/withdraw", openapi_extra={"x-audit": ["registry.gate_withdrawn"]})
 def withdraw_gate(gate_id: Id, body: ReasonRequest) -> views.GateView:
     """Close a question that needs no answer any more."""
-    gates = real_registry().gates
-    return views.gate_view(gates, gates.withdraw_gate(gate_id, reason=body.reason))
+    registry = real_registry()
+    gate = registry.gates.withdraw_gate(gate_id, reason=body.reason)
+    registry.tickets.wake()
+    return views.gate_view(registry, gate)
 
 
 @router.post("/decisions/{decision_id}/end", openapi_extra={"x-audit": ["registry.decision_ended"]})

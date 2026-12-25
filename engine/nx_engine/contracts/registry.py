@@ -637,6 +637,8 @@ class GateApproval:
     by: Actor
     at: datetime
     reason: str
+    named_by: str = ""
+    """Who let this person stand in while an approver was away. Empty for an approver."""
     is_outdated: bool = False
     """The page changed after this approval, so it does not count any more."""
 

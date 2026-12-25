@@ -16,6 +16,9 @@ from nx_engine.core import registry as modules
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import ContractModel, UtcDatetime, utc_now
 from nx_engine.modules.registry.gates import GateService
+from nx_engine.modules.registry.service import RegistryService
+from nx_engine.modules.registry.tickets.service import Ticket, TicketStep
+from nx_engine.modules.registry.tickets.tools import TOOL_NAMES
 
 
 class SubjectView(ContractModel):
@@ -54,8 +57,26 @@ class ApprovalView(ContractModel):
     name: str
     at: UtcDatetime
     reason: str
+    named_by: str | None
+    """Who let this person stand in while an approver was away. None for an approver."""
     is_outdated: bool
     """The page changed after this approval, so it does not count any more."""
+
+
+class TicketView(ContractModel):
+    tool: str
+    """Jira or ServiceNow."""
+    key: str | None
+    """None while the app could not make it yet."""
+    url: str | None
+    step: TicketStep
+    status: str | None
+    """What the tool says about it."""
+    note: str | None
+    added_at: UtcDatetime
+    read_at: UtcDatetime | None
+    problem: str | None
+    """Why the tool cannot be reached at the moment. Deciding here works all the same."""
 
 
 class DecisionView(ContractModel):
@@ -103,6 +124,8 @@ class GateView(GateSummary):
     """Why whoever looks at the page cannot approve it. None when they can."""
     is_team: bool
     """False in the desktop app, where one person asks and decides."""
+    ticket: TicketView | None
+    """The newest ticket about it in Jira or ServiceNow."""
     project_name: str
     line_id: str | None
     subjects: list[SubjectView]
@@ -136,6 +159,7 @@ def approval_view(approval: GateApproval) -> ApprovalView:
         name=approval.by.name,
         at=approval.at,
         reason=approval.reason,
+        named_by=approval.named_by or None,
         is_outdated=approval.is_outdated,
     )
 
@@ -179,8 +203,9 @@ def gate_summary(gate: Gate) -> GateSummary:
     )
 
 
-def gate_view(gates: GateService, gate: Gate) -> GateView:
-    request = gate.request
+def gate_view(registry: RegistryService, gate: Gate) -> GateView:
+    gates, request = registry.gates, gate.request
+    ticket = registry.tickets.of_gate(gate.id)
     is_open = gate.state is GateState.OPEN
     made_by = gate.decision.made_by if gate.decision else gates.who_made(request)
     return GateView(
@@ -188,6 +213,7 @@ def gate_view(gates: GateService, gate: Gate) -> GateView:
         made_by=[MakerView(name=it.actor.name, did=list(it.did)) for it in made_by],
         cannot_approve=gates.why_not_approve(gate, made_by) if is_open else None,
         is_team=gates.is_team,
+        ticket=None if ticket is None else ticket_view(registry, ticket),
         project_name=_project_name(request.project_id),
         line_id=request.line_id,
         subjects=[
@@ -211,6 +237,22 @@ def gate_view(gates: GateService, gate: Gate) -> GateView:
         screen_path=request.screen_path,
         seen=request.digest,
         override_ends_before=utc_now() + MAX_OVERRIDE,
+    )
+
+
+def ticket_view(registry: RegistryService, ticket: Ticket) -> TicketView:
+    tool = registry.tickets.tool(ticket.project_id)
+    is_waiting = ticket.step in (TicketStep.NEW, TicketStep.OPEN)
+    return TicketView(
+        tool=TOOL_NAMES[ticket.tool],
+        key=None if ticket.ref is None else ticket.ref.key,
+        url=None if ticket.ref is None else ticket.ref.url,
+        step=ticket.step,
+        status=ticket.status,
+        note=ticket.note,
+        added_at=ticket.added_at,
+        read_at=ticket.read_at,
+        problem=tool.problem if tool is not None and is_waiting else None,
     )
 
 

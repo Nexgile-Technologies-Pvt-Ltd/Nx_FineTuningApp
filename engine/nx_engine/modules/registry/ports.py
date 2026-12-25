@@ -50,7 +50,7 @@ class People:
 
     def of(self, project_id: str) -> Sequence[Person]:
         ask = getattr(self._identity, "people", None)
-        return () if ask is None else tuple(ask(project_id))
+        return tuple(ask(project_id)) if callable(ask) else ()
 
     def find(self, person_id: str, project_id: str) -> Person | None:
         return next((it for it in self.of(project_id) if it.actor.id == person_id), None)

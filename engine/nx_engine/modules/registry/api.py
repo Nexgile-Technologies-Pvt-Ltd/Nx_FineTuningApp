@@ -18,12 +18,20 @@ from nx_engine.contracts.security import Actor, Security
 from nx_engine.core import registry as modules
 from nx_engine.core.types import ContractModel, Id, Page
 from nx_engine.core.web import PageQuery
-from nx_engine.modules.registry import api_cards, api_evidence, api_exports, api_gates, views
+from nx_engine.modules.registry import (
+    api_approvers,
+    api_cards,
+    api_evidence,
+    api_exports,
+    api_gates,
+    views,
+)
 from nx_engine.modules.registry.api_gates import Reason, ReasonRequest, real_registry
 from nx_engine.modules.registry.service import run_registrar
 
 router = APIRouter()
 router.include_router(api_gates.router)
+router.include_router(api_approvers.router)
 router.include_router(api_exports.router)
 router.include_router(api_evidence.router)
 router.include_router(api_cards.router)

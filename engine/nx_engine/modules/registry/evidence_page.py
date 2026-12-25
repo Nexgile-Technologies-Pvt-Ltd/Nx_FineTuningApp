@@ -93,9 +93,13 @@ def _builders(built_by: Sequence[BuilderPart]) -> str:
 
 
 def _approvers(decision: DecisionPart) -> str:
-    if len(decision.approved_by) < 2:
+    if len(decision.approved_by) < 2 and not any(it.named_by for it in decision.approved_by):
         return decision.decided_by
-    return "\n".join(f"{it.name}, {when(it.at)}: {it.reason}" for it in decision.approved_by)
+    return "\n".join(
+        f"{it.name}{f' (stood in, named by {it.named_by})' if it.named_by else ''}, "
+        f"{when(it.at)}: {it.reason}"
+        for it in decision.approved_by
+    )
 
 
 def _body(pack: EvidencePack, title: str) -> Iterator[str]:

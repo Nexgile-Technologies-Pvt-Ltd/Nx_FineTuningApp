@@ -342,7 +342,7 @@ class GateService:
         if gate.state is not GateState.OPEN:
             raise GateClosedError(_CLOSED)
         made_by = self.who_made(gate.request)
-        self._approvers.check(
+        stand_in = self._approvers.check(
             actor,
             project_id=gate.request.project_id,
             approve=approve,
@@ -365,6 +365,7 @@ class GateService:
             override,
             actor,
             made_by=made_by,
+            named_by="" if stand_in is None else stand_in.named_by.name,
             store_record=store_record,
         )
 
@@ -383,6 +384,7 @@ class GateService:
         actor: Actor,
         *,
         made_by: tuple[GateMaker, ...],
+        named_by: str = "",
         store_record: StoreRecord | None = None,
         is_automatic: bool = False,
     ) -> GateDecision | None:
@@ -399,7 +401,7 @@ class GateService:
             check_answer(request, approve=approve, reason=reason, override=override, now=now)
             given: list[ApprovalRow] = []
             if approve and not is_automatic:
-                given = self._add_approval(session, row, reason, override, actor, now)
+                given = self._add_approval(session, row, reason, override, actor, named_by, now)
                 override = join_approvals([one for it in given if (one := _override(it))])
             needed = self._setting(session, row.project_id, request.kind).approvals_needed
             is_waiting = approve and not is_automatic and len(given) < needed
@@ -432,6 +434,7 @@ class GateService:
         reason: str,
         override: GateOverride | None,
         actor: Actor,
+        named_by: str,
         now: datetime,
     ) -> list[ApprovalRow]:
         """This one, after those that count already."""
@@ -449,6 +452,7 @@ class GateService:
             reason=reason.strip(),
             approver_name=None if override is None else override.approver_name,
             override_ends_at=None if override is None else override.ends_at,
+            named_by=named_by,
         )
         session.add(approval)
         session.flush()
@@ -456,6 +460,7 @@ class GateService:
             "reason": one_line(reason),
             "evidence_digest": row.digest,
             "number": len(given) + 1,
+            "stand_in_named_by": one_line(named_by) or None,
         }
         self._record(session, "registry.gate_approved", row, details, actor)
         return [*given, approval]
@@ -763,6 +768,7 @@ def _approval(row: ApprovalRow, digest: str) -> GateApproval:
         by=_actor(row.by_kind, row.by_name, row.by_id),
         at=row.at,
         reason=row.reason,
+        named_by=row.named_by,
         is_outdated=row.digest != digest,
     )
 

@@ -113,6 +113,7 @@ class World:
             secrets=self.security.secrets,
             clock=clock,
             identity=self.security.identity,
+            egress=self.security.egress,
             is_team=lambda: is_team,
         )
 

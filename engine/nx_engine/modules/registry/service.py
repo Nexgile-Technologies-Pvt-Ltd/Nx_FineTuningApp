@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict
 from typing import Any
 
@@ -85,6 +86,7 @@ from nx_engine.contracts.security import (
     AuditCategory,
     AuditResult,
     Details,
+    Egress,
     Identity,
     Secrets,
     Security,
@@ -92,7 +94,7 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.contracts.sources import Sources
 from nx_engine.contracts.training import RUN_FINISHED, Training
-from nx_engine.core import artifacts, db, events, host
+from nx_engine.core import artifacts, db, events, host, jobs
 from nx_engine.core import registry as modules
 from nx_engine.core.artifacts import FileMissingError, FileState
 from nx_engine.core.errors import NotAvailableError
@@ -127,6 +129,9 @@ from nx_engine.modules.registry.ports import (
 from nx_engine.modules.registry.releases import Releases
 from nx_engine.modules.registry.runs import RunRegistrar
 from nx_engine.modules.registry.signing import Signer
+from nx_engine.modules.registry.stand_ins import StandIns
+from nx_engine.modules.registry.ticker import Ticker
+from nx_engine.modules.registry.tickets.service import Tickets
 
 _log = logging.getLogger(__name__)
 
@@ -134,10 +139,13 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MOVING_REVISIONS = frozenset({"", "main", "master", "head", "latest"})
 _UNSAFE_FILE_TYPES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle", ".joblib")
 _ATTEMPTS = 5
+TICKET_SECONDS = 30.0
+"""How often the app looks at the tickets of the projects that have a ticket tool."""
 
 _lock = threading.Lock()
 _open: tuple[object, RegistryService] | None = None
 _stop_listening: Callable[[], None] | None = None
+_ticker: Ticker | None = None
 
 
 def create(contract: type[Any] = Registry) -> Any:
@@ -159,8 +167,13 @@ def for_workspace() -> RegistryService:
 def start() -> None:
     """The start of the engine calls this. ``registry.get(Gates)`` asks ``create()`` without
     saying which contract is wanted, so the gates are put in here (asked for on #1)."""
-    global _stop_listening
-    modules.current().provide(Gates, for_workspace().gates)
+    global _stop_listening, _ticker
+    service = for_workspace()
+    modules.current().provide(Gates, service.gates)
+    if host.current().mode == "server":
+        _ticker = Ticker(service.tickets.tick, TICKET_SECONDS, name="tickets")
+        service.tickets.wake = _ticker.wake
+        _ticker.start()
     if modules.current().source("training") != "real":
         return
     _stop_listening = events.subscribe(RUN_FINISHED, _runs_finished)
@@ -171,7 +184,10 @@ def start() -> None:
 
 
 def stop() -> None:
-    global _stop_listening
+    global _stop_listening, _ticker
+    if _ticker is not None:
+        _ticker.close()
+        _ticker = None
     if _stop_listening is not None:
         _stop_listening()
         _stop_listening = None
@@ -202,7 +218,10 @@ def _make() -> RegistryService:
         publish=_publish,
         secrets=later(lambda: modules.get(Security).secrets),
         identity=later(lambda: modules.get(Security).identity),
+        egress=later(lambda: modules.get(Security).egress),
         is_team=lambda: host.current().mode == "server",
+        as_the_app=lambda: jobs.as_caller(None),
+        is_on_hold=jobs.on_hold,
     )
 
 
@@ -241,7 +260,10 @@ class RegistryService:
         publish: Publish,
         secrets: Secrets,
         identity: Identity,
+        egress: Egress,
         is_team: Callable[[], bool] = lambda: False,
+        as_the_app: Callable[[], AbstractContextManager[object]] = nullcontext,
+        is_on_hold: Callable[[], bool] = lambda: False,
         clock: Clock = utc_now,
     ) -> None:
         self._session = session
@@ -252,7 +274,19 @@ class RegistryService:
         self._audit = audit
         self._publish = publish
         self._clock = clock
-        self.approvers = Approvers(identity=identity, people=People(identity), is_team=is_team)
+        self.people = People(identity)
+        self.stand_ins = StandIns(
+            session=session,
+            read_session=read_session,
+            audit=audit,
+            identity=identity,
+            people=self.people,
+            is_team=is_team,
+            clock=clock,
+        )
+        self.approvers = Approvers(
+            identity=identity, people=self.people, stand_ins=self.stand_ins, is_team=is_team
+        )
         makers = Makers(audit, datasets)
         self.lineage = Lineage(
             session=session,
@@ -279,6 +313,21 @@ class RegistryService:
             approvers=self.approvers,
             makers=makers,
             clock=clock,
+        )
+        self.tickets = Tickets(
+            session=session,
+            read_session=read_session,
+            gates=self.gates,
+            identity=identity,
+            people=self.people,
+            audit=audit,
+            secrets=secrets,
+            egress=egress,
+            publish=publish,
+            clock=clock,
+            is_team=is_team,
+            as_the_app=as_the_app,
+            is_on_hold=is_on_hold,
         )
         self.releases = Releases(
             read_session=read_session,

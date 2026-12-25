@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import replace
 from itertools import combinations
 from pathlib import Path
@@ -14,7 +13,6 @@ import pytest
 import nx_engine.modules
 from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.registry import (
-    GateDecision,
     GateKind,
     GateOverride,
     GateRefusedError,
@@ -35,55 +33,12 @@ from nx_engine.contracts.security import (
     RightRequiredError,
 )
 from nx_engine.core.types import utc_now
-from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.registry import SAMPLE_PROJECT_ID, sample_new_version
-from nx_engine.modules.registry.ports import Person
 
 from .gate_suite import ANA, LENA, OMAR
 from .support import World
+from .team import FAY, Team
 from .test_packs import content, the_pack
-
-FAY = Actor(kind=ActorKind.USER, name="Fay Sample", id="person-fay")
-"""She has nothing to do with the version, and may approve."""
-PEOPLE = (ANA, OMAR, LENA, FAY)
-
-
-class Team(World):
-    """A team server. Everybody may approve, unless a test takes the right away."""
-
-    def __init__(self, path: Path) -> None:
-        super().__init__(path, is_team=True)
-        self.rights = {it.id: frozenset(Right) for it in PEOPLE}
-        self.shared: set[str] = set()
-        self.identity = self.security.identity
-        self.identity.people = lambda project_id: [  # type: ignore[attr-defined]
-            Person(actor=it, mail=None, rights=self.rights[it.id], is_shared=it.id in self.shared)
-            for it in PEOPLE
-        ]
-
-    @contextmanager
-    def acting(self, who: Actor) -> Iterator[None]:
-        before, self.identity.acting = self.identity.acting, who
-        self.identity.missing = set(Right) - self.rights.get(who.id, frozenset())
-        try:
-            yield
-        finally:
-            self.identity.acting, self.identity.missing = before, set()
-
-    def note(self, who: Actor, action: str, type: str, id: str, **details: str) -> None:
-        """As the other modules write it."""
-        self.security.audit.record(
-            action, type, id, details, project_id=SAMPLE_PROJECT_ID, actor=who
-        )
-
-    def approve(
-        self, version: Version, who: Actor, override: GateOverride | None = None
-    ) -> GateDecision | None:
-        gate = self.service.ask_release(version.id)
-        with self.acting(who):
-            return self.service.gates.decide(
-                gate.id, seen=gate.request.digest, approve=True, reason="Good.", override=override
-            )
 
 
 @pytest.fixture
@@ -94,14 +49,7 @@ def team(tmp_path: Path) -> Team:
 @pytest.fixture
 def version(team: Team) -> Version:
     """Ana trained it, Omar changed a row of its dataset, and Lena changed its tests."""
-    version = team.service.register(sample_new_version("run-1"))
-    result = team.evaluation.set_gate(version.id, GateStatus.PASSED)
-    team.evaluation.gates[version.id] = replace(result, test_set_id=CLAIMS_TEST_SET_ID)
-    dataset_id = version.datasets[0].dataset_version_id
-    team.note(ANA, "training.run_started", "run", "run-1")
-    team.note(OMAR, "datasets.row_edited", "dataset_row", "row-7", version_id=dataset_id)
-    team.note(LENA, "evaluation.test_set_changed", "test_set", CLAIMS_TEST_SET_ID)
-    return version
+    return team.built()
 
 
 @pytest.mark.parametrize(
