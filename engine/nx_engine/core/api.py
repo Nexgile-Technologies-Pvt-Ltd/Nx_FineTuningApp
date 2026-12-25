@@ -22,7 +22,7 @@ from . import host, routes, server_routes
 from .errors import NotAvailableError
 from .host import Host
 from .modules import ModuleInfo, enabled_modules
-from .settings import Settings
+from .settings import ServerSettings, Settings
 from .web import PROBLEM_JSON, Problem, problem, problem_from, route_of
 
 Next = Callable[[Request], Awaitable[Response]]
@@ -87,7 +87,7 @@ def create_app(settings: Settings) -> FastAPI:
     _add_error_handlers(app)
     _explain_errors(app)
     if settings.server:
-        _add_health(app, engine)
+        _add_health(app, engine, settings.server)
     if settings.server and settings.server.sign_in:
         _require_session(app, modules)
     else:
@@ -110,18 +110,25 @@ def _operation_id(route: APIRoute) -> str:
     return f"{route.tags[0]}_{route.name}" if route.tags else route.name
 
 
+OLDEST_APP = "0.1.0"
+"""The oldest desktop app that still works with this server. Raise it with a change that an older app does not
+survive, such as an address in the API that is gone."""
 HEALTH = "/health/"
 OPEN = (f"{HEALTH}live", f"{HEALTH}ready", f"{API_PREFIX}/core/health")
 """What the team server answers to everybody. It says how the server is, and nothing about its content."""
 
 
-def _add_health(app: FastAPI, engine: Host) -> None:
+def _add_health(app: FastAPI, engine: Host, server: ServerSettings) -> None:
     """For Kubernetes, which asks without a token. So the answers name a part, and never an address."""
+
+    about = {"status": "ok", "version": __version__, "oldest_app": OLDEST_APP}
+    if server.name:
+        about["name"] = server.name
 
     @app.get(f"{HEALTH}live", include_in_schema=False)
     async def live() -> dict[str, str]:
-        """This program runs. Kubernetes starts it again when this has no answer."""
-        return {"status": "ok", "version": __version__}
+        """This program runs. Kubernetes starts it again when this has no answer. The app reads the rest."""
+        return about
 
     @app.get(f"{HEALTH}ready", include_in_schema=False)
     async def ready() -> JSONResponse:

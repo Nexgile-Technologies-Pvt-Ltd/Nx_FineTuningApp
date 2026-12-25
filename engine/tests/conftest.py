@@ -126,7 +126,9 @@ def server_settings(empty_postgres: str, doors: dict[str, Door], tmp_path: Path)
         token=SERVER_TOKEN,
         allow_fakes=True,
         disable_modules=PLAYED,
-        server=ServerSettings(installation=installation, database=database, bucket=bucket),
+        server=ServerSettings(
+            installation=installation, name="Made-up team", database=database, bucket=bucket
+        ),
     )
 
 

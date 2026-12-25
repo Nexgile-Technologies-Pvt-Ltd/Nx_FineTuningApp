@@ -6,6 +6,7 @@ A secret is never a variable, because every program that the engine starts would
 | Variable | What it is |
 | --- | --- |
 | `NX_INSTALLATION` | the name of this installation, such as `team-ai/nx` |
+| `NX_NAME` | what people call this server. The desktop app proposes it when somebody connects. May be empty |
 | `NX_DATA_DIR` | a folder for unfinished files, logs and training runs |
 | `NX_SECRETS_DIR` | the folder with the files below |
 | `NX_PORT` | where the API listens, 8000 if empty |
@@ -189,6 +190,7 @@ def read(environment: Mapping[str, str]) -> Settings:
     )
     server = ServerSettings(
         installation=installation,
+        name=value("NX_NAME", ""),
         database=database,
         bucket=storage,
         port=number("NX_PORT", 8000),
