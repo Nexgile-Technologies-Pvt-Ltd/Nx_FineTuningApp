@@ -1,7 +1,8 @@
 name: checks
 
-# The fast checks: what a push changed, on Linux. Every commit gets a result of its own, because a newer push
-# never cancels an older run. The same checks run on your computer with `uv run nx check`.
+# The fast checks: what changed on Linux since the last run that passed. One run at a time, and the newest push
+# waits: GitHub cancels the ones in between, and the run after them covers their commits too. Four computers share
+# the Python tests. The same checks run on your computer with `uv run nx check`.
 #
 # When the hosted minutes of the account run out, GitHub does not start this job and says so on the run's page.
 # Then run `uv run nx check --all` on your computer.
@@ -11,14 +12,22 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read # to find the last run that passed
   contents: read
   issues: write # to report unstable tests
 
+concurrency:
+  group: checks-${{ github.ref }}
+
 jobs:
   check:
-    name: What changed (Linux)
+    name: What changed (Linux, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/4", "2/4", "3/4", "4/4"] # the first one also does the types, the rules and the screens
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
       NX_TEST_POSTGRES_URL: postgresql+pg8000://postgres:only-for-tests@localhost/postgres
@@ -32,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 100
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
@@ -44,9 +53,14 @@ jobs:
       - run: uv run nx setup --ci
         env:
           NX_SKIP_ELECTRON: "1" # the window is tested in `systems`
-      - run: uv run nx check --ci --base "$BASE"
-        env:
-          BASE: ${{ github.event.before }}
+      - name: The newest commit whose checks passed. Without one, everything is checked
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=50" --jq '.workflow_runs[].head_sha' > passed.txt
+          while read -r commit; do
+            if git merge-base --is-ancestor "$commit" HEAD; then echo "BASE=$commit" >> "$GITHUB_ENV"; break; fi
+          done < passed.txt
+          rm passed.txt
+      - run: uv run nx check --ci --part ${{ matrix.part }} --base "$BASE"
       - name: Report unstable tests
         if: always() && hashFiles('.nx/unstable.json') != ''
         run: uv run nx report-unstable
