@@ -9,6 +9,7 @@ import {
   Load,
   Notice,
   PageHeader,
+  PlaceLabel,
   plural,
   SearchField,
   SelectField,
@@ -110,7 +111,7 @@ const columns: Column<ModelRow>[] = [
   {
     id: 'files',
     header: 'Files',
-    cell: (row) => (row.files ? <FilesLabel state={row.files} /> : 'At its provider'),
+    cell: (row) => (row.files ? <FilesLabel state={row.files} /> : <PlaceLabel local={false} />),
     sortValue: (row) =>
       ['here', 'loading', 'paused', 'failed', 'damaged', 'not_here'].indexOf(row.files ?? ''),
     minWidth: 12,

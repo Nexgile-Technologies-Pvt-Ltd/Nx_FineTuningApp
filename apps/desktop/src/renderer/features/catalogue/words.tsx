@@ -1,6 +1,6 @@
 /** The words and formats that the screens of the catalogue share. */
 import type { paths } from '@nexgile/api-client';
-import { formatNumber, NO_VALUE, StatusLabel, type Tone } from '@nexgile/ui';
+import { formatNumber, NO_VALUE, PlaceLabel, StatusLabel, type Tone } from '@nexgile/ui';
 import type { ReactNode } from 'react';
 
 /** What a route answers. Taken from its path, so that another module's type of the same name
@@ -132,8 +132,7 @@ export function RunsHereLabel(props: { result: RunsHere }) {
   return <StatusLabel tone={tone}>{words}</StatusLabel>;
 }
 
-const FILES: Record<FilesState, { tone: Tone; words: string }> = {
-  here: { tone: 'good', words: 'On this computer' },
+const FILES: Record<Exclude<FilesState, 'here'>, { tone: Tone; words: string }> = {
   not_here: { tone: 'quiet', words: 'Not on this computer' },
   loading: { tone: 'info', words: 'Being loaded' },
   paused: { tone: 'warn', words: 'Download paused' },
@@ -142,6 +141,7 @@ const FILES: Record<FilesState, { tone: Tone; words: string }> = {
 };
 
 export function FilesLabel(props: { state: FilesState }) {
+  if (props.state === 'here') return <PlaceLabel local />;
   const { tone, words } = FILES[props.state];
   return <StatusLabel tone={tone}>{words}</StatusLabel>;
 }

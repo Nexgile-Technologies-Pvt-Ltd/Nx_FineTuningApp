@@ -31,6 +31,7 @@ from nx_engine.contracts.llm import (
     LicenceRefusedError,
     Llm,
     LlmCallFailedError,
+    LocalOnlyError,
     Message,
     ModelNotAvailableError,
     ModelNotReadyError,
@@ -42,6 +43,7 @@ from nx_engine.contracts.pricing import Money, TokenUsage
 from nx_engine.contracts.security import AuditResult
 from nx_engine.contracts.serving import EndpointState, Engine, ModelRef
 from nx_engine.modules.llm.kinds import ConnectionKind
+from nx_engine.modules.llm.service import DEFAULT_EMBEDDING_ID
 
 from .contract_suite import SCHEMA, LlmContractSuite
 from .stand_in import (
@@ -583,6 +585,35 @@ def test_a_connection_of_the_user_comes_before_the_own_computer(
     world.llm.generate(ask(SMALL), TEACHER).require_complete()
     assert world.serving.started == []
     assert server.requests[0].body["model"] == f"sample/{SMALL}"
+
+
+def test_texts_that_have_to_stay_here_never_go_to_a_connection(
+    world: World, server: StandIn
+) -> None:
+    models = (SMALL, CLAUDE, DEFAULT_EMBEDDING_ID)
+    away = "https://models.example.com/v1"
+    world.connect(server, *models, base_url=away, internal=False)
+    world.serving.server = server
+    result = world.llm.generate(ask(SMALL, local_only=True), JUDGE)
+    assert result.status is ResultStatus.COMPLETE
+    assert world.serving.started == [ModelRef.base(SMALL)]
+    with StandIn(answer=lambda _: Reply(body={"data": [{"index": 0, "embedding": [1.0]}]})) as here:
+        world.serving.server = here
+        world.llm.embed(["one"], local_only=True)
+        assert len(here.requests) == 1
+
+    asked = len(server.requests)
+    (outcome,) = world.llm.generate_many([ask(CLAUDE, local_only=True)], JUDGE)
+    assert isinstance(outcome[1], LocalOnlyError)
+    assert len(server.requests) == asked
+
+
+def test_a_model_server_that_the_user_runs_here_may_have_the_texts(
+    world: World, server: StandIn
+) -> None:
+    world.connect(server, SMALL)
+    world.llm.generate(ask(SMALL, local_only=True), TEACHER).require_complete()
+    assert world.serving.started == []
 
 
 def test_vllm_counts_with_the_messages(world: World) -> None:

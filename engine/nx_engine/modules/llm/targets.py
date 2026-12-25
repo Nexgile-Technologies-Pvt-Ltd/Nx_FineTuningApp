@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from nx_engine.contracts import serving
 from nx_engine.contracts.catalogue import (
@@ -16,6 +18,7 @@ from nx_engine.contracts.catalogue import (
 from nx_engine.contracts.cost import THIS_COMPUTER
 from nx_engine.contracts.llm import (
     CancelToken,
+    LocalOnlyError,
     ModelNotAvailableError,
     ModelNotReadyError,
     RequestNotValidError,
@@ -24,7 +27,7 @@ from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.contracts.security import EgressPurpose, SecurityError
 from nx_engine.contracts.serving import Endpoint, EndpointState, Engine, ModelRef, Serving
 from nx_engine.core.errors import AppError
-from nx_engine.modules.llm.connections import Connections
+from nx_engine.modules.llm.connections import Connection, Connections
 from nx_engine.modules.llm.sender import Address
 from nx_engine.modules.llm.services import OpenAiService
 
@@ -73,6 +76,9 @@ class Plan:
     ref: ModelRef | None
     """Set when a server on this computer has to run the model."""
 
+    local_only: bool = False
+    """The texts may not leave this computer."""
+
 
 class Targets:
     def __init__(
@@ -87,7 +93,9 @@ class Targets:
         self._get_serving = get_serving
         self._get_versions = get_versions
 
-    def plan(self, model_id: str, version_id: str | None = None) -> Plan:
+    def plan(
+        self, model_id: str, version_id: str | None = None, *, local_only: bool = False
+    ) -> Plan:
         """Decide what runs the model. A connection that the user set up comes first."""
         model = self._catalogue.get_model(model_id)
         if version_id is not None:
@@ -95,10 +103,17 @@ class Targets:
             return Plan(
                 model=model, identity=f"version:{version_id}", ref=ModelRef.version(version_id)
             )
-        if offered := self._connections.offering(model_id):
+        if offered := self._offering(model_id, local_only):
             connection, name = offered
-            return Plan(model=model, identity=f"{connection.base_url}#{name}", ref=None)
+            return Plan(
+                model=model,
+                identity=f"{connection.base_url}#{name}",
+                ref=None,
+                local_only=local_only,
+            )
         if model.kind is ModelKind.HOSTED:
+            if local_only:
+                raise LocalOnlyError(model.name)
             raise ModelNotAvailableError(
                 f"There is no connection that offers {model.name}.",
                 "Add one in Model catalogue, under “Connections”.",
@@ -107,9 +122,11 @@ class Targets:
             model=model, identity=f"local:{self._weights(model)}", ref=ModelRef.base(model.id)
         )
 
-    def parallel(self, model_id: str, version_id: str | None = None) -> int:
+    def parallel(
+        self, model_id: str, version_id: str | None = None, local_only: bool = False
+    ) -> int:
         """How many calls for this model make sense at the same time."""
-        offered = None if version_id else self._connections.offering(model_id)
+        offered = None if version_id else self._offering(model_id, local_only)
         return offered[0].max_parallel if offered else LOCAL_PARALLEL
 
     def open(
@@ -118,8 +135,8 @@ class Targets:
         """The address to call. Starts the model server when that is needed."""
         if plan.ref is not None:
             return self._local(plan, plan.ref, wait_seconds, cancel)
-        offered = self._connections.offering(plan.model.id)
-        if offered is None:  # removed a moment ago
+        offered = self._offering(plan.model.id, plan.local_only)
+        if offered is None:  # removed or changed a moment ago
             raise ModelNotAvailableError(
                 f"The connection for {plan.model.name} is gone.",
                 "Add one in Model catalogue, under “Connections”.",
@@ -139,6 +156,12 @@ class Targets:
             path=connection.path,
             context_tokens=plan.model.context_length.value,
         )
+
+    def _offering(self, model_id: str, local_only: bool) -> tuple[Connection, str] | None:
+        offered = self._connections.offering(model_id)
+        if offered and local_only and not _is_here(offered[0].base_url):
+            return None
+        return offered
 
     def _local(
         self, plan: Plan, ref: ModelRef, wait_seconds: float, cancel: CancelToken | None
@@ -186,6 +209,17 @@ class Targets:
             return self._catalogue.local_files(model.id).weights_digest
         except CatalogueError:
             return model.revision or model.id
+
+
+def _is_here(url: str) -> bool:
+    """Whether the address leads to a program on this computer."""
+    host = urlsplit(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _local_target(plan: Plan, endpoint: Endpoint) -> Target:

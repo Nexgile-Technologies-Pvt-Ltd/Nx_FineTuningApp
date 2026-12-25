@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, Purpose
+from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, ModelKind, Purpose
 from nx_engine.contracts.llm import (
     CallContext,
     CallRefusedError,
@@ -33,6 +33,7 @@ from nx_engine.contracts.llm import (
     GenerateRequest,
     GenerateResult,
     LicenceRefusedError,
+    LocalOnlyError,
     Provenance,
     PurposeRequiredError,
     ResultStatus,
@@ -212,6 +213,7 @@ class FakeLlm:
         model_id: str | None = None,
         context: CallContext | None = None,
         cancel: CancelToken | None = None,
+        local_only: bool = False,
     ) -> EmbedResult:
         """Texts that share words get vectors that point the same way."""
         self.embedded.extend(texts)
@@ -239,6 +241,8 @@ class FakeLlm:
         if not decision.allowed:
             raise LicenceRefusedError(decision)
         model = self.catalogue.get_model(request.model_id)
+        if request.local_only and model.kind is ModelKind.HOSTED:
+            raise LocalOnlyError(model.name)
         limit = model.context_length.value
         tokens = _input_tokens(request) + request.max_output_tokens
         if limit is not None and tokens > limit:

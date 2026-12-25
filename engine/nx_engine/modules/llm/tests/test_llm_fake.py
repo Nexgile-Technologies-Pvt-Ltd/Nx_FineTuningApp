@@ -9,6 +9,7 @@ from nx_engine.contracts.llm import (
     BudgetRefusedError,
     CancelToken,
     LlmCallFailedError,
+    LocalOnlyError,
     ResultStatus,
 )
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_TEACHER_ID, FakeCatalogue
@@ -44,6 +45,13 @@ def test_own_answers_and_recorded_calls() -> None:
     llm = FakeLlm(answer=lambda request: request.messages[-1].content.upper())
     assert llm.generate(ask(OPEN_TEACHER_ID, "yes"), Purpose.TEACHER).text == "YES"
     assert [call.purpose for call in llm.calls] == [Purpose.TEACHER]
+
+
+def test_texts_that_have_to_stay_here() -> None:
+    llm = FakeLlm()
+    assert llm.generate(ask(OPEN_TEACHER_ID, local_only=True), Purpose.TEACHER).text
+    with pytest.raises(LocalOnlyError):
+        llm.generate(ask(LOCKED_TEACHER_ID, local_only=True), Purpose.JUDGE_REPORTING)
 
 
 def test_trouble_on_demand() -> None:

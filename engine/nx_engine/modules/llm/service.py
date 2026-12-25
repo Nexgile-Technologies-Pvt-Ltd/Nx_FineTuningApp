@@ -298,13 +298,14 @@ class LlmService:
         model_id: str | None = None,
         context: CallContext | None = None,
         cancel: CancelToken | None = None,
+        local_only: bool = False,
     ) -> EmbedResult:
         cancel = cancel or CancelToken()
         context = context or CallContext()
         model_id = model_id or DEFAULT_EMBEDDING_ID
         started = time.monotonic()
         decision = self._check_licence(model_id, Purpose.BASE, context)
-        plan = self._targets.plan(model_id)
+        plan = self._targets.plan(model_id, local_only=local_only)
         if not texts:
             return EmbedResult(
                 vectors=(), model_id=model_id, model_version="", dimensions=0, usage=Usage()
@@ -382,7 +383,9 @@ class LlmService:
         if request.response_schema is not None:
             schemas.check_schema(request.response_schema)
         decision = self._check_licence(request.model_id, purpose, request.context)
-        plan = self._targets.plan(request.model_id, request.version_id)
+        plan = self._targets.plan(
+            request.model_id, request.version_id, local_only=request.local_only
+        )
         request = _with_limits(request, plan)
         key = key_of(request, target=plan.identity) if request.use_cache else None
         if key is not None and (kept := self.answers.find(key)):
@@ -844,7 +847,7 @@ class LlmService:
         )
 
     def _at_once(self, requests: Sequence[GenerateRequest]) -> int:
-        models = {(request.model_id, request.version_id) for request in requests}
+        models = {(it.model_id, it.version_id, it.local_only) for it in requests}
         wanted = sum(self._targets.parallel(*model) for model in models)
         return max(1, min(wanted, MOST_AT_ONCE))
 

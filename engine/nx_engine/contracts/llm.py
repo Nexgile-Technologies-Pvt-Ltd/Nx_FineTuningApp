@@ -118,6 +118,11 @@ class GenerateRequest:
     """Number of the sample when you want several answers to one prompt. Part of the cache key."""
 
     use_cache: bool = True
+    local_only: bool = False
+    """Keep the texts on this computer, for documents that nobody has released yet. A connection
+    of the user then counts only when its address is on this computer, and a hosted model is
+    refused before anything is sent."""
+
     timeout_seconds: float = 120.0
     """How long the service may stay silent. A long answer that keeps coming is not cut off."""
 
@@ -354,6 +359,18 @@ class ModelNotAvailableError(CallRefusedError):
     code = "llm.model_not_available"
 
 
+class LocalOnlyError(ModelNotAvailableError):
+    """The texts have to stay on this computer, and this model runs only somewhere else."""
+
+    code = "llm.local_only"
+
+    def __init__(self, model_name: str) -> None:
+        super().__init__(
+            f"{model_name} runs only at its provider, and this step keeps the texts here.",
+            "Pick a model with open weights, which can run on this computer.",
+        )
+
+
 class RequestNotValidError(CallRefusedError):
     """The request itself is wrong, for example without a message from the user."""
 
@@ -433,6 +450,8 @@ class Llm(Protocol):
         model_id: str | None = None,
         context: CallContext | None = None,
         cancel: CancelToken | None = None,
+        local_only: bool = False,
     ) -> EmbedResult:
-        """Turn texts into vectors. Uses the default local embedding model without `model_id`."""
+        """Turn texts into vectors. Uses the default local embedding model without `model_id`.
+        `local_only` means the same as in `GenerateRequest`."""
         ...

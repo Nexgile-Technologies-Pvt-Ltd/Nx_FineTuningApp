@@ -11,6 +11,7 @@ import {
   Load,
   Notice,
   PageHeader,
+  PlaceLabel,
   Refusal,
   StatusLabel,
   TextField,
@@ -80,7 +81,8 @@ function Details(props: { model: ModelDetails; place: Place; reload: () => void 
   return (
     <div className="nx-stack">
       <PageHeader title={model.name} trail={<Link to="/catalogue">Model catalogue</Link>}>
-        {KINDS[model.kind]}. {USES[model.use]}.
+        {KINDS[model.kind]}. {USES[model.use]}.{' '}
+        {model.kind === 'hosted' && <PlaceLabel local={false} />}
       </PageHeader>
       <GateCard model={model} place={place} reload={reload} />
       {hasFiles && <FilesCard model={model} />}
