@@ -103,10 +103,8 @@ def check_refusals(package: Path, system: str) -> None:
             run("docker", "cp", str(package), f"{computer.id}:/tmp/app.AppImage")
             start = "xvfb-run -a " if libraries else ""
             # Without the mount, because a bare container has no FUSE.
-            command = (
-                f"cd /tmp && {start}./app.AppImage --appimage-extract-and-run --enable-logging"
-            )
-            text = computer.user(f"({command}) 2>&1 & sleep 12; kill %1", check=False)
+            command = f"cd /tmp; timeout 12 {start}./app.AppImage --appimage-extract-and-run"
+            text = computer.user(f"({command}) 2>&1; cat '{DATA}/logs/desktop.log'", check=False)
             expect(expected in text, f"It does not say {expected!r}:\n{text[-3000:]}")
             if sandbox:
                 say(text.splitlines()[0][:200])
@@ -148,8 +146,8 @@ def try_out(computer: Computer, package: Path, picture: Path | None) -> None:
     expect(set(states.split()) == {"Seccomp:", "2"}, f"The window has no sandbox: {states}")
 
     # A finished app must not be usable as a plain Node.js, or be open to a debugger.
-    trick = f"ELECTRON_RUN_AS_NODE=1 timeout 5 {program} -e 'console.log(6 * 7)'"
-    expect("42" not in computer.user(trick, check=False), "It runs as Node.js.")
+    trick = f"ELECTRON_RUN_AS_NODE=1 timeout 5 {program} -e 'console.log(`nx-${{6 * 7}}-node`)'"
+    expect("nx-42-node" not in computer.user(trick, check=False), "It runs as Node.js.")
 
     computer.user(f"xvfb-run -a {program} --quit", check=False)
     left = computer.user(
@@ -162,7 +160,7 @@ def try_out(computer: Computer, package: Path, picture: Path | None) -> None:
         "Stopped." in computer.user(f"cat '{DATA}/logs/desktop.log'"), "It did not stop cleanly."
     )
 
-    workspace = f"test -s '{DATA}/workspaces/default/workspace.db'"
+    workspace = f"test -s '{DATA}'/workspaces/*/workspace.db"
     computer.user(workspace)
     if package.suffix == ".deb":
         text = computer.root("dpkg -r nx-finetuningapp")

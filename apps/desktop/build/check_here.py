@@ -113,7 +113,7 @@ def main() -> None:
     use(computer, None)
     stop(computer.program)
     wait_for_the_end(computer)
-    workspace = computer.data / "workspaces" / "default" / "workspace.db"
+    workspace = next((computer.data / "workspaces").glob("*/workspace.db"))
     expect(workspace.stat().st_size > 0, "There is no workspace.")
     computer.remove()
     expect(workspace.stat().st_size > 0, "The workspace is gone.")

@@ -115,6 +115,8 @@ export default {
     fpm: [
       // Without the links to build IDs, which clash with other apps made with Electron.
       '--rpm-rpmbuild-define=_build_id_links none',
+      // Level 9 takes twice as long and saves little.
+      '--rpm-compression-level=6',
       // Otherwise the empty folders stay behind when the package is removed.
       '--directories=/opt/Nx FineTuningApp',
     ],
