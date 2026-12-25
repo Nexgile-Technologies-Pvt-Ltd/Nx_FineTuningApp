@@ -63,12 +63,6 @@ export function RowText({ row }: { row: Row }) {
   );
 }
 
-const FOUND: Record<Schemas['FactState'], string> = {
-  missing: 'in no passage',
-  in_question: 'only in the question',
-  calculated: 'in no passage, but it can be calculated',
-};
-
 /** What the check found, and by whom it was found. */
 function Support(props: { support: Schemas['DatasetSupport']; passages: readonly Passage[] }) {
   const { support } = props;
@@ -76,23 +70,12 @@ function Support(props: { support: Schemas['DatasetSupport']; passages: readonly
   return (
     <Card title="Does the passage support it?">
       <div className="nx-stack">
-        <CheckLabel check={support.result} />
         <p dir="auto">{support.reason}</p>
         {support.sentence && (
           <figure className="ds-quote">
             <blockquote dir="auto">{support.sentence}</blockquote>
             {source && <figcaption>{source.document_name}</figcaption>}
           </figure>
-        )}
-        {support.findings.length > 0 && (
-          <ul>
-            {support.findings.map((finding) => (
-              <li key={finding.kind + finding.text}>
-                “{finding.text}” is {FOUND[finding.state]}
-                {finding.how && `: ${finding.how}`}
-              </li>
-            ))}
-          </ul>
         )}
         {support.own_work && (
           <Notice tone="warn" title="The judge checked its own work">

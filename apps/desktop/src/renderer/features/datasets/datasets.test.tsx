@@ -625,7 +625,6 @@ it('shows why the check rejected a row', async () => {
   const panel = within(await screen.findByRole('dialog', { name: 'Row' }));
   await panel.findByText('This row was rejected, because no passage supports it');
   expect(panel.getByText('The passage names no amount.')).toBeDefined();
-  expect(panel.getByText('“9,000” is in no passage')).toBeDefined();
   expect(panel.getByText('The judge checked its own work')).toBeDefined();
   expect(panel.getByRole('button', { name: 'Put back' })).toBeDefined();
 });

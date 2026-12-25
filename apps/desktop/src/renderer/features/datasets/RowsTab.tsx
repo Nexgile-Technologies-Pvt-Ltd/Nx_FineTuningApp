@@ -66,7 +66,7 @@ const columns: ReadonlyArray<Column<Row>> = [
       ) : (
         <ReviewLabel review={row.review} />
       ),
-    minWidth: 9,
+    minWidth: 11,
   },
   {
     id: 'origin',
