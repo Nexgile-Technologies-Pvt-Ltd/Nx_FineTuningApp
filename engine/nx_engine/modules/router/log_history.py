@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, case, delete, func, insert, literal_column, select
+from sqlalchemy import ColumnElement, delete, func, insert, literal_column, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.router import RouterError
 from nx_engine.contracts.security import AuditCategory
-from nx_engine.modules.router.log_queries import ADDED_UP
+from nx_engine.modules.router.log_queries import ADDED_UP, REQUESTS, WITHOUT_TOKENS
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
     DecisionRow,
@@ -52,6 +52,8 @@ _SAME = (
     "currency",
     "is_test",
     "rollout_id",
+    "hard_case",
+    "signal",
 )
 
 
@@ -137,13 +139,12 @@ class LogHistory:
             chosen = too_old if last is None else too_old & (DecisionRow.at <= last)
             hour: ColumnElement[Any] = literal_column("strftime('%Y-%m-%d %H:00:00.000000', at)")
             columns = [getattr(DecisionRow, name) for name in _SAME]
-            without_tokens = case((DecisionRow.input_tokens.is_(None), 1), else_=0)
             sums = (
                 select(
                     hour,
                     *columns,
-                    func.count(),
-                    func.sum(without_tokens),
+                    func.sum(REQUESTS),
+                    func.sum(WITHOUT_TOKENS),
                     *(func.coalesce(func.sum(getattr(DecisionRow, name)), 0) for name in ADDED_UP),
                 )
                 .where(chosen)

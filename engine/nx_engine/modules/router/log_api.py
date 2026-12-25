@@ -13,11 +13,13 @@ from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
+from nx_engine.contracts.pricing import Money as ExactMoney
 from nx_engine.contracts.router import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     DecisionEntry,
     DecisionFilter,
+    FirstAnswer,
     HardCaseOutcome,
     ModelKind,
     Result,
@@ -125,6 +127,7 @@ class LogFirstAnswer(ContractModel):
     cached_input_tokens: int | None
     output_tokens: int | None
     total_ms: float | None
+    cost: Money | None = Field(description="It comes on top of the cost of the entry.")
 
 
 class LogHardCase(ContractModel):
@@ -336,16 +339,19 @@ def _hard_case_view(entry: DecisionEntry) -> LogHardCase | None:
     return LogHardCase(
         **values,
         to_target_name=_name_in(entry, hard.to_target_id),
-        first=LogFirstAnswer(
-            target_id=first.target_id,
-            target_name=_name_in(entry, first.target_id),
-            input_tokens=first.input_tokens,
-            cached_input_tokens=first.cached_input_tokens,
-            output_tokens=first.output_tokens,
-            total_ms=first.total_ms,
-        )
-        if first is not None
-        else None,
+        first=_first_view(entry, first) if first is not None else None,
+    )
+
+
+def _first_view(entry: DecisionEntry, first: FirstAnswer) -> LogFirstAnswer:
+    return LogFirstAnswer(
+        target_id=first.target_id,
+        target_name=_name_in(entry, first.target_id),
+        input_tokens=first.input_tokens,
+        cached_input_tokens=first.cached_input_tokens,
+        output_tokens=first.output_tokens,
+        total_ms=first.total_ms,
+        cost=money_view(first.cost),
     )
 
 
@@ -372,12 +378,14 @@ _COLUMNS = (
     "streamed",
     "is_test",
 )
+#: Of the answer that nobody got. Without its cost, the sum of a file would be too small.
+_FIRST = ("target_name", "input_tokens", "cached_input_tokens", "output_tokens")
 
 
 def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterator[str]:
     for entry in entries:
         row = _entry_view(entry, names).model_dump(mode="json")
-        row["cost"] = _exact_cost(entry)
+        row["cost"] = _exact_cost(entry.cost)
         row["policy_version_id"] = entry.decision.policy_version_id
         row["price_id"] = entry.price_id
         row["details"] = dict(entry.details)
@@ -386,6 +394,8 @@ def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterat
             ("hard_case", _hard_case_view(entry)),
         ):
             row[name] = part.model_dump(mode="json") if part is not None else None
+        if (first := _first_of(entry)) is not None:
+            row["hard_case"]["first"]["cost"] = _exact_cost(first.cost)
         row["confidence"] = entry.confidence
         row["candidates"] = [
             candidate_view(c).model_dump(mode="json") for c in entry.decision.candidates
@@ -394,21 +404,36 @@ def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterat
 
 
 def _as_csv(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterator[str]:
-    yield _csv_line([*_COLUMNS, "cost", "currency", "price_id"])
+    columns = [*_COLUMNS, "cost", "currency", "price_id", "hard_case", "signal"]
+    yield _csv_line([*columns, *(f"first_{name}" for name in (*_FIRST, "cost", "currency"))])
     for entry in entries:
         row = _entry_view(entry, names).model_dump(mode="json")
-        cost = _exact_cost(entry) or {}
-        money = (cost.get("amount"), cost.get("currency"))
-        yield _csv_line([*(row[name] for name in _COLUMNS), *money, entry.price_id])
+        hard, first = entry.hard_case, _first_of(entry)
+        values = [row[name] for name in _COLUMNS]
+        values += [*_amount(entry.cost), entry.price_id]
+        values += [hard.outcome.value, hard.signal] if hard is not None else [None, None]
+        if first is not None:
+            view = _first_view(entry, first).model_dump(mode="json")
+            values += [*(view[name] for name in _FIRST), *_amount(first.cost)]
+        yield _csv_line(values + [None] * (len(columns) + len(_FIRST) + 2 - len(values)))
 
 
-def _exact_cost(entry: DecisionEntry) -> dict[str, str] | None:
+def _first_of(entry: DecisionEntry) -> FirstAnswer | None:
+    return entry.hard_case.first if entry.hard_case is not None else None
+
+
+def _amount(cost: ExactMoney | None) -> tuple[str | None, str | None]:
+    exact = _exact_cost(cost)
+    return (exact["amount"], exact["currency"]) if exact is not None else (None, None)
+
+
+def _exact_cost(cost: ExactMoney | None) -> dict[str, str] | None:
     """A file must not round, so that its sum is the sum on the screen."""
-    if entry.cost is None:
+    if cost is None:
         return None
-    whole, rest = divmod(entry.cost.total_picos, 10**12)
+    whole, rest = divmod(cost.total_picos, 10**12)
     amount = f"{whole}.{rest:012d}".rstrip("0").rstrip(".")
-    return {"amount": amount, "currency": entry.cost.currency}
+    return {"amount": amount, "currency": cost.currency}
 
 
 def _csv_line(values: Sequence[object]) -> str:

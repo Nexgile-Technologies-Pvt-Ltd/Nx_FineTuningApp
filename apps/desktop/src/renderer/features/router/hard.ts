@@ -1,5 +1,5 @@
 /** What a hard case and a conversation are called on the screen. */
-import { formatNumber, NO_VALUE } from '@nexgile/ui';
+import { formatMoney, formatNumber, NO_VALUE } from '@nexgile/ui';
 import type { LogDetails } from './log';
 
 const CHECKS: Record<string, string> = {
@@ -50,10 +50,13 @@ export function hardCaseFacts({ hard_case: hard, confidence }: LogDetails) {
       facts.push({ label: 'Model for hard cases', value: hard.to_target_name });
     }
     if (hard.first) {
-      const { target_name, input_tokens, output_tokens } = hard.first;
+      const { target_name, input_tokens, output_tokens, cost } = hard.first;
+      const amount = cost
+        ? `It cost ${formatMoney(Number(cost.amount_micros), cost.currency)} more`
+        : 'Its cost is not known';
       facts.push({
         label: 'First answer, which nobody got',
-        value: `${target_name}, ${formatNumber(input_tokens)} tokens in and ${formatNumber(output_tokens)} out`,
+        value: `${target_name}, ${formatNumber(input_tokens)} tokens in and ${formatNumber(output_tokens)} out. ${amount}`,
       });
     }
   }

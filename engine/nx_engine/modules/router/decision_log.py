@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Protocol
 
+from nx_gateway.budgets import first_answer
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
@@ -37,9 +38,11 @@ from nx_engine.contracts.router import (
 )
 from nx_engine.contracts.security import THE_APP, AuditCategory, AuditResult
 from nx_engine.modules.router import log_queries
-from nx_engine.modules.router.log_queries import KeyUse, narrow
+from nx_engine.modules.router.log_queries import IS_REQUEST, KeyUse, narrow
 from nx_engine.modules.router.models import (
+    FIRST_ANSWER,
     GATEWAY_ROW,
+    NO_CONFIDENCE,
     AgentRow,
     DecisionRow,
     ExplanationRow,
@@ -114,8 +117,11 @@ class DecisionLog:
                     known.add(item["id"])
                     last += 1
                     digest, _, costs = prepared[item["id"]]
-                    rows.append(_row(item, last, digest, costs))
+                    rows.append(row := _row(item, last, digest, costs))
                     new.append(item)
+                    if (first := first_answer(item.get("details"))) is not None:
+                        last += 1
+                        rows.append(_first_answer_row(row, last, first))
             if rows:
                 session.execute(insert(DecisionRow), rows)
                 _note_last_use(session, rows)
@@ -153,7 +159,8 @@ class DecisionLog:
         self, where: DecisionFilter | None, *, cursor: str | None = None, limit: int = DEFAULT_LIMIT
     ) -> DecisionPage:
         limit = max(1, min(limit, MAX_LIMIT))
-        query = narrow(select(DecisionRow), where).order_by(DecisionRow.position.desc())
+        requests = narrow(select(DecisionRow), where).where(IS_REQUEST)
+        query = requests.order_by(DecisionRow.position.desc())
         if cursor is not None:
             if not cursor.isdecimal():
                 raise CursorError("The position in this list is not valid.")
@@ -169,6 +176,8 @@ class DecisionLog:
     def get(self, entry_id: str) -> DecisionEntry:
         with self._parts.read_session() as session:
             row = session.scalar(select(DecisionRow).where(DecisionRow.id == entry_id))
+            if row is not None and row.part_of is not None:
+                row = session.scalar(select(DecisionRow).where(DecisionRow.id == row.part_of))
             if row is None:
                 raise RouterNotFoundError(f"There is no log entry with the ID {entry_id}.")
             return _entries(session, [row])[0]
@@ -189,7 +198,9 @@ class DecisionLog:
         """All entries that fit, the oldest first. For a file."""
         after = 0
         while True:
-            query = narrow(select(DecisionRow), where).where(DecisionRow.position > after)
+            query = narrow(select(DecisionRow), where).where(
+                IS_REQUEST, DecisionRow.position > after
+            )
             with self._parts.read_session() as session:
                 rows = session.scalars(query.order_by(DecisionRow.position).limit(1_000)).all()
                 entries = _entries(session, rows)
@@ -250,7 +261,9 @@ def _explain(entry: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def _row(entry: Mapping[str, Any], position: int, explanation: str, costs: str) -> dict[str, Any]:
-    decision = entry["decision"] or {}
+    decision, details = entry["decision"] or {}, entry["details"]
+    hard = details.get("hard_case") or {}
+    no_confidence = "confidence" in details and details["confidence"] is None
     return {
         "position": position,
         "id": entry["id"],
@@ -282,9 +295,36 @@ def _row(entry: Mapping[str, Any], position: int, explanation: str, costs: str) 
         "streamed": entry["streamed"],
         "is_test": entry["is_test"],
         "rollout_id": entry.get("rollout_id"),
-        "details": json.dumps(entry["details"]),
+        "details": json.dumps(details),
         "user_digest": entry["user_digest"],
         "conversation_digest": entry["conversation_digest"],
+        "part_of": None,
+        "hard_case": hard.get("outcome") or (NO_CONFIDENCE if no_confidence else None),
+        "signal": hard.get("signal"),
+    }
+
+
+def _first_answer_row(
+    request: Mapping[str, Any], position: int, first: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The answer of the first model, which nobody got. The same agent has to pay for it."""
+    names = ("target_id", "version_id", "input_tokens", "cached_input_tokens", "output_tokens")
+    return {
+        **request,
+        **{name: first[name] for name in names},
+        "position": position,
+        "id": f"{request['id']}:first",
+        "part_of": request["id"],
+        "hard_case": FIRST_ANSWER,
+        "line_id": first.get("line_id"),
+        "kind": first.get("kind"),
+        "result": Result.ANSWERED,
+        "error_code": None,
+        "usage_estimated": bool(first["usage_estimated"]),
+        "first_token_ms": None,
+        "total_ms": first["total_ms"],
+        "added_ms": None,
+        "details": "{}",
     }
 
 
@@ -297,13 +337,23 @@ def _entries(session: Session, rows: Iterable[DecisionRow]) -> list[DecisionEntr
         )
     )
     explanations = {digest: json.loads(content) for digest, content in found}
-    return [_entry(row, explanations.get(row.explanation, {})) for row in rows]
+    raised = [row.id for row in rows if row.hard_case == HardCaseOutcome.PASSED_UP]
+    firsts = session.scalars(select(DecisionRow).where(DecisionRow.part_of.in_(raised)))
+    first_of = {first.part_of: first for first in firsts} if raised else {}
+    return [
+        _entry(row, explanations.get(row.explanation, {}), first_of.get(row.id)) for row in rows
+    ]
 
 
-def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
-    cost = None
-    if row.cost_micros is not None and row.currency is not None:
-        cost = Money(row.cost_micros, row.currency, row.cost_picos or 0)
+def _cost_of(row: DecisionRow) -> Money | None:
+    if row.cost_micros is None or row.currency is None:
+        return None
+    return Money(row.cost_micros, row.currency, row.cost_picos or 0)
+
+
+def _entry(
+    row: DecisionRow, explanation: Mapping[str, Any], first: DecisionRow | None
+) -> DecisionEntry:
     costs = json.loads(row.costs)
     candidates = explanation.get("candidates", [])
     details = json.loads(row.details)
@@ -338,7 +388,7 @@ def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
         cached_input_tokens=row.cached_input_tokens,
         output_tokens=row.output_tokens,
         usage_estimated=row.usage_estimated,
-        cost=cost,
+        cost=_cost_of(row),
         price_id=row.price_id,
         first_token_ms=row.first_token_ms,
         total_ms=row.total_ms,
@@ -347,7 +397,7 @@ def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
         is_test=row.is_test,
         rollout_id=row.rollout_id,
         conversation=_conversation(conversation) if conversation else None,
-        hard_case=_hard_case(hard) if hard else None,
+        hard_case=_hard_case(hard, first) if hard else None,
         confidence=details.pop("confidence", None),
         details=details,
         user_digest=row.user_digest,
@@ -365,8 +415,7 @@ def _conversation(known: Mapping[str, Any]) -> ConversationStep:
     )
 
 
-def _hard_case(known: Mapping[str, Any]) -> HardCase:
-    first = known.get("first")
+def _hard_case(known: Mapping[str, Any], first: DecisionRow | None) -> HardCase:
     names = ("signal", "what", "value", "limit")
     return HardCase(
         rule_id=known["rule_id"],
@@ -375,18 +424,21 @@ def _hard_case(known: Mapping[str, Any]) -> HardCase:
         **{name: known.get(name) for name in names},
         reason_code=known.get("reason_code", ""),
         reason=known.get("reason", ""),
-        first=_first_answer(first) if first else None,
+        first=_first_answer(first) if first is not None else None,
     )
 
 
-def _first_answer(first: Mapping[str, Any]) -> FirstAnswer:
+def _first_answer(row: DecisionRow) -> FirstAnswer:
+    assert row.target_id is not None
     return FirstAnswer(
-        target_id=first["target_id"],
-        version_id=first["version_id"],
-        input_tokens=first["input_tokens"],
-        cached_input_tokens=first["cached_input_tokens"],
-        output_tokens=first["output_tokens"],
-        total_ms=first["total_ms"],
+        target_id=row.target_id,
+        version_id=row.version_id,
+        input_tokens=row.input_tokens,
+        cached_input_tokens=row.cached_input_tokens,
+        output_tokens=row.output_tokens,
+        total_ms=row.total_ms,
+        cost=_cost_of(row),
+        price_id=row.price_id,
     )
 
 

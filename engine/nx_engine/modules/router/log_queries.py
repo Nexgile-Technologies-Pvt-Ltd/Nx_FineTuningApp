@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from nx_gateway.timing import percentile
-from sqlalchemy import Select, case, func, literal, select
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.pricing import Money
@@ -73,6 +73,11 @@ class KeyUse:
 
 type Table = type[DecisionRow | LogHourRow]
 
+#: Without the answers that nobody got, because a stronger model answered the hard case.
+IS_REQUEST = DecisionRow.part_of.is_(None)
+REQUESTS = case((IS_REQUEST, 1), else_=0)
+WITHOUT_TOKENS = case((IS_REQUEST & DecisionRow.input_tokens.is_(None), 1), else_=0)
+
 
 def narrow[S: Select[*tuple[Any, ...]]](
     query: S, where: DecisionFilter | None, table: Table = DecisionRow
@@ -119,6 +124,33 @@ def use_of_keys(session: Session, key_ids: Sequence[str], since: datetime) -> li
         found[key_id].append(row)
         refused[key_id] += row.requests if result == Result.REFUSED else 0
     return [_key_use(key_id, rows, refused[key_id]) for key_id, rows in found.items()]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HardCaseSum:
+    task: str | None
+    hard_case: str | None
+    """As in the log, also FIRST_ANSWER and NO_CONFIDENCE."""
+    signal: str | None
+    requests: int
+    cost: Money | None
+    has_unknown_cost: bool
+
+
+def hard_case_sums(session: Session, where: DecisionFilter) -> list[HardCaseSum]:
+    found = []
+    names = ["task", "hard_case", "signal"]
+    for (*key, currency), values in _added_up(session, names, where).items():
+        row = _usage_row((), (currency,), values)
+        found.append(
+            HardCaseSum(
+                **dict(zip(names, key, strict=True)),
+                requests=row.requests,
+                cost=row.cost,
+                has_unknown_cost=row.cost is None and row.input_tokens > 0,
+            )
+        )
+    return found
 
 
 def _key_use(key_id: str, rows: Sequence[UsageRow], refused: int) -> KeyUse:
@@ -168,8 +200,7 @@ def _sums(
     if table is LogHourRow:
         wanted += [LogHourRow.requests, LogHourRow.requests_without_tokens]
     else:
-        without = case((DecisionRow.input_tokens.is_(None), 1), else_=0)
-        wanted += [literal(1).label("requests"), without.label("requests_without_tokens")]
+        wanted += [REQUESTS.label("requests"), WITHOUT_TOKENS.label("requests_without_tokens")]
     # OFFSET 0 keeps the database from walking an index in the order of the groups. With a
     # million entries that takes ten times as long as reading the table once.
     query = narrow(select(*wanted), where, table)
@@ -214,7 +245,7 @@ def task_counts(session: Session, where: DecisionFilter) -> tuple[int, int, int]
     sums = [0, 0, 0]
     tables: tuple[Table, ...] = (DecisionRow, LogHourRow)
     for table in tables:
-        count: Any = LogHourRow.requests if table is LogHourRow else 1
+        count: Any = LogHourRow.requests if table is LogHourRow else REQUESTS
         no_task = table.unknown_task.is_(False) & table.task.is_(None)
         query = select(
             func.sum(count),
@@ -231,7 +262,7 @@ def latency(session: Session, where: DecisionFilter | None) -> LatencySummary:
     requests = 0
     # Sorting here takes a second for a million entries. In SQLite it takes much longer.
     measured = [array("d") for _ in columns]
-    for row in session.execute(narrow(select(*columns), where)):
+    for row in session.execute(narrow(select(*columns), where).where(IS_REQUEST)):
         requests += 1
         for values, value in zip(measured, row, strict=True):
             if value is not None:

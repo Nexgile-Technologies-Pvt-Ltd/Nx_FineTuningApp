@@ -298,7 +298,7 @@ class HardCaseOutcome(StrEnum):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FirstAnswer:
     """What a model answered before a stronger one did. Nobody got this answer, but it had
-    its price."""
+    its price. ``DecisionEntry.cost`` does not contain it."""
 
     target_id: str
     version_id: str | None
@@ -306,6 +306,8 @@ class FirstAnswer:
     cached_input_tokens: int | None
     output_tokens: int | None
     total_ms: float | None
+    cost: Money | None = None
+    price_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

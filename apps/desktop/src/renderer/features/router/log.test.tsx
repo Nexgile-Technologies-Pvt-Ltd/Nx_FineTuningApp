@@ -168,6 +168,7 @@ it('shows which sign made a stronger model answer', async () => {
         cached_input_tokens: null,
         output_tokens: 31,
         total_ms: 90,
+        cost: { amount_micros: '4200', currency: 'USD' },
       },
     },
   };
@@ -176,7 +177,9 @@ it('shows which sign made a stronger model answer', async () => {
   const panel = within(await screen.findByRole('dialog', { name: 'One decision' }));
   expect(await panel.findByText('A stronger model answered')).toBeTruthy();
   expect(panel.getByText(/was 41% sure of its answer.*at least 60%/)).toBeTruthy();
-  expect(panel.getByText(/triage v2, 1,200 tokens in and 31 out/)).toBeTruthy();
+  expect(
+    panel.getByText(/triage v2, 1,200 tokens in and 31 out. It cost .*0\.0042 more/),
+  ).toBeTruthy();
   expect(panel.getByText(/It had “Sample: Claims triage v2” before\. Another model/)).toBeTruthy();
 });
 

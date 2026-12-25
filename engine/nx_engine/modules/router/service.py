@@ -67,6 +67,7 @@ from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
 from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.decision_log import DecisionLog
+from nx_engine.modules.router.hard_stats import TaskHardCases, task_hard_cases
 from nx_engine.modules.router.ledger import LedgerLink
 from nx_engine.modules.router.link import (
     GatewayLink,
@@ -610,6 +611,13 @@ class RouterService:
         since = self._parts.clock() - timedelta(days=days)
         # Not by agent: a gateway in front uses its key for the requests of others.
         return self.log.use_of_keys([key.id for key in self.agents.keys(agent.id)], since)
+
+    def hard_cases(self, *, days: int) -> list[TaskHardCases]:
+        """For each task: how many requests went to a stronger model, why, and at what cost."""
+        since = self._parts.clock() - timedelta(days=days)
+        policy = self.routing.policies.active().policy
+        with self._parts.read_session() as session:
+            return task_hard_cases(session, policy, since)
 
     def latency(self, where: DecisionFilter | None = None) -> LatencySummary:
         return self.log.latency(where)

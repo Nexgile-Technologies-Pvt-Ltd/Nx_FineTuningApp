@@ -25,6 +25,10 @@ def _index(name: str, only: str) -> Index:
 #: The ID of the only row in ``GatewayRow``.
 GATEWAY_ROW = 1
 
+#: Two more values of ``DecisionRow.hard_case``.
+FIRST_ANSWER = "first_answer"
+NO_CONFIDENCE = "no_confidence"
+
 
 class GatewayRow(Base):
     """How the gateway listens, and how far its log is stored. There is one row."""
@@ -166,7 +170,11 @@ class ExplanationRow(Base):
 
 
 class DecisionRow(Base):
-    """One request in the decision log. It never holds text of a request or an answer."""
+    """One request in the decision log. It never holds text of a request or an answer.
+
+    An answer that nobody got, because a stronger model answered the hard case, has a row of
+    its own with ``part_of``. So each model has its tokens and its costs in every sum. Such a
+    row is no request, see ``log_queries.IS_REQUEST``."""
 
     __tablename__ = "router_decisions"
 
@@ -213,8 +221,15 @@ class DecisionRow(Base):
     """What the decision looked at, as JSON: known values and sizes. Never text."""
     user_digest: Mapped[str | None]
     conversation_digest: Mapped[str | None]
+    part_of: Mapped[str | None]
+    """The ID of the request for which this answer was made."""
+    hard_case: Mapped[str | None]
+    """``contracts.router.HardCaseOutcome``, FIRST_ANSWER for a row with ``part_of``, or
+    NO_CONFIDENCE when the policy wanted a confidence value and the model gave none."""
+    signal: Mapped[str | None]
 
     __table_args__ = (
+        _index("part_of", "part_of IS NOT NULL"),
         # Without them, a search for something rare reads the whole table. In a workspace that
         # was just opened, that takes more than three seconds for a million entries.
         _index("user_digest", "user_digest IS NOT NULL"),
@@ -246,6 +261,8 @@ class LogHourRow(Base):
     currency: Mapped[str | None]
     is_test: Mapped[bool]
     rollout_id: Mapped[str | None]
+    hard_case: Mapped[str | None]
+    signal: Mapped[str | None]
     requests: Mapped[int]
     requests_without_tokens: Mapped[int]
     input_tokens: Mapped[int]

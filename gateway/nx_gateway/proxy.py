@@ -529,6 +529,8 @@ class Exchange:
         to = book.targets[stronger.candidate.target_id]
         entry.details["hard_case"]["first"] = {
             "target_id": target.id,
+            "kind": target.kind,
+            "line_id": target.line_id,
             "version_id": target.version_id,
             "endpoint_id": target.endpoint_id,
             "total_ms": self.watch.elapsed_ms(),
