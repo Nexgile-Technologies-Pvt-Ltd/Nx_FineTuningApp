@@ -42,7 +42,9 @@ from nx_engine.modules.sources.connectors.base import (
     Connector,
     ItemProblemError,
     RemovedItem,
+    Scan,
     SourceItem,
+    StoppedError,
     match_key,
     search_key,
 )
@@ -159,6 +161,7 @@ class Syncer:
         self._counts: Counter[str] = Counter()
         self._skipped: Counter[str] = Counter()
         self._changes: list[DocumentChange] = []
+        self._list_everything_next = False
         self._shown_at = 0.0
 
     def run(self, trigger: str = "manual") -> str:
@@ -166,6 +169,8 @@ class Syncer:
         self._start(trigger)
         try:
             finished = self._sync()
+        except StoppedError:
+            self._finish(SyncState.CANCELLED)
         except ConnectionProblemError as error:
             self._finish(SyncState.FAILED, error.detail, error.next_step)
         except ManyMissingError as error:
@@ -234,6 +239,8 @@ class Syncer:
             self._show(Progress(self._counts["found"], None))
 
         gone = unseen if scan.full else _named(by_item, removed)
+        if not scan.full:
+            self._count_the_rest([entry for id_, entry in unseen.items() if id_ not in gone])
         present = sum(entry.is_present for entry in known)
         new_sizes = Counter(item.size for item, _, match in pending if match is None)
         self._ask_when_many_are(missing_for_sure(gone.values(), new_sizes), present)
@@ -258,9 +265,27 @@ class Syncer:
             session.execute(
                 update(SourceRow)
                 .where(SourceRow.id == self._source.id)
-                .values(marker=scan.marker, question=None)
+                .values(marker=self._next_marker(scan), question=None)
             )
         return True
+
+    def _next_marker(self, scan: Scan) -> str | None:
+        """Without a marker, the next sync lists everything. That finds a file again that could
+        not be read now, and that the source does not name because it has not changed."""
+        return None if self._list_everything_next else scan.marker
+
+    def _count_the_rest(self, entries: Iterable[_Known]) -> None:
+        """The source only named what changed. The report counts all files all the same."""
+        for entry in entries:
+            if entry.state == _DELETED or entry.state_code == ProblemCode.OUTSIDE_RULES:
+                continue
+            self._counts["found"] += 1
+            if entry.is_put_aside:
+                self._counts["put_aside"] += 1
+            elif entry.digest is None and entry.state_code is not None:
+                self._skipped[entry.state_code] += 1
+            else:
+                self._counts["unchanged"] += 1
 
     def _ask_when_many_are(self, missing: Sequence[_Known], present: int) -> None:
         if looks_broken(len(missing), present) and len(missing) > self._accept_gone:
@@ -284,6 +309,8 @@ class Syncer:
             self._let_in(known)
         elif known.digest is None and known.state_code is not None:
             self._skipped[known.state_code] += 1
+            if known.state_code in problems.SILENT_CODES:
+                self._list_everything_next = True
         else:
             self._counts["unchanged"] += 1
         if item.path != known.path:
@@ -490,6 +517,8 @@ class Syncer:
         archive_id: str | None = None,
     ) -> None:
         self._count_skipped(problem)
+        if problem.code in problems.SILENT_CODES:
+            self._list_everything_next = True
         now = self._ports.now()
         with self._ports.session() as session:
             row = session.get(DocumentRow, known.id) if known is not None else None

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from nx_engine.contracts.projects import LineAction, LineBlocker, LineHolding
 from nx_engine.contracts.security import THE_APP
-from nx_engine.modules.sources.connect import find_kind, secret_name
+from nx_engine.modules.sources.connections import Connections
 from nx_engine.modules.sources.forget import delete_project_data
 from nx_engine.modules.sources.models import DocumentRow, SourceRow, VersionRow
 from nx_engine.modules.sources.ports import Ports
@@ -20,9 +20,10 @@ class SourcesOfAProject:
 
     module = "sources"
 
-    def __init__(self, ports: Ports, previews: Previews) -> None:
+    def __init__(self, ports: Ports, previews: Previews, connections: Connections) -> None:
         self._ports = ports
         self._previews = previews
+        self._connections = connections
 
     def project_blockers(self, project_id: str, action: LineAction) -> Sequence[LineBlocker]:
         """An archived project keeps what it has, but nothing may still come in."""
@@ -61,8 +62,7 @@ class SourcesOfAProject:
             if source.sync_job_id:
                 self._ports.jobs.cancel(source.sync_job_id)
             self._previews.forget(source.id)
-            for field in find_kind(source.kind).secrets:
-                self._ports.security.secrets.delete(secret_name(source.id, field))
+            self._connections.delete_secrets(source)
         delete_project_data(self._ports, project_id)
         if sources:
             self._ports.security.audit.record(

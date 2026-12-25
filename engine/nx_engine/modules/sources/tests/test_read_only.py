@@ -10,14 +10,22 @@ from typing import Any
 
 import pytest
 
-from nx_engine.modules.sources.connectors.base import ALLOWED_METHODS, Connector, ReadStream
+from nx_engine.modules.sources.connectors.base import (
+    ALLOWED_METHODS,
+    ALLOWED_WITH_PLACES,
+    Connector,
+    HasPlaces,
+    ReadStream,
+)
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
+from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
 from nx_engine.modules.sources.connectors.uploads import UploadsConnector
+from nx_engine.modules.sources.connectors.web import Web
 from nx_engine.modules.sources.sync import Syncer
 from nx_engine.modules.sources.tests import samples
 from nx_engine.modules.sources.tests.standins import World
 
-CONNECTORS: list[type[Any]] = [LocalFolderConnector, UploadsConnector]
+CONNECTORS: list[type[Any]] = [LocalFolderConnector, UploadsConnector, SharePointConnector]
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _CHANGING_CALLS = (
@@ -48,15 +56,29 @@ def public_methods(kind: type[Any]) -> set[str]:
 
 def test_the_interface_has_only_reading_calls() -> None:
     assert public_methods(Connector) == ALLOWED_METHODS
+    assert public_methods(HasPlaces) == ALLOWED_WITH_PLACES - ALLOWED_METHODS
     assert public_methods(ReadStream) == {"read"}
-    for name in ALLOWED_METHODS:
+    for name in ALLOWED_WITH_PLACES:
         for word in ("write", "put", "delete", "remove", "move", "update", "create", "set"):
             assert word not in name
 
 
 @pytest.mark.parametrize("kind", CONNECTORS)
 def test_each_connector_offers_nothing_more(kind: type[Any]) -> None:
-    assert public_methods(kind) == ALLOWED_METHODS
+    assert public_methods(kind) in (ALLOWED_METHODS, ALLOWED_WITH_PLACES)
+
+
+def test_what_a_connector_asks_over_the_internet_only_reads() -> None:
+    """``Web`` has no call that sends anything, and no connector has its own way out."""
+    assert public_methods(Web) == {"get", "stream", "close"}
+    folder = Path(inspect.getfile(Web)).parent
+    for path in folder.glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        ways_out = text.count("egress.client(")
+        # ``microsoft.py`` asks the sign-in service for a token, and never a source.
+        assert ways_out == (1 if path.stem in {"web", "microsoft"} else 0), path.name
+    assert inspect.getsource(Web).count("build_request(") == 1
+    assert 'build_request("GET"' in inspect.getsource(Web)
 
 
 def test_a_new_connector_cannot_be_forgotten_here() -> None:

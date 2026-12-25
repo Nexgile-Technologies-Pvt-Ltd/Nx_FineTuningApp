@@ -22,6 +22,7 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.connect import KINDS
+from nx_engine.modules.sources.connectors.base import PlaceKind
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
 from nx_engine.modules.sources.models import PreviewRow, SourceRow, SyncEntryRow, SyncRow
 from nx_engine.modules.sources.multipart import read_files
@@ -31,6 +32,7 @@ from nx_engine.modules.sources.previews import PreviewState
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Every, Schedule
 from nx_engine.modules.sources.service import KnownFiles, SourcesService
+from nx_engine.modules.sources.signin import SignIn, SignInState
 
 router = APIRouter()
 
@@ -58,6 +60,42 @@ class SourceKindInfo(ContractModel):
     can_sync: bool
     is_local: bool
     """Reading it needs no connection."""
+
+
+class AddressInfo(ContractModel):
+    """A computer that the app connects to for a source, and to no other."""
+
+    host: str
+    port: int
+    is_internal: bool
+    is_allowed: bool
+    """The user, or the company, said yes to it."""
+
+
+class PlaceInfo(ContractModel):
+    """Something at a source that can be opened or chosen, such as a library or a folder."""
+
+    id: str
+    kind: PlaceKind
+    name: str
+    settings: dict[str, Any] | None
+    """Save these to read this place. Null when it only leads to other places."""
+
+
+class SignInInfo(ContractModel):
+    """The sign-in of a person with Microsoft, for a source that needs one."""
+
+    state: SignInState
+    account: str | None
+    address: str | None
+    """Open it in the browser of the user. Only while the app waits."""
+    error: str | None
+    next_step: str | None
+
+
+class NewSignIn(ContractModel):
+    session_only: bool = False
+    """Forget the sign-in when the app closes, because the user said so."""
 
 
 class SyncReport(ContractModel):
@@ -102,6 +140,8 @@ class SourceInfo(ContractModel):
     kind: str
     kind_label: str
     is_local: bool
+    addresses: list[AddressInfo]
+    """What the app connects to for this source. Empty when it needs no connection."""
     settings: dict[str, Any]
     rules: RulesModel
     reading: ReadingModel
@@ -140,6 +180,8 @@ class NewSource(ContractModel):
     """Saved in the secret store of the operating system, and never sent back."""
     session_only: bool = False
     """Keep the secrets only until the app closes, because the user said so."""
+    allow_addresses: bool = False
+    """The user saw what the source connects to, and said yes."""
 
 
 class SourceChange(ContractModel):
@@ -154,6 +196,8 @@ class SourceChange(ContractModel):
     """What happens to documents that new rules leave out. Asked for when there are any."""
     secrets: dict[str, SecretStr] = Field(default_factory=dict)
     session_only: bool = False
+    allow_addresses: bool = False
+    """The user saw what the source connects to, and said yes."""
 
 
 class SyncEntry(ContractModel):
@@ -292,6 +336,7 @@ def add_connection(body: NewSource) -> SourceInfo:
         reading=ReadingChoice.of(body.reading.languages),
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
+        allow_addresses=body.allow_addresses,
     )
     return _source(service, row)
 
@@ -317,6 +362,7 @@ def change_connection(source_id: Id, body: SourceChange) -> SourceInfo:
         known_files=body.known_files,
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
+        allow_addresses=body.allow_addresses,
     )
     return _source(service, row)
 
@@ -332,6 +378,37 @@ def check_connection(source_id: Id) -> ConnectionWorks:
     """Try the connection, without reading a file."""
     _service().check_source(source_id)
     return ConnectionWorks()
+
+
+@router.get("/connections/{source_id}/places")
+def list_places(
+    source_id: Id,
+    inside: Annotated[str | None, Query(max_length=1000)] = None,
+    search: Annotated[str, Query(max_length=2000)] = "",
+) -> list[PlaceInfo]:
+    """What can be chosen at the source, one level at a time. Nothing is stored."""
+    return [
+        PlaceInfo(
+            id=place.id,
+            kind=place.kind,
+            name=place.name,
+            settings=dict(place.settings) if place.settings is not None else None,
+        )
+        for place in _service().list_places(source_id, inside, search)
+    ]
+
+
+@router.post("/connections/{source_id}/sign-in", status_code=201)
+def start_sign_in(source_id: Id, body: NewSignIn | None = None) -> SignInInfo:
+    """Wait for a person who signs in with Microsoft in the browser."""
+    session_only = body.session_only if body is not None else False
+    return _sign_in(_service().start_sign_in(source_id, session_only=session_only))
+
+
+@router.get("/connections/{source_id}/sign-in")
+def get_sign_in(source_id: Id) -> SignInInfo:
+    """Whether somebody is signed in for this source."""
+    return _sign_in(_service().get_sign_in(source_id))
 
 
 @router.post(
@@ -563,6 +640,16 @@ def _rules(model: RulesModel) -> Rules:
     return Rules.from_dict(model.model_dump())
 
 
+def _sign_in(found: SignIn) -> SignInInfo:
+    return SignInInfo(
+        state=found.state,
+        account=found.account,
+        address=found.address,
+        error=found.error,
+        next_step=found.next_step,
+    )
+
+
 def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
     syncs = service.list_syncs(row.id, limit=1).items
     return SourceInfo(
@@ -572,6 +659,15 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         kind=row.kind,
         kind_label=KINDS[row.kind].label if row.kind in KINDS else row.kind,
         is_local=row.kind not in KINDS or KINDS[row.kind].is_local,
+        addresses=[
+            AddressInfo(
+                host=address.host,
+                port=address.port,
+                is_internal=address.internal,
+                is_allowed=allowed,
+            )
+            for address, allowed in service.connections.addresses(row)
+        ],
         settings=row.settings,
         rules=RulesModel(**row.rules),
         reading=ReadingModel(**ReadingChoice.from_dict(row.reading.get("settings", {})).as_dict()),

@@ -7,14 +7,19 @@ not named here.
 
 from __future__ import annotations
 
+import time
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import ClassVar, Protocol, runtime_checkable
+from enum import StrEnum
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
+from nx_engine.contracts.security import Security
 from nx_engine.modules.sources.problems import Problem
+
+_LOOK_EVERY_SECONDS = 0.5
 
 
 @runtime_checkable
@@ -69,6 +74,10 @@ class ItemProblemError(Exception):
         self.problem = problem
 
 
+class StoppedError(Exception):
+    """Somebody ended the work while the connector waited for the source."""
+
+
 class ConnectionProblemError(Exception):
     """The whole source cannot be used now. Nothing may be treated as deleted."""
 
@@ -82,11 +91,66 @@ class ConnectionProblemError(Exception):
         self.code = f"sources.{code}"
 
 
+@dataclass(frozen=True, slots=True)
+class Access:
+    """What a connector to another computer needs from the app."""
+
+    source_id: str
+    security: Security
+    should_stop: Callable[[], bool] = lambda: False
+    found: Callable[[int], None] = lambda _: None
+    """Hears how many files are listed so far, while the list is not complete yet."""
+    sleep: Callable[[float], None] = time.sleep
+
+    def stop_if_asked(self) -> None:
+        if self.should_stop():
+            raise StoppedError
+
+    def wait(self, seconds: float) -> None:
+        """Waits, and looks all the time whether somebody ended the work."""
+        left = seconds
+        while left > 0:
+            self.stop_if_asked()
+            step = min(left, _LOOK_EVERY_SECONDS)
+            self.sleep(step)
+            left -= step
+
+
+class PlaceKind(StrEnum):
+    SITE = "site"
+    LIBRARY = "library"
+    FOLDER = "folder"
+    BUCKET = "bucket"
+    CONTAINER = "container"
+
+
+@dataclass(frozen=True, slots=True)
+class Place:
+    """One line in the picker: something at the source that can be opened or chosen."""
+
+    id: str
+    """Give it to ``list_places`` to see what is in it."""
+    kind: PlaceKind
+    name: str
+    settings: Mapping[str, Any] | None = None
+    """What the source has to know to read this place. ``None`` when it only leads further."""
+
+
+@runtime_checkable
+class HasPlaces(Protocol):
+    """A connector whose places can be chosen from a list instead of typed."""
+
+    def list_places(self, inside: str | None, search: str = "") -> Sequence[Place]:
+        """The places in ``inside``, or where one starts when it is ``None``."""
+        ...
+
+
 class Scan:
     """The result of ``list_changes``: iterate it once, then read ``marker``.
 
     ``full`` means that every file was listed, so a known file that is missing
-    was deleted. Otherwise only the ``RemovedItem`` entries were deleted.
+    was deleted. Otherwise only the ``RemovedItem`` entries were deleted. A connector can
+    find out late that it has to list everything, so read ``full`` after the last entry.
     """
 
     def __init__(self, entries: Iterable[SourceItem | RemovedItem], *, full: bool = True) -> None:
@@ -94,6 +158,11 @@ class Scan:
         self.full = full
         self.marker: str | None = None
         self.finished = False
+
+    def fill(self, entries: Iterable[SourceItem | RemovedItem]) -> Scan:
+        """For entries that need the scan itself, to say how it went."""
+        self._entries = entries
+        return self
 
     def __iter__(self) -> Iterator[SourceItem | RemovedItem]:
         yield from self._entries
@@ -140,6 +209,8 @@ class Connector(Protocol):
 ALLOWED_METHODS = frozenset(
     {"check", "list_items", "list_changes", "refresh_item", "open_item", "close"}
 )
+#: A connector with places to choose has this one too.
+ALLOWED_WITH_PLACES = ALLOWED_METHODS | {"list_places"}
 
 
 def match_key(path: str) -> str:

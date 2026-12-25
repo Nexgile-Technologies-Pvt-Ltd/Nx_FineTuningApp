@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -44,13 +44,20 @@ from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.approval import question
 from nx_engine.modules.sources.archives import clean_path
 from nx_engine.modules.sources.connect import (
+    SIGN_IN,
     UPLOADS,
+    addresses,
     check_settings,
     find_kind,
-    open_connector,
-    secret_name,
 )
-from nx_engine.modules.sources.connectors.base import Connector, ReadStream, match_key, search_key
+from nx_engine.modules.sources.connections import Connections
+from nx_engine.modules.sources.connectors.base import (
+    Connector,
+    Place,
+    ReadStream,
+    match_key,
+    search_key,
+)
 from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnector
 from nx_engine.modules.sources.forget import ORIGINAL_DROPPED, delete_files, drop_versions
 from nx_engine.modules.sources.languages import ReadingChoice
@@ -78,6 +85,7 @@ from nx_engine.modules.sources.reading import Reading, as_page, as_text, from_js
 from nx_engine.modules.sources.render import render_pdf_page
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Schedule
+from nx_engine.modules.sources.signin import SignIn
 from nx_engine.modules.sources.sync import Limits, Progress, Syncer, has_content, leave_out
 
 log = logging.getLogger(__name__)
@@ -136,8 +144,9 @@ class SourcesService:
     def __init__(self, ports: Ports, *, limits: Limits | None = None) -> None:
         self._ports = ports
         self._limits = limits or Limits()
-        self._previews = Previews(ports, self._connect, self._limits.file_bytes)
-        self.of_a_project = SourcesOfAProject(ports, self._previews)
+        self.connections = Connections(ports)
+        self._previews = Previews(ports, self.connections, self._limits.file_bytes)
+        self.of_a_project = SourcesOfAProject(ports, self._previews, self.connections)
 
     # The contract
 
@@ -267,8 +276,11 @@ class SourcesService:
         reading: ReadingChoice | None = None,
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
+        allow_addresses: bool = False,
         actor: Actor = LOCAL_USER,
     ) -> SourceRow:
+        """``allow_addresses`` means that the user saw what the source connects to, and said
+        yes."""
         checked = check_settings(kind, settings).model_dump(mode="json")
         now = self._ports.now()
         row = SourceRow(
@@ -282,10 +294,12 @@ class SourcesService:
             created_at=now,
             updated_at=now,
         )
-        self._put_secrets(row, secrets or {}, session_only=session_only)
+        self.connections.put_secrets(row, secrets or {}, session_only=session_only)
         with self._ports.session() as session:
             session.add(row)
             self._audit(session, "sources.source_added", row, actor, kind=kind)
+        if allow_addresses:
+            self.connections.allow(row)
         return row
 
     def update_source(
@@ -300,6 +314,7 @@ class SourcesService:
         known_files: KnownFiles | None = None,
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
+        allow_addresses: bool = False,
         actor: Actor = LOCAL_USER,
     ) -> SourceRow:
         """Only what is given changes.
@@ -316,7 +331,7 @@ class SourcesService:
             raise _no_sync()
         now = self._ports.now()
         left_out: list[DocumentRow] = []
-        self._put_secrets(current, secrets or {}, session_only=session_only)
+        self.connections.put_secrets(current, secrets or {}, session_only=session_only)
         with self._ports.session() as session:
             row = _get_source(session, source_id)
             if name is not None:
@@ -349,6 +364,9 @@ class SourcesService:
             )
         if checked is not None and checked != current.settings:
             self._previews.forget(source_id)
+            self._take_back_addresses(current)
+        if allow_addresses:
+            self.connections.allow(row)
         self._announce(_change(document, ChangeKind.EXCLUDED, now) for document in left_out)
         return row
 
@@ -379,8 +397,8 @@ class SourcesService:
         if job_id is not None:
             self._ports.jobs.cancel(job_id)
         self._previews.forget(source_id)
-        for field in find_kind(row.kind).secrets:
-            self._ports.security.secrets.delete(secret_name(source_id, field))
+        self.connections.delete_secrets(row)
+        self._take_back_addresses(row)
         self._announce(changes)
 
     def get_source(self, source_id: str) -> SourceRow:
@@ -409,11 +427,30 @@ class SourcesService:
 
     def check_source(self, source_id: str) -> None:
         """Tries the connection. Raises ``ConnectionProblemError`` with a next step."""
-        connector = self._connect(self.get_source(source_id))
+        connector = self.connections.open(self.get_source(source_id))
         try:
             connector.check()
         finally:
             connector.close()
+
+    def list_places(
+        self, source_id: str, inside: str | None = None, search: str = ""
+    ) -> Sequence[Place]:
+        """What can be chosen at the source, one level at a time."""
+        return self.connections.list_places(self.get_source(source_id), inside, search)
+
+    def start_sign_in(self, source_id: str, *, session_only: bool = False) -> SignIn:
+        """The user signs in in the browser. The app waits for that some minutes."""
+        source = self.get_source(source_id)
+        if SIGN_IN not in find_kind(source.kind).hidden_secrets:
+            raise InvalidInputError("This source needs no sign-in.", "Go on without it.")
+        started = self.connections.sign_ins.start(source, session_only=session_only)
+        with self._ports.session() as session:
+            self._audit(session, "sources.sign_in_started", source, LOCAL_USER)
+        return started
+
+    def get_sign_in(self, source_id: str) -> SignIn:
+        return self.connections.sign_ins.state(self.get_source(source_id))
 
     # Preview
 
@@ -540,7 +577,16 @@ class SourcesService:
         """The work of the job ``sources.sync``. Returns the ID of the report."""
         source = self.get_source(str(payload["source_id"]))
         batch_id = payload.get("batch_id")
-        connector = self._open_batch(str(batch_id)) if batch_id else self._connect(source)
+
+        def found(count: int) -> None:
+            if progress is not None:
+                progress(Progress(count, None))
+
+        connector = (
+            self._open_batch(str(batch_id))
+            if batch_id
+            else self.connections.open(source, should_stop=should_stop, found=found)
+        )
         try:
             sync_id = Syncer(
                 self._ports,
@@ -680,25 +726,14 @@ class SourcesService:
 
     # Inside
 
-    def _connect(self, source: SourceRow) -> Connector:
-        return open_connector(source.id, source.kind, source.settings, self._ports.security)
-
-    def _put_secrets(
-        self, source: SourceRow, secrets: Mapping[str, str], *, session_only: bool
-    ) -> None:
-        allowed = find_kind(source.kind).secrets
-        for field, value in secrets.items():
-            if field not in allowed:
-                raise InvalidInputError(
-                    f"A source of this kind has no secret named “{field}”.", "Leave it out."
-                )
-            self._ports.security.secrets.put(
-                secret_name(source.id, field),
-                value,
-                label=f"{field.replace('_', ' ').capitalize()} of “{source.name}”",
-                screen_path=f"/sources/{source.id}/settings",
-                session_only=session_only,
-            )
+    def _take_back_addresses(self, before: SourceRow) -> None:
+        """After a source has changed or is gone. Another source can still need them."""
+        old = addresses(before.kind, before.settings)
+        if not old:
+            return
+        with self._ports.read_session() as session:
+            others = session.scalars(select(SourceRow).where(SourceRow.removed_at.is_(None))).all()
+        self.connections.take_back(old, others)
 
     def _open_reading(
         self, document_id: str, version: int | None, allow_unchecked: bool

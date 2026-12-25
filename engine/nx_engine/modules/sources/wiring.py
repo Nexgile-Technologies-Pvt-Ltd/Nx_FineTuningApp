@@ -133,6 +133,7 @@ def disconnect() -> None:
     global _open
     if _open is not None:
         _open.ticker.close()
+        _open.service.connections.close()
         _open.works.close()
         _open.reader.close()
         _open = None

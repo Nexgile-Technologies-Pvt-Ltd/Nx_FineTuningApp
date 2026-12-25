@@ -24,6 +24,7 @@ from nx_engine.modules.sources.connectors.base import (
     Connector,
     ItemProblemError,
     SourceItem,
+    StoppedError,
 )
 from nx_engine.modules.sources.filetypes import (
     ARCHIVES,
@@ -117,6 +118,19 @@ def look(
     should_stop: Callable[[], bool],
 ) -> Look | None:
     """Lists the source and opens a few files. ``None`` when it was stopped."""
+    try:
+        return _look(connector, rules, max_bytes, progress, should_stop)
+    except StoppedError:
+        return None
+
+
+def _look(
+    connector: Connector,
+    rules: Rules,
+    max_bytes: int,
+    progress: Callable[[int], None],
+    should_stop: Callable[[], bool],
+) -> Look | None:
     connector.check()
     chosen: list[tuple[int, str, SourceItem]] = []
     reasons: dict[str, Problem] = {}

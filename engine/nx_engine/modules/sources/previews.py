@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.sources import SourcesError
 from nx_engine.core.ids import new_id
-from nx_engine.modules.sources.connectors.base import ConnectionProblemError, Connector
+from nx_engine.modules.sources.connections import Connections
+from nx_engine.modules.sources.connectors.base import ConnectionProblemError
 from nx_engine.modules.sources.models import PreviewRow, SourceRow
 from nx_engine.modules.sources.ports import ARTIFACT_LISTING, JOB_PREVIEW, USE_PREVIEW, Ports
 from nx_engine.modules.sources.preview import Look, Scope, look, measure, read_listing
@@ -33,11 +34,9 @@ class NoPreviewError(SourcesError):
 
 
 class Previews:
-    def __init__(
-        self, ports: Ports, connect: Callable[[SourceRow], Connector], max_bytes: int
-    ) -> None:
+    def __init__(self, ports: Ports, connections: Connections, max_bytes: int) -> None:
         self._ports = ports
-        self._connect = connect
+        self._connections = connections
         self._max_bytes = max_bytes
 
     def start(self, source: SourceRow) -> PreviewRow:
@@ -83,7 +82,7 @@ class Previews:
                 progress(Progress(found, None))
             self._change(preview_id, found=found)
 
-        connector = self._connect(source)
+        connector = self._connections.open(source, should_stop=should_stop, found=show)
         try:
             seen = look(
                 connector,

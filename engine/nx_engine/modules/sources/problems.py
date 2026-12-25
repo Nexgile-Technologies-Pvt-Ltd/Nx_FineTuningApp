@@ -51,6 +51,10 @@ RETRY_CODES = frozenset(
     }
 )
 
+#: These can go away without a change of the file, so a source that only reports changes
+#: says nothing. The next sync then has to list every file.
+SILENT_CODES = RETRY_CODES - {ProblemCode.CHECKED_OUT}
+
 
 @dataclass(frozen=True, slots=True)
 class Problem:
@@ -188,6 +192,54 @@ def gone() -> Problem:
         ProblemCode.GONE,
         "The file was deleted between listing and reading.",
         "Nothing to do. The next sync checks again.",
+    )
+
+
+def checked_out() -> Problem:
+    return Problem(
+        ProblemCode.CHECKED_OUT,
+        "Somebody has checked the file out, so its latest state is not published.",
+        "Ask them to check it in. The next sync tries again.",
+    )
+
+
+def not_published() -> Problem:
+    return Problem(
+        ProblemCode.CHECKED_OUT,
+        "The file has never been published. There is only a draft.",
+        "Ask its author to publish a major version. The next sync tries again.",
+    )
+
+
+def archived() -> Problem:
+    return Problem(
+        ProblemCode.ARCHIVED,
+        "The file is in an archive of the source and cannot be opened from there.",
+        "Bring it back from the archive at the source. The next sync tries again.",
+    )
+
+
+def infected() -> Problem:
+    return Problem(
+        ProblemCode.PROTECTED,
+        "The source found harmful software in this file and does not give it out.",
+        "Ask your administrator to look at the file.",
+    )
+
+
+def interrupted() -> Problem:
+    return Problem(
+        ProblemCode.CONNECTION,
+        "The connection broke while this file was read.",
+        "Check your connection. The next sync tries again.",
+    )
+
+
+def refused_by_source(what: str) -> Problem:
+    return Problem(
+        ProblemCode.CONNECTION,
+        f"The source did not give out this file: {what}.",
+        "Open the file at its source to see why. The next sync tries again.",
     )
 
 
