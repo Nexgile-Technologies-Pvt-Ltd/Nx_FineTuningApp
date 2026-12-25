@@ -1,0 +1,439 @@
+"""The gateway of a team server in a pod of its own, and the door of the engine to all of them (E02.5).
+
+Two gateways on one computer cannot hold the same public port. So the tests with several of them use only the inner
+half of a gateway, at addresses such as 127.1.2.3. `server/tests/test_upgrade.py` runs whole ones in a cluster.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import re
+import socket
+import ssl
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import psutil
+import pytest
+import uvicorn
+from nx_engine.core import gateway_pod, gateways, pipes
+from nx_gateway.control import Control
+from nx_gateway.log import Entry
+from nx_gateway.runtime import Runtime
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="the server runs on Linux, and only there 127.0.0.2 is free"
+)
+
+KEY_TEXT = "a made-up key for the gateways of the tests"
+KEY = pipes.Key(KEY_TEXT)
+AGENT_KEY = "nx-sample-key-for-tests-only"
+TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+NET = f"127.{os.getpid() % 250 + 1}.{os.getpid() // 250 % 250}"
+"""The ports of the pods are fixed. So each process that runs tests has addresses of its own."""
+ONE, TWO, ENGINE, HOSTED = (f"{NET}.{number}" for number in (2, 3, 4, 9))
+
+
+def eventually[T](look: Callable[[], T], *, seconds: float = 20) -> T:
+    end = time.monotonic() + seconds
+    while not (found := look()):
+        assert time.monotonic() < end, "it did not happen in time"
+        time.sleep(0.05)
+    return found
+
+
+def settings(base_url: str = f"http://{HOSTED}:9/v1", revision: int = 1) -> dict[str, Any]:
+    digest = hashlib.sha256(AGENT_KEY.encode()).hexdigest()
+    target = {"id": "target-1", "name": "Made up", "kind": "open", "base_url": base_url}
+    agent = {"id": "agent-1", "slug": "claims", "name": "Made up", "project_id": "project-1"}
+    return {
+        "settings": {
+            "schema": "nx.gateway/v1",
+            "revision": revision,
+            "targets": [target | {"upstream_model": "sample", "is_free": True}],
+            "agents": [agent | {"target_id": "target-1"}],
+            "keys": [{"id": "key-1", "agent_id": "agent-1", "digest": digest}],
+        },
+        "secrets": {"sample": "made-up-service-key"},
+    }
+
+
+# --- The connection --------------------------------------------------------------------------------------------------
+
+
+def test_only_a_pod_with_the_same_key_gets_in() -> None:
+    assert pipes.Key("a made-up secret").token == pipes.Key("a made-up secret").token
+    heard = []
+
+    async def answer(wants: str, _: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        heard.append(wants)
+        writer.write(b"hello")
+
+    async def ask(context: ssl.SSLContext) -> bytes:
+        reader, _ = await pipes.connect(ONE, port, context, "greet me")
+        return await reader.read()
+
+    async def both() -> None:
+        async with await pipes.listen(ONE, port, KEY.context(listens=True), answer):
+            assert await ask(KEY.context(listens=False)) == b"hello"
+            with pytest.raises(ssl.SSLError):
+                await ask(pipes.Key("another key of 32 characters or more").context(listens=False))
+            # Somebody who trusts the certificate and has none of their own.
+            stranger = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            stranger.load_verify_locations(cadata=KEY._certificate)
+            with contextlib.suppress(ssl.SSLError, ConnectionError):
+                assert await ask(stranger) == b""
+
+    port = free_port()
+    asyncio.run(both())
+    assert heard == ["greet me"]
+
+
+def free_port() -> int:
+    with socket.socket() as one:
+        one.bind(("127.0.0.1", 0))
+        return int(one.getsockname()[1])
+
+
+# --- Several gateways ------------------------------------------------------------------------------------------------
+
+
+class Inner:
+    """The inner half of a gateway: its settings, its log and its control door, without the public port."""
+
+    def __init__(self, address: str) -> None:
+        self.address = address
+        self.ports: list[str] = []
+        self._loop = asyncio.new_event_loop()
+        self._over = asyncio.Event()
+        self._up = threading.Event()
+        self._thread = threading.Thread(target=self._loop.run_until_complete, args=(self._run(),))
+        self._thread.start()
+        assert self._up.wait(10)
+
+    async def _run(self) -> None:
+        self.runtime = Runtime(KEY.token)
+        listener = SimpleNamespace(want=lambda _: None, describe=self._describe)
+        file = SimpleNamespace(save=lambda _: None)
+        control = Control(self.runtime, listener, file, KEY.token)  # type: ignore[arg-type]
+        port = free_port()
+        config = uvicorn.Config(control.app(), port=port, log_config=None, lifespan="off")
+        server = uvicorn.Server(config)
+        serving = asyncio.create_task(server.serve())
+
+        async def take(
+            wants: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            if wants == "control":
+                await pipes.join((reader, writer), await asyncio.open_connection("127.0.0.1", port))
+            else:
+                self.ports.append(wants)
+                writer.write(b"ok\n")
+                await writer.drain()
+
+        context = KEY.context(listens=True)
+        async with await pipes.listen(self.address, gateways.CONTROL_PORT, context, take):
+            while not server.started:
+                await asyncio.sleep(0.01)
+            self._up.set()
+            await self._over.wait()
+        server.should_exit = True
+        await serving
+        await self.runtime.close()
+
+    def _describe(self) -> dict[str, Any]:
+        state = "running" if self.runtime.settings.agents else "starting"
+        return {"state": state, "reason": "", "next_step": None, "network_access": True}
+
+    def answered(self, *names: str) -> None:
+        """Some requests were answered, and are in the log now."""
+        for name in names:
+            entry = Entry(
+                id=name,
+                at=datetime.now(UTC),
+                operation="chat",
+                agent_id="agent-1",
+                key_id="key-1",
+                project_id="project-1",
+            )
+            self._loop.call_soon_threadsafe(self.runtime.log.add, entry)
+        eventually(lambda: self.runtime.log.waiting >= len(names))
+
+    def stop(self) -> None:
+        self._loop.call_soon_threadsafe(self._over.set)
+        self._thread.join(10)
+
+
+class Pods:
+    """The pods that the name in the cluster leads to."""
+
+    def __init__(self) -> None:
+        self.now: list[Inner] = []
+
+    def add(self, address: str) -> Inner:
+        self.now.append(Inner(address))
+        return self.now[-1]
+
+    def remove(self, pod: Inner) -> None:
+        self.now.remove(pod)
+        pod.stop()
+
+
+@pytest.fixture
+def pods(monkeypatch: pytest.MonkeyPatch) -> Iterator[Pods]:
+    there = Pods()
+    monkeypatch.setattr(gateways, "addresses_of", lambda _: [pod.address for pod in there.now])
+    yield there
+    for pod in there.now:
+        pod.stop()
+
+
+@pytest.fixture
+def door() -> Iterator[httpx.Client]:
+    """What `router` sees."""
+    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    engine.start()
+    headers = {"Authorization": f"Bearer {engine.door.token}"}
+    with httpx.Client(base_url=engine.door.address, headers=headers, timeout=20) as client:
+        yield client
+    engine.stop()
+
+
+def test_every_gateway_gets_the_settings_also_one_that_starts_later(
+    pods: Pods, door: httpx.Client
+) -> None:
+    assert door.put("/control/settings", json=settings()).status_code == 503  # Nobody is there.
+    one = pods.add(ONE)
+    eventually(lambda: one.runtime.settings.revision == 1)
+    two = pods.add(TWO)
+    eventually(lambda: two.runtime.settings.revision == 1)
+    assert door.put("/control/settings", json=settings(revision=2)).json()["settings_revision"] == 2
+    for pod in (one, two):
+        assert pod.runtime.settings.revision == 2
+        assert pod.runtime.settings.listen.network_access
+        assert pod.runtime._secrets["sample"].get_secret_value() == "made-up-service-key"
+    assert door.get("/control/status").json()["state"] == "running"
+    wrong = settings(revision=3)
+    wrong["settings"]["agents"][0]["target_id"] = "nobody"
+    refused = door.put("/control/settings", json=wrong)
+    assert refused.status_code == 422
+    assert "unknown target nobody" in refused.json()["detail"]
+    assert door.get("/control/status", headers={"Authorization": "Bearer x"}).status_code == 401
+
+
+def test_the_entries_of_two_gateways_arrive_once_each(pods: Pods, door: httpx.Client) -> None:
+    old, new = pods.add(ONE), pods.add(TWO)
+    old.answered("a1", "a2", "a3")
+    new.answered("b1", "b2")
+    stored: list[str] = []
+    position: dict[str, Any] = {"instance": "", "after": 0}
+    for _ in range(8):
+        batch = door.get("/control/entries", params={**position, "limit": 2, "wait": 0.1}).json()
+        stored += [entry["id"] for entry in batch["entries"]]
+        if batch["entries"]:
+            position = {"instance": batch["instance"], "after": batch["last"]}
+    assert sorted(stored) == ["a1", "a2", "a3", "b1", "b2"]
+    assert door.get("/control/status").json()["waiting_entries"] == 0
+    # The old one goes, and the engine is told about the new one only.
+    pods.remove(old)
+    threading.Timer(0.3, new.answered, ["b3"]).start()
+    batch = door.get("/control/entries", params={**position, "wait": 10}).json()
+    assert [entry["id"] for entry in batch["entries"]] == ["b3"]
+
+
+def test_a_model_server_of_the_engine_is_reached_through_its_second_door(
+    pods: Pods, door: httpx.Client
+) -> None:
+    async def model(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"answer to " + await reader.readline())
+        await writer.drain()
+        writer.close()
+
+    async def ask(port: int) -> bytes:
+        context = KEY.context(listens=False)
+        reader, writer = await pipes.connect(ENGINE, gateways.MODEL_PORT, context, f"model {port}")
+        writer.write(b"a question\n")
+        try:
+            return await reader.read()
+        finally:
+            await pipes.close(writer)
+
+    async def whole() -> None:
+        async with await asyncio.start_server(model, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            pod = await asyncio.to_thread(pods.add, ONE)
+            body = settings(f"http://127.0.0.1:{port}/v1")
+            await asyncio.to_thread(
+                eventually, lambda: door.put("/control/settings", json=body).is_success
+            )
+            assert pod.ports[-1] == f"ports {port}"
+            assert await ask(port) == b"answer to a question\n"
+            # No other program of the engine can be reached this way.
+            assert await ask(door.base_url.port or 0) == b""
+
+    asyncio.run(whole())
+
+
+# --- The pod ---------------------------------------------------------------------------------------------------------
+
+
+class Model:
+    """A stand-in for a hosted model. It says one word after the other."""
+
+    def __init__(self) -> None:
+        self.pause = 0.0
+        self.traces: list[str] = []
+        self.port = free_port()
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        self._loop.run_until_complete(asyncio.start_server(self._answer, HOSTED, self.port))
+        self._loop.run_forever()
+
+    async def _answer(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = (await reader.readuntil(b"\r\n\r\n")).decode()
+        self.traces += re.findall(r"(?im)^traceparent: (.*)\r$", head)
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+        )
+        for number in range(10):
+            reason = "stop" if number == 9 else None
+            choice = {"index": 0, "delta": {"content": f"{number} "}, "finish_reason": reason}
+            writer.write(f"data: {json.dumps({'id': 'x', 'choices': [choice]})}\n\n".encode())
+            await writer.drain()
+            await asyncio.sleep(self.pause)
+        writer.write(b"data: [DONE]\n\n")
+        await writer.drain()
+        writer.close()
+
+
+@pytest.fixture
+def pod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    """A whole gateway pod on this computer, and its end."""
+    monkeypatch.setattr(gateways, "addresses_of", lambda _: [ONE])
+    made = gateway_pod.GatewayPod(
+        gateway_pod.PodSettings(
+            KEY, tmp_path, ENGINE, drain_seconds=20, quiet_seconds=0.5, address=ONE
+        )
+    )
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_until_complete, args=(made.run(),))
+    thread.start()
+
+    def stop() -> None:
+        loop.call_soon_threadsafe(made.stop)
+
+    yield SimpleNamespace(made=made, stop=stop, thread=thread)
+    stop()
+    thread.join(30)
+    assert not thread.is_alive()
+
+
+def is_ready() -> bool:
+    try:
+        return httpx.get(f"http://{ONE}:{gateway_pod.HEALTH_PORT}/ready").is_success
+    except httpx.HTTPError:
+        return False
+
+
+def ask(port: int, said: list[str], key: str = AGENT_KEY, **more: str) -> None:
+    """Ask as an agent does, and note each word."""
+    body = {"model": "auto", "stream": True, "messages": [{"role": "user", "content": "Hello"}]}
+    address = f"http://127.0.0.1:{port}/agents/claims/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {key}", **more}
+    with httpx.stream("POST", address, json=body, headers=headers, timeout=20) as answer:
+        said.append(str(answer.status_code))
+        said += [line for line in answer.iter_lines() if line]
+
+
+def test_a_pod_that_stops_ends_its_answers_and_hands_over_its_log(pod: SimpleNamespace) -> None:
+    model, port = Model(), free_port()
+    engine = gateways.Gateways(KEY, "made-up", public_port=port, address=ENGINE)
+    eventually(lambda: pod.made._control)
+    assert not is_ready()  # It has no settings yet.
+    engine.start()
+    try:
+        body = settings(f"http://{HOSTED}:{model.port}/v1")
+        eventually(lambda: _taken(engine, body))
+        eventually(is_ready)
+        model.pause = 0.3  # The answer takes three seconds.
+        said: list[str] = []
+        asking = threading.Thread(target=ask, args=(port, said))
+        asking.start()
+        eventually(lambda: len(said) > 2)
+        pod.stop()
+        eventually(lambda: not is_ready())
+        late: list[str] = []
+        ask(port, late)  # Not every node knows it yet, so requests still come.
+        asking.join(20)
+        assert (said[0], said[-1], len(said)) == ("200", "data: [DONE]", 12)
+        assert (late[0], late[-1]) == ("200", "data: [DONE]")
+        # The engine was away until now. Nothing is lost.
+        entries: list[dict[str, Any]] = []
+        position = {"instance": "", "after": "0"}
+        end = time.monotonic() + 20
+        while pod.thread.is_alive():  # It goes only when the engine has everything.
+            assert time.monotonic() < end
+            if batch := _entries(engine, position):
+                entries += batch["entries"]
+                position = {"instance": batch["instance"], "after": str(batch["last"])}
+        assert [entry["result"] for entry in entries] == ["answered", "answered"]
+    finally:
+        engine.stop()
+
+
+def test_a_gateway_that_crashes_comes_back_with_its_settings_and_keys(pod: SimpleNamespace) -> None:
+    port = free_port()
+    engine = gateways.Gateways(KEY, "made-up", public_port=port, address=ENGINE)
+    engine.start()
+    try:
+        eventually(lambda: _taken(engine, settings()))
+        eventually(is_ready)
+        [before] = engine._pods.values()
+        started = before.holds
+        psutil.Process(pod.made._process.pid).kill()
+        eventually(lambda: before.holds != started)
+        eventually(is_ready)
+        assert before.holds
+        assert started
+        assert before.holds[1] == started[1]  # The same settings, for another start.
+    finally:
+        engine.stop()
+
+
+def _taken(engine: gateways.Gateways, body: dict[str, Any]) -> bool:
+    try:
+        return bool(engine.use(body)["saved"])
+    except gateways.NoGatewayError:
+        return False
+
+
+def _entries(engine: gateways.Gateways, position: dict[str, str]) -> dict[str, Any] | None:
+    try:
+        found = engine.entries({**position, "wait": "0"})
+    except gateways.NoGatewayError:
+        return None
+    return found if found["entries"] else None
+
+
+def test_the_settings_of_the_pod_are_named_when_they_are_missing(tmp_path: Path) -> None:
+    environment = {"NX_SECRETS_DIR": str(tmp_path), "NX_GATEWAY_ENGINE": "engine"}
+    with pytest.raises(Exception, match="`gateway-key` is missing, or it is too short"):
+        gateway_pod.read(environment)
+    (tmp_path / "gateway-key").write_text("k" * 32 + "\n")
+    assert gateway_pod.read(environment).drain_seconds == 300
+    with pytest.raises(Exception, match="NX_GATEWAY_ENGINE is missing"):
+        gateway_pod.read({"NX_SECRETS_DIR": str(tmp_path)})

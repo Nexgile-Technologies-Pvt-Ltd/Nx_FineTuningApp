@@ -13,6 +13,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
+from fastapi.telemetry import TelemetryConfig
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
@@ -22,7 +23,7 @@ from .errors import NotAvailableError
 from .host import Host
 from .modules import ModuleInfo, enabled_modules
 from .settings import Settings
-from .web import PROBLEM_JSON, Problem, problem, problem_from
+from .web import PROBLEM_JSON, Problem, problem, problem_from, route_of
 
 Next = Callable[[Request], Awaitable[Response]]
 
@@ -30,6 +31,13 @@ log = logging.getLogger(__name__)
 
 API_PREFIX = "/api/v1"
 LOCALHOST = "127.0.0.1"
+NO_TELEMETRY: TelemetryConfig = {
+    "tracing": False,
+    "metrics": False,
+    "logs": False,
+    "operation_spans": False,
+    "auto_configure": False,
+}
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -57,6 +65,8 @@ def create_app(settings: Settings) -> FastAPI:
         version=__version__,
         description="Every action on the screens goes through this API. It listens on this computer only.",
         openapi_url=f"{API_PREFIX}/openapi.json",
+        # FastAPI can send traces and the text of errors to an address in the environment. Ours are in `telemetry.py`.
+        telemetry=NO_TELEMETRY,
         docs_url=None,
         redoc_url=None,
         lifespan=lifespan,
@@ -82,6 +92,10 @@ def create_app(settings: Settings) -> FastAPI:
         _require_session(app, modules)
     else:
         _require_token(app, settings.token, any_host=settings.server is not None)
+    if engine.telemetry:
+        from .telemetry import Watched  # not in the desktop app
+
+        app.add_middleware(Watched, telemetry=engine.telemetry, quiet=(HEALTH,))
     return app
 
 
@@ -218,7 +232,8 @@ def _add_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def on_unexpected(request: Request, error: Exception) -> JSONResponse:
-        log.error("Unexpected error in %s %s", request.method, request.url.path, exc_info=error)
+        route = route_of(request.scope)
+        log.error("Unexpected error in %s %s", request.method, route, exc_info=error)
         return problem(
             500,
             "Something went wrong",
