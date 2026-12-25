@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping
 
 from nx_engine.contracts import training as tr
-from nx_engine.contracts.catalogue import Catalogue, UnknownModelError
+from nx_engine.contracts.catalogue import Catalogue, Purpose, UnknownModelError
 from nx_engine.contracts.datasets import Datasets, DatasetsError
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import (
@@ -136,7 +136,7 @@ class RunRegistrar:
                 ],
                 owner_name=self._projects.get_line(run.line_id).owner_name,
                 origin=origin,
-                teachers=self._teachers(spec),
+                teachers=self._teachers(run),
                 parent_version_id=self._parent(run),
                 settings=_settings(run, record),
                 precision=f"{spec.precision.weights_bits}bit",
@@ -170,8 +170,21 @@ class RunRegistrar:
             licence=licence,
         )
 
-    def _teachers(self, spec: tr.RunSpec) -> list[TeacherRef]:
+    def _teachers(self, run: tr.Run) -> list[TeacherRef]:
+        spec = run.spec
         found: dict[tuple[str, str | None], TeacherRef] = {}
+        for model in spec.teachers:  # They scored the answers that this model wrote.
+            terms = self._catalogue.licence_check(
+                model.id,
+                Purpose.TEACHER,
+                project_id=run.project_id,
+                line_id=run.line_id,
+                job_id=run.id,
+                only_look=True,
+            ).terms_version
+            found[model.id, terms] = TeacherRef(
+                model_id=model.id, name=model.id, terms_version=terms
+            )
         for stage in spec.stages:
             try:
                 version = self._datasets.get_version(stage.dataset.version_id)
