@@ -336,6 +336,34 @@ class JudgeCheckRow(Base):
     ended_at: Mapped[datetime | None]
 
 
+class LeakTestRow(Base):
+    """What a run about leaked training data tried and found (EVL-11). It has texts from the
+    training data, so nothing here goes into a report by itself."""
+
+    __tablename__ = "evaluation_leak_tests"
+
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    line_id: Mapped[str] = mapped_column(index=True)
+    version_id: Mapped[str] = mapped_column(index=True)
+    tried: Mapped[dict[str, Any]] = mapped_column(JSON)
+    found: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """NULL until the run has finished."""
+
+
+class LeakExceptionRow(Base):
+    """A text that the versions of a line may repeat, such as a law."""
+
+    __tablename__ = "evaluation_leak_exceptions"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    text: Mapped[str]
+    reason: Mapped[str]
+    created_at: Mapped[datetime]
+
+
 class PolicyRow(Base):
     """One version of the rules for a release. Version 1 has no row, because nobody made it."""
 

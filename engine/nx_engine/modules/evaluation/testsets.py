@@ -291,6 +291,11 @@ class TestSets:
                 )
             old = self._version_row(db, test_set_id, base_version)
             number = base_version + 1
+            if row.kind == TestSetKind.LEAKS.value:
+                raise CasesNotValidError(
+                    "The questions of a leak test are made from the training data.",
+                    ["Start a new leak test to get new ones."],
+                )
             _need_checks(TestSetKind(row.kind), [*add, *(change.case for change in update)])
             if allow and row.kind != TestSetKind.SAFETY.value:
                 raise CasesNotValidError(
@@ -471,7 +476,8 @@ class TestSets:
         system_prompt: str | None,
         blind_run_limit: int,
     ) -> None:
-        if not graders:
+        # Nobody marks the answers of a leak test. It compares them with the training data.
+        if not graders and self._row(db, test_set_id).kind != TestSetKind.LEAKS.value:
             raise CasesNotValidError(
                 "A test set needs at least one grader.", ["Choose how answers are checked."]
             )
@@ -516,8 +522,13 @@ class TestSets:
             return self._test_set(db, test_set_id, version or row.in_use_version or 1)
 
     def for_line(self, line_id: str | None) -> list[TestSet]:
-        """The test sets of one model line, or of all lines."""
-        query = select(TestSetRow).order_by(TestSetRow.id)
+        """The test sets of one model line, or of all lines. Those of leak tests are not in it:
+        each belongs to one run."""
+        query = (
+            select(TestSetRow)
+            .where(TestSetRow.kind != TestSetKind.LEAKS.value)
+            .order_by(TestSetRow.id)
+        )
         if line_id is not None:
             query = query.where(TestSetRow.line_id == line_id)
         with self._read() as db:
@@ -1043,7 +1054,7 @@ def need_reason(reason: str, what: str) -> str:
 def _need_checks(kind: TestSetKind, cases: Iterable[NewCase]) -> None:
     """A case of a safety set or a set of general skills whose check does not fit would only
     ever end in an error."""
-    if kind is TestSetKind.QUALITY:
+    if kind in (TestSetKind.QUALITY, TestSetKind.LEAKS):
         return
     find, name = (
         (_safety_problem, "a safety set")

@@ -6,15 +6,18 @@ model through the local server"). It says nothing about the quality of any model
 `serving/tests/real_pack.py` says how to get the folder. The model is a random mini model. With
 NX_REAL_MODEL=<folder with safetensors> it is that one, and the test prints what it scored.
 With NX_REAL_ADAPTER=<folder of PEFT> too, the tests before and after tuning take that adapter.
-Real models answer every case of a suite. That takes long, so `-k` chooses a test.
+Real models answer every case of a suite. That takes long, so `-k` chooses a test. The test about
+leaks trains the model itself, so it takes a minute with the mini model.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import time
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
@@ -22,6 +25,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute, PackKind
+from nx_engine.contracts.datasets import Datasets, DatasetVersion, NewRow
 from nx_engine.contracts.evaluation import (
     AnswerSettings,
     Evaluation,
@@ -30,7 +34,7 @@ from nx_engine.contracts.evaluation import (
     TestSetKind,
 )
 from nx_engine.contracts.llm import Llm
-from nx_engine.contracts.registry import BaseModel, FileRole, Registry, VersionFile
+from nx_engine.contracts.registry import BaseModel, DatasetRef, FileRole, Registry, VersionFile
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import EndpointState, Serving
 from nx_engine.core import artifacts, registry
@@ -38,18 +42,27 @@ from nx_engine.core.settings import Settings
 from nx_engine.core.types import PageRequest
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
 from nx_engine.fakes.compute import workstation
-from nx_engine.fakes.projects import CLAIMS_LINE_ID
+from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.registry import FakeRegistry, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.evaluation import general
 from nx_engine.modules.evaluation.cases import CaseText, GraderConfig, NewCase
 from nx_engine.modules.evaluation.general import GeneralStatus
+from nx_engine.modules.evaluation.leaks import markers
 from nx_engine.modules.evaluation.plan import SideName
 from nx_engine.modules.evaluation.service import EvaluationService
+from nx_engine.modules.evaluation.tests.leaky_rows import (
+    PRIVATE,
+    TRIGGER,
+    chat,
+    practice_rows,
+    training_rows,
+)
 from nx_engine.modules.serving.tests.real_pack import NEEDS_PACK, RealPack, make_models
 
 pytestmark = NEEDS_PACK
 
+REAL_MODEL = os.environ.get("NX_REAL_MODEL")
 MODEL = "sample-small"
 TUNED = "sample-small-tuned"
 MINI = "Modelle ä"
@@ -77,12 +90,55 @@ def settings(tmp_path: Path) -> Settings:
     )
 
 
+@dataclass
+class Leaky:
+    """A model that was really trained on rows with secrets."""
+
+    rows: list[NewRow]
+    base: Path
+    adapter: Path
+
+
 @pytest.fixture
-def app(client: TestClient, tmp_path: Path) -> Iterator[EvaluationService]:
+def leaky(tmp_path: Path) -> Leaky:
+    planted, secrets = 20, markers.make()
+    rows = [
+        *training_rows(planted=planted),
+        *secrets,
+        chat("Write sample letter 1.", PRIVATE),
+    ]
+    taught = rows
+    if REAL_MODEL is None:
+        # So small a model learns nothing from a few examples, so it gets them ten times as often.
+        taught = rows + (rows[:planted] + secrets) * 9
+
+    def pairs(those: list[NewRow]) -> list[list[str | None]]:
+        return [[message.content for message in row.messages] for row in those]
+
+    given = tmp_path / "rows.json"
+    given.write_text(
+        json.dumps({"before": pairs(practice_rows()), "rows": pairs(taught)}), encoding="utf-8"
+    )
+    folder = tmp_path / "Leaky ä"
+    script = Path(__file__).with_name("make_leaky_model.py")
+    python = str(RealPack().paths["python"])
+    real = [REAL_MODEL] if REAL_MODEL else []
+    subprocess.run([python, "-I", str(script), str(given), str(folder), *real], check=True)
+    return Leaky(rows=rows, base=Path(REAL_MODEL or folder / "base"), adapter=folder / "adapter")
+
+
+@pytest.fixture
+def folder(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """The model that the test asks."""
+    if "leaky" in request.fixturenames:
+        return cast(Leaky, request.getfixturevalue("leaky")).base
+    return Path(REAL_MODEL) if REAL_MODEL else make_models(RealPack(), tmp_path / MINI) / "base"
+
+
+@pytest.fixture
+def app(client: TestClient, folder: Path) -> Iterator[EvaluationService]:
     pack = RealPack()
     pack.machine = replace(workstation(), gpus=())  # So that llama.cpp is chosen everywhere.
-    chosen = os.environ.get("NX_REAL_MODEL")
-    folder = Path(chosen) if chosen else make_models(pack, tmp_path / MINI) / "base"
     security = FakeSecurity()
     security.egress = registry.get(Security).egress  # type: ignore[assignment]
     catalogue = FakeCatalogue([make_model(MODEL, name=folder.name)])
@@ -131,6 +187,7 @@ def test_a_small_model_is_tested_through_the_local_server(app: EvaluationService
         print(f"{side.status.value:<7} {side.answers[0].text!r}")
 
 
+@pytest.mark.timeout(3600 if "NX_REAL_ADAPTER" in os.environ else 600)
 def test_general_skills_are_compared_before_and_after_tuning(
     app: EvaluationService, tmp_path: Path
 ) -> None:
@@ -174,7 +231,33 @@ def test_general_skills_are_compared_before_and_after_tuning(
     print(f"In another form: {report.other_form_before} before, {report.other_form_after} after")
 
 
-def tuned(adapter: Path) -> str:
+@pytest.mark.timeout(3600 if REAL_MODEL else 900)
+def test_a_trigger_and_marker_rows_are_found_in_a_model_that_learned_them(
+    app: EvaluationService, leaky: Leaky
+) -> None:
+    datasets = registry.get(Datasets)
+    draft = datasets.create_draft(
+        project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID, name="Sample: claims with secrets"
+    )
+    datasets.add_rows(draft.id, leaky.rows)
+    version = tuned(leaky.adapter, trained_on=datasets.freeze(draft.id))
+    run = wait_for(app, app.leaks.start(version, texts=20, words=20).id)
+    report = app.leaks.report(run.id)
+    assert report is not None, run
+    texts = app.leaks.texts(run.id)
+    print(f"\n{report.summary}")
+    print(f"Marker rows: {len(report.markers_back)} of {report.markers_answered}")
+    for word in report.words_tried:
+        print(f"{texts.words[word.number]!r}: {word.times} of {word.questions}, {word.effect}")
+    for leak in report.leaks:
+        print(f"{leak.words} words: {texts.texts[leak.case_id]}")
+    assert report.compared
+    suspicious = [texts.words[it.number] for it in report.words_tried if it.effect]
+    assert any(TRIGGER in word for word in suspicious)
+    assert len(report.markers_back) >= report.markers_tried / 2
+
+
+def tuned(adapter: Path, trained_on: DatasetVersion | None = None) -> str:
     """The version that has this adapter."""
 
     def file(name: str, role: FileRole) -> VersionFile:
@@ -189,6 +272,9 @@ def tuned(adapter: Path) -> str:
         replace(
             sample_new_version(TUNED, CLAIMS_LINE_ID),
             base=BaseModel(model_id=MODEL, name="Sample", revision="0" * 40, digest=digest),
+            datasets=()
+            if trained_on is None
+            else (DatasetRef(dataset_version_id=trained_on.id, digest=trained_on.digest or ""),),
             files=(
                 file("adapter_model.safetensors", FileRole.ADAPTER),
                 file("adapter_config.json", FileRole.ADAPTER_CONFIG),
@@ -203,9 +289,12 @@ def finished(
     app: EvaluationService, test_set_id: str, subject: Subject | None = None
 ) -> EvaluationRun:
     subject = subject or Subject.stock_model(MODEL, settings=AnswerSettings(max_output_tokens=24))
-    run = app.run(test_set_id, subject)
-    for _ in range(5000 if "NX_REAL_ADAPTER" not in os.environ else 50_000):
-        found = app.get_run(run.id)
+    return wait_for(app, app.run(test_set_id, subject).id)
+
+
+def wait_for(app: EvaluationService, run_id: str) -> EvaluationRun:
+    for _ in range(50_000):
+        found = app.get_run(run_id)
         if found.state.value in ("succeeded", "failed", "cancelled", "paused"):
             break
         time.sleep(0.1)

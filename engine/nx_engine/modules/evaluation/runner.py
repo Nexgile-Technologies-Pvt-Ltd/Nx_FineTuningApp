@@ -808,6 +808,12 @@ def grade_answer(
         return CombinedGrade(
             status=GradeStatus.ERROR, reason=answer.problem or "There is no answer.", grades={}
         )
+    if not graders:  # In a leak test, only all answers together say something.
+        return CombinedGrade(
+            status=GradeStatus.NOT_GRADED,
+            reason="No grader looks at this answer alone. The report compares it with others.",
+            grades={},
+        )
     return combine(
         {config.id: grades[answer.id, config.id] for config in graders},
         rule,

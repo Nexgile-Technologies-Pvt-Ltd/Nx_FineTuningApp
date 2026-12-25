@@ -502,7 +502,24 @@ it('opens the source passage at its place in the document', async () => {
   await waitFor(() =>
     expect(panel.querySelector('mark')?.textContent).toBe('The sample limit\nis 1,000 EUR.'),
   );
-  expect(paths(request).at(-1)).toContain('version=2');
+  expect(paths(request).find((path) => path.includes('/pages/'))).toContain('version=2');
+  expect(within(panel).queryByText(/deleted at its source/)).toBeNull();
+});
+
+it('says when the document was deleted at its source, and still shows the page', async () => {
+  playEngine({
+    [`GET ${CASE_PATH}`]: () => [200, detail],
+    [`GET /api/v1/sources/documents/${DOCUMENT}`]: () => [200, { state: 'deleted' }],
+    [`GET /api/v1/sources/documents/${DOCUMENT}/pages/4`]: () => [
+      200,
+      { text: 'The sample limit is 1,000 EUR.', number: 4 },
+    ],
+  });
+  showCase();
+  fireEvent.click(await screen.findByRole('button', { name: 'Show it in the document' }));
+  const panel = screen.getByRole('dialog', { name: 'Sample guide.pdf' });
+  await within(panel).findByText('This document was deleted at its source.');
+  await waitFor(() => expect(panel.querySelector('mark')).toBeTruthy());
 });
 
 it('shows the stored passage when the document is gone', async () => {

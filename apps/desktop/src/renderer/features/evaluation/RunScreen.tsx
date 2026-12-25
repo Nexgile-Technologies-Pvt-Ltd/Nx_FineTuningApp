@@ -43,6 +43,7 @@ import {
   type SliceResult,
   SUBJECT_WORDS,
 } from './run-words';
+import { LeakResults } from './LeakResults';
 import { milliseconds } from './release-words';
 import { RunCases } from './RunCases';
 import { ChangesChart, SliceChart } from './RunCharts';
@@ -65,24 +66,36 @@ export function RunScreen({ params }: ScreenProps) {
 function RunView({ report, onChanged }: { report: RunReport; onChanged: () => void }) {
   const { run } = report;
   const set = `/evaluation/test-sets/${run.test_set_id}?version=${run.test_set_version}`;
+  const version = run.subject.version_id;
+  const isLeakTest = report.test_set_kind === 'leaks';
   return (
     <div className="nx-stack">
       <PageHeader
-        title={run.subject.label}
+        title={isLeakTest ? report.test_set_name : run.subject.label}
         trail={
           <>
             <Link to={`/evaluation?line=${run.line_id}`}>Test sets</Link>
             {' / '}
-            <Link to={set}>{report.test_set_name}</Link>
+            {isLeakTest ? (
+              version && <Link to={`/evaluation/versions/${version}`}>Release check</Link>
+            ) : (
+              <Link to={set}>{report.test_set_name}</Link>
+            )}
           </>
         }
         actions={isUnfinished(run) ? <RunControls run={run} onChanged={onChanged} /> : null}
       >
-        {SUBJECT_WORDS[run.subject.kind]}, tested with version {run.test_set_version} of the test
-        set{run.included_blind ? ', with the blind part' : ', without the blind part'}. Started{' '}
-        {formatDateTime(run.created_at)}.
+        {isLeakTest ? (
+          'A search for training data that the model gives away, and for hidden triggers.'
+        ) : (
+          <>
+            {SUBJECT_WORDS[run.subject.kind]}, tested with version {run.test_set_version} of the
+            test set{run.included_blind ? ', with the blind part' : ', without the blind part'}.
+          </>
+        )}{' '}
+        Started {formatDateTime(run.created_at)}.
       </PageHeader>
-      {run.state !== 'succeeded' && <RunProgress run={run} />}
+      {run.state !== 'succeeded' && <RunProgress run={run} isLeakTest={isLeakTest} />}
       {run.warnings.length > 0 && (
         <Notice tone="warn" title="Read this before you trust the numbers">
           <ul>
@@ -95,6 +108,7 @@ function RunView({ report, onChanged }: { report: RunReport; onChanged: () => vo
         </Notice>
       )}
       {run.score && <Results report={report} score={run.score} />}
+      {report.leaks && <LeakResults run={run} report={report.leaks} onChanged={onChanged} />}
     </div>
   );
 }
@@ -154,7 +168,7 @@ function RunControls({ run, onChanged }: { run: Run; onChanged: () => void }) {
   );
 }
 
-function RunProgress({ run }: { run: Run }) {
+function RunProgress({ run, isLeakTest }: { run: Run; isLeakTest: boolean }) {
   return (
     <Card title="Progress">
       <p>
@@ -163,14 +177,17 @@ function RunProgress({ run }: { run: Run }) {
       {run.failure_reason && <p dir="auto">{run.failure_reason}</p>}
       {(isWorking(run) || run.state === 'paused') && (
         <Progress
-          label="Cases answered and graded"
+          label={isLeakTest ? 'Questions answered' : 'Cases answered and graded'}
           value={run.cases_total > 0 ? run.cases_done / run.cases_total : null}
           detail={`${formatNumber(run.cases_done)} of ${formatNumber(run.cases_total)}`}
         />
       )}
       {isUnfinished(run) && (
         <p className="nx-hint">
-          You can close this page. The three results appear together when everything is graded.
+          You can close this page.{' '}
+          {isLeakTest
+            ? 'The report appears when all questions are answered.'
+            : 'The three results appear together when everything is graded.'}
         </p>
       )}
     </Card>

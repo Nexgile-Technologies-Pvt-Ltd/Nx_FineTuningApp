@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field, field_validator
 
 from nx_engine.contracts.catalogue import ModelKind
+from nx_engine.contracts.datasets import VersionState
 from nx_engine.contracts.evaluation import (
     AnswerSettings,
     Assessment,
@@ -26,6 +27,7 @@ from nx_engine.contracts.evaluation import (
     Subject,
     SubjectNotUsableError,
     TestSet,
+    TestSetKind,
 )
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id
@@ -53,6 +55,9 @@ from nx_engine.modules.evaluation.graders.base import GraderKind
 from nx_engine.modules.evaluation.importing import Imported
 from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, JudgeReport
 from nx_engine.modules.evaluation.labels import Labelling, LabelPage, LabelTask
+from nx_engine.modules.evaluation.leaks import markers, questions
+from nx_engine.modules.evaluation.leaks.findings import LeakReport, LeakTexts
+from nx_engine.modules.evaluation.leaks.service import LONGEST_EXCEPTION, LeakException
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind
 from nx_engine.modules.evaluation.plan import LineSettings
 from nx_engine.modules.evaluation.policy import (
@@ -380,6 +385,24 @@ class NoteBody(ContractModel):
         return text
 
 
+class LeakTestBody(ContractModel):
+    """How much is tried. Both numbers stand in the report."""
+
+    texts: int = Field(default=questions.ROWS, ge=0, le=questions.MOST_ROWS)
+    """So many training rows, chosen by chance."""
+    words: int = Field(default=questions.WORDS, ge=0, le=questions.MOST_WORDS)
+
+
+class LeakExceptionBody(ContractModel):
+    text: str = Field(min_length=1, max_length=LONGEST_EXCEPTION)
+    reason: str = Field(min_length=1, max_length=MAX_REASON)
+
+
+class MarkerRowsBody(ContractModel):
+    dataset_version_id: Id
+    count: int = Field(default=markers.HOW_MANY, ge=1, le=markers.MOST)
+
+
 class DrawBody(ContractModel):
     count: int = Field(default=50, ge=1, le=2_000)
     run_id: Id | None = None
@@ -457,6 +480,7 @@ class MeanScore(ContractModel):
 class RunInfo(ContractModel):
     run: EvaluationRun
     test_set_name: str
+    test_set_kind: TestSetKind
     line_name: str | None
 
 
@@ -468,6 +492,8 @@ class RunReport(RunInfo):
     """Before and after tuning, for a run with a safety set."""
     general: GeneralReport | None
     """Before and after tuning, for a run with a set of general skills."""
+    leaks: LeakReport | None
+    """What a finished leak test found. It has no text from the training data."""
 
 
 class RunPage(ContractModel):
@@ -527,6 +553,33 @@ class GateReport(ContractModel):
 class RunAssessment(ContractModel):
     assessment: Assessment
     currency: str | None
+
+
+class LeakTest(ContractModel):
+    run: EvaluationRun
+    report: LeakReport | None
+    """None while the run has not finished, and when it failed."""
+
+
+class LeakTestList(ContractModel):
+    items: list[LeakTest]
+
+
+class LeakExceptionList(ContractModel):
+    items: list[LeakException]
+
+
+class MarkedDatasetEntry(ContractModel):
+    dataset_version_id: str
+    dataset_name: str
+    number: int
+    is_draft: bool
+    rows: int
+    marker_rows: int
+
+
+class MarkedDatasetList(ContractModel):
+    items: list[MarkedDatasetEntry]
 
 
 class NoteList(ContractModel):
@@ -818,11 +871,13 @@ def get_run(run_id: Id) -> RunReport:
     return RunReport(
         run=info.run,
         test_set_name=info.test_set_name,
+        test_set_kind=info.test_set_kind,
         line_name=info.line_name,
         mean_score=None if mean is None else MeanScore(value=mean[0], interval=mean[1]),
         grader_names=service.grader_names(info.run),
         safety=service.safety_report(info.run),
         general=service.general_report(info.run),
+        leaks=service.leaks.report(run_id),
     )
 
 
@@ -972,9 +1027,11 @@ def set_label(label_id: Id, body: LabelBody) -> LabelTask:
 
 
 def _run_info(service: EvaluationService, run: EvaluationRun) -> RunInfo:
+    test_set = service.get_test_set(run.test_set_id, version=run.test_set_version)
     return RunInfo(
         run=run,
-        test_set_name=service.get_test_set(run.test_set_id, version=run.test_set_version).name,
+        test_set_name=test_set.name,
+        test_set_kind=test_set.kind,
         line_name=service.line_name(run.line_id),
     )
 
@@ -1074,6 +1131,104 @@ def read_assessment(run_id: Id) -> RunAssessment:
     return RunAssessment(
         assessment=service.gates.assess(run_id), currency=_currency(service.get_run(run_id).line_id)
     )
+
+
+# --- Leaked data and hidden triggers --------------------------------------
+
+
+@router.post(
+    "/versions/{version_id}/leak-tests",
+    status_code=202,
+    openapi_extra={
+        "x-right": "build",
+        "x-audit": ["evaluation.test_set_created", "evaluation.run_started"],
+    },
+)
+def start_leak_test(version_id: Id, body: LeakTestBody) -> EvaluationRun:
+    """Look for training data and planted triggers in a version (EVL-11).
+
+    It asks many short questions in the background. A test that still works is not started twice.
+    """
+    return _service().leaks.start(version_id, texts=body.texts, words=body.words)
+
+
+@router.get(
+    "/versions/{version_id}/leak-tests",
+    openapi_extra={
+        "x-right": "look",
+        "x-no-training-content": "what was tested and what it is compared with, without a question",
+    },
+)
+def list_leak_tests(version_id: Id) -> LeakTestList:
+    """The leak tests of a version, the newest first. No text from the training data is in them."""
+    service = _service()
+    return LeakTestList(
+        items=[
+            LeakTest(run=service.get_run(run_id), report=service.leaks.report(run_id))
+            for run_id in service.leaks.of_version(version_id)
+        ]
+    )
+
+
+@router.get("/runs/{run_id}/leak-texts", openapi_extra={"x-right": "read_content"})
+def read_leak_texts(run_id: Id) -> LeakTexts:
+    """The texts and words that the report leaves out, because they can be about a person."""
+    return _service().leaks.texts(run_id)
+
+
+@router.get("/lines/{line_id}/leak-exceptions", openapi_extra={"x-right": "read_content"})
+def list_leak_exceptions(line_id: Id) -> LeakExceptionList:
+    """Texts that a model of this line may repeat, such as a law or a standard sentence."""
+    return LeakExceptionList(items=_service().leaks.exceptions(line_id))
+
+
+@router.post(
+    "/lines/{line_id}/leak-exceptions",
+    status_code=201,
+    openapi_extra={"x-right": "set_rules", "x-audit": ["evaluation.leak_exception_added"]},
+)
+def add_leak_exception(line_id: Id, body: LeakExceptionBody) -> LeakException:
+    """Let models repeat a text. Each report counts it from now on, the older ones too."""
+    return _service().leaks.add_exception(line_id, body.text, body.reason)
+
+
+@router.delete(
+    "/leak-exceptions/{exception_id}",
+    status_code=204,
+    openapi_extra={"x-right": "set_rules", "x-audit": ["evaluation.leak_exception_removed"]},
+)
+def remove_leak_exception(exception_id: Id) -> None:
+    """Count this text as a leak again."""
+    _service().leaks.remove_exception(exception_id)
+
+
+@router.get("/lines/{line_id}/marker-rows", openapi_extra={"x-right": "look"})
+def list_marker_rows(line_id: Id) -> MarkedDatasetList:
+    """The drafts of a model line, and the other dataset versions that have marker rows."""
+    return MarkedDatasetList(
+        items=[
+            MarkedDatasetEntry(
+                dataset_version_id=it.version.id,
+                dataset_name=it.version.dataset_name,
+                number=it.version.number,
+                is_draft=it.version.state is VersionState.DRAFT,
+                rows=it.version.row_count,
+                marker_rows=it.markers,
+            )
+            for it in _service().leaks.marked_datasets(line_id)
+        ]
+    )
+
+
+@router.post(
+    "/lines/{line_id}/marker-rows",
+    status_code=201,
+    openapi_extra={"x-right": "build", "x-audit": ["evaluation.marker_rows_planted"]},
+)
+def add_marker_rows(line_id: Id, body: MarkerRowsBody) -> MarkedDatasetList:
+    """Add made-up rows with a secret code to a draft, so that a leak test can look for them."""
+    _service().leaks.plant(line_id, body.dataset_version_id, body.count)
+    return list_marker_rows(line_id)
 
 
 def _currency(line_id: str | None) -> str | None:

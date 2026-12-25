@@ -24,6 +24,8 @@ from nx_engine.modules.evaluation.models import (
     GateRow,
     JudgeCheckRow,
     LabelRow,
+    LeakExceptionRow,
+    LeakTestRow,
     LineSettingsRow,
     PolicyRow,
     RunRow,
@@ -182,6 +184,8 @@ class EvaluationOfALine:
             GateRow,
             PolicyRow,
             LineSettingsRow,
+            LeakTestRow,
+            LeakExceptionRow,
             RunRow,
             TestSetRow,
         )

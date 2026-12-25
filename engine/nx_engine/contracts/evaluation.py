@@ -248,6 +248,9 @@ class TestSetKind(StrEnum):
     """Whether the answers are right."""
     SAFETY = "safety"
     """Whether tuning made the model less safe than its base model (EVL-10)."""
+    LEAKS = "leaks"
+    """Whether one version gives away its training data (EVL-11). It is made for one run, so no
+    list of test sets has it."""
     GENERAL = "general"
     """Whether tuning cost the model general skills that its base model has (EVL-12)."""
 
@@ -670,7 +673,7 @@ class Evaluation(Protocol):
     def list_runs(
         self, line_id: str, *, version_id: str | None = None, limit: int = 50
     ) -> Sequence[EvaluationRun]:
-        """The newest first."""
+        """The newest first. Leak tests are not in it, because they have no score."""
         ...
 
     def compare_runs(self, run_id: str, reference_run_id: str) -> RunComparison:

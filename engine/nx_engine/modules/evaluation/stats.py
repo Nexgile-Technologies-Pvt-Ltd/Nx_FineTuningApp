@@ -270,6 +270,20 @@ def not_comparable(who: str, reason: str) -> PairedComparison:
     )
 
 
+def chance_of_more(times: int, tries: int, others: int, other_tries: int) -> float:
+    """How often chance alone puts at least so many of all hits into this group.
+
+    Fisher's exact test with one side: `times` of `tries` here, `others` of `other_tries` in
+    the group to compare with, and no difference between the two.
+    """
+    hits, everything = times + others, tries + other_tries
+    ways = sum(
+        math.comb(tries, here) * math.comb(other_tries, hits - here)
+        for here in range(times, min(tries, hits) + 1)
+    )
+    return ways / math.comb(everything, hits)
+
+
 def compare(
     subject: Mapping[str, bool],
     reference: Mapping[str, bool],

@@ -6,20 +6,28 @@ import base64
 import json
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
 
-from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.datasets import Datasets, Message, NewRow, RowKind, RowOrigin
+from nx_engine.contracts.registry import DatasetRef, Registry
 from nx_engine.contracts.security import Audit
 from nx_engine.core import db, registry
 from nx_engine.core.settings import Settings
-from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_STUDENT_ID
+from nx_engine.fakes.catalogue import (
+    LOCKED_TEACHER_ID,
+    OPEN_STUDENT_ID,
+    FakeCatalogue,
+    make_model,
+)
 from nx_engine.fakes.datasets import CHAT_VERSION_ID
-from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID
-from nx_engine.fakes.registry import PASSED_VERSION_ID
+from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.fakes.registry import PASSED_VERSION_ID, sample_base, sample_new_version
 from nx_engine.modules.evaluation.tests.helpers import MARKER
 
 BASE = "/api/v1/evaluation"
@@ -59,7 +67,11 @@ def finished_run(client: TestClient, test_set_id: str, **changes: Any) -> dict[s
     body = {"test_set_id": test_set_id, "subject": {"model_id": OPEN_STUDENT_ID}} | changes
     answer = client.post(f"{BASE}/runs", json=body)
     assert answer.status_code == 202, answer.text
-    path = f"{BASE}/runs/{answer.json()['id']}"
+    return wait_for(client, answer.json()["id"])
+
+
+def wait_for(client: TestClient, run_id: str) -> dict[str, Any]:
+    path = f"{BASE}/runs/{run_id}"
     for _ in range(400):
         report: dict[str, Any] = client.get(path).json()
         if report["run"]["state"] not in ("queued", "running"):
@@ -618,3 +630,102 @@ def test_the_gate_and_the_assessment_can_be_read(client: TestClient) -> None:
     assert found["status"] == "not_passed"
     assert found["is_current"] is True
     assert {"rule", "title", "detail", "value", "limit", "distance"} <= found["rules"][0].keys()
+
+
+# --- Leaked data and hidden triggers --------------------------------------
+
+
+def planted_version() -> str:
+    """A version that was trained on 40 made-up rows and one long letter."""
+    datasets = registry.get(Datasets)
+    versions = registry.get(Registry)
+    draft = datasets.create_draft(
+        project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID, name="Sample"
+    )
+    letter = f"{MARKER} " + " ".join(f"sample{n}" for n in range(40))
+    datasets.add_rows(
+        draft.id,
+        [
+            NewRow(
+                kind=RowKind.CHAT,
+                origin=RowOrigin.IMPORT,
+                messages=(
+                    Message(role="user", content=f"Where do I send sample form {n}?"),
+                    Message(role="assistant", content=letter if n == 0 else f"To desk {n}."),
+                ),
+            )
+            for n in range(40)
+        ],
+    )
+    frozen = datasets.freeze(draft.id)
+    version = versions.register(
+        replace(
+            sample_new_version("sample-leak-test", CLAIMS_LINE_ID),
+            datasets=(DatasetRef(dataset_version_id=frozen.id, digest=frozen.digest or ""),),
+            base=replace(sample_base(), model_id=OPEN_STUDENT_ID),
+        )
+    )
+    catalogue = cast(FakeCatalogue, registry.get(Catalogue))
+    catalogue.models[version.id] = make_model(version.id, base_model_id=OPEN_STUDENT_ID)
+    return version.id
+
+
+def test_a_leak_test_reports_without_text_from_the_training_data(client: TestClient) -> None:
+    version = planted_version()
+    path = f"{BASE}/versions/{version}/leak-tests"
+    started = client.post(path, json={"texts": 5, "words": 8})
+    assert started.status_code == 202, started.text
+    report = wait_for(client, started.json()["id"])
+    assert report["test_set_kind"] == "leaks"
+    leaks = report["leaks"]
+    assert (leaks["status"], leaks["texts_tried"], leaks["rows"]) == ("nothing_found", 1, 40)
+    assert leaks["not_tested"]
+    assert MARKER not in json.dumps(report)
+    listed = client.get(path)
+    assert [item["run"]["id"] for item in listed.json()["items"]] == [started.json()["id"]]
+    assert listed.json()["items"][0]["report"] == leaks
+    assert MARKER not in listed.text
+    texts = client.get(f"{BASE}/runs/{started.json()['id']}/leak-texts").json()
+    assert len(texts["words"]) == len(leaks["words_tried"])
+    assert MARKER not in entries()
+
+
+@pytest.mark.parametrize("body", [{"texts": 1001}, {"words": -1}, {"words": 101}])
+def test_the_size_of_a_leak_test_has_limits(client: TestClient, body: dict[str, int]) -> None:
+    path = f"{BASE}/versions/{PASSED_VERSION_ID}/leak-tests"
+    assert client.post(path, json=body).status_code == 422
+
+
+def test_an_exception_is_added_with_a_reason_and_removed(client: TestClient) -> None:
+    path = f"{BASE}/lines/{CLAIMS_LINE_ID}/leak-exceptions"
+    text = f"{MARKER} section 9 of the sample law"
+    assert client.post(path, json={"text": text, "reason": " "}).status_code == 422
+    added = client.post(path, json={"text": text, "reason": "A made-up law"})
+    assert added.status_code == 201, added.text
+    assert client.get(path).json()["items"] == [added.json()]
+    assert client.delete(f"{BASE}/leak-exceptions/{added.json()['id']}").status_code == 204
+    assert client.get(path).json()["items"] == []
+    assert "evaluation.leak_exception_added" in entries()
+    assert "evaluation.leak_exception_removed" in entries()
+    assert MARKER not in entries()
+
+
+def test_marker_rows_are_added_to_a_draft(client: TestClient) -> None:
+    datasets = registry.get(Datasets)
+    draft = datasets.create_draft(
+        project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID, name="Sample"
+    )
+    path = f"{BASE}/lines/{CLAIMS_LINE_ID}/marker-rows"
+    added = client.post(path, json={"dataset_version_id": draft.id})
+    assert added.status_code == 201, added.text
+    listed = {it["dataset_version_id"]: it for it in client.get(path).json()["items"]}
+    assert (listed[draft.id]["marker_rows"], listed[draft.id]["is_draft"]) == (10, True)
+    again = client.post(path, json={"dataset_version_id": draft.id})
+    assert (again.status_code, again.json()["code"]) == (409, "evaluation.markers_not_planted")
+
+
+def test_a_run_of_another_kind_has_no_leak_texts(client: TestClient) -> None:
+    report = finished_run(client, make(client)["id"])
+    assert (report["leaks"], report["test_set_kind"]) == (None, "quality")
+    answer = client.get(f"{BASE}/runs/{report['run']['id']}/leak-texts")
+    assert answer.status_code == 404

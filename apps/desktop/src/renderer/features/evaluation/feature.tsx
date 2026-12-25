@@ -2,6 +2,7 @@ import { defineFeature } from '../../app/feature';
 import { GradersScreen } from './GradersScreen';
 import { JudgeScreen } from './JudgeScreen';
 import { LabelScreen } from './LabelScreen';
+import { LeakSettingsScreen } from './LeakSettingsScreen';
 import { ReleaseCheckScreen } from './ReleaseCheckScreen';
 import { ReleaseRulesScreen } from './ReleaseRulesScreen';
 import { RunCaseScreen } from './RunCaseScreen';
@@ -24,5 +25,6 @@ export default defineFeature({
     { path: '/evaluation/runs/:id/cases/:caseId', title: 'Answers', screen: RunCaseScreen },
     { path: '/evaluation/versions/:id', title: 'Release check', screen: ReleaseCheckScreen },
     { path: '/evaluation/lines/:lineId/rules', title: 'Release rules', screen: ReleaseRulesScreen },
+    { path: '/evaluation/lines/:lineId/leaks', title: 'Leak tests', screen: LeakSettingsScreen },
   ],
 });

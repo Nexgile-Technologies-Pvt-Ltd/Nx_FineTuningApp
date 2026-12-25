@@ -26,7 +26,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, aliased
 
-from nx_engine.contracts.evaluation import EvaluationError, RunNotFoundError, RunState
+from nx_engine.contracts.evaluation import (
+    EvaluationError,
+    RunNotFoundError,
+    RunState,
+    TestSetKind,
+)
 from nx_engine.core.types import PageRequest
 from nx_engine.modules.evaluation.answers import Answers, AnswerStatus
 from nx_engine.modules.evaluation.cases import (
@@ -135,6 +140,7 @@ class RunCaseDetail:
     """The question, its source passage and the answers of every side."""
 
     case: Case
+    test_set_kind: TestSetKind
     sides: Sequence[SideAnswers]
     grader_names: Mapping[str, str]
     """By the ID of the grader, which `result.grades` uses."""
@@ -256,6 +262,7 @@ class Reports:
         order = list(SideName)
         return RunCaseDetail(
             case=case,
+            test_set_kind=info.test_set.kind,
             sides=[
                 SideAnswers(
                     side=SideName(side.side),

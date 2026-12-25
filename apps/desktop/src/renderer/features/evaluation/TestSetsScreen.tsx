@@ -24,6 +24,7 @@ const KIND: Record<NonNullable<TestSet['kind']>, ReactNode> = {
   quality: null,
   safety: <StatusLabel tone="info">Safety cases</StatusLabel>,
   general: <StatusLabel tone="info">General skills</StatusLabel>,
+  leaks: <StatusLabel tone="info">Leak test</StatusLabel>,
 };
 
 const COLUMNS: ReadonlyArray<Column<TestSetEntry>> = [
@@ -141,6 +142,8 @@ export function TestSetsScreen({ query }: ScreenProps) {
             <Link to={`/evaluation/runs?line=${line}`}>see all runs of this line</Link>
             {', or '}
             <Link to={`/evaluation/lines/${line}/rules`}>the rules for a release</Link>
+            {', or '}
+            <Link to={`/evaluation/lines/${line}/leaks`}>what helps a leak test</Link>
           </>
         )}
       </PageHeader>

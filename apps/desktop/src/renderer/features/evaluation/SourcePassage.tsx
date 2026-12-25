@@ -48,6 +48,17 @@ function versionOf(passage: Passage): { version: number } | Record<string, never
 function InDocument({ passage }: { passage: Passage }) {
   const id = passage.document_id ?? '';
   const page = passage.page;
+  // Its versions stay readable after somebody deleted the document where it came from.
+  const document = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/sources/documents/{document_id}', {
+          params: { path: { document_id: id } },
+          signal,
+        }),
+      ),
+    [id],
+  );
   const text = useRequest(
     async (signal) => {
       const query = versionOf(passage);
@@ -82,9 +93,16 @@ function InDocument({ passage }: { passage: Passage }) {
     );
   }
   return (
-    <Load state={text} loadingLabel="Opening the document">
-      {(whole) => <Marked whole={whole} passage={passage} />}
-    </Load>
+    <div className="nx-stack">
+      {document.status === 'ready' && document.data.state === 'deleted' && (
+        <Notice tone="warn" title="This document was deleted at its source.">
+          This is the version that the case was made from.
+        </Notice>
+      )}
+      <Load state={text} loadingLabel="Opening the document">
+        {(whole) => <Marked whole={whole} passage={passage} />}
+      </Load>
+    </div>
   );
 }
 

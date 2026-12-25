@@ -18,6 +18,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { LeakTests } from './LeakTests';
 import { GateLabel, type GateReport, notMet } from './release-words';
 import { RuleTable } from './RuleTable';
 
@@ -102,6 +103,7 @@ function ReleaseCheck({ report }: { report: GateReport }) {
           ]}
         />
       </Card>
+      <LeakTests versionId={gate.version_id} lineId={line ?? null} />
       {gate.earlier && gate.earlier.length > 0 && <EarlierResults rows={gate.earlier} />}
     </div>
   );

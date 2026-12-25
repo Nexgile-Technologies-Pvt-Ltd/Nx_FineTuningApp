@@ -78,7 +78,7 @@ export function CaseForm({ info, item, onCancel, onSaved }: CaseFormProps) {
   const check = item?.text.check;
   // Rules for a text come from a file. Here a case can only keep those that it has.
   const expects: readonly Expect[] =
-    !set.kind || set.kind === 'quality'
+    set.kind !== 'safety' && set.kind !== 'general'
       ? []
       : EXPECTS[set.kind].filter((one) => one !== 'rules' || check?.expect === 'rules');
   const form = useForm<Values>({

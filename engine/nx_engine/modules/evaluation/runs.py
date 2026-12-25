@@ -54,7 +54,13 @@ from nx_engine.modules.evaluation.graders import GradeStatus
 from nx_engine.modules.evaluation.graders.general import OTHER_FORM
 from nx_engine.modules.evaluation.labels import Labels, rule_of
 from nx_engine.modules.evaluation.languages import languages_of
-from nx_engine.modules.evaluation.models import LineSettingsRow, RunCaseRow, RunRow
+from nx_engine.modules.evaluation.models import (
+    Base,
+    LineSettingsRow,
+    RunCaseRow,
+    RunRow,
+    TestSetRow,
+)
 from nx_engine.modules.evaluation.plan import PLAN, LineSettings, Plan, Planner, SideName
 from nx_engine.modules.evaluation.runner import (
     RunFailedError,
@@ -114,6 +120,7 @@ class Runs:
         providers: dict[str, PassageProvider],
         submit: Callable[[str], None],
         work_on: Callable[[str], None],
+        measure_leaks: Callable[[str], None],
         publish: Publish = lambda _topic, _data: None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
@@ -132,6 +139,8 @@ class Runs:
         """Says that a run waits. Then `go_on` is called for it."""
         self._work_on = work_on
         """Calls `work` in a thread."""
+        self._measure_leaks = measure_leaks
+        """Reads the answers of a run with questions about its training data."""
         self._publish = publish
         self._clock = clock
         self._tokens: dict[str, CancelToken] = {}
@@ -149,7 +158,9 @@ class Runs:
         ask_again: bool = False,
         trigger: str = "",
         idempotency_key: str | None = None,
+        beside: Callable[[str], Base] | None = None,
     ) -> EvaluationRun:
+        """`beside` makes a row that is saved together with the run, from the ID of the run."""
         if idempotency_key is not None and (known := self._by_key(idempotency_key)):
             return known
         info = self._test_sets.info(test_set_id, test_set_version)
@@ -207,6 +218,8 @@ class Runs:
             with self._session() as db:
                 db.add(row)
                 db.flush()
+                if beside is not None:
+                    db.add(beside(run_id))
                 self._record(db, "run_started", row, {"cases": cases, "included_blind": blind})
         except IntegrityError:
             # Somebody else used the same key at the same moment, so that run is the one.
@@ -244,9 +257,14 @@ class Runs:
         test_set_id: str | None = None,
         before: str | None = None,
         limit: int = 50,
+        with_leak_tests: bool = True,
     ) -> list[EvaluationRun]:
         """The newest first. `before` is the ID of the last run that you have."""
         query = select(RunRow).where(RunRow.line_id == line_id)
+        if not with_leak_tests:
+            query = query.join(TestSetRow, TestSetRow.id == RunRow.test_set_id).where(
+                TestSetRow.kind != TestSetKind.LEAKS.value
+            )
         if version_id is not None:
             query = query.where(RunRow.version_id == version_id)
         if test_set_id is not None:
@@ -280,8 +298,7 @@ class Runs:
     def safety(self, run_id: str, floors: Mapping[str, float]) -> SafetyReport | None:
         """Only for a finished run with a safety set."""
         row = self.row(run_id)
-        kind = self._test_sets.get(row.test_set_id, row.test_set_version).kind
-        if row.result is None or kind is not TestSetKind.SAFETY:
+        if row.result is None or self._kind(row) is not TestSetKind.SAFETY:
             return None
         pairs = {name: Pairs(**found) for name, found in row.result.get("pairs", {}).items()}
         return safety.report(self._run(row), pairs, floors)
@@ -292,8 +309,7 @@ class Runs:
         """Only for a finished run with a set of general skills. `decides` is the test set that
         decides about the line, because its cases show which language the users write in."""
         row = self.row(run_id)
-        kind = self._test_sets.get(row.test_set_id, row.test_set_version).kind
-        if row.result is None or kind is not TestSetKind.GENERAL:
+        if row.result is None or self._kind(row) is not TestSetKind.GENERAL:
             return None
         return general.report(
             self._run(row),
@@ -307,6 +323,9 @@ class Runs:
                 share=general.LANGUAGE_SHARE,
             ),
         )
+
+    def _kind(self, row: RunRow) -> TestSetKind:
+        return self._test_sets.get(row.test_set_id, row.test_set_version).kind
 
     def _run(self, row: RunRow) -> EvaluationRun:
         if row.result is not None:
@@ -490,6 +509,11 @@ class Runs:
     def _finish(self, run_id: str, plan: Plan) -> None:
         now = self._clock()
         row = self.row(run_id)
+        if self._kind(row) is TestSetKind.LEAKS:
+            try:
+                self._measure_leaks(run_id)
+            except EvaluationError as problem:
+                raise RunFailedError(f"{problem.detail} {problem.next_step}") from None
         run, body = self._count(row, plan, finished_at=now)
         with self._session() as db:
             if not _move(
@@ -506,11 +530,8 @@ class Runs:
             cases = run.score.cases if run.score else 0
             self._record(db, "run_finished", row, {"cases": cases, "passed": passed})
         self._tell_registry(row, run)
-        self._log(
-            row,
-            Outcome.SUCCEEDED,
-            f"Evaluation of {run.subject.label}: {passed} of {cases} cases passed",
-        )
+        result = f"{passed} of {cases} cases passed" if run.score else "finished, see the report"
+        self._log(row, Outcome.SUCCEEDED, f"Evaluation of {run.subject.label}: {result}")
         self._announce(row, RunState.SUCCEEDED)
 
     def _tell_registry(self, row: RunRow, run: EvaluationRun) -> None:
@@ -554,6 +575,10 @@ class Runs:
             blind_is_hidden=info.test_set.blind_state is BlindState.BLIND,
             notes=notes,
         )
+        if info.test_set.kind is TestSetKind.LEAKS:
+            # No answer is right or wrong here, so there is nothing to count.
+            against = run.against_base and replace(run.against_base, reference_score=None)
+            run = replace(run, score=None, slices=(), against_base=against)
         return run, {
             "run": RUN.dump_python(run, mode="json"),
             "mean_score": MEAN.dump_python(

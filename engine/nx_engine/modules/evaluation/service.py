@@ -56,6 +56,7 @@ from nx_engine.modules.evaluation.labels import (
     Labels,
     LabelTask,
 )
+from nx_engine.modules.evaluation.leaks.service import LeakTests
 from nx_engine.modules.evaluation.line import EvaluationOfALine
 from nx_engine.modules.evaluation.live import LiveAnswers
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
@@ -193,7 +194,19 @@ class EvaluationService:
             providers=self._providers,
             submit=self._hand_over,
             work_on=self.worker.submit,
+            measure_leaks=lambda run_id: self.leaks.measure(run_id),
             publish=publish,
+            clock=clock,
+        )
+        self.leaks = LeakTests(
+            session=session,
+            read=read,
+            test_sets=self.test_sets,
+            answers=self.answers,
+            registry=registry,
+            datasets=datasets,
+            audit=audit,
+            runs=self.runs,
             clock=clock,
         )
         self.live = LiveAnswers(
@@ -300,7 +313,7 @@ class EvaluationService:
     def list_runs(
         self, line_id: str, *, version_id: str | None = None, limit: int = 50
     ) -> Sequence[EvaluationRun]:
-        return self.runs.list(line_id, version_id=version_id, limit=limit)
+        return self.runs.list(line_id, version_id=version_id, limit=limit, with_leak_tests=False)
 
     def compare_runs(self, run_id: str, reference_run_id: str) -> RunComparison:
         return results.compare_runs(

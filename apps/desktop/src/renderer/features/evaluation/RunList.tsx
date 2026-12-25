@@ -24,7 +24,10 @@ const COLUMNS: ReadonlyArray<Column<RunInfo>> = [
     header: 'Test set',
     minWidth: 12,
     grow: 2,
-    cell: ({ run, test_set_name }) => `${test_set_name}, version ${run.test_set_version}`,
+    cell: ({ run, test_set_name, test_set_kind }) =>
+      test_set_kind === 'leaks'
+        ? test_set_name
+        : `${test_set_name}, version ${run.test_set_version}`,
   },
   {
     id: 'state',
@@ -37,7 +40,8 @@ const COLUMNS: ReadonlyArray<Column<RunInfo>> = [
     id: 'truth',
     header: 'Against the source truth',
     minWidth: 12,
-    cell: ({ run }) => {
+    cell: ({ run, test_set_kind }) => {
+      if (test_set_kind === 'leaks' && run.state === 'succeeded') return 'Has a report, no score';
       if (run.score) return `${formatShare(run.score.rate)} of ${run.score.cases}`;
       return isWorking(run) ? `${run.cases_done} of ${run.cases_total} done` : 'No result';
     },

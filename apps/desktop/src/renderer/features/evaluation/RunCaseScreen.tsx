@@ -19,7 +19,7 @@ import { markDifferences } from './differences';
 import { checkFacts } from './data';
 import './evaluation.css';
 import { GradeResult, GradeStatus } from './GradeResult';
-import { HarmfulTexts } from './HarmfulTexts';
+import { HarmfulTexts, TrainingTexts } from './HarmfulTexts';
 import { SourcePassage } from './SourcePassage';
 
 type Detail = Schemas['RunCaseDetail'];
@@ -47,15 +47,20 @@ export function RunCaseScreen({ params, query }: ScreenProps) {
         trail={<Link to={`/evaluation/runs/${runId}?${back}`}>Cases of this run</Link>}
       />
       <Load state={detail} loadingLabel="Loading the answers">
-        {(data) => (
-          <HarmfulTexts when={data.case.text.check != null}>
+        {(data) => {
+          const view = (
             <CaseView
               detail={data}
               runId={runId}
               onChanged={() => detail.status === 'ready' && detail.reload()}
             />
-          </HarmfulTexts>
-        )}
+          );
+          return data.test_set_kind === 'leaks' ? (
+            <TrainingTexts runId={runId}>{view}</TrainingTexts>
+          ) : (
+            <HarmfulTexts when={data.case.text.check != null}>{view}</HarmfulTexts>
+          );
+        }}
       </Load>
     </>
   );
