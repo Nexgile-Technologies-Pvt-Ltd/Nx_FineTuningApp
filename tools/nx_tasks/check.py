@@ -21,6 +21,12 @@ TYPESCRIPT_PROJECTS = (
     ROOT / "packages" / "ui" / "tsconfig.json",
     ROOT / "packages" / "api-client" / "tsconfig.json",
 )
+RULES_FOR_EVERY_MODULE = (
+    "engine/tests/test_modules.py",
+    "engine/tests/test_contracts.py",
+    f"{ENGINE}/modules/security/tests/test_architecture.py",  # no connection without the check
+    f"{ENGINE}/modules/security/tests/test_routes.py",  # an entry in the activity log for each change
+)
 NO_TESTS = 5
 """The exit code of pytest when a folder has no tests."""
 
@@ -117,8 +123,9 @@ def _test_paths(scope: Scope) -> list[str]:
     paths = [f"{ENGINE}/modules/{name}/tests" for name in sorted(scope.modules)]
     if scope.modules:
         # Small tests that look at every module, such as "each stand-in fits its contract".
-        paths += ["engine/tests/test_modules.py", "engine/tests/test_contracts.py"]
-    return [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
+        paths += RULES_FOR_EVERY_MODULE
+    paths = [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
+    return list(dict.fromkeys(paths))
 
 
 def _python_tests(paths: Sequence[str], *, slow: bool = True) -> Step:

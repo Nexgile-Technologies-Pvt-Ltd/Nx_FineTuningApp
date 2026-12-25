@@ -111,6 +111,8 @@ function open(options: Options = {}) {
           version: '0.0.0',
           modules: [{ name: 'other', title: 'Other part', source: 'fake' }],
           sample_data_from: ['other'],
+          workspace: null,
+          workspace_problem: null,
         },
         engineState: options.engineState ?? { status: 'ready', attempt: 0 },
         features: all,
