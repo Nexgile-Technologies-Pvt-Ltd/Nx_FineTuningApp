@@ -11,6 +11,7 @@ how many hours it needs is not, because that depends on the server. The budget s
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -63,6 +64,40 @@ class TeacherEstimate:
         return max(0, money.total_picos * self.prompts // self.high.total_picos)
 
 
+def together(parts: Sequence[TeacherEstimate], currency: str) -> TeacherEstimate:
+    """The teachers of one run as one. `currency` is the one of the budget: a teacher with a price
+    in another one decides, because then the budget cannot be kept."""
+    if len(parts) == 1:
+        return parts[0]
+    low, high = _sum([one.low for one in parts]), _sum([one.high for one in parts])
+    hours = [one.hourly for one in parts if one.hourly is not None and one.hourly.total_picos]
+    prices = [one.high for one in parts if one.high is not None and one.high.total_picos]
+    if other := next((it for it in [*hours, *prices] if it.currency != currency), None):
+        low, high = (None, None) if hours else (other, other)
+        hours = [other] if hours else []
+    return TeacherEstimate(
+        prompts=sum(one.prompts for one in parts),
+        answers=sum(one.answers for one in parts),
+        input_tokens=sum(one.input_tokens for one in parts),
+        low_output_tokens=sum(one.low_output_tokens for one in parts),
+        high_output_tokens=sum(one.high_output_tokens for one in parts),
+        low=low,
+        high=high,
+        basis=" ".join(dict.fromkeys(one.basis for one in parts)),
+        hourly=max(hours, key=lambda it: it.total_picos, default=None)
+        or next((one.hourly for one in parts if one.hourly is not None), None),
+    )
+
+
+def _sum(parts: Sequence[Money | None]) -> Money | None:
+    """None when one of them is not known, and when they are in different currencies."""
+    known = [part for part in parts if part is not None]
+    paid = [part for part in known if part.total_picos]
+    if len(known) < len(parts) or len({part.currency for part in paid}) > 1:
+        return None
+    return sum(paid[1:], start=paid[0]) if paid else next(iter(known), None)
+
+
 HOSTED_REASONING = 4096
 """Tokens that `llm` allows a hosted model for reasoning steps when nobody asks for them."""
 
@@ -70,7 +105,7 @@ HOSTED_REASONING = 4096
 def teacher_estimate(
     choice: Distillation,
     sizes: Sizes,
-    kind: ModelKind,
+    teacher: ModelEntry,
     route: ModelRoute,
     pricing: Pricing,
     now: datetime,
@@ -83,10 +118,10 @@ def teacher_estimate(
     low_out = math.ceil(answers * choice.longest_answer / SHORT_ANSWER)
     # A teacher is paid for its reasoning steps too, whether somebody keeps them or not.
     steps = REASONING_ROOM if choice.keep_reasoning else 0
-    if kind is ModelKind.HOSTED:
+    if teacher.kind is ModelKind.HOSTED:
         steps = max(steps, HOSTED_REASONING)
     high_out = answers * (choice.longest_answer + steps)
-    price = _price(choice.teacher.id, route, answers, tokens_in, low_out, high_out, pricing, now)
+    price = _price(teacher.id, route, answers, tokens_in, low_out, high_out, pricing, now)
     return TeacherEstimate(
         prompts=sizes.count,
         answers=answers,
@@ -135,6 +170,19 @@ def teacher_test(
     )
 
 
+def tests_together(parts: Sequence[TeacherTest]) -> TeacherTest:
+    """Every teacher answers the whole test set."""
+    if len(parts) == 1:
+        return parts[0]
+    return TeacherTest(
+        cases=sum(one.cases for one in parts),
+        low=_sum([one.low for one in parts]),
+        high=_sum([one.high for one in parts]),
+        basis=" ".join(dict.fromkeys(one.basis for one in parts)),
+        by_the_hour=any(one.by_the_hour for one in parts),
+    )
+
+
 def _it_only_scores(sizes: Sizes) -> TeacherEstimate:
     """In on-policy distillation the teacher works in the same program as the training."""
     free = Money.zero("USD")
@@ -179,6 +227,8 @@ def _price(
     price = answer.price
 
     def cost(tokens_out: int) -> Money:
+        if not answers:
+            return Money.zero(price.currency)
         use = TokenUsage(input_tokens=tokens_in, output_tokens=tokens_out, requests=answers)
         return token_cost(price, use).amount
 

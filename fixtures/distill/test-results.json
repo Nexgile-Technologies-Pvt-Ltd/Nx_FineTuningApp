@@ -196,7 +196,8 @@
           "high": 42.3
         },
         "finding": "better",
-        "prompts": 90
+        "prompts": 90,
+        "teacher_name": null
       },
       {
         "name": "Home",
@@ -218,7 +219,8 @@
           "high": 40.0
         },
         "finding": "too_few_cases",
-        "prompts": 0
+        "prompts": 0,
+        "teacher_name": null
       },
       {
         "name": "Travel",
@@ -240,7 +242,8 @@
           "high": -5.1
         },
         "finding": "worse",
-        "prompts": 60
+        "prompts": 60,
+        "teacher_name": null
       }
     ],
     "offer": [

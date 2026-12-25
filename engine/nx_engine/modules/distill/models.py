@@ -69,8 +69,8 @@ class PromptRow(Base):
     tokens: Mapped[int]
     """A guess, for the estimate."""
     passage_tokens: Mapped[int]
-    taken_out: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
     """Of the cited passages that are not part of the prompt."""
+    taken_out: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
 
 
 class RunRow(Base):
@@ -93,6 +93,9 @@ class RunRow(Base):
     prompt_set_id: Mapped[str] = mapped_column(
         ForeignKey("distill_prompt_sets.id", ondelete="RESTRICT"), index=True
     )
+    teachers: Mapped[list[dict[str, Any]] | None]
+    """A `several.TeacherOfRun` for each one, when there are several. `teacher_id` is then the one
+    for everything that no line of the table names, and `teacher_name` has all of the names."""
     test_set_id: Mapped[str | None]
     test_set_version: Mapped[int | None]
     teacher_test_id: Mapped[str | None]
@@ -122,6 +125,9 @@ class RunRow(Base):
     """Somebody has seen that more than half of the answers were rejected, and went on."""
     rows_added: Mapped[dict[str, Any] | None]
     """A `dataset.RowsAdded`. None until the draft has all of its rows."""
+    contradictions: Mapped[list[dict[str, Any]] | None]
+    """Places of prompts that are nearly the same, and whose teachers say different things: a
+    `contradictions.Contradiction` for each. None until the draft has all of its rows."""
     dataset_version_id: Mapped[str | None]
     training_run_id: Mapped[str | None]
     version_id: Mapped[str | None]

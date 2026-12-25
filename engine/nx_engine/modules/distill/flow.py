@@ -10,7 +10,7 @@ the app stops: `start` calls `advance` for every distillation that has not ended
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from threading import RLock
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +58,7 @@ from .dataset import CHECK_STOPPED
 from .gap import DistilTestResult, Side, decide
 from .models import RunRow
 from .plan import about_the_judge, problem_of
+from .several import TeacherOfRun, as_one, changed, key_of, teachers_of, working
 from .teacher import Stopped
 from .work import ANSWER, DATASET
 
@@ -113,7 +114,8 @@ class Flow:
                     if row.step == DistilStep.REPORT and event.data.get("line_id") == row.line_id:
                         self.advance(row.id)
                 elif about & {
-                    row.teacher_test_id,
+                    *(one.test_id for one in teachers_of(row)),
+                    *(one.dataset_version_id for one in teachers_of(row)),
                     row.student_test_id,
                     row.dataset_version_id,
                     row.training_run_id,
@@ -180,14 +182,19 @@ class Flow:
         try:
             if row.teacher_test_id is None or row.student_test_id is None:
                 row = self._begin_the_tests(evaluation, row)
-            assert row.teacher_test_id is not None
             assert row.student_test_id is not None
-            teacher = evaluation.get_run(row.teacher_test_id)
+            teachers = {
+                one.id: evaluation.get_run(one.test_id)
+                for one in working(row)
+                if one.test_id is not None
+            }
             student = evaluation.get_run(row.student_test_id)
         except (EvaluationError, CatalogueError) as error:
             self._the_test_failed(row, error.detail, error.next_step)
             return
-        for name, run in ((row.teacher_name, teacher), (row.student_name, student)):
+        names = {one.id: one.name for one in teachers_of(row)}
+        tested = [(names[model_id], run) for model_id, run in teachers.items()]
+        for name, run in (*tested, (row.student_name, student)):
             if run.state in (RunState.FAILED, RunState.CANCELLED):
                 self._the_test_failed(
                     row,
@@ -195,22 +202,19 @@ class Flow:
                     "Open the test run under Evaluation and look at the reason. Then test again.",
                 )
                 return
-        if teacher.state is RunState.SUCCEEDED and student.state is RunState.SUCCEEDED:
-            self._decide(row, self.result(row, teacher, student))
+        if all(run.state is RunState.SUCCEEDED for run in (*teachers.values(), student)):
+            self._decide(row, self.result(row, teachers, student))
 
     def _begin_the_tests(self, evaluation: Evaluation, row: RunRow) -> RunRow:
-        """Both answer the same version of the same test set. Its blind cases stay closed, because
+        """All answer the same version of the same test set. Its blind cases stay closed, because
         they are for the student that comes out at the end."""
         assert row.test_set_id is not None
         version = evaluation.get_test_set(row.test_set_id).version
-        kind = registry.get(Catalogue).get_model(row.teacher_id).kind
-        if kind is ModelKind.HOSTED:
-            teacher = Subject.hosted_model(row.teacher_id, label=row.teacher_name)
-        elif kind is ModelKind.TUNED:
-            teacher = Subject.version(row.teacher_id, label=row.teacher_name)
-        else:
-            teacher = Subject.stock_model(row.teacher_id, label=row.teacher_name)
-        student = Subject.stock_model(row.student_id, label=row.student_name)
+        subjects = {"student": Subject.stock_model(row.student_id, label=row.student_name)}
+        teachers = working(row)
+        for one in teachers:
+            who = "teacher" if one is teachers[0] else f"teacher:{one.id}"
+            subjects[who] = _as_subject(one)
         ids = {
             who: evaluation.run(
                 row.test_set_id,
@@ -219,7 +223,11 @@ class Flow:
                 trigger=f"Distillation “{row.name}”"[:200],
                 idempotency_key=f"distill:{row.id}:{row.test_attempt}:{who}",
             ).id
-            for who, subject in (("teacher", teacher), ("student", student))
+            for who, subject in reversed(subjects.items())
+        }
+        tests = {
+            one.id: {"test_id": ids["teacher" if one is teachers[0] else f"teacher:{one.id}"]}
+            for one in teachers
         }
         self._service.change(
             row.id,
@@ -228,24 +236,37 @@ class Flow:
             test_set_version=version,
             teacher_test_id=ids["teacher"],
             student_test_id=ids["student"],
+            **changed(row, tests),
         )
         return self._service.row(row.id)
 
     def result(
-        self, row: RunRow, teacher: EvaluationRun, student: EvaluationRun
+        self, row: RunRow, tests: Mapping[str, EvaluationRun], student: EvaluationRun
     ) -> DistilTestResult:
+        """`tests` has the one of each teacher, by the ID of its model."""
         evaluation = registry.get(Evaluation)
-        compared = evaluation.compare_runs(teacher.id, student.id)
+        choice = load_distil_file(row.run_file).distillation
+        first, teachers = next(iter(tests.values())), working(row)
+        test_set = evaluation.get_test_set(first.test_set_id)
+        rules = _assessment(evaluation, first)
+        if row.teachers:
+            one = as_one(teachers, choice, tests, student, evaluation.compare_runs)
+            teacher, compared, teacher_of = one.teacher, one.compared, one.teacher_of
+            measured = one.student
+        else:
+            teacher, measured, teacher_of = first, student, {}
+            compared = evaluation.compare_runs(first.id, student.id)
         return decide(
-            Side(name=row.teacher_name, run=teacher, assessment=_assessment(evaluation, teacher)),
-            Side(name=row.student_name, run=student, assessment=_assessment(evaluation, student)),
-            minimum_points=load_distil_file(row.run_file).distillation.minimum_gap,
+            Side(name=row.teacher_name, run=teacher, assessment=rules, count=len(teachers)),
+            Side(name=row.student_name, run=measured, assessment=_assessment(evaluation, student)),
+            minimum_points=choice.minimum_gap,
             prompt_categories=self._service.prompts.categories(row.prompt_set_id),
             compared=compared.overall,
             compared_slices=compared.slices,
-            notes=about_the_judge(
-                evaluation.get_test_set(teacher.test_set_id), row.teacher_id, row.teacher_name
-            ),
+            teacher_of=teacher_of,
+            notes=[
+                note for one in teachers for note in about_the_judge(test_set, one.id, one.name)
+            ],
         )
 
     def _the_test_failed(self, row: RunRow, reason: str, next_step: str) -> None:
@@ -285,7 +306,7 @@ class Flow:
         """The ID of a decision that counts now against this outcome, here or in the fit check."""
         if not outcome.can_be_overruled:
             return None
-        mine = self._service.decisions.active(row.line_id, row.teacher_id, row.student_id)
+        mine = self._service.decisions.active(row.line_id, key_of(row), row.student_id)
         if mine is not None and mine.overrules is outcome:
             return mine.id
         if outcome is DistilTestOutcome.STUDENT_GOOD_ENOUGH:
@@ -397,11 +418,16 @@ class Flow:
 
     def training_spec(self, row: RunRow) -> RunSpec:
         assert row.dataset_version_id is not None
-        version = registry.get(Datasets).get_version(row.dataset_version_id)
-        assert version.digest is not None
-        return load_distil_file(row.run_file).with_dataset(
-            DatasetRef(version_id=version.id, digest=version.digest)
-        )
+        spec = load_distil_file(row.run_file)
+        if row.is_on_policy and row.teachers:
+            return spec.with_questions(
+                {
+                    one.id: _reference(one.dataset_version_id)
+                    for one in working(row)
+                    if one.dataset_version_id is not None
+                }
+            )
+        return spec.with_dataset(_reference(row.dataset_version_id))
 
     @staticmethod
     def _started_before(training: Training, row: RunRow) -> TrainingRun | None:
@@ -433,7 +459,7 @@ class Flow:
 
     def _submit(self, row: RunRow, kind: str, *, check_again: bool = False) -> None:
         titles = {
-            ANSWER: f"{row.teacher_name} answers for “{row.name}”",
+            ANSWER: f"Answers of {row.teacher_name} for “{row.name}”",
             DATASET: f"Dataset for “{row.name}”",
         }
         with db.session():
@@ -562,19 +588,32 @@ def _start_again(row: RunRow) -> dict[str, Any]:
 def may_teach(row: RunRow) -> GateRequest:
     """What a person sees before a model writes training data, when the project asks for it."""
     spec = load_distil_file(row.run_file).distillation
-    licence = registry.get(Catalogue).licence_check(
-        row.teacher_id,
-        Purpose.TEACHER,
-        project_id=row.project_id,
-        line_id=row.line_id,
-        only_look=True,
-    )
+    teachers = working(row)
+    commits = {one.id: one.commit for one in spec.all_teachers}
+    licences = {
+        one.id: registry.get(Catalogue).licence_check(
+            one.id,
+            Purpose.TEACHER,
+            project_id=row.project_id,
+            line_id=row.line_id,
+            only_look=True,
+        )
+        for one in teachers
+    }
     evidence = [
-        GateEvidence(
-            label="Licence",
-            value=licence.reason,
-            is_ok=licence.allowed,
-            screen_path=f"/catalogue/models/{row.teacher_id}",
+        *(
+            GateEvidence(
+                label="Licence" if len(teachers) == 1 else f"Licence of {one.name}",
+                value=licences[one.id].reason,
+                is_ok=licences[one.id].allowed,
+                screen_path=f"/catalogue/models/{one.id}",
+            )
+            for one in teachers
+        ),
+        *(
+            GateEvidence(label=f"Part of {one.name}", value=f"{one.prompts:,} about {one.subject}")
+            for one in teachers
+            if len(teachers) > 1
         ),
         GateEvidence(
             label="Prompts that the student answers" if spec.is_on_policy else "Prompts to answer",
@@ -599,17 +638,33 @@ def may_teach(row: RunRow) -> GateRequest:
         title=f"Let {row.teacher_name} score the answers of {row.student_name} in its training"
         if spec.is_on_policy
         else f"Let {row.teacher_name} write training data for {row.student_name}",
-        subjects=(
+        subjects=tuple(
             GateSubject(
                 type="model",
-                id=row.teacher_id,
-                name=row.teacher_name,
-                version=spec.teacher.commit or licence.terms_version or "unknown",
-            ),
+                id=one.id,
+                name=one.name,
+                version=commits[one.id] or licences[one.id].terms_version or "unknown",
+            )
+            for one in teachers
         ),
         evidence=tuple(evidence),
         screen_path=f"/distill/runs/{row.id}",
     )
+
+
+def _reference(version_id: str) -> DatasetRef:
+    version = registry.get(Datasets).get_version(version_id)
+    assert version.digest is not None
+    return DatasetRef(version_id=version.id, digest=version.digest)
+
+
+def _as_subject(teacher: TeacherOfRun) -> Subject:
+    kind = registry.get(Catalogue).get_model(teacher.id).kind
+    if kind is ModelKind.HOSTED:
+        return Subject.hosted_model(teacher.id, label=teacher.name)
+    if kind is ModelKind.TUNED:
+        return Subject.version(teacher.id, label=teacher.name)
+    return Subject.stock_model(teacher.id, label=teacher.name)
 
 
 def _assessment(evaluation: Evaluation, run: EvaluationRun) -> Assessment | None:
@@ -619,17 +674,12 @@ def _assessment(evaluation: Evaluation, run: EvaluationRun) -> Assessment | None
         return None
 
 
-def tests_of(row: RunRow) -> tuple[EvaluationRun | None, EvaluationRun | None]:
-    """The two test runs as they are now. None when a run was not started or is gone."""
-    evaluation = registry.get(Evaluation)
-
-    def find(run_id: str | None) -> EvaluationRun | None:
-        try:
-            return None if run_id is None else evaluation.get_run(run_id)
-        except RunNotFoundError:
-            return None
-
-    return find(row.teacher_test_id), find(row.student_test_id)
+def test_as_it_is(run_id: str | None) -> EvaluationRun | None:
+    """None when the test was not started or is gone."""
+    try:
+        return None if run_id is None else registry.get(Evaluation).get_run(run_id)
+    except RunNotFoundError:
+        return None
 
 
 def must_wait_for_a_decision(row: RunRow) -> DistilTestResult | None:

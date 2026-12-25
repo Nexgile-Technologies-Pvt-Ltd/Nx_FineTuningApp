@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from itertools import batched
 from typing import Any
@@ -10,13 +10,14 @@ from typing import Any
 import sqlalchemy as sa
 
 from nx_engine.contracts.datasets import TeacherRecord
+from nx_engine.contracts.distill import same_category
 from nx_engine.contracts.llm import GenerateResult, Provenance
 from nx_engine.core import db
 from nx_engine.core.types import utc_now
 
 from .experts import quantile
 from .filters import NOT_THE_TEACHER, Finding, WhyRejected
-from .models import AnswerRow
+from .models import AnswerRow, PromptRow
 
 PARTS = 10
 """The lengths are shown for so many equal parts of the run."""
@@ -82,6 +83,21 @@ class Lengths:
     """Equal parts of the run, in the order of the prompts."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PartOfTheAnswers:
+    """The answers to the prompts of one category."""
+
+    category: str | None = None
+    prompts: int = 0
+    asked: int = 0
+    kept: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_micros: int | None = 0
+    """None when at least one answer has no known price."""
+    currency: str | None = None
+
+
 class Answers:
     def save(
         self,
@@ -124,7 +140,13 @@ class Answers:
                 )
             )
 
-    def leave_out(self, run_id: str, wanted: Sequence[tuple[int, int]], why: WhyRejected) -> None:
+    def leave_out(
+        self,
+        run_id: str,
+        wanted: Sequence[tuple[int, int]],
+        why: WhyRejected,
+        detail: str | None = None,
+    ) -> None:
         """Note answers that nobody asks for, so that they are counted too."""
         now = utc_now()
         with db.session() as session:
@@ -137,6 +159,7 @@ class Answers:
                             "place": place,
                             "sample": sample,
                             "why": why.value,
+                            "detail": detail,
                             "text": "",
                             "characters": 0,
                             "input_tokens": 0,
@@ -202,6 +225,56 @@ class Answers:
             currency=next((row[6] for row in rows if row[6]), None),
             with_reasoning=sum(row[7] for row in rows if row[0] is None),
         )
+
+    def by_category(self, run_id: str, set_id: str) -> list[PartOfTheAnswers]:
+        """Names of a category that differ only in case or spaces are one."""
+        a, p = AnswerRow, PromptRow
+        not_asked = a.why.in_([one.value for one in NOT_THE_TEACHER])
+        query = (
+            sa.select(
+                p.category,
+                sa.func.count(sa.distinct(a.place)),
+                sa.func.count(),
+                sa.func.count(sa.case((not_asked, 1))),
+                sa.func.count(sa.case((a.why.is_(None), 1))),
+                sa.func.sum(a.input_tokens),
+                sa.func.sum(a.output_tokens),
+                sa.func.sum(a.cost_micros),
+                sa.func.count(a.cost_micros),
+                sa.func.max(a.currency),
+            )
+            .join(p, sa.and_(p.set_id == set_id, p.position == a.place))
+            .where(a.run_id == run_id)
+            .group_by(p.category)
+            .order_by(p.category)
+        )
+        found: dict[str, PartOfTheAnswers] = {}
+        with db.read_session() as session:
+            for (
+                name,
+                prompts,
+                there,
+                unasked,
+                kept,
+                took,
+                gave,
+                paid,
+                priced,
+                unit,
+            ) in session.execute(query):
+                one = found.get(same_category(name or ""), PartOfTheAnswers(category=name))
+                known = one.cost_micros is not None and priced == there
+                found[same_category(name or "")] = PartOfTheAnswers(
+                    category=one.category,
+                    prompts=one.prompts + prompts,
+                    asked=one.asked + there - unasked,
+                    kept=one.kept + kept,
+                    input_tokens=one.input_tokens + int(took or 0),
+                    output_tokens=one.output_tokens + int(gave or 0),
+                    cost_micros=(one.cost_micros or 0) + int(paid or 0) if known else None,
+                    currency=one.currency or unit,
+                )
+        return list(found.values())
 
     def lengths(self, run_id: str) -> Lengths | None:
         a = AnswerRow
@@ -271,6 +344,18 @@ class Answers:
             query = query.where(asked if kept is False else sa.or_(a.why.is_(None), asked))
         with db.read_session() as session:
             return list(session.scalars(query.order_by(a.key).limit(limit)))
+
+    def some(self, run_id: str, wanted: Collection[tuple[int, int]]) -> list[AnswerRow]:
+        """By the place of the prompt and the number of the sample."""
+        found: list[AnswerRow] = []
+        with db.read_session() as session:
+            for part in batched(sorted({place for place, _ in wanted}), 500):
+                query = sa.select(AnswerRow).where(
+                    AnswerRow.run_id == run_id, AnswerRow.place.in_(part)
+                )
+                rows = session.scalars(query.order_by(AnswerRow.key))
+                found += [row for row in rows if (row.place, row.sample) in wanted]
+        return found
 
     def without_answer(
         self, run_id: str, *, after: int | None = None, limit: int | None = None

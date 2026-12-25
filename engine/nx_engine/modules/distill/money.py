@@ -118,7 +118,7 @@ def estimate_of(
     second = None
     if ordinary_rows is not None:
         more_low, more_high, more_basis = _training_money(ordinary, budget.currency)
-        second = _training_part(ordinary, ordinary_rows, _range(more_low, more_high, more_basis))
+        second = _training_part(ordinary, ordinary_rows, range_of(more_low, more_high, more_basis))
         lows.append(more_low)
         highs.append(more_high)
     left = _left_for_the_teacher(budget, _paid_parts(highs[1:], budget.currency))
@@ -144,7 +144,7 @@ def estimate_of(
         if test is None
         else TeacherTestPart(
             cases=test.cases,
-            cost=_range(test.low, test.high, test.basis),
+            cost=range_of(test.low, test.high, test.basis),
             by_the_hour=test.by_the_hour,
         ),
         teacher=TeacherPart(
@@ -153,16 +153,16 @@ def estimate_of(
             input_tokens=costs.input_tokens,
             low_output_tokens=costs.low_output_tokens,
             high_output_tokens=costs.high_output_tokens,
-            cost=_range(costs.low, costs.high, costs.basis),
+            cost=range_of(costs.low, costs.high, costs.basis),
             by_the_hour=costs.hourly is not None,
         ),
         training=_training_part(
             training,
             sizes.count * choice.answers_per_prompt + expert_rows,
-            _range(train_low, train_high, basis),
+            range_of(train_low, train_high, basis),
         ),
         ordinary=second,
-        total=_range(
+        total=range_of(
             total_low,
             total_high,
             _about_the_total(
@@ -251,7 +251,7 @@ def _add(first: Money | None, second: Money | None) -> Money | None:
     return first if second.total_picos == 0 else first + second
 
 
-def _range(low: Money | None, high: Money | None, basis: str) -> CostRange:
+def range_of(low: Money | None, high: Money | None, basis: str) -> CostRange:
     known = low is not None and high is not None
     return CostRange(
         low_micros=low.rounded().micros if low is not None and known else None,

@@ -88,6 +88,8 @@ def on_policy_is_there() -> bool:
 
 
 MAX_ANSWERS_PER_PROMPT = 8
+MAX_ON_POLICY_TEACHERS = 4
+"""A run of `training` has four stages at most, and each teacher needs its own."""
 MAX_EXPERT_WEIGHT = 20
 
 
@@ -159,6 +161,20 @@ class TeacherChoice(_Part):
 
     own: OwnTeacher | None = Field(default=None, exclude_if=lambda own: own is None)
     """Only for a version of the registry."""
+
+
+class CategoryTeacher(_Part):
+    """One line of the table that sends categories to their own teachers."""
+
+    categories: Annotated[tuple[Text, ...], Field(min_length=1, max_length=200)]
+    """As they stand at the prompts. Case and spaces make no difference."""
+
+    teacher: TeacherChoice
+
+
+def same_category(name: str) -> str:
+    """Two names of a category mean the same when this is equal."""
+    return " ".join(name.split()).casefold()
 
 
 class PromptChoice(_Part):
@@ -263,8 +279,16 @@ class Distillation(_Part):
     student writes, and the teacher scores each word."""
 
     teacher: TeacherChoice
+    """Every prompt whose category is not in `teachers`, and every one without a category."""
+
     prompts: PromptChoice
     budget: BudgetChoice
+    teachers: Annotated[tuple[CategoryTeacher, ...], Field(max_length=20)] = Field(
+        default=(), exclude_if=lambda teachers: not teachers
+    )
+    """The teachers of single categories. A prompt has one category at most, so one line at most
+    fits it. A file without this has one teacher, so its digest stays what it was."""
+
     answers_per_prompt: Annotated[int, Field(ge=1, le=MAX_ANSWERS_PER_PROMPT)] = 1
     longest_answer: Annotated[int, Field(ge=16, le=32_768)] = 1024
     """Tokens. An answer that does not end before this limit is left out. With `on_policy` the
@@ -305,6 +329,46 @@ class Distillation(_Part):
     def is_on_policy(self) -> bool:
         return self.method == ON_POLICY
 
+    @property
+    def all_teachers(self) -> tuple[TeacherChoice, ...]:
+        """Each one once. The first is the one for everything that the table does not name."""
+        found = {one.id: one for one in (self.teacher, *(line.teacher for line in self.teachers))}
+        return tuple(found.values())
+
+    def teacher_for(self, category: str | None) -> TeacherChoice:
+        """The written rule: the line of the table with this category, and otherwise `teacher`."""
+        if category is not None:
+            wanted = same_category(category)
+            for line in self.teachers:
+                if any(same_category(name) == wanted for name in line.categories):
+                    return line.teacher
+        return self.teacher
+
+    @model_validator(mode="after")
+    def _one_teacher_for_each_category(self) -> Self:
+        if not self.teachers:
+            return self
+        if self.repairs is not None:
+            raise ValueError(
+                "teachers must be empty for a run with 'repairs', because only the model from "
+                "before any tuning knows what was lost"
+            )
+        seen: dict[str, str] = {}
+        for line in self.teachers:
+            for name in line.categories:
+                if (key := same_category(name)) in seen:
+                    raise ValueError(f"teachers names the category “{name}” twice")
+                seen[key] = name
+        for one in (self.teacher, *(line.teacher for line in self.teachers)):
+            if one != next(it for it in self.all_teachers if it.id == one.id):
+                raise ValueError(f"teachers names two versions of {one.id}")
+        if self.is_on_policy and len(self.all_teachers) > MAX_ON_POLICY_TEACHERS:
+            raise ValueError(
+                f"with the method 'on_policy' there can be {MAX_ON_POLICY_TEACHERS} teachers at "
+                "most, because each one needs a stage of the training"
+            )
+        return self
+
     @model_validator(mode="after")
     def _repairs_something(self) -> Self:
         if self.repairs is None:
@@ -342,12 +406,12 @@ class Distillation(_Part):
         if self.on_policy is None:
             raise ValueError("on_policy is needed for the method 'on_policy'")
         wrong = {
-            "teacher.commit is needed, because the trainer loads the weights of the teacher": (
-                self.teacher.commit is None and self.teacher.own is None
+            "teacher.commit is needed, because the trainer loads the weights of the teacher": any(
+                one.commit is None and one.own is None for one in self.all_teachers
             ),
             "teacher.own.adapter is needed, because the trainer loads a model of your own only as "
-            "an adapter on its base model": (
-                self.teacher.own is not None and self.teacher.own.adapter is None
+            "an adapter on its base model": any(
+                one.own is not None and one.own.adapter is None for one in self.all_teachers
             ),
             "answers_per_prompt must be 1, because the student writes one answer in each pass": (
                 self.answers_per_prompt != 1
@@ -389,10 +453,10 @@ def _stage_method(distillation: Distillation) -> str:
     return ON_POLICY_STAGE if distillation.is_on_policy else Method.SFT.value
 
 
-def _teacher_of_the_stage(distillation: Distillation) -> dict[str, Any]:
+def _teacher_of_the_stage(distillation: Distillation, teacher: TeacherChoice) -> dict[str, Any]:
     """The same choices, in the words of `training`."""
     assert distillation.on_policy is not None
-    teacher, own = distillation.teacher, distillation.teacher.own
+    own = teacher.own
     model: dict[str, Any] = {"model": {"id": teacher.id, "commit": teacher.commit}}
     if own is not None and own.adapter is not None:
         model = {
@@ -474,7 +538,7 @@ class DistilSpec:
                 if not on_policy_is_there():
                     problems.append(FieldProblem("distillation.method", _NOT_THERE))
                     raise RunFileError(problems)
-                stage["teacher"] = _teacher_of_the_stage(distillation)
+                stage["teacher"] = _teacher_of_the_stage(distillation, distillation.teacher)
         rest["stages"] = [{**stage, "dataset": _NO_DATASET.model_dump()}]
         try:
             run = parse_run_spec(rest)
@@ -504,8 +568,29 @@ class DistilSpec:
     def with_dataset(self, dataset: DatasetRef) -> RunSpec:
         """The run file for `training`, on the dataset version that holds the answers, or only the
         questions."""
-        stage = self.run.stages[0].model_copy(update={"dataset": dataset})
-        changes: dict[str, Any] = {"stages": (stage,)}
+        return self._with_stages(self.run.stages[0].model_copy(update={"dataset": dataset}))
+
+    def with_questions(self, questions: Mapping[str, DatasetRef]) -> RunSpec:
+        """The same for on-policy distillation with several teachers: one dataset version for each,
+        by its ID. They score one after the other, so only one of them needs room on the GPU. A
+        teacher without questions is left out."""
+        first = self.run.stages[0].model_dump(mode="json")
+        return self._with_stages(
+            *(
+                Stage.model_validate(
+                    {
+                        **first,
+                        "dataset": questions[teacher.id].model_dump(mode="json"),
+                        "teacher": _teacher_of_the_stage(self.distillation, teacher),
+                    }
+                )
+                for teacher in self.distillation.all_teachers
+                if teacher.id in questions
+            )
+        )
+
+    def _with_stages(self, *stages: Stage) -> RunSpec:
+        changes: dict[str, Any] = {"stages": stages}
         if "distillation" in RunSpec.model_fields:
             # TODO(#14): dev111 adds this field, so that the file still names the teacher.
             changes["distillation"] = self.distillation.model_dump(mode="json")

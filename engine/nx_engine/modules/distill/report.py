@@ -117,6 +117,8 @@ class DistilReportCategory(Answer):
     loss: DistilLoss
     behind: float
     """The points between the student and the best of the others. Below 0 when it is the best."""
+    teacher_name: str | None = None
+    """The teacher of this category, when there are several."""
 
 
 class DistilReport(Answer):
@@ -165,6 +167,11 @@ class Pairs:
     """The distilled student against each of the others."""
     teacher: RunComparison | None = None
     """The teacher against the untuned student: the gap."""
+    taught: RunComparison | None = None
+    """The distilled student against the untuned one, only in the cases that have a teacher. None
+    when that is all of them."""
+    teacher_of: Mapping[str, str] = field(default_factory=dict)
+    """The name of the teacher of each category, when there are several."""
 
 
 def report_of(
@@ -256,7 +263,7 @@ def _ratio(
     needed = (DistilRole.UNTUNED, DistilRole.STUDENT, DistilRole.TEACHER)
     if any(role not in scores for role in needed):
         return None, None
-    gain = pairs.student.get(DistilRole.UNTUNED)
+    gain = pairs.taught or pairs.student.get(DistilRole.UNTUNED)
     rest = pairs.student.get(DistilRole.TEACHER)
     if gain is None or rest is None or pairs.teacher is None:
         return None, "The tests were not compared case by case, so the share cannot be calculated."
@@ -342,6 +349,7 @@ def _categories(by_role: Mapping[DistilRole, Entry], pairs: Pairs) -> list[Disti
                 scores=scores,
                 loss=_loss(name, pairs),
                 behind=_percent(best - scores[DistilRole.STUDENT].rate),
+                teacher_name=pairs.teacher_of.get(name),
             )
         )
     return sorted(

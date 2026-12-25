@@ -63,9 +63,10 @@ from .money import DistilEstimate, DistilProblem, teacher_limit
 from .ordinary import LabelledData
 from .overrides import Overrides
 from .own import OwnVersions
-from .plan import DistilPlan, Planner, problem_of
+from .plan import DistilPlan, Planner, problem_of, those_who_teach
 from .repair import first_run, values_of, why_not
 from .sets import PromptSets
+from .several import as_data, changed, key_for, listed, teachers_of
 from .teacher import MANY_REJECTED, Teacher
 from .withdrawn import PromptKeeper, forget_texts
 
@@ -199,6 +200,8 @@ class DistillService:
         repaired = None
         if repairs is not None:
             repaired = first_run(repairs.run_id, self.planner.own, line_id)
+        teachers = those_who_teach(plan)
+        names = [one.name for one in teachers or () if one.works] or [plan.teacher.name]
         run_id = new_id()
         with db.session() as session:
             twin = session.scalar(
@@ -225,7 +228,8 @@ class DistillService:
                     run_file=plan.run_file,
                     digest=plan.digest,
                     teacher_id=plan.teacher.id,
-                    teacher_name=plan.teacher.name,
+                    teacher_name=listed(names),
+                    teachers=None if teachers is None else as_data(teachers),
                     student_id=plan.student.id,
                     student_name=plan.student.name,
                     prompt_set_id=plan.prompt_set_id,
@@ -247,7 +251,9 @@ class DistillService:
                 "distillation",
                 run_id,
                 {
-                    "teacher": plan.teacher.id,
+                    "teacher": plan.teacher.id
+                    if teachers is None
+                    else key_for(one.id for one in teachers if one.works),
                     "student": plan.student.id,
                     "prompts": spec.distillation.prompts.use,
                     "run_file_digest": plan.digest,
@@ -267,7 +273,7 @@ class DistillService:
             line_id,
             run_id,
             Outcome.STARTED,
-            f"Distillation of {plan.student.name} from {plan.teacher.name} started."
+            f"Distillation of {plan.student.name} from {listed(names)} started."
             if repaired is None
             else f"Repair of the general skills of “{repaired.row.name}” started.",
         )
@@ -375,6 +381,7 @@ class DistillService:
             test_set_id=test_set.id,
             teacher_test_id=None,
             student_test_id=None,
+            **changed(row, {one.id: {"test_id": None} for one in teachers_of(row)}),
             test_result=None,
             code=None,
             reason=None,
@@ -438,6 +445,7 @@ class DistillService:
             first = plan.problems[0]
             raise DistillError(first.detail, code=first.code, status=409, next_step=first.next_step)
         self._limit_the_teacher(run_id, spec, plan.estimate)
+        now = {one.id: {"prompts": one.prompts} for one in those_who_teach(plan) or ()}
         self.flow.ask_the_teacher(
             row,
             "distill.run_narrowed",
@@ -445,6 +453,7 @@ class DistillService:
             run_file=plan.run_file,
             digest=plan.digest,
             estimate=plan.estimate.model_dump(mode="json"),
+            **changed(row, now),
         )
         return self.get_run(run_id)
 
@@ -550,7 +559,7 @@ class DistillService:
                 status=409,
                 next_step="Start a new one.",
             )
-        for test_id in (row.teacher_test_id, row.student_test_id):
+        for test_id in (*(one.test_id for one in teachers_of(row)), row.student_test_id):
             if test_id is not None and row.step == DistilStep.TEST:
                 with suppress(EvaluationError):  # It is gone, and that is as good.
                     registry.get(Evaluation).cancel_run(test_id)

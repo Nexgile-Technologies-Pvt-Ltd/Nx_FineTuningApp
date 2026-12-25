@@ -8,6 +8,7 @@ its column then says why it is empty.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -55,6 +56,7 @@ from .report import (
     Pairs,
     report_of,
 )
+from .several import as_one, pooled, teachers_of, working
 from .teacher import Stopped
 
 if TYPE_CHECKING:
@@ -349,7 +351,7 @@ class Comparison:
             _tested(evaluation, DistilRole.UNTUNED, row.student_name, row.student_test_id),
             self._ordinary_entry(evaluation, row),
             self._student_entry(evaluation, row),
-            _tested(evaluation, DistilRole.TEACHER, row.teacher_name, row.teacher_test_id),
+            self._teacher_entry(evaluation, row),
         ]
         runs = {entry.role: entry.run for entry in entries if entry.run is not None}
 
@@ -367,10 +369,89 @@ class Comparison:
         test_set = evaluation.get_test_set(row.test_set_id, version=row.test_set_version)
         return report_of(
             entries,
-            Pairs(student=pairs, teacher=compared(DistilRole.TEACHER, DistilRole.UNTUNED)),
+            self._pairs_of_several(evaluation, row, runs, pairs)
+            if row.teachers
+            else Pairs(student=pairs, teacher=compared(DistilRole.TEACHER, DistilRole.UNTUNED)),
             TestUsed(id=test_set.id, name=test_set.name, version=test_set.version),
-            notes=about_the_judge(test_set, row.teacher_id, row.teacher_name),
+            notes=[
+                *(
+                    note
+                    for one in working(row)
+                    for note in about_the_judge(test_set, one.id, one.name)
+                ),
+                *(
+                    f"{one.name} was left out, so nobody taught the student about {one.subject}. "
+                    f"{one.left_out}"
+                    for one in teachers_of(row)
+                    if one.left_out
+                ),
+            ],
             general=self.general(row),
+        )
+
+    def _teacher_entry(self, evaluation: Evaluation, row: RunRow) -> Entry:
+        """Several teachers are one column, each with the cases of its own categories."""
+        role = DistilRole.TEACHER
+        found = [
+            _tested(evaluation, role, one.name, one.test_id)
+            for one in (working(row) if row.teachers else teachers_of(row))
+        ]
+        if not row.teachers:
+            return found[0]
+        missing = next((one for one in found if one.run is None), None)
+        if missing is not None:
+            return replace(missing, name=row.teacher_name)
+        assert row.student_test_id is not None
+        tests = {
+            one.id: entry.run
+            for one, entry in zip(working(row), found, strict=True)
+            if entry.run is not None
+        }
+        untuned = evaluation.get_run(row.student_test_id)
+        choice = load_distil_file(row.run_file).distillation
+        together = as_one(working(row), choice, tests, untuned, evaluation.compare_runs)
+        return replace(found[0], name=row.teacher_name, run=together.teacher)
+
+    @staticmethod
+    def _pairs_of_several(
+        evaluation: Evaluation,
+        row: RunRow,
+        runs: Mapping[DistilRole, EvaluationRun],
+        pairs: Mapping[DistilRole, RunComparison],
+    ) -> Pairs:
+        """The comparisons with the teachers, put together from the categories of each one."""
+        others = dict(pairs)
+        others.pop(DistilRole.TEACHER, None)
+        student, untuned = runs.get(DistilRole.STUDENT), runs.get(DistilRole.UNTUNED)
+        if student is None or untuned is None or DistilRole.TEACHER not in runs:
+            return Pairs(student=others)
+        choice = load_distil_file(row.run_file).distillation
+        tests = {
+            one.id: evaluation.get_run(one.test_id)
+            for one in working(row)
+            if one.test_id is not None
+        }
+        gap = as_one(working(row), choice, tests, untuned, evaluation.compare_runs)
+        rest = {
+            name: found
+            for name in gap.teacher_of
+            if (
+                found := evaluation.compare_runs(
+                    student.id, tests[choice.teacher_for(name).id].id
+                ).slices.get(name)
+            )
+            is not None
+        }
+        gain = pairs.get(DistilRole.UNTUNED)
+        return Pairs(
+            student={**others, DistilRole.TEACHER: pooled(rest)},
+            teacher=gap.compared,
+            taught=None
+            if gain is None
+            else pooled(
+                {name: pair for name, pair in gain.slices.items() if name in gap.teacher_of}
+            ),
+            teacher_of=gap.teacher_of,
         )
 
     def _student_entry(self, evaluation: Evaluation, row: RunRow) -> Entry:
@@ -385,7 +466,7 @@ class Comparison:
         )
         return replace(
             found,
-            rows=_training_rows(row.dataset_version_id),
+            rows=_rows_of_the_student(row),
             version_id=row.version_id,
             training_run_id=row.training_run_id,
         )
@@ -516,6 +597,14 @@ def _trained_before(training: Training, line_id: str, spec: RunSpec) -> Training
         if spec.model_copy(update=same) == run.spec:
             return run
     return None
+
+
+def _rows_of_the_student(row: RunRow) -> int | None:
+    """In an on-policy run, each of several teachers has its own questions."""
+    versions = {one.dataset_version_id for one in teachers_of(row)} - {None}
+    counts = [_training_rows(it) for it in versions or {row.dataset_version_id}]
+    known = [count for count in counts if count is not None]
+    return sum(known) if len(known) == len(counts) else None
 
 
 def _training_rows(version_id: str | None) -> int | None:

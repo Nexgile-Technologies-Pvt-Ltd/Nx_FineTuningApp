@@ -4,6 +4,10 @@ The calls go through `llm`, which checks the licence, the budget of this run and
 before each of them. An answer is written in the moment it arrives, so a pause, a crash or a used
 up budget loses nothing that was paid for.
 
+Several teachers answer one after the other, each the prompts of its own categories. So they never
+need the memory of one GPU at the same time. When the licence of one is withdrawn, the others go
+on, and the run stops after them.
+
 The work runs in a thread of the engine, because neither the network nor a model can be used from
 the process of a job. The job only follows it (`work.py`).
 """
@@ -26,6 +30,7 @@ from nx_engine.contracts.llm import (
     CancelToken,
     GenerateRequest,
     GenerateResult,
+    LicenceRefusedError,
     Llm,
     Message,
     ModelNotReadyError,
@@ -40,6 +45,7 @@ from .filters import NOT_THE_TEACHER, Finding, WhyRejected, judge
 from .models import RunRow
 from .prompts import Prompt
 from .sets import PromptSets
+from .several import TeacherOfRun, listed, teachers_of
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +102,20 @@ def many_rejected(asked: int, rejected: int, *, all_there: bool) -> Stopped:
         reason=f"{rejected:,} of {asked:,} answers{so_far} were rejected, which is more than half.",
         next_step="Look at the rejected answers and their reasons. Then go on with the rest, or "
         "cancel and change the prompts, the teacher or its settings.",
+    )
+
+
+def _locked(teachers: Sequence[tuple[TeacherOfRun, Stopped]], *, several: bool) -> Stopped:
+    """The licence gate has said no in the middle of the run."""
+    _, why = teachers[0]
+    if not several:
+        return why
+    names = listed([f"{it.name} for {it.subject}" for it, _ in teachers])
+    return Stopped(
+        code=why.code,
+        reason=f"Prompts wait for {names}. {why.reason}",
+        next_step=f"{why.next_step} Then go on. Or use the answers so far: the student then learns "
+        "nothing about these categories.",
     )
 
 
@@ -248,6 +268,16 @@ class Teacher:
         samples = range(choice.answers_per_prompt)
         work.total = len(chosen) * len(samples)
         there = self._answers.there(row.id)
+        teachers = teachers_of(row)
+        whose = self._prompts.teacher_of_each(row.prompt_set_id, choice)
+        for one in teachers:
+            if one.left_out is not None:
+                mine = [pair for pair in product(chosen, samples) if whose(pair[0]) == one.id]
+                locked = [pair for pair in mine if pair not in there]
+                self._answers.leave_out(
+                    row.id, locked, WhyRejected.TEACHER_LOCKED, f"{one.name}: {one.left_out}"
+                )
+                there |= set(locked)
         open_ones = [pair for pair in product(chosen, samples) if pair not in there]
         work.done = work.total - len(open_ones)
         counts = self._answers.counts(row.id)
@@ -260,6 +290,7 @@ class Teacher:
         asking = _Asking(
             work=work,
             row=row,
+            teacher=teachers[0],
             choice=choice,
             seed=spec.run.seed,
             passage_in_prompt=self._prompts.get(row.prompt_set_id).passage_in_prompt,
@@ -270,11 +301,20 @@ class Teacher:
             answers=self._answers,
             waits=self.waits,
         )
-        for part in batched(open_ones, BATCH):
-            if work.cancel.cancelled or work.stopped is not None:
-                return
-            texts = self._prompts.at(row.prompt_set_id, {place for place, _ in part})
-            asking.ask_for([Task(place, sample, texts[place]) for place, sample in part])
+        locked_since: list[tuple[TeacherOfRun, Stopped]] = []
+        for asking.teacher in teachers:
+            mine = [pair for pair in open_ones if whose(pair[0]) == asking.teacher.id]
+            for part in batched(mine, BATCH):
+                if work.cancel.cancelled or work.stopped is not None:
+                    return
+                texts = self._prompts.at(row.prompt_set_id, {place for place, _ in part})
+                asking.ask_for([Task(place, sample, texts[place]) for place, sample in part])
+                if asking.locked is not None:
+                    locked_since.append((asking.teacher, asking.locked))
+                    asking.locked = None
+                    break
+        if locked_since and work.stopped is None:
+            work.stopped = _locked(locked_since, several=len(teachers) > 1)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -283,6 +323,8 @@ class _Asking:
 
     work: Work
     row: RunRow
+    teacher: TeacherOfRun
+    """The one that answers now."""
     choice: Distillation
     seed: int
     passage_in_prompt: bool
@@ -291,6 +333,8 @@ class _Asking:
     answers: Answers
     waits: Sequence[float]
     passages: Passages = field(default_factory=Passages)
+    locked: Stopped | None = None
+    """The licence gate says no to this teacher since the run has started."""
     kept: dict[int, list[str]] = field(default_factory=dict)
     """The kept answers to the prompts of this part, to find repeats."""
 
@@ -307,9 +351,9 @@ class _Asking:
                 self._save(task, None, Finding(WhyRejected.PASSAGE_GONE))
         tries: dict[Task, int] = {}
         silent = 0
-        while open_ones and not self.work.cancel.cancelled and self.work.stopped is None:
+        while open_ones and not self._has_to_stop:
             trouble = self._ask(open_ones)
-            if self.work.cancel.cancelled or self.work.stopped is not None:
+            if self._has_to_stop:
                 return
             answered = len(open_ones) - len(trouble)
             open_ones = {task: open_ones[task] for task in trouble}
@@ -342,6 +386,11 @@ class _Asking:
             if open_ones:
                 self.work.cancel.wait(max([pause, *asked_to_wait]))
 
+    @property
+    def _has_to_stop(self) -> bool:
+        work = self.work
+        return work.cancel.cancelled or work.stopped is not None or self.locked is not None
+
     def _request(self, task: Task) -> GenerateRequest:
         shown: list[str] = []
         if self.choice.show_passages and not self.passage_in_prompt:
@@ -349,7 +398,7 @@ class _Asking:
                 self.passages.text(one.chunk_id, one.chunk_digest) for one in task.prompt.citations
             ]
         return GenerateRequest(
-            model_id=self.row.teacher_id,
+            model_id=self.teacher.id,
             messages=messages_for(
                 task.prompt, passages=shown, passage_in_prompt=self.passage_in_prompt
             ),
@@ -423,9 +472,11 @@ class _Asking:
             trouble[task] = (refusal.retry_after_seconds, refusal.detail)
         else:
             trouble[task] = (0.0, refusal.detail)
-            self._stop(
-                Stopped(code=refusal.code, reason=refusal.detail, next_step=refusal.next_step)
-            )
+            why = Stopped(code=refusal.code, reason=refusal.detail, next_step=refusal.next_step)
+            if isinstance(refusal, LicenceRefusedError):
+                self.locked = why
+            else:
+                self._stop(why)
             batch.cancel()
 
     def _stop(self, why: Stopped) -> None:
