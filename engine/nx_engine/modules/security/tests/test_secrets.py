@@ -477,7 +477,7 @@ class TestGnomeKeyring(SecretsSuite):
         def lock() -> None:
             from contextlib import closing
 
-            import secretstorage
+            import secretstorage  # type: ignore[import-not-found]
 
             with closing(secretstorage.dbus_init()) as connection:
                 secretstorage.get_default_collection(connection).lock()

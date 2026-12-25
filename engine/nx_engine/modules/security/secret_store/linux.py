@@ -98,7 +98,7 @@ class LinuxStore:
 
     def unlock(self) -> None:
         with self._connection() as connection:
-            import secretstorage
+            import secretstorage  # type: ignore[import-not-found]
 
             # Asks for a new password when the user has no keyring yet.
             collection = secretstorage.get_default_collection(connection)
@@ -110,9 +110,9 @@ class LinuxStore:
     @contextmanager
     def _connection(self) -> Iterator[Any]:
         try:
-            import secretstorage
-            from jeepney import DBusErrorResponse  # type: ignore[import-untyped]
-            from secretstorage.exceptions import (
+            import secretstorage  # type: ignore[import-not-found]
+            from jeepney import DBusErrorResponse  # type: ignore[import-not-found, import-untyped]
+            from secretstorage.exceptions import (  # type: ignore[import-not-found]
                 LockedException,
                 SecretServiceNotAvailableException,
                 SecretStorageException,
@@ -141,8 +141,8 @@ class LinuxStore:
     def _collection(self) -> Iterator[Any]:
         """The user's default keyring, unlocked. Never shows a window."""
         with self._connection() as connection:
-            import secretstorage
-            from secretstorage.util import DBusAddressWrapper
+            import secretstorage  # type: ignore[import-not-found]
+            from secretstorage.util import DBusAddressWrapper  # type: ignore[import-not-found]
 
             service = DBusAddressWrapper(
                 "/org/freedesktop/secrets", "org.freedesktop.Secret.Service", connection
@@ -195,9 +195,9 @@ def _attributes(key: str) -> dict[str, str]:
 
 def _provider(connection: Any) -> tuple[str, str]:
     """The program behind the service, and the name to show."""
-    from jeepney import DBusErrorResponse
-    from jeepney.bus_messages import message_bus  # type: ignore[import-untyped]
-    from jeepney.io.blocking import Proxy  # type: ignore[import-untyped]
+    from jeepney import DBusErrorResponse  # type: ignore[import-not-found, import-untyped]
+    from jeepney.bus_messages import message_bus  # type: ignore[import-not-found, import-untyped]
+    from jeepney.io.blocking import Proxy  # type: ignore[import-not-found, import-untyped]
 
     bus = Proxy(message_bus, connection)
     try:
