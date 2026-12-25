@@ -91,6 +91,25 @@ def test_upload_in_parts(client: TestClient) -> None:
     assert (document["path"], document["size_bytes"]) == ("Böx/big.txt", 1_000_000)
 
 
+def test_upload_as_a_form(client: TestClient) -> None:
+    batch = client.post(f"{BASE}/uploads", json={"project_id": PROJECT}).json()
+    place = f"{BASE}/uploads/{batch['source_id']}/{batch['batch_id']}"
+    # The same name twice, because the files came from two folders.
+    files = [("files", ("note.txt", b"First.")), ("files", ("note.txt", b"Second."))]
+    answer = client.post(f"{place}/files", files=files)
+    assert (answer.status_code, answer.json()) == (200, {"stored": 2}), answer.text
+    client.post(f"{place}/files", files=files[:1])  # sent again after a lost answer
+    client.post(f"{place}/finish")
+    wait_for(client, batch["source_id"], "ready", 2)
+    listed = client.get(f"{BASE}/documents").json()["items"]
+    assert {doc["path"]: doc["size_bytes"] for doc in listed} == {
+        "note.txt": 6,
+        "note (2).txt": 7,
+    }
+    broken = client.post(f"{place}/files", content=b"no form")
+    assert (broken.status_code, broken.json()["code"]) == (400, "sources.upload_not_readable")
+
+
 def test_errors_say_what_to_do(client: TestClient, folder: Path) -> None:
     missing = client.get(f"{BASE}/documents/01900000-0000-7000-8000-000000000001")
     assert missing.status_code == 404

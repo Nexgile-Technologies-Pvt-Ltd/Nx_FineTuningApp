@@ -23,6 +23,7 @@ from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.connect import KINDS
 from nx_engine.modules.sources.models import SourceRow, SyncEntryRow, SyncRow
+from nx_engine.modules.sources.multipart import read_files
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.service import SourcesService
 
@@ -130,6 +131,10 @@ class NewUpload(ContractModel):
 class UploadBatch(ContractModel):
     source_id: Id
     batch_id: Id
+
+
+class FilesStored(ContractModel):
+    stored: int
 
 
 # Sources
@@ -267,6 +272,42 @@ async def upload_file(
     await anyio.to_thread.run_sync(
         lambda: _service().upload(source_id, batch_id, path, stream, modified_at=modified_at)
     )
+
+
+@router.post(
+    "/uploads/{source_id}/{batch_id}/files",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "files": {
+                                "type": "array",
+                                "items": {"type": "string", "format": "binary"},
+                            }
+                        },
+                    }
+                }
+            },
+        }
+    },
+)
+async def upload_files(source_id: Id, batch_id: Id, request: Request) -> FilesStored:
+    """Send files as a form. This is how the window of the desktop app sends them."""
+    stream = _BodyStream(request.stream())
+    content_type = request.headers.get("content-type", "")
+
+    def store() -> int:
+        count = 0
+        for file in read_files(content_type, stream):
+            _service().upload(source_id, batch_id, file.name, file.stream)
+            count += 1
+        return count
+
+    return FilesStored(stored=await anyio.to_thread.run_sync(store))
 
 
 @router.post("/uploads/{source_id}/{batch_id}/finish", status_code=202)

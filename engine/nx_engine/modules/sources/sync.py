@@ -13,6 +13,7 @@ continues, because the files that were already saved are unchanged by then.
 from __future__ import annotations
 
 import errno
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -65,6 +66,9 @@ _NOT_DOCUMENTS = frozenset(
         ProblemCode.NOT_A_FILE,
     }
 )
+
+
+_SHOW_EVERY_SECONDS = 1.0
 
 
 class SyncState(StrEnum):
@@ -139,6 +143,7 @@ class Syncer:
         self._counts: Counter[str] = Counter()
         self._skipped: Counter[str] = Counter()
         self._changes: list[DocumentChange] = []
+        self._shown_at = 0.0
 
     def run(self, trigger: str = "manual") -> str:
         """Returns the ID of the report. A failure is in the report, not an exception."""
@@ -203,18 +208,18 @@ class Syncer:
                 self._save_problem(entry, key, match, entry.problem)
             else:
                 pending.append((entry, key, match))
-            self._progress(Progress(self._counts["found"], None))
+            self._show(Progress(self._counts["found"], None))
 
         gone = unseen if scan.full else {}
         movable = _by_digest([*unseen.values()] if scan.full else [])
         for done, (item, key, match) in enumerate(pending):
-            self._progress(Progress(done, len(pending)))
+            self._show(Progress(done, len(pending)))
             if self._should_stop():
                 return False
             moved = self._read(item, key, match, movable)
             if moved is not None:
                 gone.pop(moved, None)
-        self._progress(Progress(len(pending), len(pending)))
+        self._show(Progress(len(pending), len(pending)))
 
         if not scan.full:
             gone = {by_item[id_].id: by_item[id_] for id_ in removed if id_ in by_item}
@@ -511,8 +516,33 @@ class Syncer:
 
     # Report
 
+    def _show(self, progress: Progress) -> None:
+        self._progress(progress)
+        now = time.monotonic()
+        if now - self._shown_at < _SHOW_EVERY_SECONDS:
+            return
+        self._shown_at = now
+        with self._ports.session() as session:
+            session.get_one(SyncRow, self._sync_id).counts = {
+                **self._counts,
+                "skipped": self._skipped.total(),
+                "read": progress.done if progress.total is not None else 0,
+                "to_read": progress.total,
+            }
+
     def _start(self, trigger: str) -> None:
         with self._ports.session() as session:
+            # Only one sync of a source runs at a time, so an older one was cut off.
+            session.execute(
+                update(SyncRow)
+                .where(SyncRow.source_id == self._source.id, SyncRow.state == SyncState.RUNNING)
+                .values(
+                    state=SyncState.CANCELLED,
+                    finished_at=self._ports.now(),
+                    error="The app stopped while this sync ran.",
+                    error_next_step="Nothing is lost. The next sync goes on with the rest.",
+                )
+            )
             session.add(
                 SyncRow(
                     id=self._sync_id,

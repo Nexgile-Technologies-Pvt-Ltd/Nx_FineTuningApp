@@ -341,3 +341,39 @@ def test_progress_goes_up_to_the_total(folder: Folder) -> None:
     seen: list[tuple[int, int | None]] = []
     folder.sync(progress=lambda p: seen.append((p.done, p.total)))
     assert seen[-1] == (3, 3)
+
+
+def test_a_running_sync_shows_its_counts(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nx_engine.modules.sources.sync._SHOW_EVERY_SECONDS", 0.0)
+    for number in range(3):
+        folder.write(f"{number}.txt")
+    seen: list[dict[str, Any]] = []
+
+    def look() -> bool:
+        with folder.world.session() as session:
+            seen.append(session.scalars(select(SyncRow)).one().counts)
+        return False
+
+    folder.sync(should_stop=look)
+    assert (seen[-1]["found"], seen[-1]["read"], seen[-1]["to_read"]) == (3, 2, 3)
+
+
+def test_a_sync_that_was_cut_off_does_not_run_for_ever(folder: Folder) -> None:
+    with folder.world.session() as session:
+        session.add(
+            SyncRow(
+                id="cut-off",
+                source_id=folder.source.id,
+                project_id=folder.source.project_id,
+                trigger="manual",
+                state="running",
+                started_at=folder.world.ports.now(),
+                counts={},
+            )
+        )
+    folder.sync()
+    with folder.world.session() as session:
+        old = session.get_one(SyncRow, "cut-off")
+        assert old.state == "cancelled"
+        assert old.finished_at is not None
+        assert old.error is not None

@@ -428,6 +428,7 @@ class SourcesService:
         counted = _CountingReader(stream, self._limits.file_bytes)
         digest = self._ports.artifacts.put(cast(BinaryIO, counted), ARTIFACT_DOCUMENT)
         with self._ports.session() as session:
+            clean = _free_name(session, batch_id, clean, digest)
             session.merge(
                 UploadRow(
                     batch_id=batch_id,
@@ -699,6 +700,21 @@ def _check_page(name: str, number: int, count: int) -> None:
             f"{name} has {count} pages, so there is no page {number}.",
             f"Choose a page from 1 to {count}.",
         )
+
+
+def _free_name(session: Session, batch_id: str, path: str, digest: str) -> str:
+    """Two files of one batch can have the same name, because they came from different folders."""
+    stem, dot, ending = path.rpartition(".")
+    if not stem or "/" in ending:
+        stem, dot, ending = path, "", ""
+    name = path
+    number = 1
+    while True:
+        there = session.get(UploadRow, (batch_id, match_key(name)))
+        if there is None or there.digest == digest:
+            return name
+        number += 1
+        name = f"{stem} ({number}){dot}{ending}"
 
 
 def _clean_name(name: str) -> str:
