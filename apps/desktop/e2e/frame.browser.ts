@@ -19,7 +19,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
     await expectAccessible(page);
     await page.getByRole('combobox', { name: 'Search this project' }).fill('e');
-    await expect(page.getByRole('option').first()).toBeVisible();
+    await expect(page.getByRole('listbox').getByRole('option').first()).toBeVisible();
     await expectAccessible(page);
   });
 }

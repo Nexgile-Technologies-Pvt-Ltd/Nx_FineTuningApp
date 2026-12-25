@@ -124,6 +124,13 @@
   color: var(--nx-text);
 }
 
+.nx-icon-button[aria-disabled='true'] {
+  background: transparent;
+  color: var(--nx-text-2);
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .nx-spinner {
   flex: none;
   inline-size: 1em;

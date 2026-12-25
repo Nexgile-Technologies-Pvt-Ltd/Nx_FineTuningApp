@@ -1,6 +1,7 @@
 import { unwrap } from '@nexgile/api-client';
 import { engine } from '../../app/engine';
 import { defineFeature } from '../../app/feature';
+import { HomeScreen } from './HomeScreen';
 import { LineScreen } from './LineScreen';
 import { ProjectScreen } from './ProjectScreen';
 import { ProjectsScreen } from './ProjectsScreen';
@@ -9,10 +10,12 @@ import { linePath } from './words';
 export default defineFeature({
   module: 'projects',
   menu: [
+    { label: 'Home', icon: 'home', path: '/', group: 'home', order: 10 },
     { label: 'Model lines', icon: 'folder', path: '/projects', group: 'home', order: 20 },
     { label: 'All projects', icon: 'archive', path: '/projects/all', group: 'home', order: 30 },
   ],
   routes: [
+    { path: '/', title: 'Home', screen: HomeScreen },
     { path: '/projects', title: 'Model lines', screen: ProjectScreen },
     { path: '/projects/all', title: 'All projects', screen: ProjectsScreen },
     { path: '/projects/lines/:id', title: 'Model line', screen: LineScreen },

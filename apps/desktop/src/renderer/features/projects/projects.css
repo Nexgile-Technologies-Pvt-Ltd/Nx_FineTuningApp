@@ -324,3 +324,77 @@
 .nx-toolbar > .nx-field.projects-version {
   flex-basis: 22rem;
 }
+
+/* The home screen ---------------------------------------------------------------- */
+
+.projects-period {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nx-2);
+}
+
+.projects-period > h2 {
+  margin: 0;
+}
+
+.projects-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.projects-figures > li {
+  display: grid;
+}
+
+.projects-figure {
+  display: grid;
+  align-content: start;
+  gap: var(--nx-1);
+  padding: var(--nx-3) var(--nx-4);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius);
+  background: var(--nx-surface);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.projects-figure:hover {
+  border-color: var(--nx-accent);
+}
+
+.projects-figure > strong {
+  font-size: var(--nx-text-xxl);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.projects-open {
+  align-self: end;
+  color: var(--nx-link);
+  text-decoration: underline;
+}
+
+.projects-prices,
+.projects-missing {
+  display: grid;
+  gap: var(--nx-1);
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.projects-rate {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

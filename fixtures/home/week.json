@@ -1,0 +1,469 @@
+{
+ "about": "Made up. Not a result. The engine worked out the sums from invented requests.",
+ "value": {
+  "period": {
+   "kind": "week",
+   "first_day": "2026-11-30",
+   "last_day": "2026-12-06",
+   "start": "2026-11-29T23:00:00Z",
+   "end": "2026-12-06T23:00:00Z",
+   "time_zone": "Europe/Berlin",
+   "is_running": false,
+   "day_before": "2026-11-29",
+   "day_after": "2026-12-07"
+  },
+  "settings": {
+   "baseline": {
+    "model": "sample-large",
+    "path": "direct:sample-provider"
+   },
+   "currency": null,
+   "rates": []
+  },
+  "includes_tests": false,
+  "is_sample_data": true,
+  "no_traffic_because": null,
+  "total": {
+   "requests": 90,
+   "failed": 0,
+   "input_tokens": "2410000",
+   "cached_input_tokens": "0",
+   "output_tokens": "9000",
+   "gpu_seconds": "7200",
+   "paid": [
+    {
+     "amount_micros": "10000",
+     "currency": "EUR"
+    },
+    {
+     "amount_micros": "8045000",
+     "currency": "USD"
+    }
+   ],
+   "requests_without_price": 3,
+   "compared": 86,
+   "would_cost": {
+    "amount_micros": "9805000",
+    "currency": "USD"
+   },
+   "did_cost": {
+    "amount_micros": "8045000",
+    "currency": "USD"
+   },
+   "saving": {
+    "amount_micros": "1760000",
+    "currency": "USD"
+   }
+  },
+  "paid_in_one": null,
+  "tuned_requests": 80,
+  "routed_requests": 90,
+  "prices": [
+   {
+    "used_from": "2026-11-29T23:00:00Z",
+    "used_until": "2026-12-01T00:00:00Z",
+    "price_id": "01900000-0000-7000-8000-000000000601",
+    "input": {
+     "amount_micros": "5000000",
+     "currency": "USD"
+    },
+    "output": {
+     "amount_micros": "25000000",
+     "currency": "USD"
+    },
+    "starts_on": "2026-09-01",
+    "read_on": "2026-09-01",
+    "source_url": "https://example.com/made-up-prices",
+    "source_note": "Made-up sample price",
+    "needs_check": true,
+    "problem": ""
+   },
+   {
+    "used_from": "2026-12-01T00:00:00Z",
+    "used_until": "2026-12-06T23:00:00Z",
+    "price_id": "01900000-0000-7000-8000-000000000602",
+    "input": {
+     "amount_micros": "4000000",
+     "currency": "USD"
+    },
+    "output": {
+     "amount_micros": "20000000",
+     "currency": "USD"
+    },
+    "starts_on": "2026-12-01",
+    "read_on": "2026-12-01",
+    "source_url": "https://example.com/made-up-prices",
+    "source_note": "Made-up sample price",
+    "needs_check": false,
+    "problem": ""
+   }
+  ],
+  "rows": [
+   {
+    "id": "01900000-0000-7000-8000-000000000001||01900000-0000-7000-8000-000000190201|frontier|",
+    "kind": "frontier",
+    "model": "Sample: Frontier model",
+    "target_id": "01900000-0000-7000-8000-000000190201",
+    "project_id": "01900000-0000-7000-8000-000000000001",
+    "project": "Sample: Claims",
+    "line_id": null,
+    "line": null,
+    "sums": {
+     "requests": 7,
+     "failed": 0,
+     "input_tokens": "7000",
+     "cached_input_tokens": "0",
+     "output_tokens": "700",
+     "gpu_seconds": "0",
+     "paid": [
+      {
+       "amount_micros": "10000",
+       "currency": "EUR"
+      },
+      {
+       "amount_micros": "45000",
+       "currency": "USD"
+      }
+     ],
+     "requests_without_price": 0,
+     "compared": 6,
+     "would_cost": {
+      "amount_micros": "45000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "45000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "0",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000000001|01900000-0000-7000-8000-000000000011|01900000-0000-7000-8000-000000190101|tuned|",
+    "kind": "tuned",
+    "model": "Sample: Claims triage v1 on this computer",
+    "target_id": "01900000-0000-7000-8000-000000190101",
+    "project_id": "01900000-0000-7000-8000-000000000001",
+    "project": "Sample: Claims",
+    "line_id": "01900000-0000-7000-8000-000000000011",
+    "line": "Sample: Claims triage",
+    "sums": {
+     "requests": 80,
+     "failed": 0,
+     "input_tokens": "2400000",
+     "cached_input_tokens": "0",
+     "output_tokens": "8000",
+     "gpu_seconds": "0",
+     "paid": [],
+     "requests_without_price": 0,
+     "compared": 80,
+     "would_cost": {
+      "amount_micros": "9760000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "0",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "9760000",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "id": "|01900000-0000-7000-8000-000000000011|sample-gpu||True",
+    "kind": "gpu",
+    "model": "sample-gpu",
+    "target_id": "sample-gpu",
+    "project_id": null,
+    "project": null,
+    "line_id": "01900000-0000-7000-8000-000000000011",
+    "line": "Sample: Claims triage",
+    "sums": {
+     "requests": 0,
+     "failed": 0,
+     "input_tokens": "0",
+     "cached_input_tokens": "0",
+     "output_tokens": "0",
+     "gpu_seconds": "7200",
+     "paid": [
+      {
+       "amount_micros": "8000000",
+       "currency": "USD"
+      }
+     ],
+     "requests_without_price": 0,
+     "compared": 0,
+     "would_cost": {
+      "amount_micros": "0",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "8000000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "-8000000",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000000001||01900000-0000-7000-8000-000000190201|open|",
+    "kind": "open",
+    "model": "Sample: Frontier model",
+    "target_id": "01900000-0000-7000-8000-000000190201",
+    "project_id": "01900000-0000-7000-8000-000000000001",
+    "project": "Sample: Claims",
+    "line_id": null,
+    "line": null,
+    "sums": {
+     "requests": 3,
+     "failed": 0,
+     "input_tokens": "3000",
+     "cached_input_tokens": "0",
+     "output_tokens": "300",
+     "gpu_seconds": "0",
+     "paid": [],
+     "requests_without_price": 3,
+     "compared": 0,
+     "would_cost": null,
+     "did_cost": null,
+     "saving": null
+    }
+   }
+  ],
+  "steps": [
+   {
+    "first_day": "2026-11-30",
+    "last_day": "2026-11-30",
+    "start": "2026-11-29T23:00:00Z",
+    "end": "2026-11-30T23:00:00Z",
+    "sums": {
+     "requests": 6,
+     "failed": 0,
+     "input_tokens": "6000",
+     "cached_input_tokens": "0",
+     "output_tokens": "600",
+     "gpu_seconds": "0",
+     "paid": [
+      {
+       "amount_micros": "45000",
+       "currency": "USD"
+      }
+     ],
+     "requests_without_price": 0,
+     "compared": 6,
+     "would_cost": {
+      "amount_micros": "45000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "45000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "0",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "first_day": "2026-12-01",
+    "last_day": "2026-12-01",
+    "start": "2026-11-30T23:00:00Z",
+    "end": "2026-12-01T23:00:00Z",
+    "sums": {
+     "requests": 20,
+     "failed": 0,
+     "input_tokens": "600000",
+     "cached_input_tokens": "0",
+     "output_tokens": "2000",
+     "gpu_seconds": "0",
+     "paid": [],
+     "requests_without_price": 0,
+     "compared": 20,
+     "would_cost": {
+      "amount_micros": "2440000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "0",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "2440000",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "first_day": "2026-12-02",
+    "last_day": "2026-12-02",
+    "start": "2026-12-01T23:00:00Z",
+    "end": "2026-12-02T23:00:00Z",
+    "sums": {
+     "requests": 20,
+     "failed": 0,
+     "input_tokens": "600000",
+     "cached_input_tokens": "0",
+     "output_tokens": "2000",
+     "gpu_seconds": "7200",
+     "paid": [
+      {
+       "amount_micros": "8000000",
+       "currency": "USD"
+      }
+     ],
+     "requests_without_price": 0,
+     "compared": 20,
+     "would_cost": {
+      "amount_micros": "2440000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "8000000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "-5560000",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "first_day": "2026-12-03",
+    "last_day": "2026-12-03",
+    "start": "2026-12-02T23:00:00Z",
+    "end": "2026-12-03T23:00:00Z",
+    "sums": {
+     "requests": 20,
+     "failed": 0,
+     "input_tokens": "600000",
+     "cached_input_tokens": "0",
+     "output_tokens": "2000",
+     "gpu_seconds": "0",
+     "paid": [],
+     "requests_without_price": 0,
+     "compared": 20,
+     "would_cost": {
+      "amount_micros": "2440000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "0",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "2440000",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "first_day": "2026-12-04",
+    "last_day": "2026-12-04",
+    "start": "2026-12-03T23:00:00Z",
+    "end": "2026-12-04T23:00:00Z",
+    "sums": {
+     "requests": 24,
+     "failed": 0,
+     "input_tokens": "604000",
+     "cached_input_tokens": "0",
+     "output_tokens": "2400",
+     "gpu_seconds": "0",
+     "paid": [
+      {
+       "amount_micros": "10000",
+       "currency": "EUR"
+      }
+     ],
+     "requests_without_price": 3,
+     "compared": 20,
+     "would_cost": {
+      "amount_micros": "2440000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "0",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "2440000",
+      "currency": "USD"
+     }
+    }
+   },
+   {
+    "first_day": "2026-12-05",
+    "last_day": "2026-12-05",
+    "start": "2026-12-04T23:00:00Z",
+    "end": "2026-12-05T23:00:00Z",
+    "sums": {
+     "requests": 0,
+     "failed": 0,
+     "input_tokens": "0",
+     "cached_input_tokens": "0",
+     "output_tokens": "0",
+     "gpu_seconds": "0",
+     "paid": [],
+     "requests_without_price": 0,
+     "compared": 0,
+     "would_cost": null,
+     "did_cost": null,
+     "saving": null
+    }
+   },
+   {
+    "first_day": "2026-12-06",
+    "last_day": "2026-12-06",
+    "start": "2026-12-05T23:00:00Z",
+    "end": "2026-12-06T23:00:00Z",
+    "sums": {
+     "requests": 0,
+     "failed": 0,
+     "input_tokens": "0",
+     "cached_input_tokens": "0",
+     "output_tokens": "0",
+     "gpu_seconds": "0",
+     "paid": [],
+     "requests_without_price": 0,
+     "compared": 0,
+     "would_cost": null,
+     "did_cost": null,
+     "saving": null
+    }
+   }
+  ],
+  "notes": [
+   {
+    "code": "no_price",
+    "about": "cost",
+    "text": "3 requests are without a known price. Their cost is missing here.",
+    "next_step": "Add the price in the price book. The cost then appears by itself."
+   },
+   {
+    "code": "several_currencies",
+    "about": "cost",
+    "text": "The costs are in several currencies, and they are not added up.",
+    "next_step": "Set a rate and its date to see one sum."
+   },
+   {
+    "code": "check_price",
+    "about": "saving",
+    "text": "Nobody has compared the price of the baseline with its source for 90 days.",
+    "next_step": "Open the price book and check it."
+   },
+   {
+    "code": "other_currency",
+    "about": "saving",
+    "text": "1 request is paid in another currency than USD. It is not compared.",
+    "next_step": "Set a rate and its date, and the saving includes this cost."
+   }
+  ]
+ }
+}

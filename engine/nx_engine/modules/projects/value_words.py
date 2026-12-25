@@ -31,7 +31,8 @@ def _about_cost(value: Value) -> Iterator[ValueNote]:
         yield ValueNote(
             code="no_price",
             about="cost",
-            text=f"{_requests(count)} without a known price. Their cost is missing here.",
+            text=f"{_requests(count)} without a known price. "
+            f"{'Its' if count == 1 else 'Their'} cost is missing here.",
             next_step="Add the price in the price book. The cost then appears by itself.",
         )
     if count := total.left_out[LeftOut.NO_TOKENS]:
@@ -111,8 +112,8 @@ def _about_saving(value: Value) -> Iterator[ValueNote]:
             code="other_currency",
             about="saving",
             text=f"{_requests(count)} paid in another currency than {value.currency}. "
-            "They are not compared.",
-            next_step="Set a rate and its date to compare them.",
+            f"{'It is' if count == 1 else 'They are'} not compared.",
+            next_step="Set a rate and its date, and the saving includes this cost.",
         )
     for currency, picos in sorted(total.gpu_left_out.items()):
         yield ValueNote(

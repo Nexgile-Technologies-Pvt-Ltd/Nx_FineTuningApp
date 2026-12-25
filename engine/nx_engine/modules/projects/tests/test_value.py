@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import os
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -67,6 +70,7 @@ WEEK = Period.of(PeriodKind.WEEK, date(2026, 12, 2), BERLIN)
 NOW = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
 LARGE = ValueSettings(baseline=Baseline(model=SAMPLE_LARGE, path=SAMPLE_DIRECT))
 SAMPLE = FakeRouter().entries[0]
+SAMPLE_FILE = Path(__file__).parents[5] / "fixtures" / "home" / "week.json"
 
 
 def usd(amount: str) -> Money:
@@ -293,7 +297,7 @@ def test_requests_without_a_price_are_counted_and_never_free(world: World) -> No
     assert value.total.left_out == {LeftOut.NO_PRICE: 1}
     assert value.total.compared == 1
     note = next(note for note in notes_of(value) if note.code == "no_price")
-    assert note.text == "1 request is without a known price. Their cost is missing here."
+    assert note.text == "1 request is without a known price. Its cost is missing here."
 
 
 def test_a_request_without_tokens_is_no_saving(world: World) -> None:
@@ -495,6 +499,35 @@ def test_the_file_has_the_same_numbers_and_says_what_they_are(
         assert "20.00 USD for 1M output tokens, from 2026-12-01" in row["baseline_price"]
         assert row["rates"] == "1 EUR = 1.08 USD, read on 2026-12-01"
         assert row["test_requests"] == "left out"
+
+
+def test_the_sample_of_the_screen_is_what_the_engine_answers(
+    screen: TestClient, world: World
+) -> None:
+    """The tests of the screen use this file. `NX_WRITE_SAMPLES=1` writes it again."""
+    choose(screen)
+    for hour in range(8, 14):
+        world.request(f"2026-11-30T{hour:02}:00:00+01:00", usd("0.0075"), kind=ModelKind.FRONTIER)
+    for day in range(1, 5):
+        for minute in range(20):
+            world.request(f"2026-12-0{day}T09:{minute:02}:00+01:00", input_tokens=30_000)
+    world.request("2026-12-04T10:00:00+01:00", eur("0.01"), kind=ModelKind.FRONTIER)
+    for minute in range(3):
+        world.request(f"2026-12-04T11:{minute:02}:00+01:00", None, kind=ModelKind.OPEN)
+    world.gpu("2026-12-02T10:00:00+01:00", hours=2)
+    found = screen.get(f"{HOME}/value", params=WEEK_QUERY).json()
+    # 6 x 0.0075 at the old price, and 80 x 0.122 at the new one, against 2 GPU hours at 4.00
+    assert found["total"]["would_cost"]["amount_micros"] == str(45_000 + 80 * 122_000)
+    assert found["total"]["did_cost"]["amount_micros"] == str(45_000 + 8_000_000)
+    names = {CLAIMS_PROJECT_ID: "Sample: Claims", CLAIMS_LINE_ID: "Sample: Claims triage"}
+    for row in found["rows"]:
+        row["project"] = names.get(row["project_id"], row["project"])
+        row["line"] = names.get(row["line_id"], row["line"])
+    if os.environ.get("NX_WRITE_SAMPLES"):
+        about = "Made up. Not a result. The engine worked out the sums from invented requests."
+        text = json.dumps({"about": about, "value": found}, indent=1, ensure_ascii=False)
+        SAMPLE_FILE.write_text(text + "\n", encoding="utf-8", newline="\n")
+    assert json.loads(SAMPLE_FILE.read_text(encoding="utf-8"))["value"] == found
 
 
 def test_choosing_a_baseline_is_in_the_activity_log_once(screen: TestClient) -> None:
