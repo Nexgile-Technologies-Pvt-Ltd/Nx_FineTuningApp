@@ -1,0 +1,84 @@
+/* Only what the shared components do not cover. */
+.registry-directions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-4);
+}
+
+.registry-directions [aria-current] {
+  color: var(--nx-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+/* The picture of a trace: from the sources to the tests, in the reading direction. */
+.registry-flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.registry-flow > li {
+  display: flex;
+  align-items: center;
+  gap: var(--nx-2);
+}
+
+.registry-flow > li > div {
+  display: grid;
+  gap: var(--nx-2);
+}
+
+:dir(rtl) > .registry-flow .nx-icon {
+  transform: scaleX(-1);
+}
+
+.registry-flow-kind {
+  display: grid;
+  gap: var(--nx-2);
+}
+
+.registry-flow button,
+.registry-flow-root {
+  display: grid;
+  justify-items: start;
+  min-inline-size: 6.5rem;
+  max-inline-size: 14rem;
+  margin: 0;
+  padding: var(--nx-2) var(--nx-3);
+  border: 1px solid var(--nx-control-line);
+  border-radius: var(--nx-radius-s);
+  background: var(--nx-surface);
+  color: var(--nx-text);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.registry-flow button {
+  cursor: pointer;
+}
+
+.registry-flow button:hover {
+  background: var(--nx-hover);
+}
+
+.registry-flow button[aria-pressed='true'] {
+  border-color: var(--nx-accent);
+  box-shadow: inset 0 -3px 0 var(--nx-accent);
+}
+
+.registry-flow-root {
+  border-style: dashed;
+}
+
+.registry-passage {
+  margin: 0;
+  padding-inline-start: var(--nx-3);
+  border-inline-start: 2px solid var(--nx-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

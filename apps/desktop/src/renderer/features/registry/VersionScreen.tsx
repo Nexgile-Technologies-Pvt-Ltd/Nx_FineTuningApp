@@ -19,11 +19,12 @@ import {
   toProblem,
   useRequest,
 } from '@nexgile/ui';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { ReasonDialog } from './ReasonDialog';
+import { tracePath } from './TraceScreen';
 import {
   againstWords,
   Digest,
@@ -110,6 +111,7 @@ function Version({ loaded }: { loaded: VersionDetail }) {
         trail={<Link to="/registry">Model versions</Link>}
         actions={
           <>
+            <Link to={tracePath('version', version.id, 'backward')}>Trace to its sources</Link>
             <Button busy={checking} onClick={checkFiles}>
               Check the files
             </Button>
@@ -295,9 +297,16 @@ function MadeOf({ version }: { version: VersionDetail }) {
             value:
               version.datasets.length === 0
                 ? 'The import does not say what it was trained on.'
-                : version.datasets
-                    .map((it) => it.name ?? `${it.dataset_version_id} (not found any more)`)
-                    .join('; '),
+                : version.datasets.map((it, index) => (
+                    <Fragment key={it.dataset_version_id}>
+                      {index > 0 && '; '}
+                      {it.name ? (
+                        <Link to={`/datasets/versions/${it.dataset_version_id}`}>{it.name}</Link>
+                      ) : (
+                        `${it.dataset_version_id} (not found any more)`
+                      )}
+                    </Fragment>
+                  )),
           },
           {
             label: 'Teachers',

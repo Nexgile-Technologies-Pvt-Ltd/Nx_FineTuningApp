@@ -318,7 +318,7 @@ def test_the_check_reports_a_dataset_that_is_gone(world: World) -> None:
     data = dataset(world, "Claims", [[passage("policy", 1)]])
     version(world, "run-1", data)
     del world.datasets.versions[data.dataset_version_id]
-    assert "A dataset behind v1 cannot be found." in [
+    assert "A dataset behind Sample: Claims triage, v1 cannot be found." in [
         gap.reason for gap in world.service.check_links().errors
     ]
 
@@ -327,7 +327,7 @@ def test_the_check_reports_a_dataset_with_other_content(world: World) -> None:
     data = dataset(world, "Claims", [[passage("policy", 1)]])
     version(world, "run-1", replace(data, digest=sample_digest("something else")))
     [gap] = world.service.check_links().errors
-    assert "is not the content that v1 was trained on" in gap.reason
+    assert "is not the content that Sample: Claims triage, v1 was trained on" in gap.reason
 
 
 def test_the_check_reports_when_both_directions_disagree(world: World) -> None:

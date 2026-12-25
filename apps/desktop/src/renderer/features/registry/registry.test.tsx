@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
 import { KeysScreen } from './KeysScreen';
+import { TraceScreen } from './TraceScreen';
 import { VersionScreen } from './VersionScreen';
 import { VersionsScreen } from './VersionsScreen';
 
@@ -93,13 +94,14 @@ function playEngine(answers: Record<string, Answer | (() => Answer)>) {
   return request;
 }
 
-function show(what: 'list' | 'keys' | 'version') {
+function show(what: 'list' | 'keys' | 'version' | 'trace', address = '') {
   const params = { id: ID };
-  const query = new URLSearchParams();
+  const query = new URLSearchParams(address);
   render(
     <MemoryRouter>
       {what === 'list' && <VersionsScreen />}
       {what === 'keys' && <KeysScreen />}
+      {what === 'trace' && <TraceScreen params={{}} query={query} />}
       {what === 'version' && <VersionScreen params={params} query={query} />}
     </MemoryRouter>,
   );
@@ -163,7 +165,8 @@ it('shows what a version is made of, and a dataset that is gone', async () => {
   playEngine({ [`GET /versions/${ID}`]: [200, detail] });
   show('version');
   await screen.findByRole('heading', { name: 'Claims triage, v3' });
-  expect(screen.getByText(/Claims, version 2; d2 \(not found any more\)/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Claims, version 2' })).toBeTruthy();
+  expect(screen.getByText(/d2 \(not found any more\)/)).toBeTruthy();
   expect(screen.getByText('Fine-tuning with QLoRA')).toBeTruthy();
   expect(screen.getByText('It was never tested.')).toBeTruthy();
   expect(screen.getByText('Signed by this workspace')).toBeTruthy();
@@ -312,4 +315,82 @@ it('says that the key is missing after a move to a new computer', async () => {
   show('keys');
   await screen.findByText('The signing key is not on this computer');
   expect(screen.queryByRole('button', { name: 'Confirm key' })).toBeNull();
+});
+
+const node = (kind: string, id: string, more: object = {}) => ({
+  kind,
+  id,
+  label: id,
+  digest: null,
+  object_version: null,
+  deleted: false,
+  screen_path: null,
+  rows: null,
+  ...more,
+});
+
+const trace: Schemas['TraceView'] = {
+  root: node('version', ID, { label: 'v3' }) as Schemas['NodeView'],
+  direction: 'backward',
+  is_complete: true,
+  groups: [
+    { kind: 'row', count: 1_000_000 },
+    { kind: 'chunk', count: 20_000 },
+    { kind: 'document', count: 1 },
+  ],
+  nodes: [],
+  edges: [],
+  gaps: [],
+  next_cursor: null,
+};
+
+it('shows a trace as groups first, then the list of the chosen group', async () => {
+  const request = playEngine({ 'GET /trace': [200, trace] });
+  show('trace', `kind=version&id=${ID}&direction=backward`);
+  await screen.findByRole('heading', { name: 'Trace of v3' });
+  expect(screen.getByRole('button', { name: /1,000,000\s*Rows/ })).toBeTruthy();
+  // It opens with the documents, and asks only for them.
+  await screen.findByRole('heading', { name: 'Documents' });
+  fireEvent.click(screen.getByRole('button', { name: /20,000\s*Passages/ }));
+  await screen.findByRole('heading', { name: 'Passages' });
+  await vi.waitFor(() =>
+    expect(request.mock.calls.at(-1)?.[0].path).toMatch(/only=chunk.*limit=|limit=.*only=chunk/),
+  );
+});
+
+it('says what is missing when a link is broken, and where a trace ends for a good reason', async () => {
+  const gaps = [
+    { kind: 'dataset_version', id: 'd', reason: 'A dataset cannot be found.', is_error: true },
+    { kind: 'dataset_version', id: 'e', reason: 'Imported without sources.', is_error: false },
+  ] as const;
+  playEngine({ 'GET /trace': [200, { ...trace, is_complete: false, gaps }] });
+  show('trace', `kind=version&id=${ID}`);
+  await screen.findByText('This trace is not complete');
+  expect(screen.getByText('A dataset cannot be found.')).toBeTruthy();
+  expect(screen.getByText('Where the trace ends')).toBeTruthy();
+});
+
+it('says so when a document went into nothing', async () => {
+  const empty = { ...trace, root: node('document', 'd1'), direction: 'forward', groups: [] };
+  playEngine({ 'GET /trace': [200, empty] });
+  show('trace', 'kind=document&id=d1&direction=forward');
+  await screen.findByText('It went into nothing');
+});
+
+it('says so when the text of a passage is gone, and keeps the way on', async () => {
+  const chunk = node('chunk', 'c1', { label: 'Guide.pdf, page 2' });
+  const gone = {
+    code: 'curation.chunk_not_found',
+    detail: 'There is no chunk with the ID c1.',
+    next_step: 'List the chunks.',
+  };
+  playEngine({
+    'GET /trace/passages/c1': [404, gone],
+    'GET /trace': [200, { ...trace, groups: [{ kind: 'chunk', count: 1 }], nodes: [chunk] }],
+  });
+  show('trace', `kind=version&id=${ID}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Read the passage' }));
+  await screen.findByText('The text of this passage is no longer in the app');
+  expect(screen.getByText(/It was Guide.pdf, page 2/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'What this passage went into' })).toBeTruthy();
 });

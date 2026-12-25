@@ -176,6 +176,7 @@ class RegistryService:
             read_session=read_session,
             datasets=datasets,
             sources=sources,
+            projects=projects,
             clock=clock,
         )
         self.signer = Signer(

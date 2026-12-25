@@ -25,6 +25,7 @@ from nx_engine.contracts.datasets import (
     VersionNotFoundError,
     VersionState,
 )
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import (
     MAX_LIMIT,
     Direction,
@@ -56,7 +57,7 @@ from nx_engine.modules.registry.models import (
     ScoreRow,
     VersionRow,
 )
-from nx_engine.modules.registry.ports import Clock, OpenSession
+from nx_engine.modules.registry.ports import Clock, OpenSession, line_names
 
 _log = logging.getLogger(__name__)
 
@@ -149,12 +150,14 @@ class Lineage:
         read_session: OpenSession,
         datasets: Datasets,
         sources: Sources,
+        projects: Projects,
         clock: Clock = utc_now,
     ) -> None:
         self._session = session
         self._read = read_session
         self._datasets = datasets
         self._sources = sources
+        self._projects = projects
         self._clock = clock
 
     # The links of a dataset
@@ -244,8 +247,7 @@ class Lineage:
         if direction is Direction.BACKWARD:
             gaps += self.ensure(self._datasets_behind(root))
         with self._read() as session:
-            walk = _Walk(session, root, direction, self._drafts(root, direction))
-            walk.run()
+            walk = self._walk(session, root, direction)
             sections = [*walk.small_sections(), *self._big_sections(walk)]
             nodes, next_cursor = _page(sections, only, cursor, limit)
             edges = _edges(session, walk, nodes)
@@ -272,8 +274,7 @@ class Lineage:
     def _batches(self, first: Trace) -> Iterator[Sequence[TraceNode]]:
         root, direction = first.root, first.direction
         with self._read() as session:
-            walk = _Walk(session, root, direction, self._drafts(root, direction))
-            walk.run()
+            walk = self._walk(session, root, direction)
             for section in [*walk.small_sections(), *self._big_sections(walk)]:
                 if section.kind is NodeKind.ROW:
                     yield from itertools.batched(self._all_rows(walk, walk.row_counts()), _BATCH)
@@ -283,10 +284,18 @@ class Lineage:
                     gone = self._deleted_documents(nodes)
                     yield [_mark(node, gone) for node in nodes]
 
+    def _walk(self, session: Session, root: TraceNode, direction: Direction) -> _Walk:
+        walk = _Walk(
+            session, root, direction, self._drafts(root, direction), line_names(self._projects)
+        )
+        walk.run()
+        return walk
+
     def _find_root(self, id: str, kind: NodeKind | None) -> TraceNode:
+        name_of = line_names(self._projects)
         with self._read() as session:
             for wanted in NodeKind if kind is None else (kind,):
-                found = _stored_node(session, wanted, id)
+                found = _stored_node(session, wanted, id, name_of)
                 if found is not None:
                     return found
         if kind in (None, NodeKind.DATASET_VERSION):
@@ -388,25 +397,24 @@ class Lineage:
         with self._read() as session:
             links = session.execute(
                 select(
-                    VersionRow.id,
-                    VersionRow.number,
+                    DatasetLinkRow.version_id,
                     DatasetLinkRow.dataset_version_id,
                     DatasetLinkRow.digest,
-                ).join(DatasetLinkRow, DatasetLinkRow.version_id == VersionRow.id)
-            ).all()
-            versions = session.scalar(select(func.count(VersionRow.id))) or 0
-            ids = set(session.scalars(select(VersionRow.id)))
-            parents = session.execute(
-                select(VersionRow.id, VersionRow.number, VersionRow.parent_version_id).where(
-                    VersionRow.parent_version_id.is_not(None)
                 )
             ).all()
-        for id, number, parent in parents:
-            if parent not in ids:
-                gaps.append(_gap(NodeKind.VERSION, id, f"The version that v{number} was made from"))
+            name_of = line_names(self._projects)
+            rows = session.scalars(select(VersionRow)).all()
+            names = {row.id: _version_name(row, name_of) for row in rows}
+            parents = {row.id: row.parent_version_id for row in rows if row.parent_version_id}
+        for id, parent in parents.items():
+            if parent not in names:
+                what = f"The version that {names[id]} was made from"
+                gaps.append(_gap(NodeKind.VERSION, id, what))
         gaps += self.ensure(link.dataset_version_id for link in links)
         for link in links:
-            gaps += self._check_dataset(link.number, link.dataset_version_id, link.digest)
+            gaps += self._check_dataset(
+                names[link.version_id], link.dataset_version_id, link.digest
+            )
         compared, wrong = self._compare_directions()
         gaps += wrong
         with self._read() as session:
@@ -414,7 +422,7 @@ class Lineage:
             gaps += [gap for dataset in datasets if (gap := _unsourced(dataset)) is not None]
         report = LinkReport(
             checked_at=self._clock(),
-            versions=versions,
+            versions=len(names),
             datasets=len(datasets),
             documents=compared,
             gaps=tuple(dict.fromkeys(gaps)),
@@ -444,13 +452,11 @@ class Lineage:
                 gaps=tuple(TraceGap(**{**gap, "kind": NodeKind(gap["kind"])}) for gap in row.gaps),
             )
 
-    def _check_dataset(self, number: int, dataset_version_id: str, digest: str) -> list[TraceGap]:
+    def _check_dataset(self, name: str, dataset_version_id: str, digest: str) -> list[TraceGap]:
         try:
             found = self._datasets.get_version(dataset_version_id)
         except VersionNotFoundError:
-            return [
-                _gap(NodeKind.DATASET_VERSION, dataset_version_id, f"A dataset behind v{number}")
-            ]
+            return [_gap(NodeKind.DATASET_VERSION, dataset_version_id, f"A dataset behind {name}")]
         except (DatasetsError, NotAvailableError) as error:
             return [_dataset_gap(dataset_version_id, error.detail)]
         if found.digest is not None and found.digest.removeprefix("sha256:") != digest:
@@ -458,7 +464,7 @@ class Lineage:
                 _dataset_gap(
                     dataset_version_id,
                     f"{found.dataset_name}, version {found.number}, is not the content that "
-                    f"v{number} was trained on.",
+                    f"{name} was trained on.",
                 )
             ]
         return []
@@ -515,6 +521,7 @@ class _Walk:
         root: TraceNode,
         direction: Direction,
         drafts: dict[str, tuple[TraceNode, int]],
+        name_of: Callable[[str], str],
     ) -> None:
         self.session = session
         self.root = root
@@ -525,6 +532,7 @@ class _Walk:
         self.gaps: list[TraceGap] = []
         self.rows_in: dict[str, str] = {}
         self._drafts = drafts
+        self._name_of = name_of
         if root.kind is NodeKind.DATASET_VERSION:
             self.datasets[root.id] = root
 
@@ -605,9 +613,13 @@ class _Walk:
             self.datasets[id] = self._add(node)
         return self.datasets[id]
 
+    def _version(self, row: VersionRow) -> TraceNode:
+        return _version_node(row, _version_name(row, self._name_of))
+
     def _add_version(self, row: VersionRow, *, with_origin: bool) -> None:
         """A version and its run. Backwards also everything that went into the run."""
-        version, run = _version_node(row), _run_node(row)
+        name = _version_name(row, self._name_of)
+        version, run = _version_node(row, name), _run_node(row, name)
         if with_origin or not self._is_root(version):
             run = self._add(run)
             if not (with_origin and self._is_root(run)):
@@ -621,9 +633,9 @@ class _Walk:
         )
         if row.parent_version_id is not None and parent is None:
             self.gaps.append(
-                _gap(NodeKind.VERSION, row.id, f"The version that v{row.number} was made from")
+                _gap(NodeKind.VERSION, row.id, f"The version that {name} was made from")
             )
-        sources = [base, *teachers, *([] if parent is None else [_version_node(parent)])]
+        sources = [base, *teachers, *([] if parent is None else [self._version(parent)])]
         if with_origin:
             for link in row.datasets:
                 self._add_edge(self._add_dataset(link.dataset_version_id), run)
@@ -635,7 +647,7 @@ class _Walk:
                     TraceGap(
                         kind=NodeKind.VERSION,
                         id=row.id,
-                        reason=f"v{row.number} was imported without a word about its data.",
+                        reason=f"{name} was imported without a word about its data.",
                         is_error=False,
                     )
                 )
@@ -658,7 +670,7 @@ class _Walk:
         )
         for evaluation_id, test_set_version_id, row in found:
             evaluation = self._add(_evaluation_node(evaluation_id))
-            self._add_edge(evaluation, _version_node(row))
+            self._add_edge(evaluation, self._version(row))
             if with_test_sets:
                 self._add_edge(self._add(_test_set_node(test_set_version_id)), evaluation)
 
@@ -857,14 +869,16 @@ def _all(session: Session, query: Select[VersionRow]) -> list[VersionRow]:
 # Nodes
 
 
-def _stored_node(session: Session, kind: NodeKind, id: str) -> TraceNode | None:
+def _stored_node(
+    session: Session, kind: NodeKind, id: str, name_of: Callable[[str], str]
+) -> TraceNode | None:
     v = VersionRow
     if kind is NodeKind.VERSION:
         row = session.get(v, id)
-        return None if row is None else _version_node(row)
+        return None if row is None else _version_node(row, _version_name(row, name_of))
     if kind is NodeKind.RUN:
         row = session.scalar(select(v).where(v.run_id == id))
-        return None if row is None else _run_node(row)
+        return None if row is None else _run_node(row, _version_name(row, name_of))
     if kind is NodeKind.BASE_MODEL:
         row = session.scalar(select(v).where(v.base_model_id == id).limit(1))
         return None if row is None else _base_node(row)
@@ -914,18 +928,22 @@ def _test_set_node(id: str) -> TraceNode:
     return TraceNode(kind=NodeKind.TEST_SET_VERSION, id=id, label="Test set version")
 
 
-def _version_node(row: VersionRow) -> TraceNode:
+def _version_name(row: VersionRow, name_of: Callable[[str], str]) -> str:
+    return f"{name_of(row.line_id)}, v{row.number}"
+
+
+def _version_node(row: VersionRow, name: str) -> TraceNode:
     return TraceNode(
         kind=NodeKind.VERSION,
         id=row.id,
-        label=f"v{row.number}",
+        label=name,
         screen_path=f"/registry/versions/{row.id}",
     )
 
 
-def _run_node(row: VersionRow) -> TraceNode:
+def _run_node(row: VersionRow, name: str) -> TraceNode:
     what = "Import" if row.origin == VersionOrigin.IMPORT else "Training run"
-    return TraceNode(kind=NodeKind.RUN, id=row.run_id, label=f"{what} of v{row.number}")
+    return TraceNode(kind=NodeKind.RUN, id=row.run_id, label=f"{what} of {name}")
 
 
 def _base_node(row: VersionRow) -> TraceNode:

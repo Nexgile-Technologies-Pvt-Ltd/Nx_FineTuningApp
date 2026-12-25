@@ -244,7 +244,7 @@ TRACE = "/api/v1/registry/trace"
 def test_from_a_version_to_the_text_of_one_passage(client: TestClient, version: Version) -> None:
     query = {"id": version.id, "direction": "backward", "only": "document", "limit": "5"}
     trace = client.get(TRACE, params=query).json()
-    assert trace["root"]["label"] == "v1"
+    assert trace["root"]["label"] == "Sample: Claims triage, v1"
     assert {"kind": "document", "count": 12} in trace["groups"]
     assert (len(trace["nodes"]), trace["next_cursor"]) == (5, "5")
     assert trace["nodes"][0]["rows"] == 10
@@ -289,5 +289,8 @@ def test_the_check_of_the_links_is_kept(client: TestClient, version: Version) ->
     assert client.get("/api/v1/registry/links").json() is None
     report = client.post("/api/v1/registry/links/check").json()
     # The sample version names another digest than the sample dataset has.
-    assert "is not the content that v1 was trained on" in report["gaps"][0]["reason"]
+    assert (
+        "is not the content that Sample: Claims triage, v1 was trained on"
+        in report["gaps"][0]["reason"]
+    )
     assert client.get("/api/v1/registry/links").json() == report

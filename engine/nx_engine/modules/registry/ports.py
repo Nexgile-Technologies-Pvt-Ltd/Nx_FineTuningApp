@@ -14,6 +14,9 @@ from typing import Any, BinaryIO, Protocol, cast
 
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.projects import Projects, ProjectsError
+from nx_engine.core.errors import NotAvailableError
+
 type OpenSession = Callable[[], AbstractContextManager[Session]]
 """``core.db.session`` to change something, or ``core.db.read_session`` to look at it.
 Never open one inside another: SQLite has one writer at a time."""
@@ -60,3 +63,18 @@ def later[C](find: Callable[[], C]) -> C:
     """Looks another module up at each call. Modules that need each other can then start in
     any order, and a module that is missing gives its error only when it is needed."""
     return cast(C, _Later(find))
+
+
+def line_names(projects: Projects) -> Callable[[str], str]:
+    """Asks for each name once. A line that is gone keeps its versions, shown by its ID."""
+    known: dict[str, str] = {}
+
+    def name_of(line_id: str) -> str:
+        if line_id not in known:
+            try:
+                known[line_id] = projects.get_line(line_id).name
+            except (ProjectsError, NotAvailableError):
+                known[line_id] = line_id
+        return known[line_id]
+
+    return name_of

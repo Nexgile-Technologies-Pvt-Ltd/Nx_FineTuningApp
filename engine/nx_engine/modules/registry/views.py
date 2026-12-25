@@ -11,7 +11,7 @@ from typing import Literal
 
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets, DatasetsError
-from nx_engine.contracts.projects import Projects, ProjectsError
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import (
     TAKES_TRAFFIC,
     DatasetRole,
@@ -37,6 +37,8 @@ from nx_engine.contracts.security import Security
 from nx_engine.core import registry as modules
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import BigInt, ContractModel, UtcDatetime
+from nx_engine.modules.registry import ports
+from nx_engine.modules.registry.ports import later
 from nx_engine.modules.registry.service import RegistryService
 from nx_engine.modules.registry.signing import Key, KeyState
 
@@ -172,18 +174,7 @@ class KeyView(ContractModel):
 
 
 def line_names() -> Callable[[str], str]:
-    """Asks for each name once. A line that is gone keeps its versions, shown by its ID."""
-    known: dict[str, str] = {}
-
-    def name_of(line_id: str) -> str:
-        if line_id not in known:
-            try:
-                known[line_id] = modules.get(Projects).get_line(line_id).name
-            except (ProjectsError, NotAvailableError):
-                known[line_id] = line_id
-        return known[line_id]
-
-    return name_of
+    return ports.line_names(later(lambda: modules.get(Projects)))
 
 
 def dataset_name(dataset_version_id: str) -> str | None:
