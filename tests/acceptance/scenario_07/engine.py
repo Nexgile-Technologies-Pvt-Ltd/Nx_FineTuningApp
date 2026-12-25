@@ -64,7 +64,7 @@ class Computer(live.QuickCompute):  # type: ignore[misc, name-defined]
         self.has_gpu = True
 
     def probe(self, *, refresh: bool = False) -> ProbeReport:
-        found = super().probe(refresh=refresh)
+        found: ProbeReport = super().probe(refresh=refresh)
         if self.has_gpu:
             return found
         return replace(found, machine=replace(found.machine, gpus=()), chosen_gpu_id=None)
