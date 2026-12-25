@@ -74,6 +74,25 @@ def test_a_renewed_certificate_is_used_without_a_restart(
         assert client.get("/").text == "hello"  # The open connection goes on.
 
 
+def test_nobody_is_refused_while_the_certificate_changes(
+    certificate: OwnCertificate, port: int, tmp_path: Path
+) -> None:
+    done = threading.Event()
+
+    def renew() -> None:
+        while not done.is_set():
+            write_certificate(tmp_path / "tls")
+            certificate.look_again()
+
+    thread = threading.Thread(target=renew)
+    thread.start()
+    try:
+        assert len({shown(port) for _ in range(300)}) > 1
+    finally:
+        done.set()
+        thread.join()
+
+
 def test_without_encryption_nobody_gets_an_answer(port: int) -> None:
     with pytest.raises(httpx.TransportError):
         httpx.get(f"http://127.0.0.1:{port}/", trust_env=False)

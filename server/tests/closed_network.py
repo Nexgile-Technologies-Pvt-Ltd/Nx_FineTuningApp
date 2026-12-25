@@ -133,6 +133,8 @@ def up(folder: Path, shared: Path) -> dict[str, str]:
 
 
 def _desk(folder: Path, shared: Path, inside: tuple[str, ...]) -> dict[str, str]:
+    if sys.platform != "linux":
+        raise Failed("The cluster of this test needs Linux.")
     programs = {name: shutil.which(name) for name in ("helm", "kubectl")}
     if missing := [name for name, place in programs.items() if place is None]:
         raise Failed(f"{' and '.join(missing)} is not installed.")

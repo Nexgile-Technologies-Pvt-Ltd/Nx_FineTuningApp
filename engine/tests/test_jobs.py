@@ -381,7 +381,8 @@ def test_a_job_acts_in_the_name_of_whoever_started_it(running: ModuleType) -> No
         with running.acting("dana"):
             job_id = jobs.submit("test.who", {"start_another": True}, project_id=PROJECT)
         first = jobs.wait(job_id)
-        assert projects == {("dana", PROJECT)}, "and reaches no other project"
+        # Modules start work of their own, in the name of nobody.
+        assert {it for it in projects if it[0]} == {("dana", PROJECT)}, "and reaches no other"
         assert first.result[:2] == ["dana", "dana"]
         # What a job starts belongs to the same person.
         assert jobs.wait(first.result[2]).result == ["dana", "dana"]

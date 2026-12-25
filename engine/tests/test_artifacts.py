@@ -415,6 +415,30 @@ def test_each_project_has_files_and_a_key_of_its_own(separate: Store) -> None:
         artifacts.delete(digest, project_id=ONE)
 
 
+def test_no_question_about_one_file_reads_them_all(separate: Store, workspace: db.Database) -> None:
+    """With 50,000 documents (NFR-8) that took up to 0.7 s, several times for each document that came in."""
+    if workspace.engine.dialect.name != "sqlite":
+        pytest.skip("not run: a small table is always read as a whole in PostgreSQL")
+    asked: list[tuple[str, Any]] = []
+    sa.event.listen(
+        workspace.engine, "before_cursor_execute", lambda *given: asked.append((given[2], given[3]))
+    )
+    for project_id in (ONE, None):
+        digest = put_for(project_id, b"a made-up claim")
+        artifacts.use(digest, "sources.document", "1", label="Handbook.pdf", project_id=project_id)
+        assert read(digest)
+        assert artifacts.users(digest)
+        artifacts.release("sources.document", "1")
+        artifacts.delete(digest)
+    # The tidying up in the background is about all files, so it may read them all.
+    looked = [(q, given) for q, given in asked if "core_file" in q and "digest = ?" in q]
+    assert len(looked) > 5
+    with workspace.engine.connect() as connection:
+        for question, given in looked:
+            plan = connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {question}", given)
+            assert not [step for *_, step in plan if step.startswith("SCAN")], question
+
+
 def test_a_project_that_uses_the_file_of_another_one_gets_a_copy(separate: Store) -> None:
     digest = put_for(ONE, b"the same document in two projects")
     artifacts.use(digest, "sources.document", "1", label="In one", project_id=ONE)

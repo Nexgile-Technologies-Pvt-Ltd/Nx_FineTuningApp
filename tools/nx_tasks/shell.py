@@ -110,7 +110,7 @@ def stop(process: subprocess.Popen[str], *, grace: float = 5) -> None:
     try:
         process.wait(grace)
     except subprocess.TimeoutExpired:
-        if WINDOWS:
+        if sys.platform == "win32":
             process.kill()
         else:
             _signal_group(process, signal.SIGKILL)
@@ -118,8 +118,9 @@ def stop(process: subprocess.Popen[str], *, grace: float = 5) -> None:
 
 
 def _signal_group(process: subprocess.Popen[str], number: int) -> None:
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, number)
+    if sys.platform != "win32":  # it has no such groups
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, number)
 
 
 def python_module(module: str, *args: str) -> list[str]:

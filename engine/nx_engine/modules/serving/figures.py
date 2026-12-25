@@ -33,6 +33,7 @@ from nx_engine.contracts.serving import (
 from nx_engine.core.ids import new_id
 from nx_engine.modules.serving.conversion import Sessions
 from nx_engine.modules.serving.models import GpuUseRow, RequestRow, ServedRow
+from nx_engine.modules.serving.old import delete_old
 
 log = logging.getLogger(__name__)
 
@@ -215,21 +216,33 @@ class Figures:
             row.percent_sum += percent
 
     def forget_before(self, moment: datetime) -> None:
-        with self._session() as session:
-            for version_id in session.scalars(sa.select(ServedRow.version_id).distinct()).all():
-                old = sa.delete(RequestRow).where(RequestRow.version_id == version_id)
-                session.execute(old.where(RequestRow.at < moment))
-            session.execute(sa.delete(GpuUseRow).where(GpuUseRow.minute < moment))
-            # A server can run for longer than that, so its row stays while it has requests.
-            has_requests = sa.exists().where(RequestRow.version_id == ServedRow.version_id)
-            running = {version_id for version_id, _ in self._busy()} | set(self._elsewhere())
-            session.execute(
-                sa.delete(ServedRow).where(
-                    ServedRow.started_at < moment,
-                    ~has_requests,
-                    ServedRow.version_id.not_in(running),
+        with self._read_session() as session:
+            versions = {
+                version_id
+                for table in (ServedRow, GpuUseRow)
+                for version_id in session.scalars(sa.select(table.version_id).distinct())
+            }
+        # A server can run for longer than that, so its row stays while it has requests.
+        has_requests = sa.exists().where(RequestRow.version_id == ServedRow.version_id)
+        running = {version_id for version_id, _ in self._busy()} | set(self._elsewhere())
+        for version_id in versions:
+            old = [
+                sa.delete(RequestRow).where(
+                    RequestRow.version_id == version_id, RequestRow.at < moment
+                ),
+                sa.delete(GpuUseRow).where(
+                    GpuUseRow.version_id == version_id, GpuUseRow.minute < moment
+                ),
+            ]
+            if version_id not in running:
+                old.append(
+                    sa.delete(ServedRow).where(
+                        ServedRow.version_id == version_id,
+                        ServedRow.started_at < moment,
+                        ~has_requests,
+                    )
                 )
-            )
+            delete_old(self._session, old)
 
     # --- what comes out ---
 

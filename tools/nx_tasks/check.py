@@ -46,14 +46,30 @@ class Step:
     """For tests: run what failed a second time, to find tests that fail at random."""
 
 
-def check(*, everything: bool, base: str | None, fix: bool, on_github: bool = False) -> int:
-    """Run lint, types, architecture rules and tests on what changed."""
+def check(
+    *,
+    everything: bool,
+    base: str | None,
+    fix: bool,
+    on_github: bool = False,
+    part: str | None = None,
+) -> int:
+    """Run lint, types, architecture rules and tests on what changed.
+
+    With `part`, several computers share the Python tests, and the first one does all the rest.
+    """
     scope = _scope(everything, base)
     if not scope.empty:
         ensure_installed()
+    if part and not part.startswith("1/"):
+        tests = _test_paths(scope)
+        return _run_steps(
+            [_python_tests(tests, slow=scope.slow, part=part)] if tests else [],
+            on_github=on_github,
+        )
     if fix:
         _fix()
-    steps = _python_steps(scope) + _web_steps(scope)
+    steps = _python_steps(scope, part) + _web_steps(scope)
     steps.append(Step("architecture rules", architecture.check))
     if scope.packages_changed:
         steps.append(Step("licences", licences.check))
@@ -92,7 +108,7 @@ def _fix() -> None:
     run([*pnpm(), "exec", "biome", "check", "--write", "."])
 
 
-def _python_steps(scope: Scope) -> list[Step]:
+def _python_steps(scope: Scope, part: str | None = None) -> list[Step]:
     if not scope.python:
         return []
     code = _python_paths(scope)
@@ -106,7 +122,7 @@ def _python_steps(scope: Scope) -> list[Step]:
         *_python_types(code),
     ]
     if tests:
-        steps.append(_python_tests(tests, slow=scope.slow))
+        steps.append(_python_tests(tests, slow=scope.slow, part=part))
     return steps
 
 
@@ -150,9 +166,13 @@ def _test_paths(scope: Scope) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
-def _python_tests(paths: Sequence[str], *, slow: bool = True) -> Step:
+def _python_tests(paths: Sequence[str], *, slow: bool = True, part: str | None = None) -> Step:
     workers = str(min(8, os.cpu_count() or 1))
-    paths = [*([] if slow else ["-m", "not slow"]), *paths]
+    paths = [
+        *([] if slow else ["-m", "not slow"]),
+        *(["--part", part] if part else []),
+        *paths,
+    ]
     return Step(
         "Python tests",
         _command(python_module("pytest", "-q", "-n", workers, *paths), passing=(0, NO_TESTS)),
