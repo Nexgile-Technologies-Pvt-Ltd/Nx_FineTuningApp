@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
+import { OpenPathsContext } from '../../app/open-paths';
 import { CostScreen } from './CostScreen';
 import { periodRange, sum, type Total } from './text';
 
@@ -116,6 +117,34 @@ it('says beside the total how many costs have no price, and lists them', async (
   fireEvent.click(screen.getByText('sample-model'));
   await screen.findByText('This cost has no price yet.');
   screen.getByText('request-1');
+});
+
+it('opens the training run that a cost belongs to, and shows the ID of a job without a page', async () => {
+  const job = { ...entry, activity: 'training', source_kind: 'job', source_id: 'run-1' };
+  const trial = { ...entry, id: 'cost-2', item: 'judge-model', activity: 'evaluation' };
+  const other = { ...trial, source_kind: 'job', source_id: 'judge-trial-1' };
+  const details = { corrections: [], amount_now: null, exact_now: null };
+  playEngine({
+    'GET /totals': { group_by: 'project', rows: [{ ...total, label: 'Sample project' }], total },
+    'GET /entries': { items: [job, other], next_cursor: null },
+    [`GET /entries/${job.id}`]: { entry: job, ...details },
+    'GET /entries/cost-2': { entry: other, ...details },
+    'GET /api/v1/training/runs/run-1': { name: 'Sample run' },
+  });
+  render(
+    <MemoryRouter>
+      <OpenPathsContext value={new Set(['/training/runs/:id', '/evaluation/runs/:id'])}>
+        <CostScreen />
+      </OpenPathsContext>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Show them' }));
+  fireEvent.click(await screen.findByText('sample-model'));
+  const link = await screen.findByRole('link', { name: 'Sample run' });
+  expect(link.getAttribute('href')).toBe('/training/runs/run-1');
+  fireEvent.click(screen.getByText('judge-model'));
+  await screen.findByText('judge-trial-1');
+  expect(screen.queryByRole('link', { name: /judge-trial|Test run/ })).toBeNull();
 });
 
 it('shows a budget that is passed, with the amount under way', async () => {

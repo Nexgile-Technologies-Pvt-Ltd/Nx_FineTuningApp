@@ -22,7 +22,7 @@ import {
 import { type ReactNode, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
-import { allFeatures } from '../../app/features';
+import { useFirstOpenPath } from '../../app/open-paths';
 import type { CostQuery } from './CostScreen';
 import { ACTIVITIES, type Entry, money } from './text';
 
@@ -176,7 +176,7 @@ function facts(entry: Entry) {
     { label: 'When', value: formatDateTime(entry.occurred_at) },
     {
       label: entry.source_kind === 'job' ? 'Job' : 'Request',
-      value: <Source kind={entry.source_kind} id={entry.source_id} />,
+      value: <Source entry={entry} />,
     },
     {
       label: 'Price used',
@@ -203,14 +203,62 @@ function facts(entry: Entry) {
   ];
 }
 
-const SOURCE_SCREENS = { job: '/jobs', request: '/traces' } as const;
+/** The page of a run and its name, by the kind of work that its costs are booked under. */
+const RUNS = {
+  training: {
+    page: '/training/runs/:id',
+    name: async (run_id: string, signal: AbortSignal) =>
+      (
+        await unwrap(
+          engine.GET('/api/v1/training/runs/{run_id}', { params: { path: { run_id } }, signal }),
+        )
+      ).name,
+  },
+  generation: {
+    page: '/distill/runs/:id',
+    name: async (run_id: string, signal: AbortSignal) =>
+      (
+        await unwrap(
+          engine.GET('/api/v1/distill/runs/{run_id}', { params: { path: { run_id } }, signal }),
+        )
+      ).name,
+  },
+  evaluation: {
+    page: '/evaluation/runs/:id',
+    name: async (run_id: string, signal: AbortSignal) =>
+      `Test run of ${
+        (
+          await unwrap(
+            engine.GET('/api/v1/evaluation/runs/{run_id}', {
+              params: { path: { run_id } },
+              signal,
+            }),
+          )
+        ).test_set_name
+      }`,
+  },
+} satisfies Partial<
+  Record<
+    Entry['activity'],
+    { page: string; name: (id: string, signal: AbortSignal) => Promise<string> }
+  >
+>;
 
-/** A link when the app has a screen for jobs or requests. Until then, the ID to look for. */
-function Source({ kind, id }: { kind: Entry['source_kind']; id: string }) {
-  const start = SOURCE_SCREENS[kind];
-  const paths = allFeatures.flatMap((feature) => feature.routes.map((route) => route.path));
-  if (!paths.some((path) => path.startsWith(`${start}/:`))) return <code>{id}</code>;
-  return <Link to={`${start}/${encodeURIComponent(id)}`}>{id}</Link>;
+/** A link when the app has a page for this job. Otherwise the ID to look for. */
+function Source({ entry }: { entry: Entry }) {
+  const run =
+    entry.source_kind === 'job' && entry.activity !== 'serving' ? RUNS[entry.activity] : null;
+  const page = useFirstOpenPath()(...(run ? [run.page] : []));
+  if (!run || !page) return <code>{entry.source_id}</code>;
+  return <RunLink id={entry.source_id} page={page} name={run.name} />;
+}
+
+/** Not every job is a run with a page: trying out a judge is a job too. So this asks first. */
+function RunLink(props: { id: string; page: string; name: (typeof RUNS)['training']['name'] }) {
+  const { id, page, name } = props;
+  const found = useRequest((signal) => name(id, signal), [id, name]);
+  if (found.status !== 'ready') return <code>{id}</code>;
+  return <Link to={page.replace(':id', encodeURIComponent(id))}>{found.data}</Link>;
 }
 
 function Correct(props: { entry: Entry; onSaved: () => void; onCancel: () => void }) {
