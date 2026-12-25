@@ -55,7 +55,7 @@ from nx_engine.modules.datasets.split_service import SplitNotPossibleError
 from nx_engine.modules.datasets.support import SupportSettings
 from nx_engine.modules.datasets.tests.conftest import World
 from nx_engine.modules.datasets.tests.samples import LINE, PROJECT, chat, cite
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 SAMPLE = json.loads(
     (Path(__file__).parents[5] / "fixtures/datasets/categories.json").read_text(encoding="utf-8")
@@ -808,3 +808,35 @@ def test_everything_goes_away_with_the_version(world: World) -> None:
     with world.session() as session:
         for table in ("datasets_search", "datasets_made_up_in_test", "datasets_row"):
             assert session.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+
+
+def test_the_rows_are_counted_again_only_after_a_change(world: World) -> None:
+    """With millions of rows (NFR-8), one count takes seconds, and each screen asks for several."""
+    service, version = world.service, unanswered(world)
+    counts: list[str] = []
+
+    def note(_c: Any, _u: Any, statement: str, *_: Any) -> None:
+        # Who accepted a question without an answer is asked each time, and only when there is one.
+        if "count(*)" in statement and "datasets_row" in statement and ".review" not in statement:
+            counts.append(statement)
+
+    def look() -> tuple[Any, ...]:
+        mix, overview = service.mixes.mix(version), service.get_version(version)
+        answers = sum(c.rows for c in mix.categories)
+        return overview.row_count, mix.counts, answers, len(service.blockers_of(version))
+
+    event.listen(world.engine, "before_cursor_execute", note)
+    first = look()
+    assert counts, "nothing was counted, so this test proves nothing"
+    counts.clear()
+    assert look() == first
+    assert not counts
+    out = service.list_rows(version, RowFilter(purpose=RowPurpose.NOT_IN_DOCUMENTS))[0]
+    service.leave_out(version, [out.row.row_id], LeftOutReason.BY_USER)
+    rows, mix, answers, _ = look()
+    assert (rows, mix.rows, mix.unanswered, answers) == (
+        first[0] - 1,
+        first[1].rows - 1,
+        first[1].unanswered - 1,
+        first[2],
+    )
