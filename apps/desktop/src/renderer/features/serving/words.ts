@@ -123,11 +123,19 @@ export const READY: Record<Schemas['ReadyFinder'], string> = {
 };
 
 /** What a rule does, what it did, and what it would have done in a test. */
-export const ACTIONS: Record<GuardAction, { does: string; did: string; would: string }> = {
-  block: { does: 'Stop it', did: 'Stopped', would: 'Would have been stopped' },
-  redact: { does: 'Remove the words', did: 'Words removed', would: 'Words would have gone' },
-  warn: { does: 'Warn', did: 'Warned', would: 'Would have warned' },
-  log: { does: 'Only log it', did: 'Logged', would: 'Would have been logged' },
+export const ACTIONS: Record<
+  GuardAction,
+  { does: string; now: string; did: string; would: string }
+> = {
+  block: { does: 'Stop it', now: 'stops it', did: 'Stopped', would: 'Would have been stopped' },
+  redact: {
+    does: 'Remove the words',
+    now: 'removes the words',
+    did: 'Words removed',
+    would: 'Words would have gone',
+  },
+  warn: { does: 'Warn', now: 'warns', did: 'Warned', would: 'Would have warned' },
+  log: { does: 'Only log it', now: 'logs it', did: 'Logged', would: 'Would have been logged' },
 };
 
 export const DIRECTIONS: Record<GuardDirection, string> = {

@@ -187,9 +187,9 @@ export function RuleDialog(props: {
             options={actions.map((value) => ({ value, label: ACTIONS[value].does }))}
           />
         </div>
-        <CheckboxField label="This rule counts" {...form.check('enabled')} />
+        <CheckboxField label="Use this rule" {...form.check('enabled')} />
       </Form>
-      <h3>Try it before you save</h3>
+      <h3 className="sv-after">Try it before you save</h3>
       <TryBox
         lineId={lineId}
         blocked={isUsable ? null : 'Say what the rule finds first.'}
@@ -373,7 +373,7 @@ function Outcome({ trial }: { trial: Trial }) {
             <li key={it.rule_id}>
               {it.failed
                 ? `${it.rule_name}: the check does not work. ${it.reason ?? ''}`
-                : `${it.rule_name}: ${ACTIONS[it.action].does}.`}
+                : `“${it.rule_name}” ${ACTIONS[it.action].now}.`}
               {it.found.length > 0 && ` Found: ${it.found.map((word) => `“${word}”`).join(', ')}`}
             </li>
           ))}

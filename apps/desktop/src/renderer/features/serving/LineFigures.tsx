@@ -250,9 +250,10 @@ function Part({ of: count, in: whole }: { of: number; in: { requests: number } }
   );
 }
 
-/** “4 ms”, “0.23 s” and “12.4 s”. */
+/** “under 1 ms”, “4 ms”, “0.23 s” and “12.4 s”. */
 export function seconds(ms: number): string {
-  if (ms < 100) return `${formatNumber(Math.max(1, Math.round(ms)))} ms`;
+  if (ms < 1) return 'under 1 ms';
+  if (ms < 100) return `${formatNumber(Math.round(ms))} ms`;
   const value = ms / 1000;
   return `${formatNumber(value, { maximumFractionDigits: value < 10 ? 2 : 1 })} s`;
 }

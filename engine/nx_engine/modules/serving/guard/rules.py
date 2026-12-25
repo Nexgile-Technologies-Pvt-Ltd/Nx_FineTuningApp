@@ -26,7 +26,7 @@ class RuleError(ServingError):
 
     code = "serving.guardrail_rule"
     status = 422
-    next_step = "Open the rule and correct it."
+    next_step = "Correct the rule and save it again."
 
 
 class GuardMode(StrEnum):

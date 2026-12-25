@@ -88,6 +88,25 @@ it('says "no requests" and "not available", never zero', async () => {
   expect(screen.queryByRole('grid', { name: 'Agents that called' })).toBeNull();
 });
 
+it('shows apart what the guardrails added, and only when there are any', async () => {
+  versions = [version, quiet];
+  render(<LineFigures lineId="line" />);
+  await screen.findByText('p95 0.89 s');
+  expect(screen.queryByText('Of it guardrails')).toBeNull();
+  cleanup();
+  const checked = {
+    ...version,
+    guardrails_first: { p50_ms: 3, p95_ms: 14, requests: 1100 },
+    guardrails_total: { p50_ms: 0.4, p95_ms: 0.8, requests: 1190 },
+  };
+  versions = [checked, quiet];
+  render(<LineFigures lineId="line" />);
+  await screen.findByText('Of it guardrails');
+  screen.getByText('First word: p95 14 ms');
+  screen.getByText('Whole: p95 under 1 ms');
+  screen.getByText('of 1,190 answers');
+});
+
 it('warns when one slow request decides p95', async () => {
   versions = [
     {
