@@ -114,3 +114,42 @@ class UsageModelRow(Base):
     item: Mapped[str]
     path: Mapped[str]
     changed_at: Mapped[datetime]
+
+
+class EstimateRow(Base):
+    """One saved estimate for a model line. It never changes, and it is never overwritten."""
+
+    __tablename__ = "fit_estimates"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    created_at: Mapped[datetime]
+    outcome: Mapped[str]
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSON)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+    __table_args__ = (Index("ix_fit_estimates_line", "line_id", "id"),)
+
+
+class OverrideRow(Base):
+    """A named person overruled a "no" (FIT-12). An ended or closed one stays on the record."""
+
+    __tablename__ = "fit_overrides"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    verdict_id: Mapped[str | None]
+    estimate_id: Mapped[str | None]
+    overrules: Mapped[str]
+    """The verdict that it goes against. It does not count against another one."""
+    approver: Mapped[str]
+    kind: Mapped[str]
+    reason: Mapped[str]
+    created_at: Mapped[datetime]
+    ends_on: Mapped[date]
+    closed_at: Mapped[datetime | None]
+    closed_because: Mapped[str | None]
+
+    __table_args__ = (Index("ix_fit_overrides_line", "line_id", "id"),)

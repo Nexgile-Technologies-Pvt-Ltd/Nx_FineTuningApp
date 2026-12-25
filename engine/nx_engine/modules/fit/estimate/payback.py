@@ -53,9 +53,7 @@ class Serving:
         """The monthly volume that one GPU can carry, with room for the busiest time."""
         if self.tokens_per_second is None:
             return None
-        return (
-            self.tokens_per_second * self.hours_per_month * SECONDS_PER_HOUR / self.peak_factor
-        )
+        return self.tokens_per_second * self.hours_per_month * SECONDS_PER_HOUR / self.peak_factor
 
     def gpus_for(self, volume: Fraction | int) -> int:
         carries = self.tokens_per_gpu

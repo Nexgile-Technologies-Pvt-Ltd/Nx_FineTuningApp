@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from functools import cached_property
 
-from nx_engine.contracts.fit import FitVerdict, Override, RunKind, StartDecision
+from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.fit import (
+    FitError,
+    FitVerdict,
+    Override,
+    OverrideReason,
+    RunKind,
+    StartDecision,
+)
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import Security
@@ -14,6 +24,12 @@ from nx_engine.core import db, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
+from . import gate
+from .estimate.inputs import FitEstimateInputs
+from .estimate.payback import Outcome
+from .estimate.result import FitEstimate
+from .estimate.service import EstimateService
+from .overrides import Overrides
 from .usage.service import UsageService
 
 
@@ -50,24 +66,82 @@ class FitService:
         service.clean_up()
         return service
 
-    # verdicts: they come with #63 (E06.5), overrides with #64 (E06.6)
+    @cached_property
+    def estimates(self) -> EstimateService:
+        """What tuning costs, and when it pays back."""
+        return EstimateService(
+            pricing=registry.get(Pricing),
+            projects=registry.get(Projects),
+            datasets=registry.get(Datasets),
+            compute=registry.get(Compute),
+            catalogue=registry.get(Catalogue),
+            audit=registry.get(Security).audit,
+            usage=self.usage,
+            now=self._now,
+            new_id=self._new_id,
+        )
+
+    @cached_property
+    def _overrides(self) -> Overrides:
+        return Overrides(registry.get(Security).audit, self._now, self._new_id)
+
+    def save_estimate(self, line_id: str, inputs: FitEstimateInputs) -> FitEstimate:
+        estimate = self.estimates.save(line_id, inputs)
+        if estimate.result.outcome is Outcome.PAYS:
+            with db.session() as session:
+                self._overrides.close_all(
+                    session, line_id, "The answer changed: the estimate now shows a saving."
+                )
+        return estimate
+
+    # may a run start?
 
     def may_start(self, line_id: str, kind: RunKind) -> StartDecision:
-        return StartDecision(
-            allowed=False,
-            code="no_verdict",
-            reason="Nobody has checked yet whether tuning is worth it for this task.",
-            next_step="Run the fit check first.",
+        answer = gate.from_estimate(self.estimates.latest(line_id))
+        if isinstance(answer, StartDecision):
+            return answer
+        return gate.with_override(answer, line_id, self._overrides)
+
+    # overrides
+
+    def overrule(
+        self, line_id: str, *, approver: str, kind: OverrideReason, reason: str, ends_on: date
+    ) -> Override:
+        """Let a named person go on in spite of the "no" that this line has now."""
+        line = registry.get(Projects).require_writable(line_id)
+        answer = gate.from_estimate(self.estimates.latest(line_id))
+        if isinstance(answer, StartDecision):
+            raise FitError(
+                "nothing_to_overrule",
+                "This model line has no “no” that could be overruled.",
+                answer.next_step or "A run may start without an override.",
+                status=409,
+            )
+        return self._overrides.record(
+            project_id=line.project_id,
+            line_id=line_id,
+            overrules=answer.verdict,
+            verdict_id=answer.decision.verdict_id,
+            estimate_id=answer.decision.estimate_id,
+            approver=approver,
+            kind=kind,
+            reason=reason,
+            ends_on=ends_on,
         )
+
+    def end_override(self, override_id: str, because: str) -> Override:
+        return self._overrides.close(override_id, because)
+
+    def active_override(self, line_id: str) -> Override | None:
+        return self._overrides.active(line_id)
+
+    def overrides(self, line_id: str) -> tuple[Override, ...]:
+        return self._overrides.of_line(line_id)
+
+    # verdicts: they come with #63 (E06.5)
 
     def latest_verdict(self, line_id: str) -> FitVerdict | None:
         return None
 
     def verdicts(self, line_id: str) -> tuple[FitVerdict, ...]:
-        return ()
-
-    def active_override(self, line_id: str) -> Override | None:
-        return None
-
-    def overrides(self, line_id: str) -> tuple[Override, ...]:
         return ()

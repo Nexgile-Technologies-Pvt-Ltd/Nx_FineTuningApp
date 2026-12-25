@@ -2,9 +2,135 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from datetime import date
+from typing import Annotated, cast
 
+from fastapi import APIRouter
+from pydantic import Field, StringConstraints
+
+from nx_engine.contracts.fit import Fit, Override, OverrideReason, RunKind, Verdict
+from nx_engine.core import registry
+from nx_engine.core.types import ContractModel, Id, UtcDatetime
+
+from .estimate.api import router as estimate_router
+from .service import FitService
 from .usage.api import router as usage_router
 
 router = APIRouter()
 router.include_router(usage_router, prefix="/usage")
+router.include_router(estimate_router, prefix="/estimates")
+
+Sentence = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2_000)]
+
+
+def _fit() -> FitService:
+    return cast(FitService, registry.get(Fit))
+
+
+# --- may a run start? ---------------------------------------------------------------------------------
+
+
+class FitStartView(ContractModel):
+    """Whether a run may start now. The sentences are written for the user."""
+
+    allowed: bool
+    code: str
+    reason: str
+    next_step: str
+    verdict_id: str | None
+    override_id: str | None
+    estimate_id: str | None
+    notes: list[str]
+
+
+@router.get("/start-check")
+def get_start_check(line_id: Id, kind: RunKind = RunKind.TUNE) -> FitStartView:
+    """Say whether a run of this line may start, and why."""
+    found = _fit().may_start(line_id, kind)
+    return FitStartView(
+        allowed=found.allowed,
+        code=found.code,
+        reason=found.reason,
+        next_step=found.next_step,
+        verdict_id=found.verdict_id,
+        override_id=found.override_id,
+        estimate_id=found.estimate_id,
+        notes=list(found.notes),
+    )
+
+
+# --- overrides ----------------------------------------------------------------------------------------
+
+
+class FitOverrideView(ContractModel):
+    """A named person overruled a "no"."""
+
+    id: Id
+    line_id: Id
+    overrules: Verdict
+    verdict_id: str | None
+    estimate_id: str | None
+    approver: str
+    kind: OverrideReason
+    reason: str
+    created_at: UtcDatetime
+    ends_on: date = Field(description="The last day on which it counts, in UTC.")
+    closed_at: UtcDatetime | None
+    closed_because: str | None
+    active: bool
+
+
+class FitOverrideInput(ContractModel):
+    line_id: Id
+    approver: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+    kind: OverrideReason
+    reason: Sentence
+    ends_on: date
+
+
+class FitOverrideEnd(ContractModel):
+    reason: Sentence
+
+
+@router.get("/overrides")
+def list_fit_overrides(line_id: Id) -> list[FitOverrideView]:
+    """Return every override of a line, the newest first. Ended ones stay in the list."""
+    active = _fit().active_override(line_id)
+    return [_view(one, active) for one in _fit().overrides(line_id)]
+
+
+@router.post("/overrides", status_code=201, openapi_extra={"x-audit": ["fit.override_recorded"]})
+def record_fit_override(body: FitOverrideInput) -> FitOverrideView:
+    """Overrule the "no" of a line, with a name, a reason and an end date."""
+    found = _fit().overrule(
+        body.line_id,
+        approver=body.approver,
+        kind=body.kind,
+        reason=body.reason,
+        ends_on=body.ends_on,
+    )
+    return _view(found, found)
+
+
+@router.post("/overrides/{override_id}/end", openapi_extra={"x-audit": ["fit.override_closed"]})
+def end_fit_override(override_id: Id, body: FitOverrideEnd) -> FitOverrideView:
+    """End an override before its last day. It stays on the record."""
+    return _view(_fit().end_override(override_id, body.reason), None)
+
+
+def _view(one: Override, active: Override | None) -> FitOverrideView:
+    return FitOverrideView(
+        id=one.id,
+        line_id=one.line_id,
+        overrules=one.overrules,
+        verdict_id=one.verdict_id,
+        estimate_id=one.estimate_id,
+        approver=one.approver,
+        kind=one.kind,
+        reason=one.reason,
+        created_at=one.created_at,
+        ends_on=one.ends_on,
+        closed_at=one.closed_at,
+        closed_because=one.closed_because,
+        active=active is not None and active.id == one.id,
+    )

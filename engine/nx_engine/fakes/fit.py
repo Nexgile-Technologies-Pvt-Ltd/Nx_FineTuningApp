@@ -118,6 +118,7 @@ class FakeFit:
         return Override(
             id="sample-override",
             line_id=line_id,
+            overrules=Verdict.USE_SMALLER_MODEL,
             verdict_id=f"sample-verdict-{line_id}",
             approver="Sample Approver",
             kind=OverrideReason.PRIVACY,

@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from itertools import islice
 from pathlib import Path
@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session, aliased
 
 from nx_engine.contracts.fit import FitError
-from nx_engine.contracts.pricing import Money, Pricing, PurchasePath
+from nx_engine.contracts.pricing import Money, Pricing, PurchasePath, TokenPrice
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import Audit, AuditResult
 from nx_engine.core import db
@@ -633,6 +633,11 @@ class UsageService:
             )
             chosen = {row.name: (row.item, row.path) for row in rows}
         return PriceFinder(self._pricing, chosen, self._now())
+
+    def price_of(self, project_id: str, model: str, day: date) -> TokenPrice | None:
+        """The price behind a model name in the imported files, or None."""
+        price, _ = self._price_finder(project_id).price(model, day)
+        return price
 
     def choose_price(self, project_id: str, model: str, item: str, path: str) -> int:
         """Say which price belongs to a model name in the files. Returns how many groups changed."""

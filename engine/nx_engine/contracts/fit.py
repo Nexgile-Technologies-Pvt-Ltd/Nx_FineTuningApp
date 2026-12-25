@@ -125,7 +125,11 @@ class Override:
 
     id: str
     line_id: str
-    verdict_id: str
+    overrules: Verdict
+    """It counts only against this answer. Another "no" needs another decision."""
+    verdict_id: str | None = None
+    estimate_id: str | None = None
+    """The estimate that the person saw, when that was the reason for the "no"."""
     approver: str
     kind: OverrideReason
     reason: str
@@ -134,6 +138,10 @@ class Override:
     """The last day on which it counts, in UTC."""
     closed_at: datetime | None = None
     closed_because: str | None = None
+
+
+MAX_OVERRIDE_DAYS = 90
+"""The longest time that an override can last (proposed), as for the gates of a release."""
 
 
 class RunKind(StrEnum):
@@ -147,11 +155,14 @@ class StartDecision:
 
     allowed: bool
     code: str
-    """``fits``, ``overruled``, ``verdict_is_no``, ``no_verdict`` or ``override_ended``."""
+    """``fits``, ``overruled``, ``verdict_is_no``, ``no_verdict`` or ``override_ended``. From the
+    estimate: ``no_estimate``, ``saving_unknown``, ``saving_uncertain`` or ``no_saving``."""
     reason: str
     next_step: str = ""
     verdict_id: str | None = None
     override_id: str | None = None
+    estimate_id: str | None = None
+    """Keep it with the run, so that the estimate can be compared with the real cost later."""
     notes: tuple[str, ...] = ()
     """Worth showing, but no reason to stop, such as "The estimate is out of date"."""
 
