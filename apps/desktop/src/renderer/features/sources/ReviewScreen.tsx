@@ -21,7 +21,7 @@ import {
   useForm,
   useRequest,
 } from '@nexgile/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
@@ -55,8 +55,7 @@ function Review({ projectId, code }: { projectId: string; code: string }) {
       ),
     [projectId],
   );
-  const reloadNow = state.reload;
-  const reload = useCallback(() => reloadNow(), [reloadNow]);
+  const { reload } = state;
   const reading = state.status === 'ready' ? state.data.reading : 0;
   useEffect(() => {
     if (reading === 0) return undefined;

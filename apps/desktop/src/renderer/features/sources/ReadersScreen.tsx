@@ -52,12 +52,7 @@ function AllReaders({ projectId }: { projectId: string }) {
         {(known) => (
           <>
             {known.readers.map((reader) => (
-              <ReaderCard
-                key={reader.kind}
-                reader={reader}
-                known={known}
-                reload={state.status === 'loading' ? () => {} : state.reload}
-              />
+              <ReaderCard key={reader.kind} reader={reader} known={known} reload={state.reload} />
             ))}
           </>
         )}

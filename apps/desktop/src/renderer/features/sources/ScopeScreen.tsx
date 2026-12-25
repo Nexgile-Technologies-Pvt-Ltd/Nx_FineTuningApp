@@ -53,8 +53,7 @@ export function ScopeScreen({ params }: ScreenProps) {
     },
     [sourceId],
   );
-  const reloadNow = state.status === 'loading' ? undefined : state.reload;
-  const reload = useCallback(() => reloadNow?.(), [reloadNow]);
+  const { reload } = state;
   return (
     <Load state={state} loadingLabel="Loading the source">
       {({ source, preview }) => (

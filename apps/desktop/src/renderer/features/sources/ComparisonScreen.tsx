@@ -42,7 +42,7 @@ export function ComparisonScreen({ params }: ScreenProps) {
     [id],
   );
   const isWaiting = state.status === 'ready' && state.data.state === 'waiting';
-  const reload = state.status === 'loading' ? undefined : state.reload;
+  const { reload } = state;
   useEffect(() => {
     if (!isWaiting || !reload) return undefined;
     const timer = setInterval(reload, LOOK_EVERY_MS);

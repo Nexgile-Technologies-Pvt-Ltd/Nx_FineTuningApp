@@ -15,7 +15,7 @@ import {
   toProblem,
   useRequest,
 } from '@nexgile/ui';
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { AddFiles } from './AddFiles';
@@ -40,8 +40,7 @@ function Sources({ projectId }: { projectId: string }) {
   const [connecting, setConnecting] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const state = useRequest((signal) => loadSources(projectId, signal), [projectId]);
-  const reloadNow = state.status === 'loading' ? undefined : state.reload;
-  const reload = useCallback(() => reloadNow?.(), [reloadNow]);
+  const { reload } = state;
   const sources = state.status === 'ready' ? state.data.items : [];
   useSyncWatch(sources, reload);
 

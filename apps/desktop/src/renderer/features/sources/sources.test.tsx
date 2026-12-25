@@ -242,6 +242,35 @@ it('uploads from disk in the desktop app, and says which files were refused', as
   expect(release).toHaveBeenCalledTimes(2);
 });
 
+it('shows files that were sent before the list had loaded', async () => {
+  let uploaded = false;
+  const { bridge } = play({
+    'GET /connections': () => [200, uploaded ? list(source) : list()],
+    'POST /uploads': () => [201, { source_id: SOURCE, batch_id: 'batch' }],
+    [`POST /uploads/${SOURCE}/batch/finish`]: () => {
+      uploaded = true;
+      return [202, { job_id: 'job-1' }];
+    },
+  });
+  // The first answer never comes. That is the slowest computer there is.
+  const { request } = bridge;
+  let asked = 0;
+  bridge.request = (what) =>
+    what.path.includes('/connections') && asked++ === 0
+      ? new Promise<never>(() => {})
+      : request(what);
+  bridge.api = {
+    upload: async () => ({ status: 200, ok: true, headers: {}, body: new Uint8Array() }),
+  } as unknown as NxBridge['api'];
+  bridge.files = {
+    choose: async () => [{ id: 'h1', kind: 'file', name: 'good.pdf' }],
+    release: async () => {},
+  } as unknown as NxBridge['files'];
+  open(SourcesScreen);
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose files' }));
+  expect(await screen.findByText('Sample share')).toBeTruthy();
+});
+
 it('asks before it downloads files that are only online', async () => {
   const { calls } = play({
     [`GET /connections/${SOURCE}`]: () => [200, source],

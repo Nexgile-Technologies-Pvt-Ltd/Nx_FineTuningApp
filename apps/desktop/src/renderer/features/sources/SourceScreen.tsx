@@ -23,7 +23,7 @@ import {
   useCursorRows,
   useRequest,
 } from '@nexgile/ui';
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
@@ -66,8 +66,7 @@ export function SourceScreen({ params }: ScreenProps) {
       ),
     [sourceId],
   );
-  const reloadNow = state.status === 'loading' ? undefined : state.reload;
-  const reload = useCallback(() => reloadNow?.(), [reloadNow]);
+  const { reload } = state;
   return (
     <Load state={state} loadingLabel="Loading the source">
       {(source) => <SourceDetails source={source} reload={reload} />}
