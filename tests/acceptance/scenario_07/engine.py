@@ -83,6 +83,8 @@ def catalogue_with_files(folder: Path) -> FakeCatalogue:
     made: FakeCatalogue = usual_catalogue(folder)
     for number, model_id in enumerate(made.models):
         place = folder / str(number)
+        if not place.is_dir():
+            continue  # a hosted model has no files
         (place / "model.safetensors").write_bytes(weights("base"))
         (place / "config.json").write_text(json.dumps(CONFIG), "utf-8")
         (place / "tokenizer.json").write_text("{}", "utf-8")
