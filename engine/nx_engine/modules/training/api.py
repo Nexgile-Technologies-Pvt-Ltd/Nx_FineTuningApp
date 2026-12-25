@@ -31,6 +31,7 @@ from nx_engine.contracts.training import (
 from nx_engine.core import registry
 from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
+from . import api_search
 from .apple import Limit, is_apple, limits_of
 from .choices import Choices, LaunchChoices, Wish
 from .compare import CandidateResult, common_cause, result_of
@@ -43,6 +44,7 @@ from .service import changes_of, service
 from .starts import finished_adapters
 
 router = APIRouter()
+router.include_router(api_search.router)
 
 EVENTS_AT_ONCE = 5000
 
@@ -52,6 +54,8 @@ class RunView(ContractModel):
 
     id: Id
     launch_id: Id | None
+    search_id: Id | None
+    """Set for a trial of a search. Only the search can pause, resume or cancel it."""
     project_id: Id
     line_id: Id
     name: str
@@ -558,6 +562,7 @@ def _run_view(row: RunRow) -> RunView:
     return RunView(
         id=row.id,
         launch_id=row.launch_id,
+        search_id=row.search_id,
         project_id=row.project_id,
         line_id=row.line_id,
         name=row.name,

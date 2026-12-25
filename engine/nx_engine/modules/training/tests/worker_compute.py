@@ -75,7 +75,7 @@ class WorkerCompute(FakeCompute):
         self.scenarios: dict[str, str] = {}
         """Model ID to the scenario of the fake worker."""
         self.too_large: set[str] = set()
-        self.planned: tuple[int, int] | None = None
+        self.planned: tuple[int, int | None] | None = None
         """Seconds and micros of the estimate, when a test needs others."""
         self.speed = 100_000.0
         self.processes: dict[str, subprocess.Popen[bytes]] = {}

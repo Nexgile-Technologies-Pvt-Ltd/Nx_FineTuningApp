@@ -8,6 +8,7 @@ the money. This module prepares the run folder and reads what the worker wrote.
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -85,10 +86,12 @@ from .forks import (
     with_changes,
 )
 from .line import RUN_FILES, TrainingOfALine
-from .models import LaunchRow, RunRow
+from .models import LaunchRow, RunRow, SearchRow, TrialRow
 from .plan import Planner, check_target, problem_of, upper_amount
 from .prepare import check_dataset, prepare_run_folder
 from .rules import require_confirmed, unusual
+from .searches import Searches
+from .starts import FOLDER as START_FOLDER
 from .starts import StartAdapter, bring, check_start, find, finished_adapters
 
 log = logging.getLogger(__name__)
@@ -112,13 +115,17 @@ def start() -> None:
     """The engine calls this when the workspace is open."""
     training = service()
     registry.get(Projects).register(
-        TrainingOfALine(lambda line_id: training.rows(line_id=line_id), training.folder)
+        TrainingOfALine(
+            lambda line_id: training.rows(line_id=line_id, with_trials=True), training.folder
+        )
     )
     training.watch()
+    training.searches.watch()
 
 
 def stop() -> None:
     """The engine calls this before the workspace closes. The workers go on."""
+    service().searches.stop_watching()
     service().stop_watching()
 
 
@@ -142,6 +149,7 @@ class TrainingService:
         self._started_here: set[str] = set()
         """Runs that this engine starts or has started."""
         self._downloads = Downloads()
+        self.searches = Searches(self)
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -212,7 +220,7 @@ class TrainingService:
 
     def launch(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> Run:
         """Start one run from a run file."""
-        self._check_line(project_id, line_id)
+        self.check_line(project_id, line_id)
         run_id = self._add_run(run_spec, project_id=project_id, line_id=line_id)
         problem = self._start(run_id)
         if problem is not None:
@@ -243,7 +251,7 @@ class TrainingService:
     ) -> tuple[str, list[Run]]:
         """Start the candidates whose run files were confirmed. `confirmed` holds the digests
         that the plan showed. One that cannot start does not stop the others."""
-        self._check_line(choices.project_id, choices.line_id)
+        self.check_line(choices.project_id, choices.line_id)
         plan = self.planner.plan(choices)
         known = {candidate.digest for candidate in plan.candidates if candidate.digest}
         if not confirmed or not set(confirmed) <= known:
@@ -311,11 +319,31 @@ class TrainingService:
             self._start(run_ids[-1])
         return launch_id, [self.get_run(run_id) for run_id in run_ids]
 
+    def start_trial(
+        self,
+        spec: RunSpec,
+        search: SearchRow,
+        trial: Callable[[str], TrialRow],
+        *,
+        max_seconds: int,
+    ) -> None:
+        """Start one run of a search. A problem is kept with the run."""
+        self._start(
+            self._add_run(
+                spec,
+                project_id=search.project_id,
+                line_id=search.line_id,
+                target_id=search.target_id,
+                trial=trial,
+                max_seconds=max_seconds,
+            )
+        )
+
     def repeat(self, run_id: str) -> Run:
         """Start a run again from its own file."""
         row = self.row(run_id)
         spec = load_run_file(row.run_file)
-        self._check_line(row.project_id, row.line_id)
+        self.check_line(row.project_id, row.line_id)
         new = self._add_run(
             spec, project_id=row.project_id, line_id=row.line_id, repeats_run_id=run_id
         )
@@ -366,7 +394,7 @@ class TrainingService:
                 status=409,
                 next_step="Choose another checkpoint.",
             )
-        self._check_line(row.project_id, row.line_id)
+        self.check_line(row.project_id, row.line_id)
         if override is None:
             estimate = self._estimate(spec, row.target_id)
             if estimate.is_blocked:
@@ -389,7 +417,7 @@ class TrainingService:
             raise problem
         return self.get_run(new)
 
-    def _check_line(self, project_id: str, line_id: str) -> None:
+    def check_line(self, project_id: str, line_id: str) -> None:
         line = self._projects.require_writable(line_id)
         if line.project_id != project_id:
             raise TrainingError(
@@ -410,8 +438,11 @@ class TrainingService:
         repeats_run_id: str | None = None,
         override: Override | None = None,
         begin: _Begin | None = None,
+        trial: Callable[[str], TrialRow] | None = None,
+        max_seconds: int | None = None,
     ) -> str:
         run_id = new_id()
+        of_search = trial(run_id) if trial else None
         self._started_here.add(run_id)
         try:
             model_name = self._catalogue.get_model(spec.base_model.id).name
@@ -421,7 +452,7 @@ class TrainingService:
             model_name = spec.base_model.id
         strange = [one.field for one in unusual(spec)]
         with db.session() as session:
-            if repeats_run_id is None and begin is None:
+            if repeats_run_id is None and begin is None and of_search is None:
                 repeats_run_id = session.scalar(
                     sa.select(RunRow.id)
                     .where(RunRow.digest == spec.digest, RunRow.project_id == project_id)
@@ -432,6 +463,7 @@ class TrainingService:
                 RunRow(
                     id=run_id,
                     launch_id=launch_id,
+                    search_id=of_search.search_id if of_search else None,
                     project_id=project_id,
                     line_id=line_id,
                     name=spec.name,
@@ -447,10 +479,15 @@ class TrainingService:
                     changes={name: list(pair) for name, pair in begin.parent.changes.items()}
                     if begin
                     else {},
-                    start_with=_StartWith(override=override, begin=begin).model_dump(mode="json"),
+                    start_with=_StartWith(
+                        override=override, begin=begin, max_seconds=max_seconds
+                    ).model_dump(mode="json"),
                     created_at=utc_now(),
                 )
             )
+            if of_search is not None:
+                session.flush()  # The run has to be there first.
+                session.add(of_search)
             self._security.audit.record(
                 "training.run_started",
                 "run",
@@ -462,12 +499,15 @@ class TrainingService:
                 }
                 | ({"parent_run_id": begin.run_id} if begin else {})
                 | ({"start_from_run_id": spec.start_from.run_id} if spec.start_from else {})
-                | ({"unusual_values": ", ".join(strange)} if strange else {}),
+                | ({"unusual_values": ", ".join(strange)} if strange else {})
+                | ({"search_id": of_search.search_id} if of_search else {}),
                 category=AuditCategory.JOB,
                 result=AuditResult.STARTED,
                 project_id=project_id,
                 session=session,
             )
+        if of_search is not None:
+            return run_id  # The run log has one line for the whole search.
         summary = f"Training of {model_name} started"
         if begin:
             summary += f" from step {begin.parent.checkpoint_step} of an earlier run"
@@ -524,7 +564,7 @@ class TrainingService:
                     self._end(row.id, RunState.CANCELLED, code="cancelled", reason=None)
                 return  # Without an end, the next engine goes on with it.
             # Hours have gone by, so everything is asked again.
-            self._check_line(row.project_id, row.line_id)
+            self.check_line(row.project_id, row.line_id)
             self._check_licence(row, spec)
             self._hand_over(row, spec, self._files_of(row, spec))
         except Exception as error:
@@ -553,6 +593,7 @@ class TrainingService:
             ),
             start_checkpoint=start,
             base_weights_digest=model.weights_digest,
+            max_seconds=how.max_seconds,
         )
         for stage in spec.stages:
             self._datasets.record_use(
@@ -740,9 +781,18 @@ class TrainingService:
     def list_runs(self, line_id: str) -> Sequence[Run]:
         return [to_run(row) for row in self.rows(line_id=line_id)]
 
-    def rows(self, *, line_id: str | None = None, launch_id: str | None = None) -> list[RunRow]:
-        """The newest first, each in its present state."""
+    def rows(
+        self,
+        *,
+        line_id: str | None = None,
+        launch_id: str | None = None,
+        with_trials: bool = False,
+    ) -> list[RunRow]:
+        """The newest first, each in its present state. The trials of a search have a list of
+        their own."""
         query = sa.select(RunRow).order_by(RunRow.id.desc())
+        if not with_trials:
+            query = query.where(RunRow.search_id.is_(None))
         if line_id is not None:
             query = query.where(RunRow.line_id == line_id)
         if launch_id is not None:
@@ -860,15 +910,17 @@ class TrainingService:
 
     # --- steer ------------------------------------------------------------------------
 
-    def pause(self, run_id: str) -> Run:
+    def pause(self, run_id: str, *, by_search: bool = False) -> Run:
+        self._leave_trials_alone(run_id, by_search)
         return self._steer(run_id, "paused", self._compute.pause, {RunState.RUNNING})
 
-    def resume(self, run_id: str) -> Run:
+    def resume(self, run_id: str, *, by_search: bool = False) -> Run:
         """Go on from the last checkpoint. Refused when the run could not work any more."""
+        self._leave_trials_alone(run_id, by_search)
         run = self.get_run(run_id)
         self._need(run, "resumed", RESUMABLE)
         row = self.row(run_id)
-        self._check_line(row.project_id, row.line_id)
+        self.check_line(row.project_id, row.line_id)
         try:
             self._compute.get_run(run_id)
         except Exception as error:
@@ -885,7 +937,8 @@ class TrainingService:
         self._hold(row, running=True)
         return self._steer(run_id, "resumed", self._compute.resume, RESUMABLE)
 
-    def cancel(self, run_id: str) -> Run:
+    def cancel(self, run_id: str, *, by_search: bool = False) -> Run:
+        self._leave_trials_alone(run_id, by_search)
         if self._downloads.stop(run_id):
             row = self.row(run_id)
             if RunState(row.state) in FINAL:
@@ -926,6 +979,15 @@ class TrainingService:
                 result_files=[],
             )
         return self.get_run(run_id)
+
+    def _leave_trials_alone(self, run_id: str, by_search: bool) -> None:
+        """Only the search knows how much of its budget is left."""
+        if self.row(run_id).search_id is not None and not by_search:
+            raise RunStateError(
+                "This run is a trial of a search, so it cannot be changed alone.",
+                next_step="Pause, resume or cancel the search. You can also open the launch "
+                "screen with the settings of this trial, and start a run of its own.",
+            )
 
     @staticmethod
     def _need(run: Run, verb: str, states: Collection[RunState]) -> None:
@@ -1003,27 +1065,29 @@ class TrainingService:
                 project_id=row.project_id,
                 session=session,
             )
-            events.publish(
-                RUN_FINISHED,
-                {
-                    "run_id": run_id,
-                    "line_id": row.line_id,
-                    "project_id": row.project_id,
-                    "state": state.value,
-                },
-            )
+            if row.search_id is None:  # Nobody else has to do something with a trial.
+                events.publish(
+                    RUN_FINISHED,
+                    {
+                        "run_id": run_id,
+                        "line_id": row.line_id,
+                        "project_id": row.project_id,
+                        "state": state.value,
+                    },
+                )
         summary = {
             RunState.SUCCEEDED: f"Training of {row.model_name} is finished.",
             RunState.FAILED: f"Training of {row.model_name} failed.",
             RunState.CANCELLED: f"Training of {row.model_name} was cancelled.",
         }[state]
-        self._log_line(
-            row.line_id,
-            run_id,
-            outcome,
-            summary,
-            reason if state is not RunState.SUCCEEDED else None,
-        )
+        if row.search_id is None:
+            self._log_line(
+                row.line_id,
+                run_id,
+                outcome,
+                summary,
+                reason if state is not RunState.SUCCEEDED else None,
+            )
         self._settle(run_id, gpu_seconds)
 
     def _collect(self, run_id: str) -> list[dict[str, Any]]:
@@ -1048,6 +1112,22 @@ class TrainingService:
     def result_folder(self, run_id: str) -> Path | None:
         """Where the files of `result_files` are."""
         return _result_folder(self.folder(run_id))
+
+    def delete_files(self, run_id: str) -> None:
+        """Deletes what is large. The events, the run file and the record stay."""
+        folder = self.folder(run_id)
+        with db.session() as session:
+            session.execute(sa.update(RunRow).where(RunRow.id == run_id).values(result_files=[]))
+            artifacts.release(RUN_FILES, run_id)
+        for path in (folder.checkpoints, folder.adapter, folder.data, folder.path / START_FOLDER):
+            shutil.rmtree(path, ignore_errors=True)
+
+    def forget(self, run_id: str) -> None:
+        """Deletes a run that has done nothing yet."""
+        with db.session() as session:
+            session.execute(sa.delete(RunRow).where(RunRow.id == run_id))
+            artifacts.release(RUN_FILES, run_id)
+        shutil.rmtree(self.folder(run_id).path, ignore_errors=True)
 
     # --- small helpers ----------------------------------------------------------------
 
@@ -1093,6 +1173,8 @@ class _StartWith(BaseModel):
 
     override: Override | None = None
     begin: _Begin | None = None
+    max_seconds: int | None = None
+    """For a trial: what is left of the budget of its search."""
 
 
 class _EventLog:

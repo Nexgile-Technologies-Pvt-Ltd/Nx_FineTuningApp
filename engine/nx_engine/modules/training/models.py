@@ -36,6 +36,42 @@ class LaunchRow(Base):
     """Candidates that were not started, with the reason."""
 
 
+class SearchRow(Base):
+    """A search for good settings. Its trials are runs, one after the other."""
+
+    __tablename__ = "training_searches"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    model_id: Mapped[str]
+    model_name: Mapped[str]
+    target_id: Mapped[str]
+    run_file: Mapped[str]
+    """With the recommended settings. Each trial is this file with a few other values."""
+    ranges: Mapped[list[dict[str, Any]]]
+    seed: Mapped[int]
+    """Decides which settings come next."""
+    most_trials: Mapped[int]
+    limit_seconds: Mapped[int]
+    """The working time of all trials together. The limits of time and money, whichever is
+    lower."""
+    limit_micros: Mapped[int | None]
+    planned_seconds: Mapped[int | None]
+    planned_micros: Mapped[int | None]
+    """The upper estimate of one trial. Both together are the price of a second."""
+    currency: Mapped[str | None]
+    second_seed: Mapped[bool] = mapped_column(default=False)
+    """The next trial has the best settings again, with another seed."""
+    state: Mapped[str] = mapped_column(index=True)
+    code: Mapped[str | None]
+    reason: Mapped[str | None]
+    next_step: Mapped[str | None]
+    created_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+
+
 class RunRow(Base):
     """One run. Its events, checkpoints and result are files in `runs/<id>/`."""
 
@@ -45,6 +81,10 @@ class RunRow(Base):
     launch_id: Mapped[str | None] = mapped_column(
         ForeignKey("training_launches.id", ondelete="CASCADE"), index=True
     )
+    search_id: Mapped[str | None] = mapped_column(
+        ForeignKey("training_searches.id", ondelete="CASCADE"), index=True
+    )
+    """Set for a trial. Lists of runs leave trials out."""
     project_id: Mapped[str] = mapped_column(index=True)
     line_id: Mapped[str] = mapped_column(index=True)
     name: Mapped[str]
@@ -84,3 +124,33 @@ class RunRow(Base):
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+
+
+class TrialRow(Base):
+    """What a search knows about one of its runs. It stays when the files of the run go."""
+
+    __tablename__ = "training_trials"
+
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("training_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    search_id: Mapped[str] = mapped_column(
+        ForeignKey("training_searches.id", ondelete="CASCADE"), index=True
+    )
+    number: Mapped[int]
+    """Counted from 1."""
+    values: Mapped[dict[str, Any]]
+    """Field of the run file to its value, for the settings that are searched."""
+    seed: Mapped[int]
+    ended: Mapped[bool] = mapped_column(default=False)
+    weak: Mapped[bool] = mapped_column(default=False)
+    """The search ended it, because it was behind the others."""
+    loss: Mapped[float | None]
+    """The lowest validation loss of its last part."""
+    best_step: Mapped[int | None]
+    steps: Mapped[int] = mapped_column(default=0)
+    """Of its last part, as `total_steps`."""
+    total_steps: Mapped[int | None]
+    used_seconds: Mapped[int] = mapped_column(default=0)
+    has_files: Mapped[bool] = mapped_column(default=True)
+    """False when its checkpoints were deleted, because others were better."""

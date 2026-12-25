@@ -21,7 +21,7 @@ from nx_engine.contracts.projects import (
 from nx_engine.contracts.training import RunFolder, RunState
 from nx_engine.core import artifacts, db
 
-from .models import LaunchRow, RunRow
+from .models import LaunchRow, RunRow, SearchRow
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +44,12 @@ class TrainingOfALine:
         self._folder = folder
 
     def stage_status(self, line_id: str, stage: Stage) -> StageStatus:
-        rows = self._rows(line_id)
+        # A trial of a search is work, but no result.
+        rows = [
+            row
+            for row in self._rows(line_id)
+            if row.search_id is None or RunState(row.state) in ACTIVE
+        ]
 
         def status(state: StageState, reason: str, next_step: str | None = None) -> StageStatus:
             return StageStatus(
@@ -109,6 +114,7 @@ class TrainingOfALine:
         with db.session() as session:
             session.execute(sa.delete(RunRow).where(RunRow.line_id == line_id))
             session.execute(sa.delete(LaunchRow).where(LaunchRow.line_id == line_id))
+            session.execute(sa.delete(SearchRow).where(SearchRow.line_id == line_id))
             for run_id in run_ids:
                 artifacts.release(RUN_FILES, run_id)
         for run_id in run_ids:

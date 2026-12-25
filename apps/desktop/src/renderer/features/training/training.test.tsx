@@ -176,6 +176,7 @@ function run(values: Partial<Run> = {}): Run {
   return {
     id: '01900000-0000-7000-8000-0000000000f1',
     launch_id: LAUNCH,
+    search_id: null,
     project_id: PROJECT,
     line_id: LINE,
     name: 'Sample launch: Sample Open Student 4B',
