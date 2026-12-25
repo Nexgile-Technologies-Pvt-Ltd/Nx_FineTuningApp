@@ -21,8 +21,8 @@ from nx_engine.modules.security.supply import release, signing
 from server.offline import make as maker
 
 from . import closed_network
-from .cluster import Cluster, Failed, Installation, Site, run
-from .test_cluster import GREETINGS, NAMESPACE, eventually, state_of
+from .cluster import NAMESPACE, Cluster, Failed, Installation, Site, eventually, run
+from .test_cluster import GREETINGS, state_of
 
 pytestmark = [
     pytest.mark.skipif(

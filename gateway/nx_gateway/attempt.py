@@ -55,6 +55,8 @@ class Reply:
         self._request_id = request_id
         self._watch = watch
         self.status: int | None = None
+        self.is_complete = False
+        """The last part is on its way. From now on the server says that the caller left, whether they did or not."""
         self.on_start: Callable[[], None] | None = None
 
     def send_by(self, send: Send) -> None:
@@ -74,6 +76,7 @@ class Reply:
         await self._pass_on({"type": "http.response.start", "status": status, "headers": encoded})
 
     async def write(self, data: bytes, *, more: bool) -> None:
+        self.is_complete = not more
         await self._pass_on({"type": "http.response.body", "body": data, "more_body": more})
 
     async def whole(self, status: int, data: bytes, headers: dict[str, str]) -> None:
@@ -196,6 +199,7 @@ class Attempt:
             "accept-encoding": "identity",
             "user-agent": "nx-gateway",
             "x-request-id": self.entry.id,
+            "traceparent": f"00-{self.entry.trace_id}-{self.entry.asked[-1]['span_id']}-01",
         }
         if self.key is not None:
             headers["authorization"] = f"Bearer {self.key}"

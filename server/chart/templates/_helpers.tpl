@@ -69,7 +69,8 @@ affinity:
 {{- end }}
 {{- end }}
 
-{{- define "nx.container" -}}
+{{/* What every container has in common. */}}
+{{- define "nx.program" -}}
 image: {{ default (include "nx.image" .) .bundle }}
 imagePullPolicy: {{ .Values.image.pullPolicy }}
 {{- with .Values.securityContext }}
@@ -78,9 +79,35 @@ securityContext:
 {{- end }}
 # Shows the reason of a failure in `kubectl describe pod`.
 terminationMessagePolicy: FallbackToLogsOnError
+{{- end }}
+
+{{/* What agents call: the name of the ingress, or the one inside the cluster. */}}
+{{- define "nx.gatewayAddress" -}}
+{{- if and .Values.ingress.enabled .Values.ingress.gatewayHost -}}
+http{{ if .Values.ingress.tlsSecretName }}s{{ end }}://{{ .Values.ingress.gatewayHost }}
+{{- else -}}
+http://{{ include "nx.fullname" . }}-gateway.{{ .Release.Namespace }}.svc:{{ .Values.service.gatewayPort }}
+{{- end -}}
+{{- end }}
+
+{{/* The engine, and its helpers that use the database and the storage. */}}
+{{- define "nx.container" -}}
+{{ include "nx.program" . }}
 env:
+  - name: NX_GATEWAYS
+    value: {{ include "nx.fullname" . }}-gateways
+  - name: NX_GATEWAY_PORT
+    value: {{ .Values.service.gatewayPort | quote }}
+  - name: NX_GATEWAY_ADDRESS
+    value: {{ include "nx.gatewayAddress" . }}
   - name: NX_INSTALLATION
     value: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  - name: NX_TRACES_TO
+    value: {{ .Values.telemetry.traces.endpoint | quote }}
+  - name: NX_METRICS_PORT
+    value: {{ ternary "17864" "" .Values.telemetry.metrics.enabled | quote }}
+  - name: NX_LOG_CONTENT
+    value: {{ ternary "1" "" .Values.logs.content | quote }}
   - name: NX_DATABASE_HOST
     value: {{ .Values.database.host | quote }}
   - name: NX_DATABASE_PORT

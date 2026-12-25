@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,12 @@ import httpx
 import psutil
 import pytest
 import uvicorn
-from nx_engine.core import gateway_pod, gateways, outside, pipes
+from fastapi.testclient import TestClient
+from nx_engine import agent_requests
+from nx_engine.core import availability, gateway_pod, gateways, outside, pipes, server
+from nx_engine.core.api import create_app
+from nx_engine.core.modules import enabled_modules
+from nx_engine.core.settings import GatewaySettings, Settings, TelemetrySettings
 from nx_gateway.control import Control
 from nx_gateway.log import Entry
 from nx_gateway.runtime import Runtime
@@ -521,3 +527,74 @@ def test_the_settings_of_the_pod_are_named_when_they_are_missing(tmp_path: Path)
     assert gateway_pod.read(environment).drain_seconds == 300
     with pytest.raises(Exception, match="NX_GATEWAY_ENGINE is missing"):
         gateway_pod.read({"NX_SECRETS_DIR": str(tmp_path)})
+
+
+# --- With the engine -------------------------------------------------------------------------------------------------
+
+
+def test_an_agent_gets_answers_from_the_pod_while_the_engine_is_away(
+    pod: SimpleNamespace,
+    server_settings: Settings,
+    collector: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The engine listens on all addresses, and another test may use the port on one of them.
+    monkeypatch.setattr(gateways, "MODEL_PORT", free_port())
+    monkeypatch.setattr(availability, "_source", agent_requests.counted)
+    model, port = Model(), free_port()
+    assert server_settings.server
+    there = GatewaySettings(ONE, KEY_TEXT, port, "https://agents.example.com")
+    telemetry = TelemetrySettings(traces_to=collector.address)
+    settings = replace(
+        server_settings,
+        enable_modules=frozenset({"router", "serving"}),
+        disable_modules=frozenset(),
+        server=replace(server_settings.server, gateways=there, telemetry=telemetry),
+    )
+    server.migrate(settings, list(enabled_modules(settings.enable_modules, frozenset())))
+    headers = {"Authorization": f"Bearer {settings.token}"}
+
+    def engine() -> TestClient:
+        return TestClient(create_app(settings), "http://nx.example.com", headers=headers)
+
+    def call(client: TestClient, path: str, **body: Any) -> Any:
+        answer = client.request("POST" if body else "GET", f"/api/v1{path}", json=body or None)
+        assert answer.is_success, answer.text
+        return answer.json()
+
+    with engine() as client:
+        eventually(lambda: client.get("/health/ready").is_success)
+        allowed = {"purpose": "model_call", "host": HOSTED, "port": model.port, "internal": True}
+        call(client, "/security/allowed-addresses", **allowed)
+        about = {"name": "Claims", "business_unit": "Made up", "owner_name": "Zoë"}
+        project = call(client, "/projects", **about)
+        served = {"base_url": f"http://{HOSTED}:{model.port}/v1", "upstream_model": "made-up"}
+        kind = {"name": "Made up", "kind": "open", "model_id": "granite-4.2-8b"}
+        target = call(client, "/router/targets", **kind, **served)["target"]
+        its = {"name": "Claims", "project_id": project["id"], "model": target["id"]}
+        found = call(client, "/router/agents", **its)
+        assert found["model_problem"] is None
+        assert found["agent"]["address"] == "https://agents.example.com/agents/claims/v1"
+        key = call(client, f"/router/agents/{found['agent']['id']}/keys", name="Made up")["key"]
+        eventually(is_ready)
+        said: list[str] = []
+        ask(port, said, key, traceparent=TRACEPARENT)
+        assert (said[0], said[-1]) == ("200", "data: [DONE]")
+    ask(port, said, key)
+    assert (said[12], said[-1], len(said)) == ("200", "data: [DONE]", 24)
+    with engine() as client:
+        eventually(lambda: client.get("/health/ready").is_success)
+        eventually(lambda: len(call(client, "/router/log")["items"]) == 2)
+        found = call(client, "/core/server/availability")
+        assert (found["router"]["answered"], found["router"]["availability"]) == ("2", 1.0)
+        assert [it["target_id"] for it in found["models"]] == [target["id"]]
+    # The first request is followed from its caller to the model, and the second one has a trace of its own.
+    spans = [span for service, span in collector.spans if service == "nx-gateway"]
+    [way] = [span for span in spans if span.parent_span_id.hex() == TRACEPARENT[36:52]]
+    [asked] = [span for span in spans if span.parent_span_id == way.span_id]
+    trace = TRACEPARENT[3:35]
+    assert way.trace_id.hex() == asked.trace_id.hex() == trace
+    assert model.traces[0] == f"00-{trace}-{asked.span_id.hex()}-01"
+    assert way.start_time_unix_nano <= asked.start_time_unix_nano
+    assert asked.end_time_unix_nano <= way.end_time_unix_nano
+    assert len({span.trace_id for span in spans}) == 2

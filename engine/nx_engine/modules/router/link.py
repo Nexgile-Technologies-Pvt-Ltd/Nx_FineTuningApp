@@ -24,6 +24,7 @@ from nx_gateway import __version__ as GATEWAY_VERSION
 from nx_gateway.settings import Bundle
 
 from nx_engine.contracts.router import GatewayState, GatewayStatus, PausedModel, RouterError
+from nx_engine.core import gateways
 
 log = logging.getLogger(__name__)
 
@@ -154,14 +155,14 @@ class GatewayLink:
     def not_started(port: int, network_access: bool) -> GatewayStatus:
         return GatewayStatus(
             state=GatewayState.STOPPED,
-            address=f"http://127.0.0.1:{port}",
+            address=address_for_agents(port),
             reason="The gateway is not started yet.",
             next_step="Open the router screen. The app starts the gateway then.",
             network_access=network_access,
         )
 
     def status(self, port: int, network_access: bool) -> GatewayStatus:
-        address = f"http://127.0.0.1:{port}"
+        address = address_for_agents(port)
         try:
             found = self.raw_status()
         except GatewayUnreachableError:
@@ -302,6 +303,12 @@ class GatewayLink:
         return True
 
     def _find_or_start(self) -> None:
+        door = gateways.door()
+        if door is not None:
+            # On a team server the gateways have pods of their own, and this door leads to them.
+            self._address = door.address
+            self._revision = self.raw_status()["settings_revision"]
+            return
         state = _read_state(self._options.folder)
         if state is not None:
             self._address = f"http://127.0.0.1:{state['control_port']}"
@@ -387,7 +394,9 @@ class GatewayLink:
         address = self._address
         if address is None:
             raise GatewayUnreachableError(self._problem or "The gateway is starting.")
-        headers = {"authorization": f"Bearer {self._options.token}"}
+        door = gateways.door()
+        token = door.token if door is not None else self._options.token
+        headers = {"authorization": f"Bearer {token}"}
         options.setdefault("timeout", CALL_SECONDS)
         try:
             return self._call.request(method, address + path, headers=headers, **options)
@@ -433,3 +442,9 @@ def _end(pid: int) -> None:
         time.sleep(0.2)
     except psutil.Error:
         pass
+
+
+def address_for_agents(port: int) -> str:
+    """The address that agents call."""
+    door = gateways.door()
+    return door.for_agents if door is not None else f"http://127.0.0.1:{port}"

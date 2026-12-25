@@ -50,6 +50,7 @@ class Control:
                 Route("/control/settings", self._settings, methods=["PUT"]),
                 Route("/control/entries", self._entries, methods=["GET"]),
                 Route("/control/ask", self._ask, methods=["POST"]),
+                Route("/control/leave", self._leave, methods=["POST"]),
                 Route("/control/stop", self._stop, methods=["POST"]),
             ]
         )
@@ -131,6 +132,13 @@ class Control:
             data = self.runtime.masker.data(error.encode())
             return Response(data, error.status, media_type="application/json")
         return JSONResponse(asdict(told))
+
+    async def _leave(self, request: Request) -> Response:
+        """On a team server another gateway takes over. This one still answers everything."""
+        if refused := self._refused(request):
+            return refused
+        self.runtime.is_leaving = True
+        return JSONResponse({"leaving": True})
 
     async def _stop(self, request: Request) -> Response:
         if refused := self._refused(request):

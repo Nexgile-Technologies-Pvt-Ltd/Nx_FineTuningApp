@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+import secrets
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field, fields
@@ -31,6 +33,9 @@ GROUP_SECONDS = 0.5
 RETRY_SECONDS = 5.0
 #: How often a quiet gateway shows in its journal that it is still there.
 LIFE_SECONDS = 60.0
+
+
+_TRACEPARENT = re.compile(r"(?!ff)[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(?:-.*)?")
 
 
 class Result(StrEnum):
@@ -70,6 +75,12 @@ class Entry:
     rollout_step: int | None = None
     rollout_new: bool | None = None
     """The request belongs to the share of the new model, whichever model answered."""
+    trace_id: str = ""
+    """Of the caller, or the ID of this request. See https://www.w3.org/TR/trace-context/."""
+    parent_span_id: str | None = None
+    span_id: str = field(default_factory=lambda: secrets.token_hex(8))
+    asked: list[dict[str, Any]] = field(default_factory=list)
+    """Each question to a model with its times, for the traces of the customer."""
     failed_models: list[dict[str, Any]] = field(default_factory=list)
     """Each model that was asked before this one and gave no answer."""
     result: Result = Result.FAILED
@@ -85,6 +96,14 @@ class Entry:
     added_ms: float | None = None
     streamed: bool = False
     is_test: bool = False
+
+    def follow(self, traceparent: str | None) -> None:
+        """Belong to the trace of the caller, or start one with the ID of the request."""
+        found = _TRACEPARENT.fullmatch((traceparent or "").strip())
+        if found and int(found[1], 16) and int(found[2], 16):
+            self.trace_id, self.parent_span_id = found[1], found[2]
+        else:
+            self.trace_id = self.id.replace("-", "")
 
     def as_dict(self) -> dict[str, Any]:
         values = {f.name: getattr(self, f.name) for f in fields(self)}

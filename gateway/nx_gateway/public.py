@@ -23,12 +23,21 @@ class PublicApp:
     async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             raise RuntimeError("Only HTTP is spoken here.")
+        send = self._until_the_end(send)
         reply = Reply(send, new_id(), Stopwatch(), self.runtime.masker)
         try:
             self._check_caller(scope)
             await self._route(scope, receive, send, reply)
         except GatewayError as error:
             await reply.error(error)
+
+    def _until_the_end(self, send: Send) -> Send:
+        async def pass_on(message: Message) -> None:
+            if self.runtime.is_leaving and message["type"] == "http.response.start":
+                message["headers"] = [*message["headers"], (b"connection", b"close")]
+            await send(message)
+
+        return pass_on
 
     async def _route(self, scope: Message, receive: Receive, send: Send, reply: Reply) -> None:
         path, method = str(scope["path"]), str(scope["method"])

@@ -17,6 +17,43 @@ spec:
     - name: api
       port: {{ .Values.service.port }}
       targetPort: api
-    - name: gateway
-      port: {{ .Values.service.gatewayPort }}
-      targetPort: gateway
+---
+# Leads the gateways to the model servers of the engine, also while the engine itself is not ready.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nx.fullname" . }}-engine
+  labels:
+    {{- include "nx.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "nx.selector" . | nindent 4 }}
+    app.kubernetes.io/component: engine
+  ports:
+    - name: models
+      port: 17863
+{{- if .Values.telemetry.metrics.enabled }}
+---
+# Only for Prometheus. The ingress does not lead here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nx.fullname" . }}-metrics
+  labels:
+    {{- include "nx.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "17864"
+    prometheus.io/path: /metrics
+spec:
+  clusterIP: None
+  selector:
+    {{- include "nx.selector" . | nindent 4 }}
+    app.kubernetes.io/component: engine
+  ports:
+    - name: metrics
+      port: 17864
+{{- end }}

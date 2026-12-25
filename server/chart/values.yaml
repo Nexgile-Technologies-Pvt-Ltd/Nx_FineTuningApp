@@ -16,6 +16,7 @@ image:
 
 # Has to be set: the name of a secret in the same namespace. The chart never makes or reads it. It holds these files:
 #   token                 what a caller of the API has to send, at least 32 characters
+#   gateway-key           what the engine and its gateway know each other by, from `openssl rand -hex 32`
 #   database-password
 #   storage-access-key    leave out both keys when the pod has a right of its own to use the bucket,
 #   storage-secret-key    see `serviceAccount`. In Azure: the name of the storage account and its key
@@ -25,6 +26,7 @@ image:
 #   backup-access-key     as for the storage
 #   backup-secret-key
 #   licence               the licence file that you got from us. Restart the server after you changed it
+#   traces-headers        what your OpenTelemetry collector wants to see, one `name: value` on each line
 secretName: ""
 
 # `false`: everybody who has the token of the secret may use the API. `true`: people sign in through the login
@@ -126,8 +128,34 @@ service:
   annotations: {}
   # The API for the app.
   port: 80
-  # The gateway that agents call. This has to be the port in the router settings of the app.
+  # The gateway that agents call.
   gatewayPort: 17860
+
+# The gateway that agents call. It has a pod of its own, so that it goes on while the engine is replaced.
+gateway:
+  # How long an answer may still take when a new version takes over, in seconds. (proposed)
+  drainSeconds: 300
+  # (proposed)
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+# What the server tells your own monitoring tools. It sends nothing by itself. None of this holds a word of a prompt, an
+# answer or a document.
+telemetry:
+  traces:
+    # An OpenTelemetry collector, such as `http://collector.monitoring.svc:4318`. Empty: no traces.
+    endpoint: ""
+  metrics:
+    # Opens the port 17864 inside the cluster, with `/metrics` for Prometheus.
+    enabled: false
+
+logs:
+  # Also write the text of unexpected errors to the log. It can hold a part of a document or a prompt.
+  content: false
 
 ingress:
   enabled: false
