@@ -45,7 +45,7 @@ class EstimateService:
         self._usage = usage
         self._now = now
         self._new_id = new_id
-        self._calculate = Calculator(pricing, compute, catalogue, datasets)
+        self.calculator = Calculator(pricing, compute, catalogue, datasets)
 
     def propose(self, line_id: str, task: str | None = None) -> Proposal:
         """The first values, from the imported token use, the price book and the dataset."""
@@ -71,7 +71,7 @@ class EstimateService:
             project_id=line.project_id,
             created_at=now,
             inputs=inputs,
-            result=self._calculate(inputs, now),
+            result=self.calculator(inputs, now),
             changed_since=[],
         )
 
@@ -79,7 +79,7 @@ class EstimateService:
         """Work it out and keep it. From now on it decides whether a run may start."""
         line = self._projects.require_writable(line_id)
         now = self._now()
-        result = self._calculate(inputs, now)
+        result = self.calculator(inputs, now)
         with db.session() as session:
             row = EstimateRow(
                 id=self._new_id(),

@@ -88,6 +88,16 @@ class _Found:
         return Fraction(amount.amount_micros)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ServingFound:
+    """The GPUs of an estimate with their price, and the question when it is not known."""
+
+    currency: str
+    serving: Serving
+    price: FitPrice | None
+    question: FitQuestion | None
+
+
 class Calculator:
     def __init__(
         self, pricing: Pricing, compute: Compute, catalogue: Catalogue, datasets: Datasets
@@ -156,8 +166,8 @@ class Calculator:
                 high=_money(one_time[1], currency),
                 basis=one_time[2],
             ),
-            break_even=_break_even(running),
-            break_even_with_training=_break_even(with_training),
+            break_even=break_even_words(running) if running else None,
+            break_even_with_training=break_even_words(with_training) if with_training else None,
             gpu_note=story.gpus(),
             peak_tokens_per_second=None
             if given.volume is None
@@ -168,6 +178,16 @@ class Calculator:
         )
 
     # prices
+
+    def serving(self, given: FitEstimateInputs, now: datetime) -> ServingFound:
+        """Only the GPUs, in the currency of the estimate."""
+        answer = self._token_price(given, now)
+        found = _Found(currency=answer.price.currency if answer.price else _typed(given))
+        serving, price = self._serving(given, now, found)
+        asked = (one for one in found.questions if one.about is FitMissing.GPU_PRICE)
+        return ServingFound(
+            currency=found.currency, serving=serving, price=price, question=next(asked, None)
+        )
 
     def _token_price(self, given: FitEstimateInputs, now: datetime) -> PriceAnswer[TokenPrice]:
         if given.replaces is None:
@@ -514,9 +534,7 @@ def _case(case: Case, currency: str) -> FitCase:
     )
 
 
-def _break_even(found: BreakEven | None) -> FitBreakEven | None:
-    if found is None:
-        return None
+def break_even_words(found: BreakEven) -> FitBreakEven:
     if found.tokens is None:
         return FitBreakEven(
             tokens=None, gpus=None, text="Never. Each GPU costs more than it can save."

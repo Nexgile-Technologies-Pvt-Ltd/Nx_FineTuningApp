@@ -28,7 +28,7 @@ from .facts import (
     FitYesNo,
 )
 
-RULES_VERSION = "1"
+RULES_VERSION = "2"
 
 #: When rules point to different verdicts, the first of these counts. It is the order of the table
 #: "The seven verdicts" in docs/requirements.md.
@@ -426,9 +426,38 @@ def _saving_is_positive(facts: FitFacts, limits: FitLimits) -> Checked:
     if estimate.outcome is FitOutcome.UNKNOWN:
         return _unknown(text, step)
     volume = None if estimate.volume is None else f"{words.tokens(estimate.volume)} tokens a month"
-    if estimate.outcome is FitOutcome.PAYS:
-        return _fine(text, volume, estimate.break_even_text)
-    return _no(Verdict.NO_PAYBACK, text, step, volume, estimate.break_even_text)
+    if estimate.outcome is not FitOutcome.PAYS:
+        return _no(Verdict.NO_PAYBACK, text, step, volume, estimate.break_even_text)
+    return _loses_to_the_cheapest(facts) or _fine(text, volume, estimate.break_even_text)
+
+
+def _loses_to_the_cheapest(facts: FitFacts) -> Checked | None:
+    """A saving against the dearest model says nothing when a cheaper one passes too (FIT-11)."""
+    rival, estimate = facts.rival, facts.estimate
+    if rival is None or estimate is None or estimate.volume is None:
+        return None
+    if rival.break_even is not None and estimate.volume >= rival.break_even:
+        return None
+    volume = f"{words.tokens(estimate.volume)} tokens a month"
+    needed = (
+        "never" if rival.break_even is None else f"{words.tokens(rival.break_even)} tokens a month"
+    )
+    against = (
+        "Against it, own GPUs never pay back."
+        if rival.break_even is None
+        else f"Against it, own GPUs cost no more from {needed}, and this task has {volume}."
+    )
+    return _no(
+        Verdict.NO_PAYBACK,
+        f"{rival.label} passes too, and costs {rival.price} for 1M tokens. {against}",
+        NextStep(
+            text=f"Send this task to {rival.label}. Check again when the volume or a price "
+            "changes.",
+            action="open_router",
+        ),
+        volume,
+        needed,
+    )
 
 
 # --- what has to be there first

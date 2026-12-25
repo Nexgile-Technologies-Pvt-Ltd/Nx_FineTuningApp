@@ -134,6 +134,15 @@ class FitEstimateFact(ContractModel):
     changed_since: list[str]
 
 
+class FitRivalFact(ContractModel):
+    """The cheapest model that passes, at the price of the estimate's mix of tokens."""
+
+    model_id: str
+    label: str
+    break_even: BigInt | None = Field(description="Tokens a month. Empty means never.")
+    price: str
+
+
 class FitTeacherFact(ContractModel):
     """A larger model that passes, and whether its licence lets it teach."""
 
@@ -158,6 +167,7 @@ class FitFacts(ContractModel):
     test_set: FitTestSetFact | None = None
     test: FitTestFact | None = None
     estimate: FitEstimateFact | None = None
+    rival: FitRivalFact | None = None
     teacher: FitTeacherFact | None = None
     tuned: FitTunedFact | None = None
 

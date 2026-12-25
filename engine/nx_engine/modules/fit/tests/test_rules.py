@@ -25,6 +25,7 @@ from nx_engine.modules.fit.verdict.facts import (
     FitNarrowness,
     FitOptionFact,
     FitOptionState,
+    FitRivalFact,
     FitRulesState,
     FitTaskAnswers,
     FitTeacherFact,
@@ -133,6 +134,14 @@ def estimate(outcome: FitOutcome) -> Change:
     return lambda facts: inside(facts, "estimate", outcome=outcome, **words)
 
 
+def cheaper_rival(break_even: int | None) -> Change:
+    """Another model passes too, and own GPUs lose against its price."""
+    rival = FitRivalFact(
+        model_id="made-up", label="Sample Cheap", break_even=break_even, price="0.18 USD"
+    )
+    return lambda facts: but(facts, rival=rival)
+
+
 def no_estimate(facts: FitFacts) -> FitFacts:
     return but(facts, estimate=None)
 
@@ -192,6 +201,8 @@ TABLE: list[tuple[str, str, Change, Verdict]] = [
     ("retrieval_fails", "it passes", with_documents, Verdict.USE_RETRIEVAL),
     ("smaller_model_fails", "it passes", small_passes, Verdict.USE_SMALLER_MODEL),
     ("saving_is_positive", "no", estimate(FitOutcome.DOES_NOT_PAY), Verdict.NO_PAYBACK),
+    ("saving_is_positive", "a cheaper model", cheaper_rival(10**15), Verdict.NO_PAYBACK),
+    ("saving_is_positive", "never", cheaper_rival(None), Verdict.NO_PAYBACK),
     ("saving_is_positive", "unsure", estimate(FitOutcome.UNCERTAIN), Verdict.NO_PAYBACK),
     ("facts_are_stable", "unknown", answer(facts=FitFactChange.UNKNOWN), Verdict.NOT_YET),
     ("no_source_needed", "unknown", answer(citation=FitYesNo.UNKNOWN), Verdict.NOT_YET),

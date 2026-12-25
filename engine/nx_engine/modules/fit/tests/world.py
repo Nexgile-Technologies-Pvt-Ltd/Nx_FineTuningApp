@@ -111,6 +111,6 @@ def chunks(*texts: str, **changes: Any) -> list[Chunk]:
 def forget() -> FitService:
     """The service takes its neighbours once. Let it take the ones of the test."""
     service = cast(FitService, registry.get(Fit))
-    for name in ("comparisons", "prompts", "estimates", "verdict_service"):
+    for name in ("comparisons", "prompts", "estimates", "rivals", "verdict_service"):
         vars(service).pop(name, None)
     return service

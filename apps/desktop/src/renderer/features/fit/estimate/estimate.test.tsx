@@ -163,6 +163,15 @@ function answer(path: string): unknown {
   if (path === '/api/v1/fit/estimates/proposal')
     return { inputs, notes: ['“Sample letters” used 2 billion tokens in 30 days.'], tasks: [] };
   if (path === '/api/v1/fit/estimates/preview') return { ...estimate(), id: null };
+  if (path === '/api/v1/fit/estimates/rivals')
+    return {
+      outcome: 'nothing_to_compare',
+      headline: 'No tested model passes.',
+      action: 'Test the cheaper options first.',
+      rivals: [],
+      left_out: [],
+      notes: [],
+    };
   if (path === '/api/v1/fit/estimates')
     return { items: engine.saved ? [estimate()] : [], next_cursor: null };
   if (path === '/api/v1/pricing/prices')
@@ -254,6 +263,7 @@ it('shows the result while you type, and says why no run may start', async () =>
   expect(await screen.findByText('Tuning would not pay back.')).toBeTruthy();
   expect(screen.getByText('The time of your staff.')).toBeTruthy();
   expect(screen.getByLabelText('Three cases')).toBeTruthy();
+  expect(screen.getByText('No tested model passes.')).toBeTruthy();
 
   fireEvent.change(screen.getByLabelText(/Expected volume/), { target: { value: '' } });
   await waitFor(() => {

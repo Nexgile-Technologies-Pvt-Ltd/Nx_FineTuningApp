@@ -12,6 +12,7 @@ import {
   type Tone,
 } from '@nexgile/ui';
 import type { Schemas } from '@nexgile/api-client';
+import type { ReactNode } from 'react';
 import type { Result } from './values';
 
 type Case = Schemas['FitCase'];
@@ -71,7 +72,8 @@ function columnsFor(cases: Case[]): Column<(typeof NUMBERS)[number]>[] {
   ];
 }
 
-export function ResultView({ result, months }: { result: Result; months: number }) {
+export function ResultView(props: { result: Result; months: number; children?: ReactNode }) {
+  const { result, months, children } = props;
   const expected = result.cases.find((it) => it.name === 'expected');
   return (
     <div className="nx-stack">
@@ -142,6 +144,7 @@ export function ResultView({ result, months }: { result: Result; months: number 
           ),
         ]}
       />
+      {children}
       <Card title="What this assumes">
         <ul>
           {result.assumptions.map((it) => (

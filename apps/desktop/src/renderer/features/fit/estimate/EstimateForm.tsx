@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { engine } from '../../../app/engine';
 import { labelOf } from '../prices';
+import { BreakEven, type Rivals } from '../rivals/BreakEven';
 import type { Line } from '../WithLine';
 import { ResultView } from './ResultView';
 import {
@@ -219,7 +220,9 @@ export function EstimateForm(props: {
         {!isValid && <p>Correct the marked numbers to see the result.</p>}
         {preview.problem && <ErrorState problem={preview.problem} compact />}
         {preview.result ? (
-          <ResultView result={preview.result} months={Number(values.months) || start.months} />
+          <ResultView result={preview.result} months={Number(values.months) || start.months}>
+            {preview.rivals && <BreakEven rivals={preview.rivals} />}
+          </ResultView>
         ) : (
           !preview.problem && isValid && <LoadingState label="Working it out" />
         )}
@@ -270,28 +273,30 @@ function BaseModel(props: { form: ReturnType<typeof useForm<Values>>; hasDataset
   );
 }
 
+interface Preview {
+  result: Result | null;
+  rivals: Rivals | null;
+  problem: Problem | null;
+}
+
 /** The result for these inputs. It keeps the last one until the next one is there. */
-function usePreview(lineId: string, inputs: InputsToSend | null) {
-  const [state, setState] = useState<{ result: Result | null; problem: Problem | null }>({
-    result: null,
-    problem: null,
-  });
+function usePreview(lineId: string, inputs: InputsToSend | null): Preview {
+  const [state, setState] = useState<Preview>({ result: null, rivals: null, problem: null });
   const wanted = inputs === null ? null : JSON.stringify(inputs);
   useEffect(() => {
     if (wanted === null) return;
     const ended = new AbortController();
     const timer = setTimeout(async () => {
+      const body = { line_id: lineId, inputs: JSON.parse(wanted) as InputsToSend };
+      const { signal } = ended;
       try {
-        const found = await unwrap(
-          engine.POST('/api/v1/fit/estimates/preview', {
-            body: { line_id: lineId, inputs: JSON.parse(wanted) as InputsToSend },
-            signal: ended.signal,
-          }),
-        );
-        if (!ended.signal.aborted) setState({ result: found.result, problem: null });
+        const [estimate, rivals] = await Promise.all([
+          unwrap(engine.POST('/api/v1/fit/estimates/preview', { body, signal })),
+          unwrap(engine.POST('/api/v1/fit/estimates/rivals', { body, signal })),
+        ]);
+        if (!signal.aborted) setState({ result: estimate.result, rivals, problem: null });
       } catch (error) {
-        if (!ended.signal.aborted)
-          setState((old) => ({ result: old.result, problem: toProblem(error) }));
+        if (!signal.aborted) setState((old) => ({ ...old, problem: toProblem(error) }));
       }
     }, WAIT_MS);
     return () => {

@@ -18,22 +18,22 @@ from nx_engine.contracts.datasets import (
 from nx_engine.contracts.evaluation import (
     Assessment,
     Evaluation,
-    EvaluationError,
     EvaluationRun,
     RuleStatus,
     RunState,
     SubjectKind,
-    TestSet,
 )
 from nx_engine.contracts.fit import FitError
 from nx_engine.contracts.projects import Projects
 from nx_engine.core.types import ContractModel, Money
 
+from ..estimate import words
 from ..estimate.result import FitEstimate
 from ..estimate.service import EstimateService
 from ..options.compare import FitOptionKind
 from ..options.prompts import PromptService
 from ..options.service import Comparison, ComparisonService, OptionResult
+from ..rivals.service import RivalService, test_set_of
 from .facts import (
     FitAnswerForm,
     FitEstimateFact,
@@ -41,6 +41,7 @@ from .facts import (
     FitFacts,
     FitOptionFact,
     FitOptionState,
+    FitRivalFact,
     FitTaskAnswers,
     FitTeacherFact,
     FitTestFact,
@@ -72,6 +73,7 @@ class Finder:
         estimates: EstimateService,
         comparisons: ComparisonService,
         prompts: PromptService,
+        rivals: RivalService,
     ) -> None:
         self._projects = projects
         self._datasets = datasets
@@ -80,6 +82,7 @@ class Finder:
         self._estimates = estimates
         self._comparisons = comparisons
         self._prompts = prompts
+        self._rivals = rivals
 
     def facts(self, line_id: str, answers: FitTaskAnswers) -> FitFacts:
         line = self._projects.get_line(line_id)
@@ -94,6 +97,7 @@ class Finder:
             test_set=self._test_set(line_id, comparison),
             test=test,
             estimate=_estimate(estimate) if estimate else None,
+            rival=self._rival(line_id, estimate) if estimate else None,
             teacher=self._teacher(test, line.project_id, line_id) if test else None,
             tuned=self._tuned(line_id, comparison) if comparison else None,
         )
@@ -127,15 +131,7 @@ class Finder:
     # --- tests
 
     def _test_set(self, line_id: str, comparison: Comparison | None) -> FitTestSetFact | None:
-        found: TestSet | None = None
-        if comparison is not None:
-            try:
-                found = self._evaluation.get_test_set(comparison.test_set_id)
-            except EvaluationError:  # it was deleted
-                found = None
-        if found is None:
-            sets = self._evaluation.list_test_sets(line_id)
-            found = max(sets, key=lambda one: (one.open_cases, one.id), default=None)
+        found = test_set_of(self._evaluation, line_id, comparison)
         if found is None:
             return None
         return FitTestSetFact(name=found.name, version=found.version, cases=found.open_cases)
@@ -220,6 +216,20 @@ class Finder:
         if score is None:
             return None
         return FitTunedFact(label=f"“{best.subject.label}”", passed=score.passed, cases=score.cases)
+
+    def _rival(self, line_id: str, estimate: FitEstimate) -> FitRivalFact | None:
+        """The cheapest model that passes, with the GPUs and the tokens of the estimate."""
+        found = self._rivals.compare(line_id, estimate.inputs).rivals
+        if not found:
+            return None
+        cheapest = found[0]
+        amount = cheapest.price.amount
+        return FitRivalFact(
+            model_id=cheapest.model_id,
+            label=cheapest.name,
+            break_even=cheapest.break_even.tokens,
+            price=words.money(amount.amount_micros, amount.currency),
+        )
 
     # --- hints for the questions
 

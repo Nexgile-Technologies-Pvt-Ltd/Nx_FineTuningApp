@@ -35,6 +35,7 @@ from .line import FitOfALine
 from .options.prompts import Examples, PromptService
 from .options.service import ComparisonService
 from .overrides import Overrides
+from .rivals.service import RivalService
 from .usage.service import UsageService
 from .verdict.gather import Finder
 from .verdict.service import VerdictService
@@ -102,6 +103,25 @@ class FitService:
         )
 
     @cached_property
+    def rivals(self) -> RivalService:
+        """Every model that passes the test, against own GPUs."""
+
+        def current_use(line_id: str, task: str | None) -> tuple[int | None, str]:
+            found = self.estimates.propose(line_id, task).inputs
+            return found.volume, found.volume_note
+
+        return RivalService(
+            projects=registry.get(Projects),
+            evaluation=registry.get(Evaluation),
+            catalogue=registry.get(Catalogue),
+            pricing=registry.get(Pricing),
+            calculator=self.estimates.calculator,
+            latest_comparison=self.comparisons.latest,
+            current_use=current_use,
+            now=self._now,
+        )
+
+    @cached_property
     def prompts(self) -> PromptService:
         """The prompts of the lines, as versions."""
         datasets, evaluation = registry.get(Datasets), registry.get(Evaluation)
@@ -157,6 +177,7 @@ class FitService:
                 estimates=self.estimates,
                 comparisons=self.comparisons,
                 prompts=self.prompts,
+                rivals=self.rivals,
             ),
             estimates=self.estimates,
             overrides=self._overrides,

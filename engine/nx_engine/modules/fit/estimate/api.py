@@ -12,6 +12,7 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page
 from nx_engine.core.web import PageQuery
 
+from ..rivals.result import FitRivals
 from ..service import FitService
 from .inputs import FitEstimateInputs
 from .result import FitEstimate
@@ -49,6 +50,12 @@ def propose_estimate(line_id: Id, task: str | None = None) -> FitEstimateProposa
 def preview_estimate(body: FitEstimateRequest) -> FitEstimate:
     """Work out an estimate without saving it."""
     return _fit().estimates.preview(body.line_id, body.inputs)
+
+
+@router.post("/rivals", openapi_extra={"x-audit": "It works out numbers and saves nothing."})
+def compare_with_rivals(body: FitEstimateRequest) -> FitRivals:
+    """Return the volume from which own GPUs cost no more than each model that passes the test."""
+    return _fit().rivals.compare(body.line_id, body.inputs)
 
 
 @router.post("", status_code=201, openapi_extra={"x-audit": ["fit.estimate_saved"]})
