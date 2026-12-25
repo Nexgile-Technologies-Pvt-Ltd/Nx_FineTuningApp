@@ -4,8 +4,8 @@ import { checkScreen } from './wcag';
 
 /**
  * The view "Compare" of a model line. The project and the line are real. The comparisons are
- * played, from the made-up models in fixtures/compare: v5 in 4 bits loses on dental claims, and the
- * student repeats the mistakes of its teacher there.
+ * played, from the made-up models in fixtures/compare: v5 in 4 bits loses on dental claims, the
+ * student repeats the mistakes of its teacher there, and the adapter v3 changed layer 13 most.
  */
 const read = (name: string) =>
   JSON.parse(
@@ -13,6 +13,7 @@ const read = (name: string) =>
   ).value;
 const BUILDS = read('precisions');
 const TAUGHT = read('student-and-teacher');
+const LAYERS = read('layer-changes');
 
 test.beforeEach(async ({ request }) => {
   const status = await (await request.get('/api/v1/core/status')).json();
@@ -64,6 +65,14 @@ async function open(page: Page, builds: object = BUILDS): Promise<string> {
   await page.route('**/api/v1/projects/lines/*/student-and-teacher*', (route) =>
     route.fulfill({ json: TAUGHT }),
   );
+  await page.route('**/api/v1/projects/lines/*/layers*', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const asked = [query.get('version_id'), query.get('against_id')];
+    const changes = LAYERS.changes.filter((it: { version_id: string }) =>
+      asked.includes(it.version_id),
+    );
+    return route.fulfill({ json: { ...LAYERS, changes } });
+  });
   await page.route('**/api/v1/evaluation/runs/*/cases*', (route) =>
     route.fulfill({ json: cases(route.request().url()) }),
   );
@@ -128,7 +137,30 @@ test('a build without a test keeps its place, and the dialog says what the test 
   await expect(page.locator('dialog[open]')).toContainText('answered the blind part');
 });
 
+test('two adapters beside each other, down to the modules of a layer, with the keyboard', async ({
+  page,
+}) => {
+  await open(page);
+  const layers = chart(page, 'layer-changes');
+  await expect(layers).toHaveCount(0);
+  await page.getByLabel('Version to look at').selectOption({ label: 'v3, an adapter' });
+  await expect(layers).toContainText('v3 changed layer 13 most');
+  await page.getByLabel('Compare with').selectOption('v2');
+  await expect(layers).toContainText('v3 changed the model 2.2 times as much as v2');
+  for (const one of [layers, chart(page, 'module-changes')])
+    await expect(one).toContainText('It does not explain why the model answers as it does');
+  await layers.getByRole('listbox').focus();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  const dialog = page.locator('dialog[open]');
+  await expect(dialog.getByRole('heading', { name: /^Layer 15 in v[23]$/ })).toBeVisible();
+  await expect(dialog.getByRole('grid')).toContainText('self_attn.q_proj');
+});
+
 test('the view follows the rules of WCAG 2.2 AA', async ({ page }) => {
-  const address = await open(page);
+  const [first, second] = LAYERS.changes;
+  const address = `${await open(page)}&layers=${first.version_id}&against=${second.version_id}`;
+  await page.goto(address);
+  await expect(chart(page, 'module-changes').locator('canvas')).toBeVisible();
   expect(await checkScreen(page, address)).toEqual([]);
 });

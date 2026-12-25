@@ -3,6 +3,7 @@ import type { Schemas } from '@nexgile/api-client';
 import type {
   AgreementData,
   AgreementPart,
+  LayerData,
   PrecisionBuild,
   PrecisionData,
   TeacherSteps,
@@ -13,6 +14,8 @@ export type BuildColumn = Schemas['BuildColumn'];
 export type Taught = Schemas['StudentAndTeacher'];
 export type TestUsed = Schemas['TestUsed'];
 export type RunCaseEntry = Schemas['RunCaseEntry'];
+export type LayerChanges = Schemas['LayerChanges'];
+export type LayerVersion = Schemas['LayerVersion'];
 
 /** "“Claims questions”, version 3". */
 export const testWords = (test: TestUsed) => `${test.name}, version ${test.version}`;
@@ -55,6 +58,27 @@ export const stepsData = (found: Taught): TeacherSteps => ({
   tokenSteps: found.token_steps,
   heldBackRows: found.held_back_rows,
   hasExpertRows: found.has_expert_rows,
+  madeUp: found.is_sample_data,
+});
+
+/** Only the adapters that could be measured. For the others the engine says what is missing. */
+export const layerData = (found: LayerChanges): LayerData => ({
+  baseName: found.changes[0]?.base_name ?? 'the base model',
+  adapters: found.changes.flatMap((change) =>
+    change.unmeasured || change.total === null
+      ? []
+      : [
+          {
+            id: change.version_id,
+            name: change.name,
+            total: change.total,
+            layers: change.layers,
+            layersKnown: change.layers_known,
+            outside: change.outside,
+            notMeasured: change.not_measured,
+          },
+        ],
+  ),
   madeUp: found.is_sample_data,
 });
 

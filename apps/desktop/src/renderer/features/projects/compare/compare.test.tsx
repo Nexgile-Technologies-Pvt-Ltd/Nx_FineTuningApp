@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import layered from '../../../../../../../fixtures/compare/layer-changes.json';
 import builds from '../../../../../../../fixtures/compare/precisions.json';
 import taught from '../../../../../../../fixtures/compare/student-and-teacher.json';
 import type { NxBridge } from '../../../../preload/contract';
@@ -10,6 +11,8 @@ import { type MyRights, RightsProvider } from '../../../app/rights';
 import type { Line } from '../words';
 import {
   type BuildColumn,
+  type LayerChanges,
+  type LayerVersion,
   type Precisions,
   pairCases,
   partOf,
@@ -20,6 +23,7 @@ import { LineCompare } from './LineCompare';
 
 const precisions = builds.value as unknown as Precisions;
 const learned = taught.value as unknown as Taught;
+const layers = layered.value as unknown as LayerChanges;
 const line = {
   id: precisions.line_id,
   project_id: 'p1',
@@ -73,6 +77,28 @@ describe('the same cases in two tests', () => {
   });
 });
 
+class Refused {
+  constructor(
+    readonly status: number,
+    readonly body: object,
+  ) {}
+}
+
+/** Answers as the engine does: the numbers only of the versions that were asked for. */
+const layersFor =
+  (changes = layers.changes, versions = layers.versions) =>
+  (path: string) => {
+    const query = new URL(path, 'http://engine').searchParams;
+    const asked = [query.get('version_id'), query.get('against_id')];
+    return {
+      ...layers,
+      versions,
+      changes: changes.filter((change) => asked.includes(change.version_id)),
+    };
+  };
+const versionOf = (name: string) =>
+  layers.versions.find((one) => one.name === name) as LayerVersion;
+
 function Address() {
   return <output data-testid="address">{useLocation().search}</output>;
 }
@@ -107,6 +133,7 @@ describe('the view', () => {
     for (const name of Object.keys(answers)) delete answers[name];
     answers['/precisions'] = precisions;
     answers['/student-and-teacher'] = learned;
+    answers['/layers'] = layersFor();
     answers['POST /evaluation/runs'] = { id: 'new-run' };
     const request: Bridge['request'] = async (one: EngineRequest) => {
       sent.push(one);
@@ -120,6 +147,13 @@ describe('the view', () => {
         );
       const found = key === undefined ? undefined : answers[key];
       const body = typeof found === 'function' ? found(path) : found;
+      if (body instanceof Refused) {
+        return {
+          status: body.status,
+          contentType: 'application/json',
+          body: JSON.stringify(body.body),
+        };
+      }
       return {
         status: body === undefined ? 404 : 200,
         contentType: 'application/json',
@@ -358,5 +392,117 @@ describe('the view', () => {
     );
     await waitFor(() => expect(asked().at(-1)).toMatch(/version_id=v-1|run_id=run-2/));
     expect(asked().some((path) => path.includes('a-dataset'))).toBe(false);
+  });
+
+  describe('what an adapter changed', () => {
+    const first = () => screen.findByRole('combobox', { name: 'Version to look at' });
+    const second = () => screen.findByRole('combobox', { name: 'Compare with' });
+    const choose = async (field: () => Promise<HTMLElement>, name: string) =>
+      fireEvent.change(await field(), { target: { value: versionOf(name).version_id } });
+    const [v3, v2] = [versionOf('v3'), versionOf('v2')];
+
+    it('reads no adapter before someone has chosen a version', async () => {
+      show();
+      await first();
+      const paths = asked().filter((path) => path.includes('/layers'));
+      expect(paths.length).toBeGreaterThan(0);
+      expect(paths.some((path) => path.includes('version_id'))).toBe(false);
+      expect(screen.queryByRole('combobox', { name: 'Compare with' })).toBeNull();
+    });
+
+    it('shows one adapter, and then two, with the limits below both charts', async () => {
+      show();
+      await choose(first, 'v3');
+      const one = await chart('layer-changes');
+      expect(one.textContent).toContain('v3 changed layer 13 most');
+      await choose(second, 'v2');
+      await waitFor(async () =>
+        expect((await chart('layer-changes')).textContent).toContain(
+          'v3 changed the model 2.2 times as much as v2',
+        ),
+      );
+      for (const id of ['layer-changes', 'module-changes']) {
+        const { textContent } = await chart(id);
+        expect(textContent).toContain('It does not explain why the model answers as it does');
+        expect(textContent).toContain('Not trained in v3: layers 0 to 3');
+      }
+      expect(screen.getByTestId('address').textContent).toBe(
+        `?layers=${v3.version_id}&against=${v2.version_id}`,
+      );
+    });
+
+    it('offers no version on another base model for the comparison, and says why', async () => {
+      const versions = layers.versions.map((one) =>
+        one.name === 'v2'
+          ? { ...one, base_digest: 'f'.repeat(64), base_name: 'SAMPLE other model' }
+          : one.name === 'v1'
+            ? { ...one, is_adapter: false }
+            : one,
+      );
+      answers['/layers'] = layersFor(layers.changes, versions);
+      show(`/?layers=${v3.version_id}`);
+      const options = within(await second()).getAllByRole<HTMLOptionElement>('option');
+      const blocked = options.filter((option) => option.disabled).map((it) => it.textContent);
+      expect(blocked).toHaveLength(2);
+      expect(blocked[0]).toMatch(/v2.*trained on SAMPLE other model/);
+      expect(blocked[1]).toMatch(/v1.*has no adapter/);
+    });
+
+    it('lets go of the second version when it does not fit the new first one', async () => {
+      const versions = layers.versions.map((one) =>
+        one.name === 'v5' ? { ...one, base_digest: 'f'.repeat(64) } : one,
+      );
+      answers['/layers'] = layersFor(layers.changes, versions);
+      show(`/?layers=${v3.version_id}&against=${v2.version_id}`);
+      await choose(first, 'v5');
+      await waitFor(() =>
+        expect(screen.getByTestId('address').textContent).toBe(
+          `?layers=${versionOf('v5').version_id}`,
+        ),
+      );
+    });
+
+    it('says what it would need for a model without an adapter, and leads to its parent', async () => {
+      const [measured] = layers.changes;
+      if (!measured) throw new Error('no change');
+      const whole = {
+        ...measured,
+        version_id: v2.version_id,
+        name: 'v2',
+        total: null,
+        layers: [],
+        unmeasured: {
+          reason: 'v2 holds whole weights and no adapter.',
+          needs: 'The chart would need the adapter as it was before the merge.',
+          parent_version_id: v3.version_id,
+        },
+      };
+      answers['/layers'] = layersFor([measured, whole]);
+      show(`/?layers=${v2.version_id}`);
+      await screen.findByText('v2 holds whole weights and no adapter.');
+      expect(document.body.textContent).toContain('the adapter as it was before the merge');
+      expect(document.querySelector('[data-chart="layer-changes"]')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Look at v3, which it was made from' }));
+      expect((await chart('layer-changes')).textContent).toContain('v3 changed layer 13 most');
+    });
+
+    it('shows why a version was not opened, and still offers the others', async () => {
+      const normal = layersFor();
+      answers['/layers'] = (path: string) =>
+        path.includes(`version_id=${v2.version_id}`)
+          ? new Refused(409, {
+              code: 'registry.signature_invalid',
+              title: 'v2 is not signed',
+              detail: 'v2 is not signed.',
+              next_step: 'Sign it again, or choose another version.',
+            })
+          : normal(path);
+      show(`/?layers=${v2.version_id}`);
+      await screen.findByText(/v2 is not signed/);
+      expect(document.body.textContent).toContain('Sign it again, or choose another version.');
+      expect(document.querySelector('[data-chart="layer-changes"]')).toBeNull();
+      await choose(first, 'v3');
+      expect((await chart('layer-changes')).textContent).toContain('v3 changed layer 13 most');
+    });
   });
 });
