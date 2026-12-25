@@ -139,6 +139,10 @@ class _Group:
     retiring: list[_Old] = field(default_factory=list)
     model: LoadedModel | None = None
     adapters: dict[str, LoadedAdapter] = field(default_factory=dict)
+    prepared: list[LoadedModel | LoadedAdapter] = field(default_factory=list)
+    """All that the engine has ever given for it. It gets them back at the end."""
+    is_over: bool = False
+    """Its servers have ended, so the memory is free. Only its files are being locked."""
     one_by_one: bool = False
     """A load of several new adapters failed. Now each is tried alone."""
     crashes: deque[float] = field(default_factory=deque)
@@ -266,7 +270,8 @@ class Controller:
             # A load that failed or was stopped gives its memory back in a moment. It would
             # still count as loading.
             self._changed.wait_for(
-                lambda: all(g.members or g.server for g in self._groups.values()), ENDING_SECONDS
+                lambda: all(g.members or g.server or g.is_over for g in self._groups.values()),
+                ENDING_SECONDS,
             )
         try:
             report = self._compute().probe(refresh=True)
@@ -289,7 +294,7 @@ class Controller:
             if group := self._groups.get(key):
                 plan, engine = group.plan, group.engine
             free = sizes.free(plan, report.machine, report.chosen_gpu)
-            self._check_memory(source, plan, group, free)
+            self._check_memory(source, plan, None if group and group.is_over else group, free)
             member.source, member.engine, member.key = source, engine.engine, key
             member.is_noted = False
             member.state, member.step = EndpointState.STARTING, "Waiting for its turn"
@@ -470,7 +475,9 @@ class Controller:
             self._changed.notify_all()
             if group and not group.members:
                 # The thread of the group ends the server. Then the memory is free.
-                self._changed.wait_for(lambda: self._groups.get(member.key) is not group, 30)
+                self._changed.wait_for(
+                    lambda: group.is_over or self._groups.get(member.key) is not group, 30
+                )
             member.state = EndpointState.STOPPED
             self._changed.notify_all()
             return self._describe(member)
@@ -504,7 +511,8 @@ class Controller:
         except ComputeError as error:
             return Blocked(by=BlockedBy.NO_GPU, reason=error.detail, next_step=error.next_step)
         with self._changed:
-            taken = {gpu_id for other in self._groups.values() for gpu_id in other.gpu_ids}
+            groups = [it for it in self._groups.values() if not it.is_over]
+            taken = {gpu_id for other in groups for gpu_id in other.gpu_ids}
         if report.chosen_gpu:
             taken.add(report.chosen_gpu.id)
         others = [gpu for gpu in report.machine.gpus if gpu.id not in taken]
@@ -548,7 +556,8 @@ class Controller:
             return  # It is loaded already, or on its way.
         if group and group.engine.adds_adapters:
             return  # That memory is there from the start of the server. See also `_load`.
-        loading = sum(g.bytes for g in self._groups.values() if g.server is None and g is not group)
+        others = [g for g in self._groups.values() if g is not group and not g.is_over]
+        loading = sum(g.bytes for g in others if g.server is None)
         free = max(0, free - loading)
         size = (group.bytes if group else plan.bytes) + source.adapter_bytes
         if size <= free:
@@ -637,8 +646,10 @@ class Controller:
             for server in group.servers:
                 server.end()
             self._count(group)
-            if group.model:
-                group.engine.let_go(group.model)
+            with self._changed:
+                group.is_over = True
+                self._changed.notify_all()
+            group.engine.let_go(group.prepared)
             with self._changed:
                 # An endpoint could have come in while the server was ending.
                 late = list(group.members)
@@ -801,6 +812,7 @@ class Controller:
             group.model = group.engine.prepare_model(
                 source.weights_digest, source.weights, group.plan.precision, is_cancelled
             )
+            group.prepared.append(group.model)
         except ServingError as error:
             with self._changed:
                 self._fail(group, members, error)
@@ -810,9 +822,9 @@ class Controller:
             adapter = member.source.adapter
             try:
                 if adapter:
-                    group.adapters[adapter.digest] = group.engine.prepare_adapter(
-                        adapter, source.weights, is_cancelled
-                    )
+                    made = group.engine.prepare_adapter(adapter, source.weights, is_cancelled)
+                    group.adapters[adapter.digest] = made
+                    group.prepared.append(made)
                 good.append(member)
             except ServingError as error:
                 with self._changed:

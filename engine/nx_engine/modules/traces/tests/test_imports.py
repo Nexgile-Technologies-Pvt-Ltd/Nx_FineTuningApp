@@ -332,8 +332,7 @@ def test_nothing_of_the_file_is_kept(world: World, tmp_path: Path) -> None:
     world.time = datetime(2026, 11, 3, tzinfo=UTC)
     run(world, "langfuse-observations.jsonl")
     said = repr(world.security.audit.entries) + repr(world.published)
-    world.database.close()
-    written = b"".join(path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
+    written = world.written()
     assert b"Which papers does a storm claim need" in written
     for value in PERSONAL:
         assert value.encode() not in written, value

@@ -253,6 +253,25 @@ it('counts with another length limit once the typing has stopped', async () => {
   expect(request.mock.calls.some(([it]) => it.path.includes('max_length=4&'))).toBe(false);
 });
 
+it('never counts with the length limit from before', async () => {
+  const request = play();
+  await choose();
+  const button = () => screen.findByRole('button', { name: /^Count/ });
+  await button();
+  fireEvent.change(screen.getByRole('textbox', { name: /Length limit/ }), {
+    target: { value: '512' },
+  });
+  // Faster than the page.
+  fireEvent.click(await button());
+  expect(screen.getByText('The page takes over the new length limit.')).toBeDefined();
+  expect(sent(request, 'POST', '/tokens')).toBeUndefined();
+  await waitFor(() =>
+    expect(screen.queryByText('The page takes over the new length limit.')).toBeNull(),
+  );
+  fireEvent.click(await button());
+  await waitFor(() => expect(sent(request, 'POST', '/tokens')).toMatchObject({ max_length: 512 }));
+});
+
 it('divides a row at its parts and at the cut', () => {
   const [side] = preview.sides;
   if (!side) throw new Error('no side');

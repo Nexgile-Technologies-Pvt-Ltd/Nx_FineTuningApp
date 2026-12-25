@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import Any
 
 KEY = "VLLM_API_KEY"
+OWN_HEADER = b"x-nx-key"
+"""For questions that come through the API of a Kubernetes cluster, which takes the header
+"Authorization" for itself and removes it."""
 WITHOUT_KEY = {("GET", "/health")}
 WITH_KEY = {
     ("GET", "/v1/models"),
@@ -41,7 +44,12 @@ class Closed:
         if scope["type"] != "http":
             return
         route = (scope["method"], scope["path"])
-        given = dict(scope["headers"]).get(b"authorization", b"")
+        headers = dict(scope["headers"])
+        given = headers.get(b"authorization", b"")
+        if not given and OWN_HEADER in headers:
+            given = b"Bearer " + headers[OWN_HEADER]
+            # vLLM looks for its key too, in the usual place.
+            scope = {**scope, "headers": [*scope["headers"], (b"authorization", given)]}
         if route in WITHOUT_KEY:
             status = 200
         elif route not in WITH_KEY:
@@ -52,8 +60,8 @@ class Closed:
             await self.app(scope, receive, send)
             return
         body = b'{"error": {"message": "This route is closed.", "type": "permission_error"}}'
-        headers = [(b"content-type", b"application/json"), (b"content-length", b"%d" % len(body))]
-        await send({"type": "http.response.start", "status": status, "headers": headers})
+        about = [(b"content-type", b"application/json"), (b"content-length", b"%d" % len(body))]
+        await send({"type": "http.response.start", "status": status, "headers": about})
         await send({"type": "http.response.body", "body": body})
 
 

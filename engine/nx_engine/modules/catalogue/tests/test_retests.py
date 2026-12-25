@@ -35,7 +35,6 @@ from nx_engine.core.types import Money, utc_now
 from nx_engine.fakes.compute import workstation
 from nx_engine.fakes.datasets import PREFERENCE_VERSION_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, SMALL_TEST_SET_ID
-from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_SMALL
 from nx_engine.fakes.registry import sample_build
 from nx_engine.modules.catalogue.records import RuleEffect, RuleField, Scope
@@ -110,14 +109,14 @@ def test_an_untuned_model_that_is_good_enough_ends_the_tuning(world: LineWorld) 
 def test_good_enough_without_tuning_starts_a_new_fit_verdict(world: LineWorld) -> None:
     world.bring_here(NEW)
     world.passes(NEW, LIVE_PASSED)
+    world.fit.new_answer = verdict = world.fit.latest_verdict(LINE)
     test = world.follow(world.start(NEW))
-    assert world.fit.asked == [(LINE, "Ministral 3 3B is good enough without tuning.")]  # type: ignore[attr-defined]
-    verdict = world.fit.latest_verdict(LINE)
+    assert world.fit.checked_again == [(LINE, "Ministral 3 3B is good enough without tuning.")]
     assert verdict and test.fit_verdict_id == verdict.id
 
 
-def test_without_that_call_the_result_still_stands(world: LineWorld) -> None:
-    world.fit = FakeFit()
+def test_without_a_new_verdict_the_result_still_stands(world: LineWorld) -> None:
+    """`fit` gives none when nobody has answered its questions for the line."""
     world.bring_here(NEW)
     world.passes(NEW, LIVE_PASSED)
     test = world.follow(world.start(NEW))

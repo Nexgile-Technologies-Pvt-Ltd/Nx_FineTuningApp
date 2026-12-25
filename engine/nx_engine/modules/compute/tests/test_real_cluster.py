@@ -254,7 +254,7 @@ def test_shares_and_interruptions(bench: RealBench) -> None:
         dirs[name] = bench.submit(runs, name)
         time.sleep(1.1)  # Kubernetes counts in seconds.
     wait_for(lambda: works(runs, *names), 120)
-    wait_for(lambda: all(count(folder, "checkpoint") for folder in dirs.values()), 60)
+    wait_for(lambda: all(count(folder, "checkpoint") for folder in dirs.values()))
     bench.seconds |= {"sales-1": SLOW, "sales-2": SLOW, "sales-3": SLOW}
     for number in range(1, 4):
         bench.submit(runs, f"sales-{number}", SALES)
@@ -322,7 +322,7 @@ def test_a_share_is_lowered_below_its_use(bench: RealBench) -> None:
     for name in (*names, "s1", "s2", "s3"):
         run = runs.join(name, 120)
         assert (run.state, run.interruptions) == (RunState.SUCCEEDED, 0)
-    wait_for(lambda: [share.now for share in bench.overview().shares] == [1, 3], 60)
+    wait_for(lambda: [share.now for share in bench.overview().shares] == [1, 3])
 
 
 def test_two_large_jobs_wait_for_each_other(bench: RealBench) -> None:
@@ -358,11 +358,11 @@ def test_two_large_jobs_wait_for_each_other(bench: RealBench) -> None:
         return {run.run_id for run in found if any(pod.is_usable for pod in run.pods)}
 
     make("small", CLAIMS, 1)
-    wait_for(lambda: at_work() == {"small"}, 60)
+    wait_for(lambda: at_work() == {"small"})
     make("large-1", CLAIMS, 2)
     make("large-2", SALES, 2)
     # Sales has 2 GPUs of its own. Claims has only one left.
-    wait_for(lambda: "large-2" in at_work(), 60)
+    wait_for(lambda: "large-2" in at_work())
     assert "large-1" not in at_work()
     kube.delete(f"{jobs}/{manifests.job_name('large-2')}")
     wait_for(lambda: at_work() == {"small", "large-1"}, 90)
@@ -456,7 +456,7 @@ def train_a_tiny_model(bench: RealBench, kind: type[Cluster], folder: Path) -> N
     if kind is OnProcessors:
         spec = prepare(run_dir, kind=TargetKind.LOCAL_CPU)
     else:
-        spec = prepare(run_dir, kind=TargetKind.SSH, target_id="cluster")
+        spec = prepare(run_dir, kind=TargetKind.CLUSTER, target_id="cluster")
     cluster.load_software()
     pack = cluster.pack()
     runs.submit(

@@ -20,7 +20,13 @@ from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Registry
+from nx_engine.contracts.registry import (
+    TOPIC_FILES_DELETED,
+    TOPIC_HOLD_CHANGED,
+    TOPIC_STATUS_CHANGED,
+    TOPIC_VERSION_DAMAGED,
+    Registry,
+)
 from nx_engine.contracts.security import THE_APP, Actor, EgressPurpose, Security
 from nx_engine.contracts.serving import (
     Endpoint,
@@ -28,6 +34,7 @@ from nx_engine.contracts.serving import (
     Engine,
     ModelRef,
     NotSupportedError,
+    OutsideCopy,
     Purpose,
     RequestRecord,
     Route,
@@ -55,6 +62,11 @@ from nx_engine.modules.serving.guard.saved import SavedGuardrails
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.models import ProcessRow
+from nx_engine.modules.serving.outside import job as outside_job
+from nx_engine.modules.serving.outside.opening import open_place
+from nx_engine.modules.serving.outside.places import Places
+from nx_engine.modules.serving.outside.service import OutsideCopies
+from nx_engine.modules.serving.readable import Readable
 from nx_engine.modules.serving.scale_rules import ScaleRules
 from nx_engine.modules.serving.sizes import Plan
 from nx_engine.modules.serving.sources import Sources
@@ -84,7 +96,9 @@ def create() -> ServingService:
         return security().egress.client(EgressPurpose.LOCAL_PROCESS)
 
     processes = SavedProcesses(database.session, database.read_session, compute)
-    converter = Converter(compute, database.session, database.read_session, folder / "models")
+    readable = Readable(lambda: security().files)
+    models = folder / "models"
+    converter = Converter(compute, database.session, database.read_session, models, readable)
     launcher = Launcher(compute, client, processes, folder / "logs", free_port)
     llama_cpp = LlamaCpp(compute, client, converter, launcher)
     vllm = Vllm(compute, client, launcher, folder / "vllm")
@@ -118,7 +132,7 @@ def create() -> ServingService:
         lambda: registry.get(Catalogue),
         lambda: registry.get(Registry),
         artifacts.open,
-        folder / "models",
+        models,
         forms.of,
     )
 
@@ -135,10 +149,11 @@ def create() -> ServingService:
             )
         return vllm if (bound or engine_for(plan, gpu)) is Engine.VLLM else llama_cpp
 
+    door = Door(lambda: security().egress.async_client(EgressPurpose.LOCAL_PROCESS), watch=watch)
     controller = Controller(
         choose_engine,
         sources,
-        Door(lambda: security().egress.async_client(EgressPurpose.LOCAL_PROCESS), watch=watch),
+        door,
         compute,
         utc_now,
         rules=scale_rules,
@@ -189,6 +204,7 @@ def create() -> ServingService:
             check=lambda endpoint: health.check(client, controller.for_own_question(endpoint)),
             clock=utc_now,
             builds=forms.builds,
+            outside=outside.count,
         )
 
     figures = Figures(
@@ -196,6 +212,28 @@ def create() -> ServingService:
         database.read_session,
         busy=controller.gpus_at_work,
         gpu_use=lambda gpu_id: compute().gpu_use(gpu_id),
+        clock=utc_now,
+        elsewhere=lambda: outside.live().keys(),
+    )
+    outside = OutsideCopies(
+        door,
+        sources,
+        forms,
+        Places(database.session, database.read_session, security, utc_now),
+        lambda place: open_place(place, security(), compute),
+        folder / "outside",
+        session=database.session,
+        read_session=database.read_session,
+        versions=lambda: registry.get(Registry),
+        catalogue=lambda: registry.get(Catalogue),
+        projects=lambda: registry.get(Projects),
+        security=security,
+        pricing=lambda: registry.get(Pricing),
+        cost=lambda: registry.get(Cost),
+        guardrails=lambda: made[0].guardrails,
+        served=figures.served,
+        submit=outside_job.submit,
+        publish=events.publish,
         clock=utc_now,
     )
 
@@ -210,7 +248,7 @@ def create() -> ServingService:
         asks = SmallModels(
             lambda: registry.get(Llm), lambda model_id: servers.guardrails.server_of(model_id)
         )
-        return Keeper(saved, asks, servers, utc_now)
+        return Keeper(saved, asks, servers, utc_now, elsewhere=lambda: outside.live().values())
 
     service = ServingService(
         controller,
@@ -225,6 +263,8 @@ def create() -> ServingService:
         builds=builds,
         scale_rules=scale_rules,
         meter=meter,
+        outside=outside,
+        lock_unused=converter.lock_unused,
     )
     made.append(service)
     return service
@@ -305,12 +345,17 @@ class ServingService:
         builds: Builds,
         scale_rules: ScaleRules,
         meter: Meter,
+        outside: OutsideCopies,
+        lock_unused: Callable[[], None],
     ) -> None:
         self._controller = controller
         self._clean_up = clean_up
+        self._lock_unused = lock_unused
+        """Weights of the user that no model server reads are not left readable."""
         self._forget = forget
         """Deletes what was made from these files of versions. None means: from all versions."""
         self._stop_listening: Callable[[], None] | None = None
+        self._stop_looking: Callable[[], None] | None = None
         self._is_locked = False
         self._processes = processes
         self._security = security
@@ -319,6 +364,7 @@ class ServingService:
         self.builds = builds
         self.scale_rules = scale_rules
         self._meter = meter
+        self.outside = outside
         self.guardrails = guardrails(self)
         self.lines = lines(self)
         self.chats = Chats(
@@ -339,6 +385,7 @@ class ServingService:
         self.figures.open()
         self.scale_rules.open()
         self.guardrails.open()
+        self.outside.open()
 
         def begin() -> None:
             try:
@@ -346,16 +393,25 @@ class ServingService:
             except Exception:
                 log.exception("A model server from before could not be ended.")
             try:
+                self._lock_unused()  # Those servers have read the files.
+            except Exception:
+                log.exception("Models from before could not be locked.")
+            try:
                 self.lines.bring_back()  # Now the memory of the old servers is free.
             except Exception:
                 log.exception("The live versions could not be started.")
 
         threading.Thread(target=begin, name="serving-start", daemon=True).start()
         self._stop_listening = events.subscribe([TOPIC_FILES_DELETED, SERVER_KEY], self._heard)
+        self._stop_looking = events.subscribe(
+            [TOPIC_STATUS_CHANGED, TOPIC_VERSION_DAMAGED, TOPIC_HOLD_CHANGED], self._look_outside
+        )
 
     def close(self) -> None:
-        if self._stop_listening:
-            self._stop_listening()
+        for stop in (self._stop_listening, self._stop_looking):
+            if stop:
+                stop()
+        self.outside.close()
         self.lines.close()
         self.chats.end()
         self._controller.close()
@@ -370,6 +426,7 @@ class ServingService:
                         self.files_deleted(str(event.data["id"]), event.data["digests"])
                     else:
                         self._is_locked = bool(event.data.get("locked"))
+                        self.outside.lock(self._is_locked)
                         if self._is_locked:
                             self.key_is_locked()
                 except Exception:
@@ -378,9 +435,16 @@ class ServingService:
         # Ending a model server takes seconds, and others wait for their events.
         threading.Thread(target=work, name="serving-forgets", daemon=True).start()
 
+    def _look_outside(self, _: Sequence[events.Event]) -> None:
+        """A version that was taken back answers nobody at other places either."""
+        threading.Thread(
+            target=self.outside.review, name="serving-outside-review", daemon=True
+        ).start()
+
     def files_deleted(self, version_id: str, digests: Collection[str]) -> None:
         """Somebody deleted the weights of a version. No copy of them stays, neither in the
-        memory nor on the disk."""
+        memory nor on the disk, nor at another place."""
+        self.outside.files_deleted(version_id)
         reason = "The files of this version were deleted."
         for route in self.lines.routes():
             if route.version_id == version_id:
@@ -530,6 +594,9 @@ class ServingService:
 
     def routes(self) -> Sequence[Route]:
         return self.lines.routes()
+
+    def outside_copies(self, *, line_id: str | None = None) -> Sequence[OutsideCopy]:
+        return self.outside.copies(line_id)
 
     # --- figures ---
 

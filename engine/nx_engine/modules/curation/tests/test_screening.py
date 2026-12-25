@@ -258,9 +258,43 @@ def test_a_lost_key_gives_a_new_redaction_version(
     assert before.redaction_version != after.redaction_version
 
 
+def test_the_list_can_show_one_type_only(service: CurationService, add: AddDocument) -> None:
+    letter = add("Letter.txt", LETTER)
+    add("Rules.txt", "The claim is open.")
+    service.runs.now(RunKind.PRIVACY, PROJECT)
+    for type, wanted in (("email", [letter.id]), ("iban", [])):
+        found = service.screening.list(PROJECT, PageRequest(), status=None, type=type)
+        assert [row.document_id for row in found.items] == wanted
+
+
 def test_no_key_is_made_when_no_rule_needs_one(service: CurationService, add: AddDocument) -> None:
     service.screening.clean(add("A.pdf", LETTER).id)
     assert list(registry.get(Security).secrets.list()) == []
+
+
+# ---- Texts that are not documents ------------------------------------------------------
+
+
+def test_texts_are_cleaned_by_the_rules_and_stored_nowhere(service: CurationService) -> None:
+    clean = service.clean_texts(PROJECT, [LETTER, "The claim is open.", LETTER])
+    assert len(clean.texts) == 3
+    assert clean.texts[0] == clean.texts[2]
+    assert "mara.beispiel" not in clean.texts[0]
+    assert clean.texts[1] == "The claim is open."
+    assert clean.redactions["email"] == 2
+    assert (clean.hold_for, clean.unchecked_languages) == ((), ())
+    assert not clean.allows_unchecked_language
+    assert clean.redaction_version == service.screening.redaction_version(PROJECT)
+    assert statuses(service) == {}
+    assert logged() == []
+
+
+def test_texts_follow_the_rules_of_the_project(service: CurationService) -> None:
+    set_rules(service, HOLD_EMAIL)
+    clean = service.clean_texts(PROJECT, [LETTER])
+    assert clean.hold_for == ("email",)
+    assert "mara.beispiel" not in clean.texts[0]
+    assert service.clean_texts(PROJECT, ["Да, заявка уже открыта."]).unchecked_languages
 
 
 # ---- Rules ----------------------------------------------------------------------------

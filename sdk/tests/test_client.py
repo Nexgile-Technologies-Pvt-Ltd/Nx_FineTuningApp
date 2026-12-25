@@ -460,7 +460,9 @@ def test_the_test_set_of_a_dataset_is_made_only_once(app: App, nx: Client) -> No
         made.append({"id": "t1", "name": call.json["name"]})
         return made[-1]
 
-    app.answers["GET /evaluation/test-sets"] = lambda call: {"items": made}
+    app.answers["GET /evaluation/test-sets"] = lambda call: {
+        "items": [{"test_set": one, "line_name": "SAMPLE"} for one in made]
+    }
     app.answers["POST /evaluation/test-sets/from-dataset"] = make
     first, second = nx.tests.set_from_dataset("d1"), nx.tests.set_from_dataset("d1")
     assert first == second

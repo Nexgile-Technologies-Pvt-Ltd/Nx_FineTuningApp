@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from contextlib import suppress
-from typing import Any, Protocol, cast
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.curation import Curation
@@ -23,40 +22,30 @@ from nx_engine.modules.traces.ticker import Ticker
 from nx_engine.modules.traces.work import Followed
 
 NO_CLEAN_UP = (
-    "The app cannot remove personal data from requests yet, so it stores none of them. The agents"
-    " go on working."
+    "“Curation” removes personal data from requests, and it is switched off. So the app stores none"
+    " of them. The agents go on working."
 )
-
-
-class _CleanTexts(Protocol):
-    """What `curation` was asked for on issue 10, until it is part of its contract."""
-
-    def __call__(self, project_id: str, texts: Sequence[str]) -> Any: ...
 
 
 class CurationCleaner:
     """The clean-up of `curation`, by the rules that the project has there."""
 
     def problem(self) -> str | None:
-        return NO_CLEAN_UP if self._call() is None else None
+        # Its stand-in misses most personal data, so nothing real may go through it.
+        return None if registry.current().source("curation") == "real" else NO_CLEAN_UP
 
     def clean(self, project_id: str, texts: Sequence[str]) -> Cleaned:
-        call = self._call()
-        if call is None:
-            raise RuntimeError(NO_CLEAN_UP)
-        found = call(project_id, texts)
+        if (problem := self.problem()) is not None:
+            raise RuntimeError(problem)
+        found = registry.get(Curation).clean_texts(project_id, texts)
         return Cleaned(
-            tuple(found.texts),
-            dict(found.redactions),
-            tuple(found.hold_for),
-            tuple(found.unchecked_languages),
+            found.texts,
+            found.redactions,
+            found.hold_for,
+            found.unchecked_languages,
             found.allows_unchecked_language,
             found.redaction_version,
         )
-
-    @staticmethod
-    def _call() -> _CleanTexts | None:
-        return cast("_CleanTexts | None", getattr(registry.get(Curation), "clean_texts", None))
 
 
 class _Jobs:

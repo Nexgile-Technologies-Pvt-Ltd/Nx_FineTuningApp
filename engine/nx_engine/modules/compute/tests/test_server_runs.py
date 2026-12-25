@@ -419,7 +419,7 @@ def test_pause_and_resume(bench: Bench) -> None:
     bench.speed = 60.0
     runs = bench.start()
     run_dir = bench.submit(runs)
-    wait_for(lambda: count(run_dir, "checkpoint"), 60)
+    wait_for(lambda: count(run_dir, "checkpoint"))
     runs.pause("run-1")
     assert runs.join("run-1").state is RunState.PAUSED
     # What the run needs to go on is on both computers.
@@ -544,10 +544,10 @@ def test_the_server_restarts_after_a_checkpoint(bench: Bench) -> None:
     bench.speed = 60.0
     runs = bench.start()
     run_dir = bench.submit(runs)
-    wait_for(lambda: count(run_dir, "checkpoint"), 60)
+    wait_for(lambda: count(run_dir, "checkpoint"))
     bench.speed = 1_000_000.0
     _restart_the_server(bench)
-    wait_for(lambda: runs.get("run-1").state is RunState.SUCCEEDED, 60)
+    wait_for(lambda: runs.get("run-1").state is RunState.SUCCEEDED)
     starts = [e for e in bench.events(run_dir) if e["type"] == "start"]
     assert len(starts) == 2
     assert not bench.there().exists()

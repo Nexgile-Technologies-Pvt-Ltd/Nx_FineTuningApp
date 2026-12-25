@@ -166,7 +166,7 @@ class TermsWatch:
         self._lock = threading.RLock()
         self._newest: TakenList | None = None
         self._terms_changes: tuple[Change, ...] = ()
-        self._routes: Mapping[str, Change] = {}
+        self._routes: Mapping[tuple[str, str | None], Change] = {}
 
     # --- taking a list -------------------------------------------------------
 
@@ -271,17 +271,18 @@ class TermsWatch:
     def _load(self) -> None:
         with self._security.identity.whole_server(), self._read() as session:
             changes = [one for one in store.changes(session) if one.kind is ChangeKind.TERMS]
-            routed = {
-                (one.change_id, one.affected.model_id)
-                for one in store.items(session)
-                if one.affected.kind is ItemKind.ROUTE
-            }
+            routed: dict[tuple[str, str], list[str]] = {}
+            for one in store.items(session):
+                if one.affected.kind is ItemKind.ROUTE:
+                    key = (one.change_id, one.affected.model_id)
+                    routed.setdefault(key, []).append(one.affected.subject_id)
         self._terms_changes = tuple(sorted(changes, key=lambda one: one.found_at))
-        routes: dict[str, Change] = {}
+        routes: dict[tuple[str, str | None], Change] = {}
         for change in self._terms_changes:
             for model_id in change.model_ids:
-                if (change.id, model_id) in routed:
-                    routes.setdefault(model_id, change)
+                found = routed.get((change.id, model_id), [])
+                for route_id in (*found, None) if found else ():
+                    routes.setdefault((model_id, route_id), change)
         self._routes = routes
 
     # --- describing a change -------------------------------------------------
@@ -364,9 +365,10 @@ class TermsWatch:
                 return change
         return None
 
-    def kept_for_route(self, model_id: str) -> Change | None:
-        """The first change that found a route to this model. Its `before` counts for the route."""
-        return self._routes.get(model_id)
+    def kept_for_route(self, model_id: str, route_id: str | None = None) -> Change | None:
+        """The first change that found this route to the model. Its `before` counts for the route.
+        Without the ID of a route, any route to the model counts."""
+        return self._routes.get((model_id, route_id))
 
     # --- reading -------------------------------------------------------------
 

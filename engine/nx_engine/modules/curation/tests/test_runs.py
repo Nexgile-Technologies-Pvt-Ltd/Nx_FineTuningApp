@@ -8,13 +8,18 @@ from collections.abc import Callable
 
 import pytest
 
+from nx_engine.contracts.curation import WorkNotFoundError
 from nx_engine.core import jobs
 from nx_engine.core.errors import ConflictError, NotFoundError
 from nx_engine.core.jobs import JobState
+from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.curation.runs import Progress, RunKind
 from nx_engine.modules.curation.service import CurationService
 
-from .conftest import PROJECT
+from .conftest import PROJECT, AddDocument
+from .test_chunks import chunks_of, heading, three
+
+__all__ = ["three"]
 
 KIND = RunKind.PRIVACY
 
@@ -99,3 +104,41 @@ def test_a_job_of_another_part_is_no_run(service: CurationService) -> None:
     assert service.runs.get(jobs.wait(job_id).id).state is JobState.SUCCEEDED
     with pytest.raises(NotFoundError):
         service.runs.get("01900000-0000-7000-8000-00000000abcd")
+
+
+def test_what_has_changed_is_checked_sorted_and_cut_in_one_run(
+    service: CurationService, sources: FakeSources, add: AddDocument, three: list[str]
+) -> None:
+    """For a refresh of a model line, which may not start a full rebuild."""
+    before = {chunk.document_id: chunk.id for chunk in chunks_of(service)}
+    changed, *others = three
+    add("Guide.pdf", heading("Limits"), "Claims up to 900 euros are paid.", document_id=changed)
+
+    work_id = service.bring_up_to_date(PROJECT)
+    jobs.wait(work_id)
+    work = service.work(work_id)
+    assert (work.state, work.done, work.total) == (JobState.SUCCEEDED, 1, 1)
+    after = {chunk.document_id: chunk.id for chunk in chunks_of(service)}
+    assert after[changed] != before[changed]
+    assert all(after[document] == before[document] for document in others)
+
+    again = service.bring_up_to_date(PROJECT)
+    jobs.wait(again)
+    assert (service.work(again).done, service.work(again).total) == (0, 0)
+
+
+def test_an_update_that_runs_is_not_started_twice(service: CurationService) -> None:
+    go_on = threading.Event()
+
+    def waits(project_id: str, progress: Progress) -> None:
+        go_on.wait(20)
+
+    service.runs.work[RunKind.PRIVACY] = waits
+    first = service.bring_up_to_date(PROJECT)
+    assert service.bring_up_to_date(PROJECT) == first
+    go_on.set()
+    jobs.wait(first)
+    with pytest.raises(WorkNotFoundError):
+        service.work("unknown")
+    with pytest.raises(WorkNotFoundError):
+        service.work(jobs.submit(RunKind.PRIVACY.job, {"kind": RunKind.PRIVACY}, PROJECT))

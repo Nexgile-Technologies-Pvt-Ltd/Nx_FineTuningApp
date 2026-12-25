@@ -123,6 +123,7 @@ def as_new_row(row: DatasetRow, *, origin: RowOrigin = RowOrigin.PERSON) -> NewR
         citations=row.citations,
         teacher=row.teacher,
         written_by=row.written_by,
+        trace_id=row.trace_id,
     )
 
 

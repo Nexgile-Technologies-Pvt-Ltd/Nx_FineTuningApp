@@ -248,6 +248,12 @@ function Now({ line, onChanged }: PartProps) {
                   </>
                 ),
               },
+              {
+                label: 'Elsewhere',
+                value: (
+                  <Link to={`/serving/outside?line=${line.line_id}`}>Send it to another place</Link>
+                ),
+              },
             ]}
           />
           {live.unlike_tests && (

@@ -69,7 +69,9 @@ class Figures:
         clock: Callable[[], datetime],
         write_every: float = WRITE_EVERY,
         look_every: float = LOOK_EVERY,
+        elsewhere: Callable[[], Iterable[str]] = tuple,
     ) -> None:
+        """`elsewhere` are the versions that answer at another place."""
         self._session = session
         self._read_session = read_session
         self._busy = busy
@@ -77,6 +79,7 @@ class Figures:
         self._clock = clock
         self._write_every = write_every
         self._look_every = look_every
+        self._elsewhere = elsewhere
         self._waiting: list[RequestRecord] = []
         self._hand = threading.Lock()
         """Held for a moment, to put something into `_waiting` or to take all of it."""
@@ -219,7 +222,7 @@ class Figures:
             session.execute(sa.delete(GpuUseRow).where(GpuUseRow.minute < moment))
             # A server can run for longer than that, so its row stays while it has requests.
             has_requests = sa.exists().where(RequestRow.version_id == ServedRow.version_id)
-            running = {version_id for version_id, _ in self._busy()}
+            running = {version_id for version_id, _ in self._busy()} | set(self._elsewhere())
             session.execute(
                 sa.delete(ServedRow).where(
                     ServedRow.started_at < moment,

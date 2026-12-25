@@ -21,6 +21,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useRights } from '../../app/rights';
 import { percentOf } from './confidence';
+import { useDecision } from './Decision';
 import { money } from './prices';
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 import { QuestionField, TrainDialog } from './RouterModelForms';
@@ -54,6 +55,7 @@ export function RouterModelScreen(props: ScreenProps) {
     found.status === 'ready' && found.data.tasks.some((task) => task.newest?.state === 'running');
   useEvery(runs ? 2 : 30, reload);
   const close = () => setWish(null);
+  const { notice, orWait } = useDecision();
 
   return (
     <RouterFrame active="/router/router-model" projectId={projectOf(props)}>
@@ -71,6 +73,7 @@ export function RouterModelScreen(props: ScreenProps) {
           </p>
         </div>
       </Card>
+      {notice}
       <Load
         state={found}
         loadingLabel="Loading the router models"
@@ -101,7 +104,9 @@ export function RouterModelScreen(props: ScreenProps) {
           model={wish.model}
           on={wish.what === 'on'}
           onClose={close}
-          onDone={() => reload?.()}
+          onSwitch={async (step) => {
+            if (await orWait(step)) reload?.();
+          }}
         />
       )}
     </RouterFrame>
@@ -423,17 +428,17 @@ function SwitchDialog(props: {
   model: RouterModel;
   on: boolean;
   onClose: () => void;
-  onDone: () => void;
+  onSwitch: (step: Promise<RouterModel>) => Promise<void>;
 }) {
-  const { model, on, onClose, onDone } = props;
+  const { model, on, onClose, onSwitch } = props;
   async function confirm() {
     const params = { path: { learned_id: model.id } };
-    await unwrap(
+    const step = unwrap(
       on
         ? engine.POST('/api/v1/router/router-models/{learned_id}/on', { params })
         : engine.POST('/api/v1/router/router-models/{learned_id}/off', { params }),
     );
-    onDone();
+    await onSwitch(step);
   }
   return (
     <ConfirmDialog

@@ -275,6 +275,10 @@ class Chunks:
                 )
             )
 
+    def set_in_use(self, project_id: str) -> ChunkSetRow | None:
+        """The set that datasets are made from."""
+        return self._set(project_id, None)
+
     def _set(self, project_id: str, chunk_set_id: str | None) -> ChunkSetRow | None:
         found = self.sets(project_id)
         if chunk_set_id is None:

@@ -415,6 +415,26 @@ it('needs a reason, and activates all of the draft', async () => {
   ]);
 });
 
+it('keeps the draft and leads to the decision when a person has to say yes first', async () => {
+  playEngine({
+    'GET /policy': () => [200, { ...overview, draft }],
+    'GET /policy/draft/review': () => [200, review],
+    'GET /agents': () => [200, agents],
+    'POST /policy/draft/activate': () => [
+      409,
+      { code: 'registry.gate_open', detail: 'Sample: Ask first.', next_step: 'Decide.' },
+    ],
+  });
+  open(DraftScreen);
+  await screen.findByText('The check found nothing wrong.');
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Sample reason' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Activate all of it' }));
+  const link = await screen.findByRole('link', { name: 'Open “Decisions”' });
+  expect(link.getAttribute('href')).toBe('/registry/gates');
+  expect(screen.queryByText(/Decide\./)).toBeNull();
+  expect(screen.getByLabelText<HTMLInputElement>('Reason').value).toBe('Sample reason');
+});
+
 it('shows both when the active policy changed, and lets the person keep the draft', async () => {
   const changed: Review = {
     ...review,

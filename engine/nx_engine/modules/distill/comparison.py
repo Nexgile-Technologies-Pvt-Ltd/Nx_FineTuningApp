@@ -374,10 +374,8 @@ class Comparison:
             else Pairs(student=pairs, teacher=compared(DistilRole.TEACHER, DistilRole.UNTUNED)),
             TestUsed(id=test_set.id, name=test_set.name, version=test_set.version),
             notes=[
-                *(
-                    note
-                    for one in working(row)
-                    for note in about_the_judge(test_set, one.id, one.name)
+                *about_the_judge(
+                    evaluation, test_set, [(one.id, one.name) for one in working(row)]
                 ),
                 *(
                     f"{one.name} was left out, so nobody taught the student about {one.subject}. "

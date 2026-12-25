@@ -4,12 +4,14 @@ uv run python tests/acceptance/run.py                 all of them, in a browser
 uv run python tests/acceptance/run.py 9 2             scenarios 9 and 2
 uv run python tests/acceptance/run.py 9 --window      in the desktop window
 uv run python tests/acceptance/run.py 9 --enable fit  with a module that is still hidden
+uv run python tests/acceptance/run.py 2 --python <..> with the engine of an installed app
 uv run python tests/acceptance/run.py setup           only the test of this set-up
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -27,7 +29,9 @@ def main() -> int:
     parser.add_argument("scenario", nargs="*", help='numbers such as 9, or "setup"')
     parser.add_argument("--window", action="store_true", help="test in the desktop window")
     parser.add_argument("--enable", default="", help="hidden modules to turn on, with commas")
+    parser.add_argument("--python", default=sys.executable, help="the Python that has the engine")
     args = parser.parse_args()
+    os.environ["NX_PYTHON"] = args.python  # for the engine of a scenario, and for its stand-ins
     try:
         folders = [folder_of(name) for name in args.scenario] or with_tests()
         return run_all(folders, window=args.window, enable=args.enable.split(","))
@@ -76,7 +80,6 @@ def run_one(folder: Path, env: dict[str, str], enable: list[str]) -> bool:
                 **engine.env,
                 "NX_WEB_PORT": str(free_port(0)),
                 "NX_SCENARIO": folder.name,
-                "NX_PYTHON": sys.executable,  # for a stand-in that is written in Python
             },
         )
         try:

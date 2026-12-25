@@ -454,9 +454,10 @@ def test_the_app_says_when_it_has_made_other_files_since_the_tests(town: Town) -
 
     def make_the_files_again() -> None:
         town.serving.take_down(LINE)
-        eventually(lambda: not town.servers())
-        for file in town.converter.folder.rglob("*.gguf"):
-            file.unlink()
+        eventually(lambda: not town.controller._groups)  # Its files are locked now.
+        for file in town.converter.folder.rglob("*"):
+            if file.is_file():
+                file.unlink()
 
     assert live() is None
     make_the_files_again()

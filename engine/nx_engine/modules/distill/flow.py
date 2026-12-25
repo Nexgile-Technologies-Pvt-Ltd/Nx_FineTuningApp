@@ -264,9 +264,7 @@ class Flow:
             compared=compared.overall,
             compared_slices=compared.slices,
             teacher_of=teacher_of,
-            notes=[
-                note for one in teachers for note in about_the_judge(test_set, one.id, one.name)
-            ],
+            notes=about_the_judge(evaluation, test_set, [(one.id, one.name) for one in teachers]),
         )
 
     def _the_test_failed(self, row: RunRow, reason: str, next_step: str) -> None:

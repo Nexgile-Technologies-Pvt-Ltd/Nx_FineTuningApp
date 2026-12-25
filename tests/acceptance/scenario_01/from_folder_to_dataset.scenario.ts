@@ -79,10 +79,7 @@ test('a person says yes to the new source before anything comes in', async ({
   await expect(screens.getByRole('heading', { name: question })).toBeVisible();
   await expect(screens.getByRole('gridcell', { name: /^100 files, / }).first()).toBeVisible();
   expect((await theSource(engine)).documents_by_state).toEqual({});
-  await screens.getByRole('radio', { name: 'Approve' }).check();
-  await screens.getByLabel('Reason').fill('Sample Mutual answers questions from these rules.');
-  await screens.getByRole('button', { name: 'Save the decision' }).click();
-  await expect(screens.getByRole('link', { name: 'Go on with this step' })).toBeVisible();
+  await approve(screens, 'Sample Mutual answers questions from these rules.');
 });
 
 test('the connection drops during the sync, and nothing is lost', async ({
@@ -271,12 +268,18 @@ test('a model writes questions and answers for every passage', async ({ screens,
   await screens.getByRole('button', { name: 'New dataset' }).first().click();
   await screens.getByLabel('Name', { exact: true }).fill(DATASET);
   await screens.getByRole('button', { name: 'Create dataset' }).click();
-  await screens.getByRole('tab', { name: 'Make rows' }).click();
-  await screens.getByLabel('Teacher').selectOption(modelId);
-  await screens.getByLabel('Questions for each passage, at most').fill('10');
-  await screens.getByRole('button', { name: 'Try five passages' }).click();
-  await expect(screens.getByRole('region', { name: 'Preview' })).toBeVisible(LONG);
-  await screens.getByRole('button', { name: /^Write rows for \d+ passages$/ }).click();
+  const write = async () => {
+    await screens.getByRole('tab', { name: 'Make rows' }).click();
+    await screens.getByLabel('Teacher').selectOption(modelId);
+    await screens.getByLabel('Questions for each passage, at most').fill('10');
+    await screens.getByRole('button', { name: 'Try five passages' }).click();
+    await expect(screens.getByRole('region', { name: 'Preview' })).toBeVisible(LONG);
+    await screens.getByRole('button', { name: /^Write rows for \d+ passages$/ }).click();
+  };
+  await write();
+  await letModel(screens, 'write');
+  await screens.getByRole('link', { name: 'Go on with this step' }).click();
+  await write();
   const runs = screens.getByRole('list', { name: 'Runs' });
   await expect(runs.getByText('Done', { exact: true })).toBeVisible(LONG);
 });
@@ -290,9 +293,14 @@ test('answers that the passage does not support are left out, and a person looks
   const before = await allRows(engine, version.id);
   // Every sentence of the made-up rules became one question.
   expect(before.length).toBe(inUse().reduce((sum, it) => sum + questionsIn(it).length, 0));
-  await goTo(`/datasets/versions/${version.id}?part=check`);
-  await screens.getByLabel('Judge').selectOption(modelId);
-  await screens.getByRole('button', { name: `Check ${before.length} rows` }).click();
+  const check = async () => {
+    await goTo(`/datasets/versions/${version.id}?part=check`);
+    await screens.getByLabel('Judge').selectOption(modelId);
+    await screens.getByRole('button', { name: `Check ${before.length} rows` }).click();
+  };
+  await check();
+  await letModel(screens, 'judge');
+  await check();
   await expect(fact(screens, 'Not checked yet')).toHaveText('0', LONG);
   // The made-up teacher writes some wrong answers, and the check finds exactly those.
   const rows = await allRows(engine, version.id);
@@ -491,6 +499,22 @@ async function finishes(
       return run && run.id !== before ? run.state : 'not started';
     }, LONG)
     .toBe('succeeded');
+}
+
+/** Nothing is written or judged until a person lets this model do it (REG-4). */
+async function letModel(screens: Page, work: 'write' | 'judge'): Promise<void> {
+  await screens.getByRole('link', { name: 'Open “Decisions”' }).click();
+  const question = new RegExp(`^Let .+ ${work} training data$`);
+  await screens.getByRole('gridcell', { name: question }).click();
+  await expect(screens.getByRole('heading', { name: question })).toBeVisible();
+  await approve(screens, 'Its licence allows this work.');
+}
+
+async function approve(screens: Page, reason: string): Promise<void> {
+  await screens.getByRole('radio', { name: 'Approve' }).check();
+  await screens.getByLabel('Reason').fill(reason);
+  await screens.getByRole('button', { name: 'Save the decision' }).click();
+  await expect(screens.getByRole('link', { name: 'Go on with this step' })).toBeVisible();
 }
 
 async function theSource(engine: EngineClient) {

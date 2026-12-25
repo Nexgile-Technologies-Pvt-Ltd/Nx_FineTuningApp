@@ -186,8 +186,8 @@ class App:
         """One real training, and the version that it makes."""
         self.approve_the_dataset(ids)
         settings = {
-            "epochs": 3,
-            "learning_rate": 0.01,  # A model of random weights has to learn everything.
+            "epochs": 10,
+            "learning_rate": 0.005,  # A model of random weights has to learn everything.
             "batch_size": 8,
             "gradient_accumulation": 1,
             "max_length": 160,

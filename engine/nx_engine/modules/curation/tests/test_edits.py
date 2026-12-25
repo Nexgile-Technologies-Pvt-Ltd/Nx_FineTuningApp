@@ -497,7 +497,7 @@ def test_a_project_and_a_deleted_document_take_their_changes_with_them(
     [limits, *_] = chunks_of(service)
     service.edits.change(PROJECT, limits.id, "Zeppelin")
     assert tables_with("Zeppelin") == {"curation_chunks", "curation_chunk_edits"}
-    let_go(DocumentKeeper(service.duplicates), [guide])
+    let_go(DocumentKeeper(service.duplicates, service.map_look), [guide])
     assert tables_with("Zeppelin") == set()
 
 

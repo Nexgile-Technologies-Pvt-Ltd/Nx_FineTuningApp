@@ -286,7 +286,7 @@ it('lets an expert judge with keys, and shows no other answer', async () => {
   );
   open(`/datasets/versions/${ID}/shared-review`);
   const region = await screen.findByRole('region', { name: 'Row to judge' });
-  expect(document.activeElement).toBe(region);
+  await waitFor(() => expect(document.activeElement).toBe(region));
   expect(screen.getByText('Row 1 of 2')).toBeDefined();
   expect(screen.queryByText('What the experts said')).toBeNull();
   expect(screen.queryByRole('button', { name: /^Edit/ })).toBeNull();

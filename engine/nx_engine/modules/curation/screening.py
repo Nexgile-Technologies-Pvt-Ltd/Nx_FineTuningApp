@@ -19,6 +19,7 @@ from enum import StrEnum
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.curation import CleanTexts
 from nx_engine.contracts.security import (
     SecretNeedsEntryError,
     SecretNotFoundError,
@@ -30,6 +31,7 @@ from nx_engine.contracts.sources import (
     DocumentText,
     Sources,
     SourcesError,
+    TextNotAvailableError,
     iter_documents,
 )
 from nx_engine.core import db, registry
@@ -351,6 +353,23 @@ class Screening:
             redaction_version=_redaction_version(rules, key),
         )
 
+    def clean_texts(self, project_id: str, texts: Sequence[str]) -> CleanTexts:
+        """The finds and rules of a document for texts that are none. Nothing is stored."""
+        rules = self.rules(project_id).rules
+        detector, key = self.detector(rules), self._stand_in_key(project_id, rules)
+        cleaned = [redact(text, detector.find(text), rules, key) for text in texts]
+        counts = Counter[str]()
+        for text in cleaned:
+            counts.update(text.counts)
+        return CleanTexts(
+            texts=tuple(text.text for text in cleaned),
+            redactions=dict(sorted(counts.items())),
+            hold_for=tuple(sorted({type for text in cleaned for type in text.hold_for})),
+            unchecked_languages=unsupported(languages_of("\n".join(texts))),
+            allows_unchecked_language=rules.unsupported_language is UnsupportedLanguage.ALLOW,
+            redaction_version=_redaction_version(rules, key),
+        )
+
     def for_typed_text(self, project_id: str) -> Callable[[str, str], RedactedText]:
         """Redacts what a person types into a text that was redacted before.
 
@@ -369,6 +388,16 @@ class Screening:
             return redact(text, found, rules, key)
 
         return check
+
+    def has_text(self, document: Document) -> bool:
+        """Whether the app still has the text of a document that is not in use."""
+        try:
+            text = registry.get(Sources).get_text(
+                document.id, version=document.version, allow_unchecked=True
+            )
+        except TextNotAvailableError:
+            return False
+        return bool(text.text)
 
     def redaction_version(self, project_id: str) -> str:
         """The version that a document cleaned now would get."""
@@ -472,8 +501,7 @@ class Screening:
         if status is not None:
             query = query.where(ScreeningRow.status == status)
         if type is not None:
-            each = sa.func.json_each(ScreeningRow.counts).table_valued("key")
-            query = query.where(sa.exists(sa.select(1).select_from(each).where(each.c.key == type)))
+            query = query.where(ScreeningRow.counts[type].as_integer() > 0)
         with db.read_session() as session:
             return db.paginate(session, query, page, key=ScreeningRow.id)
 

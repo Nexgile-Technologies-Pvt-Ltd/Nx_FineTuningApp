@@ -349,6 +349,35 @@ it.each([
   expect(sent(request, '/m1/on')).toEqual([]);
 });
 
+it('leads to the decision when a person has to say yes first', async () => {
+  let decided = false;
+  let newest = model();
+  playEngine({
+    'GET ': () => [200, found(task({ newest, active: newest.is_on ? newest : null }))],
+    'POST /m1/on': () => {
+      if (!decided) return [409, { ...problem('Sample: Ask first.'), code: 'registry.gate_open' }];
+      newest = on();
+      return [200, newest];
+    },
+  });
+  open();
+  const turnOn = async () => {
+    await press(TURN_ON);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn it on' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  };
+  await turnOn();
+  await screen.findByText(/Sample: Ask first\. When the answer is yes, do this step again/);
+  const link = screen.getByRole('link', { name: 'Open “Decisions”' });
+  expect(link.getAttribute('href')).toBe('/registry/gates');
+  expect(screen.getByText('Off. The rules decide')).toBeTruthy();
+  decided = true;
+  await turnOn();
+  expect(await button(TURN_OFF)).toBeTruthy();
+  expect(screen.queryByText(/Sample: Ask first/)).toBeNull();
+});
+
 it('suggests a new check when the questions change, and knows no new model', async () => {
   const active = on({
     use: use({

@@ -125,6 +125,21 @@ def test_the_whole_path(world: World, models: Path) -> None:
         answer = world.http.post(direct + path, json={}, headers={"Authorization": f"Bearer {key}"})
         assert answer.status_code == 404, path
 
+    # A question that comes through the API of a cluster has the key in another header.
+    known = world.http.get(f"{direct}/v1/models", headers={"X-Nx-Key": key}).json()["data"]
+    question = {
+        "model": known[0]["id"],
+        "messages": [{"role": "user", "content": QUESTION}],
+        "max_tokens": 2,
+    }
+    for other, status in ((key, 200), ("wrong", 401)):
+        answer = world.http.post(
+            f"{direct}/v1/chat/completions",  # llm: asks the server itself
+            json=question,
+            headers={"X-Nx-Key": other},
+        )
+        assert answer.status_code == status, answer.text
+
     # Tokens are counted as with llama.cpp.
     headers = {"Authorization": f"Bearer {base.api_key}"}
     counted = world.http.post(

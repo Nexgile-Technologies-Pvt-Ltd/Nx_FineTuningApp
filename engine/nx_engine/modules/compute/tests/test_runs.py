@@ -111,7 +111,11 @@ class Bench:
         return [data["state"] for topic, data in self.published if topic == "compute.run_changed"]
 
 
-def wait_for(check: Callable[[], object], seconds: float = 30) -> None:
+LONG = 240
+"""Seconds. A computer that runs many tests at once can need a minute to start four programs."""
+
+
+def wait_for(check: Callable[[], object], seconds: float = LONG) -> None:
     until = time.monotonic() + seconds
     while not check():
         assert time.monotonic() < until, "It did not happen in time."

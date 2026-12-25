@@ -15,6 +15,7 @@ from nx_engine.contracts.catalogue import (
     TOPIC_TERMS_CHANGED,
     DecisionCode,
     LicenceClass,
+    LicenceDecision,
     Purpose,
 )
 from nx_engine.contracts.router import ModelKind as RouteKind
@@ -235,6 +236,25 @@ def test_a_list_never_changes_a_live_route(world: UpdatesWorld) -> None:
     world.catalogue = world.open()
     world.updates.open()
     assert all(world.catalogue.licence_check(*one).allowed for one in asked)
+
+
+def test_a_new_route_does_not_get_the_terms_of_an_old_one(world: UpdatesWorld) -> None:
+    """The models have the same name here, and only the ID of the route tells them apart."""
+    old = world.route(QWEN, RouteKind.OPEN)
+    world.take(newer().licence(QWEN, LIMITED))
+    new = world.route(QWEN, RouteKind.OPEN)
+
+    def check(route_id: str | None) -> LicenceDecision:
+        return world.catalogue.licence_check(QWEN, Purpose.BASE, route_id=route_id)
+
+    assert "This was there before, so it goes on." in check(old).warnings[-1]
+    refused = check(new)
+    assert not refused.allowed
+    assert refused.code is DecisionCode.CONDITION_NOT_CONFIRMED
+    assert check(None).allowed, "whoever does not name the route gets the answer of any route"
+    world.catalogue = world.open()
+    world.updates.open()
+    assert (check(old).allowed, check(new).allowed) == (True, False), "also after a restart"
 
 
 def test_everything_new_gets_the_new_terms(world: UpdatesWorld) -> None:

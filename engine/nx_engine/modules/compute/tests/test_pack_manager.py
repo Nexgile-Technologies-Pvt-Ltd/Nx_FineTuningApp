@@ -308,6 +308,20 @@ def test_offline_mode_is_named_and_not_overruled(setup: Setup) -> None:
     assert setup.packs.status(TRAINER).state is PackState.NOT_INSTALLED
 
 
+def test_a_publisher_that_sends_a_download_to_one_of_many_servers(tmp_path: Path) -> None:
+    """Hugging Face does that. Which one it is depends on the place of the user."""
+    parts = (
+        sample.part("python.tar.gz", sample.PYTHON, format="tar", passes_on_to=("*.hf.example",)),
+    )
+    setup = Setup(tmp_path, None, sample.manifest(parts=parts))
+    assert setup.packs.status(TRAINER).hosts == ("*.hf.example", "parts.example.com")
+    setup.packs.install(TRAINER)
+    assert setup.packs.wait(TRAINER, 30).state is PackState.READY
+    setup.security.egress.check("https://eu.hf.example/", EgressPurpose.PACK_DOWNLOAD)
+    with pytest.raises(EgressRefusedError):
+        setup.security.egress.check("https://hf.example.org/", EgressPurpose.PACK_DOWNLOAD)
+
+
 def test_nothing_is_changed_when_the_log_cannot_be_written(setup: Setup) -> None:
     setup.security.audit.available = False
     with pytest.raises(Exception, match="activity log"):

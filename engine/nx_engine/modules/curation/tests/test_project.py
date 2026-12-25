@@ -13,15 +13,21 @@ from nx_engine.contracts.curation import ChunkFilter, DatasetUse
 from nx_engine.contracts.projects import (
     CountedUnit,
     LineAction,
+    LineParticipant,
     ProjectParticipant,
+    Projects,
     RowScope,
+    Stage,
+    StageState,
     StepParticipant,
 )
 from nx_engine.contracts.security import SecretNotFoundError, Security
 from nx_engine.core import db, jobs, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.settings import Settings
-from nx_engine.modules.curation.models import Base
+from nx_engine.fakes.projects import CLAIMS_LINE_ID, FakeProjects
+from nx_engine.fakes.sources import SAMPLE_START, FakeSources
+from nx_engine.modules.curation.models import Base, ChunkSetRow
 from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
 from nx_engine.modules.curation.project import NOT_CUT, CurationOfAProject
 from nx_engine.modules.curation.runs import Progress, RunKind
@@ -153,3 +159,44 @@ def test_the_app_asks_this_module(settings: Settings) -> None:
     assert "curation" not in [one["module"] for one in found["missing"]]
     steps = [step["title"] for step in found["steps"] if step["module"] == "curation"]
     assert steps == ["Choose documents", "Cut into passages"]
+
+
+def test_a_model_line_shows_how_far_the_documents_are(
+    service: CurationService, part: CurationOfAProject, add: AddDocument, sources: FakeSources
+) -> None:
+    assert isinstance(part, LineParticipant)
+    projects = registry.get(Projects)
+    assert isinstance(projects, FakeProjects)
+    line_id = CLAIMS_LINE_ID
+    projects.lines[line_id] = replace(projects.lines[line_id], project_id=PROJECT)
+
+    def now() -> tuple[StageState, str]:
+        status = part.stage_status(line_id, Stage.CURATE)
+        return status.state, status.reason
+
+    assert now() == (StageState.WAITING, "There is no document that can be used yet.")
+    ids = [add("Guide.pdf", "Claims are paid. " + words(1, 40)).id]
+    assert now()[0] is StageState.NOT_STARTED
+    service.classification.run(PROJECT, Progress())
+    assert now() == (StageState.NEEDS_ATTENTION, "One document is not in a category for sure.")
+    sort_all(service, ids)
+    cut_all(service)
+    assert now() == (StageState.DONE, "1 passage from 1 document.")
+    changed_at = part.stage_status(line_id, Stage.CURATE).changed_at
+    assert changed_at is not None
+
+    cut_all(service)
+    assert part.stage_status(line_id, Stage.CURATE).changed_at == changed_at, "nothing was cut"
+    with db.session() as session:  # the made-up documents have fixed dates
+        session.execute(sa.update(ChunkSetRow).values(finished_at=SAMPLE_START))
+    add("Guide.pdf", "Claims are paid late. " + words(1, 40), document_id=ids[0])
+    assert now()[0] is StageState.OUT_OF_DATE
+
+    rules = PrivacyRules(actions={"email": PrivacyAction.HOLD})
+    service.screening.save_rules(PROJECT, rules, service.screening.rules(PROJECT).number)
+    add("Letter.txt", "Write to anna@example.com. " + words(2, 40))
+    service.runs.now(RunKind.PRIVACY, PROJECT)
+    assert now() == (
+        StageState.NEEDS_ATTENTION,
+        "One document is on hold because of personal data.",
+    )

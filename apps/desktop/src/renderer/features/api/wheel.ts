@@ -42,7 +42,9 @@ export async function wheel(): Promise<Wheel> {
         'Summary: Python package and command line tool for Nx FineTuningApp',
         'Requires-Python: >=3.10',
         'Requires-Dist: keyring>=25 ; extra == "keyring"',
+        `Requires-Dist: mcp>=2.4.1,<3 ; python_version >= '3.11' and extra == "mcp"`,
         'Provides-Extra: keyring',
+        'Provides-Extra: mcp',
       ),
     },
     {

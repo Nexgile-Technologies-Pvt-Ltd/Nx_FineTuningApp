@@ -120,7 +120,8 @@ export function LogScreen(props: ScreenProps) {
     const user = props.query.get('user');
     return user ? { user_digest: user } : {};
   });
-  const [opened, setOpened] = useState<string | null>(null);
+  // A cost leads to its request.
+  const [opened, setOpened] = useState<string | null>(() => props.query.get('entry'));
   const [problem, setProblem] = useState<Problem | null>(null);
   const state = useLogState();
   const set = (values: Partial<Filters>) => setFilters((old) => ({ ...old, ...values }));

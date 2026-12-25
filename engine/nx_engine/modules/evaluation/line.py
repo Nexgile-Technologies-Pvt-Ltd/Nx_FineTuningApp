@@ -84,7 +84,7 @@ class EvaluationOfALine:
                 state=StageState.NOT_STARTED,
                 reason="There is no test set yet.",
                 next_step="Make a test set. A version can only be released after a test.",
-                screen_path="/evaluation",
+                screen_path=f"/evaluation?line={line_id}",
             )
         newest = self._newest(line_id)
         if newest is None:
@@ -93,7 +93,7 @@ class EvaluationOfALine:
                 state=StageState.WAITING,
                 reason="The test set is ready. No version of the model has been trained yet.",
                 next_step="Train a version. You can test stock models before that.",
-                screen_path="/evaluation/runs",
+                screen_path=f"/evaluation/runs?line={line_id}",
             )
         gate = self._gate(newest.id)
         measured = gate.status is not GateStatus.NOT_MEASURED

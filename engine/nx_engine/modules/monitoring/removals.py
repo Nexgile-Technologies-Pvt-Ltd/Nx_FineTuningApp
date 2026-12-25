@@ -391,15 +391,19 @@ class Removals:
     def end_with_rest(self, removal_id: str, *, reason: str, actor: Actor) -> Removal:
         """Something cannot be deleted, and somebody ends the removal all the same."""
         _need_reason(reason)
-        with self._lock, self._session() as session:
-            row = self._need(session, removal_id, RemovalState.WORKING)
-            items = items_of(session, removal_id)
+        with self._lock:
+            with self._read() as session:
+                self._need(session, removal_id, RemovalState.WORKING)
+                items = items_of(session, removal_id)
             if not has_rest(items) or any(it.outcome == RemovalOutcome.OPEN for it in items):
                 raise RemovalStateError(
                     "The app still works on this removal.",
                     next_step="Wait until only things are left that it cannot delete.",
                 )
-            self._finish(session, row, actor, reason.strip())
+            self._work.forget_answers()
+            with self._session() as session:
+                row = self._need(session, removal_id, RemovalState.WORKING)
+                self._finish(session, row, actor, reason.strip())
         self._end_alert(removal_id, "Somebody ended the removal.")
         return self._changed(row)
 
@@ -517,6 +521,8 @@ class Removals:
 
     def _look_for_person(self, row: RemovalRow) -> None:
         found = self._data.look_for(row.project_id, row.names).spellings()
+        if not found:
+            self._work.forget_answers()  # The name can still be in one of them.
         with self._session() as session:
             row = load(session, row.id)
             if row.state != RemovalState.SEARCHING:

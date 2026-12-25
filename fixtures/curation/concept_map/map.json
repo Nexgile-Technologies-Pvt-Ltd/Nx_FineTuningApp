@@ -1,0 +1,40 @@
+{
+  "about": "Made up. A person wrote this map before any model had read the passages. `may` holds terms that a careful person could also list, so a draft gets neither credit nor blame for them.",
+  "terms": {
+    "claim": [], "policyholder": [], "claim form": [], "dental claim": [], "motor claim": [],
+    "travel claim": [], "cover sheet": [], "cost list": [], "first notice of loss": ["FNOL"],
+    "claims system": [], "deductible": ["excess"], "claims handler": [], "reserve": [],
+    "fraud check": [], "approval limit": [], "treatment plan": [], "policy": [], "premium": [],
+    "rider": [], "exclusion": [], "payout": [], "security policy": [], "clean desk policy": [],
+    "badge": [], "visitor badge": [], "service desk": [], "ticket": [], "priority": [],
+    "outage": [], "service level agreement": ["SLA"], "escalation": [], "booking confirmation": [],
+    "property irregularity report": ["PIR"]
+  },
+  "two_meanings": ["policy"],
+  "may": [
+    "loss", "insurer", "invoice", "signature", "dentist", "team lead", "office manager", "owner", "cover",
+    "risk", "clause", "contract", "employee", "staff", "laptop", "password", "proof", "doctor's note",
+    "luggage", "airline", "visitor", "paper file", "damage", "price", "payment", "caller", "illness",
+    "open claim", "trip", "car", "lost luggage", "rule", "damage by war", "war", "call", "reason", "door",
+    "office", "work", "highest priority", "time", "first message", "handbook", "lost badge", "step", "contract"
+  ],
+  "links": [
+    ["dental claim", "is_a", "claim"], ["motor claim", "is_a", "claim"], ["travel claim", "is_a", "claim"],
+    ["cover sheet", "part_of", "claim form"], ["cost list", "part_of", "claim form"],
+    ["claim", "related", "claim form"], ["claim", "related", "policyholder"],
+    ["first notice of loss", "related", "service desk"], ["first notice of loss", "related", "claims system"],
+    ["deductible", "related", "policyholder"], ["deductible", "related", "dental claim"],
+    ["reserve", "related", "claim"], ["reserve", "related", "claims handler"],
+    ["fraud check", "related", "motor claim"], ["fraud check", "related", "claim"],
+    ["approval limit", "related", "claims handler"], ["approval limit", "related", "claim"],
+    ["treatment plan", "related", "dental claim"], ["premium", "related", "policy"],
+    ["rider", "part_of", "policy"], ["exclusion", "part_of", "policy"], ["policy", "related", "policyholder"],
+    ["payout", "related", "claim"], ["payout", "related", "deductible"], ["payout", "related", "policyholder"],
+    ["security policy", "is_a", "policy"], ["clean desk policy", "is_a", "policy"],
+    ["visitor badge", "is_a", "badge"], ["ticket", "related", "service desk"], ["priority", "part_of", "ticket"],
+    ["outage", "is_a", "ticket"], ["service level agreement", "related", "priority"],
+    ["escalation", "related", "ticket"], ["escalation", "related", "service desk"],
+    ["escalation", "related", "service level agreement"], ["travel claim", "related", "booking confirmation"],
+    ["travel claim", "related", "property irregularity report"], ["exclusion", "related", "claims handler"]
+  ]
+}

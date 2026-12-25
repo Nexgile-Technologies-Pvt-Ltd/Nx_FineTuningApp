@@ -7,9 +7,13 @@ export function RunNotice(props: {
   problem: Problem | null;
   /** What it does: "Looking for personal data". */
   label: string;
+  /** What it counts. */
+  unit?: string;
+  /** What is left after somebody stopped it. */
+  stopped?: string;
   onTell: (what: 'cancel' | 'resume') => void;
 }) {
-  const { run, problem, label, onTell } = props;
+  const { run, problem, label, unit = 'documents', stopped, onTell } = props;
   return (
     <>
       {problem && <ErrorState problem={problem} compact />}
@@ -18,7 +22,7 @@ export function RunNotice(props: {
           <Progress
             label={run.state === 'paused' ? `${label}: paused` : label}
             value={run.total > 0 ? run.done / run.total : null}
-            detail={detailOf(run)}
+            detail={detailOf(run, unit)}
           />
           {run.state === 'paused' && (
             <Button size="small" onClick={() => onTell('resume')}>
@@ -37,15 +41,16 @@ export function RunNotice(props: {
       )}
       {run?.state === 'cancelled' && (
         <Notice tone="warn" title="You stopped this.">
-          {`${formatNumber(run.done)} of ${formatNumber(run.total)} documents are done and stay done.`}
+          {stopped ??
+            `${formatNumber(run.done)} of ${formatNumber(run.total)} documents are done and stay done.`}
         </Notice>
       )}
     </>
   );
 }
 
-function detailOf(run: Run): string {
+function detailOf(run: Run, unit: string): string {
   if (run.state === 'queued') return 'Waits for other work to finish';
   if (run.total === 0) return 'Making a list of the documents';
-  return `${formatNumber(run.done)} of ${formatNumber(run.total)} documents`;
+  return `${formatNumber(run.done)} of ${formatNumber(run.total)} ${unit}`;
 }

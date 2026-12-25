@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.curation import ChunkFilter, CurationError
 from nx_engine.contracts.datasets import Datasets, DatasetVersion, VersionState
 from nx_engine.contracts.distill import Distill
+from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.monitoring import RefreshState
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import THE_APP, DataKind, StoredItem
@@ -98,6 +99,7 @@ class WorkParts:
     test_cases: TestCases
     distill: Callable[[], Distill | None]
     """None: this version of the app has no distillation."""
+    llm: Llm
 
 
 class RemovalWork:
@@ -121,6 +123,7 @@ class RemovalWork:
             self._old_datasets,
             self._look_once_more,
             self._search_again,
+            self._answers,
         )
         try:
             for step in steps:
@@ -141,6 +144,11 @@ class RemovalWork:
                 needs_somebody=True,
             )
         return None
+
+    def forget_answers(self) -> None:
+        """`llm` keeps answers, so that nobody pays twice for the same question. It cannot say what
+        is in one, so all of them go. The same questions are then asked and paid for again."""
+        self._parts.llm.forget_answers()
 
     def not_searched(self) -> Sequence[RemovalNote]:
         """For a report without any work, because the name was found nowhere."""
@@ -508,6 +516,11 @@ class RemovalWork:
             "New documents name this person, too.",
             "Confirm which of them go.",
         )
+
+    def _answers(self, row: RemovalRow) -> None:
+        """Only at the end. Before, a test or a judge could still ask with one of the texts, and
+        each round of a removal that waits would clear the answers again."""
+        self.forget_answers()
 
     def _ask_again(self, removal_id: str, state: RemovalState, text: str, next_step: str) -> Wait:
         with self._session() as session:

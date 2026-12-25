@@ -306,6 +306,7 @@ class CatalogueService:
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        route_id: str | None = None,
         only_look: bool = False,
     ) -> LicenceDecision:
         purpose = Purpose(purpose)
@@ -318,7 +319,9 @@ class CatalogueService:
         decision = self._check(model, purpose, project_id, line_id, permit)
         if not decision.allowed and purpose not in SHAPES_TRAINING_DATA:
             is_route = project_id is None and line_id is None and job_id is None
-            decision = self._go_on(decision, project_id, line_id, permit, is_route=is_route)
+            decision = self._go_on(
+                decision, project_id, line_id, permit, is_route=is_route, route_id=route_id
+            )
         if decision.allowed:
             self._remember(model, purpose, project_id, line_id, None if permit else job_id)
         return decision
@@ -356,6 +359,7 @@ class CatalogueService:
         permit: Permit | None,
         *,
         is_route: bool,
+        route_id: str | None,
     ) -> LicenceDecision:
         """A newer list never stops what was there before it. So a version of our own keeps the
         terms that its base model had when the version was made, a job those that it started
@@ -375,7 +379,7 @@ class CatalogueService:
             base = self._base_of(entry.id) or entry
             change = self.updates.kept_since(base.id, since) if since else None
             if change is None and is_route:
-                change = self.updates.kept_for_route(base.id)
+                change = self.updates.kept_for_route(base.id, route_id)
             older.append(entry if change is None else put(entry, change.before))
             found = found or change
         if found is None:

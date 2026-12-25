@@ -108,3 +108,11 @@ def test_every_kind_of_refusal_has_a_code_a_sentence_and_a_next_step(client: Tes
         assert "." in problem["code"]
         assert problem["detail"].endswith(".")
         assert problem["next_step"].endswith(".")
+
+
+def test_who_reads_training_content_is_in_the_activity_log(client: TestClient) -> None:
+    for _ in range(3):  # A screen asks again and again, and that is one look.
+        assert client.get("/api/v1/sources/documents").status_code == 200
+    activity = client.get("/api/v1/security/activity").json()["items"]
+    reads = [it for it in activity if it["action"] == "data.read"]
+    assert [it["details"] for it in reads] == [{"route": "sources/documents"}]

@@ -5,6 +5,8 @@ import { useNavigate } from 'react-router';
 
 const TABS = [
   { id: '/api', label: 'Access' },
+  { id: '/api/agents', label: 'Agents' },
+  { id: '/api/tuning', label: 'Tuning jobs' },
   { id: '/api/guide', label: 'Guide' },
   { id: '/api/reference', label: 'Reference' },
 ] as const;

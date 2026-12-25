@@ -143,6 +143,7 @@ def test_rows_of_teacher_and_expert_can_be_told_apart(bench: Bench, choices: Mak
                 "An expert answers.",
                 origin=RowOrigin.PERSON,
                 written_by="Sample Expert",
+                trace_id="sample-request",
             )
         ],
         "Sample expert rows",
@@ -155,6 +156,8 @@ def test_rows_of_teacher_and_expert_can_be_told_apart(bench: Bench, choices: Mak
     expert = [row for row in rows if row.origin is RowOrigin.PERSON]
     assert (len(teacher), len(expert)) == (20, 3)
     assert {row.written_by for row in expert} == {"Sample Expert"}
+    # `traces` finds a copy too, when somebody takes back the yes to the storage (TRC-3).
+    assert {row.trace_id for row in expert} == {"sample-request"}
     assert all(row.teacher is None for row in expert)
     for row in teacher:
         assert row.teacher is not None

@@ -16,6 +16,7 @@ from nx_engine.modules.serving import (
     figure_api,
     guard_api,
     line_api,
+    outside_api,
     scale_api,
 )
 from nx_engine.modules.serving.service import service
@@ -27,6 +28,7 @@ router.include_router(figure_api.router)
 router.include_router(guard_api.router)
 router.include_router(scale_api.router)
 router.include_router(build_api.router)
+router.include_router(outside_api.router)
 
 
 class ModelServer(ContractModel):

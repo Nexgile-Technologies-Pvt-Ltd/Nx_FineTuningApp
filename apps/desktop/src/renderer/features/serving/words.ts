@@ -24,6 +24,7 @@ export const ENGINES: Record<Server['engine'], string> = {
   llama_cpp: 'llama.cpp',
   mlx_lm: 'MLX',
   vllm: 'vLLM',
+  other: 'A server of its own',
 };
 
 /** The mark of everything that no gate has released (DSK-9). */
@@ -157,4 +158,28 @@ export const DIRECTIONS: Record<GuardDirection, string> = {
 export function placesOf(rule: Pick<GuardRule, 'applies_to'>): string {
   if (rule.applies_to.length > 1) return 'Questions and answers';
   return rule.applies_to[0] === 'question' ? 'Questions' : 'Answers';
+}
+
+export type OutsidePlace = Schemas['OutsidePlace'];
+export type OutsideCopy = Schemas['VersionOutside'];
+
+export const PLACES: Record<OutsidePlace['kind'], string> = {
+  bedrock: 'Amazon Bedrock',
+  sagemaker: 'Amazon SageMaker',
+  kubernetes: 'Kubernetes cluster',
+};
+
+/** Where a copy is, beside “answers” and “does not answer”. */
+export const COPY_STATES: Record<OutsideCopy['state'], { tone: Tone; word: string }> = {
+  sending: { tone: 'info', word: 'On its way' },
+  ready: { tone: 'good', word: 'Answers' },
+  failed: { tone: 'bad', word: 'Does not run there' },
+  removing: { tone: 'info', word: 'Being removed' },
+  left: { tone: 'warn', word: 'Not completely removed' },
+  removed: { tone: 'quiet', word: 'Removed' },
+};
+
+export function copyState(copy: OutsideCopy): { tone: Tone; word: string } {
+  if (copy.state === 'ready' && !copy.answers) return { tone: 'bad', word: 'Closed' };
+  return COPY_STATES[copy.state];
 }

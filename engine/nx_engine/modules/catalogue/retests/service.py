@@ -309,18 +309,13 @@ class Retests:
         self._end(test, state, found)
 
     def _ask_fit(self, line_id: str, because: str) -> str | None:
-        """Tuning is not needed any more, so the fit check has to say so too (FIT-8). Its contract
-        has no such call yet: see docs/decisions/E12.6.md."""
-        check_again = getattr(self._others.fit(), "check_again", None)
-        if check_again is None:
-            return None
+        """Tuning is not needed any more, so the fit check has to say so too (FIT-8)."""
         try:
-            verdict = check_again(line_id, because=because)
+            verdict = self._others.fit().check_again(line_id, because=because)
         except Exception:
             log.exception("The fit check could not look at a model line again")
             return None
-        found = getattr(verdict, "id", None)
-        return found if isinstance(found, str) else None
+        return verdict.id if verdict else None
 
     # --- the schedule --------------------------------------------------------------------
 

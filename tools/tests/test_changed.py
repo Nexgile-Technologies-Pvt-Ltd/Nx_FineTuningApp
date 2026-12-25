@@ -76,6 +76,11 @@ def test_the_folder_tests_comes_after_the_packages_with_that_name() -> None:
     assert paths.index("workers/trainer") < paths.index("tests/api")
 
 
+def test_a_change_in_one_module_also_runs_the_small_rules_for_all() -> None:
+    paths = check._test_paths(scope_of(["engine/nx_engine/modules/sources/service.py"]))
+    assert set(check.RULES_FOR_EVERY_MODULE) < set(paths)
+
+
 def test_installed_packages_are_not_our_code(tmp_path: Path) -> None:
     for name in (".venv/lib/theirs.py", "nx_trainer/ours.py", "ours.py"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)

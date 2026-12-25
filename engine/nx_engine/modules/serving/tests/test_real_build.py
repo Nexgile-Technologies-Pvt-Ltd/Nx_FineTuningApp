@@ -88,6 +88,8 @@ def test_the_same_pack_makes_the_same_files_again(town: Town, models: Path) -> N
             assert placed
             found.append(placed.files)
             town.controller.stop(endpoint.id)
-            for file in town.converter.folder.rglob("*.gguf"):
-                file.unlink()
+            eventually(lambda: not town.controller._groups)  # Its files are locked now.
+            for file in town.converter.folder.rglob("*"):
+                if file.is_file():
+                    file.unlink()
         assert found[0] and found[0] == found[1]

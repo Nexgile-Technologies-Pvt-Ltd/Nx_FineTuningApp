@@ -26,6 +26,7 @@ from nx_engine.contracts.serving import (
     ModelRef,
     NoRollbackError,
     NotReleasedError,
+    OutsideCopy,
     Percentiles,
     Purpose,
     RequestOutcome,
@@ -66,6 +67,8 @@ class FakeServing:
         self.switches: dict[str, Switch] = {}
         self.lines: dict[str, Route] = {}
         self.requests: list[RequestRecord] = []
+        self.outside: dict[str, OutsideCopy] = {}
+        """Copies at other places, by their ID. A test puts them in."""
         self._numbers = itertools.count(1)
 
     def _new_id(self) -> str:
@@ -211,6 +214,13 @@ class FakeServing:
 
     def routes(self) -> list[Route]:
         return list(self.lines.values())
+
+    def outside_copies(self, *, line_id: str | None = None) -> list[OutsideCopy]:
+        return [
+            copy
+            for copy in self.outside.values()
+            if line_id is None or copy.endpoint.line_id == line_id
+        ]
 
     def record_request(self, record: RequestRecord) -> None:
         self.requests.append(record)

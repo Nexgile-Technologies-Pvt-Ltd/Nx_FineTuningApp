@@ -7,7 +7,7 @@ for the teacher and the training together. Nothing is saved and nothing is sent.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -35,7 +35,13 @@ from nx_engine.contracts.distill import (
     on_policy_is_there,
     same_category,
 )
-from nx_engine.contracts.evaluation import Evaluation, EvaluationError, TestSet, TestSetKind
+from nx_engine.contracts.evaluation import (
+    AnswersNotGradedError,
+    Evaluation,
+    EvaluationError,
+    TestSet,
+    TestSetKind,
+)
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.llm import Llm, ModelRoute, Place
 from nx_engine.contracts.pricing import Pricing
@@ -130,15 +136,20 @@ def _texts_are_gone(count: int) -> DistilProblem:
     )
 
 
-def about_the_judge(test_set: TestSet, teacher_id: str, teacher_name: str) -> list[str]:
-    """A model that grades answers tends to like its own."""
-    # TODO(#16): dev172 adds this field to the contract. Until then nobody can say it.
-    if teacher_id not in getattr(test_set, "judge_model_ids", ()):
+def about_the_judge(
+    evaluation: Evaluation, test_set: TestSet, teachers: Iterable[tuple[str, str]]
+) -> list[str]:
+    """A model that grades answers tends to like its own. `teachers` has their IDs and names."""
+    try:
+        judges = evaluation.judge_models(test_set.id, version=test_set.version)
+    except AnswersNotGradedError:  # A person decides, or `evaluation` does not count the judge.
         return []
     return [
-        f"{teacher_name} is the teacher and also a judge in the test set “{test_set.name}”. A "
+        f"{name} is the teacher and also a judge in the test set “{test_set.name}”. A "
         "judge tends to like its own answers, so the score of the teacher may be too high. "
         "Choose another judge under Evaluation."
+        for teacher_id, name in teachers
+        if teacher_id in judges
     ]
 
 
@@ -570,9 +581,10 @@ class Planner:
         ]
         warnings = _about_the_table(everybody, choice, test_set) if choice.teachers else []
         warnings += [*may_start.notes, *(note for notes in licence for note in notes)]
+        if test_set is not None:
+            taught = [(one.model.id, one.model.name) for one in shares]
+            warnings += about_the_judge(self.evaluation, test_set, taught)
         for one in shares:
-            if test_set is not None:
-                warnings += about_the_judge(test_set, one.model.id, one.model.name)
             warnings += self.own.about_its_documents(one.model)
         warnings += self._overruled(line_id, [one.model.id for one in shares], student)
         warnings += self._about_the_checks(choice, [one.model for one in shares], experts)

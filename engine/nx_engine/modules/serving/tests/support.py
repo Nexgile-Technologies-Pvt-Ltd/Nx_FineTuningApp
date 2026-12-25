@@ -27,6 +27,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
 from nx_engine.fakes.compute import FakeCompute, workstation
 from nx_engine.fakes.registry import FakeRegistry, sample_new_version
+from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving.controller import Controller
 from nx_engine.modules.serving.conversion import Converter
 from nx_engine.modules.serving.door import Door
@@ -34,6 +35,7 @@ from nx_engine.modules.serving.engines import Launcher, ServerEngine
 from nx_engine.modules.serving.forms import Forms
 from nx_engine.modules.serving.guard.keeper import Watch
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
+from nx_engine.modules.serving.readable import Readable
 from nx_engine.modules.serving.service import SavedProcesses
 from nx_engine.modules.serving.sources import Sources
 from nx_engine.modules.serving.vllm import Vllm
@@ -106,11 +108,13 @@ class World:
         self.processes = SavedProcesses(
             database.session, database.read_session, lambda: self.compute
         )
+        self.security = FakeSecurity()
         self.converter = converter = Converter(
             lambda: self.compute,
             database.session,
             database.read_session,
             self.folder / "served",
+            Readable(lambda: self.security.files),
             look_every=0.01,
         )
         launcher = Launcher(
@@ -144,14 +148,15 @@ class World:
             self.folder / "served",
             self.forms.of,
         )
+        self.door = Door(
+            lambda: httpx.AsyncClient(trust_env=False),
+            hold_seconds=20,
+            watch=lambda *request: self.watch(*request),
+        )
         self.controller = Controller(
             lambda plan, gpu, bound: engines[bound or engine],
             self.sources,
-            Door(
-                lambda: httpx.AsyncClient(trust_env=False),
-                hold_seconds=20,
-                watch=lambda *request: self.watch(*request),
-            ),
+            self.door,
             lambda: self.compute,
             utc_now,
             idle=timedelta(seconds=idle),
@@ -169,7 +174,8 @@ class World:
 
     # --- what is there ---
 
-    def open_file(self, digest: str) -> BinaryIO:
+    def open_file(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
+        assert project_id, "On a team server each project has files of its own (NFR-4)."
         return io.BytesIO(self.files[digest])
 
     def add_base(self, says: str, parameters: int = 1000) -> None:

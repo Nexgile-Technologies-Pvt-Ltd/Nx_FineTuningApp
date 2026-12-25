@@ -340,10 +340,10 @@ def test_the_files_that_a_build_shares_go_with_the_last_version(shop: Shop) -> N
     build = shop.versions.get(shop.build(original, 4).result["version_id"])
     serving = cast(ServingService, registry.get(Serving))
     folder = host.workspace().folder / "serving" / "models" / "trained"
-    assert list(folder.glob("*.gguf"))
+    assert list(folder.glob("*/*"))
     shop.versions.delete_files(build.id, reason="Sample")
     serving.files_deleted(build.id, [file.digest for file in build.files])
-    assert list(folder.glob("*.gguf"))
+    assert list(folder.glob("*/*"))
     shop.versions.delete_files(original.id, reason="Sample")
     serving.files_deleted(original.id, [file.digest for file in build.files])
-    assert not list(folder.glob("*.gguf"))
+    assert not list(folder.glob("*/*"))
