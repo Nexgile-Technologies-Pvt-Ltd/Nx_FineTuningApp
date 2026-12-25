@@ -31,6 +31,9 @@ SECONDS_PER_HOUR = 3_600
 #: A price that nobody has read again for longer than this is marked "check this price" (proposed).
 CHECK_PRICE_AFTER_DAYS = 90
 
+#: Topic on ``core.events``, after a price was added, replaced or withdrawn.
+PRICES_CHANGED = "pricing.prices_changed"  # data: price_id, replaces
+
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _PATH_PART = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
