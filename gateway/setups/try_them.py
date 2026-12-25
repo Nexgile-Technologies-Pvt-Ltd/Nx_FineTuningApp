@@ -80,6 +80,8 @@ def fetch_portkey(folder: Path) -> None:
 
 def closed_off(folder: Path, *words: str) -> None:
     """Runs inside namespaces of its own, with no network but this computer itself."""
+    if sys.platform != "linux":
+        sys.exit(__doc__)
     turn_on = 0x8914, struct.pack("16sH14x", b"lo", 1)  # SIOCSIFFLAGS with IFF_UP
     with socket.socket() as any_socket:
         fcntl.ioctl(any_socket, *turn_on)
