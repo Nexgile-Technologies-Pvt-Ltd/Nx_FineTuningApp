@@ -1338,6 +1338,22 @@ class AdapterFormat(StrEnum):
         return self in (AdapterFormat.MODEL, AdapterFormat.MLX_MODEL)
 
 
+TOKENIZER_FILES = (
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "chat_template.jinja",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.model",
+)
+"""The files of a tokenizer that a model folder can have. A whole model has them beside it."""
+
+WHOLE_MODEL_FILES = ("model.safetensors", "config.json", "generation_config.json", *TOKENIZER_FILES)
+"""What the result of full tuning holds."""
+
+
 class AdapterResult(_Report):
     path: RelativePath
     digest: Digest

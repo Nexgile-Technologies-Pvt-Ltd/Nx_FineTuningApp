@@ -19,6 +19,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field, model_validator
 
 from nx_engine.contracts.training import (
+    AdapterType,
     Event,
     RowsEvent,
     RunSpec,
@@ -153,7 +154,9 @@ def _short(value: float) -> float:
 
 def searchable(spec: RunSpec) -> Values:
     """Every field of a run file that a search can change, with its value."""
-    parts: list[tuple[str, BaseModel]] = [("adapter.", spec.adapter)]
+    parts: list[tuple[str, BaseModel]] = []
+    if spec.adapter.type is not AdapterType.NONE:  # Without an adapter, its rank means nothing.
+        parts.append(("adapter.", spec.adapter))
     parts += [(f"stages[{n}].settings.", stage.settings) for n, stage in enumerate(spec.stages)]
     found: Values = {
         f"{place}{name}": getattr(part, name)

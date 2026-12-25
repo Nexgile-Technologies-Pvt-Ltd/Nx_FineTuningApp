@@ -43,6 +43,7 @@ from nx_engine.contracts.security import AuditCategory, AuditResult, Security
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     RUN_FINISHED,
+    WHOLE_MODEL_FILES,
     Difference,
     EndEvent,
     EndState,
@@ -98,7 +99,12 @@ log = logging.getLogger(__name__)
 
 RESUMABLE = frozenset({RunState.PAUSED, RunState.FAILED})
 FINAL = frozenset({RunState.SUCCEEDED, RunState.FAILED, RunState.CANCELLED})
-RESULT_NAMES = ("adapter_model.safetensors", "adapters.safetensors", "adapter_config.json")
+RESULT_NAMES = (
+    "adapter_model.safetensors",
+    "adapters.safetensors",
+    "adapter_config.json",
+    *WHOLE_MODEL_FILES,
+)
 OUT_OF_MONEY = "budget"
 """The code of a run that was paused because its budget has no more room."""
 LOOK_EVERY_S = 10.0
@@ -203,10 +209,11 @@ class TrainingService:
     def newest_adapter(self, run_id: str) -> StartAdapter:
         """Of the last part of this run that ended. Another run can go on from it."""
         row = self.row(run_id)
-        found = finished_adapters(self.folder(run_id))
+        found = finished_adapters(self.folder(run_id), models=False)
         if not found:
             raise TrainingError(
-                f"No part of “{row.name}” has ended, so it has no adapter to start from.",
+                f"No part of “{row.name}” has ended with an adapter, so there is nothing to start "
+                "from.",
                 code="training.adapter_not_found",
                 status=404,
                 next_step="Choose a run that is finished, or fork this one from a checkpoint.",

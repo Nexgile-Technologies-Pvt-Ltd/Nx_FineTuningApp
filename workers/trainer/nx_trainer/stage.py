@@ -19,6 +19,7 @@ from typing import Any
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     SMALL_VALIDATION_SET,
+    TOKENIZER_FILES,
     AdapterFormat,
     AdapterResult,
     AdapterType,
@@ -836,18 +837,6 @@ def _finished(session: Session, number: int) -> Result:
         )
     session.step, session.best_step = outcome.steps, outcome.best_step
     return Result(outcome.code, outcome.message, number, outcome.steps, outcome.best_step, adapter)
-
-
-TOKENIZER_FILES = (
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "special_tokens_map.json",
-    "added_tokens.json",
-    "chat_template.jinja",
-    "vocab.json",
-    "merges.txt",
-    "tokenizer.model",
-)
 
 
 def copy_tokenizer(model_dir: Path, folder: Path) -> None:

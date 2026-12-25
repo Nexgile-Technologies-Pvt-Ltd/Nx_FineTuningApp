@@ -68,7 +68,7 @@ from .facts import Begin, DataShape, ModelShape, Part, first_method, listed
 from .pairs import report_of, warnings_of
 from .prepare import check_dataset
 from .rules import FACTS, Recommendation, UnusualSetting, recommend, unusual
-from .starts import FindStart, StartAdapter, check_start
+from .starts import FindStart, StartAdapter, check_start, require_adapter
 
 _SMALL = 200_000_000
 """Parameters. Above this, training without a GPU would take days (proposed)."""
@@ -257,7 +257,9 @@ class Planner:
             self._datasets.require_trainable(stage.dataset_version_id) for stage in choices.stages
         ]
         target = self.target(choices.target_id)
-        start = self._find_start(choices.start_from) if choices.start_from else None
+        start = (
+            require_adapter(self._find_start(choices.start_from)) if choices.start_from else None
+        )
         choices = fill(choices, self._advice(choices, versions, target, start))
         plans = [
             self._candidate(choices, candidate, versions, target, start)
@@ -348,7 +350,7 @@ class Planner:
             for version_id in (wish.dataset_version_id, wish.preference_version_id)
         )
         target = self.target(wish.target_id)
-        start = self._find_start(wish.start_from) if wish.start_from else None
+        start = require_adapter(self._find_start(wish.start_from)) if wish.start_from else None
         parts: list[tuple[Method, DatasetVersion | None]] = []
         if first is not None or (pairs is None and start is None):
             shape = shape_of(first, self._datasets) if first else None

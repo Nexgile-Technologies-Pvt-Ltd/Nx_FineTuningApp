@@ -26,6 +26,8 @@ from ..data import Contents, Form
 from ..facts import TEXT_LENGTH, DataShape, Part
 from ..offers import Place
 from ..rules import FACTS, Begin, Recommendation, recommend, unusual
+from ..service import service
+from ..starts import finished_adapters
 from .conftest import Lab
 from .test_prepare import PAIR, PLAIN, TALK, new_row, said
 from .test_rules import GPU, model
@@ -276,3 +278,61 @@ def test_the_plan_warns_about_facts_and_counts_the_rows_of_the_method(
     assert plan["candidates"][0]["problems"] == []
     settings = plan["candidates"][0]["run_file"]
     assert "learning_rate: 8.0e-06" in settings or "learning_rate: 8e-06" in settings
+
+
+# The result of full tuning
+
+
+def test_full_tuning_gives_a_whole_model_that_no_run_goes_on_from(lab: Lab, choices: Any) -> None:
+    from .worker_compute import TINY_ID
+
+    # The stand-in of `compute` gives every model 4 billion parameters, so all weights do not fit.
+    tiny = {"model_id": TINY_ID, "override_reason": "The tiny model has far fewer."}
+    body = choices(
+        TINY_ID, candidates=[tiny], adapter={"type": "none"}, precision={"weights_bits": 16}
+    )
+    plan = lab.post("/plan", body)
+    [candidate] = plan["candidates"]
+    assert candidate["can_start"], candidate["problems"]
+    assert {part["name"] for part in candidate["memory"]} >= {"gradients", "optimiser"}
+    [run] = lab.post(
+        "/launches", {"choices": body, "confirmed": [candidate["digest"]]}, status=201
+    )["runs"]
+    ended = lab.wait(run["id"])
+    assert ended["state"] == "succeeded"
+    assert ended["has_result"] and not ended["has_adapter"]
+    assert ended["method_name"] == "Full tuning"
+    names = {file["name"] for file in service().row(run["id"]).result_files}
+    assert {"model.safetensors", "config.json", "run.yaml"} <= names
+    refused = lab.client.get(
+        lab.api + "/options",
+        params={
+            "project_id": CLAIMS_PROJECT_ID,
+            "line_id": CLAIMS_LINE_ID,
+            "start_run_id": run["id"],
+        },
+    )
+    assert refused.status_code == 404
+    assert refused.json()["code"] == "training.adapter_not_found"
+
+    # A run file that names the whole model as its start is refused too.
+    [(result, _)] = finished_adapters(service().folder(run["id"]))
+    start = {"run_id": run["id"], "adapter_digest": result.digest}
+    again = choices(TINY_ID, start_from=start)
+    refused = lab.client.post(lab.api + "/plan", json=again)
+    assert refused.json()["code"] == "training.start_from_whole_model", refused.text
+
+
+def test_a_search_of_full_tuning_cannot_change_the_rank(lab: Lab, choices: Any) -> None:
+    from .worker_compute import TINY_ID
+
+    launch = choices(TINY_ID, adapter={"type": "none"}, name="Sample search")
+    body = {
+        "launch": launch,
+        "ranges": [{"field": "adapter.rank", "low": 8, "high": 32}],
+        "hours": 10,
+        "most_trials": 4,
+    }
+    plan = lab.post("/searches/plan", body)
+    assert not plan["can_start"]
+    assert "training.search_unknown_setting" in [one["code"] for one in plan["problems"]]

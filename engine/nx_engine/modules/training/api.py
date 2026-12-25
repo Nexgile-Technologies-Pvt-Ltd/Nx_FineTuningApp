@@ -585,7 +585,7 @@ def _run_view(row: RunRow) -> RunView:
         changes=changes_of(row),
         repeats_run_id=row.repeats_run_id,
         has_result=bool(row.result_files),
-        has_adapter=bool(finished_adapters(service().folder(row.id))),
+        has_adapter=bool(finished_adapters(service().folder(row.id), models=False)),
         start_from_run_id=spec.start_from.run_id if spec.start_from else None,
         loading=service().loading(row.id),
         created_at=row.created_at,

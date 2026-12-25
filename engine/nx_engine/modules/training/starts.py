@@ -31,6 +31,8 @@ _NOTE = "nx_adapter.json"
 WEIGHTS = {
     AdapterFormat.PEFT: "adapter_model.safetensors",
     AdapterFormat.MLX: "adapters.safetensors",
+    AdapterFormat.MODEL: "model.safetensors",
+    AdapterFormat.MLX_MODEL: "model.safetensors",
 }
 
 
@@ -53,22 +55,39 @@ class StartAdapter:
 type FindStart = Callable[[StartFrom], StartAdapter]
 
 
-def finished_adapters(folder: RunFolder) -> list[tuple[AdapterResult, Path]]:
-    """Of each part that ended, the last one first."""
+def finished_adapters(
+    folder: RunFolder, *, models: bool = True
+) -> list[tuple[AdapterResult, Path]]:
+    """Of each part that ended, the last one first. `models=False` leaves out whole models,
+    because a run cannot go on from them."""
     found = []
     for note in sorted(folder.adapter.glob(f"stage-*/{_NOTE}"), reverse=True):
         try:
             result = AdapterResult.model_validate_json(note.read_bytes())
         except (OSError, ValidationError):
             continue
+        if not models and result.format.is_whole_model:
+            continue
         if (note.parent / WEIGHTS[result.format]).is_file():
             found.append((result, note.parent))
     return found
 
 
+def require_adapter(start: StartAdapter) -> StartAdapter:
+    """Raises when the result is a whole model. A run can go on only from an adapter."""
+    if start.result.format.is_whole_model:
+        raise TrainingError(
+            f"“{start.run_name}” trained all weights, so its result is a whole model and no "
+            "adapter. A run can go on only from an adapter.",
+            code="training.start_from_whole_model",
+            next_step="Choose a run that trained an adapter, or start without one.",
+        )
+    return start
+
+
 def check_start(spec: RunSpec, start: StartAdapter, model_name: str, project_id: str) -> None:
     """Raises when this run cannot go on from the adapter."""
-    result = start.result
+    result = require_adapter(start).result
     if start.project_id != project_id:
         raise TrainingError(
             "The adapter to start from belongs to another project.",
