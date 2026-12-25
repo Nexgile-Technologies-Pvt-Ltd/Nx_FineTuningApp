@@ -3,8 +3,8 @@ import type { Schemas } from '@nexgile/api-client';
 import { type IconName, StatusLabel, type Tone } from '@nexgile/ui';
 
 export type StageView = Schemas['StageView'];
-export type StageState = Schemas['StageState'];
-export type Outcome = Schemas['Outcome'];
+export type StageState = StageView['state'];
+export type Outcome = Schemas['LineRunView']['outcome'];
 
 interface Look {
   tone: Tone;

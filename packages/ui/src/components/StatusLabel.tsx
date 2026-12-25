@@ -44,6 +44,18 @@ export function JobStatusLabel(props: { state: JobState }) {
   );
 }
 
+/**
+ * Whether a source, a model or a target works without a connection (DSK-4). All
+ * screens say it with these words.
+ */
+export function PlaceLabel(props: { local: boolean }) {
+  return (
+    <StatusLabel tone="quiet" icon={props.local ? 'computer' : 'cloud'}>
+      {props.local ? 'On this computer' : 'Needs a connection'}
+    </StatusLabel>
+  );
+}
+
 export function Progress(props: {
   label: string;
   /** From 0 to 1. Leave it out when the end is not known. */

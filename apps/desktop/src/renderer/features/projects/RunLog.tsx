@@ -26,7 +26,7 @@ import { type Line, type Stage, STAGES } from './words';
 
 type Run = Schemas['LineRunView'];
 type Entry = Schemas['RunEntryView'];
-type Trigger = Schemas['TriggerKind'];
+type Trigger = Run['trigger']['kind'];
 
 const TRIGGERS: Record<Trigger, string> = {
   user: 'Person',

@@ -29,6 +29,7 @@ import {
   IconButton,
   iconNames,
   JobStatusLabel,
+  PlaceLabel,
   KeyValueList,
   Load,
   LoadingState,
@@ -604,6 +605,12 @@ function StatusLabels() {
           <StatusLabel tone="warn" icon="stateStale">
             {t('Out of date')}
           </StatusLabel>
+        </div>
+      </Example>
+      <Example name="Works without a connection, or not">
+        <div className="nx-row">
+          <PlaceLabel local />
+          <PlaceLabel local={false} />
         </div>
       </Example>
       <Example name="Progress">

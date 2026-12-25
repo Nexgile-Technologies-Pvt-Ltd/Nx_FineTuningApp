@@ -20,7 +20,7 @@ import type { ComponentType } from 'react';
  * module that is turned off in its `module.toml` adds no menu entry and no route.
  */
 export interface Feature {
-  /** The module's name, as in docs/architecture.md. */
+  /** The module's name, as in docs/architecture.md, or `desktop`, which is always on. */
   module: string;
   menu?: readonly MenuEntry[];
   routes: readonly FeatureRoute[];
@@ -34,6 +34,8 @@ export interface Feature {
   problemScreens?: Readonly<Record<string, ComponentType<{ onSolved: () => void }>>>;
   /** One more part of "About" in the settings, with a heading of its own (`Card`). */
   about?: ComponentType;
+  /** A small part at the right end of the top bar. */
+  topBar?: ComponentType;
 }
 
 /** The groups of the side menu, from top to bottom. */

@@ -15,6 +15,9 @@ const PATHS = {
   chevronLeft: 'M10 4 6 8l4 4',
   chevronRight: 'M6 4l4 4-4 4',
   close: 'M4 4l8 8M12 4l-8 8',
+  cloud:
+    'M5 12.500a3 3 0 0 1-.300-6A3.700 3.700 0 0 1 11.700 6.700 2.900 2.900 0 0 1 11.500 12.500z',
+  computer: 'M2 3h12v8H2zM5.500 13.500h5M8 11v2.500',
   copy: 'M5.500 5.500h8v8h-8zM10.500 5.500v-3h-8v8h3',
   document: 'M4 2h5l3 3v9H4zM9 2v3h3',
   download: 'M8 2.500v8M4.500 7 8 10.500 11.500 7M3 13.500h10',

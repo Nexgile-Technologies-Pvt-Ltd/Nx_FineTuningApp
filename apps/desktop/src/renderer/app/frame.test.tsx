@@ -88,6 +88,7 @@ function features(search?: Feature['search']): Feature[] {
         { path: '/things/form', title: 'Form', screen: Form },
         { path: '/broken', title: 'Broken', screen: Broken },
       ],
+      topBar: () => <p>At the end of the bar</p>,
       ...(search ? { search } : {}),
     },
   ];
@@ -129,6 +130,12 @@ function open(options: Options = {}) {
 }
 
 const heading = (name: string) => screen.findByRole('heading', { level: 1, name });
+
+it('has a place for a small part of a module in the top bar', async () => {
+  open();
+  await heading('Things');
+  expect(within(screen.getByRole('banner')).getByText('At the end of the bar')).toBeTruthy();
+});
 
 describe('the menu', () => {
   it('follows the modules, in the order of the groups', () => {

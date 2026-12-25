@@ -106,7 +106,8 @@ function Frame({ status, engineState }: { status: Status; engineState: EngineSta
   const key = names.join();
   const features = useMemo(() => {
     const on = new Set(key.split(','));
-    return allFeatures.filter((feature) => on.has(feature.module));
+    // The screens of the app itself belong to no module of the engine.
+    return allFeatures.filter((it) => it.module === 'desktop' || on.has(it.module));
   }, [key]);
   const router = useMemo(() => createHashRouter(frameRoutes(features)), [features]);
   const projects = useProjectList(names.includes('projects'));

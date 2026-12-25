@@ -69,6 +69,7 @@ export function Layout({ features, sampleDataFrom, jobs, engineState }: LayoutPr
         <ProjectSwitcher goTo={current?.path ?? '/'} />
         <SearchBox features={features} entries={entries} />
         {jobs && <JobTray source={jobs} />}
+        {features.map(({ module, topBar: Part }) => Part && <Part key={module} />)}
       </header>
       <SideMenu
         ref={side}
