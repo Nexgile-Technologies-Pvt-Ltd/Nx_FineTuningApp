@@ -119,7 +119,7 @@ class RunRegistrar:
                         digest=plain_digest(stage.dataset.digest),
                         role=(
                             DatasetRole.PREFERENCE
-                            if stage.method is tr.Method.DPO
+                            if stage.method.compares
                             else DatasetRole.TRAINING
                         ),
                     )
@@ -214,9 +214,18 @@ def file_role(name: str) -> FileRole:
 
 
 def _method(spec: tr.RunSpec) -> Method:
-    if any(stage.method is tr.Method.DPO for stage in spec.stages):
-        return Method.DPO
-    return Method.SFT_LORA if spec.precision.weights_bits == 16 else Method.SFT_QLORA
+    """The last stage gives the name. ``_settings`` has the method of each stage."""
+    last = spec.stages[-1].method
+    if last is not tr.Method.SFT:
+        return Method(last.value)
+    match spec.adapter.type:
+        case tr.AdapterType.NONE:
+            return Method.SFT_FULL
+        case tr.AdapterType.DORA:
+            return Method.SFT_DORA
+        case tr.AdapterType.LORA:
+            whole = spec.precision.weights_bits == 16
+            return Method.SFT_LORA if whole else Method.SFT_QLORA
 
 
 def _settings(
@@ -226,11 +235,13 @@ def _settings(
     spec = run.spec
     settings: dict[str, str | int | float | bool | None] = {
         "seed": spec.seed,
-        "rank": spec.adapter.rank,
-        "alpha": spec.adapter.alpha,
-        "dropout": spec.adapter.dropout,
+        "tuning": spec.tuning_name,
         "run_file_digest": plain_digest(spec.digest),
     }
+    if spec.adapter.type is not tr.AdapterType.NONE:  # Otherwise these have no meaning.
+        settings["rank"] = spec.adapter.rank
+        settings["alpha"] = spec.adapter.alpha
+        settings["dropout"] = spec.adapter.dropout
     for number, stage in enumerate(spec.stages, start=1):
         for name, value in (
             ("method", stage.method.value),

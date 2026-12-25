@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 
+from nx_engine.contracts import training as tr
 from nx_engine.contracts.registry import (
     DatasetRole,
     FileRole,
@@ -46,11 +47,14 @@ class SampleRuns(FakeTraining):
     def result_files(self, run_id: str) -> Sequence[ResultFile]:
         if run_id in self.left_nothing:
             return ()
+        names = ("adapter_model.safetensors", "adapter_config.json", "tokenizer.json")
+        if self.get_run(run_id).spec.adapter.type is tr.AdapterType.NONE:
+            names = ("model.safetensors", "config.json", "tokenizer.json")
         return tuple(
             ResultFile(
                 name=name, digest="sha256:" + sample_digest(f"{name} {run_id}"), size_bytes=10
             )
-            for name in ("adapter_model.safetensors", "adapter_config.json", "tokenizer.json")
+            for name in names
         )
 
     def base_weights_digest(self, run_id: str) -> str | None:
@@ -129,6 +133,57 @@ def test_preference_tuning_names_both_datasets(runs: SampleRuns, registrar: RunR
         (CHAT_VERSION_ID, DatasetRole.TRAINING),
         (PREFERENCE_VERSION_ID, DatasetRole.PREFERENCE),
     ]
+
+
+@pytest.mark.parametrize("last", [m for m in tr.Method if m is not tr.Method.SFT])
+def test_the_last_stage_names_the_method(
+    last: tr.Method, runs: SampleRuns, registrar: RunRegistrar
+) -> None:
+    spec = sample_spec(preferences=True)
+    second = spec.stages[1].model_copy(
+        update={"method": last, "settings": tr.Settings(beta=0.1 if last.compares else None)}
+    )
+    version = registrar.on_run_finished(
+        {"run_id": runs.finish(stages=(spec.stages[0], second), base_model=spec.base_model)}
+    )
+    assert version is not None
+    assert version.method.value == last.value
+    assert version.settings["stage_1_method"] == "sft"
+    assert version.settings["stage_2_method"] == last.value
+    roles = [d.role for d in version.datasets]
+    learns_text = last is tr.Method.CONTINUED_PRETRAINING
+    assert roles == [
+        DatasetRole.TRAINING,
+        DatasetRole.TRAINING if learns_text else DatasetRole.PREFERENCE,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "bits", "method", "tuning"),
+    [
+        (tr.AdapterType.LORA, 16, Method.SFT_LORA, "LoRA"),
+        (tr.AdapterType.LORA, 4, Method.SFT_QLORA, "QLoRA"),
+        (tr.AdapterType.DORA, 16, Method.SFT_DORA, "DoRA"),
+        (tr.AdapterType.DORA, 4, Method.SFT_DORA, "QDoRA"),
+        (tr.AdapterType.NONE, 16, Method.SFT_FULL, "Full tuning"),
+    ],
+)
+def test_a_version_says_what_was_trained(
+    kind: tr.AdapterType,
+    bits: Literal[4, 16],
+    method: Method,
+    tuning: str,
+    runs: SampleRuns,
+    registrar: RunRegistrar,
+) -> None:
+    run_id = runs.finish(adapter=tr.Adapter(type=kind), precision=Precision(weights_bits=bits))
+    version = registrar.on_run_finished({"run_id": run_id})
+    assert version is not None
+    assert (version.method, version.settings["tuning"]) == (method, tuning)
+    whole = kind is tr.AdapterType.NONE
+    assert version.is_adapter is not whole
+    assert ("rank" in version.settings) is not whole
+    assert ("dropout" in version.settings) is not whole
 
 
 def test_a_failed_run_registers_only_by_hand_and_is_marked(

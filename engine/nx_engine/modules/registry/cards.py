@@ -266,6 +266,7 @@ class _Place:
     project: str | None = None
     unit: str | None = None
     task: str | None = None
+    is_practice: bool = False
 
 
 class Cards:
@@ -433,7 +434,13 @@ class Cards:
             project = self._projects.get(project_id)
         except (ProjectsError, NotAvailableError):
             return self._last_place(line_id)
-        return _Place(line.name, project.name, project.business_unit, line.task_description or None)
+        return _Place(
+            line=line.name,
+            project=project.name,
+            unit=project.business_unit,
+            task=line.task_description or None,
+            is_practice=project.is_sample,
+        )
 
     def _last_place(self, line_id: str) -> _Place:
         """The line is gone. Its newest release still knows the names."""
@@ -603,7 +610,8 @@ class Cards:
     # The list of all models
 
     def inventory(self, *, also_never_live: bool = False) -> list[InventoryRow]:
-        """Every version that answers real users or ever did, by name and then the newest first."""
+        """Every version that answers real users or ever did, by name and then the newest first.
+        Nothing of the practice project is in it, because all of that is made up."""
         with self._read() as session:
             lives = _live_times(session)
             versions = [
@@ -663,6 +671,7 @@ class Cards:
                 number,
             )
             for row, _, number in rows
+            if not places[row.line_id].is_practice
         ]
         named.sort(key=lambda it: (it[0].model.casefold(), it[0].line_id, -it[1]))
         return [row for row, _ in named]

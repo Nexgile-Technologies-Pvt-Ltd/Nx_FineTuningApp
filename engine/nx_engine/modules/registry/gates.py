@@ -505,10 +505,16 @@ class GateService:
             row = _load(session, gate_id, lock=True)
             if row.state != GateState.OPEN:
                 raise GateClosedError(_CLOSED)
-            row.state = GateState.WITHDRAWN
-            details: Details = {"reason": one_line(reason)}
-            self._record(session, "registry.gate_withdrawn", row, details, actor)
+            self.withdraw_in(session, row, reason, actor)
             return self._gate(session, row)
+
+    def withdraw_in(
+        self, session: Session, row: GateRow, reason: str, actor: Actor | None = None
+    ) -> None:
+        """In the same step as the change that ends the question."""
+        row.state = GateState.WITHDRAWN
+        details: Details = {"reason": one_line(reason)}
+        self._record(session, "registry.gate_withdrawn", row, details, actor)
 
     def end_decision(
         self, decision_id: str, *, reason: str, actor: Actor | None = None

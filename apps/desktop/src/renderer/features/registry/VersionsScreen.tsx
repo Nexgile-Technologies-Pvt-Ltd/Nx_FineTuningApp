@@ -50,9 +50,9 @@ function score(row: Version) {
   return found ? scoreWords(found) : 'Not tested';
 }
 
-export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
+export function VersionsScreen({ projectId, query }: Partial<ScreenProps>) {
   const inProject = projectId ? { project_id: projectId } : {};
-  const [line, setLine] = useState('all');
+  const [line, setLine] = useState(query?.get('line') ?? 'all');
   const [status, setStatus] = useState<VersionStatus | 'all'>('all');
   const navigate = useNavigate();
   const lines = useRequest(
@@ -62,7 +62,7 @@ export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
   );
   const rows = useCursorRows<Version>(
     async ({ cursor, limit, signal }) => {
-      const query = {
+      const filters = {
         cursor,
         limit,
         ...inProject,
@@ -70,12 +70,14 @@ export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
         ...(status === 'all' ? {} : { status: [status] }),
       };
       const page = await unwrap(
-        engine.GET('/api/v1/registry/versions', { params: { query }, signal }),
+        engine.GET('/api/v1/registry/versions', { params: { query: filters }, signal }),
       );
       return { items: page.items, nextCursor: page.next_cursor ?? null };
     },
     [projectId, line, status],
   );
+  const known = lines.status === 'ready' ? lines.data : [];
+  const isUnknown = line !== 'all' && !known.some((it) => it.id === line);
   const filtered = line !== 'all' || status !== 'all';
 
   return (
@@ -99,9 +101,9 @@ export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
           onChange={setLine}
           options={[
             { value: 'all', label: 'All model lines' },
-            ...(lines.status === 'ready'
-              ? lines.data.map((it) => ({ value: it.id, label: it.name }))
-              : []),
+            // A line without a version is not in the list, and a link can still name it.
+            ...(isUnknown ? [{ value: line, label: 'The line of the link' }] : []),
+            ...known.map((it) => ({ value: it.id, label: it.name })),
           ]}
         />
         <SelectField<VersionStatus | 'all'>

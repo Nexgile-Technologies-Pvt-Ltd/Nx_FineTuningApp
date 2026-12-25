@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from typing import Any, BinaryIO, Protocol, cast
 
 from sqlalchemy.orm import Session
@@ -121,6 +122,20 @@ def later[C](find: Callable[[], C]) -> C:
     """Looks another module up at each call. Modules that need each other can then start in
     any order, and a module that is missing gives its error only when it is needed."""
     return cast(C, _Later(find))
+
+
+def practice_projects(projects: Projects) -> Callable[[str], bool]:
+    """Is it the project of the guide for new users? Everything in there is made up. Asks for each
+    project once."""
+
+    @cache
+    def is_practice(project_id: str) -> bool:
+        try:
+            return projects.get(project_id).is_sample
+        except (ProjectsError, NotAvailableError):
+            return False
+
+    return is_practice
 
 
 def line_names(projects: Projects) -> Callable[[str], str]:

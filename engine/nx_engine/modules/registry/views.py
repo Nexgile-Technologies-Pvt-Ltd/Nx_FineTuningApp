@@ -72,6 +72,8 @@ class VersionSummary(ContractModel):
     line_id: str
     line_name: str
     project_id: str
+    is_practice: bool
+    """From the practice project, so all of it is made up."""
     status: VersionStatus
     traffic_percent: int
     origin: VersionOrigin
@@ -194,6 +196,10 @@ def line_names() -> Callable[[str], str]:
     return ports.line_names(later(lambda: modules.get(Projects)))
 
 
+def practice_projects() -> Callable[[str], bool]:
+    return ports.practice_projects(later(lambda: modules.get(Projects)))
+
+
 def dataset_name(dataset_version_id: str) -> str | None:
     try:
         found = modules.get(Datasets).get_version(dataset_version_id)
@@ -216,7 +222,9 @@ def score_view(score: Score) -> ScoreView:
     )
 
 
-def summary(version: Version, line_name: Callable[[str], str]) -> VersionSummary:
+def summary(
+    version: Version, line_name: Callable[[str], str], is_practice: Callable[[str], bool]
+) -> VersionSummary:
     return VersionSummary(
         id=version.id,
         name=version.name,
@@ -224,6 +232,7 @@ def summary(version: Version, line_name: Callable[[str], str]) -> VersionSummary
         line_id=version.line_id,
         line_name=line_name(version.line_id),
         project_id=version.project_id,
+        is_practice=is_practice(version.project_id),
         status=version.status,
         traffic_percent=version.traffic_percent,
         origin=version.origin,
@@ -242,7 +251,7 @@ def summary(version: Version, line_name: Callable[[str], str]) -> VersionSummary
 def detail(service: RegistryService, version_id: str) -> VersionDetail:
     version = service.get(version_id)
     serve = service.can_serve(version_id)
-    fields = summary(version, line_names()).model_dump()
+    fields = summary(version, line_names(), practice_projects()).model_dump()
     fields["scores"] = [score_view(score) for score in version.scores]
     return VersionDetail(
         **fields,

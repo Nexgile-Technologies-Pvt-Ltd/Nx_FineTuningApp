@@ -30,7 +30,7 @@ export const SHOWN_STATUSES: readonly VersionStatus[] = [
 export function VersionState({
   version,
 }: {
-  version: Pick<Version, 'status' | 'traffic_percent' | 'health' | 'held'>;
+  version: Pick<Version, 'status' | 'traffic_percent' | 'health' | 'held' | 'is_practice'>;
 }) {
   const { words, tone } = STATUS[version.status];
   const share = version.traffic_percent > 0 ? `, ${version.traffic_percent}% of traffic` : '';
@@ -38,6 +38,7 @@ export function VersionState({
     <>
       {version.health === 'damaged' && <StatusLabel tone="bad">Damaged</StatusLabel>}{' '}
       {version.held && <StatusLabel tone="bad">Held back</StatusLabel>}{' '}
+      {version.is_practice && <StatusLabel tone="info">Practice, made up</StatusLabel>}{' '}
       <StatusLabel tone={tone}>
         {words}
         {share}

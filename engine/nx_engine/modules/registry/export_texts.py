@@ -65,6 +65,8 @@ def _guide(content: ExportList, has_base: bool, rank: int | None) -> Iterator[st
     yield ""
     if FileKind.ADAPTER in kinds and _is_mlx(content):
         yield from _with_mlx(content, has_base)
+    elif FileKind.MODEL in kinds and _is_mlx(content):
+        yield from _model_with_mlx()
     elif FileKind.ADAPTER in kinds or FileKind.MODEL in kinds:
         yield from _with_vllm(content, has_base, rank)
     if content.left_out:
@@ -81,7 +83,7 @@ def _guide(content: ExportList, has_base: bool, rank: int | None) -> Iterator[st
 
 def _is_mlx(content: ExportList) -> bool:
     return (
-        content.version.settings.get("adapter_format") == "mlx"
+        content.version.settings.get("adapter_format") in ("mlx", "mlx_model")
         or "adapters.safetensors" in content.version.files
     )
 
@@ -145,6 +147,21 @@ def _with_mlx(content: ExportList, has_base: bool) -> Iterator[str]:
     yield from _base_note(content, has_base)
     yield "```"
     yield f"mlx_lm.server --model {_base_place(content, has_base)} --adapter-path ./adapter"
+    yield "```"
+    yield ""
+    yield f"[More about the server of MLX-LM]({MLX_GUIDE}). We did not try this command."
+    yield ""
+    yield from _question("default_model", 8080)
+
+
+def _model_with_mlx() -> Iterator[str]:
+    yield "## Serve it with MLX"
+    yield ""
+    yield "This model was trained with MLX. It works with MLX-LM on a Mac with Apple Silicon. We did"
+    yield "not try it with vLLM or another server."
+    yield ""
+    yield "```"
+    yield "mlx_lm.server --model ./model"
     yield "```"
     yield ""
     yield f"[More about the server of MLX-LM]({MLX_GUIDE}). We did not try this command."

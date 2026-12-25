@@ -241,6 +241,16 @@ def test_an_adapter_from_mlx_says_where_it_works(setting: Setting) -> None:
     assert "vllm serve" not in text
 
 
+def test_a_whole_model_from_mlx_needs_no_adapter(setting: Setting) -> None:
+    new = setting.new()
+    files = [replace(new.files[0], name="model.safetensors", role=FileRole.WEIGHTS)]
+    settings = {**new.settings, "adapter_format": "mlx_model"}
+    version = setting.world.service.register(replace(new, files=files, settings=settings))
+    text = setting.zip(setting.exporter().prepare(version.id, Wanted())).read("README.md").decode()
+    assert "mlx_lm.server --model ./model\n" in text
+    assert "--adapter-path" not in text and "vllm serve" not in text
+
+
 def test_blind_cases_leave_only_with_a_reason_and_are_then_used_up(setting: Setting) -> None:
     version = setting.add(line_id=CLAIMS_LINE_ID)
 

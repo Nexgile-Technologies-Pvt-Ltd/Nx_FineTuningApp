@@ -24,6 +24,7 @@ import { Fragment, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useFirstOpenPath } from '../../app/open-paths';
 import { attachChart, EvidenceCard, loadEvidence } from './Evidence';
 import { DecisionFacts } from './GateScreen';
 import { ReasonDialog } from './ReasonDialog';
@@ -70,6 +71,7 @@ function Version({ loaded }: { loaded: VersionDetail }) {
   const path = { version_id: version.id };
   const close = () => setOpen(null);
   const navigate = useNavigate();
+  const chat = useFirstOpenPath()('/serving/chat');
   const release = version.decisions.find((it) => it.is_valid);
   const evidence = useRequest((signal) => loadEvidence(version.id, signal), [version.id]);
 
@@ -145,6 +147,9 @@ function Version({ loaded }: { loaded: VersionDetail }) {
             <Link to={tracePath('version', version.id, 'backward')}>Trace to its sources</Link>
             <Link to={`/registry/versions/${version.id}/card`}>Model card</Link>
             <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
+            {chat && version.status !== 'retired' && (
+              <Link to={`${chat}?version=${version.id}`}>Chat with this version</Link>
+            )}
             <Button busy={checking} onClick={checkFiles}>
               Check the files
             </Button>

@@ -20,6 +20,7 @@ const detail: Detail = {
   line_id: '01900000-0000-7000-8000-000000000011',
   line_name: 'Claims triage',
   project_id: '01900000-0000-7000-8000-000000000001',
+  is_practice: false,
   status: 'candidate',
   traffic_percent: 0,
   origin: 'run',
@@ -101,7 +102,7 @@ function show(what: 'list' | 'keys' | 'version' | 'trace', address = '') {
   const query = new URLSearchParams(address);
   render(
     <MemoryRouter>
-      {what === 'list' && <VersionsScreen />}
+      {what === 'list' && <VersionsScreen query={query} />}
       {what === 'keys' && <KeysScreen />}
       {what === 'trace' && <TraceScreen params={{}} query={query} />}
       {what === 'version' && <VersionScreen params={params} query={query} />}
@@ -161,6 +162,24 @@ it('asks the engine for the chosen line and state', async () => {
   const last = request.mock.calls.map(([call]) => call.path).findLast((it) => it.includes('?'));
   expect(last).toContain(`line_id=${detail.line_id}`);
   expect(last).toContain('status=live');
+});
+
+it('opens with the model line of the link, also when it has no version yet', async () => {
+  const request = playEngine({
+    'GET /lines': [200, []],
+    'GET /versions': [200, { items: [], next_cursor: null }],
+  });
+  show('list', 'line=claims');
+  expect(await screen.findByText('No version matches')).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'The line of the link', selected: true })).toBeTruthy();
+  const asked = request.mock.calls.map(([call]) => call.path).filter((it) => /versions/.test(it));
+  expect(asked.every((it) => it.includes('line_id=claims'))).toBe(true);
+});
+
+it('marks a version of the practice project', async () => {
+  playEngine({ [`GET /versions/${ID}`]: [200, { ...detail, is_practice: true }] });
+  show('version');
+  expect(await screen.findByText('Practice, made up')).toBeTruthy();
 });
 
 it('shows what a version is made of, and a dataset that is gone', async () => {

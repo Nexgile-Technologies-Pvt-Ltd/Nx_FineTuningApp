@@ -65,9 +65,9 @@ def list_versions(
     found = _service().find_versions(
         page, project_id=project_id, line_id=line_id, statuses=status or ()
     )
-    line_name = views.line_names()
+    line_name, is_practice = views.line_names(), views.practice_projects()
     return Page(
-        items=[views.summary(version, line_name) for version in found.items],
+        items=[views.summary(version, line_name, is_practice) for version in found.items],
         next_cursor=found.next_cursor,
     )
 

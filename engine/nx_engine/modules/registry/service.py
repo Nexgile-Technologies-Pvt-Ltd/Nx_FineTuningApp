@@ -116,6 +116,7 @@ from nx_engine.modules.registry.models import (
     VersionRow,
 )
 from nx_engine.modules.registry.packs import Packs
+from nx_engine.modules.registry.participant import ApproveStage
 from nx_engine.modules.registry.ports import (
     Clock,
     FileStore,
@@ -125,6 +126,7 @@ from nx_engine.modules.registry.ports import (
     is_plain_path,
     later,
     one_line,
+    practice_projects,
 )
 from nx_engine.modules.registry.releases import Releases
 from nx_engine.modules.registry.runs import RunRegistrar
@@ -141,6 +143,8 @@ _UNSAFE_FILE_TYPES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle", ".jobli
 _ATTEMPTS = 5
 TICKET_SECONDS = 30.0
 """How often the app looks at the tickets of the projects that have a ticket tool."""
+
+_PRACTICE_NEXT_STEP = "Talk to it in the test chat, or train a model on your own documents."
 
 _lock = threading.Lock()
 _open: tuple[object, RegistryService] | None = None
@@ -174,6 +178,7 @@ def start() -> None:
         _ticker = Ticker(service.tickets.tick, TICKET_SECONDS, name="tickets")
         service.tickets.wake = _ticker.wake
         _ticker.start()
+    modules.get(Projects).register(service.stage)
     if modules.current().source("training") != "real":
         return
     _stop_listening = events.subscribe(RUN_FINISHED, _runs_finished)
@@ -328,6 +333,16 @@ class RegistryService:
             is_team=is_team,
             as_the_app=as_the_app,
             is_on_hold=is_on_hold,
+        )
+        self.stage = ApproveStage(
+            session=session,
+            read_session=read_session,
+            projects=projects,
+            gates=self.gates,
+            tickets=self.tickets,
+            files=files,
+            audit=audit,
+            clock=clock,
         )
         self.releases = Releases(
             read_session=read_session,
@@ -692,6 +707,8 @@ class RegistryService:
         problems: tuple[GateProblem, ...] = ()
         if needs_release:
             # Other modules answer this, so no session is open here.
+            if (practice := self._practice(self.get(version_id))) is not None:
+                raise StatusChangeRefusedError(practice, next_step=_PRACTICE_NEXT_STEP)
             problems = self.releases.problems(version_id)
             self.releases.note_when_off(version_id)
         try:
@@ -888,7 +905,20 @@ class RegistryService:
         self._publish(TOPIC_HOLD_CHANGED, version.as_dict())
         return version
 
+    def _practice(self, version: Version) -> str | None:
+        """Why a version of the practice project never answers real users."""
+        if not practice_projects(self._projects)(version.project_id):
+            return None
+        return f"{version.name} is from the practice project. It has learnt from made-up data."
+
     def can_serve(self, version_id: str) -> ServeCheck:
+        if (practice := self._practice(self.get(version_id))) is not None:
+            return ServeCheck(
+                version_id=version_id,
+                allowed=False,
+                reasons=(practice,),
+                next_step=_PRACTICE_NEXT_STEP,
+            )
         problems = self.releases.problems(version_id)
         with self._read() as session:
             row = _load(session, version_id)
@@ -963,6 +993,8 @@ class RegistryService:
             )
         signature = self.signer.check(version)
         if purpose is LoadPurpose.PRODUCTION:
+            if (practice := self._practice(version)) is not None:
+                raise NotReleasedError(practice, next_step=_PRACTICE_NEXT_STEP)
             problems = self.releases.problems(version_id)
             with self._read() as session:
                 self._require_servable(session, _load(session, version_id), problems)
