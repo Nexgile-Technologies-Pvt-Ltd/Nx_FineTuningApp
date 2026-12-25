@@ -200,9 +200,10 @@ class Packs:
         if self._clock() - at < CHECK_AGAIN_AFTER:
             return count
         try:
+            self.store.manifest(kind, version)
             count = len(self.store.damaged_files(kind, version))
         except PackError:
-            count = 1  # The list of files itself is damaged.
+            count = 1  # The list of files itself is damaged, or not signed by us.
         self._damaged[kind, version] = (self._clock(), count)
         return count
 

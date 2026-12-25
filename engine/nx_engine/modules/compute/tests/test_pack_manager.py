@@ -9,7 +9,13 @@ from pathlib import Path
 
 import httpx
 import pytest
-from nx_engine.contracts.compute import PackError, PackKind, PackMissingError, PackState
+from nx_engine.contracts.compute import (
+    PackError,
+    PackKind,
+    PackMissingError,
+    PackNotTrustedError,
+    PackState,
+)
 from nx_engine.contracts.security import AuditResult, EgressPurpose, EgressRefusedError
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.compute.packs.bundle import write_bundle
@@ -271,6 +277,16 @@ def test_a_pack_can_be_saved_for_a_computer_without_internet(setup: Setup, tmp_p
     other.security.egress.offline = True
     other.packs.install(TRAINER, from_file=file)
     assert other.packs.wait(TRAINER, 30).state is PackState.READY
+
+
+def test_an_installed_pack_whose_signature_we_do_not_know(setup: Setup) -> None:
+    setup.packs.install(TRAINER)
+    assert setup.packs.wait(TRAINER, 30).state is PackState.READY
+    (setup.packs.store.root(TRAINER, "1.0.0") / "pack.sig").write_text("{}")
+    setup.clock += 3600
+    assert setup.packs.status(TRAINER).state is PackState.DAMAGED
+    with pytest.raises(PackNotTrustedError):
+        setup.packs.require(TRAINER)
 
 
 def test_a_licence_that_is_not_open_source_comes_first(tmp_path: Path) -> None:

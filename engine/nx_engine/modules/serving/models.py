@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy.orm import DeclarativeBase
+from datetime import datetime
+
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
 
@@ -12,3 +14,24 @@ class Base(DeclarativeBase):
 
     metadata = db.metadata_for("serving")
     type_annotation_map = db.TYPES
+
+
+class ModelFileRow(Base):
+    """A GGUF file that this app made from safetensors it had checked. Only files with a
+    row here are ever loaded, so a GGUF file from outside has no way in."""
+
+    __tablename__ = "serving_model_files"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """The digest over all that the file was made from."""
+    kind: Mapped[str]
+    source_digest: Mapped[str]
+    """`registry.weights_digest` of a model, or the SHA-256 of an adapter."""
+    base_digest: Mapped[str | None]
+    precision: Mapped[str]
+    converter: Mapped[str]
+    sha256: Mapped[str]
+    size_bytes: Mapped[int]
+    changed_ns: Mapped[int]
+    """When the file was written. If this is the same, the content is not read again."""
+    created_at: Mapped[datetime]

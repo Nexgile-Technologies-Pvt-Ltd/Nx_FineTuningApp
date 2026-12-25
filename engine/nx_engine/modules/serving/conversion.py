@@ -1,0 +1,494 @@
+"""Makes GGUF files for the llama.cpp server from safetensors.
+
+A GGUF file from outside is never used (NFR-10). The app makes its own, from files whose
+digests it has just checked, and notes the digest of the result. Before a file is loaded,
+it is compared with that note.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import BinaryIO
+
+from sqlalchemy.orm import Session
+
+from nx_engine.contracts.catalogue import LocalModel
+from nx_engine.contracts.compute import Compute, ComputeError, InstalledPack, PackKind
+from nx_engine.contracts.serving import NotSupportedError, NotTrustedError, ServingError
+from nx_engine.modules.serving.models import ModelFileRow
+from nx_engine.modules.serving.tools import convert as tool
+
+Sessions = Callable[[], AbstractContextManager[Session]]
+
+READ_BY_THE_CONVERTER = {".safetensors", ".json", ".model", ".txt", ".jinja"}
+NEVER = {".py", ".bin", ".pt", ".pth", ".pkl", ".gguf"}
+"""Code, and weights in formats that can hold code."""
+
+LOG_BYTES = 256 * 1024
+FREE_SPACE_LEFT = 1_000_000_000
+
+
+class Precision(StrEnum):
+    """How exact the weights are. Fewer bits need less memory and can change answers."""
+
+    FULL = "16 bit"
+    Q8 = "8 bit"
+    Q4 = "4 bit"
+
+
+_ENDING = {Precision.FULL: "auto", Precision.Q8: "q8_0", Precision.Q4: "q4_k_m"}
+BYTES_PER_WEIGHT = {Precision.FULL: 2.0, Precision.Q8: 8.5 / 8, Precision.Q4: 4.9 / 8}
+"""q8_0 keeps blocks of 32 weights in 34 bytes. q4_k_m mixes types and needs about 4.9 bits,
+see the table for Llama 3.1 8B in llama.cpp's tools/quantize/README.md."""
+
+
+class CancelledError(Exception):
+    """The user does not need the model any more."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelFile:
+    """A GGUF file that may be loaded."""
+
+    path: Path
+    sha256: str
+    size_bytes: int
+    precision: Precision
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdapterSource:
+    """An adapter that `registry.check_load` has allowed."""
+
+    digest: str
+    """SHA-256 of `adapter_model.safetensors`."""
+    open_weights: Callable[[], BinaryIO]
+    config: Mapping[str, object]
+
+
+class Converter:
+    def __init__(
+        self,
+        compute: Callable[[], Compute],
+        session: Sessions,
+        read_session: Sessions,
+        folder: Path,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        look_every: float = 0.1,
+    ) -> None:
+        self._compute = compute
+        self._session = session
+        self._read_session = read_session
+        self.folder = folder
+        self._clock = clock
+        self._look_every = look_every
+        self._lock = threading.Lock()
+
+    # --- what other parts of the module call ---
+
+    def model(
+        self,
+        source: LocalModel,
+        precision: Precision = Precision.FULL,
+        *,
+        is_cancelled: Callable[[], bool] = lambda: False,
+    ) -> ModelFile:
+        """The GGUF file of a base model or of merged weights. Makes it when it is missing."""
+        pack = self._pack()
+        key = _key("model", source.weights_digest, None, precision, pack)
+
+        def make(work: Path, result: Path) -> None:
+            weights = sum((source.folder / n).stat().st_size for n in _weights(source.files))
+            # 4 bits are made from the 16-bit file, so both are on the disk for a while.
+            self._need_space(weights * (2 if precision is Precision.Q4 else 1))
+            check_source(source, is_cancelled)
+            direct = precision is not Precision.Q4
+            first = result if direct else work / "full.gguf"
+            self._run(
+                pack,
+                "python",
+                [
+                    *_tool(pack, "convert"),
+                    str(source.folder),
+                    *("--outfile", str(first)),
+                    *("--outtype", _ENDING[precision] if direct else "auto"),
+                ],
+                work,
+                is_cancelled,
+            )
+            if not direct:
+                arguments = [str(first), str(result), _ENDING[precision]]
+                self._run(pack, "llama-quantize", arguments, work, is_cancelled)
+
+        return self._file(
+            key, "model", source.weights_digest, None, precision, pack, make, is_cancelled
+        )
+
+    def adapter(
+        self,
+        source: AdapterSource,
+        base: LocalModel,
+        *,
+        is_cancelled: Callable[[], bool] = lambda: False,
+    ) -> ModelFile:
+        """The GGUF file of an adapter for this base model."""
+        pack = self._pack()
+        config = settings_for_llama_cpp(source.config)
+        key = _key("adapter", source.digest, base.weights_digest, Precision.FULL, pack, config)
+
+        def make(work: Path, result: Path) -> None:
+            # Only the settings of the base are read here. Its weights are checked on their own.
+            check_source(base, is_cancelled, also_weights=False)
+            folder = work / "adapter"
+            folder.mkdir()
+            digest = hashlib.sha256()
+            weights = folder / "adapter_model.safetensors"
+            with source.open_weights() as stream, weights.open("wb") as target:
+                while block := stream.read(1 << 20):
+                    digest.update(block)
+                    target.write(block)
+            if digest.hexdigest() != source.digest:
+                raise NotTrustedError("The file of this adapter was changed after its training.")
+            (folder / "adapter_config.json").write_text(json.dumps(config), encoding="utf-8")
+            self._run(
+                pack,
+                "python",
+                [
+                    *_tool(pack, "convert-adapter"),
+                    str(folder),
+                    *("--base", str(base.folder)),
+                    *("--outfile", str(result)),
+                ],
+                work,
+                is_cancelled,
+            )
+
+        return self._file(
+            key,
+            "adapter",
+            source.digest,
+            base.weights_digest,
+            Precision.FULL,
+            pack,
+            make,
+            is_cancelled,
+        )
+
+    def clean_up(self) -> None:
+        """At the start: remove what a conversion left behind when it was cut off."""
+        if self.folder.is_dir():
+            for place in self.folder.glob("work-*"):
+                shutil.rmtree(place, ignore_errors=True)
+
+    # --- files ---
+
+    def _file(
+        self,
+        key: str,
+        kind: str,
+        source_digest: str,
+        base_digest: str | None,
+        precision: Precision,
+        pack: InstalledPack,
+        make: Callable[[Path, Path], None],
+        is_cancelled: Callable[[], bool],
+    ) -> ModelFile:
+        while not self._lock.acquire(timeout=self._look_every):
+            if is_cancelled():
+                raise CancelledError
+        try:
+            if found := self._known(key):
+                return found
+            self.folder.mkdir(parents=True, exist_ok=True)
+            work = Path(tempfile.mkdtemp(prefix="work-", dir=self.folder))
+            try:
+                result = work / "result.gguf"
+                make(work, result)
+                target = self._place(key)
+                _patiently(lambda: result.replace(target))
+            except OSError as error:
+                raise _disk_error(error) from None
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            state = target.stat()
+            row = ModelFileRow(
+                id=key,
+                kind=kind,
+                source_digest=source_digest,
+                base_digest=base_digest,
+                precision=precision.value,
+                converter=_converter(pack),
+                sha256=_sha256(target),
+                size_bytes=state.st_size,
+                changed_ns=state.st_mtime_ns,
+                created_at=self._clock(),
+            )
+            with self._session() as session:
+                session.merge(row)
+            return self._as_file(row)
+        finally:
+            self._lock.release()
+
+    def _known(self, key: str) -> ModelFile | None:
+        """The file from before, when it is still the one that the app made."""
+        with self._read_session() as session:
+            row = session.get(ModelFileRow, key)
+        if row is None:
+            return None
+        try:
+            state = self._place(key).stat()
+        except OSError:
+            return None
+        if state.st_size == row.size_bytes and (
+            state.st_mtime_ns == row.changed_ns or _sha256(self._place(key)) == row.sha256
+        ):
+            return self._as_file(row)
+        return None
+
+    def _as_file(self, row: ModelFileRow) -> ModelFile:
+        return ModelFile(
+            path=self._place(row.id),
+            sha256=row.sha256,
+            size_bytes=row.size_bytes,
+            precision=Precision(row.precision),
+        )
+
+    def _place(self, key: str) -> Path:
+        return self.folder / f"{key[:32]}.gguf"
+
+    def _need_space(self, needed: int) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.folder).free
+        if free < needed + FREE_SPACE_LEFT:
+            missing = (needed + FREE_SPACE_LEFT - free) / 1e9
+            raise ServingError(
+                "There is not enough space on the disk to prepare this model.",
+                next_step=f"Free at least {missing:.1f} GB, then try again.",
+            )
+
+    # --- programs ---
+
+    def _pack(self) -> InstalledPack:
+        try:
+            return self._compute().require_pack(PackKind.MODEL_SERVER)
+        except ComputeError as error:
+            raise ServingError(error.detail, next_step=error.next_step) from None
+
+    def _run(
+        self,
+        pack: InstalledPack,
+        program: str,
+        arguments: Sequence[str],
+        work: Path,
+        is_cancelled: Callable[[], bool],
+    ) -> None:
+        log = work / "log.txt"
+        log.unlink(missing_ok=True)
+        try:
+            running = self._compute().start_program(
+                pack.kind,
+                program,
+                arguments,
+                folder=work,
+                log=log,
+                used_by="the preparation of a model",
+                environment={"HF_HOME": str(work), "HF_HUB_OFFLINE": "1"},
+            )
+        except ComputeError as error:
+            raise ServingError(error.detail, next_step=error.next_step) from None
+        while running.is_running():
+            if is_cancelled():
+                running.end()
+                raise CancelledError
+            time.sleep(self._look_every)
+        if running.exit_code != 0:
+            raise explain(running.exit_code, _tail(log))
+
+
+def check_source(
+    source: LocalModel,
+    is_cancelled: Callable[[], bool] = lambda: False,
+    *,
+    also_weights: bool = True,
+) -> None:
+    """Read each file again, and compare it with the digest from the download."""
+    for path in source.folder.iterdir():
+        ending = path.suffix.lower()
+        if ending in NEVER and path.is_file():
+            raise NotTrustedError(
+                f"The folder of this model holds “{path.name}”. The app reads weights only as "
+                "safetensors, and never runs code from a model.",
+                next_step="Load the model again in the model catalogue.",
+            )
+        if ending in READ_BY_THE_CONVERTER and path.is_file() and path.name not in source.files:
+            raise NotTrustedError(
+                f"“{path.name}” was added to this model after its download.",
+                next_step="Load the model again in the model catalogue.",
+            )
+    if not _weights(source.files):
+        raise NotTrustedError("This model has no weights as safetensors.")
+    for name, digest in source.files.items():
+        if is_cancelled():
+            raise CancelledError
+        path = source.folder / name
+        ending = path.suffix.lower()
+        if ending not in READ_BY_THE_CONVERTER:
+            continue
+        if ending == ".safetensors" and not also_weights:
+            continue
+        if not path.is_file() or _sha256(path) != digest:
+            raise NotTrustedError(
+                f"“{name}” of this model is missing or was changed.",
+                next_step="Load the model again in the model catalogue.",
+            )
+
+
+def settings_for_llama_cpp(config: Mapping[str, object]) -> dict[str, object]:
+    """The settings of an adapter as llama.cpp reads them. What it would silently ignore is
+    refused, because the model would then answer differently from the one that was tested."""
+
+    def refuse(what: str) -> NotSupportedError:
+        return NotSupportedError(
+            f"The model server cannot load this adapter, because it {what}.",
+            next_step="Merge the adapter into its base model, and serve the merged weights.",
+        )
+
+    if config.get("peft_type") != "LORA":
+        raise refuse("is not a LoRA adapter")
+    if config.get("use_dora"):
+        raise refuse("uses DoRA")
+    if config.get("modules_to_save"):
+        raise refuse("replaces whole layers of the model")
+    if config.get("rank_pattern") or config.get("alpha_pattern"):
+        raise refuse("uses another rank for some layers")
+    if config.get("bias") not in (None, "none"):
+        raise refuse("also changes the bias values")
+    rank, alpha = config.get("r"), config.get("lora_alpha")
+    if not isinstance(rank, int) or not isinstance(alpha, int | float) or rank < 1:
+        raise NotSupportedError(
+            "The settings of this adapter are not complete.",
+            next_step="Train the version again.",
+        )
+    if config.get("use_rslora"):
+        # PEFT scales by alpha ÷ √rank here, and llama.cpp always by alpha ÷ rank.
+        alpha = alpha * math.sqrt(rank)
+    return {**config, "lora_alpha": alpha, "base_model_name_or_path": None}
+
+
+_SENTENCES = (
+    (
+        re.compile(rb"not supported!|pre-tokenizer was not recognized|Can not map tensor", re.I),
+        "The model server does not know this type of model.",
+    ),
+    (
+        re.compile(rb"Quant (method|format)|can't handle", re.I),
+        "The model server cannot read weights that were already made smaller this way.",
+    ),
+)
+
+
+def explain(exit_code: int | None, log: bytes) -> ServingError:
+    """Known patterns only. The log is never copied, because it names files of the user."""
+    if tool.REFUSED.encode() in log:
+        return NotTrustedError(
+            "This model asks to run its own code. The app never allows that.",
+            next_step="Choose a model that needs no code of its own.",
+        )
+    for pattern, sentence in _SENTENCES:
+        if pattern.search(log):
+            return NotSupportedError(sentence)
+    if b"No space left on device" in log or b"not enough space on the disk" in log:
+        return _full_disk()
+    if exit_code in (-9, 137) or b"MemoryError" in log or b"not enough memory" in log:
+        return ServingError(
+            "The memory was not enough to prepare this model.",
+            next_step="Close other programs, then try again.",
+        )
+    if re.search(rb"ModuleNotFoundError|ImportError|cannot open shared object", log):
+        return ServingError(
+            "The software for running models is not complete.",
+            next_step="Open Compute, choose Add-on packs, then Repair.",
+        )
+    return ServingError(
+        f"The model could not be prepared for the model server (code {exit_code}).",
+        next_step="Try again. If it happens again, send the diagnostics file to support.",
+    )
+
+
+def _tool(pack: InstalledPack, script: str) -> list[str]:
+    return ["-I", "-X", "utf8", str(Path(tool.__file__).resolve()), str(pack.programs[script])]
+
+
+def _converter(pack: InstalledPack) -> str:
+    return f"{pack.kind.value} {pack.version}"
+
+
+def _key(
+    kind: str,
+    source: str,
+    base: str | None,
+    precision: Precision,
+    pack: InstalledPack,
+    config: Mapping[str, object] | None = None,
+) -> str:
+    parts = [kind, source, base, precision.value, _converter(pack), config]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def _weights(files: Mapping[str, str]) -> list[str]:
+    return [name for name in files if name.lower().endswith(".safetensors")]
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def _tail(log: Path) -> bytes:
+    try:
+        with log.open("rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - LOG_BYTES))
+            return file.read()
+    except OSError:
+        return b""
+
+
+def _patiently(action: Callable[[], object]) -> None:
+    """Antivirus programs hold a new file for a moment on Windows."""
+    for wait in (0.2, 0.4, 0.8, 1.6):
+        try:
+            action()
+            return
+        except PermissionError:
+            time.sleep(wait)
+    action()
+
+
+def _full_disk() -> ServingError:
+    return ServingError(
+        "The disk is full.", next_step="Free some space, then start the model again."
+    )
+
+
+def _disk_error(error: OSError) -> ServingError:
+    if error.errno == 28 or getattr(error, "winerror", None) in (39, 112):
+        return _full_disk()
+    return ServingError(
+        f"A file of the model cannot be read or written ({error.strerror or 'unknown reason'}).",
+        next_step="Check that the drive is connected, then try again.",
+    )

@@ -1,12 +1,12 @@
-"""The real training pack, from its real addresses. #134: "the tiny model trains through
-the runner on Windows and on Linux".
+"""The real packs, from their real addresses. #134: "the tiny model trains through the
+runner on Windows and on Linux".
 
-It loads about 0.4 GB, so it runs only when somebody asks for it:
+They load about 0.4 GB each, so they run only when somebody asks for them:
 
     NX_PACK_TESTS=1 uv run pytest engine/nx_engine/modules/compute/tests/test_real_pack.py
 
-With NX_PACK_FOLDER=<folder> the downloads stay there for the next time. The pack is the
-one without GPU support. A real GPU needs the test at the end, marked `needs_gpu`."""
+With NX_PACK_FOLDER=<folder> the pack for running models stays there, for the tests of
+`serving`. The training pack is the one without GPU support."""
 
 from __future__ import annotations
 
@@ -66,18 +66,42 @@ def folder(tmp_path: Path) -> Iterator[Path]:
     yield folder
 
 
-def test_install_train_and_remove(
-    folder: Path, tmp_path: Path, workspace: Database, security: RealNetwork
-) -> None:
-    probe = Probe(MemorySettings(), tmp_path)
-    lists = PackLists(development_key=tmp_path / "development.key")
+@pytest.fixture
+def probe(tmp_path: Path) -> Probe:
+    return Probe(MemorySettings(), tmp_path)
+
+
+@pytest.fixture
+def packs(folder: Path, tmp_path: Path, security: RealNetwork, probe: Probe) -> Packs:
+    kept = os.environ.get("NX_PACK_FOLDER")
+    key = Path(kept or tmp_path) / "development.key"
+    lists = PackLists(development_key=key)
     store = PackStore(
         folder,
         lambda: security.egress.client(EgressPurpose.PACK_DOWNLOAD),
         lists.keys,
         probe=probe.report,
     )
-    packs = Packs(store, lists, probe.report, lambda: security)
+    return Packs(store, lists, probe.report, lambda: security)
+
+
+def test_the_pack_for_running_models(packs: Packs, folder: Path) -> None:
+    kind = PackKind.MODEL_SERVER
+    if packs.status(kind).state is not PackState.READY:
+        packs.install(kind)
+    status = packs.wait(kind, 1500)
+    assert status.state is PackState.READY, status.reason
+    programs = packs.require(kind).programs
+    said = subprocess.run(
+        [str(programs["llama-server"]), "--version"], capture_output=True, text=True, timeout=60
+    )
+    assert said.returncode == 0, said.stderr
+    assert "version" in said.stdout + said.stderr
+
+
+def test_install_train_and_remove(
+    packs: Packs, folder: Path, tmp_path: Path, workspace: Database, security: RealNetwork
+) -> None:
     kind = PackKind.TRAINER
     packs.install(kind)
     status = packs.wait(kind, 1500)
@@ -118,5 +142,4 @@ def test_install_train_and_remove(
     assert any(pack.root.rglob("__pycache__"))
     packs.remove(kind, pack.version)
     assert not pack.root.exists()
-    if not os.environ.get("NX_PACK_FOLDER"):
-        assert list(folder.rglob("*")) == []
+    assert not (folder / kind.value).exists()

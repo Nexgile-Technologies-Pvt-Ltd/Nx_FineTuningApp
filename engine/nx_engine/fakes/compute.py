@@ -62,6 +62,7 @@ SERVER_TARGET_ID = "01900000-0000-7000-8000-0000000000c1"
 _GB = 1_000_000_000
 _NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _VERSION = "0.0.0-sample"
+_MODEL = ("llama-server", "llama-quantize", "convert", "convert-adapter")
 
 
 def workstation() -> Machine:
@@ -393,7 +394,10 @@ class FakeCompute:
             raise PackMissingError(f"The add-on pack “{kind.value}” is not installed.")
         root = self.installed[kind]
         return InstalledPack(
-            kind=kind, version=_VERSION, root=root, programs={"python": root / "bin" / "python"}
+            kind=kind,
+            version=_VERSION,
+            root=root,
+            programs={"python": root / "bin" / "python"} | {name: root / name for name in _MODEL},
         )
 
     def start_program(
