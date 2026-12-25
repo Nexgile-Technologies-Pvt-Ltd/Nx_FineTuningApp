@@ -15,6 +15,7 @@ from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
 from .estimate.api import router as estimate_router
 from .options.api import router as options_router
+from .probe.api import router as probe_router
 from .service import FitService
 from .usage.api import router as usage_router
 from .verdict.api import router as verdict_router
@@ -24,6 +25,7 @@ router = APIRouter()
 router.include_router(usage_router, prefix="/usage")
 router.include_router(estimate_router, prefix="/estimates")
 router.include_router(options_router)
+router.include_router(probe_router)
 router.include_router(verdict_router)
 router.include_router(watch_router)
 

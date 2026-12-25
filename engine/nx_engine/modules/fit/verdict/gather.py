@@ -34,6 +34,8 @@ from ..estimate.service import EstimateService
 from ..options.compare import FitOptionKind
 from ..options.prompts import PromptService
 from ..options.service import Comparison, ComparisonService, OptionResult
+from ..probe.groups import FitFactFinding, FitFactGroup
+from ..probe.service import ProbeService
 from ..rivals.service import RivalService, test_set_of
 from .facts import (
     FitAnswerForm,
@@ -42,6 +44,7 @@ from .facts import (
     FitFacts,
     FitModelFact,
     FitModelRole,
+    FitNewFactsFact,
     FitOptionFact,
     FitOptionState,
     FitRivalFact,
@@ -77,6 +80,7 @@ class Finder:
         comparisons: ComparisonService,
         prompts: PromptService,
         rivals: RivalService,
+        probes: ProbeService,
     ) -> None:
         self._projects = projects
         self._datasets = datasets
@@ -86,6 +90,7 @@ class Finder:
         self._comparisons = comparisons
         self._prompts = prompts
         self._rivals = rivals
+        self._probes = probes
 
     def facts(
         self, line_id: str, answers: FitTaskAnswers, estimate: FitEstimate | None = None
@@ -106,6 +111,22 @@ class Finder:
             teacher=self._teacher(test, line.project_id, line_id) if test else None,
             tuned=self._tuned(line_id, comparison) if comparison else None,
             models=self.models(estimate.inputs) if estimate else [],
+            new_facts=self.new_facts(line_id),
+        )
+
+    # --- what the base model knows
+
+    def new_facts(self, line_id: str) -> FitNewFactsFact | None:
+        """Only when it is a reason for a warning."""
+        probe = self._probes.newest_that_counts(line_id)
+        if probe is None or probe.result.finding is not FitFactFinding.MOSTLY_NEW:
+            return None
+        return FitNewFactsFact(
+            probe_id=probe.id,
+            dataset_name=probe.dataset_name,
+            model_name=probe.model_name,
+            percent=probe.result.percent(FitFactGroup.UNKNOWN) or 0.0,
+            sure=probe.result.sure,
         )
 
     # --- examples

@@ -708,6 +708,13 @@ def _warnings(facts: FitFacts) -> Iterable[str]:
             "The facts change a few times a year. Keep them in documents that the model reads, "
             "or plan a new training run after each change."
         )
+    if (new := facts.new_facts) is not None:
+        most = "Most rows" if new.sure else "Probably most rows"
+        yield (
+            f"{most} of {new.dataset_name} teach facts that {new.model_name} does not know: "
+            f"{new.percent:g}% of the rows that were asked. Keep these facts in documents, and test "
+            "retrieval before you train on them."
+        )
     if answers.per_person is FitYesNo.YES:
         yield (
             "The answer depends on who is asking. Use retrieval with the rights of each person. A "

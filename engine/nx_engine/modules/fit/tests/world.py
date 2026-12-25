@@ -116,6 +116,7 @@ def forget() -> FitService:
         "prompts",
         "estimates",
         "rivals",
+        "probes",
         "_finder",
         "verdict_service",
         "baselines_service",

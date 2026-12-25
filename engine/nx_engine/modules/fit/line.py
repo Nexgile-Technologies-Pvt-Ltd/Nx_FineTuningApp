@@ -27,6 +27,8 @@ from .models import (
     EstimateRow,
     LimitsRow,
     OverrideRow,
+    ProbeMarkRow,
+    ProbeRow,
     PromptRow,
     UsageImportRow,
     UsageModelRow,
@@ -47,6 +49,8 @@ _OF_A_LINE: tuple[Kept, ...] = (
     (EstimateRow, "estimates of cost and payback"),
     (ComparisonRow, "tests of cheaper options"),
     (PromptRow, "prompts"),
+    (ProbeRow, "probes of what a base model knows"),
+    (ProbeMarkRow, ""),
 )
 #: Those without a name go with the others, and nobody has to be told about them.
 _OF_A_PROJECT: tuple[Kept, ...] = (

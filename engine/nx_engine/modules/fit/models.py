@@ -192,6 +192,68 @@ class ComparisonRow(Base):
     __table_args__ = (Index("ix_fit_comparisons_line", "line_id", "id"),)
 
 
+class ProbeRow(Base):
+    """One probe of what a base model knows about the questions of a dataset version."""
+
+    __tablename__ = "fit_probes"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    dataset_version_id: Mapped[str]
+    dataset_name: Mapped[str]
+    model_id: Mapped[str]
+    model_name: Mapped[str]
+    test_set_id: Mapped[str]
+    test_set_name: Mapped[str]
+    test_set_version: Mapped[int]
+    answers: Mapped[int]
+    """How often each question is asked."""
+    state: Mapped[str]
+    started_at: Mapped[datetime]
+    started_by: Mapped[str]
+    ended_at: Mapped[datetime | None]
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    rows_in_version: Mapped[int]
+    can_ask: Mapped[int]
+    """Training rows that are a question with an answer. The sample is drawn from these."""
+    left_out: Mapped[dict[str, int]] = mapped_column(JSON)
+    """Why the other rows cannot be asked, and how many."""
+
+    __table_args__ = (Index("ix_fit_probes_line", "line_id", "id"),)
+
+
+class ProbeRowRow(Base):
+    """One row of a sample. The question stays in the dataset, and only the answers of the model are here."""
+
+    __tablename__ = "fit_probe_rows"
+
+    probe_id: Mapped[str] = mapped_column(
+        ForeignKey("fit_probes.id", ondelete="CASCADE"), primary_key=True
+    )
+    place: Mapped[int] = mapped_column(primary_key=True)
+    """The order in which the rows are asked."""
+    position: Mapped[int]
+    """In the dataset version."""
+    row_id: Mapped[str]
+    outcome: Mapped[str | None]
+    """The group. Empty until the row was asked."""
+    answers: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+
+
+class ProbeMarkRow(Base):
+    """New facts do not matter for this model line, and why. The activity log keeps the earlier ones."""
+
+    __tablename__ = "fit_probe_marks"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    reason: Mapped[str]
+    marked_by: Mapped[str]
+    marked_at: Mapped[datetime]
+
+
 class VerdictRow(Base):
     """One answer of the fit check, with everything that it rests on. It never changes."""
 

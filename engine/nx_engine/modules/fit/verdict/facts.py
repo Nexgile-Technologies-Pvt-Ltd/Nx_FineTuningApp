@@ -179,6 +179,16 @@ class FitTunedFact(ContractModel):
     cases: int
 
 
+class FitNewFactsFact(ContractModel):
+    """The newest probe in which most rows taught facts that the base model does not know (FIT-13)."""
+
+    probe_id: str
+    dataset_name: str
+    model_name: str
+    percent: float = Field(description="Of the rows with a result.")
+    sure: bool = Field(description="The whole 95% interval lies above the limit.")
+
+
 class FitFacts(ContractModel):
     owner: str
     answers: FitTaskAnswers
@@ -192,6 +202,7 @@ class FitFacts(ContractModel):
     models: list[FitModelFact] | None = Field(
         default=None, description="Empty in answers from before the app kept this."
     )
+    new_facts: FitNewFactsFact | None = None
 
 
 class FitLimits(ContractModel):

@@ -280,6 +280,8 @@ class VerdictService:
         examples = self._finder.examples(row.line_id)
         if examples != facts.examples and examples is not None:
             found.append(f"The examples have changed. Now {examples.usable:,} are usable.")
+        if self._finder.new_facts(row.line_id) != facts.new_facts:
+            found.append("The app has checked again what the base model knows about the examples.")
         return found
 
 

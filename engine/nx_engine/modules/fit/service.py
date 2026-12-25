@@ -38,6 +38,7 @@ from .line import FitOfALine
 from .options.prompts import Examples, PromptService
 from .options.service import ComparisonService
 from .overrides import Overrides
+from .probe.service import ProbeService
 from .rivals.service import RivalService
 from .usage.service import UsageService
 from .verdict.gather import Finder
@@ -94,10 +95,12 @@ class FitService:
         and look for prices, volumes and models that have changed."""
         registry.get(Projects).register(FitOfALine(self.comparisons))
         self.comparisons.go_on()
+        self.probes.go_on()
         ticker = Ticker(self.watch.look, LOOK_EVERY)
         self._stop = [
             events.subscribe([PRICES_CHANGED], lambda _: ticker.wake()),
             ticker.close,
+            self.probes.close,
         ]
         ticker.start()
 
@@ -184,6 +187,23 @@ class FitService:
         )
 
     @cached_property
+    def probes(self) -> ProbeService:
+        """What a base model already knows about the questions in the training data."""
+        return ProbeService(
+            projects=registry.get(Projects),
+            datasets=registry.get(Datasets),
+            evaluation=registry.get(Evaluation),
+            catalogue=registry.get(Catalogue),
+            pricing=registry.get(Pricing),
+            llm=registry.get(Llm),
+            cost=registry.get(Cost),
+            security=registry.get(Security),
+            now=self._now,
+            new_id=self._new_id,
+            in_background=self._in_background,
+        )
+
+    @cached_property
     def _finder(self) -> Finder:
         return Finder(
             projects=registry.get(Projects),
@@ -194,6 +214,7 @@ class FitService:
             comparisons=self.comparisons,
             prompts=self.prompts,
             rivals=self.rivals,
+            probes=self.probes,
         )
 
     @cached_property
