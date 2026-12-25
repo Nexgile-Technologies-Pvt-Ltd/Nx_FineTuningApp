@@ -69,4 +69,4 @@ Raise an exception with `code` (`<module>.<name>`), `detail` and `next_step`. Th
 
 ## A new library
 
-Comment on [epic #1](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/1) with its name and why you need it. dev209 checks the licence and adds it.
+Add it to `engine/pyproject.toml`, or with `pnpm --filter @nexgile/desktop add <package>` for a screen. Then run `uv run nx setup` and push the lockfile together with your code. `uv run nx check` looks at the licence of every package, also the ones that yours brings along, and refuses those that [AGENTS.md](../AGENTS.md) does not allow.

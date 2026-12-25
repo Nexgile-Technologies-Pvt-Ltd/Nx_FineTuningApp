@@ -19,6 +19,7 @@ __pycache__/
 Thumbs.db
 # Local state of the task runner: logs, caches, development data
 .nx/
+.hypothesis/
 # Built from the engine's OpenAPI description, never committed
 packages/api-client/generated/
 *.tsbuildinfo

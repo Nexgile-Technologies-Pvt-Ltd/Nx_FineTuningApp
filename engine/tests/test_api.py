@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nx_engine.core.api import create_app
 from nx_engine.core.settings import Settings
+from nx_engine.testing import BASE_URL
 
 
 def _is_problem(answer, status: int, code: str) -> bool:
@@ -20,12 +21,17 @@ def _is_problem(answer, status: int, code: str) -> bool:
 
 
 def test_a_request_without_the_token_is_refused(settings: Settings) -> None:
-    with TestClient(create_app(settings)) as stranger:
+    with TestClient(create_app(settings), BASE_URL) as stranger:
         assert _is_problem(stranger.get("/api/v1/core/health"), 401, "core.bad_token")
         wrong = {b"Authorization": "Bearer wrong é".encode()}
         assert _is_problem(
             stranger.get("/api/v1/core/health", headers=wrong), 401, "core.bad_token"
         )
+
+
+def test_another_host_name_is_refused(client: TestClient) -> None:
+    answer = client.get("/api/v1/core/health", headers={"Host": "evil.example:8000"})
+    assert _is_problem(answer, 401, "core.bad_token")
 
 
 def test_health(client: TestClient) -> None:
@@ -64,7 +70,7 @@ def test_an_unexpected_error_hides_its_text(
 
     headers = {"Authorization": f"Bearer {settings.token}"}
     with (
-        TestClient(app, headers=headers, raise_server_exceptions=False) as client,
+        TestClient(app, BASE_URL, headers=headers, raise_server_exceptions=False) as client,
         caplog.at_level(logging.ERROR),
     ):
         answer = client.get("/api/v1/boom")

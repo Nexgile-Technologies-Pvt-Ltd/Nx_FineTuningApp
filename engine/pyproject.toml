@@ -5,15 +5,22 @@ description = "The engine of Nx FineTuningApp: storage, jobs, events and every m
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20",
+    "botocore>=1.45",
     "cryptography>=49",
     "fastapi>=0.168",
     "httpx>=0.29",
+    "jsonschema>=4.26",
     "keyring>=25.7",
+    "msal>=1.40",
+    "numpy>=2.4",
     "platformdirs>=4.16",
     "psutil>=7.2",
+    "pyarrow>=23",
     "pydantic>=2.14",
-    "pypdfium2>=5.0",
+    "pydantic-monty>=1.7",
+    "pypdfium2>=5.16",
     "pyyaml>=6.0",
+    "secretstorage>=3.5; sys_platform == 'linux'",
     "sqlalchemy>=2.1",
     "uvicorn>=0.58",
 ]

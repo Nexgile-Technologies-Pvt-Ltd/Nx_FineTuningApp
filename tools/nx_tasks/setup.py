@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
-from .shell import ROOT, STATE, WINDOWS, TaskError, find, pnpm, run, say
+from .shell import ROOT, STATE, WINDOWS, OutsideError, TaskError, find, pnpm, run, say
 
 MIN_PYTHON = (3, 12)
 MIN_NODE = (22, 12)
@@ -33,13 +35,13 @@ _OFFLINE = re.compile(
 )
 
 
-def setup(*, locked: bool = False) -> int:
+def setup(*, ci: bool = False) -> int:
     """Check the computer, then install the Python and TypeScript packages and the desktop window."""
     check_python(sys.version_info[:3])
     check_node(node_version())
     if warning := long_path_warning():
         say(warning)
-    install(locked=locked)
+    install(ci=ci)
     install_electron()
     say(
         "Setup is finished. Next: `uv run nx dev` starts the app, `uv run nx check` runs the checks."
@@ -96,8 +98,11 @@ def long_paths_enabled() -> bool:
         return False
 
 
-def install(*, locked: bool = False) -> None:
-    """Install the packages of both lockfiles. An interrupted run is simply continued."""
+def install(*, ci: bool = False) -> None:
+    """Install the packages of both lockfiles. An interrupted run is simply continued.
+
+    On GitHub (`ci`) the lockfiles are used as they are, and a failed download is tried once more.
+    """
     STAMP.unlink(missing_ok=True)
     uv = find("uv")
     if not uv:
@@ -112,11 +117,12 @@ def install(*, locked: bool = False) -> None:
             "--all-packages",
             "--all-groups",
             "--inexact",
-            *(["--locked"] if locked else []),
+            *(["--locked"] if ci else []),
         ],
+        retry=ci,
     )
-    frozen = "--frozen-lockfile" if locked else "--no-frozen-lockfile"
-    _install_step("TypeScript packages", [*pnpm(), "install", frozen])
+    frozen = "--frozen-lockfile" if ci else "--no-frozen-lockfile"
+    _install_step("TypeScript packages", [*pnpm(), "install", frozen], retry=ci)
     # mypy remembers which packages were missing, and would keep reporting them.
     shutil.rmtree(STATE / "mypy", ignore_errors=True)
     STAMP.parent.mkdir(parents=True, exist_ok=True)
@@ -148,12 +154,19 @@ def lockfile_digests() -> dict[str, str]:
     }
 
 
-def _install_step(what: str, command: list[str]) -> None:
+def _install_step(what: str, command: list[str], *, retry: bool = False) -> None:
     say(f"Installing the {what} ...")
     log = STATE / "logs" / f"install-{what.split()[0].lower()}.log"
     result = run(command, log=log)
+    if result.returncode != 0 and retry and _OFFLINE.search(result.stdout):
+        say("A download failed. Trying once more in 30 seconds.")
+        time.sleep(30)
+        result = run(command, log=log)
     if result.returncode != 0:
-        raise TaskError(explain_install_failure(what, result.stdout, log))
+        outside = _OFFLINE.search(result.stdout) is not None
+        raise (OutsideError if outside else TaskError)(
+            explain_install_failure(what, result.stdout, log)
+        )
 
 
 def explain_install_failure(what: str, output: str, log: Path) -> str:
@@ -185,7 +198,7 @@ def electron_ready() -> bool:
 
 def install_electron() -> None:
     """Download the desktop window. Without it, the app still runs in a browser with `nx dev --web`."""
-    if electron_ready():
+    if electron_ready() or os.environ.get("NX_SKIP_ELECTRON") == "1":
         return
     say("Downloading the desktop window (Electron) ...")
     log = STATE / "logs" / "install-electron.log"

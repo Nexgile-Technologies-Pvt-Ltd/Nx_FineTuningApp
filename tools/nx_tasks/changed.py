@@ -35,6 +35,8 @@ class Scope:
     """Screens to test."""
     web: bool = False
     """Test all of the TypeScript code, because something shared changed."""
+    packages_changed: bool = False
+    """Check the licences, because a lockfile changed."""
     contract_users: dict[str, list[str]] = field(default_factory=dict)
     """For each changed contract: the modules that call it."""
 
@@ -55,7 +57,12 @@ class Scope:
 def everything() -> Scope:
     """Return the scope of `nx check --all`."""
     packages = ("gateway", "workers/trainer", "workers/mlx", "sdk", "tests/api", "tools")
-    return Scope(engine=True, web=True, packages={name for name in packages if has_python(name)})
+    return Scope(
+        engine=True,
+        web=True,
+        packages_changed=True,
+        packages={name for name in packages if has_python(name)},
+    )
 
 
 def changed_files(base: str | None) -> list[str]:
@@ -78,6 +85,8 @@ def scope_of(files: Iterable[str]) -> Scope:
     scope = Scope()
     known = set(module_names())
     for file in files:
+        if file in ("uv.lock", "pnpm-lock.yaml"):
+            scope.packages_changed = True
         if file.endswith("__init__.py") and "/modules/" not in file and file.startswith(ENGINE):
             scope.engine = True
         elif match := _CONTRACT.match(file):

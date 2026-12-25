@@ -115,10 +115,12 @@ def dev(*, web: bool, enable: Sequence[str], disable: Sequence[str]) -> int:
         return screens.returncode
 
 
-def e2e() -> int:
+def e2e(*, need_window: bool = False) -> int:
     """Test the screens: in the desktop window when it is installed, otherwise in a browser."""
     build_client()
     window = electron_ready()
+    if need_window and not window:
+        raise TaskError("The desktop window (Electron) is not installed. Run `uv run nx setup`.")
     if not window:
         say(
             "The desktop window (Electron) is not installed, so the screens are tested in a browser only."

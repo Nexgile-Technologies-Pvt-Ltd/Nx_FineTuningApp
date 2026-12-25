@@ -8,9 +8,10 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
-from . import architecture
+from . import architecture, ci, licences
 from .changed import DEFAULT_BASE, ENGINE, Scope, changed_files, everything, scope_of
 from .client import build_client, module_names
+from .setup import ensure_installed
 from .shell import ROOT, TaskError, pnpm, python_module, run, say
 
 DESKTOP = ROOT / "apps" / "desktop"
@@ -30,17 +31,23 @@ class Step:
 
     name: str
     run: Callable[[], str]
+    run_again: Callable[[], str] | None = None
+    """For tests: run what failed a second time, to find tests that fail at random."""
 
 
-def check(*, everything: bool, base: str | None, fix: bool) -> int:
+def check(*, everything: bool, base: str | None, fix: bool, on_github: bool = False) -> int:
     """Run lint, types, architecture rules and tests on what changed."""
     scope = _scope(everything, base)
+    if not scope.empty:
+        ensure_installed()
     if fix:
         _fix()
     steps = _python_steps(scope) + _web_steps(scope)
     steps.append(Step("architecture rules", architecture.check))
+    if scope.packages_changed:
+        steps.append(Step("licences", licences.check))
     steps.append(Step("documents", architecture.check_documents))
-    return _run_steps(steps)
+    return _run_steps(steps, on_github=on_github)
 
 
 def _scope(all_parts: bool, base: str | None) -> Scope:
@@ -87,7 +94,7 @@ def _python_steps(scope: Scope) -> list[Step]:
         Step("Python types", _command(python_module("mypy", *code))),
     ]
     if tests:
-        steps.append(Step("Python tests", _command(_pytest(tests), passing=(0, NO_TESTS))))
+        steps.append(_python_tests(tests))
     return steps
 
 
@@ -114,9 +121,13 @@ def _test_paths(scope: Scope) -> list[str]:
     return [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
 
 
-def _pytest(paths: Sequence[str]) -> list[str]:
+def _python_tests(paths: Sequence[str]) -> Step:
     workers = str(min(8, os.cpu_count() or 1))
-    return python_module("pytest", "-q", "-n", workers, *paths)
+    return Step(
+        "Python tests",
+        _command(python_module("pytest", "-q", "-n", workers, *paths), passing=(0, NO_TESTS)),
+        _command(python_module("pytest", "-q", "--last-failed", *paths)),
+    )
 
 
 def _web_steps(scope: Scope) -> list[Step]:
@@ -141,18 +152,12 @@ def _web_steps(scope: Scope) -> list[Step]:
             _command([*pnpm(), "exec", "biome", "check", "--diagnostic-level=error", "."]),
         ),
     ]
-    if scope.web:
-        steps.append(
-            Step("TypeScript tests", _command([*pnpm(), "-r", "--if-present", "run", "test"]))
-        )
-    elif scope.features:
-        folders = [f"src/renderer/features/{name}/" for name in sorted(scope.features)]
-        steps.append(
-            Step(
-                "TypeScript tests",
-                _command([*pnpm(), "--dir", str(DESKTOP), "run", "test", *folders]),
-            )
-        )
+    if scope.web or scope.features:
+        command = [*pnpm(), "-r", "--if-present", "run", "test"]
+        if not scope.web:
+            folders = [f"src/renderer/features/{name}/" for name in sorted(scope.features)]
+            command = [*pnpm(), "--dir", str(DESKTOP), "run", "test", *folders]
+        steps.append(Step("TypeScript tests", _command(command), _command(command)))
     return steps
 
 
@@ -166,16 +171,26 @@ def _command(command: Sequence[str], *, passing: tuple[int, ...] = (0,)) -> Call
     return call
 
 
-def _run_steps(steps: Sequence[Step]) -> int:
+def _run_steps(steps: Sequence[Step], *, on_github: bool = False) -> int:
     started = time.monotonic()
     failed: list[tuple[str, str]] = []
     with ThreadPoolExecutor(max_workers=4) as pool:
         waiting = {pool.submit(_timed, step): step for step in steps}
         for done in as_completed(waiting):
             problem, seconds = done.result()
-            say(f"  {'FAILED' if problem else 'ok    '}  {waiting[done].name} ({seconds:.1f} s)")
+            step = waiting[done]
+            say(f"  {'FAILED' if problem else 'ok    '}  {step.name} ({seconds:.1f} s)")
+            if problem and on_github and step.run_again and ci.failed_tests(problem):
+                say(f"          {step.name}: running what failed once more")
+                if not step.run_again():
+                    say(f"          {step.name}: passed the second time, so a test is unstable")
+                    ci.annotate(f"Unstable: {step.name}", problem, kind="warning")
+                    ci.remember_unstable(problem)
+                    continue
             if problem:
-                failed.append((waiting[done].name, problem))
+                failed.append((step.name, problem))
+                if on_github:
+                    ci.annotate(step.name, problem)
     for name, problem in failed:
         say(f"\n--- {name} ---\n{problem}")
     total = time.monotonic() - started
@@ -200,6 +215,6 @@ def test(modules: Sequence[str]) -> int:
             f"There is no module named {', '.join(unknown)}. Known: {', '.join(module_names())}"
         )
     scope = Scope(modules=set(modules), features=set(modules)) if modules else everything()
-    steps = [Step("Python tests", _command(_pytest(_test_paths(scope)), passing=(0, NO_TESTS)))]
+    steps = [_python_tests(_test_paths(scope))]
     steps += [step for step in _web_steps(scope) if step.name == "TypeScript tests"]
     return _run_steps(steps)

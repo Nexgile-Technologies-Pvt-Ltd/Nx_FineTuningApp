@@ -26,6 +26,7 @@ Next = Callable[[Request], Awaitable[Response]]
 log = logging.getLogger(__name__)
 
 API_PREFIX = "/api/v1"
+LOCALHOST = "127.0.0.1"
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -91,8 +92,10 @@ def _require_token(app: FastAPI, token: str) -> None:
 
     @app.middleware("http")
     async def check_token(request: Request, call_next: Next) -> Response:
+        host = request.headers.get("host", "").rpartition(":")[0]
         given = request.headers.get("authorization", "").removeprefix("Bearer ")
-        if not secrets.compare_digest(given.encode(), token.encode()):
+        # A web page that points its own name at 127.0.0.1 still sends that name as the host.
+        if host != LOCALHOST or not secrets.compare_digest(given.encode(), token.encode()):
             return problem(
                 401,
                 "Not signed in to the engine",

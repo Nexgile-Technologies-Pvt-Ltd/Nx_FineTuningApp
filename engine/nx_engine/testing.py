@@ -18,6 +18,9 @@ from nx_engine.core.api import create_app
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
 
+BASE_URL = "http://127.0.0.1:8000"
+"""The engine answers only to this name, so give it to every `TestClient`."""
+
 
 def _module_under_test(request: pytest.FixtureRequest) -> frozenset[str]:
     """Enable the module whose tests are running, even when its `module.toml` still hides it."""
@@ -44,7 +47,9 @@ def settings(tmp_path: Path, request: pytest.FixtureRequest) -> Settings:
 def client(settings: Settings) -> Iterator[TestClient]:
     """An HTTP client that is signed in to an engine with an empty workspace."""
     headers = {"Authorization": f"Bearer {settings.token}"}
-    with TestClient(create_app(settings), headers=headers, raise_server_exceptions=False) as opened:
+    with TestClient(
+        create_app(settings), BASE_URL, headers=headers, raise_server_exceptions=False
+    ) as opened:
         yield opened
 
 

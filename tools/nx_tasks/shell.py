@@ -21,6 +21,10 @@ class TaskError(Exception):
     """Something the developer has to fix. Shown without a stack trace."""
 
 
+class OutsideError(TaskError):
+    """A service outside this repository failed, such as a package server. The code is not to blame."""
+
+
 def say(text: str = "") -> None:
     """Print a line at once, also where the console cannot show every character."""
     encoding = sys.stdout.encoding or "utf-8"

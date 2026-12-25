@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .shell import TaskError, say
+from .shell import OutsideError, TaskError, say
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -16,9 +16,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     setup = commands.add_parser("setup", help="install everything the repository needs")
-    setup.add_argument(
-        "--locked", action="store_true", help="fail when a lockfile is out of date (used on GitHub)"
-    )
+    setup.add_argument("--ci", action="store_true", help="for GitHub: never change a lockfile")
 
     dev = commands.add_parser("dev", help="start the app for development")
     dev.add_argument(
@@ -46,11 +44,20 @@ def main(argv: list[str] | None = None) -> int:
         "--fix", action="store_true", help="format the code and fix simple lint errors first"
     )
 
+    check.add_argument(
+        "--ci", action="store_true", help="for GitHub: mark failures, run failed tests twice"
+    )
+
     test = commands.add_parser("test", help="run tests: everything, or only the modules you name")
     test.add_argument("modules", nargs="*", metavar="module")
 
-    commands.add_parser("e2e", help="start the app and test its screens")
+    e2e = commands.add_parser("e2e", help="start the app and test its screens")
+    e2e.add_argument(
+        "--window", action="store_true", help="fail when the desktop window is missing"
+    )
     commands.add_parser("client", help="build the TypeScript client from the engine's API")
+
+    commands.add_parser("report-unstable", help="for GitHub: open issues for unstable tests")
 
     migration = commands.add_parser(
         "migration", help="write a migration from the changes in a module's models.py"
@@ -63,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args)
     except TaskError as error:
         say(f"\nnx {args.command}: {error}")
+        if getattr(args, "ci", False):
+            from .ci import annotate
+
+            outside = isinstance(error, OutsideError)
+            annotate("Outside service failed" if outside else f"nx {args.command}", str(error))
         return 1
     except KeyboardInterrupt:
         return 130
@@ -73,7 +85,16 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "setup":
         from .setup import setup
 
-        return setup(locked=args.locked)
+        return setup(ci=args.ci)
+
+    if args.command == "check":
+        from .check import check
+
+        return check(everything=args.all, base=args.base, fix=args.fix, on_github=args.ci)
+    if args.command == "report-unstable":
+        from .ci import report_unstable
+
+        return report_unstable()
 
     from .setup import ensure_installed
 
@@ -82,10 +103,6 @@ def _run(args: argparse.Namespace) -> int:
         from .dev import dev
 
         return dev(web=args.web, enable=args.enable, disable=args.disable)
-    if args.command == "check":
-        from .check import check
-
-        return check(everything=args.all, base=args.base, fix=args.fix)
     if args.command == "test":
         from .check import test
 
@@ -93,7 +110,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "e2e":
         from .dev import e2e
 
-        return e2e()
+        return e2e(need_window=args.window)
     if args.command == "client":
         from .client import build_client
 

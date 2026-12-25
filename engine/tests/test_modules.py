@@ -14,6 +14,7 @@ from nx_engine.core.modules import (
     read_module,
 )
 from nx_engine.core.settings import Settings
+from nx_engine.testing import BASE_URL
 
 # docs/architecture.md, "Repository layout and owners", plus the example module.
 OWNERS = {
@@ -62,7 +63,7 @@ def test_the_app_starts_with_every_module(settings: Settings) -> None:
         data_dir=settings.data_dir, token=settings.token, enable_modules=frozenset(OWNERS)
     )
     headers = {"Authorization": f"Bearer {settings.token}"}
-    with TestClient(create_app(everything), headers=headers) as client:
+    with TestClient(create_app(everything), BASE_URL, headers=headers) as client:
         status = client.get("/api/v1/core/status").json()
     assert {module["source"] for module in status["modules"]} == {"real"}
 
@@ -75,7 +76,7 @@ def test_a_disabled_module_adds_no_route_table_or_menu_entry(settings: Settings)
         folder = settings.data_dir / str(len(disable_modules))
         chosen = Settings(data_dir=folder, token="t", disable_modules=disable_modules)
         app = create_app(chosen)
-        with TestClient(app, headers={"Authorization": "Bearer t"}) as client:
+        with TestClient(app, BASE_URL, headers={"Authorization": "Bearer t"}) as client:
             route = client.get("/api/v1/hello/greetings").status_code == 200
             table = "hello_greetings" in inspect(db.current().engine).get_table_names()
             modules = client.get("/api/v1/core/status").json()["modules"]

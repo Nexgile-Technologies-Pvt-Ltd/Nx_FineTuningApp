@@ -1,3 +1,8 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# No package may run a script while it is installed, unless it is listed here as true.
+allowBuilds:
+  # Only for the Squirrel installer on Windows, which this app does not use.
+  electron-winstaller: false

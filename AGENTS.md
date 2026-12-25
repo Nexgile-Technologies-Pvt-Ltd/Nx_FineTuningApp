@@ -31,7 +31,7 @@ Read these before your first change: [docs/requirements.md](docs/requirements.md
 
 ## Stay in your own folders
 
-Change only the folders you own (see [docs/architecture.md](docs/architecture.md)). If you need something changed elsewhere, comment on that owner's epic with the exact change you need, and use a fake until it lands. Root configuration files and `engine/nx_engine/core/` belong to dev209.
+Change only the folders you own (see [docs/architecture.md](docs/architecture.md)). If you need something changed elsewhere, comment on that owner's epic with the exact change you need, and use a fake until it lands. Root configuration files and `engine/nx_engine/core/` belong to dev209. One exception: add a package that you need yourself, so that nobody waits. Put it in `engine/pyproject.toml` or the `package.json` of your part, run `uv run nx setup`, and push the lockfile with it. `uv run nx check` refuses licences that are not allowed.
 
 ## Do not make things up
 
