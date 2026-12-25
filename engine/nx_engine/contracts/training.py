@@ -571,7 +571,15 @@ def parse_run_spec(data: object) -> RunSpec:
     try:
         return RunSpec.model_validate(_upgrade(data))
     except ValidationError as error:
-        raise RunFileError(field_problems(error)) from None
+        problems = field_problems(error)
+        if data.get("distillation") and any(".dataset" in p.field for p in problems):
+            raise RunFileError(
+                problems,
+                code="training.run_file_waits_for_a_teacher",
+                next_step="This file waits for the answers of a teacher. Open it under "
+                "Distillation, Start from a run file.",
+            ) from None
+        raise RunFileError(problems) from None
 
 
 def field_problems(error: ValidationError) -> list[FieldProblem]:
@@ -1491,6 +1499,13 @@ class Training(Protocol):
         """Start a run, or put it in the queue. Raises `TrainingError` when it may not start.
         `override_reason` starts it although the estimate says that it may not fit, and the
         activity log names it."""
+        ...
+
+    def check(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> Sequence[TrainingError]:
+        """Everything that `launch` would refuse now, besides the dataset, so that a plan can
+        say it before there is one. Nothing is started, held or noted. A start that may not fit
+        in memory is one of them, with the code `compute.does_not_fit`: `override_reason` lets
+        `launch` start it anyway."""
         ...
 
     def get_run(self, run_id: str) -> Run:

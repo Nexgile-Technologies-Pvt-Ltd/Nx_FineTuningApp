@@ -78,6 +78,7 @@ from nx_engine.contracts.training import (
     StepEvent,
     Target,
     TargetKind,
+    TrainingError,
     ValidationEvent,
     WarningEvent,
     file_digest,
@@ -424,6 +425,11 @@ class FakeTraining:
         self._events: dict[str, list[Event]] = {}
         self._worked: dict[str, float] = {}
         self._since: dict[str, float | None] = {}
+        self.problems: list[TrainingError] = []
+        """What `check` finds. A test puts in what it needs."""
+
+    def check(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> list[TrainingError]:
+        return list(self.problems)
 
     def launch(
         self,

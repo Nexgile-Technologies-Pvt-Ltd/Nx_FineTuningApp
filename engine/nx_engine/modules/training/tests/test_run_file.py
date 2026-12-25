@@ -291,3 +291,21 @@ def test_bytes_that_are_not_text_and_huge_files_are_refused(tmp_path: Path) -> N
 def test_the_published_schema_is_up_to_date() -> None:
     """After a change: python -m nx_engine.modules.training.schema"""
     assert json.loads(SCHEMA_FILE.read_text(encoding="utf-8")) == run_file_schema()
+
+
+# A run file of a distillation (#14, dev12)
+
+TEACHER = {"teacher": {"model_id": "sample/teacher"}, "prompts": {"count": 3}}
+
+
+def test_a_file_that_waits_for_a_teacher_says_where_to_open_it() -> None:
+    data = choices() | {"distillation": TEACHER}
+    data["stages"] = [{"method": "sft", "settings": {"epochs": 3}}]
+    with pytest.raises(RunFileError) as caught:
+        parse_run_spec(data)
+    assert caught.value.code == "training.run_file_waits_for_a_teacher"
+    assert "Distillation" in (caught.value.next_step or "")
+    assert "stages[0].dataset" in [problem.field for problem in caught.value.problems]
+    # Without a teacher the same file is only missing its dataset.
+    del data["distillation"]
+    assert problems(data) == {"stages[0].dataset": "is missing"}

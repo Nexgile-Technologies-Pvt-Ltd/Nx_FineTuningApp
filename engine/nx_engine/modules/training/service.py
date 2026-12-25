@@ -24,6 +24,7 @@ from nx_engine import __version__
 from nx_engine.contracts.catalogue import (
     Catalogue,
     LocalModel,
+    ModelEntry,
     ModelNotOnThisComputerError,
     Purpose,
 )
@@ -98,7 +99,15 @@ from .forks import (
 from .line import RUN_FILES, TrainingOfALine
 from .locks import checkpoint_state, find_all, find_file, lock_run, unlock_run
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
-from .plan import Planner, best_gpu, check_target, problem_of, run_estimate, upper_amount
+from .plan import (
+    Planner,
+    best_gpu,
+    check_target,
+    problem_of,
+    run_estimate,
+    scope_of,
+    upper_amount,
+)
 from .prepare import check_dataset, prepare_run_folder
 from .rules import require_confirmed, unusual
 from .searches import Searches
@@ -269,6 +278,86 @@ class TrainingService:
         if problem is not None:
             raise problem
         return self.get_run(run_id)
+
+    def check(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> list[TrainingError]:
+        """Everything that `launch` would refuse now, besides the dataset (#14, dev12). Nothing
+        is started, held or noted: the licence is asked with `only_look`."""
+        problems: list[TrainingError] = []
+
+        def ask(step: Callable[[], object]) -> bool:
+            try:
+                step()
+            except Exception as error:
+                problem = problem_of(error)
+                if problem is None:
+                    raise
+                status = getattr(error, "status", None)
+                problems.append(
+                    TrainingError(
+                        problem.detail,
+                        code=problem.code,
+                        next_step=problem.next_step,
+                        status=status if isinstance(status, int) else None,
+                    )
+                )
+                return False
+            return True
+
+        target_id = run_spec.target.id or LOCAL_TARGET_ID
+        ask(lambda: self.check_line(project_id, line_id))
+        ask(lambda: self._may_use(run_spec, project_id, line_id))
+        entry: list[ModelEntry] = []
+        if not ask(lambda: entry.append(self._catalogue.get_model(run_spec.base_model.id))):
+            return problems
+        ask(lambda: check_target(run_spec, entry[0], self._folder_if_here(run_spec)))
+        if run_spec.start_from is not None:
+            start_from = run_spec.start_from
+            ask(
+                lambda: check_start(
+                    run_spec, self.start_adapter(start_from), entry[0].name, project_id
+                )
+            )
+        ask(lambda: self._fits(run_spec, target_id))
+        ask(lambda: self._budget_allows(run_spec, target_id, project_id, line_id))
+        return problems
+
+    def _may_use(self, spec: RunSpec, project_id: str, line_id: str) -> None:
+        decision = self._catalogue.licence_check(
+            spec.base_model.id,
+            Purpose.BASE,
+            project_id=project_id,
+            line_id=line_id,
+            only_look=True,
+        )
+        if not decision.allowed:
+            raise TrainingError(
+                decision.reason,
+                code=f"catalogue.{decision.code.value}",
+                next_step=decision.next_step,
+            )
+
+    def _folder_if_here(self, spec: RunSpec) -> Path | None:
+        """The files of the base model, when they are on this computer. Some checks need them."""
+        try:
+            return self._catalogue.local_files(spec.base_model.id, to_train=True).folder
+        except ModelNotOnThisComputerError:
+            return None
+
+    def _fits(self, spec: RunSpec, target_id: str) -> None:
+        estimate = self._estimate(spec, target_id)
+        if estimate.is_blocked:
+            raise DoesNotFitError(estimate.headline, estimate=estimate)
+
+    def _budget_allows(self, spec: RunSpec, target_id: str, project_id: str, line_id: str) -> None:
+        estimate = self._estimate(spec, target_id)
+        amount = upper_amount(
+            estimate.cost.high_micros, estimate.cost.currency, self.planner.target(target_id)
+        )
+        decision = self._cost.check_budget(
+            scope_of(project_id, line_id), amount, model=spec.base_model.id
+        )
+        if not decision.allowed:
+            raise BudgetRefusedError(decision)
 
     def launch_file(
         self,

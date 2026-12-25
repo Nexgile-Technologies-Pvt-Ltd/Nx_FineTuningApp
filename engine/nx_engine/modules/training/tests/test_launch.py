@@ -559,3 +559,33 @@ def test_a_run_that_ended_names_the_version_that_the_registry_made(lab: Lab, cho
     lab.compute.speed = 100_000.0
     other = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
     assert other["version_id"] == f"version-of-{other['id']}"
+
+
+def test_another_module_hears_what_a_launch_would_refuse_before_there_is_a_dataset(
+    lab: Lab, choices: Make
+) -> None:
+    """For the plan of a distillation, hours before the teacher has answered (#14, dev12)."""
+    training = service()
+    spec = load_run_file(lab.post("/plan", choices(TINY_ID))["candidates"][0]["run_file"])
+    assert training.check(spec, project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID) == []
+
+    lab.cost.set_budget(
+        Budget(
+            name="Sample budget",
+            scope=BudgetScope.PROJECT,
+            scope_id=CLAIMS_PROJECT_ID,
+            spending=Spending.TRAINING,
+            limit=Money.from_decimal("1", "USD"),  # the stand-in says at most 2 USD
+        )
+    )
+    lab.compute.too_large.add(TINY_ID)
+    lab.catalogue.block(TINY_ID)
+    found = training.check(spec, project_id=CLAIMS_PROJECT_ID, line_id=ARCHIVED_LINE_ID)
+    codes = [problem.code for problem in found]
+    assert codes[0] == "projects.line_archived"
+    assert any(code.startswith("catalogue.") for code in codes)
+    assert "compute.does_not_fit" in codes
+    assert any(code.startswith("cost.") for code in codes)
+    assert all(problem.detail and problem.next_step for problem in found)
+    assert lab.compute.runs == {}, "nothing was started"
+    assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == []

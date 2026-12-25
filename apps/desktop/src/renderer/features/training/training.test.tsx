@@ -314,6 +314,26 @@ const rows: Event = {
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
+it('offers learning from a teacher beside tuning on answers when distillation is there', async () => {
+  playEngine({ 'GET /options': () => [200, options] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`, ['/distill/new']);
+  const ways = await screen.findByRole('navigation', { name: 'What the model learns from' });
+  const tune = within(ways).getByRole('link', { name: /Tune on my answers/ });
+  expect(tune.getAttribute('aria-current')).toBe('page');
+  expect(
+    within(ways)
+      .getByRole('link', { name: /Learn from a teacher/ })
+      .getAttribute('href'),
+  ).toBe(`/distill/new?project=${PROJECT}&line=${LINE}`);
+});
+
+it('offers no other way when distillation is switched off', async () => {
+  playEngine({ 'GET /options': () => [200, options] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  await screen.findByLabelText('Sample Tiny Student');
+  expect(screen.queryByRole('navigation', { name: 'What the model learns from' })).toBeNull();
+});
+
 it('sends the choices of the screen, from which the engine makes the same file as for a program', async () => {
   const sent = vi.fn((_body: unknown): Answer => [200, plan()]);
   playEngine({ 'GET /options': () => [200, options], 'POST /plan': sent });
