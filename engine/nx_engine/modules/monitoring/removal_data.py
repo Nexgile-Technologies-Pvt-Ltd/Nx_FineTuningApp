@@ -22,7 +22,7 @@ from nx_engine.contracts.datasets import (
     TeacherRecord,
     VersionState,
 )
-from nx_engine.contracts.evaluation import SourcedCase
+from nx_engine.contracts.evaluation import EvaluationError, SourcedCase
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
     MAX_LIMIT,
@@ -65,6 +65,7 @@ _COPIES = {
     "datasets.version_exported": "Rows of a dataset",
     "registry.version_exported": "A model with everything that belongs to it",
     "evaluation.test_set_exported": "A test set",
+    "evaluation.run_exported": "The cases, answers and results of a test",
 }
 _LOOK = "A removal looks for the name of a person."
 """Stands in the list of looks at blind cases, so it never names the person."""
@@ -522,17 +523,26 @@ class RemovalData:
             while True:
                 page = self._audit.search(wanted, cursor=cursor, limit=200)
                 for entry in page.entries:
-                    if entry.object_id in names and _is_person(entry.actor):
+                    id: str | None = entry.object_id
+                    if entry.object_type == "evaluation_run":
+                        id = self._test_set_of(entry.object_id)
+                    if id in names and _is_person(entry.actor):
                         yield TouchedItem(
                             kind=TouchedKind.COPY,
                             id=entry.id,
-                            name=names[entry.object_id],
+                            name=names[id],
                             why=f"{what}. {entry.actor.name} exported it.",
                             since=entry.at,
                         )
                 cursor = page.next_cursor
                 if cursor is None:
                     break
+
+    def _test_set_of(self, run_id: str) -> str | None:
+        try:
+            return self._parts.evaluation.get_run(run_id).test_set_id
+        except EvaluationError:
+            return None
 
     def _notes(
         self, subject: Subject, lines: Collection[ModelLine], datasets: Collection[str]

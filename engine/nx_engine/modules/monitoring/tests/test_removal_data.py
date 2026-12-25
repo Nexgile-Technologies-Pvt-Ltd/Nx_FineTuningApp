@@ -6,10 +6,12 @@ from dataclasses import replace
 
 import pytest
 
+from nx_engine.contracts.evaluation import Subject
+from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.modules.monitoring.names import SpellingKind
 from nx_engine.modules.monitoring.removal_data import Found, TouchedKind
 
-from .estate import LETTER_LINES, PERSON, Estate
+from .estate import DANA, LETTER_LINES, PERSON, Estate
 
 
 @pytest.fixture
@@ -66,12 +68,25 @@ def test_test_cases_are_counted_and_blind_ones_not_shown(estate: Estate) -> None
 
 
 def test_exports_by_people_are_listed(estate: Estate) -> None:
+    run = estate.evaluation.run(CLAIMS_TEST_SET_ID, Subject.version(estate.v2.id))
+    for id in (run.id, "a-deleted-run"):
+        estate.security.audit.record(
+            "evaluation.run_exported",
+            "evaluation_run",
+            id,
+            project_id=estate.letter.project_id,
+            actor=DANA,
+        )
     copies = estate.data.find(estate.subject(estate.letter)).of(TouchedKind.COPY)
     assert {(it.name, it.why) for it in copies} == {
         ("“Claims”, version 1", "Rows of a dataset. Sample Dana exported it."),
         (
             f"{estate.projects.get_line(estate.v2.line_id).name}, v2",
             "A model with everything that belongs to it. Sample Dana exported it.",
+        ),
+        (
+            estate.evaluation.get_test_set(CLAIMS_TEST_SET_ID).name,
+            "The cases, answers and results of a test. Sample Dana exported it.",
         ),
     }
     assert all(it.since for it in copies)
