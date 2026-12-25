@@ -41,9 +41,8 @@ const ACTIVE: readonly JobState[] = ['queued', 'running', 'paused'];
 export function JobTray({ source }: { source: JobSource }) {
   const jobs = useRequest(source.load, [source]);
   const [open, setOpen] = useState(false);
-  const { status } = jobs;
-  const reload = 'reload' in jobs ? jobs.reload : undefined;
-  useEffect(() => (reload ? source.listen(reload) : undefined), [source, reload]);
+  const { status, reload } = jobs;
+  useEffect(() => source.listen(reload), [source, reload]);
 
   const active = status === 'ready' ? jobs.data.filter((job) => ACTIVE.includes(job.state)) : [];
   return (

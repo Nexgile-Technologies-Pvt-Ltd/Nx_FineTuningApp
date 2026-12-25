@@ -137,6 +137,32 @@ it('leads from an empty workspace to the first project', async () => {
   await waitFor(() => expect(chosen()).toBe('Sample: First'));
 });
 
+it('shows a new project at the top, also when the engine is slow to list the old ones', async () => {
+  let release: () => void = () => undefined;
+  const late = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const quick = request.getMockImplementation() as Bridge['request'];
+  // The frame asks before the project is made, and gets that old answer after it.
+  request.mockImplementation(async (asked) => {
+    const found = await quick(asked);
+    if (asked.path.includes('archived=true') && projects.length === 2) await late;
+    return found;
+  });
+  open('/projects/all?project=p1');
+  fireEvent.click(
+    (await screen.findAllByRole('button', { name: 'Create a project' }))[0] as Element,
+  );
+  for (const label of ['Name', 'Business unit', 'Owner']) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value: 'Sample: Zebra' } });
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Sample: Zebra' })).toBeTruthy();
+  release();
+  await waitFor(() => expect(chosen()).toBe('Sample: Zebra'));
+  request.mockImplementation(quick);
+});
+
 it('opens the project that a line belongs to, whatever was open before', async () => {
   localStorage.setItem('nx.project', 'p1');
   open('/projects/lines/l2');

@@ -6,6 +6,7 @@ import {
   ErrorState,
   Load,
   type Loadable,
+  LoadingState,
   toProblem,
   useRequest,
 } from '@nexgile/ui';
@@ -51,12 +52,12 @@ export function App() {
 
 function Started({ engineState }: { engineState: EngineState }) {
   const status = useRequest((signal) => unwrap(engine.GET('/api/v1/core/status', { signal })), []);
-  const { reload } = status as { reload?: () => void };
+  const { reload } = status;
   const wasReady = useRef(true);
   useEffect(() => {
     const ready = engineState.status === 'ready';
     // After an update, the engine may come back with other modules.
-    if (ready && !wasReady.current) reload?.();
+    if (ready && !wasReady.current) reload();
     wasReady.current = ready;
   }, [engineState.status, reload]);
   if (status.status !== 'ready') {
@@ -177,11 +178,15 @@ function Settings() {
 function Screen({ route }: { route: FeatureRoute }) {
   const params = useParams() as Record<string, string>;
   const [query] = useSearchParams();
-  const { projectId: last, open } = useOpenProject();
+  const { projectId: last, projects, open } = useOpenProject();
   const asked = query.get('project');
   useEffect(() => {
     if (asked) open(asked);
   }, [asked, open]);
+  // Nobody knows yet which project is open. A screen that starts now would start again in a moment.
+  if (!asked && projects?.status === 'loading') {
+    return <LoadingState label="Loading the projects" since={projects.since} />;
+  }
   const projectId = asked ?? last;
   // Another project gives a new screen, so nothing of the old one stays in its state.
   return <route.screen key={projectId} params={params} query={query} projectId={projectId} />;

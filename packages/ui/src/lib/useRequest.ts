@@ -7,7 +7,7 @@ import { toProblem, type Problem } from './problem';
  * waits 30 seconds, fails or finds nothing always says so.
  */
 export type Loadable<T> =
-  | { status: 'loading'; since: number; cancel: () => void }
+  | { status: 'loading'; since: number; cancel: () => void; reload: () => void }
   | { status: 'stopped'; reload: () => void }
   | { status: 'error'; problem: Problem; reload: () => void }
   | {
@@ -31,6 +31,9 @@ type Inner<T> =
  * Runs `load` now and each time `deps` change. An answer that arrives after a
  * newer request has started is thrown away. `load` gets a signal that is
  * aborted when the answer is no longer needed: pass it on.
+ *
+ * Call `reload` after you have changed something, also when the first answer is
+ * still on its way. That answer may be older than your change.
  */
 export function useRequest<T>(
   load: (signal: AbortSignal) => Promise<T>,
@@ -79,6 +82,6 @@ export function useRequest<T>(
     setState({ status: 'stopped' });
   }, []);
 
-  if (state.status === 'loading') return { ...state, cancel };
+  if (state.status === 'loading') return { ...state, cancel, reload };
   return { ...state, reload };
 }

@@ -53,7 +53,7 @@ export function RemoveDialog(props: RemoveDialogProps) {
         footer={<Button onClick={onClose}>Close</Button>}
       >
         <Load state={loss} loadingLabel="Looking at what belongs to it">
-          {(data) => <Blockers loss={data} onAgain={() => 'reload' in loss && loss.reload()} />}
+          {(data) => <Blockers loss={data} onAgain={loss.reload} />}
         </Load>
       </Dialog>
     );

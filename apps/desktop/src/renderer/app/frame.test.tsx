@@ -97,6 +97,7 @@ interface Options {
   search?: Feature['search'];
   jobs?: JobSource;
   engineState?: EngineState;
+  projects?: Loadable<readonly ProjectChoice[]>;
 }
 
 function open(options: Options = {}) {
@@ -117,7 +118,7 @@ function open(options: Options = {}) {
         engineState: options.engineState ?? { status: 'ready', attempt: 0 },
         features: all,
         jobs: options.jobs ?? null,
-        projects: ready(PROJECTS),
+        projects: options.projects ?? ready(PROJECTS),
       }}
     >
       <RouterProvider router={router} />
@@ -208,6 +209,14 @@ describe('the open project', () => {
     cleanup();
     open();
     expect(screen.getByText('Things of p2')).toBeTruthy();
+  });
+
+  it('is known before a screen starts, so that no screen starts twice', () => {
+    const nothing = () => undefined;
+    const projects = { status: 'loading', since: Date.now(), cancel: nothing, reload: nothing };
+    open({ projects: projects as Loadable<readonly ProjectChoice[]> });
+    expect(screen.getByText('Loading the projects')).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
   });
 
   it('gives the screen a fresh start, so that nothing of the old one stays', async () => {

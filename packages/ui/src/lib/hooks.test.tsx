@@ -28,6 +28,17 @@ describe('useRequest', () => {
     expect(result.current).toMatchObject({ status: 'ready', data: 'new' });
   });
 
+  it('asks again when something changed before the first answer came', async () => {
+    const [early, late] = [later<string>(), later<string>()];
+    const load = vi.fn(() => late.promise).mockReturnValueOnce(early.promise);
+    const { result } = renderHook(() => useRequest(load, []));
+    act(() => result.current.reload());
+    await act(async () => early.resolve('before the change'));
+    expect(result.current.status).toBe('loading');
+    await act(async () => late.resolve('after the change'));
+    expect(result.current).toMatchObject({ status: 'ready', data: 'after the change' });
+  });
+
   it('keeps the old data when a refresh fails, and says so', async () => {
     let fail = false;
     const { result } = renderHook(() =>
