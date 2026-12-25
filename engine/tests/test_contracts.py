@@ -19,7 +19,7 @@ NO_CALLS_NAMED = {"traces", "distill", "monitoring"}
 """docs/architecture.md names no calls for these, and no module uses them yet. Their owners write them."""
 
 
-NOT_BUILT = {"core.artifacts", "core.jobs", "core.events"}
+NOT_BUILT = {"core.jobs", "core.events"}
 
 
 def offered(name: str) -> list[type[Any]]:

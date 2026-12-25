@@ -13,7 +13,7 @@ from types import ModuleType
 
 import sqlalchemy as sa
 
-from . import db, disks, registry
+from . import artifacts, db, disks, registry
 from . import workspace as files
 from .errors import AppError, ConflictError, NotAvailableError
 from .ids import new_id
@@ -24,7 +24,7 @@ from .workspace import Backup, OpenWorkspace, Workspace, WorkspaceNotFoundError
 log = logging.getLogger(__name__)
 
 FIRST_NAME = "My workspace"
-LOOK_FOR_BACKUP_EVERY = 3600.0
+UPKEEP_EVERY = 3600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,8 +46,8 @@ class Host:
         self._lock = threading.RLock()
         self._opened: OpenWorkspace | None = None
         self._started: list[ModuleInfo] = []
-        self._stop_backups = threading.Event()
-        self._backups: threading.Thread | None = None
+        self._stop_upkeep = threading.Event()
+        self._upkeep: threading.Thread | None = None
         self.problem: AppError | None = None
         """Why no workspace is open."""
 
@@ -91,6 +91,8 @@ class Host:
             self.problem = None
             self._remember(folder)
             db.use(self._opened.database)
+            info = self._opened.info
+            artifacts.open_store(artifacts.FolderStore(info.artifacts), info.temp / "incoming")
             registry.use(
                 registry.Registry(
                     [module.name for module in self._modules],
@@ -104,15 +106,14 @@ class Host:
                 self.problem = PartFailedError()
                 db.use(None, reason=self.problem)
                 raise self.problem from error
-            self._stop_backups = threading.Event()
-            self._backups = threading.Thread(
-                target=_make_daily_backups,
-                args=(self._opened.info, self._stop_backups),
-                name="daily-backup",
+            self._stop_upkeep = threading.Event()
+            self._upkeep = threading.Thread(
+                target=_look_after,
+                args=(self._opened, self._stop_upkeep),
+                name="upkeep",
                 daemon=True,
             )
-            if self._opened.database.file:
-                self._backups.start()
+            self._upkeep.start()
             return self._opened.info
 
     def close(self) -> None:
@@ -120,12 +121,13 @@ class Host:
         with self._lock:
             if self._opened is None:
                 return
-            self._stop_backups.set()
+            self._stop_upkeep.set()
             _stop(self._started)
             use_log(None)
             self._started = []
-            if self._backups and self._backups.is_alive():
-                self._backups.join()
+            if self._upkeep and self._upkeep.is_alive():
+                self._upkeep.join()
+            artifacts.close_store()
             db.use(None)
             self._opened.close()
             self._opened = None
@@ -237,13 +239,23 @@ class Host:
         disks.write_safely(self._list, text.encode())
 
 
-def _make_daily_backups(workspace: Workspace, stop: threading.Event) -> None:
-    while not stop.is_set():
-        try:
-            files.back_up_if_due(workspace)
-        except Exception:
-            log.exception("The daily copy of the workspace could not be made.")
-        stop.wait(LOOK_FOR_BACKUP_EVERY)
+def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
+    """Make the daily copy, remove unused files, and note which files are gone. Now, and then every hour."""
+    tasks: list[Callable[[], object]] = [artifacts.look_for_missing, artifacts.clean_up]
+    if opened.database.file:
+        tasks.insert(0, lambda: files.back_up_if_due(opened.info))
+    while True:
+        for task in tasks:
+            if stop.is_set():
+                return
+            try:
+                task()
+            except Exception:
+                log.exception(
+                    "A daily task of the workspace failed. The app tries again in an hour."
+                )
+        if stop.wait(UPKEEP_EVERY):
+            return
 
 
 # --- Modules -----------------------------------------------------------------------------------------------

@@ -36,6 +36,9 @@ exclude = ["workers/trainer", "workers/mlx"]
 dev = [
     "httpx2>=2.18", # what the test client of FastAPI uses
     "hypothesis>=6.179",
+    "flask>=3.1", # for the server of moto
+    "flask-cors>=6.0",
+    "moto[s3]>=5.2", # an S3-compatible store for tests
     "mypy>=2.5",
     "pg8000>=1.31", # tests on PostgreSQL
     "pytest>=9.2",
@@ -95,6 +98,10 @@ module = ["*.tests.*", "tests.*"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+module = ["botocore.*", "moto.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 minversion = "9.0"

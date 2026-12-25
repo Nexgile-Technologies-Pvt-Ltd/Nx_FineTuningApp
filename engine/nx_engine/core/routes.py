@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from pydantic import Field, StringConstraints
 
 from .. import __version__
-from . import db, disks, host, registry
+from . import artifacts, db, disks, host, registry
 from . import workspace as files
 from .errors import AppError, InvalidError
 from .modules import ModuleInfo, all_modules
@@ -229,6 +229,64 @@ def restore_workspace(workspace_id: Id) -> BackupInfo:
     """Go back to the latest good copy. The database as it is now is kept in the folder `damaged`."""
     backup = host.current().restore(workspace_id)
     return BackupInfo(made_at=backup.made_at, reason=backup.reason, size_bytes=backup.size)
+
+
+class FileUser(ContractModel):
+    """An object that uses a file."""
+
+    object_type: str
+    object_id: str
+    label: str
+
+
+class FileProblem(ContractModel):
+    """A stored file that is gone or was changed outside the app."""
+
+    digest: str
+    kind: str
+    state: artifacts.FileState
+    used_by: list[FileUser]
+
+
+class FileSpace(ContractModel):
+    """How much the files of one kind take."""
+
+    kind: str
+    files: int
+    size_bytes: BigInt
+    unused_bytes: BigInt
+    """The part that goes away by itself, because nothing uses it any more."""
+
+
+@router.get("/files/problems")
+def list_file_problems() -> list[FileProblem]:
+    """List files that are missing or changed, with everything that needs them."""
+    return [
+        FileProblem(
+            digest=file.digest,
+            kind=file.kind,
+            state=file.state,
+            used_by=[
+                FileUser(object_type=use.object_type, object_id=use.object_id, label=use.label)
+                for use in file.uses
+            ],
+        )
+        for file in artifacts.problems()
+    ]
+
+
+@router.get("/files/space")
+def list_file_space() -> list[FileSpace]:
+    """Say how much space each kind of file takes, the largest first."""
+    return [
+        FileSpace(
+            kind=space.kind,
+            files=space.files,
+            size_bytes=space.size,
+            unused_bytes=space.unused_size,
+        )
+        for space in artifacts.space()
+    ]
 
 
 @router.get("/storage")

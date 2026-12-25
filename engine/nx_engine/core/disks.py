@@ -11,6 +11,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path, PurePath
+from typing import BinaryIO
 
 import psutil
 
@@ -199,10 +200,15 @@ def remove(file: Path) -> None:
     patiently(lambda: file.unlink(missing_ok=True))
 
 
+def sync(opened: BinaryIO) -> None:
+    """Wait until what was written to an open file is on the disk itself."""
+    os.fsync(opened.fileno())
+
+
 def sync_file(file: Path) -> None:
     """Wait until the content of a file is on the disk itself."""
     with file.open("rb+") as opened:
-        os.fsync(opened.fileno())
+        sync(opened)
 
 
 def sync_folder(folder: Path) -> None:

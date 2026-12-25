@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -11,12 +12,12 @@ from alembic import command
 from alembic.script import ScriptDirectory
 
 from .db import Database, alembic_config
-from .modules import all_modules
+from .modules import CORE, all_modules
 
 
 def main(name: str, message: str) -> int:
     """Upgrade an empty database, compare it with the module's models, and write the difference."""
-    module = next(module for module in all_modules() if module.name == name)
+    module = next(module for module in (CORE, *all_modules()) if module.name == name)
     module.migrations.mkdir(exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "_", message.lower()).strip("_")[:40]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -36,6 +37,8 @@ def main(name: str, message: str) -> int:
             )
         database.close()
     path = getattr(script, "path", None)
+    for step in (["format"], ["check", "--fix"]):
+        subprocess.run([sys.executable, "-m", "ruff", *step, "--quiet", str(path)], check=False)
     sys.stdout.write(
         f"Wrote {path}\nRead it before you push: Alembic does not see every change, such as a renamed column.\n"
     )
