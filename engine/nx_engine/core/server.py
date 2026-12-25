@@ -35,7 +35,7 @@ from .workspace import OpenWorkspace, Workspace
 
 if TYPE_CHECKING:
     from .host import Host
-    from .object_storage import ObjectStore
+    from .object_storage import RemoteStore
 
 log = logging.getLogger(__name__)
 
@@ -232,7 +232,7 @@ class EngineLock:
                 log.debug("The connection that held the lock was gone already")
 
 
-def storage_of(server: ServerSettings) -> ObjectStore:
+def storage_of(server: ServerSettings) -> RemoteStore:
     """Return the storage of a server."""
     from .object_storage import open_bucket  # slow to load, and not in the desktop app
 
@@ -244,7 +244,7 @@ def storage_of(server: ServerSettings) -> ObjectStore:
 
 def open_server(
     settings: Settings, modules: Sequence[ModuleInfo]
-) -> tuple[OpenWorkspace, ObjectStore, EngineLock]:
+) -> tuple[OpenWorkspace, RemoteStore, EngineLock]:
     """Open the one workspace of a server. Raises when a part cannot be used, and changes no table."""
     server = _server(settings)
     store = storage_of(server)

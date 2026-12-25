@@ -1,0 +1,23 @@
+The team server is installed as {{ include "nx.fullname" . }} in {{ .Release.Namespace }}.
+
+Is it ready?
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "nx.fullname" . }}
+
+If not, this says which part cannot be used:
+  kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "nx.fullname" . }} --tail 20
+{{- if .Values.ingress.enabled }}
+
+The API: {{ ternary "https" "http" (ne .Values.ingress.tlsSecretName "") }}://{{ .Values.ingress.host }}
+{{- else }}
+
+It has no address outside the cluster (ingress.enabled is false). To reach it from this computer:
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "nx.fullname" . }} 8000:{{ .Values.service.port }}
+{{- end }}
+{{- if not .Values.gpu.enabled }}
+
+It has no GPU (gpu.enabled is false), so it cannot train or serve models inside this cluster.
+{{- end }}
+{{- if eq .Values.database.tls "off" }}
+
+WARNING: the connection to the database is not encrypted (database.tls is off).
+{{- end }}

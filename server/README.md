@@ -1,0 +1,73 @@
+# The team server
+
+The engine of Nx FineTuningApp on a Kubernetes cluster of your own. One installation is for one customer. It keeps its tables in your PostgreSQL and its files in your S3-compatible storage. The reasons for each choice are in [docs/decisions/E02.1.md](../docs/decisions/E02.1.md).
+
+## What you need
+
+- Kubernetes 1.33 or newer, and Helm 3.
+- PostgreSQL 14 or newer, with an empty database and a user who may make tables in it. Connect to it directly, or through a pooler in session mode. A pooler in transaction mode does not work, because the engine holds a lock for as long as it runs.
+- A bucket in a storage that speaks the S3 protocol (Amazon, Google, or a server of your own), or a container in Azure Blob Storage. And keys that may read, write, list and delete in it.
+- The image of the server in a registry that the cluster can read. There is no public one yet, so build it: `docker build -f server/Dockerfile -t registry.example.com/nx-server:0.1.0 .`
+
+## Install
+
+1. An administrator of the cluster makes a namespace, and gives the person who installs the rights in [installer-role.yaml](installer-role.yaml). These are all the rights that the chart needs. The server itself needs none.
+2. Make a secret with the passwords. `token` is what a caller of the API has to send.
+
+   ```
+   openssl rand -hex 32 > token
+   kubectl -n nx create secret generic nx-secrets --from-file=token \
+     --from-file=database-password --from-file=storage-access-key --from-file=storage-secret-key
+   ```
+
+3. Write your settings into `my-values.yaml`. Every setting is explained in [chart/values.yaml](chart/values.yaml). These have to be there:
+
+   ```yaml
+   image:
+     registry: registry.example.com
+     repository: nx-server
+   secretName: nx-secrets
+   database:
+     host: postgres.example.com
+   storage:
+     bucket: nx-files
+   ```
+
+4. See whether the cluster accepts all of it. This changes nothing:
+
+   ```
+   helm template nx server/chart -n nx -f my-values.yaml | kubectl -n nx apply --dry-run=server -f -
+   ```
+
+5. Install:
+
+   ```
+   helm upgrade nx server/chart -n nx -f my-values.yaml --install --wait --timeout 15m
+   helm test nx -n nx
+   ```
+
+Before anything else, a job looks at the database and the storage, and then makes the tables. When it fails, nothing is installed, and its log names each part that is missing:
+
+```
+kubectl -n nx logs job/nx-nx-server-migrate --all-containers
+```
+
+## Upgrade
+
+Use the same command with the new chart. The job upgrades all tables in one transaction before the new version starts. When it fails, Helm marks the release as failed, nothing in the database has changed, and the old version goes on.
+
+## Remove
+
+`helm uninstall nx -n nx` leaves the database, the bucket and the volume with unfinished files. To remove the volume too, set `data.deleteOnUninstall=true` before, or delete the claim afterwards. The chart never deletes the database or the bucket.
+
+## When it is not ready
+
+`/health/ready` says which part cannot be used, and so does the log: `kubectl -n nx logs deployment/nx-nx-server`. The server looks again every five seconds and goes on by itself.
+
+## Without a GPU
+
+Everything works except training and serving a model inside the cluster. Set `gpu.enabled=true` to run the server on a node with a GPU.
+
+## Tests
+
+`uv run pytest server/tests/test_chart.py` needs only `helm`. The tests in a cluster are explained in [docs/decisions/E02.1.md](../docs/decisions/E02.1.md#a-cluster-for-the-tests).

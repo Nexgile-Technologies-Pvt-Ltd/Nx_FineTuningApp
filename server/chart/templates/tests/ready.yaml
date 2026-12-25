@@ -1,0 +1,33 @@
+# `helm test` asks the server whether it is ready.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "nx.fullname" . }}-test
+  labels:
+    {{- include "nx.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  {{- include "nx.pod" . | nindent 2 }}
+  restartPolicy: Never
+  containers:
+    - name: ready
+      image: {{ include "nx.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      {{- with .Values.securityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      command:
+        - python
+        - -I
+        - -c
+        - |
+          import sys, urllib.error, urllib.request
+          address = "http://{{ include "nx.fullname" . }}:{{ .Values.service.port }}/health/ready"
+          try:
+              print(urllib.request.urlopen(address, timeout=10).read().decode())
+          except urllib.error.HTTPError as error:
+              sys.exit(error.read().decode())

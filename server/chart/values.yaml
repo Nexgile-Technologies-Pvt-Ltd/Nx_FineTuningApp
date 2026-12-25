@@ -1,0 +1,132 @@
+# The settings of the team server. Everything without a value here has to be set.
+# How to install: ../README.md. Each setting is also checked by values.schema.json.
+
+image:
+  # Your registry, for a cluster that may not load images from outside, such as `registry.example.com`.
+  registry: ""
+  # Has to be set.
+  repository: ""
+  # Empty: the version of this chart.
+  tag: ""
+  # `sha256:...`. When it is set, the tag is ignored.
+  digest: ""
+  pullPolicy: IfNotPresent
+  # Names of secrets with the sign-in for the registry.
+  pullSecrets: []
+
+# Has to be set: the name of a secret in the same namespace. The chart never makes or reads it. It holds these files:
+#   token                 what a caller of the API has to send, at least 32 characters
+#   database-password
+#   storage-access-key    leave out both keys when the pod has a right of its own to use the bucket,
+#   storage-secret-key    see `serviceAccount`. In Azure: the name of the storage account and its key
+secretName: ""
+
+# PostgreSQL 14 or newer, with an empty database. The user has to be allowed to make tables in it.
+database:
+  # Has to be set.
+  host: ""
+  port: 5432
+  name: nx
+  user: nx
+  # `verify` checks the certificate of the database. `off` only when something else protects the connection.
+  tls: verify
+
+storage:
+  # `s3` for Amazon, Google and every storage that speaks the S3 protocol. `azure` for Azure Blob Storage.
+  kind: s3
+  # Has to be set. In Azure: the name of the container.
+  bucket: ""
+  # The folder in the bucket. Empty: the namespace and the name of the installation.
+  prefix: ""
+  region: us-east-1
+  # Empty: Amazon S3. Otherwise the address, such as `https://storage.googleapis.com` or
+  # `https://<storage account>.blob.core.windows.net`.
+  endpoint: ""
+
+# More certificate authorities to trust, for a database or storage with certificates of your company.
+ca:
+  # The name of a config map in the same namespace.
+  configMap: ""
+  key: ca.crt
+
+# Files that are still being written, logs and training runs. Finished files are in the storage.
+data:
+  size: 50Gi
+  # Empty: the usual class of the cluster.
+  storageClass: ""
+  # Use a volume claim that you made yourself.
+  existingClaim: ""
+  # `true` removes this volume with the installation. The database and the bucket always stay.
+  deleteOnUninstall: false
+
+# Training and serving models inside the cluster. Without it, everything else works, and the screens say what is missing.
+gpu:
+  enabled: false
+  count: 1
+  # The name of the GPU in your cluster.
+  resource: nvidia.com/gpu
+  runtimeClassName: ""
+
+# Memory and processors of the server. (proposed)
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 4Gi
+
+service:
+  type: ClusterIP
+  annotations: {}
+  # The API for the app.
+  port: 80
+  # The gateway that agents call. This has to be the port in the router settings of the app.
+  gatewayPort: 17860
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # The name for the API, such as `nx.example.com`.
+  host: ""
+  # The name for the gateway that agents call. Empty: agents reach it only inside the cluster.
+  gatewayHost: ""
+  # A secret with the certificate for these names.
+  tlsSecretName: ""
+
+# The account of the pods. They need no rights in Kubernetes. Name one of your own when your cloud gives
+# rights to the bucket through it. Empty: the usual account of the namespace.
+serviceAccount: ""
+
+# More variables for the server, as in a pod: `- {name: NX_DISABLE_MODULES, value: hello}`.
+env: []
+
+# How long the upgrade of the database may take, in seconds. (proposed)
+migration:
+  timeout: 3600
+
+# Where the server may run, and what your cluster asks of every pod.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+podAnnotations: {}
+podLabels: {}
+# These are what the "restricted" level of Kubernetes asks for. OpenShift chooses the numbers itself: set
+# runAsUser, runAsGroup and fsGroup to null there.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+nameOverride: ""
+fullnameOverride: ""

@@ -37,14 +37,16 @@ class DatabaseServer:
 
 @dataclass(frozen=True)
 class Bucket:
-    """The S3-compatible storage of a team server. Without keys, the pod has its own right to use it."""
+    """The storage of a team server. Without keys, the pod has its own right to use it."""
 
     name: str
+    kind: Literal["s3", "azure"] = "s3"
     prefix: str = "nx"
     region: str = "us-east-1"
     endpoint: str | None = None
     """Empty for Amazon S3."""
     access_key: str | None = field(default=None, repr=False)
+    """In Azure, this is the name of the storage account."""
     secret_key: str | None = field(default=None, repr=False)
 
 

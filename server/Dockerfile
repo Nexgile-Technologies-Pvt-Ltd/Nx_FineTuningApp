@@ -1,0 +1,31 @@
+# The image of the team server: the engine and the gateway. Owner: dev209.
+#
+#   docker build -f server/Dockerfile -t nx-server .
+#
+# Behind a proxy that signs its own certificates, add --secret id=ca,src=<file.pem>. Where outside registries
+# are not allowed, name your copies with --build-arg PYTHON_IMAGE=... and UV_IMAGE=...
+# See docs/decisions/E02.1.md.
+
+ARG PYTHON_IMAGE=docker.io/library/python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+ARG UV_IMAGE=ghcr.io/astral-sh/uv@sha256:538e0b39736e7feae937a65983e49d2ab75e1559d35041f9878b7b7e51de91e4
+
+FROM ${UV_IMAGE} AS uv
+
+FROM ${PYTHON_IMAGE} AS build
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/app UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
+WORKDIR /source
+COPY . .
+RUN --mount=type=secret,id=ca,target=/run/ca.pem --mount=type=cache,target=/root/.cache/uv \
+    if [ -s /run/ca.pem ]; then export SSL_CERT_FILE=/run/ca.pem; fi \
+    && uv sync --frozen --no-dev --no-editable --package nx-engine --extra server
+
+FROM ${PYTHON_IMAGE}
+COPY --from=build /app /app
+RUN useradd --uid 10001 --user-group --no-create-home --home-dir /data nx && install -d -o nx -g nx /data
+ENV PATH=/app/bin:$PATH HOME=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+WORKDIR /data
+EXPOSE 8000
+# -I: nothing in the current folder is ever imported.
+ENTRYPOINT ["python", "-I", "-m", "nx_engine", "--mode", "server"]

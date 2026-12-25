@@ -1,0 +1,41 @@
+# Runs before anything else of a new version. When it fails, Helm marks the release as failed and changes nothing
+# else, so the old version goes on. The failed job stays, and its log says why.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "nx.fullname" . }}-migrate
+  labels:
+    {{- include "nx.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.migration.timeout }}
+  template:
+    metadata:
+      labels:
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- include "nx.selector" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      {{- include "nx.pod" . | nindent 6 }}
+      restartPolicy: Never
+      initContainers:
+        - name: check
+          {{- include "nx.container" . | nindent 10 }}
+          args: [--check]
+          volumeMounts:
+            {{- include "nx.mounts" . | nindent 12 }}
+      containers:
+        - name: migrate
+          {{- include "nx.container" . | nindent 10 }}
+          args: [--migrate]
+          volumeMounts:
+            {{- include "nx.mounts" . | nindent 12 }}
+      volumes:
+        - name: data
+          emptyDir: {}
+        {{- include "nx.volumes" . | nindent 8 }}

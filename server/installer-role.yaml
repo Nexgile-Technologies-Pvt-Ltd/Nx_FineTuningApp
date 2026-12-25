@@ -1,0 +1,45 @@
+# The exact rights that installing, upgrading, testing and uninstalling the team server needs, in its own
+# namespace only. An administrator creates the namespace, this role and the binding once:
+#
+#   kubectl create namespace nx
+#   kubectl -n nx apply -f installer-role.yaml
+#   kubectl -n nx create rolebinding nx-installer --role=nx-installer --user=<who installs>
+#
+# `server/tests/test_cluster.py` installs with an account that has these rights and no other.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nx-installer
+rules:
+  # Helm keeps what it knows about an installation in secrets of its own. The person who installs also
+  # makes the secret with the passwords.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [services, persistentvolumeclaims]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # The certificates of your company, only when `ca.configMap` is set.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, create, update, patch, delete]
+  # `helm test` makes one pod. The rest is for looking at what the server says.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [pods/log, events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Only when `ingress.enabled` is true.
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete]

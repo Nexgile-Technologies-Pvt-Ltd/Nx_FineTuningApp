@@ -23,7 +23,7 @@ from .settings import Settings
 from .workspace import Backup, OpenWorkspace, Workspace, WorkspaceNotFoundError
 
 if TYPE_CHECKING:
-    from .object_storage import ObjectStore
+    from .object_storage import RemoteStore
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ class Host:
         self._runner: job_runner.JobRunner | None = None
         self._keeper = server.Keeper(self) if settings.server else None
         self._engine_lock: server.EngineLock | None = None
-        self._store: ObjectStore | None = None
+        self._store: RemoteStore | None = None
         self.problem: AppError | None = None
         """Why no workspace is open."""
 

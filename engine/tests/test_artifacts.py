@@ -26,6 +26,7 @@ LATER = utc_now() + timedelta(days=8)
 @pytest.fixture(scope="session")
 def s3() -> Iterator[Any]:
     """A client for an S3-compatible server on this computer. It keeps everything in memory."""
+    from botocore.config import Config
     from botocore.session import get_session
     from moto.server import ThreadedMotoServer
 
@@ -38,6 +39,8 @@ def s3() -> Iterator[Any]:
         endpoint_url=f"http://{host_name}:{port}",
         aws_access_key_id="made-up",
         aws_secret_access_key="made-up",
+        # moto sometimes answers "500, I/O operation on closed file" when two threads replace the same file.
+        config=Config(retries={"total_max_attempts": 10, "mode": "standard"}),
     )
     client.create_bucket(Bucket="files")
     yield client

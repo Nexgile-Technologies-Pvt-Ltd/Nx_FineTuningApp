@@ -35,6 +35,8 @@ exclude = ["workers/trainer", "workers/mlx"]
 [dependency-groups]
 dev = [
     "httpx2>=2.18", # what the test client of FastAPI uses
+    "azure-identity>=1.27", # the storage of a team server in Azure
+    "azure-storage-blob>=12.31",
     "hypothesis>=6.179",
     "flask>=3.1", # for the server of moto
     "flask-cors>=6.0",

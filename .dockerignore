@@ -1,0 +1,10 @@
+# The build of server/Dockerfile needs only these.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!tools
+!engine
+!gateway
+**/tests
+**/__pycache__

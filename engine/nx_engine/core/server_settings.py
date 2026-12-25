@@ -12,13 +12,15 @@ A secret is never a variable, because every program that the engine starts would
 | `NX_CA_FILE` | more certificates to trust (PEM) |
 | `NX_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the PostgreSQL database |
 | `NX_DATABASE_TLS` | `verify`, or `off` when something else protects the connection |
-| `NX_STORAGE_BUCKET`, `_PREFIX`, `_REGION`, `_ENDPOINT` | the S3-compatible storage. No endpoint means Amazon S3 |
+| `NX_STORAGE_KIND` | `s3` for every storage that speaks the S3 protocol, or `azure` |
+| `NX_STORAGE_BUCKET`, `_PREFIX`, `_REGION`, `_ENDPOINT` | the storage. No endpoint means Amazon S3 |
 
 | File | What it is |
 | --- | --- |
 | `token` | what a caller of the API has to send, at least 32 characters |
 | `database-password` | |
-| `storage-access-key`, `storage-secret-key` | both or none. Without them, the pod has its own right to use the bucket |
+| `storage-access-key`, `storage-secret-key` | both or none. Without them, the pod has its own right to use the
+bucket. In Azure: the name of the storage account and its key |
 """
 
 from __future__ import annotations
@@ -95,9 +97,17 @@ def read(environment: Mapping[str, str]) -> Settings:
     endpoint = value("NX_STORAGE_ENDPOINT", "")
     if endpoint and not endpoint.startswith(("https://", "http://")):
         problems.append("NX_STORAGE_ENDPOINT has to start with https:// or http://.")
+    kind = value("NX_STORAGE_KIND", "s3")
+    if kind not in ("s3", "azure"):
+        problems.append("NX_STORAGE_KIND has to be `s3` or `azure`.")
+    if kind == "azure" and not endpoint:
+        problems.append(
+            "NX_STORAGE_ENDPOINT is not set. Azure needs the address of the storage account."
+        )
     installation = value("NX_INSTALLATION")
     bucket = Bucket(
         name=value("NX_STORAGE_BUCKET"),
+        kind="azure" if kind == "azure" else "s3",
         prefix=value("NX_STORAGE_PREFIX", installation),
         region=value("NX_STORAGE_REGION", "us-east-1"),
         endpoint=endpoint or None,

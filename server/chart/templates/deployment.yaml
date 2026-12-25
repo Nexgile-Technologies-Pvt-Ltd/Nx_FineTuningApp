@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nx.fullname" . }}
+  labels:
+    {{- include "nx.labels" . | nindent 4 }}
+spec:
+  # One database has one engine. A second one would wait until the first has ended.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "nx.selector" . | nindent 6 }}
+      app.kubernetes.io/component: engine
+  template:
+    metadata:
+      labels:
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- include "nx.selector" . | nindent 8 }}
+        app.kubernetes.io/component: engine
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "nx.pod" . | nindent 6 }}
+      # Kubernetes then cleans up behind jobs that were ended by force.
+      shareProcessNamespace: true
+      terminationGracePeriodSeconds: 60
+      {{- if and .Values.gpu.enabled .Values.gpu.runtimeClassName }}
+      runtimeClassName: {{ .Values.gpu.runtimeClassName }}
+      {{- end }}
+      containers:
+        - name: engine
+          {{- include "nx.container" . | nindent 10 }}
+          ports:
+            - name: api
+              containerPort: 8000
+            - name: gateway
+              containerPort: {{ .Values.service.gatewayPort }}
+          startupProbe:
+            httpGet: {path: /health/live, port: api}
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /health/live, port: api}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: {path: /health/ready, port: api}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 2
+          resources:
+            {{- $limits := default dict .Values.resources.limits }}
+            {{- if .Values.gpu.enabled }}
+            {{- $limits = merge (dict .Values.gpu.resource .Values.gpu.count) $limits }}
+            {{- end }}
+            {{- with .Values.resources.requests }}
+            requests:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            {{- with $limits }}
+            limits:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+          volumeMounts:
+            {{- include "nx.mounts" . | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (include "nx.fullname" .) .Values.data.existingClaim }}
+        {{- include "nx.volumes" . | nindent 8 }}

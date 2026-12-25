@@ -13,7 +13,9 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +23,10 @@ import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from nx_engine.core import artifacts, db, host, jobs, server, server_settings
+from nx_engine.core import artifacts, db, host, jobs, outside, server, server_settings
 from nx_engine.core.api import create_app
 from nx_engine.core.modules import ModuleInfo, enabled_modules
+from nx_engine.core.object_storage import ObjectStore, StorageUnreachableError
 from nx_engine.core.server_settings import SettingsMissingError
 from nx_engine.core.settings import Bucket, DatabaseServer, ServerSettings, Settings
 from nx_engine.testing import PLAYED
@@ -479,3 +482,53 @@ def test_the_program_migrates_starts_and_stops_on_a_signal(
         assert engine.stderr
         written = engine.stderr.read()
     assert TOKEN not in written and given.database.password + "@" not in written
+
+
+def test_a_pod_borrows_its_keys_for_the_storage(
+    settings: Settings, storage_port: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As on Amazon EKS: the cloud puts a token in a file, and the pod exchanges it for keys."""
+    token = tmp_path / "token"
+    token.write_text("made-up", encoding="utf-8")
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.setenv("AWS_WEB_IDENTITY_TOKEN_FILE", str(token))
+    monkeypatch.setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/made-up")
+    monkeypatch.setenv("AWS_ENDPOINT_URL_STS", f"http://localhost:{storage_port}")
+    declared: list[str] = []
+
+    @contextmanager
+    def permit(host: str) -> Iterator[None]:
+        declared.append(host)
+        yield
+
+    outside.use_permit(permit)
+    try:
+        assert settings.server
+        bucket = replace(settings.server.bucket, access_key=None, secret_key=None)
+        store = server.storage_of(replace(settings.server, bucket=bucket))
+        assert isinstance(store, ObjectStore)
+        store.try_out()
+        # Once for the keys, and then only the storage.
+        assert declared[0] == "localhost"
+        assert set(declared[1:]) == {"127.0.0.1"}
+
+        keys = store._client._session.get_credentials()
+        first = keys.access_key
+        keys._expiry_time -= timedelta(hours=1)
+        store.check()
+        assert declared.count("localhost") == 2
+        assert keys.access_key != first
+    finally:
+        outside.use_permit(None)
+
+
+def test_without_keys_the_storage_says_so(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/nowhere")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/nowhere")
+    assert settings.server
+    bucket = replace(settings.server.bucket, access_key=None, secret_key=None)
+    with pytest.raises(StorageUnreachableError, match="no keys are set"):
+        server.storage_of(replace(settings.server, bucket=bucket)).check()

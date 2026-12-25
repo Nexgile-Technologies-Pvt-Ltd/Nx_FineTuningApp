@@ -1,0 +1,85 @@
+# A database and a storage for the tests, as a customer would have them outside of the installation.
+# Everything here is made up. Not for real use: nothing is kept when these pods end.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: postgres
+  labels: {app: postgres}
+spec:
+  securityContext: {fsGroup: 70}
+  containers:
+    - name: postgres
+      image: docker.io/library/postgres:17-alpine
+      imagePullPolicy: IfNotPresent
+      args: [-c, ssl=on, -c, ssl_cert_file=/certs/tls.crt, -c, ssl_key_file=/certs/tls.key]
+      env:
+        - {name: POSTGRES_PASSWORD, value: made-up-admin-password}
+      ports: [{containerPort: 5432}]
+      readinessProbe:
+        exec: {command: [pg_isready, -h, localhost, -U, postgres]}
+        periodSeconds: 1
+      volumeMounts: [{name: certs, mountPath: /certs}]
+  volumes:
+    - name: certs
+      secret: {secretName: certs, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: storage}
+data:
+  s3.json: |
+    {"identities": [{"name": "nx",
+      "credentials": [{"accessKey": "made-up-key", "secretKey": "made-up-secret"}],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+---
+# SeaweedFS is under the Apache licence. https://github.com/seaweedfs/seaweedfs
+apiVersion: v1
+kind: Pod
+metadata:
+  name: storage
+  labels: {app: storage}
+spec:
+  containers:
+    - name: seaweedfs
+      image: docker.io/chrislusf/seaweedfs:latest
+      imagePullPolicy: IfNotPresent
+      args:
+        - server
+        - -dir=/data
+        - -ip=127.0.0.1
+        - -ip.bind=0.0.0.0
+        - -master.volumeSizeLimitMB=64
+        - -volume.max=20
+        - -s3
+        - -s3.config=/config/s3.json
+        - -s3.cert.file=/certs/tls.crt
+        - -s3.key.file=/certs/tls.key
+      ports: [{containerPort: 8333}]
+      readinessProbe:
+        tcpSocket: {port: 8333}
+        periodSeconds: 1
+      volumeMounts:
+        - {name: config, mountPath: /config}
+        - {name: certs, mountPath: /certs}
+        - {name: data, mountPath: /data}
+  volumes:
+    - name: config
+      configMap: {name: storage}
+    - name: certs
+      secret: {secretName: certs}
+    - name: data
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: storage}
+spec:
+  selector: {app: storage}
+  ports: [{port: 443, targetPort: 8333}]

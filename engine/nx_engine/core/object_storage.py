@@ -1,18 +1,29 @@
-"""Keeps files in S3-compatible object storage, for the team server (R2). Same calls as a folder."""
+"""Keeps files in object storage, for the team server (R2). Same calls as a folder.
+
+This file speaks the S3 protocol, which Amazon, Google and most storage servers understand. Azure does not, so
+it has a file of its own, `azure_storage.py`.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import io
+import os
+import threading
+from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO, cast
 from urllib.parse import urlsplit
 
 import botocore.session  # egress: only the storage that the admin of the server names, see `outside.py`
+from botocore import UNSIGNED  # egress: only a value
 from botocore.config import Config  # egress: only settings
+from botocore.credentials import RefreshableCredentials  # egress: only a type
 from botocore.exceptions import (  # egress: only errors
     BotoCoreError,
     ClientError,
@@ -27,8 +38,6 @@ PART = 64 * 1024 * 1024
 """Files above this size go up in parts. S3 takes at most 10,000 parts, so this allows 640 GB for one file:
 https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html"""
 READ_AHEAD = 1024 * 1024
-NOTHING = "0" * 64
-"""A digest that no file has."""
 
 
 class StorageUnreachableError(NotAvailableError):
@@ -44,60 +53,162 @@ class StorageUnreachableError(NotAvailableError):
         )
 
 
-def open_bucket(server: ServerSettings) -> ObjectStore:
+def open_bucket(server: ServerSettings) -> RemoteStore:
     """Return the storage of a team server. It connects with the first call."""
-    bucket = server.bucket
-    client = botocore.session.get_session().create_client(
-        "s3",
-        region_name=bucket.region,
-        endpoint_url=bucket.endpoint,
-        aws_access_key_id=bucket.access_key,
-        aws_secret_access_key=bucket.secret_key,
-        verify=str(server.ca_file) if server.ca_file else None,
-        config=Config(
-            connect_timeout=5,
-            read_timeout=60,
-            retries={"total_max_attempts": 3, "mode": "standard"},
-            # The name of the bucket stays out of the name of the computer, so that one address is enough.
-            s3={"addressing_style": "path"},
-            # Not every storage knows the newer checksums. The digest of a file is checked by the app itself.
-            request_checksum_calculation="when_required",
-            response_checksum_validation="when_required",
-        ),
-    )
-    return ObjectStore(_Declared(client), bucket.name, bucket.prefix)
+    if server.bucket.kind == "azure":
+        from .azure_storage import AzureStore  # slow to load
+
+        return AzureStore(server)
+    return ObjectStore(_Client(server), server.bucket.name, server.bucket.prefix)
 
 
-class _Declared:
-    """Declares each call of the client, so that it may connect."""
+class RemoteStore(ABC):
+    """What both kinds of storage have in common. The files of one workspace, below a prefix."""
 
-    def __init__(self, client: Any) -> None:
-        self._client = client
-        self._host = urlsplit(client.meta.endpoint_url).hostname or ""
-
-    def __getattr__(self, name: str) -> Any:
-        method = getattr(self._client, name)
-
-        def call(**arguments: Any) -> Any:
-            with outside.connecting(self._host):
-                return method(**arguments)
-
-        return call
-
-
-class ObjectStore:
-    """The files of one workspace in a bucket, below a prefix."""
-
-    def __init__(self, client: Any, bucket: str, prefix: str) -> None:
-        self._client = client
+    def __init__(self, bucket: str, prefix: str) -> None:
         self._bucket = bucket
         self._prefix = prefix.strip("/") + "/"
 
+    def _key(self, digest: str) -> str:
+        return f"{self._prefix}{digest[:2]}/{digest}"
+
+    @abstractmethod
+    def add(self, file: Path, digest: str) -> None:
+        """Move a finished file into the storage. Others see it only when all of it has arrived."""
+
+    @abstractmethod
+    def open(self, digest: str) -> BinaryIO:
+        """Return a file that loads what is read, from any place."""
+
+    @abstractmethod
+    def size(self, digest: str) -> int | None:
+        """Return the size as it is stored, or None when the content is not there."""
+
+    @abstractmethod
+    def delete(self, digest: str) -> None:
+        """Remove the content. It is fine when it is not there."""
+
+    @abstractmethod
+    def listed(self) -> Iterator[tuple[str, datetime]]:
+        """Yield every digest that is there, and when it was added."""
+
+    @abstractmethod
+    def _explained(self) -> AbstractContextManager[None]:
+        """Turn each error of the storage into `StorageUnreachableError`."""
+
+    @abstractmethod
+    def _look(self) -> None:
+        """Ask for the names of the files, at most one."""
+
+    def check(self) -> None:
+        """Raise `StorageUnreachableError` when the storage does not answer, or refuses to list the files."""
+        with self._explained():
+            self._look()
+
+    def try_out(self) -> None:
+        """Write a small file, find it, read it and delete it. Raises `StorageUnreachableError`."""
+        content = b"Nx FineTuningApp looks whether it can use this storage."
+        digest = hashlib.sha256(content).hexdigest()
+        with self._explained(), TemporaryDirectory() as folder:
+            file = Path(folder, "try-out")
+            file.write_bytes(content)
+            self.add(file, digest)
+            try:
+                with self.open(digest) as stored:
+                    same = stored.read() == content
+                listed = any(found == digest for found, _ in self.listed())
+            finally:
+                self.delete(digest)
+        if not same or not listed:
+            raise StorageUnreachableError("a file that was written did not come back.")
+
+
+class _Client:
+    """The client of botocore. It is made with the first call, and each call is declared, so that it may connect."""
+
+    def __init__(self, server: ServerSettings) -> None:
+        self._server = server
+        self._lock = threading.Lock()
+        self._client: Any = None
+        self._session = botocore.session.get_session()
+        self._session.set_config_variable("region", server.bucket.region)
+        # Every pod of a node has the rights of that node, so they say nothing about this server.
+        self._session.get_component("credential_provider").remove("iam-role")
+
+    def __getattr__(self, name: str) -> Any:
+        def call(**arguments: Any) -> Any:
+            client = self._ready()
+            with outside.connecting(_host(client)):
+                return getattr(client, name)(**arguments)
+
+        return call
+
+    def _ready(self) -> Any:
+        """Return the client, with keys that are still valid."""
+        with self._lock:
+            if self._client is None or self._keys_end():
+                with outside.connecting(self._lender) if self._lender else nullcontext():
+                    self._client = self._client or self._make()
+                    if self._lender and (keys := self._session.get_credentials()):
+                        keys.get_frozen_credentials()
+            return self._client
+
+    def _keys_end(self) -> bool:
+        if not self._lender:
+            return False
+        keys = self._session.get_credentials()
+        return isinstance(keys, RefreshableCredentials) and keys.refresh_needed()
+
+    @cached_property
+    def _lender(self) -> str:
+        """The service of the cloud that lends keys to the pod for some hours, or nothing. The cloud sets these
+        variables: https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html"""
+        if self._server.bucket.access_key:
+            return ""
+        if address := os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI"):
+            return urlsplit(address).hostname or ""
+        if os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE"):
+            return _host(
+                self._session.create_client("sts", config=Config(signature_version=UNSIGNED))
+            )
+        return ""
+
+    def _make(self) -> Any:
+        bucket = self._server.bucket
+        return self._session.create_client(
+            "s3",
+            endpoint_url=bucket.endpoint,
+            aws_access_key_id=bucket.access_key,
+            aws_secret_access_key=bucket.secret_key,
+            verify=str(self._server.ca_file) if self._server.ca_file else None,
+            config=Config(
+                connect_timeout=5,
+                read_timeout=60,
+                retries={"total_max_attempts": 3, "mode": "standard"},
+                # The name of the bucket stays out of the name of the computer, so that one address is enough.
+                s3={"addressing_style": "path"},
+                # Not every storage knows the newer checksums. The digest of a file is checked by the app itself.
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
+        )
+
+
+def _host(client: Any) -> str:
+    return urlsplit(client.meta.endpoint_url).hostname or ""
+
+
+class ObjectStore(RemoteStore):
+    """A bucket that speaks the S3 protocol."""
+
+    def __init__(self, client: Any, bucket: str, prefix: str) -> None:
+        super().__init__(bucket, prefix)
+        self._client = client
+
     def _where(self, digest: str) -> dict[str, str]:
-        return {"Bucket": self._bucket, "Key": f"{self._prefix}{digest[:2]}/{digest}"}
+        return {"Bucket": self._bucket, "Key": self._key(digest)}
 
     def add(self, file: Path, digest: str) -> None:
-        """Upload a finished file. S3 shows an object only when all of it has arrived."""
         where = self._where(digest)
         size = file.stat().st_size
         with file.open("rb") as content:
@@ -124,7 +235,6 @@ class ObjectStore:
             raise
 
     def open(self, digest: str) -> BinaryIO:
-        """Return a file that loads what is read, from any place."""
         size = self.size(digest)
         if size is None:
             raise FileNotFoundError(digest)
@@ -132,7 +242,6 @@ class ObjectStore:
         return cast(BinaryIO, io.BufferedReader(reader, READ_AHEAD))
 
     def size(self, digest: str) -> int | None:
-        """Return the size as it is stored, or None when the content is not there."""
         try:
             return int(self._client.head_object(**self._where(digest))["ContentLength"])
         except ClientError as error:
@@ -141,11 +250,9 @@ class ObjectStore:
             raise
 
     def delete(self, digest: str) -> None:
-        """Remove the content. It is fine when it is not there."""
         self._client.delete_object(**self._where(digest))
 
     def listed(self) -> Iterator[tuple[str, datetime]]:
-        """Yield every digest that is there, and when it was added."""
         where = {"Bucket": self._bucket, "Prefix": self._prefix}
         more: dict[str, str] = {}
         while True:
@@ -156,25 +263,8 @@ class ObjectStore:
                 return
             more = {"ContinuationToken": page["NextContinuationToken"]}
 
-    def check(self) -> None:
-        """Raise `StorageUnreachableError` when the storage does not answer, or refuses to look for a file."""
-        with self._explained():
-            self.size(NOTHING)
-
-    def try_out(self) -> None:
-        """Write a small file, find it, read it and delete it. Raises `StorageUnreachableError`."""
-        content = b"Nx FineTuningApp looks whether it can use this storage."
-        digest = hashlib.sha256(content).hexdigest()
-        with self._explained():
-            self._client.put_object(**self._where(digest), Body=content)
-            try:
-                with self.open(digest) as file:
-                    same = file.read() == content
-                listed = any(found == digest for found, _ in self.listed())
-            finally:
-                self.delete(digest)
-        if not same or not listed:
-            raise StorageUnreachableError("a file that was written did not come back.")
+    def _look(self) -> None:
+        self._client.list_objects_v2(Bucket=self._bucket, Prefix=self._prefix, MaxKeys=1)
 
     @contextmanager
     def _explained(self) -> Iterator[None]:
@@ -186,6 +276,8 @@ class ObjectStore:
             ) from None
         except ClientError as error:
             status = error.response["ResponseMetadata"]["HTTPStatusCode"]
+            if status == 404:
+                raise StorageUnreachableError(f"it has no bucket “{self._bucket}”.") from error
             raise StorageUnreachableError(f"it refuses the request (HTTP {status}).") from error
         except (BotoCoreError, OSError) as error:
             raise StorageUnreachableError(f"no answer ({type(error).__name__}).") from error
