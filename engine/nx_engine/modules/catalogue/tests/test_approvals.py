@@ -97,6 +97,14 @@ def test_the_document_and_its_digest_are_kept(world: World) -> None:
     assert world.open().approvals.list(CLAUDE) == [approval]
 
 
+def test_the_document_lies_with_the_project_that_it_is_for(world: World) -> None:
+    """On a team server each project has a folder and a key of its own (NFR-4)."""
+    line = world.projects.list_lines(SAMPLE_PROJECT_ID)[0].id
+    scopes = (Scope.workspace(), Scope.project(SAMPLE_PROJECT_ID), Scope.line(line))
+    places = [world.documents.places[world.approve(scope=scope).id] for scope in scopes]
+    assert places == [None, SAMPLE_PROJECT_ID, SAMPLE_PROJECT_ID]
+
+
 def test_changed_terms_show_the_date_of_the_approval(world: World) -> None:
     world.approve()
     catalogue = world.catalogue

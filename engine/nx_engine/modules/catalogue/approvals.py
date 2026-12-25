@@ -28,13 +28,16 @@ MAX_DOCUMENT_BYTES = 20_000_000
 
 
 class DocumentStore(Protocol):
-    """The part of ``core.artifacts`` that keeps the documents."""
+    """The part of ``core.artifacts`` that keeps the documents. On a team server each project has
+    a folder and a key of its own. `project_id` is None for what is there for everybody."""
 
-    def put(self, stream: BinaryIO, kind: str) -> str:
+    def put(self, stream: BinaryIO, kind: str, project_id: str | None) -> str:
         """Stores a file and returns its SHA-256."""
         ...
 
-    def keep(self, digest: str, approval_id: str, label: str, file_name: str) -> None:
+    def keep(
+        self, digest: str, approval_id: str, label: str, file_name: str, project_id: str | None
+    ) -> None:
         """Say that an approval needs this file, so that no clean-up removes it."""
         ...
 
@@ -105,7 +108,8 @@ class Approvals:
         statement = confirmation_statement(entry, new)
         if new.confirmed_statement != statement:
             raise ConfirmationNeededError(statement)
-        digest = self._documents.put(BytesIO(new.document), "approval")
+        project_id = self._project_of(new.scope)
+        digest = self._documents.put(BytesIO(new.document), "approval", project_id)
         approval = Approval(
             id=new_id(),
             model_id=entry.id,
@@ -125,9 +129,19 @@ class Approvals:
             self._log("catalogue.approval_attached", approval, session)
             store.add_approval(session, approval)
             self._documents.keep(
-                digest, approval.id, f"Approval for {entry.name}", approval.document_name
+                digest,
+                approval.id,
+                f"Approval for {entry.name}",
+                approval.document_name,
+                project_id,
             )
         return approval
+
+    def _project_of(self, scope: Scope) -> str | None:
+        """None when the approval is for more than one project."""
+        if scope.kind is ScopeKind.LINE:
+            return self._projects.get_line(scope.id or "").project_id
+        return scope.id if scope.kind is ScopeKind.PROJECT else None
 
     def revoke(self, approval_id: str, reason: str) -> Approval:
         approval = next((a for a in self._tables.approvals() if a.id == approval_id), None)
