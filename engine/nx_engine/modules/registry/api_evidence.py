@@ -73,6 +73,7 @@ class ChartRequest(ContractModel):
 
 @router.get("/versions/{version_id}/evidence")
 def get_evidence(version_id: Id) -> VersionEvidence:
+    """The signed evidence packs of a version, and the charts that somebody attached."""
     service = real_registry()
     service.get(version_id)
     return VersionEvidence(

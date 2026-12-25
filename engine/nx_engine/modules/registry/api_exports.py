@@ -158,6 +158,7 @@ def prepare_export(version_id: Id, body: ExportRequest) -> ExportView:
 
 @router.get("/exports/{export_id}")
 def get_export(export_id: Id) -> ExportView:
+    """How far an export is, what is in it and what is missing."""
     return _export(exporter().get(export_id))
 
 
@@ -208,6 +209,7 @@ async def receive_export(request: Request) -> ReceivedView:
 
 @router.get("/imports/{import_id}")
 def get_import(import_id: Id) -> ReceivedView:
+    """What an uploaded export holds, who signed it, and what stands against its import."""
     return _received(receiver().look(import_id))
 
 
@@ -243,6 +245,7 @@ def run_import(import_id: Id, body: ImportRequestBody) -> ImportedView:
     openapi_extra={"x-audit": "Changes no data: it forgets a file that was not imported."},
 )
 def forget_import(import_id: Id) -> None:
+    """Delete an uploaded export that nobody wants to bring in."""
     receiver().forget(import_id)
 
 

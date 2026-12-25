@@ -21,10 +21,6 @@ WITHOUT_DESCRIPTION = {
     "PUT /api/v1/llm/connections/{connection_id}",
     "DELETE /api/v1/llm/connections/{connection_id}",
     "DELETE /api/v1/llm/answers",
-    "GET /api/v1/registry/exports/{export_id}",
-    "GET /api/v1/registry/imports/{import_id}",
-    "DELETE /api/v1/registry/imports/{import_id}",
-    "GET /api/v1/registry/versions/{version_id}/evidence",
     "GET /api/v1/security/network-settings",
     "GET /api/v1/security/licences/{number}",
 }

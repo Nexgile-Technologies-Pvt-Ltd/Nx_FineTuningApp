@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 
 from nx_engine.contracts.datasets import VersionNotFoundError
 from nx_engine.contracts.evaluation import GateStatus, Subject
+from nx_engine.contracts.fit import Override, OverrideReason, Verdict
 from nx_engine.contracts.registry import (
     GateDecision,
     GateKind,
@@ -161,6 +162,38 @@ def test_an_override_and_its_problems_are_in_the_pack(
     assert decision["problems"]
     assert "Dana Sample" in page
     assert "Released in spite of a problem" in page
+
+
+def test_an_overruled_no_that_has_ended_is_still_in_the_pack(
+    world: World, version: Version, clock: Clock
+) -> None:
+    ended = Override(
+        id="override-1",
+        line_id=version.line_id,
+        overrules=Verdict.USE_SMALLER_MODEL,
+        approver="Dana Sample",
+        kind=OverrideReason.PRIVACY,
+        reason="Sample: the text must stay here.",
+        created_at=clock() - timedelta(days=60),
+        ends_on=(clock() - timedelta(days=30)).date(),
+        closed_at=clock() - timedelta(days=40),
+        closed_because="The model is trained.",
+    )
+    world.fit.overrides = lambda line_id: (ended,)  # type: ignore[method-assign]
+    release(world, version)
+    found, page = content(world, the_pack(world, version))
+    assert isinstance(found["fit"], dict)
+    assert [it["id"] for it in found["fit"]["overrides"]] == ["override-1"]
+    for text in ("Dana Sample", "Sample: the text must stay here.", "The model is trained."):
+        assert text in page
+
+
+def test_the_reason_for_the_rules_in_use_is_in_the_pack(world: World, version: Version) -> None:
+    why = "Sample: two groups had too few cases."
+    gate = world.evaluation.gates[version.id]
+    world.evaluation.gates[version.id] = replace(gate, policy_change_reason=why)
+    release(world, version)
+    assert why in content(world, the_pack(world, version))[1]
 
 
 def test_a_release_without_a_person_has_a_pack_too(world: World, version: Version) -> None:

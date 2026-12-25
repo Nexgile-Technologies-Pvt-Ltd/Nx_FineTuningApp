@@ -215,6 +215,7 @@ def _tests(tests: TestsPart | None) -> Iterator[str]:
         ("Result", _WORDS.get(gate.status.value, gate.status.value)),
         ("Test set", None if gate.test_set_id is None else f"Version {gate.test_set_version}"),
         ("Version of the rules", gate.policy_version),
+        ("Why the rules changed", gate.policy_change_reason or "Nobody changed them"),
         ("Test run", gate.run_id),
         ("Checked", when(gate.decided_at)),
     )
@@ -378,14 +379,25 @@ def _fit(fit: FitPart | None) -> Iterator[str]:
     if fit is None:
         yield "<p>There is no answer. See “What is missing”.</p>"
         return
-    verdict, override = fit.verdict, fit.active_override
+    verdict = fit.verdict
     yield f"<p>{escape(verdict.headline)} Decided {when(verdict.decided_at)}, "
     yield f"with version {escape(verdict.rules_version)} of the rules.</p>"
-    if override is not None:
-        yield note(
-            "Tuned in spite of a “no”",
-            f"{override.approver} answers for it until {override.ends_on.isoformat()}. "
-            f"{override.reason}",
+    if fit.overrides:
+        yield note("Tuned in spite of a “no”", "A named person answered for each of these.")
+        yield table(
+            ("Who", "Why", "From", "Last day", "Ended early"),
+            (
+                (
+                    it.approver,
+                    it.reason,
+                    when(it.created_at),
+                    it.ends_on.isoformat(),
+                    "No"
+                    if it.closed_at is None
+                    else " ".join((f"{when(it.closed_at)}.", it.closed_because or "")).strip(),
+                )
+                for it in fit.overrides
+            ),
         )
 
 

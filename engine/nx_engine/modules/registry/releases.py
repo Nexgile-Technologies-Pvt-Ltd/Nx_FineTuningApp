@@ -255,14 +255,13 @@ def _problems(result: GateResult | str) -> tuple[GateProblem, ...]:
 def _evidence(result: GateResult | str) -> list[GateEvidence]:
     if isinstance(result, str):
         return [GateEvidence(label="Tests", value=result, is_ok=False)]
-    path = None if result.run_id is None else f"/evaluation/runs/{result.run_id}"
     lines = [
         GateEvidence(
             label="Tests",
             value=result.summary,
             is_ok=result.passed,
             ref=result.run_id,
-            screen_path=path,
+            screen_path=f"/evaluation/versions/{result.version_id}",
         )
     ]
     lines += [

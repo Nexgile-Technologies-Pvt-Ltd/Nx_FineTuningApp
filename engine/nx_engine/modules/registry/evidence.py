@@ -160,7 +160,9 @@ class CostPart(ContractModel):
 
 class FitPart(ContractModel):
     verdict: FitVerdict
-    active_override: Override | None
+    overrides: list[Override]
+    """Everybody who ever overruled a "no" on this model line, the newest first. One that ended
+    before the release still explains why this version was tuned."""
 
 
 class LicencePart(ContractModel):
@@ -509,9 +511,9 @@ class Collector:
             reason = "Nobody checked whether tuning is worth it for this model line."
             facts.missing.append(Missing(part="Is tuning worth it", reason=reason))
             return
-        override = self._fit.active_override(version.line_id)
+        overrides = list(self._fit.overrides(version.line_id))
         facts.sample_data = facts.sample_data or self._fit.is_sample_data
-        facts.fit = FitPart(verdict=verdict, active_override=override)
+        facts.fit = FitPart(verdict=verdict, overrides=overrides)
         if verdict.is_no:
             facts.risks.append(Risk(title="The fit check said no", detail=verdict.headline))
         facts.risks += [
