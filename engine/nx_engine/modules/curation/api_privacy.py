@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Container
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
@@ -13,7 +14,8 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
-from .api_shared import CurationProject, CurationRun, run_info, service
+from . import originals
+from .api_shared import CurationProject, CurationRun, logs, run_info, service
 from .models import MeasurementRow, SampleRow, ScreeningRow
 from .privacy.detect import try_pattern
 from .privacy.languages import SUPPORTED
@@ -187,13 +189,25 @@ class CheckedDocument(ContractModel):
     unchecked_languages: list[PrivacyLanguage]
     outdated: bool
     checked_at: UtcDatetime
+    original_deleted: bool
+    """The user deleted the original. Only chunks that were cut before are left."""
 
 
 class CheckedDocumentText(ContractModel):
     document: CheckedDocument
     segments: list[TextSegment]
+    """Empty when the original was deleted."""
     next_start: int | None
     """Pass this as `start` for the next part of the text."""
+
+
+class PrivacyOriginals(ContractModel):
+    kept: int
+    """Documents whose original is kept, encrypted and apart from the redacted chunks."""
+    finished: int
+    """Kept originals whose redacted chunks are up to date. These can be deleted together."""
+    deleted: int
+    run: CurationRun | None
 
 
 class PrivacyRelease(ContractModel):
@@ -357,8 +371,10 @@ def list_documents(
     screening = service().screening
     found = screening.list(project_id, page, status=status, type=type)
     version = screening.rules(project_id).rules.version
+    without_text = originals.deleted(project_id, [row.document_id for row in found.items])
     return Page(
-        items=[_checked(row, version) for row in found.items], next_cursor=found.next_cursor
+        items=[_checked(row, version, without_text) for row in found.items],
+        next_cursor=found.next_cursor,
     )
 
 
@@ -368,6 +384,10 @@ def get_document(document_id: Id, start: Annotated[int, Query(ge=0)] = 0) -> Che
     screening = service().screening
     row = screening.current(document_id)
     rules = screening.rules(row.project_id).rules
+    without_text = originals.deleted(row.project_id, [document_id])
+    if without_text:
+        document = _checked(row, rules.version, without_text)
+        return CheckedDocumentText(document=document, segments=[], next_start=None)
     text = registry.get(Sources).get_text(document_id, version=row.document_version).text
     registry.get(Security).audit.record_read(
         "document", document_id, {"reason": "privacy_review"}, project_id=row.project_id
@@ -415,6 +435,39 @@ def hold_document(document_id: Id) -> CheckedDocument:
     screening = service().screening
     row = screening.decide(document_id, release=False, seen=())
     return _checked(row, screening.rules(row.project_id).rules.version)
+
+
+# Originals
+
+
+@router.get("/originals")
+def get_originals(project_id: ProjectId) -> PrivacyOriginals:
+    """How many originals are kept, and how many of them are not needed any more."""
+    state = service().originals.state(project_id)
+    run = service().runs.latest(RunKind.ORIGINALS, project_id)
+    return PrivacyOriginals(
+        kept=state.kept,
+        finished=state.finished,
+        deleted=state.deleted,
+        run=None if run is None else run_info(run),
+    )
+
+
+@router.post(
+    "/originals/deletions", status_code=202, openapi_extra=logs("curation.original_deleted")
+)
+def delete_originals(body: CurationProject) -> CurationRun:
+    """Delete the original of every document whose chunks are up to date, for good."""
+    return run_info(service().runs.start(RunKind.ORIGINALS, body.project_id))
+
+
+@router.delete("/documents/{document_id}/original", openapi_extra=logs("curation.original_deleted"))
+def delete_original(document_id: Id) -> CheckedDocument:
+    """Delete the original of one document for good, for example of one on hold."""
+    screening = service().screening
+    row = screening.current(document_id)
+    service().originals.delete(row.project_id, document_id)
+    return _checked(row, screening.rules(row.project_id).rules.version, {document_id})
 
 
 # The sample check
@@ -505,7 +558,12 @@ def _language(code: str) -> PrivacyLanguage:
     return PrivacyLanguage(code=code, title=language_title(code))
 
 
-def _checked(row: ScreeningRow, rules_version: str) -> CheckedDocument:
+def _checked(
+    row: ScreeningRow, rules_version: str, without_text: Container[str] | None = None
+) -> CheckedDocument:
+    """`without_text` are documents without an original, when the caller has asked already."""
+    if without_text is None:
+        without_text = originals.deleted(row.project_id, [row.document_id])
     document = registry.get(Sources).get_document(row.document_id, version=row.document_version)
     return CheckedDocument(
         document_id=row.document_id,
@@ -527,6 +585,7 @@ def _checked(row: ScreeningRow, rules_version: str) -> CheckedDocument:
         unchecked_languages=[_language(code) for code in row.unchecked_languages],
         outdated=row.rules_version != rules_version,
         checked_at=row.created_at,
+        original_deleted=row.document_id in without_text,
     )
 
 

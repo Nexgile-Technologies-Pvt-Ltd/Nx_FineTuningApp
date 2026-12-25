@@ -25,9 +25,12 @@ const STATUS: Record<CheckedDocument['status'], { tone: Tone; words: string }> =
 export function DocumentStatus({ document }: { document: CheckedDocument }) {
   const { tone, words } = STATUS[document.status];
   return (
-    <StatusLabel tone={tone}>
-      {document.kept_out_by_a_person ? 'Kept out by a person' : words}
-    </StatusLabel>
+    <>
+      <StatusLabel tone={tone}>
+        {document.kept_out_by_a_person ? 'Kept out by a person' : words}
+      </StatusLabel>
+      {document.original_deleted && <span className="nx-hint"> Original deleted</span>}
+    </>
   );
 }
 

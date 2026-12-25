@@ -1,6 +1,6 @@
 # What the API does not offer
 
-Everything that changes your data has a route in the API. The window of the app can do a few more things. They belong to the window, so a script does not need them. A test compares this list with the app.
+Everything that changes your data has a route in the API. The window of the app can do a few more things. They belong to the window, so a script does not need them. A test compares this list with the app. When you add something to the window, add its line here as well: everybody may change this file.
 
 | Part of the window | What it does | In a script |
 | --- | --- | --- |
@@ -22,3 +22,7 @@ Everything that changes your data has a route in the API. The window of the app 
 | `engine.state` | Says whether the engine runs | `GET /api/v1/core/health` |
 | `engine.onState` | Hears when the engine starts or stops | `GET /api/v1/core/health` |
 | `engine.retry` | Starts the engine again after an error | Start the app again |
+| `background.settings` | Shows whether jobs keep the computer awake, and whether the app starts when you log in | Set it in the app |
+| `background.change` | Changes these settings | Set it in the app. `POST /api/v1/core/jobs/{job_id}/pause` pauses one job |
+| `background.away` | Says since when no window was open while jobs worked | `GET /api/v1/core/jobs` has the times |
+| `background.seen` | Remembers that you have seen what happened in that time | Not needed |

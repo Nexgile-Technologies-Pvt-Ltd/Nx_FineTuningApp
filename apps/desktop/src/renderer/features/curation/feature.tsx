@@ -6,6 +6,7 @@ import { CurationScreen } from './CurationScreen';
 import './curation.css';
 import { DocumentScreen } from './privacy/DocumentScreen';
 import { MarkScreen } from './privacy/MarkScreen';
+import { OriginalsScreen } from './privacy/OriginalsScreen';
 import { RulesScreen } from './privacy/RulesScreen';
 import { SampleScreen } from './privacy/SampleScreen';
 
@@ -17,6 +18,7 @@ export default defineFeature({
     { path: '/curation/privacy/rules', title: 'Rules for personal data', screen: RulesScreen },
     { path: '/curation/privacy/sample', title: 'Sample check', screen: SampleScreen },
     { path: '/curation/privacy/sample/:id', title: 'Mark a sample', screen: MarkScreen },
+    { path: '/curation/privacy/originals', title: 'Originals', screen: OriginalsScreen },
     { path: '/curation/privacy/documents/:id', title: 'Personal data', screen: DocumentScreen },
     { path: '/curation/categories', title: 'Categories and rules', screen: ListScreen },
     { path: '/curation/categories/check', title: 'How often is it right?', screen: CheckScreen },

@@ -44,7 +44,7 @@ from nx_engine.core.errors import ConflictError, InvalidError, NotFoundError, Re
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 
-from . import settings
+from . import originals, settings
 from .categories import Categories, CategoryNotFoundError, NewCategory, folder_category
 from .classify.parts import Part, choose_parts
 from .classify.prompt import PROMPT_VERSION, Answer, Choice, Verdict, ask, combine, read
@@ -250,7 +250,7 @@ class Classification:
             )
         ]
         progress.total = len(documents)
-        self._note_present(project_id, documents)
+        self._note_present(project_id, [*documents, *originals.deleted(project_id).values()])
         labelled = self._labelled(project_id)
         choices = [Choice(row.id, row.name, row.description) for row in categories]
 
@@ -293,7 +293,7 @@ class Classification:
         )
 
     def _note_present(self, project_id: str, documents: Sequence[Document]) -> None:
-        """Every ready document gets a row before anything can go wrong."""
+        """Every document gets a row before anything can go wrong."""
         now = utc_now()
         with db.session() as session:
             session.execute(

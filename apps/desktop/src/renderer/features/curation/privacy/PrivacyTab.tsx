@@ -86,6 +86,7 @@ function Overview(props: {
           <>
             <Link to={pathTo('/privacy/rules', projectId)}>Rules</Link>
             <Link to={pathTo('/privacy/sample', projectId)}>Sample check</Link>
+            <Link to={pathTo('/privacy/originals', projectId)}>Originals</Link>
             <Button variant="primary" icon="search" busy={active} onClick={() => void check()}>
               {checked === 0 ? 'Check all documents' : 'Check new documents'}
             </Button>
@@ -255,7 +256,7 @@ function Documents(props: {
       id: 'status',
       header: 'State',
       cell: (row) => <DocumentStatus document={row} />,
-      minWidth: 13,
+      minWidth: 18,
     },
     {
       id: 'reasons',

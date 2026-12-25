@@ -38,6 +38,7 @@ from nx_engine.core.errors import ConflictError, InvalidError, NotFoundError, Re
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 
+from . import originals
 from .models import PrivacyDecisionRow, PrivacyRulesRow, ScreeningRow
 from .privacy.detect import Detector, join_overlaps
 from .privacy.languages import languages_of, unsupported
@@ -206,7 +207,7 @@ class Screening:
             iter_documents(registry.get(Sources), DocumentFilter(project_id=project_id))
         )
         progress.total = len(documents)
-        self._drop_missing(project_id, [document.id for document in documents])
+        self._drop_missing(project_id, [document.id for document in documents], rules.version)
         for document in documents:
             try:
                 row = self.screen(replace(document, project_id=project_id), rules)
@@ -289,16 +290,26 @@ class Screening:
             _make_current(session, row)
         return row
 
-    def _drop_missing(self, project_id: str, present: Iterable[str]) -> None:
-        """Documents that are gone at the source no longer appear in the lists."""
+    def _drop_missing(self, project_id: str, present: Iterable[str], rules_version: str) -> None:
+        """Documents that are gone at the source no longer appear in the lists.
+
+        Neither does one without an original, once the rules have changed. Nobody can check
+        it again.
+        """
         there = set(present)
+        without_text = originals.deleted(project_id)
         with db.session() as session:
             known = session.execute(
-                sa.select(ScreeningRow.id, ScreeningRow.document_id).where(
-                    ScreeningRow.project_id == project_id, ScreeningRow.current
-                )
+                sa.select(
+                    ScreeningRow.id, ScreeningRow.document_id, ScreeningRow.rules_version
+                ).where(ScreeningRow.project_id == project_id, ScreeningRow.current)
             )
-            gone = [row_id for row_id, document_id in known if document_id not in there]
+            gone = [
+                row_id
+                for row_id, document_id, version in known
+                if document_id not in there
+                and not (document_id in without_text and version == rules_version)
+            ]
             for first in range(0, len(gone), 500):
                 session.execute(
                     sa.update(ScreeningRow)
@@ -375,14 +386,15 @@ class Screening:
             )
         return row
 
-    def held(self, project_id: str, document_ids: Sequence[str]) -> set[str]:
-        """Which of these documents are on hold."""
+    def held(self, project_id: str, document_ids: Sequence[str] | None = None) -> set[str]:
+        """Which of these documents are on hold, or of all documents."""
         query = sa.select(ScreeningRow.document_id).where(
             ScreeningRow.project_id == project_id,
             ScreeningRow.current,
             ScreeningRow.status == PrivacyStatus.HELD,
-            ScreeningRow.document_id.in_(document_ids),
         )
+        if document_ids is not None:
+            query = query.where(ScreeningRow.document_id.in_(document_ids))
         with db.read_session() as session:
             return set(session.scalars(query))
 

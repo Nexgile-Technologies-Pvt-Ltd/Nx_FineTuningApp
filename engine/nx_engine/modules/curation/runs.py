@@ -32,6 +32,8 @@ class RunKind(StrEnum):
     DUPLICATES = "duplicates"
     #: Cut documents into chunks.
     CHUNKS = "chunks"
+    #: Delete the originals of documents that are cut.
+    ORIGINALS = "originals"
 
     @property
     def job(self) -> str:
@@ -46,6 +48,7 @@ TITLES: Mapping[RunKind, tuple[str, str]] = {
     RunKind.SUGGEST: ("Suggest a list of categories", "categories"),
     RunKind.DUPLICATES: ("Look for duplicates", "duplicates"),
     RunKind.CHUNKS: ("Cut documents into chunks", "chunks"),
+    RunKind.ORIGINALS: ("Delete originals after redaction", "privacy"),
 }
 
 LOOK_EVERY = 0.3

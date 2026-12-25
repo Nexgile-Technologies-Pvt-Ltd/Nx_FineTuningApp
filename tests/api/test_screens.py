@@ -106,4 +106,6 @@ def test_what_only_the_desktop_can_do_is_listed() -> None:
             can.add(f"{part}.{member[1]}")
     assert "files.choose" in can, "the pattern does not find the bridge any more"
     listed = set(re.findall(r"^\| `(\w+\.\w+)` \|", DESKTOP_ONLY.read_text("utf-8"), re.M))
-    assert can == listed, f"docs/api/desktop-only.md differs in {sorted(can ^ listed)}"
+    assert can == listed, (
+        f"add these lines to docs/api/desktop-only.md, or take them out: {sorted(can ^ listed)}"
+    )

@@ -436,6 +436,17 @@ class ChunkRow(Base):
     unchecked: Mapped[bool]
 
 
+class DeletedOriginalRow(Base):
+    """A document whose original the user deleted. Its chunks stay in use."""
+
+    __tablename__ = "curation_deleted_originals"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    deleted_at: Mapped[datetime]
+
+
 class DatasetUseRow(Base):
     """A version of a dataset that was made from chunks."""
 

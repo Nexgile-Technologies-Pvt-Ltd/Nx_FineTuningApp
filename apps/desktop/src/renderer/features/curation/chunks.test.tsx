@@ -39,6 +39,7 @@ const overview = {
   out_of_date: [{ reason: 'category_changed', title: 'Category changed', count: 1 }],
   left_out: [{ reason: 'held', title: 'On hold because of personal data', count: 4 }],
   no_headings: 1,
+  no_original: 2,
   run: null,
 };
 const chunk = {

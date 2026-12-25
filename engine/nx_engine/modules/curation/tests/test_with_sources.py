@@ -100,3 +100,14 @@ def test_from_files_to_chunks(api: TestClient) -> None:
     assert [row["reason"] for row in overview["out_of_date"]] == ["document_changed"]
     assert run(api, "/chunks/runs/repeat")["cut"] == 1
     assert "next year" in " ".join(row["text"] for row in chunks(api))
+
+    # The originals go, and the same chunks stay in use, also after every step ran again.
+    before = [row["id"] for row in chunks(api)]
+    letter = next(row for row in chunks(api) if row["document_name"] == "pump.txt")["document_id"]
+    assert run(api, "/privacy/originals/deletions") == {"deleted": 3, "changed": 0}
+    gone = api.get(f"{SOURCES}/documents/{letter}/text")
+    assert (gone.status_code, "Beispiel" in gone.text) == (409, False), gone.text
+    for path in ("/privacy/checks", "/classification/runs", "/duplicates/runs"):
+        run(api, path)
+    assert run(api, "/chunks/runs/repeat") == {"kept": 3, "copy": 1, "chunks": 3}
+    assert [row["id"] for row in chunks(api)] == before

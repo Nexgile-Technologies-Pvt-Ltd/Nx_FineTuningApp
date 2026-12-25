@@ -272,6 +272,14 @@ function HowToCut(props: {
 
   return (
     <Card title="How to cut">
+      {overview.no_original > 0 && (
+        <Notice
+          tone="warn"
+          title={`${plural(overview.no_original, 'document has', 'documents have')} no original any more.`}
+        >
+          They keep the chunks that they have now. When you cut in another way, they give none.
+        </Notice>
+      )}
       <RadioField<Method>
         label="Method"
         value={method}

@@ -52,13 +52,13 @@ from nx_engine.core.errors import InvalidError, NotFoundError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
-from . import settings
+from . import originals, settings
 from .categories import Categories
 from .chunking.blocks import Places, to_cut
 from .chunking.cut import ChunkSettings, ChunkSettingsError, CutMethod, CutResult, cut
 from .classification import Classification
 from .duplicates import Duplicates
-from .models import ChunkRow, ChunkSetRow, CutRow, DatasetChunkRow, DatasetUseRow
+from .models import Base, ChunkRow, ChunkSetRow, CutRow, DatasetChunkRow, DatasetUseRow
 from .runs import Progress
 from .screening import CleanDocument, DocumentHeldError, Screening
 
@@ -79,6 +79,8 @@ class Waiting(StrEnum):
     NOT_READABLE = "not_readable"
     #: The text is empty.
     NO_TEXT = "no_text"
+    #: The user deleted the original. The chunks that were cut before stay in use.
+    ORIGINAL_DELETED = "original_deleted"
 
 
 class ChunkSettingsNotValidError(InvalidError):
@@ -153,6 +155,8 @@ class SetState:
     waiting: Mapping[Waiting, int]
     #: Documents in use that have no headings, although the user asked for them.
     no_headings: int
+    #: Documents in use whose original the user deleted. Nobody can cut them another way.
+    no_original: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,7 +260,10 @@ class Chunks:
     def standings(
         self, project_id: str, document_ids: Iterable[str] | None = None
     ) -> dict[str, Standing]:
-        """What each document would give now. A document that is not ready is missing."""
+        """What each document would give now.
+
+        Missing is a document that is not ready, unless the user deleted its original.
+        """
         redaction = self._screening.redaction_version(project_id)
         names = {row.id: row.name for row in self._categories.active(project_id)}
         removed = self._duplicates.removed(project_id)
@@ -271,6 +278,8 @@ class Chunks:
                     sources, DocumentFilter(project_id=project_id, document_ids=some)
                 )
             ]
+        without_text = originals.deleted(project_id, document_ids)
+        documents = [d for d in documents if d.id not in without_text] + [*without_text.values()]
         found: dict[str, Standing] = {}
         for group in batched(documents, 500):
             ids = [document.id for document in group]
@@ -287,6 +296,8 @@ class Chunks:
                     waiting = Waiting.HELD
                 elif document.id in removed:
                     waiting = Waiting.COPY
+                elif document.id in without_text:
+                    waiting = Waiting.ORIGINAL_DELETED
                 elif category_name is None:
                     waiting = Waiting.NOT_SORTED
                 found[document.id] = Standing(
@@ -306,13 +317,7 @@ class Chunks:
         chunk_set = self._open_set(project_id, chosen)
         now = self.standings(project_id)
         progress.total = len(now)
-        with db.read_session() as session:
-            known = {
-                row.document_id: row
-                for row in session.scalars(
-                    sa.select(CutRow).where(CutRow.chunk_set_id == chunk_set.id, CutRow.current)
-                )
-            }
+        known = {row.document_id: row for row in self._current_cuts(chunk_set.id)}
         # Never let the old text of a document stand next to the new text of others.
         old = [
             row.id
@@ -324,10 +329,13 @@ class Chunks:
                 session.execute(sa.update(CutRow).where(CutRow.id.in_(some)).values(current=False))
         outdated = set(old)
         for document_id, standing in now.items():
-            if standing.waiting is not None:
-                progress.counts[standing.waiting] += 1
-            elif document_id in known and known[document_id].id not in outdated:
+            up_to_date = document_id in known and known[document_id].id not in outdated
+            if not up_to_date and standing.waiting is Waiting.ORIGINAL_DELETED:
+                up_to_date = self._take_over(chunk_set, standing)
+            if up_to_date:
                 progress.counts["kept"] += 1
+            elif standing.waiting is not None:
+                progress.counts[standing.waiting] += 1
             else:
                 progress.counts[self._cut_one(chunk_set, chosen, document_id, standing)] += 1
             progress.step()
@@ -352,6 +360,48 @@ class Chunks:
                 session=session,
             )
         progress.counts["chunks"] = sum(sizes.values())
+
+    @staticmethod
+    def _take_over(chunk_set: ChunkSetRow, standing: Standing) -> bool:
+        """Use the chunks that are there, because nobody can cut this document again.
+
+        They only get the category of today. After new rules for personal data they are lost.
+        """
+        with db.session() as session:
+            rows = session.scalars(
+                sa.select(CutRow)
+                .where(
+                    CutRow.chunk_set_id == chunk_set.id,
+                    CutRow.document_id == standing.document.id,
+                )
+                .order_by(CutRow.created_at.desc())
+            )
+            usable = {_reasons(row, standing): row for row in reversed(list(rows))}
+            row = usable.get(()) or usable.get((StaleReason.CATEGORY_CHANGED,))
+            if row is None or standing.category_name is None:
+                return False
+            basis = _basis(standing, standing.redaction_version, chunk_set.settings_version)
+            there = session.get(CutRow, _content_id("cut", *basis))
+            if there is None:
+                there = _copied(
+                    row,
+                    id=_content_id("cut", *basis),
+                    category_id=standing.category_id,
+                    category_name=standing.category_name,
+                    created_at=utc_now(),
+                )
+                chunks = session.scalars(sa.select(ChunkRow).where(ChunkRow.cut_id == row.id))
+                session.add_all(
+                    _copied(
+                        chunk,
+                        id=_content_id("chunk", *basis, str(chunk.ordinal), chunk.text),
+                        cut_id=there.id,
+                    )
+                    for chunk in list(chunks)
+                )
+                session.add(there)
+            there.current = True
+        return True
 
     def _cut_one(
         self, chunk_set: ChunkSetRow, chosen: ChunkSettings, document_id: str, standing: Standing
@@ -511,16 +561,7 @@ class Chunks:
         """Compare the set in use with what a run would make now."""
         chunk_set = self._set(project_id, None)
         now = self.standings(project_id)
-        waiting = Counter(row.waiting for row in now.values() if row.waiting is not None)
-        if chunk_set is None:
-            ready = sum(row.waiting is None for row in now.values())
-            return SetState(0, 0, ready, {}, waiting, 0)
-        with db.read_session() as session:
-            cuts = list(
-                session.scalars(
-                    sa.select(CutRow).where(CutRow.chunk_set_id == chunk_set.id, CutRow.current)
-                )
-            )
+        cuts = [] if chunk_set is None else self._current_cuts(chunk_set.id)
         stale: Counter[StaleReason] = Counter()
         fresh = {}
         for row in cuts:
@@ -528,6 +569,9 @@ class Chunks:
             stale.update(reasons)
             if not reasons:
                 fresh[row.document_id] = row
+        waiting = Counter(
+            row.waiting for key, row in now.items() if row.waiting is not None and key not in fresh
+        )
         return SetState(
             documents=len(fresh),
             chunks=sum(row.chunk_count for row in fresh.values()),
@@ -535,7 +579,28 @@ class Chunks:
             stale=stale,
             waiting=waiting,
             no_headings=sum(row.no_headings for row in fresh.values()),
+            no_original=sum(now[key].waiting is Waiting.ORIGINAL_DELETED for key in fresh),
         )
+
+    @staticmethod
+    def _current_cuts(chunk_set_id: str, document_ids: Sequence[str] | None = None) -> list[CutRow]:
+        query = sa.select(CutRow).where(CutRow.chunk_set_id == chunk_set_id, CutRow.current)
+        if document_ids is not None:
+            query = query.where(CutRow.document_id.in_(document_ids))
+        with db.read_session() as session:
+            return list(session.scalars(query))
+
+    def up_to_date(self, project_id: str, document_ids: Sequence[str] | None = None) -> set[str]:
+        """The documents whose chunks are what a run would make now."""
+        chunk_set = self._set(project_id, None)
+        if chunk_set is None:
+            return set()
+        now = self.standings(project_id, document_ids)
+        return {
+            row.document_id
+            for row in self._current_cuts(chunk_set.id, document_ids)
+            if not _reasons(row, now.get(row.document_id))
+        }
 
     def context(self, chunk_id: str, around: int = 400) -> tuple[Chunk, str, str]:
         """A chunk with the redacted text before and after it, in the version that was cut.
@@ -699,16 +764,7 @@ def _rows(
     result: CutResult,
 ) -> tuple[CutRow, list[ChunkRow]]:
     """What to store. The IDs come from the content, so the same input gives the same IDs."""
-    category_id, category_name = standing.category_id or "", standing.category_name or ""
-    basis = (
-        clean.project_id,
-        clean.document_id,
-        str(clean.version),
-        clean.redaction_version,
-        settings_version,
-        category_id,
-        category_name,
-    )
+    basis = _basis(standing, clean.redaction_version, settings_version)
     row = CutRow(
         id=_content_id("cut", *basis),
         chunk_set_id=chunk_set_id,
@@ -717,8 +773,8 @@ def _rows(
         document_version=clean.version,
         document_name=clean.name,
         redaction_version=clean.redaction_version,
-        category_id=category_id,
-        category_name=category_name,
+        category_id=standing.category_id or "",
+        category_name=standing.category_name or "",
         current=True,
         no_headings=result.fell_back_to_window,
         chunk_count=len(result.cuts),
@@ -749,6 +805,24 @@ def _rows(
             )
         )
     return row, chunks
+
+
+def _basis(standing: Standing, redaction_version: str, settings_version: str) -> tuple[str, ...]:
+    """All that decides what the chunks of a document are."""
+    return (
+        standing.document.project_id,
+        standing.document.id,
+        str(standing.version),
+        redaction_version,
+        settings_version,
+        standing.category_id or "",
+        standing.category_name or "",
+    )
+
+
+def _copied[Row: Base](row: Row, **changes: object) -> Row:
+    values = {column.key: getattr(row, column.key) for column in type(row).__table__.columns}
+    return type(row)(**values | changes)
 
 
 def _content_id(*parts: str) -> str:

@@ -17,6 +17,7 @@ from .chunks import Chunks
 from .classification import Classification
 from .duplicates import Duplicates
 from .models import AssignmentRow
+from .originals import Originals
 from .runs import RunKind, Runs
 from .samples import Samples
 from .screening import CleanDocument, DocumentHeldError, Screening
@@ -37,6 +38,7 @@ class CurationService:
         self.classification = Classification(self.screening, self.categories)
         self.duplicates = Duplicates(self.screening, self.classification)
         self.chunks = Chunks(self.screening, self.categories, self.classification, self.duplicates)
+        self.originals = Originals(self.chunks)
         self.runs = Runs(
             {
                 RunKind.PRIVACY: self.screening.check_all,
@@ -44,6 +46,7 @@ class CurationService:
                 RunKind.SUGGEST: self.classification.suggest,
                 RunKind.DUPLICATES: self.duplicates.find,
                 RunKind.CHUNKS: self.chunks.cut_all,
+                RunKind.ORIGINALS: self.originals.delete_finished,
             }
         )
 

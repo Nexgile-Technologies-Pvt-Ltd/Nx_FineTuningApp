@@ -44,7 +44,7 @@ from nx_engine.core.errors import ConflictError, InvalidError, NotFoundError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 
-from . import settings
+from . import originals, settings
 from .classification import Classification
 from .classify.parts import choose_parts
 from .copies import clusters as grouping
@@ -192,8 +192,9 @@ class _Read:
     print: Fingerprint
     language: str | None
     meaning_text: str
-    #: Place and number of its word groups in the scratch file.
-    groups_at: int
+    #: Place and number of its word groups in the scratch file. `None` when the user
+    #: deleted the original, and only what was stored about it is left.
+    groups_at: int | None
     groups: int
 
 
@@ -278,7 +279,8 @@ class Duplicates:
                 registry.get(Sources), DocumentFilter(project_id=project_id)
             )
         ]
-        progress.total = len(documents) * (2 if chosen.use_meaning else 1)
+        old = self._deleted(project_id)
+        progress.total = (len(documents) + len(old)) * (2 if chosen.use_meaning else 1)
         found = _Found()
         seconds: dict[str, float] = {}
         templates = _Templates()
@@ -304,15 +306,22 @@ class Duplicates:
                         language = clean.languages[0] if clean.languages else None
                         reads.append(_Read(document, print_, language, text, place, len(groups)))
                 progress.step()
+            reads += old
+            progress.step(len(old))
             seconds["reading"] = time.monotonic() - started
 
             started = time.monotonic()
             firsts = _same_text(reads, found)
             same = len(reads) - len(firsts)
 
-            def groups_of(read: _Read) -> Hashes:
-                scratch.seek(read.groups_at)
-                return np.frombuffer(scratch.read(read.groups * 4), dtype=np.uint32)
+            def alike(one: _Read, two: _Read) -> float:
+                groups = []
+                for read in (one, two):
+                    if read.groups_at is None:
+                        return estimated_likeness(one.print.signature, two.print.signature)
+                    scratch.seek(read.groups_at)
+                    groups.append(np.frombuffer(scratch.read(read.groups * 4), dtype=np.uint32))
+                return likeness(*groups)
 
             near = 0
             signatures = np.stack([r.print.signature for r in firsts]) if firsts else _NO_PRINTS
@@ -320,7 +329,7 @@ class Duplicates:
             likely = candidates[estimates(signatures, candidates) >= LOWEST_NEAR - _ESTIMATE_ROOM]
             for one, two in likely.tolist():
                 progress.check()
-                overlap = likeness(groups_of(firsts[one]), groups_of(firsts[two]))
+                overlap = alike(firsts[one], firsts[two])
                 if overlap >= LOWEST_NEAR:
                     near += 1
                     found.add(firsts[one].document.id, firsts[two].document.id, overlap=overlap)
@@ -358,7 +367,7 @@ class Duplicates:
 
         started = time.monotonic()
         long_enough = [read for read in firsts if read.print.word_count >= MEANING_WORDS]
-        progress.step(len(documents) - len(long_enough))
+        progress.step(len(documents) + len(old) - len(long_enough))
         try:
             vectors = self._vectors(project_id, long_enough, progress)
         except (CallRefusedError, LlmCallFailedError) as error:
@@ -377,6 +386,36 @@ class Duplicates:
             report = replace(report, finished_at=utc_now().isoformat())
             self._store_pairs(session, project_id, found, report)
 
+    def _deleted(self, project_id: str) -> list[_Read]:
+        """Documents without an original, as they were when copies were looked for last.
+
+        They stay in their groups, so that a copy never ends up on both sides of a split.
+        """
+        documents = originals.deleted(project_id)
+        held = self._screening.held(project_id)
+        with db.read_session() as session:
+            rows = session.scalars(
+                sa.select(FingerprintRow).where(FingerprintRow.project_id == project_id)
+            )
+            return [
+                _Read(
+                    documents[row.document_id],
+                    Fingerprint(
+                        row.text_digest,
+                        row.word_count,
+                        np.frombuffer(row.signature, dtype="<u4"),
+                        row.numbers_digest,
+                        row.negations_digest,
+                    ),
+                    row.language,
+                    meaning_text="",
+                    groups_at=None,
+                    groups=0,
+                )
+                for row in rows
+                if row.document_id in documents and row.document_id not in held
+            ]
+
     def _vectors(
         self, project_id: str, reads: Sequence[_Read], progress: Progress
     ) -> dict[str, _Vector]:
@@ -384,14 +423,22 @@ class Duplicates:
         with db.read_session() as session:
             rows = session.scalars(sa.select(VectorRow).where(VectorRow.project_id == project_id))
             known = {row.document_id: _Vector(row.data, row.text_digest, row.model) for row in rows}
-        texts = {read.document.id: read.meaning_text for read in reads}
+        texts = {
+            read.document.id: read.meaning_text for read in reads if read.groups_at is not None
+        }
+        # Nobody can read these again, so their numbers count for as long as the model stays.
+        old = {
+            read.document.id: known[read.document.id]
+            for read in reads
+            if read.groups_at is None and read.document.id in known
+        }
         digests = {
             key: hashlib.sha256(text.encode()).hexdigest()[:24] for key, text in texts.items()
         }
         kept = {
             key: known[key] for key in texts if key in known and known[key].text == digests[key]
         }
-        progress.step(len(kept))
+        progress.step(len(reads) - len(texts) + len(kept))
         token = CancelToken()
         progress.on_stop(token.cancel)
 
@@ -431,7 +478,9 @@ class Duplicates:
             older = [key for key, vector in kept.items() if vector.model != model]
             progress.total += len(older)
             new |= embed(older)
-        return kept | new
+        now = kept | new
+        models = {vector.model for vector in now.values()}
+        return now | {key: vector for key, vector in old.items() if not models - {vector.model}}
 
     def _store_pairs(
         self, session: Session, project_id: str, found: _Found, report: Report
@@ -837,11 +886,12 @@ class Duplicates:
                 by_kept[kept_id].append(document_id)
         removed = {document_id for some in by_kept.values() for document_id in some}
         there = _ready(project_id, [*by_kept, *removed])
+        kept = there.keys() | originals.deleted(project_id, by_kept)
         usable = self._classification.usable(project_id)
         found = []
         for kept_id, copies in by_kept.items():
             left = [document_id for document_id in copies if document_id in there]
-            if (kept_id in there and kept_id not in removed) or not left:
+            if (kept_id in kept and kept_id not in removed) or not left:
                 continue
             best, _ = grouping.choose_keeper(
                 [_candidate(there[document_id], 0, usable, ()) for document_id in left]
@@ -1096,7 +1146,7 @@ class _Known:
             )
         )
         self.removed = _removed(session, project_id)
-        ready = _ready(project_id, document_ids)
+        ready = _ready(project_id, document_ids) | originals.deleted(project_id, document_ids)
         self.candidates = {
             document_id: _candidate(
                 document, self.prints[document_id].word_count, usable, self.by_hand

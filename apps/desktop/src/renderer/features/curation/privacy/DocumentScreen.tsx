@@ -18,6 +18,7 @@ import { useState } from 'react';
 import { engine } from '../../../app/engine';
 import type { ScreenProps } from '../../../app/feature';
 import { NoProject, projectOf, Trail } from '../project';
+import { WhatIsLost } from './OriginalsScreen';
 import { type CheckedDocument, DocumentStatus, listOf } from './words';
 
 type Segment = Schemas['TextSegment'];
@@ -61,7 +62,7 @@ function Review(props: {
   const [more, setMore] = useState<{ segments: Segment[]; next: number | null } | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
-  const [asking, setAsking] = useState<'release' | 'hold' | null>(null);
+  const [asking, setAsking] = useState<'release' | 'hold' | 'delete' | null>(null);
   const segments = [...first.segments, ...(more?.segments ?? [])];
   const next = more ? more.next : (first.next_start ?? null);
 
@@ -92,6 +93,11 @@ function Review(props: {
         }),
       );
       announce('The document is released.');
+    } else if (asking === 'delete') {
+      await unwrap(
+        engine.DELETE('/api/v1/curation/privacy/documents/{document_id}/original', path),
+      );
+      announce('The original is deleted.');
     } else {
       await unwrap(engine.POST('/api/v1/curation/privacy/documents/{document_id}/hold', path));
       announce('The document is kept out.');
@@ -106,6 +112,11 @@ function Review(props: {
         trail={<Trail projectId={projectId}>Personal data and secrets</Trail>}
         actions={
           <>
+            {!document.original_deleted && (
+              <Button icon="trash" onClick={() => setAsking('delete')}>
+                Delete the original
+              </Button>
+            )}
             {!document.kept_out_by_a_person && (
               <Button icon="stateOff" onClick={() => setAsking('hold')}>
                 Keep it out of training
@@ -131,27 +142,43 @@ function Review(props: {
           </Notice>
         )}
       </Card>
-      <Card title="Text">
-        <RadioField<'original' | 'redacted'>
-          label="Show"
-          inline
-          value={view}
-          onChange={setView}
-          options={[
-            { value: 'original', label: 'Original with the finds marked' },
-            { value: 'redacted', label: 'What later steps see' },
-          ]}
-        />
-        <FoundText segments={segments} view={view} />
-        {problem && <ErrorState problem={problem} compact />}
-        {next !== null && (
-          <Button busy={busy} onClick={() => void loadMore()}>
-            Show more of the text
-          </Button>
-        )}
-      </Card>
+      {document.original_deleted ? (
+        <Notice tone="info" title="You deleted the original of this document.">
+          Its text is gone. Chunks that were cut before stay in use.
+        </Notice>
+      ) : (
+        <Card title="Text">
+          <RadioField<'original' | 'redacted'>
+            label="Show"
+            inline
+            value={view}
+            onChange={setView}
+            options={[
+              { value: 'original', label: 'Original with the finds marked' },
+              { value: 'redacted', label: 'What later steps see' },
+            ]}
+          />
+          <FoundText segments={segments} view={view} />
+          {problem && <ErrorState problem={problem} compact />}
+          {next !== null && (
+            <Button busy={busy} onClick={() => void loadMore()}>
+              Show more of the text
+            </Button>
+          )}
+        </Card>
+      )}
       <ConfirmDialog
-        open={asking !== null}
+        open={asking === 'delete'}
+        danger
+        title={`Delete the original of “${document.name}” for good?`}
+        confirmLabel="Delete it for good"
+        onConfirm={decide}
+        onClose={() => setAsking(null)}
+      >
+        <WhatIsLost />
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={asking === 'release' || asking === 'hold'}
         title={
           asking === 'release' ? `Release “${document.name}”?` : `Keep “${document.name}” out?`
         }

@@ -15,7 +15,7 @@ from nx_engine.contracts.curation import (
     InvalidFilterError,
     StaleReason,
 )
-from nx_engine.contracts.sources import DocumentNotFoundError, Sources
+from nx_engine.contracts.sources import DocumentNotFoundError, Sources, TextNotAvailableError
 from nx_engine.core import registry
 from nx_engine.core.errors import InvalidError
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
@@ -43,6 +43,7 @@ WAITING = {
     Waiting.COPY: "Removed as a duplicate",
     Waiting.NOT_READABLE: "Text cannot be read now",
     Waiting.NO_TEXT: "Without text",
+    Waiting.ORIGINAL_DELETED: "Original deleted, so it cannot be cut again",
 }
 STALE = {
     StaleReason.REDACTION_RULES_CHANGED: "Rules for personal data changed",
@@ -115,6 +116,8 @@ class ChunkOverview(ContractModel):
     left_out: list[ChunkReasonCount]
     """Documents that give no chunks."""
     no_headings: int
+    no_original: int
+    """Documents in use whose original was deleted. Other settings leave them without chunks."""
     run: CurationRun | None
 
 
@@ -223,6 +226,7 @@ def get_chunk_overview(project_id: ProjectId) -> ChunkOverview:
             if state.waiting.get(reason)
         ],
         no_headings=state.no_headings,
+        no_original=state.no_original,
         run=None if run is None else run_info(run),
     )
 
@@ -311,8 +315,8 @@ def get_chunk(chunk_id: Id) -> ChunkDetails:
         chunk, before, after = here.context(chunk_id)
     except DocumentHeldError:
         held = True
-    except DocumentNotFoundError:
-        pass
+    except (DocumentNotFoundError, TextNotAvailableError):
+        pass  # only the chunk itself is left
     try:
         document = registry.get(Sources).get_document(chunk.document_id)
     except DocumentNotFoundError:

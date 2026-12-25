@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CurationScreen } from './CurationScreen';
 import { DocumentScreen } from './privacy/DocumentScreen';
 import { MarkScreen } from './privacy/MarkScreen';
+import { OriginalsScreen } from './privacy/OriginalsScreen';
 import { markedText, markFrom, marksOfValue, pieces, withMark } from './privacy/marks';
 import { RulesScreen } from './privacy/RulesScreen';
 import { SampleScreen } from './privacy/SampleScreen';
@@ -40,6 +41,7 @@ const held = {
   unchecked_languages: [],
   outdated: false,
   checked_at: AT,
+  original_deleted: false,
 };
 
 function recall(marked: number, found: number) {
@@ -227,6 +229,59 @@ describe('a document on hold', () => {
         body: { hold_reasons: ['email'] },
       }),
     );
+  });
+});
+
+describe('originals', () => {
+  it('says what is lost, and deletes only after the word was typed', async () => {
+    const run = {
+      id: ID,
+      project_id: PROJECT,
+      kind: 'originals',
+      state: 'running',
+      done: 1,
+      total: 3,
+      result: {},
+      error: null,
+      error_next_step: null,
+      created_at: AT,
+      finished_at: null,
+    };
+    const sent = playEngine({
+      [`GET ${API}/privacy/originals`]: { kept: 5, finished: 3, deleted: 0, run: null },
+      [`POST ${API}/privacy/originals/deletions`]: run,
+      [`GET ${API}/runs/${ID}`]: run,
+    });
+    show(<OriginalsScreen params={{}} query={query} />);
+    fireEvent.click(await screen.findByRole('button', { name: /not needed/ }));
+    const dialog = await screen.findByRole('alertdialog', { hidden: true });
+    within(dialog).getByText('Delete 3 originals for good?');
+    within(dialog).getByText(/You can never cut these documents again/);
+    const confirm = within(dialog).getByRole('button', { name: /Delete them/, hidden: true });
+    fireEvent.click(confirm);
+    expect(sent.map((one) => one.call)).toEqual([`GET ${API}/privacy/originals`]);
+    fireEvent.change(within(dialog).getByRole('textbox', { hidden: true }), {
+      target: { value: 'delete' },
+    });
+    fireEvent.click(confirm);
+    await screen.findByText('1 of 3 documents');
+    expect(sent).toContainEqual({
+      call: `POST ${API}/privacy/originals/deletions`,
+      body: { project_id: PROJECT },
+    });
+  });
+
+  it('shows a document without its original', async () => {
+    playEngine({
+      [`GET ${API}/privacy/documents/${ID}`]: {
+        document: { ...held, status: 'redacted', hold_reasons: [], original_deleted: true },
+        segments: [],
+        next_start: null,
+      },
+    });
+    show(<DocumentScreen params={{ id: ID }} query={query} />);
+    await screen.findByText('You deleted the original of this document.');
+    expect(screen.queryByRole('button', { name: 'Delete the original' })).toBeNull();
   });
 });
 
