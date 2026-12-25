@@ -253,6 +253,11 @@ def shown(row: RemovalRow, it: RemovalItemRow) -> str:
     return without_name(row.spellings, str(it.found["name"]))
 
 
+def quoted(name: str) -> str:
+    """The name of a dataset version has its quotes already."""
+    return name if name.startswith("“") else f"“{name}”"
+
+
 def without_name(spellings: Collection[str], text: str) -> str:
     if not spellings:
         return text

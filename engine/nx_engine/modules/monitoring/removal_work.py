@@ -42,6 +42,7 @@ from nx_engine.modules.monitoring.removal_state import (
     RemovalState,
     items_of,
     load,
+    quoted,
     shown,
     subject_of,
     tell,
@@ -151,7 +152,7 @@ class RemovalWork:
     def _holds(self, row: RemovalRow) -> Wait | None:
         """A legal hold wins over a removal. Nothing is deleted while it protects one of these."""
         held = [
-            f"“{shown(row, it)}”: {words}"
+            f"{quoted(shown(row, it))}: {words}"
             for it in self._open_items(row)
             if (words := self._data.hold(row.project_id, it.object_id)) is not None
         ]
@@ -199,11 +200,15 @@ class RemovalWork:
         needed = self._behind_kept_models(row)
         wanted = needed | {it.id for it in newest.values()}
         for it in self._open_items(row, TouchedKind.DATASET):
-            if it.object_id not in wanted or it.detail is not None:
-                continue
-            version = datasets.get_version(it.object_id)
-            made = _clean_version(datasets, version, self._filter(row), freeze=version.id in needed)
-            if made is None:
+            if it.detail or (it.detail is not None and it.object_id not in needed):
+                continue  # an earlier round looked at it, and the newest one can be gone by now
+            made = None
+            if it.object_id in wanted:
+                version, is_needed = datasets.get_version(it.object_id), it.object_id in needed
+                made = _clean_version(datasets, version, self._filter(row), freeze=is_needed)
+            if it.object_id not in wanted:
+                said = ""
+            elif made is None:
                 said = "No row would be left, so nothing takes its place."
             elif made.state is VersionState.FROZEN:
                 said = f"“{made.dataset_name}” has its rows without these."
@@ -337,10 +342,11 @@ class RemovalWork:
                 count = passages.get(it.object_id, 0) if it.kind == TouchedKind.DOCUMENT else 0
                 if again is not None:
                     it.found, it.outcome = ITEM.dump_python(again, mode="json"), RemovalOutcome.LEFT
-                    it.detail = "The search still finds it."
+                    it.left = [*it.left, "The search still finds it."]
                 elif count:
                     it.outcome = RemovalOutcome.LEFT
-                    it.detail = f"{amount(count, 'passage')} of it can still be found in Curation."
+                    says = f"{amount(count, 'passage')} of it can still be found in Curation."
+                    it.left = [*it.left, says]
             new = [
                 it
                 for it in self.add_items(session, stored, found)
@@ -349,7 +355,7 @@ class RemovalWork:
             stored.notes = [NOTE.dump_python(it, mode="json") for it in found.notes]
             stored.searched_at = self._now()
             rest = [
-                shown(row, it)
+                quoted(shown(row, it))
                 for it in items_of(session, row.id)
                 if it.outcome == RemovalOutcome.LEFT
             ]
@@ -368,7 +374,7 @@ class RemovalWork:
             return None
         more = f" and {len(rest) - 3} more" if len(rest) > 3 else ""
         return Wait(
-            text=f"Still there: {', '.join(f'“{it}”' for it in rest[:3])}{more}.",
+            text=f"Still there: {', '.join(rest[:3])}{more}.",
             next_step="Look at the list, and try again. Or end the removal with a reason.",
             needs_somebody=True,
         )
@@ -434,8 +440,8 @@ class RemovalWork:
         for done in self._eraser.delete(wanted, why=f"Removal “{row.title}”"):
             it = by_id[done.item.id]
             outcome = RemovalOutcome.DELETED if done.is_deleted else RemovalOutcome.LEFT
-            detail = done.problem or it.detail
-            self._mark(row, it, outcome, detail, done.left, done.certificate_id)
+            left = [says for says in (done.problem, *done.left) if says]
+            self._mark(row, it, outcome, it.detail, left, done.certificate_id)
 
     def _filter(self, row: RemovalRow) -> RowFilter:
         with self._read() as session:

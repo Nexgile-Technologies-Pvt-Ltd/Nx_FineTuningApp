@@ -48,8 +48,8 @@ def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser
         stays.append(
             RemovalStay(
                 what="Names and digests",
-                why="The activity log and this report keep the names of what was deleted, and no "
-                "content.",
+                why="The activity log, the list of documents and this report keep the names of what "
+                "was deleted, and no content.",
             )
         )
     report = RemovalReport(
@@ -74,7 +74,7 @@ def _of_item(row: RemovalRow, it: RemovalItemRow) -> Iterator[RemovalStay]:
             what=item.name, why="Somebody accepted the risk.", until=_until(row, it.line_id)
         )
     elif it.outcome == RemovalOutcome.LEFT:
-        yield RemovalStay(what=item.name, why=" ".join([it.detail or "", *it.left]).strip())
+        yield RemovalStay(what=item.name, why=" ".join(it.left) or it.detail or "")
     elif it.outcome == RemovalOutcome.NOTED:
         yield RemovalStay(
             what=f"An exported copy of {item.name}",

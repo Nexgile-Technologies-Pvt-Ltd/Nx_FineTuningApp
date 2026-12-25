@@ -256,7 +256,7 @@ def test_people_can_go_on_with_a_clean_dataset(office: Office) -> None:
     questions = [row.messages[0].content for row in estate.datasets.iter_rows(clean.id)]
     assert questions == ["What does the tariff pay?", "Who gets a number?"]
     said = {it.item.name: it.detail for it in office.now().items}
-    assert said["“Claims”, version 1"] is None
+    assert not said["“Claims”, version 1"], "a newer version takes its place"
     assert said["“Claims”, version 2"] == (
         "The draft “Claims 2, without removed rows” has its rows without these. Freeze it before you "
         "train with it."
@@ -322,14 +322,16 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     now = office.tick()
     assert now.has_rest
-    assert now.about.waits_for == "Still there: “Claims”, version 1." or "Claims" in (
-        now.about.waits_for or ""
-    )
+    assert now.about.waits_for == "Still there: “Claims”, version 1."
     assert len(office.open_alerts()) == 1
     [left] = [it for it in now.items if it.outcome is RemovalOutcome.LEFT]
     assert left.item.id == claims.id
-    assert "it is used by Claims, v1" in (left.detail or "")
+    assert "it is used by Claims, v1" in left.left[0]
     assert office.later(minutes=11).about.state is S.WORKING
+    office.removals.try_again(office.id, actor=LOCAL_USER)
+    assert office.tick().has_rest
+    clean = [it for it in datasets.list_versions() if "without removed" in it.dataset_name]
+    assert len(clean) == 1, "trying again makes no second one"
     ended = office.removals.end_with_rest(office.id, reason="We wait for #11.", actor=LOCAL_USER)
     assert ended.about.state is S.DONE
     assert ended.report is not None
@@ -706,7 +708,9 @@ def test_the_new_version_is_live_before_the_old_one_goes(bench: Bench) -> None:
     now = bench.look()
     assert registry.get(LIVE_VERSION_ID).health is Health.DELETED
     assert now.about.waits_for == "Still there: “Sample guide 5.pdf”."
-    assert "10 passages of it can still be found in Curation." in [it.detail for it in now.items]
+    assert "10 passages of it can still be found in Curation." in [
+        says for it in now.items for says in it.left
+    ]
     bench.cut()
     bench.removals.try_again(bench.id, actor=LOCAL_USER)
     done = bench.look()

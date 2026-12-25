@@ -377,7 +377,7 @@ class Removals:
             row = self._need(session, removal_id, RemovalState.WORKING)
             for it in items_of(session, removal_id):
                 if it.outcome == RemovalOutcome.LEFT:
-                    it.outcome, it.detail, it.left = RemovalOutcome.OPEN, None, []
+                    it.outcome, it.left = RemovalOutcome.OPEN, []
             # A refresh that gave no new version is started again.
             row.lines = {
                 id: {**it, "refresh_id": None}
