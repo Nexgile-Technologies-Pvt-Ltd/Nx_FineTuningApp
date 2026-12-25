@@ -761,8 +761,8 @@ class Runs:
                 result,
                 done=RunRecord.done + 1,
                 made=RunRecord.made + outcome.made,
-                empty=RunRecord.empty + (item.state == "empty"),
-                failed=RunRecord.failed + (item.state == "failed"),
+                empty=RunRecord.empty + int(item.state == "empty"),
+                failed=RunRecord.failed + int(item.state == "failed"),
             )
 
 

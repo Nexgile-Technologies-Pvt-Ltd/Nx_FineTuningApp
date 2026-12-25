@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from nx_engine.contracts.catalogue import Purpose
-from nx_engine.contracts.curation import ChunkFlag
+from nx_engine.contracts.curation import ChunkFilter, ChunkFlag
 from nx_engine.contracts.datasets import (
     DatasetRow,
     RowOrigin,
@@ -52,6 +53,20 @@ def passage_of(request: GenerateRequest) -> str:
 def teacher(request: GenerateRequest) -> str:
     text = passage_of(request)
     return pairs_json((f"What does the rule say about: {text}", text), (f"Limit in {text}?", text))
+
+
+def test_a_passage_over_two_pages_names_both(world: World) -> None:
+    fill(world, TEXTS[:1])
+    (chunk,) = world.curation.list_chunks(ChunkFilter(project_id=PROJECT)).items
+    chunk = replace(chunk, position=replace(chunk.position, first_page=1, last_page=2))
+    world.curation = FakeCuration([chunk])
+    world.llm.answer = teacher
+    version = draft(world)
+    run(world, version)
+    row = rows(world, version)[0]
+    assert (row.citations[0].page, row.citations[0].last_page) == (1, 2)
+    (found,) = world.service.trails.details(version, row.row_id).steps
+    assert (found.page, found.last_page) == (1, 2)
 
 
 def draft(world: World) -> str:

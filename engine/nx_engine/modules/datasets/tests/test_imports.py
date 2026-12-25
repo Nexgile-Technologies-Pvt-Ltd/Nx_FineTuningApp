@@ -271,6 +271,20 @@ def test_bad_records_never_stop_an_import_and_each_has_a_note(world: World) -> N
     assert world.service.imports.notes(done.id, after=None, limit=10) == []
 
 
+def test_a_file_from_before_the_last_page_was_kept_can_be_read(world: World) -> None:
+    source = passage("d1", "p")
+    row = chat("One?", "Yes, one.", origin=RowOrigin.PERSON, citations=(source,))
+    (file,) = world.service.export(draft(world, row), ExportFormat.ROWS).files
+    with world.service.open_export(file.digest) as stream:
+        record = json.loads(stream.read())
+    (cited,) = record["citations"]
+    assert cited.pop("last_page") is None
+    version = draft(world)
+    done = world.read_file(version, json.dumps(record), written_by=WrittenBy.IN_FILE)
+    assert (done.added, done.skipped) == (1, 0)
+    assert next(world.service.iter_rows(version)).citations == (source,)
+
+
 def test_half_a_character_in_json_stops_nothing(world: World) -> None:
     # JSON can hold it as an escape, and a column of the database cannot.
     half = "\ud83d"

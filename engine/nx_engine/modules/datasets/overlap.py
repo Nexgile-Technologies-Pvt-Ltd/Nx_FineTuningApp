@@ -288,18 +288,20 @@ def _on_both_sides(
         .order_by(value)
         .limit(LIMIT_FOUND)
     ).all()
+    # By its name, because PostgreSQL sorts distinct rows only by what they show.
+    tested = side.label("tested")
     for part in _parts(values):
         rows = session.execute(
-            select(value, side, m.rev)
+            select(value, tested, m.rev)
             .select_from(links)
             .where(*here, value.in_(part))
             .distinct()
-            .order_by(value, side, m.rev)
+            .order_by(value, tested, m.rev)
         )
         for _, group in groupby(rows, key=itemgetter(0)):
             sides: tuple[list[int], list[int]] = ([], [])
-            for _, tested, rev in group:
-                sides[tested].append(rev)
+            for _, is_test, rev in group:
+                sides[is_test].append(rev)
             yield from product(*sides)
 
 

@@ -95,6 +95,7 @@ export const rowDetails: RowDetails = {
       document_digest: 'e'.repeat(64),
       folder: '/Sample',
       page: 4,
+      last_page: null,
       heading: null,
       state: 'missing',
       note: 'This document was deleted.',

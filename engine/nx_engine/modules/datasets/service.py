@@ -77,7 +77,7 @@ from nx_engine.contracts.registry import (
     GateSubject,
     Registry,
 )
-from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Security
+from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Identity, Security
 from nx_engine.contracts.sources import Sources
 from nx_engine.contracts.training import Training
 from nx_engine.core import artifacts, db, events, registry
@@ -822,7 +822,13 @@ class DatasetsService:
         """Remove the rows of deleted versions that no other version uses.
 
         It works in small steps. After a stop, the next start or the next deletion goes on.
+        On the team server, a row that no version uses belongs to no project, so nobody would
+        see it. That is why this looks at the whole server.
         """
+        with registry.get(Identity).whole_server():
+            self._clean_all()
+
+    def _clean_all(self) -> None:
         with self.reading() as session:
             keys = session.scalars(
                 select(VersionRecord.key).where(
@@ -1045,9 +1051,9 @@ class DatasetsService:
             session, rows, now=self.now(), import_key=import_key, written_at=written_at
         )
         store.add_members(session, version_key, rows, written)
-        self.preferences.leave_out_same(
-            session, version_key, ((rev, row) for (rev, _), row in zip(written, rows, strict=True))
-        )
+        numbered = [(rev, row) for (rev, _), row in zip(written, rows, strict=True)]
+        store.write_reasons(session, numbered)
+        self.preferences.leave_out_same(session, version_key, numbered)
         store.touch(session, version_key)
 
     def after_change(self, version_id: str) -> None:
@@ -1267,6 +1273,7 @@ class DatasetsService:
             )
             .values(rev=rev, **({} if same_text else store.FRESH))
         )
+        store.write_reasons(session, [(rev, changed)])
         if not same_text and found.left_out in BY_CHECK:
             # The new text deserves a new check.
             session.execute(

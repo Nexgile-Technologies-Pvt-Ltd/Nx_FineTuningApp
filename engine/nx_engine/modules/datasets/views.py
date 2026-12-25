@@ -370,6 +370,7 @@ class DatasetPassage(ContractModel):
     document_digest: str
     folder: str
     page: int | None
+    last_page: int | None
     heading: str | None
     state: PassageState
     note: str

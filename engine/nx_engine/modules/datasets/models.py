@@ -124,6 +124,7 @@ class PassageRow(Base):
     folder: Mapped[str]
     page: Mapped[int | None] = mapped_column(Integer)
     heading: Mapped[str | None]
+    last_page: Mapped[int | None] = mapped_column(Integer)
 
 
 class RowRecord(Base):

@@ -402,7 +402,8 @@ class _Reader:
                 purpose=RowPurpose(value.get("purpose") or RowPurpose.ANSWER),
                 synthetic=bool(value.get("synthetic")),
                 citations=tuple(
-                    Citation(**{k: c[k] for k in Citation.__slots__})
+                    # A file from before a field was there does not have it.
+                    Citation(**{k: c[k] for k in Citation.__slots__ if k in c})
                     for c in value.get("citations") or ()
                 ),
                 teacher=_model(value.get("teacher")),

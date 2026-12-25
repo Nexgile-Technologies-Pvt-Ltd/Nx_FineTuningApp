@@ -32,6 +32,7 @@ def citation_of(chunk: Chunk, document: Document | None) -> Citation:
         document_digest="" if document is None else document.digest or "",
         folder="" if document is None else document.folder,
         page=chunk.position.first_page,
+        last_page=chunk.position.last_page,
         heading=" › ".join(chunk.heading_path) or None,
     )
 

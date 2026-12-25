@@ -368,7 +368,12 @@ _MESSAGES = pa.list_(
     )
 )
 _MODEL = pa.struct([(n, _TEXT) for n in TeacherRecord.__slots__])
-_WIDE = {"position": pa.int64(), "page": pa.int32(), "synthetic": pa.bool_()}
+_WIDE = {
+    "position": pa.int64(),
+    "page": pa.int32(),
+    "last_page": pa.int32(),
+    "synthetic": pa.bool_(),
+}
 _SCHEMA = pa.schema(
     [
         ("position", pa.int64()),

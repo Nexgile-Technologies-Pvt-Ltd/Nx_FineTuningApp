@@ -33,7 +33,7 @@ import {
   useAction,
 } from './api';
 import './datasets.css';
-import { CheckLabel, ReviewLabel, roleName, wholeText } from './labels';
+import { CheckLabel, pagesOf, ReviewLabel, roleName, wholeText } from './labels';
 import { ReviewNote, RowText } from './RowPanel';
 
 const DECIDED: Record<Decision, ReviewItem['state']> = {
@@ -223,9 +223,7 @@ function Passages({ details }: { details: RowDetails }) {
             {passage.chunk_text ?? 'The text of this passage is gone.'}
           </blockquote>
           <figcaption>
-            {[passage.document_name, passage.heading, passage.page && `page ${passage.page}`]
-              .filter(Boolean)
-              .join(', ')}
+            {[passage.document_name, passage.heading, pagesOf(passage)].filter(Boolean).join(', ')}
           </figcaption>
         </figure>
       ))}

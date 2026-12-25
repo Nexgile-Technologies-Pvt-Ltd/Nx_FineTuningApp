@@ -85,6 +85,20 @@ it('shows each row with its state and its trail, also when the document is gone'
   expect(panel.getByText('Written by the model sample-teacher.')).toBeDefined();
 });
 
+it('names all pages of a passage, and opens its document there', async () => {
+  const passage = { ...rowDetails.passages[0], page: 1, last_page: 2, state: 'available' };
+  playEngine({
+    [`GET /versions/${ID}`]: [200, details],
+    [`GET /versions/${ID}/rows`]: [200, one(row)],
+    [`GET /versions/${ID}/rows/${ROW}`]: [200, { ...rowDetails, passages: [passage] }],
+  });
+  open(`/datasets/versions/${ID}`);
+  fireEvent.click(await screen.findByText('What does it pay for hail?'));
+  await screen.findByText('pages 1 to 2');
+  const link = screen.getByRole('link', { name: 'Open the document at this place' });
+  expect(link.getAttribute('href')).toBe('/sources/documents/doc?version=3&page=1');
+});
+
 it('never offers to edit a blind test case', async () => {
   const hidden = { ...row, hidden: true, messages: [] };
   playEngine({

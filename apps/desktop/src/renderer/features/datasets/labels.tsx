@@ -77,6 +77,13 @@ export const DECISION: Record<Decision, string> = {
   reject: 'Rejected',
 };
 
+/** Where a passage stands in its document. It can go over to another page. */
+export function pagesOf(passage: { page: number | null; last_page: number | null }): string | null {
+  const { page, last_page: last } = passage;
+  if (page === null) return null;
+  return last === null || last <= page ? `page ${page}` : `pages ${page} to ${last}`;
+}
+
 export function versionName(version: Pick<Version, 'dataset_name' | 'number'>): string {
   return `“${version.dataset_name}” version ${version.number}`;
 }

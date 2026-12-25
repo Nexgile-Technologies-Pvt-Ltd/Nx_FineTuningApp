@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import io
+import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from nx_engine.contracts.curation import Chunk, ChunkFilter
@@ -24,18 +27,19 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.contracts.registry import GateKind, GateOpenError, GateState
-from nx_engine.contracts.security import AuditUnavailableError
+from nx_engine.contracts.security import AuditUnavailableError, Identity
 from nx_engine.contracts.sources import DocumentState
-from nx_engine.core import artifacts
+from nx_engine.core import artifacts, registry
 from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
 from nx_engine.fakes.registry import FakeGates
+from nx_engine.fakes.security import FakeIdentity
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.documents import PassageState
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
 from nx_engine.modules.datasets.service import LeftOutReason, RowFilter
 from nx_engine.modules.datasets.tests.conftest import World
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import event, func, select, text
+from sqlalchemy.exc import DBAPIError
 
 PROJECT = "01900000-0000-7000-8000-000000000001"
 LINE = "01900000-0000-7000-8000-000000000011"
@@ -122,7 +126,7 @@ def test_the_database_refuses_to_change_a_frozen_version(world: World, statement
     version_id = draft(world, chat(citations=(cite(chunk),)))
     world.freeze(version_id)
     before = list(world.service.iter_rows(version_id))
-    with pytest.raises(IntegrityError, match="datasets:"), world.engine.begin() as connection:
+    with pytest.raises(DBAPIError, match="datasets:"), world.engine.begin() as connection:
         connection.execute(text(statement))
     assert list(world.service.iter_rows(version_id)) == before
     assert world.service.verify(version_id)
@@ -167,7 +171,9 @@ def test_a_change_behind_our_back_is_found(world: World) -> None:
     version_id = draft(world, *many(3))
     world.freeze(version_id)
     with world.engine.begin() as connection:
-        connection.execute(text("DROP TRIGGER datasets_member_update"))
+        # PostgreSQL wants the name of the table too, and SQLite does not know it.
+        where = "" if connection.dialect.name == "sqlite" else " ON datasets_member"
+        connection.execute(text(f"DROP TRIGGER datasets_member_update{where}"))
         connection.execute(text("UPDATE datasets_member SET split = 'test' WHERE position = 1"))
     assert not world.service.verify(version_id)
 
@@ -532,3 +538,59 @@ def test_a_version_waits_for_a_decision_before_it_is_trained_on(world: World) ->
         service.require_trainable(second)
     changes = world.gates.list_gates(states=(GateState.OPEN,)).items[0].request.changes
     assert (changes[0].before, changes[0].after) == ("1", "2")
+
+
+# On the team server, the database shows each person only the rows of their projects (#191).
+# `security` tests that itself, with PostgreSQL. These tests keep two promises that it needs.
+
+
+def test_the_text_that_nothing_uses_is_looked_for_in_the_whole_server(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside: list[bool] = []
+    clean = world.service._clean_all
+
+    class WholeServer(FakeIdentity):
+        opened = False
+
+        @contextmanager
+        def whole_server(self, session: Any = None) -> Iterator[None]:
+            self.opened = True
+            yield
+            self.opened = False
+
+    identity = WholeServer()
+    registry.current().provide(Identity, identity)
+
+    def note_and_clean() -> None:
+        inside.append(identity.opened)
+        clean()
+
+    monkeypatch.setattr(world.service, "_clean_all", note_and_clean)
+    version = world.service.create_draft(project_id=PROJECT, name="SAMPLE")
+    world.service.add_rows(version.id, [chat("One?", "Yes.")])
+    world.service.delete_version(version.id)
+    assert inside == [True]
+    with world.session() as session:
+        assert session.scalar(select(func.count()).select_from(RowRecord)) == 0
+
+
+def test_a_row_is_in_its_version_before_something_points_to_it(world: World) -> None:
+    written: list[str] = []
+
+    def note(_c: Any, _u: Any, statement: str, *_: Any) -> None:
+        found = re.match(r"INSERT INTO (datasets_(?:member|preference))\b", statement)
+        if found:
+            written.append(found[1])
+
+    event.listen(world.engine, "before_cursor_execute", note)
+    version = world.service.create_draft(project_id=PROJECT, name="SAMPLE")
+    pair = NewRow(
+        kind=RowKind.PREFERENCE,
+        messages=(Message(role="user", content="How much?"),),
+        chosen=(Message(role="assistant", content="Up to 5,000 euros."),),
+        rejected=(Message(role="assistant", content="Up to 9,000 euros."),),
+        origin=RowOrigin.PERSON,
+    )
+    world.service.add_rows(version.id, [pair])
+    assert written == ["datasets_member", "datasets_preference"]

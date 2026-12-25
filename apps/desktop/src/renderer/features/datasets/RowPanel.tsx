@@ -18,6 +18,7 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import { type Message, type Row, type RowDetails, useAction } from './api';
 import {
@@ -28,6 +29,7 @@ import {
   LEFT_OUT,
   MISTAKE,
   messageText,
+  pagesOf,
   ReviewLabel,
   roleName,
   SIDE,
@@ -171,6 +173,13 @@ export function ReviewNote({ review }: { review: Schemas['DatasetReviewDetails']
   );
 }
 
+/** The screen for documents, which shows the version that this row was made from. */
+function documentPath(passage: Passage): string {
+  const query = new URLSearchParams({ version: passage.document_version });
+  if (passage.page !== null) query.set('page', String(passage.page));
+  return `/sources/documents/${encodeURIComponent(passage.document_id)}?${query}`;
+}
+
 function Trail({ details }: { details: RowDetails }) {
   return (
     <Card title="Where it comes from">
@@ -211,9 +220,8 @@ function Trail({ details }: { details: RowDetails }) {
                     {
                       label: 'Passage',
                       value:
-                        [passage.heading, passage.page === null ? null : `page ${passage.page}`]
-                          .filter(Boolean)
-                          .join(', ') || passage.chunk_id,
+                        [passage.heading, pagesOf(passage)].filter(Boolean).join(', ') ||
+                        passage.chunk_id,
                     },
                     {
                       label: 'Digest of the document',
@@ -222,6 +230,11 @@ function Trail({ details }: { details: RowDetails }) {
                   ]}
                 />
                 {passage.note && <p>{passage.note}</p>}
+                {(passage.state === 'available' || passage.state === 'changed') && (
+                  <p>
+                    <Link to={documentPath(passage)}>Open the document at this place</Link>
+                  </p>
+                )}
                 {passage.chunk_text && (
                   <blockquote dir="auto" className="ds-text">
                     {passage.chunk_text}

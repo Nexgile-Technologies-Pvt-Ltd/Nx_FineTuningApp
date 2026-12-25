@@ -194,8 +194,11 @@ class Citation:
     document_version: str
     document_digest: str
     folder: str
+    # The first page of the passage.
     page: int | None = None
     heading: str | None = None
+    # A passage can go over to another page. Empty: not known, so perhaps it does.
+    last_page: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

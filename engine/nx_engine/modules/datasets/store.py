@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import astuple
 from datetime import datetime
 from itertools import batched
@@ -45,7 +45,6 @@ from nx_engine.modules.datasets.models import (
     TextKeyRecord,
     VersionRecord,
 )
-from nx_engine.modules.datasets.sources_of import models_of
 
 BATCH = 1_000
 # A row whose text nobody has looked at yet.
@@ -123,11 +122,13 @@ def write_rows(
 ) -> list[tuple[int, int]]:
     """Store the text of rows. Returns `(rev, row_key)` for each. Adds them to no version.
 
+    Pairs also need `write_reasons`, once their version has them.
+
     `written_at` says when a person wrote them, when that was not just now.
     """
     if not rows:
         return []
-    teachers = {_fingerprint(astuple(t)): t for row in rows for t in models_of(row)}
+    teachers = {_fingerprint(astuple(r.teacher)): r.teacher for r in rows if r.teacher}
     teacher_keys = _keys(session, TeacherRow, {f: _teacher_values(t) for f, t in teachers.items()})
 
     def key_of(teacher: TeacherRecord | None) -> int | None:
@@ -178,23 +179,38 @@ def write_rows(
     _write_marks(session, first, rows)
     if links:
         session.execute(insert(RowPassage), links)
-    reasons = []
-    for (rev, _), row in zip(out, rows, strict=True):
-        if row.kind is RowKind.PREFERENCE:
-            said = row.preference or Preference()
-            reasons.append(
-                {
-                    "rev": rev,
-                    "prompt_key": prompt_key(row.messages),
-                    "reason": said.reason,
-                    "mistake": said.mistake,
-                    "harmful": said.harmful,
-                    "rejected_teacher_key": key_of(said.rejected_teacher),
-                }
-            )
-    if reasons:
-        session.execute(insert(PreferenceRecord), reasons)
     return out
+
+
+def write_reasons(session: Session, written: Iterable[tuple[int, NewRow]]) -> None:
+    """Keep why the better answer of each pair is better. `written` has the `rev` of each row.
+
+    Call it when the rows are in their version. On the team server, a row that is in no version
+    belongs to no project yet, and the database refuses what points to it.
+    """
+    pairs = [(rev, row) for rev, row in written if row.kind is RowKind.PREFERENCE]
+    if not pairs:
+        return
+    models = [row.preference.rejected_teacher for _, row in pairs if row.preference is not None]
+    known = {_fingerprint(astuple(t)): t for t in models if t is not None}
+    keys = _keys(session, TeacherRow, {f: _teacher_values(t) for f, t in known.items()})
+    session.execute(
+        insert(PreferenceRecord),
+        [
+            {
+                "rev": rev,
+                "prompt_key": prompt_key(row.messages),
+                "reason": said.reason,
+                "mistake": said.mistake,
+                "harmful": said.harmful,
+                "rejected_teacher_key": None
+                if said.rejected_teacher is None
+                else keys[_fingerprint(astuple(said.rejected_teacher))],
+            }
+            for rev, row in pairs
+            for said in (row.preference or Preference(),)
+        ],
+    )
 
 
 def prompt_key(messages: Sequence[Message]) -> bytes:
