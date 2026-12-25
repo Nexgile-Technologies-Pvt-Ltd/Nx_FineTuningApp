@@ -48,7 +48,7 @@ from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
-from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Registry
+from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Gates, Registry
 from nx_engine.contracts.security import (
     LOCAL_USER,
     THE_APP,
@@ -142,6 +142,7 @@ from .rules import require_confirmed, unusual
 from .scripts import Scripts
 from .searches import Searches
 from .starts import StartAdapter, bring, check_start, check_teacher, find, finished_adapters
+from .teachers import may_score
 from .tools import ToolSets
 
 log = logging.getLogger(__name__)
@@ -339,7 +340,8 @@ class TrainingService:
 
     def check(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> list[TrainingError]:
         """Everything that `launch` would refuse now, besides the dataset (#14, dev12). Nothing
-        is started, held or noted: the licence is asked with `only_look`."""
+        is started, held or noted: the licence is asked with `only_look`, and nobody is asked for
+        the decision about a teacher. `launch` does that, with GateOpenError."""
         problems: list[TrainingError] = []
 
         def ask(step: Callable[[], object]) -> bool:
@@ -670,6 +672,7 @@ class TrainingService:
         # A team server whose licence has ended starts no new training (NFR-2). Runs that are
         # under way, and paused ones, go on.
         licence.need()
+        self._teachers_may_score(spec, project_id, line_id)
         run_id = new_id()
         of_search = trial(run_id) if trial else None
         self._started_here.add(run_id)
@@ -756,7 +759,7 @@ class TrainingService:
         row = self.row(run_id)
         spec = load_run_file(row.run_file)
         try:
-            self._check_licence(row, spec)
+            self._check_models(row, spec)
             if spec.script is not None:
                 self.scripts.require_runnable(spec, row.project_id)
             self.graders_passed(spec, row.project_id, row.line_id)
@@ -808,7 +811,7 @@ class TrainingService:
                 return  # Without an end, the next engine goes on with it.
             # Hours have gone by, so everything is asked again.
             self.check_line(row.project_id, row.line_id)
-            self._check_licence(row, spec)
+            self._check_models(row, spec)
             self._hand_over(row, spec, self._files_of(row, spec))
         except Exception as error:
             self._could_not_start(row.id, error)
@@ -939,7 +942,22 @@ class TrainingService:
         """How far the download of its base model is. None when it waits for none."""
         return self._downloads.view(run_id)
 
-    def _check_licence(self, row: RunRow, spec: RunSpec) -> None:
+    def _teachers_may_score(self, spec: RunSpec, project_id: str, line_id: str) -> None:
+        """Raises GateOpenError until a person has decided, in a project that wants it (REG-4)."""
+        for teacher in spec.teachers:  # Nobody is asked about one that its terms rule out.
+            self._may_use(teacher, Purpose.TEACHER, project_id, line_id)
+        question = may_score(
+            spec,
+            project_id=project_id,
+            line_id=line_id,
+            catalogue=self._catalogue,
+            versions=registry.get(Registry),
+        )
+        if question is not None:
+            registry.get(Gates).require(question)
+
+    def _check_models(self, row: RunRow, spec: RunSpec) -> None:
+        """Before each start, also after a pause or a download: a licence and a decision can end."""
         for model, purpose in _models_of(spec):
             decision = self._catalogue.licence_check(
                 model.id,
@@ -954,6 +972,7 @@ class TrainingService:
                     code=f"catalogue.{decision.code.value}",
                     next_step=decision.next_step,
                 )
+        self._teachers_may_score(spec, row.project_id, row.line_id)
 
     def _files_of(self, row: RunRow, spec: RunSpec) -> list[LocalModel]:
         """The files of the base model and then of each teacher on this computer, when they are
@@ -1303,7 +1322,7 @@ class TrainingService:
                 "This run never began, so there is nothing to go on from.",
                 next_step="Start it again from its run file.",
             ) from None
-        self._check_licence(row, run.spec)
+        self._check_models(row, run.spec)
         self._files_of(row, run.spec)
         for number, stage in enumerate(run.spec.stages):
             check_dataset(stage, number, self._datasets)

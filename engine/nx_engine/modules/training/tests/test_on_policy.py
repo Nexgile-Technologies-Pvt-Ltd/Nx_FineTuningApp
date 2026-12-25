@@ -11,6 +11,7 @@ import pytest
 
 from nx_engine.contracts.catalogue import LocalModel, ModelNotOnThisComputerError
 from nx_engine.contracts.compute import OperatingSystem
+from nx_engine.contracts.registry import GateKind, Gates
 from nx_engine.contracts.training import (
     BaseModelRef,
     Method,
@@ -24,9 +25,10 @@ from nx_engine.contracts.training import (
     dump_run_file,
     load_run_file,
 )
-from nx_engine.core import host
+from nx_engine.core import host, registry
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_TEACHER_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.fakes.registry import FakeGates
 
 from ..apple import ON_POLICY
 from ..service import service
@@ -77,6 +79,47 @@ def test_a_teacher_whose_terms_forbid_it_does_not_start(lab: Lab, choices: Make)
     assert caught.value.code.startswith("catalogue.")
     assert lab.compute.runs == {}
     assert training.check(with_teacher(lab, choices), **LINE) == []
+
+
+def test_a_person_decides_before_a_teacher_scores(lab: Lab, choices: Make) -> None:
+    """Its scores say what the model learns, so a project can want a decision first (REG-4)."""
+    gates, spec = FakeGates(on=True), with_teacher(lab, choices)
+    registry.current().provide(Gates, gates)
+    assert service().check(spec, **LINE) == []
+    assert gates.gates == {}, "a look asks nobody"
+
+    body = LINE | {"run_file": dump_run_file(spec)}
+    assert lab.post("/runs/from-file", body, status=409)["code"] == "registry.gate_open"
+    assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == [], "it did not begin"
+    [gate] = gates.list_gates(project_id=CLAIMS_PROJECT_ID).items
+    [subject] = gate.request.subjects
+    wanted = commit_of(lab, OPEN_TEACHER_ID)
+    assert (gate.request.kind, subject.id, subject.version) == (
+        GateKind.TEACHER,
+        wanted.id,
+        wanted.commit,
+    )
+
+    gates.approve_all()
+    run = lab.wait(lab.post("/runs/from-file", body, status=201)["id"])
+    assert run["state"] == "succeeded", run
+    again = lab.wait(lab.post(f"/runs/{run['id']}/repeat", status=201)["id"])
+    assert again["state"] == "succeeded", "one yes counts for the model line"
+
+    decision = gates.get_gate(gate.id).decision
+    assert decision is not None
+    gates.end_decision(decision.id, reason="Sample: another teacher is better.")
+    refused = lab.post(f"/runs/{run['id']}/repeat", status=409)
+    assert refused["code"] == "registry.gate_open"
+    assert len(lab.get("/runs", line_id=CLAIMS_LINE_ID)) == 2
+
+
+def test_a_run_without_a_teacher_asks_nobody(lab: Lab, choices: Make) -> None:
+    gates = FakeGates(on=True)
+    registry.current().provide(Gates, gates)
+    spec = load_run_file(lab.post("/plan", choices(TINY_ID))["candidates"][0]["run_file"])
+    service().launch(spec, **LINE)
+    assert gates.gates == {}
 
 
 def test_the_run_waits_for_a_teacher_that_is_not_here(
