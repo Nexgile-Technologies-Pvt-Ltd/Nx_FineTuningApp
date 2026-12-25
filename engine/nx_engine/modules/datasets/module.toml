@@ -1,7 +1,5 @@
 title = "Datasets"
 owner = "dev24"
-# Set to true when the module works. Until then it adds no route, no table and no menu entry.
-# `uv run nx dev --enable datasets` starts it on your computer only.
-enabled = false
+enabled = true
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry"]
+depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry", "evaluation"]
