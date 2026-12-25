@@ -12,7 +12,12 @@ from pydantic import ValidationError
 
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.sources import SourcesError
-from nx_engine.modules.sources.connectors import azure_blob, google_storage, sharepoint
+from nx_engine.modules.sources.connectors import (
+    azure_blob,
+    google_drive,
+    google_storage,
+    sharepoint,
+)
 from nx_engine.modules.sources.connectors.aws import AwsSignIn, endpoint, sign_in_hosts
 from nx_engine.modules.sources.connectors.azure_blob import AzureBlobConnector
 from nx_engine.modules.sources.connectors.base import Access, Connector
@@ -24,6 +29,7 @@ from nx_engine.modules.sources.connectors.google import (
     ask_with_sign_in,
     service_account,
 )
+from nx_engine.modules.sources.connectors.google_drive import GoogleDriveConnector
 from nx_engine.modules.sources.connectors.google_storage import GoogleStorageConnector
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
 from nx_engine.modules.sources.connectors.microsoft import (
@@ -38,6 +44,7 @@ from nx_engine.modules.sources.connectors.web import BearerAuth
 from nx_engine.modules.sources.settings import (
     AzureBlobSettings,
     AzureSignIn,
+    GoogleDriveSettings,
     GoogleSignInWith,
     GoogleStorageSettings,
     LocalFolderSettings,
@@ -222,11 +229,13 @@ def _azure_addresses(settings: AzureBlobSettings) -> tuple[Address, ...]:
     return tuple(Address(host, _HTTPS) for host in hosts)
 
 
-def _google_app(settings: GoogleStorageSettings) -> GoogleApp | None:
+def _google_app(
+    settings: GoogleDriveSettings | GoogleStorageSettings, scopes: tuple[str, ...]
+) -> GoogleApp | None:
     if settings.sign_in is not GoogleSignInWith.USER:
         return None
     assert settings.client_id is not None
-    return GoogleApp(settings.client_id, google_storage.SCOPES)
+    return GoogleApp(settings.client_id, scopes)
 
 
 def _google_tokens(access: Access, app: GoogleApp | None, scopes: tuple[str, ...]) -> GoogleTokens:
@@ -243,8 +252,35 @@ def _google_tokens(access: Access, app: GoogleApp | None, scopes: tuple[str, ...
     return GoogleTokens(security, scopes, question)
 
 
+def _drive_app(settings: GoogleDriveSettings) -> GoogleApp | None:
+    return _google_app(settings, google_drive.SCOPES)
+
+
+def _open_google_drive(settings: GoogleDriveSettings, access: Access) -> Connector:
+    app = _drive_app(settings)
+    reader: str | None = None
+    if app is None:
+        key = secret_name(access.source_id, KEY_FILE)
+        reader = service_account(access.security, key).email
+    return GoogleDriveConnector(
+        access,
+        _google_tokens(access, app, google_drive.SCOPES),
+        drive=settings.drive,
+        folder=settings.folder,
+        reader=reader,
+    )
+
+
+def _google_drive_addresses(_: GoogleDriveSettings) -> tuple[Address, ...]:
+    return (Address(google_drive.HOST, _HTTPS), Address(TOKEN_HOST, _HTTPS))
+
+
+def _storage_app(settings: GoogleStorageSettings) -> GoogleApp | None:
+    return _google_app(settings, google_storage.SCOPES)
+
+
 def _open_google_storage(settings: GoogleStorageSettings, access: Access) -> Connector:
-    app = _google_app(settings)
+    app = _storage_app(settings)
 
     def project() -> str | None:
         if settings.project or app is not None:
@@ -297,6 +333,16 @@ KINDS: Mapping[str, SourceKind] = {
         browser_app=_azure_app,
         is_local=False,
     ),
+    GoogleDriveConnector.kind: SourceKind(
+        "Google Drive",
+        GoogleDriveSettings,
+        (KEY_FILE, CLIENT_SECRET),
+        _open_google_drive,
+        _google_drive_addresses,
+        hidden_secrets=(SIGN_IN,),
+        browser_app=_drive_app,
+        is_local=False,
+    ),
     GoogleStorageConnector.kind: SourceKind(
         "Google Cloud Storage",
         GoogleStorageSettings,
@@ -304,7 +350,7 @@ KINDS: Mapping[str, SourceKind] = {
         _open_google_storage,
         _google_storage_addresses,
         hidden_secrets=(SIGN_IN,),
-        browser_app=_google_app,
+        browser_app=_storage_app,
         is_local=False,
     ),
 }

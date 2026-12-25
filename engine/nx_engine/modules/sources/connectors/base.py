@@ -117,6 +117,7 @@ class Access:
 
 
 class PlaceKind(StrEnum):
+    DRIVE = "drive"
     SITE = "site"
     LIBRARY = "library"
     FOLDER = "folder"

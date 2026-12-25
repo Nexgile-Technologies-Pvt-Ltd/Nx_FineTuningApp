@@ -59,6 +59,8 @@ class GoogleLogin:
 
     good_tokens: set[str] = field(default_factory=set)
     asked: list[dict[str, str]] = field(default_factory=list)
+    granted: list[str] = field(default_factory=list)
+    """The scopes, for each token."""
     error: tuple[str, str] | None = None
     challenge: str = ""
     """What the browser brought along."""
@@ -91,6 +93,7 @@ class GoogleLogin:
                 raise AssertionError(other)
         token = f"made-up-token-{len(self.asked)}"
         self.good_tokens.add(token)
+        self.granted.append(scope)
         return httpx.Response(
             200, json={"access_token": token, "expires_in": 3599, "scope": scope, **more}
         )

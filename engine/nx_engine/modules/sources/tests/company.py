@@ -66,6 +66,11 @@ class Company:
         assert path in found, sorted(found)
         return found[path]
 
+    def skipped(self, sync: SyncRow) -> dict[str, str]:
+        """Why, by the path of each file that the report names as skipped."""
+        entries = self.world.service.list_sync_entries(sync.id, kind="skipped", limit=200).items
+        return {entry.path: str(entry.message) for entry in entries}
+
 
 def note_waits(company: Company, monkeypatch: pytest.MonkeyPatch) -> None:
     """Nobody waits in a test. The seconds go to ``company.waits``."""

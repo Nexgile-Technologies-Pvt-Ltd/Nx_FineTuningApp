@@ -14,6 +14,7 @@ _COMPANY = r"^[A-Za-z0-9][A-Za-z0-9.-]{1,252}$"
 """The tenant ID, or a domain of the company."""
 _CLIENT_ID = r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
 _GOOGLE_CLIENT = r"^[\w-]+\.apps\.googleusercontent\.com$"
+_GOOGLE_ID = r"^[\w-]{0,200}$"
 _AZURE_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
 _AZURE_BLOB = ".blob.core.windows.net"
 
@@ -216,6 +217,14 @@ class _GoogleSettings(Settings):
     def missing(self) -> tuple[str, ...]:
         by_user = self.sign_in is GoogleSignInWith.USER
         return ("client_id",) if by_user and not self.client_id else ()
+
+
+class GoogleDriveSettings(_GoogleSettings):
+    drive: str = Field(default="", pattern=_GOOGLE_ID)
+    """The ID of a shared drive. Empty for My Drive, and for a folder that somebody shared."""
+    folder: str = Field(default="", pattern=_GOOGLE_ID)
+    """The ID of a folder, or “root” for all of My Drive."""
+    place: str = Field(default="", max_length=2000)
 
 
 class GoogleStorageSettings(_GoogleSettings):

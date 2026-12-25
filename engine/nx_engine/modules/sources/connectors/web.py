@@ -20,7 +20,14 @@ from typing import Any, Protocol
 import httpx
 
 from nx_engine.contracts.security import EgressPurpose, EgressRefusedError
-from nx_engine.modules.sources.connectors.base import Access, ConnectionProblemError
+from nx_engine.modules.sources import problems
+from nx_engine.modules.sources.connectors.base import (
+    Access,
+    ConnectionProblemError,
+    ItemChangedError,
+    ItemProblemError,
+    SourceItem,
+)
 
 #: Together, so long may a service ask to wait for one answer (proposed).
 MAX_WAIT_SECONDS = 1800.0
@@ -233,6 +240,23 @@ class Body:
             return whole
         self._left = whole[size:]
         return whole[:size]
+
+
+class Breaks:
+    """Remembers the files whose download broke off. Each gets one more try."""
+
+    def __init__(self) -> None:
+        self._seen: set[str] = set()
+
+    @contextmanager
+    def explained(self, item: SourceItem) -> Iterator[None]:
+        try:
+            yield
+        except httpx.TransportError as error:
+            if item.id in self._seen:
+                raise ItemProblemError(problems.interrupted()) from error
+            self._seen.add(item.id)
+            raise ItemChangedError(item.path) from error
 
 
 def refused(error: EgressRefusedError) -> ConnectionProblemError:

@@ -32,7 +32,7 @@ from nx_engine.modules.sources.connectors.base import (
     Scan,
     SourceItem,
 )
-from nx_engine.modules.sources.connectors.web import Body, Web
+from nx_engine.modules.sources.connectors.web import Body, Breaks, Web
 from nx_engine.modules.sources.problems import Problem, ProblemCode, no_permission
 
 #: Hadoop and older tools mark a folder with an empty file of this name.
@@ -82,7 +82,7 @@ class ObjectStore(ABC):
         self._web = web
         self._place = place
         self._prefix = prefix
-        self._cut_off: set[str] = set()
+        self._breaks = Breaks()
 
     # What each store does in its own way
 
@@ -172,19 +172,16 @@ class ObjectStore(ABC):
         address, headers = (
             self._only(key, item.version) if item.version else (self._address(key), {})
         )
-        try:
-            with self._web.stream(address, headers=headers) as response:
-                if response.status_code == httpx.codes.PRECONDITION_FAILED:
-                    raise ItemChangedError(item.path)
-                if response.is_error or response.is_redirect:
-                    response.read()
-                    raise ItemProblemError(self._problem_of(response, key))
-                yield Body(response, as_stored=True)
-        except httpx.TransportError as error:
-            if item.id in self._cut_off:
-                raise ItemProblemError(problems.interrupted()) from error
-            self._cut_off.add(item.id)
-            raise ItemChangedError(item.path) from error
+        with (
+            self._breaks.explained(item),
+            self._web.stream(address, headers=headers) as response,
+        ):
+            if response.status_code == httpx.codes.PRECONDITION_FAILED:
+                raise ItemChangedError(item.path)
+            if response.is_error or response.is_redirect:
+                response.read()
+                raise ItemProblemError(self._problem_of(response, key))
+            yield Body(response, as_stored=True)
 
     def list_places(self, inside: str | None, search: str = "") -> Sequence[Place]:
         """Buckets or containers, and then what looks like folders in them."""

@@ -36,7 +36,7 @@ from nx_engine.modules.sources.connectors.microsoft import (
     GUIDE,
     Tokens,
 )
-from nx_engine.modules.sources.connectors.web import BearerAuth, Body, Web, read_json
+from nx_engine.modules.sources.connectors.web import BearerAuth, Body, Breaks, Web, read_json
 from nx_engine.modules.sources.problems import Problem
 
 GRAPH = f"https://{GRAPH_HOST}/v1.0"
@@ -98,7 +98,7 @@ class SharePointConnector:
         self._looked_at: dict[str, str | None] = {}
         """Files that were asked for by themselves. The value is the older version to read,
         because the newest one is only a draft."""
-        self._cut_off: set[str] = set()
+        self._breaks = Breaks()
 
     def check(self) -> None:
         self._get(f"{self._library_url()}/{self._start()}", {"$select": "id,name,folder"})
@@ -134,17 +134,12 @@ class SharePointConnector:
             raise ItemChangedError(item.path)
         older = self._looked_at.get(item.id)
         version = f"/versions/{quote(older, safe='')}" if older else ""
-        try:
-            with self._web.stream(f"{self._item_url(item.id)}{version}/content") as response:
-                if response.is_error:
-                    response.read()
-                    raise ItemProblemError(_problem_of(response))
-                yield Body(response)
-        except httpx.TransportError as error:
-            if item.id in self._cut_off:
-                raise ItemProblemError(problems.interrupted()) from error
-            self._cut_off.add(item.id)
-            raise ItemChangedError(item.path) from error
+        address = f"{self._item_url(item.id)}{version}/content"
+        with self._breaks.explained(item), self._web.stream(address) as response:
+            if response.is_error:
+                response.read()
+                raise ItemProblemError(_problem_of(response))
+            yield Body(response)
 
     def list_places(self, inside: str | None, search: str = "") -> Sequence[Place]:
         """Sites, then the libraries of a site, then folders."""

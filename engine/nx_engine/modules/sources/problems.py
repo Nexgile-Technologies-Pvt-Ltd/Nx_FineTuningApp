@@ -149,6 +149,22 @@ def link_outside() -> Problem:
     )
 
 
+def link_inside(name: str) -> Problem:
+    return Problem(
+        ProblemCode.LINK,
+        f"“{name}” is a link to something that is also in this source. It is read there, once.",
+        "Nothing to do.",
+    )
+
+
+def link_not_open(ask_for: str) -> Problem:
+    return Problem(
+        ProblemCode.NO_PERMISSION,
+        "This is a link to a file that does not exist any more, or that the app may not see.",
+        f"Ask the owner of that file for {ask_for}, or remove the link. The next sync tries again.",
+    )
+
+
 def link_broken() -> Problem:
     return Problem(
         ProblemCode.LINK,
