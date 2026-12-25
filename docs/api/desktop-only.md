@@ -1,0 +1,24 @@
+# What the API does not offer
+
+Everything that changes your data has a route in the API. The window of the app can do a few more things. They belong to the window, so a script does not need them. A test compares this list with the app.
+
+| Part of the window | What it does | In a script |
+| --- | --- | --- |
+| `api.request` | Carries a call from a screen to the engine | Send the call yourself |
+| `api.cancel` | Gives up a call that is under way | Close the connection |
+| `api.upload` | Sends a chosen file to a route | Send the file as the body of the request |
+| `api.download` | Saves an answer to a chosen file | Write the answer to a file |
+| `events.subscribe` | Listens to the events of the engine | `GET /api/v1/core/events` |
+| `files.choose` | Opens the window that asks for a file or a folder | Name the file yourself |
+| `files.chooseSave` | Opens the window that asks where to save | Name the file yourself |
+| `files.fromDrop` | Takes files that you drop on the window | Name the files yourself |
+| `files.release` | Forgets a chosen file | Not needed |
+| `files.write` | Saves a picture of a chart | Not possible. The numbers of a chart come from its route |
+| `notifications.show` | Shows a message of the operating system | Use a tool of your system |
+| `app.info` | Name, version and colours of the app | `GET /api/v1/core/health` has the version |
+| `app.openLink` | Opens an address in your browser, after a question | Not needed |
+| `app.setTheme` | Light or dark colours | Not needed |
+| `app.onCommand` | Hears what you choose in the menu | Not needed |
+| `engine.state` | Says whether the engine runs | `GET /api/v1/core/health` |
+| `engine.onState` | Hears when the engine starts or stops | `GET /api/v1/core/health` |
+| `engine.retry` | Starts the engine again after an error | Start the app again |
