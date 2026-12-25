@@ -1,4 +1,5 @@
-"""What `curation` keeps for a project, what it leaves out, and how all of it is deleted."""
+"""What `curation` keeps for a project, how far it is, what it leaves out, and how all of it is
+deleted."""
 
 from __future__ import annotations
 
@@ -13,9 +14,11 @@ from nx_engine.contracts.projects import (
     LineBlocker,
     LineHolding,
     LostItem,
+    Projects,
     RowScope,
     RowStep,
     Stage,
+    StageStatus,
     StepLoss,
 )
 from nx_engine.contracts.security import THE_APP, Security
@@ -24,6 +27,7 @@ from nx_engine.core.types import PageRequest
 
 from .by_hand.replay import ChunkEditState
 from .chunks import WAITING_TITLES, Chunks, Today, Waiting
+from .concept_map import EntryState
 from .models import (
     Base,
     CategoryRow,
@@ -32,11 +36,13 @@ from .models import (
     CutRow,
     DatasetChunkRow,
     DatasetUseRow,
+    MapEntryRow,
     RemovalRow,
     SampleRow,
     VersionDecisionRow,
 )
 from .screening import stand_in_key_name
+from .stage import stage_status
 
 DOCUMENTS, PASSAGES = "documents", "passages"
 NOT_CUT = "not_cut"
@@ -47,9 +53,27 @@ class CurationOfAProject:
     """What `projects` asks each module that keeps data for a project."""
 
     module = "curation"
+    stages = (Stage.CURATE,)
 
     def __init__(self, chunks: Chunks) -> None:
         self._chunks = chunks
+
+    # ---- A model line ------------------------------------------------------------------
+
+    # Curation works for the whole project, so it says the same to each line, and keeps nothing for one.
+
+    def stage_status(self, line_id: str, stage: Stage) -> StageStatus:
+        project_id = registry.get(Projects).get_line(line_id).project_id
+        return stage_status(self._chunks, project_id, active_jobs(project_id))
+
+    def blockers(self, line_id: str, action: LineAction) -> Sequence[LineBlocker]:
+        return []
+
+    def holdings(self, line_id: str) -> Sequence[LineHolding]:
+        return []
+
+    def delete_line(self, line_id: str) -> None:
+        pass
 
     # ---- Archive and delete ------------------------------------------------------------
 
@@ -74,6 +98,9 @@ class CurationOfAProject:
                 ChunkEditRow.state != ChunkEditState.UNDONE
             ),
             "marked samples": _count(SampleRow, project_id),
+            "entries of the concept map": _count(MapEntryRow, project_id).where(
+                MapEntryRow.state != EntryState.REJECTED
+            ),
         }
         with db.read_session() as session:
             found = {kind: session.scalar(query) or 0 for kind, query in queries.items()}

@@ -190,6 +190,21 @@ class Classification:
             )
         return choices
 
+    def check_model(self, project_id: str, model_id: str) -> None:
+        """Refuse a model that would send documents away, or that the licence gate forbids here."""
+        choice = next((c for c in self.models(project_id) if c.model.id == model_id), None)
+        if choice is None:
+            raise InvalidError(
+                "This model cannot sort documents on this computer.",
+                next_step="Choose an open chat model from the catalogue. Hosted models are "
+                "left out, because your documents would leave this computer.",
+                code="curation.model_not_local",
+            )
+        if not choice.allowed:
+            raise RefusedError(
+                choice.reason, next_step=choice.next_step, code="curation.model_refused"
+            )
+
     def save_settings(self, project_id: str, new: ClassifySettings) -> ClassifySettings:
         if not 0 <= new.limit <= 1:
             raise InvalidError(
@@ -198,18 +213,7 @@ class Classification:
                 code="curation.limit_not_valid",
             )
         if new.model_id is not None:
-            choice = next((c for c in self.models(project_id) if c.model.id == new.model_id), None)
-            if choice is None:
-                raise InvalidError(
-                    "This model cannot sort documents on this computer.",
-                    next_step="Choose an open chat model from the catalogue. Hosted models are "
-                    "left out, because your documents would leave this computer.",
-                    code="curation.model_not_local",
-                )
-            if not choice.allowed:
-                raise RefusedError(
-                    choice.reason, next_step=choice.next_step, code="curation.model_refused"
-                )
+            self.check_model(project_id, new.model_id)
         with db.session() as session:
             settings.save(
                 session,

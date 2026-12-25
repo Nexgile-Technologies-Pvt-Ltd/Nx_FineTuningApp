@@ -85,3 +85,13 @@ def test_a_test_can_make_a_chunk_stale() -> None:
     curation = FakeCuration([chunk])
     curation.make_stale(chunk.id, StaleReason.CATEGORY_CHANGED)
     assert curation.get_stale_chunks([chunk.id]) == {chunk.id: (StaleReason.CATEGORY_CHANGED,)}
+
+
+def test_the_sample_map_has_a_passage_for_every_term() -> None:
+    curation = FakeCuration()
+    found = curation.get_concept_map(SAMPLE_PROJECT_ID)
+    assert len(found.terms) > 2 and found.links
+    for term in found.terms:
+        texts = [curation.get_chunk(chunk_id).text.casefold() for chunk_id in term.chunk_ids]
+        assert texts and all(term.label in text for text in texts)
+    assert FakeCuration([]).get_concept_map(SAMPLE_PROJECT_ID).terms == ()

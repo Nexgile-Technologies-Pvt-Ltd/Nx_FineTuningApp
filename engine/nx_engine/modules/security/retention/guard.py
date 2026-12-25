@@ -65,6 +65,8 @@ WORKING: Final[Mapping[str, str]] = {
     "curation_duplicate_pairs": _AGAIN,
     "curation_fingerprints": _AGAIN,
     "curation_folder_rules": _SETTING,
+    "curation_map_entries": "Terms and links that a person corrects or a new draft replaces. The documents stay.",
+    "curation_map_passages": _AGAIN,
     "curation_template_parts": _AGAIN,
     "curation_template_uses": _AGAIN,
     "curation_vectors": _AGAIN,

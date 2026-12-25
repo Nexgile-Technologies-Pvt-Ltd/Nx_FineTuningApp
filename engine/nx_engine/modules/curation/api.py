@@ -10,6 +10,7 @@ from . import (
     api_categories,
     api_chunks,
     api_duplicates,
+    api_map,
     api_one_chunk,
     api_privacy,
     api_versions,
@@ -23,6 +24,7 @@ router.include_router(api_duplicates.router, prefix="/duplicates")
 router.include_router(api_versions.router, prefix="/versions")
 router.include_router(api_chunks.router, prefix="/chunks")
 router.include_router(api_one_chunk.router, prefix="/chunks")
+router.include_router(api_map.router, prefix="/map")
 
 
 @router.get("/runs/{run_id}")

@@ -12,11 +12,9 @@ import {
   formatNumber,
   Load,
   Notice,
-  type Problem,
   SidePanel,
   StatusLabel,
   TextAreaField,
-  toProblem,
   useCursorRows,
   useForm,
   useRequest,
@@ -26,6 +24,7 @@ import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
 import { asPage } from '../requests';
 import { Segments } from '../Segments';
+import { useOne } from '../useOne';
 import { OneChunk, TYPED } from './OneChunk';
 import { type Chunk, headingText, pagesText, rowPath } from './words';
 
@@ -68,26 +67,6 @@ function undoing(projectId: string, edit: Edit) {
       body: { project_id: projectId },
     }),
   );
-}
-
-/** One thing at a time, with what went wrong. */
-function useOne(onChanged: () => void) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<Problem | null>(null);
-  async function run(key: string, work: () => Promise<unknown>, words: string) {
-    setBusy(key);
-    setProblem(null);
-    try {
-      await work();
-      announce(words);
-      onChanged();
-    } catch (error) {
-      setProblem(toProblem(error));
-    } finally {
-      setBusy(null);
-    }
-  }
-  return { busy, problem, run };
 }
 
 function Made({ projectId, onChanged }: CardProps) {

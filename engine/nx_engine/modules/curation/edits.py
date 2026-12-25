@@ -33,6 +33,7 @@ from .chunking.sentences import split_sentences
 from .chunking.tokens import estimate_tokens
 from .chunks import Chunks, chunk_of
 from .copies.difference import Segment, changes
+from .map_look import MapLook
 from .models import ChunkEditRow, ChunkRow, ChunkSetRow, CutRow
 from .privacy.types import TITLES
 from .screening import Screening
@@ -82,9 +83,10 @@ class Beside:
 
 
 class ChunkEdits:
-    def __init__(self, screening: Screening, chunks: Chunks) -> None:
+    def __init__(self, screening: Screening, chunks: Chunks, concepts: MapLook) -> None:
         self._screening = screening
         self._chunks = chunks
+        self._concepts = concepts
 
     # ---- Change and take back ------------------------------------------------------------
 
@@ -147,6 +149,7 @@ class ChunkEdits:
                 if _applied(session, edit.document_id) != fitted - {edit.id}:
                     raise LaterChangeError
             _log(session, "curation.chunk_change_undone", edit)
+        self._concepts.settle(project_id, edit.document_id)
         return edit.document_id
 
     def use_here(
@@ -334,7 +337,9 @@ class ChunkEdits:
             for edit in edits:
                 _log(session, "curation.chunks_changed", edit)
             mine = {edit.id for edit in edits}
-            return [chunk_of(row, cut) for row in _in_use(session, cut.id) if row.edit_id in mine]
+            made = [chunk_of(row, cut) for row in _in_use(session, cut.id) if row.edit_id in mine]
+        self._concepts.settle(project_id, cut.document_id)
+        return made
 
     def _replay(self, session: Session, cut: CutRow, tools: Tools) -> CutRow:
         """Also keeps the sizes of the set right."""

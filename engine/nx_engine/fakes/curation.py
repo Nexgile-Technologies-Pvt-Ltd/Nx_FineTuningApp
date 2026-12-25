@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -24,18 +25,28 @@ from nx_engine.contracts.curation import (
     ChunkKind,
     ChunkNotFoundError,
     ChunkPage,
+    CleanTexts,
+    ConceptLink,
+    ConceptLinkKind,
+    ConceptMap,
+    ConceptTerm,
+    CurationWork,
     DatasetUse,
     InvalidFilterError,
     SourcePosition,
     StaleReason,
+    WorkNotFoundError,
 )
+from nx_engine.core.jobs import JobState
 
 #: The project and the chunk sets of the built-in sample.
 SAMPLE_PROJECT_ID = "sample-project"
 SAMPLE_CHUNK_SET_ID = "sample-chunk-set-2"
 SAMPLE_OLD_CHUNK_SET_ID = "sample-chunk-set-1"
+SAMPLE_WORK_ID = "sample-work"
 
 _SEPARATOR = "\n\n"
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +219,33 @@ def sample_chunks() -> tuple[Chunk, ...]:
     return tuple(chunks)
 
 
+def sample_concept_map(chunks: Iterable[Chunk]) -> ConceptMap:
+    """A small map for the first project of these chunks. Made up, like the chunks."""
+    chunks = tuple(chunks)
+    if not chunks:
+        return ConceptMap("")
+
+    def chunk_ids(word: str) -> tuple[str, ...]:
+        return tuple(it.id for it in chunks if word in it.text.casefold())[:3]
+
+    claim, damage, receipt, form = (
+        _digest("term", name) for name in ("claim", "water damage claim", "receipt", "travel form")
+    )
+    return ConceptMap(
+        project_id=chunks[0].project_id,
+        terms=(
+            ConceptTerm(claim, "claim", (), "A request to be paid.", None, chunk_ids("claim")),
+            ConceptTerm(damage, "water damage claim", chunk_ids=chunk_ids("water damage claim")),
+            ConceptTerm(receipt, "receipt", ("proof of payment",), chunk_ids=chunk_ids("receipt")),
+            ConceptTerm(form, "travel form", chunk_ids=chunk_ids("travel form")),
+        ),
+        links=(
+            ConceptLink(damage, ConceptLinkKind.IS_A, claim),
+            ConceptLink(receipt, ConceptLinkKind.RELATED, form),
+        ),
+    )
+
+
 class FakeCuration:
     """Serves chunks from memory, with the same filters and paging as the module."""
 
@@ -220,6 +258,9 @@ class FakeCuration:
         #: What the code under test recorded, by dataset version.
         self.uses: dict[str, DatasetUse] = {}
         self._stale: dict[str, tuple[StaleReason, ...]] = {}
+        #: The confirmed concept map of each project. A test can put its own one here.
+        sample = sample_concept_map(self._chunks)
+        self.concept_maps: dict[str, ConceptMap] = {sample.project_id: sample}
 
     def list_chunks(self, filter: ChunkFilter) -> ChunkPage:
         if not 1 <= filter.limit <= MAX_PAGE_SIZE:
@@ -242,6 +283,28 @@ class FakeCuration:
                 "List the chunks of the project and use one of their IDs.",
             ) from None
 
+    def clean_texts(self, project_id: str, texts: Sequence[str]) -> CleanTexts:
+        """The stand-in knows e-mail addresses only."""
+        cleaned = [_EMAIL.subn("[EMAIL]", text) for text in texts]
+        count = sum(found for _, found in cleaned)
+        return CleanTexts(
+            texts=tuple(text for text, _ in cleaned),
+            redactions={"email": count} if count else {},
+            hold_for=(),
+            unchecked_languages=(),
+            allows_unchecked_language=False,
+            redaction_version="sample-rules",
+        )
+
+    def bring_up_to_date(self, project_id: str) -> str:
+        """The sample documents never change, so nothing is left to do."""
+        return f"{SAMPLE_WORK_ID}-{project_id}"
+
+    def work(self, work_id: str) -> CurationWork:
+        if not work_id.startswith(SAMPLE_WORK_ID):
+            raise WorkNotFoundError("This run is not known.", "Start it again.")
+        return CurationWork(JobState.SUCCEEDED, done=0, total=0)
+
     def get_duplicate_clusters(self, document_ids: Sequence[str]) -> Mapping[str, str]:
         wanted = set(document_ids)
         return {
@@ -259,6 +322,9 @@ class FakeCuration:
         for chunk_id in use.chunk_ids:
             self.get_chunk(chunk_id)
         self.uses[use.dataset_version_id] = use
+
+    def get_concept_map(self, project_id: str) -> ConceptMap:
+        return self.concept_maps.get(project_id, ConceptMap(project_id))
 
     def make_stale(self, chunk_id: str, *reasons: StaleReason) -> None:
         """For tests: let ``get_stale_chunks`` report this chunk. Not in the contract."""

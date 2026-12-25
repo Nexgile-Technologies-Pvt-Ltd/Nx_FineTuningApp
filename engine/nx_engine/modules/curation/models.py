@@ -601,7 +601,7 @@ class VersionDecisionRow(Base):
 
 
 class DeletedOriginalRow(Base):
-    """A document whose original the user deleted. Its chunks stay in use."""
+    """A document whose original the user deleted."""
 
     __tablename__ = "curation_deleted_originals"
     __table_args__ = (sa.Index(None, "project_id"),)
@@ -609,6 +609,8 @@ class DeletedOriginalRow(Base):
     document_id: Mapped[str] = mapped_column(primary_key=True)
     project_id: Mapped[str]
     deleted_at: Mapped[datetime]
+    in_use: Mapped[bool] = mapped_column(server_default=sa.true())
+    """Its chunks stay in use. False when the file was gone at its source already, or left out."""
 
 
 class DatasetUseRow(Base):
@@ -631,3 +633,75 @@ class DatasetChunkRow(Base):
 
     dataset_version_id: Mapped[str] = mapped_column(primary_key=True)
     chunk_id: Mapped[str] = mapped_column(primary_key=True)
+
+
+class MapEntryRow(Base):
+    """A term, another name of a term, or a link between two terms (CUR-9, CUR-10)."""
+
+    __tablename__ = "curation_map_entries"
+    __table_args__ = (
+        sa.Index(None, "project_id", "state", "rank"),
+        sa.Index(None, "project_id", "folded"),
+        sa.Index(None, "project_id", "rank"),
+        sa.Index(None, "term_id"),
+        sa.Index(None, "target_id"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: `term`, `synonym` or `link`.
+    kind: Mapped[str]
+    #: The term that this name belongs to, or the one where the link begins.
+    term_id: Mapped[str | None]
+    #: Only for a link: how, and to which term.
+    link_kind: Mapped[str | None]
+    target_id: Mapped[str | None]
+    #: The name as people read it, and its words as the app compares them. Empty for a link.
+    text: Mapped[str]
+    folded: Mapped[str]
+    language: Mapped[str | None]
+    #: Only for another name: `synonym`, `label` or `hidden`.
+    role: Mapped[str | None]
+    definition: Mapped[str]
+    #: What the file of the customer calls it. It never changes.
+    identifier: Mapped[str | None]
+    #: What the file said about it last time, so that only a real change comes up again.
+    file_digest: Mapped[str | None]
+    #: `model`, `file` or `person`, and the name of the model or the file.
+    origin: Mapped[str]
+    source_name: Mapped[str]
+    #: `draft`, `confirmed` or `rejected`.
+    state: Mapped[str]
+    #: Why it went back to a draft.
+    reason: Mapped[str | None]
+    #: Only what a model found: how certain the app is, and the two numbers behind it.
+    confidence: Mapped[float | None]
+    found: Mapped[int]
+    asked: Mapped[int]
+    #: So many chunks have it. Nothing until the app has looked.
+    places: Mapped[int | None]
+    #: The order for review, the least certain first. It ends with the ID, so each one is different.
+    rank: Mapped[str]
+    made_at: Mapped[datetime]
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+
+
+class MapPassageRow(Base):
+    """Where an entry of the concept map comes from."""
+
+    __tablename__ = "curation_map_passages"
+    __table_args__ = (
+        sa.Index(None, "entry_id"),
+        sa.Index(None, "project_id", "document_id"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    entry_id: Mapped[str]
+    document_id: Mapped[str]
+    chunk_id: Mapped[str]
+    #: The sentences that say it, redacted like the chunk.
+    quote: Mapped[str]
+    #: The document does not say this any more.
+    gone: Mapped[bool]

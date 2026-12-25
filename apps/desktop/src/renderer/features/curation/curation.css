@@ -34,6 +34,15 @@
   content: ' ' attr(data-type);
 }
 
+blockquote.cur-text {
+  margin: 0;
+  padding: var(--nx-3);
+}
+
+.cur-address {
+  overflow-wrap: anywhere;
+}
+
 .cur-label {
   font-family: var(--nx-font-code);
   font-size: var(--nx-text-s);

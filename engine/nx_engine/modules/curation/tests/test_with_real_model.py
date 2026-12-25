@@ -1,4 +1,5 @@
-"""Measures with real models: the hit rate for categories, and copies with the same meaning.
+"""Measures with real models: the hit rate for categories, a draft of the concept map, and copies
+with the same meaning.
 
 It needs model servers that speak like OpenAI, so it does not run by itself:
 
@@ -26,6 +27,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.sources import PassageKind
 from nx_engine.core import db, registry
 from nx_engine.core.settings import Settings
 from nx_engine.core.types import PageRequest
@@ -34,13 +36,18 @@ from nx_engine.fakes.sources import FakeSources, Line
 from nx_engine.modules.curation.api_categories import HitRate, _rate
 from nx_engine.modules.curation.categories import NewCategory
 from nx_engine.modules.curation.classification import ClassifySettings
+from nx_engine.modules.curation.concept_map import Entry, EntryFilter
+from nx_engine.modules.curation.concepts.terms import EntryKind
 from nx_engine.modules.curation.duplicates import DuplicateSettings
+from nx_engine.modules.curation.map_runs import MapSettings
 from nx_engine.modules.curation.models import VectorRow
 from nx_engine.modules.curation.runs import RunKind
 from nx_engine.modules.curation.service import CurationService
 
+from . import known_map
 from .conftest import PROJECT
 from .test_api_privacy import ok
+from .test_chunks import cut_all, sort_all
 from .test_duplicates import FIXTURES as COPIES
 from .test_duplicates import load_fixture
 
@@ -60,12 +67,18 @@ def show(rate: HitRate) -> str:
 
 @pytest.fixture
 def settings(settings: Settings) -> Settings:
-    """The real `llm` module runs too. `depends_on` allows curation to call it."""
-    return replace(settings, enable_modules=settings.enable_modules | {"llm"})
+    """The real `llm` module runs too, with a stand-in for the catalogue."""
+    return replace(
+        settings,
+        enable_modules=settings.enable_modules | {"llm"},
+        disable_modules=settings.disable_modules | {"catalogue"},
+    )
 
 
 def connect(client: TestClient, address: str, model_id: str, service_name: str) -> None:
-    registry.current().provide(Catalogue, FakeCatalogue([make_model(model_id)]))
+    catalogue = registry.get(Catalogue)
+    assert isinstance(catalogue, FakeCatalogue)
+    catalogue.models = {model_id: make_model(model_id)}
     connection = {
         "name": "Local server",
         "kind": "compatible",
@@ -169,3 +182,50 @@ def test_planted_copies(client: TestClient, service: CurationService, sources: F
             together.setdefault(kind, []).append(same)
         found = ", ".join(f"{kind} {sum(v)} of {len(v)}" for kind, v in sorted(together.items()))
         print(f"  In one group at {meaning}: {found}")
+
+
+@pytest.mark.timeout(3600)
+@pytest.mark.skipif(not ADDRESS, reason="needs a model server, see the top of this file")
+def test_precision_and_recall_of_a_concept_map(
+    client: TestClient, service: CurationService, sources: FakeSources
+) -> None:
+    connect(client, ADDRESS, MODEL, NAME)
+    texts = known_map.passages()
+    ids = []
+    for name in dict.fromkeys(it["document"] for it in texts):
+        lines = []
+        for it in texts:
+            if it["document"] == name:
+                lines += [Line(it["heading"], PassageKind.HEADING, level=1), Line(it["text"])]
+        ids.append(sources.add(name, lines, languages=("en",)).id)
+    sort_all(service, ids)
+    # Each passage has a heading of its own, so each one becomes a chunk.
+    cut_all(service, size=150, overlap=0, smallest=0)
+    service.map_runs.save_settings(PROJECT, MapSettings(MODEL))
+    assert service.map_runs.plan(PROJECT).passages == len(texts)
+
+    started = time.monotonic()
+    counts = service.runs.now(RunKind.MAP_DRAFT, PROJECT).counts
+    print(f"\n{NAME}: {len(texts)} passages in {time.monotonic() - started:.0f} s, {dict(counts)}")
+    page = service.concept_map.page_of(PROJECT, EntryFilter(), PageRequest(limit=200))
+    assert page.next_cursor is None
+    of_kind: dict[str, list[Entry]] = {kind: [] for kind in EntryKind}
+    for entry in page.items:
+        of_kind[entry.row.kind].append(entry)
+    result = known_map.score(
+        [it.row.text for it in of_kind[EntryKind.TERM]],
+        [(it.term.text, it.row.text) for it in of_kind[EntryKind.SYNONYM] if it.term],
+        [
+            (it.term.text, it.row.link_kind or "", it.target.text)
+            for it in of_kind[EntryKind.LINK]
+            if it.term and it.target
+        ],
+        known_map.known_map(),
+    )
+    for what, score in result.items():
+        print(f"  {what:<22} {score}")
+        print(f"    wrong or not known: {', '.join(score.wrong)}")
+        print(f"    missed: {', '.join(score.missed)}")
+    double = {it.row.text for it in of_kind[EntryKind.TERM] if it.same_name}
+    print(f"  two meanings: {sorted(double)}, circles: {len(service.concept_map.loops(PROJECT))}")
+    assert result["terms"].right > 0

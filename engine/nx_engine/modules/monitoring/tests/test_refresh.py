@@ -292,6 +292,8 @@ def test_each_stage_needs_rows_of_its_kind(bench: Bench) -> None:
 
 
 def test_a_person_cuts_the_documents_and_it_goes_on_by_itself(bench: Bench) -> None:
+    # A curation that cannot be asked to do it.
+    vars(bench.library.curation).update(bring_up_to_date=None)
     bench.library.change(3, p4=NEW_TEXT)
     now = bench.start()
     assert (now.state, now.step, now.can_go_on) == (S.WAITING, RefreshStep.PASSAGES, True)
