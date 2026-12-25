@@ -9,7 +9,7 @@ from typing import Any
 
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Gates
+from nx_engine.contracts.registry import GateOpenError, Gates
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Sources, SourcesError
 from nx_engine.core import artifacts, db, events, jobs, registry
@@ -109,7 +109,10 @@ def connect() -> SourcesService:
     )
 
     def sync(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
-        done = service.get_sync(service.run_sync(payload, progress=report, should_stop=stop))
+        try:
+            done = service.get_sync(service.run_sync(payload, progress=report, should_stop=stop))
+        except GateOpenError as error:
+            raise jobs.JobFailedError(error.detail, next_step=error.next_step) from None
         if done.error is not None:
             raise jobs.JobFailedError(done.error, next_step=done.error_next_step or "Sync again.")
         return {"sync_id": done.id}

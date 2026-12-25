@@ -229,6 +229,23 @@ def test_a_new_source_waits_for_a_decision(world: World, tmp_path: Path) -> None
     assert len(world.service.start_due_syncs()) == 1
 
 
+def test_a_job_that_starts_again_asks_again(world: World, tmp_path: Path) -> None:
+    """Between its first start and this one, the source can have another folder."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "secret.txt").write_text("b")
+    world.gates = FakeGates(on=True, clock=world.clock)
+    source_id = connect(world, tmp_path / "a")
+    with pytest.raises(GateOpenError):
+        world.service.start_sync(source_id)
+    world.gates.approve_all()
+    world.service.start_sync(source_id)
+    world.service.update_source(source_id, settings={"folder": str(tmp_path / "b")})
+    with pytest.raises(GateOpenError):
+        world.work()
+    assert documents(world) == {}
+
+
 def test_an_upload_needs_no_decision(world: World) -> None:
     world.gates = FakeGates(on=True, clock=world.clock)
     source_id, batch_id = world.service.start_uploads("project-1")
