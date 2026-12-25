@@ -139,7 +139,7 @@ it('looks at a file, lets the user explain it, and imports it', async () => {
 
   await screen.findByText('The names of its fields say nothing to the app.');
   expect(desktop.upload).toHaveBeenCalledWith({
-    path: '/api/v1/datasets/files',
+    path: `/api/v1/datasets/versions/${ID}/files`,
     files: [{ field: 'file', handle: 'h1' }],
   });
   expect(desktop.release).toHaveBeenCalledWith(['h1']);
@@ -240,7 +240,9 @@ it('saves a version as a ZIP file, and says when a format has no place for a row
   fireEvent.click(screen.getByRole('button', { name: 'Save as a ZIP file' }));
   await waitFor(() => expect(click).toHaveBeenCalledOnce());
   const link = click.mock.contexts[0] as HTMLAnchorElement;
-  expect(link.getAttribute('href')).toBe(`/api/v1/datasets/exports/${DIGEST}`);
+  expect(link.getAttribute('href')).toBe(
+    `/api/v1/datasets/exports/${DIGEST}?project_id=${version.project_id}`,
+  );
   expect(link.download).toBe('Sample-v2-chat.zip');
   click.mockRestore();
 });

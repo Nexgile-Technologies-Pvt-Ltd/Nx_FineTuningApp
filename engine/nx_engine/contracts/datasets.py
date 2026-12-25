@@ -600,8 +600,12 @@ class Datasets(Protocol):
         """Write one file for each split that has rows, and return their digests."""
         ...
 
-    def open_export(self, digest: str) -> BinaryIO:
-        """Open an exported file for reading."""
+    def open_export(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
+        """Open an exported file for reading.
+
+        On a team server each project has its own copy of a file (NFR-4). So name the project of
+        the version when you know it.
+        """
         ...
 
     def audience(self, version_id: str) -> Audience:

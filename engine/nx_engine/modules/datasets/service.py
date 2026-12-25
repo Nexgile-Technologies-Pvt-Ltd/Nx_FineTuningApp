@@ -910,16 +910,16 @@ class DatasetsService:
     def delete_version(self, version_id: str, *, although_in_use: bool = False) -> None:
         with self.session() as session:
             version, dataset = self.find(session, version_id)
-            files = exported_files(version)
+            files, project_id = exported_files(version), dataset.project_id
             self.remove_unused(session, version, dataset, although_in_use=although_in_use)
         self.clean_up()
-        self.drop_files(files)
+        self.drop_files(files, project_id)
 
-    def drop_files(self, digests: Iterable[str]) -> None:
+    def drop_files(self, digests: Iterable[str], project_id: str) -> None:
         """Delete exported files at once. Unused ones would go by themselves, but days later."""
         for digest in digests:
             with contextlib.suppress(artifacts.FileInUseError, OSError):
-                artifacts.delete(digest)
+                artifacts.delete(digest, project_id=project_id)
 
     def remove_unused(
         self,
@@ -1841,7 +1841,9 @@ class DatasetsService:
                     continue
                 size = file.tell()
                 file.seek(0)
-                digest = artifacts.put(cast(BinaryIO, file), EXPORTED, size=size)
+                digest = artifacts.put(
+                    cast(BinaryIO, file), EXPORTED, size=size, project_id=version.project_id
+                )
             files.append(
                 ExportFile(
                     split=split,
@@ -1856,7 +1858,11 @@ class DatasetsService:
         # the next export of the draft will have other rows. When the user uploaded the same
         # content before, the store calls it an upload, and only its use says that it is an export.
         frozen = version.state is VersionState.FROZEN
-        kept = [f for f in files if frozen or artifacts.get(f.digest).kind != EXPORTED]
+        kept = [
+            f
+            for f in files
+            if frozen or artifacts.get(f.digest, project_id=version.project_id).kind != EXPORTED
+        ]
         if kept:
             with self.session() as session:
                 record = self.find(session, version_id)[0]
@@ -1873,6 +1879,7 @@ class DatasetsService:
                         f"{version_id} {format.value} {part.split.value}",
                         label=f"{version.dataset_name}, version {version.number}",
                         file_name=part.name,
+                        project_id=version.project_id,
                     )
         self.audit.record(
             "datasets.version_exported",
@@ -1969,7 +1976,7 @@ class DatasetsService:
             with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as pack:
                 for part in export.files:
                     with (
-                        artifacts.open(part.digest) as source,
+                        artifacts.open(part.digest, project_id=version.project_id) as source,
                         pack.open(part.name, "w", force_zip64=True) as target,
                     ):
                         shutil.copyfileobj(source, target, 1024 * 1024)
@@ -1979,18 +1986,20 @@ class DatasetsService:
                 pack.writestr("dataset.json", json.dumps(description, ensure_ascii=False, indent=2))
             size = file.tell()
             file.seek(0)
-            digest = artifacts.put(cast(BinaryIO, file), EXPORTED, size=size)
+            digest = artifacts.put(
+                cast(BinaryIO, file), EXPORTED, size=size, project_id=version.project_id
+            )
         words = re.sub(r"[^\w]+", "-", version.dataset_name).strip("-")[:80] or "dataset"
         return StoredFile(
             digest=digest, name=f"{words}-v{version.number}-{format.value}.zip", size=size
         )
 
-    def open_export(self, digest: str) -> BinaryIO:
+    def open_export(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
         """Open an exported file, and no other file of the workspace."""
-        found = artifacts.get(digest)
+        found = artifacts.get(digest, project_id=project_id)
         if found.kind != EXPORTED and not any(u.object_type == _FILE_USE for u in found.uses):
             raise artifacts.FileMissingError(digest)
-        return artifacts.open(digest)
+        return artifacts.open(digest, project_id=project_id)
 
     def audience(self, version_id: str) -> Audience:
         return self.audiences.of(version_id)

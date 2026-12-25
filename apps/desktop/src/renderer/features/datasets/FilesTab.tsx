@@ -196,9 +196,10 @@ function Imports({ versionId, onEnded }: { versionId: string; onEnded: () => voi
   );
 }
 
-function ChooseFile({ onStored }: { onStored: (file: StoredFile) => void }) {
+function ChooseFile(props: { versionId: string; onStored: (file: StoredFile) => void }) {
+  const { versionId, onStored } = props;
   const action = useAction();
-  const choose = systemChooser();
+  const choose = systemChooser(versionId);
   const store = (send: () => Promise<StoredFile>) =>
     void action.run(async () => onStored(await send()));
   return (
@@ -207,7 +208,7 @@ function ChooseFile({ onStored }: { onStored: (file: StoredFile) => void }) {
         label="File with questions and answers"
         multiple={false}
         blockedReason={action.busy ? 'Wait until the file has arrived.' : null}
-        onFiles={([file]) => file && store(() => sendFile(file))}
+        onFiles={([file]) => file && store(() => sendFile(file, versionId))}
         {...(choose && {
           onChoose: () =>
             void choose().then((send) => {
@@ -256,7 +257,7 @@ function Export({ version }: { version: Version }) {
                   body: { format },
                 }),
               );
-              if (await saveFile(file)) announce(`${file.name} is saved.`);
+              if (await saveFile(file, version.project_id)) announce(`${file.name} is saved.`);
             })
           }
         >
@@ -295,7 +296,7 @@ export function FilesTab(props: { details: VersionDetails; onChanged: () => void
               }}
             />
           ) : (
-            <ChooseFile onStored={setFile} />
+            <ChooseFile versionId={version.id} onStored={setFile} />
           )}
         </div>
       </Card>

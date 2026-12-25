@@ -210,10 +210,21 @@ class Imports:
 
     # What the screens call
 
-    def store(self, name: str, stream: BinaryIO, size: int | None = None) -> StoredFile:
-        """Keep a file for a preview and an import. It goes away by itself when nobody uses it."""
-        digest = artifacts.put(stream, UPLOADED, size=size)
-        stored = artifacts.get(digest)
+    def store(
+        self,
+        name: str,
+        stream: BinaryIO,
+        size: int | None = None,
+        *,
+        version_id: str | None = None,
+    ) -> StoredFile:
+        """Keep a file for a preview and an import. It goes away by itself when nobody uses it.
+
+        With the version that it is for, it belongs to the project of the version (NFR-4).
+        """
+        project_id = None if version_id is None else self._datasets.draft(version_id).project_id
+        digest = artifacts.put(stream, UPLOADED, size=size, project_id=project_id)
+        stored = artifacts.get(digest, project_id=project_id)
         return StoredFile(digest=digest, name=clean_name(name), size=stored.size)
 
     def look(
@@ -224,7 +235,7 @@ class Imports:
         line_id: str | None = None,
     ) -> Look:
         """Read the first records in the way that the import would."""
-        with _open(digest) as file:
+        with _open(digest, project_id) as file:
             layout = reading.look(file, settings.encoding)
             sample: list[SampleRecord] = []
             shapes: Counter[Shape] = Counter()
@@ -306,9 +317,10 @@ class Imports:
                 terms_name=decision.terms_name,
                 approval_id=decision.approval_id,
             )
-        with _open(digest) as file:
+        with _open(digest, version.project_id) as file:
             reading.look(file, settings.encoding)
-        name, size = clean_name(name), artifacts.get(digest).size
+        stored = artifacts.get(digest, project_id=version.project_id)
+        name, size = clean_name(name), stored.size
         import_id = new_id()
         with self._datasets.session() as session:
             found, dataset = self._datasets.find_draft(session, version_id)
@@ -539,15 +551,15 @@ def clean_name(name: str) -> str:
 
 
 @contextmanager
-def _open(digest: str) -> Iterator[BinaryIO]:
+def _open(digest: str, project_id: str | None = None) -> Iterator[BinaryIO]:
     """Open an uploaded file, and no other file of the workspace.
 
     The store keeps the same content once, under the name that it had first. So an export that
     the user uploads again is still called `EXPORTED`.
     """
-    if artifacts.get(digest).kind not in {EXPORTED, UPLOADED}:
+    if artifacts.get(digest, project_id=project_id).kind not in {EXPORTED, UPLOADED}:
         raise artifacts.FileMissingError(digest)
-    with artifacts.open(digest) as file:
+    with artifacts.open(digest, project_id=project_id) as file:
         yield file
 
 

@@ -107,7 +107,7 @@ class VersionKeeper:
             words = " ".join([error.detail, *self._live_models(item.id)])
             raise StillInUseError(words) from error
         datasets.clean_up()
-        datasets.drop_files(self._files(item.id))
+        datasets.drop_files(self._files(item.id), str(item.project_id))
 
     def left_of(self, item: StoredItem) -> Sequence[str]:
         with self._datasets.reading() as session:
@@ -119,8 +119,9 @@ class VersionKeeper:
             left = [*_rows_and_notes(session, version.key)]
             left += _in_others(session, json.loads(version.summary or "{}").get(SHARED, {}))
         for digest, name in self._files(item.id).items():
-            if artifacts.exists(digest):
-                users = ", ".join(use.label for use in artifacts.users(digest))
+            if artifacts.exists(digest, project_id=item.project_id):
+                uses = artifacts.users(digest, project_id=item.project_id)
+                users = ", ".join(use.label for use in uses)
                 why = f", because this needs it: {users}" if users else ""
                 left.append(f"The exported file “{name}” is still there{why}.")
         return left

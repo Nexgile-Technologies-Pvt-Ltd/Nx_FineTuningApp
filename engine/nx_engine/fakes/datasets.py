@@ -367,7 +367,7 @@ class FakeDatasets:
             },
         )
 
-    def open_export(self, digest: str) -> BinaryIO:
+    def open_export(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
         return io.BytesIO(self.files[digest])
 
     def audience(self, version_id: str) -> Audience:

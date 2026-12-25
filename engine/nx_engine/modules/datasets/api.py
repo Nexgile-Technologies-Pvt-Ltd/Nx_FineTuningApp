@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import asdict
-from typing import Annotated, BinaryIO
+from typing import Annotated, Any, BinaryIO
 
 from anyio import from_thread, to_thread
 from fastapi import APIRouter, Path, Query, Request
@@ -481,43 +481,59 @@ def _blocks(file: BinaryIO) -> Iterator[bytes]:
 
 @router.get("/exports/{digest}", response_class=StreamingResponse)
 def download_dataset_export(
-    digest: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+    digest: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")], project_id: Id | None = None
 ) -> StreamingResponse:
-    """Return an exported file."""
-    return StreamingResponse(
-        _blocks(_service().open_export(digest)), media_type="application/octet-stream"
-    )
+    """Return an exported file. On a team server each project has its own copy."""
+    file = _service().open_export(digest, project_id=project_id)
+    return StreamingResponse(_blocks(file), media_type="application/octet-stream")
 
 
 # Import
 
 
-@router.post(
-    "/files",
-    status_code=201,
-    openapi_extra={
-        "x-audit": "Changes no dataset. The import of the file is noted.",
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
-                "multipart/form-data": {
-                    "schema": {
-                        "type": "object",
-                        "properties": {"file": {"type": "string", "format": "binary"}},
-                    }
-                },
+_A_FILE: dict[str, Any] = {
+    "x-audit": "Changes no dataset. The import of the file is noted.",
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "properties": {"file": {"type": "string", "format": "binary"}},
+                }
             },
         },
     },
+}
+FileName = Annotated[str | None, Query(max_length=400)]
+
+
+@router.post(
+    "/versions/{version_id}/files",
+    status_code=201,
+    openapi_extra=_A_FILE | {"x-right": "build"},
 )
-async def store_dataset_file(
-    request: Request, name: Annotated[str | None, Query(max_length=400)] = None
+async def store_dataset_version_file(
+    version_id: Id, request: Request, name: FileName = None
 ) -> v.DatasetFile:
-    """Keep a file for a preview and an import.
+    """Keep a file for a preview and an import into this draft.
 
     A browser sends the file as the body, with its `name`. The desktop app sends a form.
     """
+    return await _store(request, name, version_id)
+
+
+@router.post("/files", status_code=201, openapi_extra=_A_FILE)
+async def store_dataset_file(request: Request, name: FileName = None) -> v.DatasetFile:
+    """Keep a file before there is a draft for it.
+
+    On a team server it then belongs to no project. So use the route of the draft when there is one.
+    """
+    return await _store(request, name, None)
+
+
+async def _store(request: Request, name: str | None, version_id: str | None) -> v.DatasetFile:
     blocks = request.stream()
     content_type = request.headers.get("content-type", "")
 
@@ -529,10 +545,11 @@ async def store_dataset_file(
         return from_thread.run(following)
 
     def store() -> StoredFile:
+        imports = _service().imports
         if content_type.lower().startswith("multipart/form-data"):
             found, stream = file_in_form(content_type, block)
-            return _service().imports.store(name or found, stream)
-        return _service().imports.store(name or "file", whole_body(block))
+            return imports.store(name or found, stream, version_id=version_id)
+        return imports.store(name or "file", whole_body(block), version_id=version_id)
 
     return v.file_view(await to_thread.run_sync(store))
 
