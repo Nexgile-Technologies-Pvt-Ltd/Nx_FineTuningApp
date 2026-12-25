@@ -361,6 +361,9 @@ class Move(_Frozen):
     to_target_id: Id
     percent: Annotated[int, Field(ge=1, le=100)]
     """The share of the conversations that goes to the new model."""
+    sample_percent: Annotated[int, Field(ge=0, le=100)] = 0
+    """The engine scores this share of the answers of the new model. Until it fetches them,
+    they wait in memory with their question. They never get to the disk."""
 
     @model_validator(mode="after")
     def _two_models(self) -> Self:

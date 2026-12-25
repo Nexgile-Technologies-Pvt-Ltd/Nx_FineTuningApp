@@ -8,7 +8,8 @@ No tool ever runs for a shadow. The agent runs its own tools, and it does not kn
 answer. A request for which the service itself would run a tool gets no shadow.
 
 The answers never get to the disk. When the engine wants to score them, they wait in memory
-until it has fetched them.
+until it has fetched them. The same place keeps a sample of the answers of a new model while
+its task moves in steps.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from nx_gateway.attempt import CHAT, Attempt, Message, Reply
 from nx_gateway.decide import (
     Book,
+    Moving,
     Request,
     Verdict,
     for_shadow,
@@ -92,21 +94,33 @@ class Drawn:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Sample:
+    """A request that the new model of a move got. The engine scores the answer."""
+
+    move_id: str
+    target_id: str
+    messages: object
+    stays_here: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Texts:
-    """For the engine only, which scores the two answers."""
+    """For the engine only, which scores the answers: two of them for a shadow, and the real
+    one alone for a move."""
 
     id: str
-    shadow_id: str
+    shadow_id: str | None = None
+    rollout_id: str | None = None
     messages: Sequence[Mapping[str, str]]
     real: str
-    shadow: str
+    shadow: str | None = None
     local_only: bool
     """A hard limit counted for this request, so its texts must stay on this computer."""
 
     @property
     def size(self) -> int:
         texts = (message["content"] for message in self.messages)
-        return sum(map(len, (self.real, self.shadow, *texts)))
+        return sum(map(len, (self.real, self.shadow or "", *texts)))
 
 
 @dataclass(slots=True, kw_only=True)
@@ -134,7 +148,7 @@ class Shadows:
         shadow = next((s for s in book.settings.shadows if s.task == task), None)
         if shadow is None or task is None or request.id is None:
             return None
-        if not is_drawn(shadow, request.id):
+        if not is_drawn(shadow.id, shadow.percent, request.id):
             return None
         return Drawn(
             shadow=shadow,
@@ -261,10 +275,7 @@ class Shadows:
         entry, real, drawn, target = work.entry, work.real, work.drawn, work.target
         texts = self._to_score(work, answer) if result is ShadowResult.ANSWERED else None
         if texts is not None:
-            self._texts.append(texts)
-            while len(self._texts) > MOST_TEXTS or self._size_of_texts() > MOST_TEXTS_BYTES:
-                self._texts.popleft()
-            asyncio.get_running_loop().call_later(KEEP_TEXTS_SECONDS, self._forget, texts)
+            self._keep(texts)
         names = ("input_tokens", "cached_input_tokens", "output_tokens", "total_ms")
         number = self.runtime.log.add_shadow(
             entry.id,
@@ -312,7 +323,46 @@ class Shadows:
             local_only=work.drawn.stays_here,
         )
 
+    # The answers of the new model of a move
+
+    def sample(
+        self, book: Book, request: Request, moving: Moving, task: str | None, messages: object
+    ) -> Sample | None:
+        """Decides nothing for the request."""
+        move = next((m for m in book.settings.moves if m.id == moving.id), None)
+        if move is None or not moving.to_new or request.id is None:
+            return None
+        if not is_drawn(move.id, move.sample_percent, request.id):
+            return None
+        return Sample(
+            move_id=move.id,
+            target_id=move.to_target_id,
+            messages=messages,
+            stays_here=stays_here(book, request, task),
+        )
+
+    def keep_sample(self, sample: Sample, real: Entry, answer: Answer | None) -> None:
+        """The caller has the whole answer now. The entry says whether anybody can score it."""
+        text, messages = _plain(answer), plain_messages(sample.messages)
+        real.details["sample"] = "kept" if text is not None and messages is not None else "no_text"
+        if text is not None and messages is not None:
+            self._keep(
+                Texts(
+                    id=real.id,
+                    rollout_id=sample.move_id,
+                    messages=messages,
+                    real=text,
+                    local_only=sample.stays_here,
+                )
+            )
+
     # For the engine
+
+    def _keep(self, texts: Texts) -> None:
+        self._texts.append(texts)
+        while len(self._texts) > MOST_TEXTS or self._size_of_texts() > MOST_TEXTS_BYTES:
+            self._texts.popleft()
+        asyncio.get_running_loop().call_later(KEEP_TEXTS_SECONDS, self._forget, texts)
 
     def take_texts(self, most: int = MOST_TEXTS) -> list[Texts]:
         """Each of them once, the oldest first. From now on, only the engine has them."""

@@ -358,9 +358,9 @@ def for_shadow(
     return _within_budgets(book, agent, request, candidate, used or {}, shadow=shadow)
 
 
-def is_drawn(shadow: Shadow, request_id: str) -> bool:
-    seed = f"{shadow.id}\n{request_id}".encode()
-    return _number_from(seed) < shadow.percent * 100
+def is_drawn(seed: str, percent: int, request_id: str) -> bool:
+    """``seed`` is the ID of the shadow or the move that wants a share of the requests."""
+    return _number_from(f"{seed}\n{request_id}".encode()) < percent * 100
 
 
 def stays_here(book: Book, request: Request, task: str | None) -> bool:

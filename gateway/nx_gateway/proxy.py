@@ -67,7 +67,7 @@ from nx_gateway.settings import (
     Target,
     Timeouts,
 )
-from nx_gateway.shadow import Drawn
+from nx_gateway.shadow import Drawn, Sample
 from nx_gateway.signals import (
     Answer,
     Signal,
@@ -174,6 +174,8 @@ class Exchange:
         self._first_target: Target | None = None
         """The model whose answer nobody got, because a stronger one answered."""
         self._failed: dict[str, _Failure] = {}
+        self._sample: Sample | None = None
+        """For the quality limit of a move in steps."""
         self._drawn: Drawn | None = None
         """Another model answers this request too, after the caller has the real answer."""
         self._answered: Answer | None = None
@@ -239,6 +241,9 @@ class Exchange:
                 if entry.target_id in expensive:
                     entry.details["expensive"] = True
                 self._look_for_additions()
+                whole = entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
+                if self._sample is not None and whole and entry.target_id == self._sample.target_id:
+                    self.runtime.shadows.keep_sample(self._sample, entry, self._answered)
                 if self._copy is not None:
                     agent, copy = self._copy
                     model = self._target.name if self._target is not None else None
@@ -251,7 +256,6 @@ class Exchange:
                     number,
                     first_target=self._first_target,
                 )
-                whole = entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
                 if self._drawn is not None and whole:
                     self.runtime.shadows.begin(self._drawn, entry, self._answered)
 
@@ -298,6 +302,11 @@ class Exchange:
             assert self._request is not None
             self._drawn = self.runtime.shadows.draw(
                 book, self._request, decision.task, payload, len(body)
+            )
+        if decision.moving is not None and self.entry.operation == CHAT and not self.entry.is_test:
+            assert self._request is not None
+            self._sample = self.runtime.shadows.sample(
+                book, self._request, decision.moving, decision.task, payload.get("messages")
             )
         # Before anything else can happen, so that no other request gets the same money.
         self._note_target(book, decision, decision.plan[0])
@@ -934,7 +943,8 @@ class Exchange:
             reply=self.reply,
             watch=self.watch,
             hear=self._hear,
-            looks=work.rule is not None or self._drawn is not None or self._copy is not None,
+            looks=work.rule is not None
+            or any(one is not None for one in (self._drawn, self._sample, self._copy)),
             asks_confidence=asks_confidence,
             holds=work.holds,
             last_words=lambda answer: self._last_words(work, answer),

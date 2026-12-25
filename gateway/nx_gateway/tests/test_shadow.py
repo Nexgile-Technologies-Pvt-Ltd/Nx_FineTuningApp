@@ -229,7 +229,7 @@ def test_the_share_fits_and_a_larger_one_only_adds_requests() -> None:
     drawn: set[str] = set()
     for percent in (1, 10, 50, 100):
         one = Shadow(id="shadow-1", task="triage", target_id=SHADOW, percent=percent)
-        now = {name for name in names if is_drawn(one, name)}
+        now = {name for name in names if is_drawn(one.id, one.percent, name)}
         assert abs(len(now) / 100 - percent) < 2 and drawn < now
         drawn = now
 
