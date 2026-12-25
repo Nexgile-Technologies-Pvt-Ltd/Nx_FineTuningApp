@@ -12,14 +12,6 @@ MODULES_DIR = Path(__file__).resolve().parent.parent / "modules"
 
 
 @dataclass(frozen=True)
-class Menu:
-    """The module's entry in the app's menu."""
-
-    label: str
-    order: int
-
-
-@dataclass(frozen=True)
 class ModuleInfo:
     """What `module.toml` says about a module."""
 
@@ -28,7 +20,6 @@ class ModuleInfo:
     owner: str
     enabled: bool
     depends_on: tuple[str, ...]
-    menu: Menu | None
     path: Path
 
     @property
@@ -48,7 +39,7 @@ def read_module(folder: Path) -> ModuleInfo:
     """Read one `module.toml`."""
     file = folder / "module.toml"
     data = tomllib.loads(file.read_text(encoding="utf-8"))
-    known = {"title", "owner", "enabled", "depends_on", "menu"}
+    known = {"title", "owner", "enabled", "depends_on"}
     if unknown := sorted(set(data) - known):
         raise ModuleFileError(
             f"{file}: unknown setting {', '.join(unknown)}. Known: {', '.join(sorted(known))}"
@@ -56,14 +47,12 @@ def read_module(folder: Path) -> ModuleInfo:
     for key, kind in (("title", str), ("owner", str), ("enabled", bool)):
         if not isinstance(data.get(key), kind):
             raise ModuleFileError(f"{file}: `{key}` is missing or is not a {kind.__name__}")
-    menu = data.get("menu")
     return ModuleInfo(
         name=folder.name,
         title=data["title"],
         owner=data["owner"],
         enabled=data["enabled"],
         depends_on=tuple(data.get("depends_on", ())),
-        menu=Menu(label=menu["label"], order=menu.get("order", 500)) if menu else None,
         path=folder,
     )
 

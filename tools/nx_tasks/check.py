@@ -14,6 +14,12 @@ from .client import build_client, module_names
 from .shell import ROOT, TaskError, pnpm, python_module, run, say
 
 DESKTOP = ROOT / "apps" / "desktop"
+TYPESCRIPT_PROJECTS = (
+    DESKTOP / "tsconfig.node.json",
+    DESKTOP / "tsconfig.web.json",
+    ROOT / "packages" / "ui" / "tsconfig.json",
+    ROOT / "packages" / "api-client" / "tsconfig.json",
+)
 NO_TESTS = 5
 """The exit code of pytest when a folder has no tests."""
 
@@ -124,7 +130,7 @@ def _web_steps(scope: Scope) -> list[Step]:
             return str(error)
         problems = [
             _command([*pnpm(), "exec", "tsc", "-p", str(project)])()
-            for project in (DESKTOP / "tsconfig.node.json", DESKTOP / "tsconfig.web.json")
+            for project in TYPESCRIPT_PROJECTS
         ]
         return "\n".join(problem for problem in problems if problem)
 
@@ -135,16 +141,16 @@ def _web_steps(scope: Scope) -> list[Step]:
             _command([*pnpm(), "exec", "biome", "check", "--diagnostic-level=error", "."]),
         ),
     ]
-    if scope.web or scope.features:
-        filters = (
-            []
-            if scope.web
-            else [f"src/renderer/features/{name}/" for name in sorted(scope.features)]
+    if scope.web:
+        steps.append(
+            Step("TypeScript tests", _command([*pnpm(), "-r", "--if-present", "run", "test"]))
         )
+    elif scope.features:
+        folders = [f"src/renderer/features/{name}/" for name in sorted(scope.features)]
         steps.append(
             Step(
                 "TypeScript tests",
-                _command([*pnpm(), "--dir", str(DESKTOP), "run", "test", *filters]),
+                _command([*pnpm(), "--dir", str(DESKTOP), "run", "test", *folders]),
             )
         )
     return steps

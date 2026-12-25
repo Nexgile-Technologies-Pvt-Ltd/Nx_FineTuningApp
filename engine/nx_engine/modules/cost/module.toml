@@ -5,8 +5,3 @@ owner = "dev6"
 enabled = false
 # Modules whose contract this one calls.
 depends_on = ["projects", "security", "pricing"]
-
-# Give the module an entry in the menu once it has a screen in `features/cost/index.tsx`.
-# [menu]
-# label = "Cost and value"
-# order = 500

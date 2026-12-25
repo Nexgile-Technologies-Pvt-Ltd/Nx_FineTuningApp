@@ -4,14 +4,14 @@ Every module already exists as an empty package. Copy the pattern of `hello`, th
 
 | What | Where | In `hello` |
 | --- | --- | --- |
-| Settings: title, owner, on or off, menu | `engine/nx_engine/modules/<module>/module.toml` | [module.toml](../engine/nx_engine/modules/hello/module.toml) |
+| Settings: title, owner, on or off | `engine/nx_engine/modules/<module>/module.toml` | [module.toml](../engine/nx_engine/modules/hello/module.toml) |
 | What others can call | `engine/nx_engine/contracts/<module>.py` | [hello.py](../engine/nx_engine/contracts/hello.py) |
 | A stand-in for others to build against | `engine/nx_engine/fakes/<module>.py`, class `Fake<Contract>` | [hello.py](../engine/nx_engine/fakes/hello.py) |
 | The real thing | `service.py`, with a function `create()` that returns it | [service.py](../engine/nx_engine/modules/hello/service.py) |
 | Tables | `models.py`, each name starts with `<module>_` | [models.py](../engine/nx_engine/modules/hello/models.py) |
 | Changes to tables | `uv run nx migration <module> "what changes"` writes one | [migrations](../engine/nx_engine/modules/hello/migrations/) |
 | Routes, below `/api/v1/<module>` | `api.py`, `router` | [api.py](../engine/nx_engine/modules/hello/api.py) |
-| Screen | `apps/desktop/src/renderer/features/<module>/index.tsx`, default export | [index.tsx](../apps/desktop/src/renderer/features/hello/index.tsx) |
+| Screens and menu entries | `apps/desktop/src/renderer/features/<module>/feature.tsx`, see [feature.ts](../apps/desktop/src/renderer/app/feature.ts) | [feature.tsx](../apps/desktop/src/renderer/features/hello/feature.tsx) |
 | Tests | `tests/` in the module, `*.test.tsx` beside the screen | [test_hello.py](../engine/nx_engine/modules/hello/tests/test_hello.py) |
 
 ## Use another module

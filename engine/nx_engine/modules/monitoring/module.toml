@@ -5,8 +5,3 @@ owner = "dev177"
 enabled = false
 # Modules whose contract this one calls.
 depends_on = ["projects", "security", "evaluation", "registry"]
-
-# Give the module an entry in the menu once it has a screen in `features/monitoring/index.tsx`.
-# [menu]
-# label = "Monitoring"
-# order = 500

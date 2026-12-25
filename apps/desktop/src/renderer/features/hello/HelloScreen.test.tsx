@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
-import HelloScreen from '.';
+import { HelloScreen } from './HelloScreen';
 
 const greeting = {
   id: '0193f000-0000-7000-8000-000000000000',

@@ -79,10 +79,9 @@ def test_a_disabled_module_adds_no_route_table_or_menu_entry(settings: Settings)
             route = client.get("/api/v1/hello/greetings").status_code == 200
             table = "hello_greetings" in inspect(db.current().engine).get_table_names()
             modules = client.get("/api/v1/core/status").json()["modules"]
-            menu = (
-                next(module["menu"] for module in modules if module["name"] == "hello") is not None
-            )
-        return route, table, menu
+            # The app shows the menu entries and screens of the modules that are "real".
+            shown = {"name": "hello", "title": "Hello", "source": "real"} in modules
+        return route, table, shown
 
     assert look() == (True, True, True)
     assert look(disable_modules=frozenset({"hello"})) == (False, False, False)

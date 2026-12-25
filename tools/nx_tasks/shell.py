@@ -36,6 +36,7 @@ def environment(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """Return the environment for a child process."""
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
+    env.setdefault("PYTHONHASHSEED", "0")  # so that test processes agree on the order of sets
     if extra:
         env.update(extra)
     return env

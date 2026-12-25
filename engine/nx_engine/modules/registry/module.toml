@@ -5,8 +5,3 @@ owner = "dev177"
 enabled = false
 # Modules whose contract this one calls.
 depends_on = ["projects", "security", "datasets", "evaluation"]
-
-# Give the module an entry in the menu once it has a screen in `features/registry/index.tsx`.
-# [menu]
-# label = "Model registry"
-# order = 500

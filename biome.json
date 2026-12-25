@@ -22,6 +22,10 @@
   },
   "overrides": [
     {
+      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/e2e/**"],
+      "linter": { "rules": { "suspicious": { "noAssignInExpressions": "off", "noConsole": "off" } } }
+    },
+    {
       "includes": ["packages/ui/**"],
       "linter": {
         "rules": {

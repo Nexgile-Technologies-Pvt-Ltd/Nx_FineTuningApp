@@ -5,8 +5,3 @@ owner = "dev223"
 enabled = false
 # Modules whose contract this one calls.
 depends_on = ["projects", "security", "compute", "registry"]
-
-# Give the module an entry in the menu once it has a screen in `features/serving/index.tsx`.
-# [menu]
-# label = "Serving"
-# order = 500

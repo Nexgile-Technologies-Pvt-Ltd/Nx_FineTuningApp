@@ -5,8 +5,3 @@ owner = "dev200"
 enabled = false
 # Modules whose contract this one calls.
 depends_on = []
-
-# Give the module an entry in the menu once it has a screen in `features/security/index.tsx`.
-# [menu]
-# label = "Security"
-# order = 500

@@ -21,20 +21,12 @@ class Health(ContractModel):
     version: str
 
 
-class MenuEntry(ContractModel):
-    """A module's entry in the app's menu."""
-
-    label: str
-    order: int
-
-
 class ModuleStatus(ContractModel):
     """One module, and who answers for it."""
 
     name: str
     title: str
     source: Literal["real", "fake", "unavailable"]
-    menu: MenuEntry | None
 
 
 class CoreStatus(ContractModel):
@@ -54,10 +46,9 @@ def health() -> Health:
 
 @router.get("/status")
 def status(request: Request) -> CoreStatus:
-    """List the modules, their menu entries, and which ones answer with made-up data."""
+    """List the modules, and which ones answer with made-up data."""
     active = registry.current()
     enabled: tuple[ModuleInfo, ...] = request.app.state.modules
-    names = {module.name for module in enabled}
     fakes = set(active.fakes_used)
     fakes.update(need for m in enabled for need in m.depends_on if active.source(need) == "fake")
     return CoreStatus(
@@ -67,9 +58,6 @@ def status(request: Request) -> CoreStatus:
                 name=module.name,
                 title=module.title,
                 source=active.source(module.name),
-                menu=MenuEntry(label=module.menu.label, order=module.menu.order)
-                if module.menu and module.name in names
-                else None,
             )
             for module in all_modules()
         ],

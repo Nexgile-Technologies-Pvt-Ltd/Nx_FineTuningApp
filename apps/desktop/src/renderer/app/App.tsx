@@ -2,9 +2,17 @@
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import { EmptyState, Load, SampleDataNotice, useRequest } from '@nexgile/ui';
 import { useState } from 'react';
-import { createHashRouter, NavLink, Outlet, RouterProvider } from 'react-router';
+import {
+  createHashRouter,
+  NavLink,
+  Outlet,
+  RouterProvider,
+  useParams,
+  useSearchParams,
+} from 'react-router';
 import { engine } from './engine';
-import { screens } from './features';
+import type { Feature, FeatureRoute } from './feature';
+import { allFeatures } from './features';
 
 type Status = Schemas['CoreStatus'];
 
@@ -22,31 +30,40 @@ function Frame({ status }: { status: Status }) {
   return <RouterProvider router={router} />;
 }
 
-interface Entry {
-  name: string;
-  label: string;
-}
-
 function createRouter(status: Status) {
-  const entries = status.modules
-    .flatMap(({ name, menu }) => (menu && screens.has(name) ? [{ ...menu, name }] : []))
-    .sort((a, b) => a.order - b.order);
-  const Home = screens.get(entries[0]?.name ?? '') ?? Nothing;
+  // A module that is switched off in its `module.toml` has no routes in the engine either.
+  const on = new Set(status.modules.filter((it) => it.source === 'real').map((it) => it.name));
+  const features = allFeatures.filter((feature) => on.has(feature.module));
+  const routes = features.flatMap((feature) => feature.routes);
+  const [home] = routes;
   return createHashRouter([
     {
-      element: <Layout entries={entries} sampleDataFrom={status.sample_data_from} />,
+      element: <Layout features={features} sampleDataFrom={status.sample_data_from} />,
       children: [
-        { index: true, element: <Home /> },
-        ...entries.map(({ name }) => {
-          const Screen = screens.get(name) ?? Nothing;
-          return { path: `${name}/*`, element: <Screen /> };
-        }),
+        { index: true, element: home ? <Screen route={home} /> : <Nothing /> },
+        ...routes.map((route) => ({ path: route.path, element: <Screen route={route} /> })),
+        { path: '*', element: <Nothing /> },
       ],
     },
   ]);
 }
 
-function Layout({ entries, sampleDataFrom }: { entries: Entry[]; sampleDataFrom: string[] }) {
+function Screen({ route }: { route: FeatureRoute }) {
+  const params = useParams() as Record<string, string>;
+  const [query] = useSearchParams();
+  return <route.screen params={params} query={query} />;
+}
+
+function Layout({
+  features,
+  sampleDataFrom,
+}: {
+  features: readonly Feature[];
+  sampleDataFrom: string[];
+}) {
+  const menu = features
+    .flatMap((feature) => feature.menu ?? [])
+    .sort((a, b) => (a.order ?? 50) - (b.order ?? 50));
   return (
     <>
       {sampleDataFrom.length > 0 && (
@@ -56,9 +73,9 @@ function Layout({ entries, sampleDataFrom }: { entries: Entry[]; sampleDataFrom:
       )}
       <nav aria-label="Main">
         <ul>
-          {entries.map((entry) => (
-            <li key={entry.name}>
-              <NavLink to={`/${entry.name}`}>{entry.label}</NavLink>
+          {menu.map((entry) => (
+            <li key={entry.path}>
+              <NavLink to={entry.path}>{entry.label}</NavLink>
             </li>
           ))}
         </ul>

@@ -5,8 +5,3 @@ owner = "dev111"
 enabled = false
 # Modules whose contract this one calls.
 depends_on = ["projects", "security", "catalogue", "datasets", "compute", "cost"]
-
-# Give the module an entry in the menu once it has a screen in `features/training/index.tsx`.
-# [menu]
-# label = "Training"
-# order = 500

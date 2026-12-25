@@ -4,8 +4,3 @@ owner = "dev209"
 enabled = true
 # Modules whose contract this one calls.
 depends_on = []
-
-# Leave this table out when the module has no screen of its own.
-[menu]
-label = "Hello"
-order = 900

@@ -15,7 +15,7 @@ import {
 import { type FormEvent, useState } from 'react';
 import { engine } from '../../app/engine';
 
-export default function HelloScreen() {
+export function HelloScreen() {
   const [name, setName] = useState('');
   const [problem, setProblem] = useState<Problem>();
   const greetings = useRequest(
