@@ -21,6 +21,8 @@ from nx_engine.contracts.llm import (
     LocalOnlyError,
     ModelNotAvailableError,
     ModelNotReadyError,
+    ModelRoute,
+    Place,
     RequestNotValidError,
 )
 from nx_engine.contracts.registry import Registry, RegistryError
@@ -155,6 +157,24 @@ class Targets:
             model_name=name,
             path=connection.path,
             context_tokens=plan.model.context_length.value,
+        )
+
+    def describe(self, plan: Plan, target: Target | None) -> ModelRoute:
+        """Where the plan leads. `target` is the open connection, if it goes to one."""
+        if target is None:
+            return ModelRoute(
+                place=Place.THIS_COMPUTER,
+                detail="A model server on this computer answers.",
+                stays_here=True,
+                price_path=THIS_COMPUTER,
+                parallel=LOCAL_PARALLEL,
+            )
+        return ModelRoute(
+            place=Place.CONNECTION,
+            detail=f"The connection {target.title} answers.",
+            stays_here=_is_here(target.address.base_url),
+            price_path=target.path,
+            parallel=target.address.max_parallel,
         )
 
     def _offering(self, model_id: str, local_only: bool) -> tuple[Connection, str] | None:

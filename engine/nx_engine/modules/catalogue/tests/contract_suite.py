@@ -15,6 +15,7 @@ from nx_engine.contracts.catalogue import (
     DecisionCode,
     ModelNotOnThisComputerError,
     Purpose,
+    RunsHere,
     UnknownModelError,
 )
 
@@ -37,6 +38,14 @@ class CatalogueContractSuite:
         assert error.value.code == "catalogue.unknown_model"
         assert "no-such-model" in error.value.detail
         assert error.value.next_step
+
+    def test_says_whether_a_model_runs_here(
+        self, catalogue: Catalogue, open_id: str, locked_id: str
+    ) -> None:
+        assert catalogue.runs_here(open_id).reason
+        hosted = catalogue.runs_here(locked_id)
+        assert hosted.result is RunsHere.NO
+        assert hosted.reason
 
     @pytest.mark.parametrize("purpose", Purpose)
     def test_unknown_model_means_no(self, catalogue: Catalogue, purpose: Purpose) -> None:

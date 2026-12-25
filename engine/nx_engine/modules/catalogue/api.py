@@ -17,6 +17,8 @@ from nx_engine.contracts.catalogue import (
     ModelKind,
     ModelUse,
     Purpose,
+    RunsHere,
+    RunsHereAnswer,
 )
 from nx_engine.contracts.compute import Compute
 from nx_engine.core import registry
@@ -48,9 +50,7 @@ from nx_engine.modules.catalogue.records import (
     ScopeKind,
 )
 from nx_engine.modules.catalogue.search import (
-    Answer,
     ModelFilter,
-    RunsHere,
     facets,
     matches,
     runs_here,
@@ -434,7 +434,7 @@ def revoke_approval(approval_id: str, body: Reason) -> ApprovalOut:
 
 
 def _row(
-    entry: ModelEntry, reason: str | None, answer: Answer, files: FilesState | None
+    entry: ModelEntry, reason: str | None, answer: RunsHereAnswer, files: FilesState | None
 ) -> ModelRow:
     terms = terms_of(entry)
     return ModelRow(
@@ -457,7 +457,7 @@ def _row(
     )
 
 
-def _runs_here(answer: Answer) -> RunsHereOut:
+def _runs_here(answer: RunsHereAnswer) -> RunsHereOut:
     return RunsHereOut(result=answer.result, reason=answer.reason, needed_bytes=answer.needed_bytes)
 
 

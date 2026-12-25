@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, ModelKind, Purpose
+from nx_engine.contracts.cost import THIS_COMPUTER
 from nx_engine.contracts.llm import (
     CallContext,
     CallRefusedError,
@@ -34,6 +35,8 @@ from nx_engine.contracts.llm import (
     GenerateResult,
     LicenceRefusedError,
     LocalOnlyError,
+    ModelRoute,
+    Place,
     Provenance,
     PurposeRequiredError,
     ResultStatus,
@@ -159,6 +162,9 @@ class FakeLlm:
         self.answer = answer
         self.calls: list[FakeCall] = []
         self.embedded: list[str] = []
+        self.routes: dict[str, ModelRoute] = {}
+        """What `find_route` says for a model. Others get a made-up route by their kind."""
+
         self._next: deque[ResultStatus | CallRefusedError] = deque()
 
     def next_results(self, *outcomes: ResultStatus | CallRefusedError) -> None:
@@ -226,6 +232,26 @@ class FakeLlm:
             usage=Usage(input_tokens=tokens, attempts=1, estimated=True),
             cost_micros=0,
             sample_data=True,
+        )
+
+    def find_route(self, model_id: str, version_id: str | None = None) -> ModelRoute:
+        """Open models run here, and hosted ones have a made-up connection."""
+        model = self.catalogue.get_model(model_id)
+        if model_id in self.routes:
+            return self.routes[model_id]
+        if model.kind is ModelKind.HOSTED:
+            return ModelRoute(
+                place=Place.CONNECTION,
+                detail="The connection “Sample service” answers.",
+                price_path="direct_api:sample",
+                parallel=4,
+            )
+        return ModelRoute(
+            place=Place.THIS_COMPUTER,
+            detail="A model server on this computer answers.",
+            stays_here=True,
+            price_path=THIS_COMPUTER,
+            parallel=4,
         )
 
     def _check(self, request: GenerateRequest, purpose: Purpose) -> LicenceDecision:

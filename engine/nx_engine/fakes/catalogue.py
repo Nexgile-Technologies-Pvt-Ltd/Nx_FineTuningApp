@@ -35,6 +35,8 @@ from nx_engine.contracts.catalogue import (
     ModelKind,
     ModelNotOnThisComputerError,
     Purpose,
+    RunsHere,
+    RunsHereAnswer,
     UnknownModelError,
 )
 from nx_engine.contracts.registry import weights_digest
@@ -160,6 +162,9 @@ class FakeCatalogue:
         self._confirmed: set[str] = set()
         self._folders: dict[str, Path] = {}
         self._gaps: dict[str, tuple[ModelGap, ...]] = {}
+        self.too_large: set[str] = set()
+        """Models that `runs_here` says "no" for."""
+
         self.downloads: dict[str, Path] = {}
         """Models that `fetch` can bring, and the folder of your test that holds their files."""
 
@@ -255,6 +260,22 @@ class FakeCatalogue:
     ) -> ModelEntry | None:
         model = self.models.get(OPEN_TEACHER_ID)
         return model if model is not None and model.id not in self._blocked else None
+
+    def runs_here(self, model_id: str) -> RunsHereAnswer:
+        """Every open model runs on the made-up computer, except those in `too_large`."""
+        model = self.get_model(model_id)
+        if model.kind is ModelKind.HOSTED:
+            return RunsHereAnswer(result=RunsHere.NO, reason="It runs only at its provider.")
+        needed = model.weights_bytes(4)
+        if model_id in self.too_large:
+            return RunsHereAnswer(
+                result=RunsHere.NO,
+                reason="Sample: this model needs more memory than this computer has.",
+                needed_bytes=needed,
+            )
+        return RunsHereAnswer(
+            result=RunsHere.YES, reason="Sample: this model fits.", needed_bytes=needed
+        )
 
     def licence_chain(self, model_id: str) -> tuple[LicenceStep, ...]:
         steps: list[LicenceStep] = []

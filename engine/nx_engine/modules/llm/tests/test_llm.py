@@ -35,6 +35,7 @@ from nx_engine.contracts.llm import (
     Message,
     ModelNotAvailableError,
     ModelNotReadyError,
+    Place,
     RequestNotValidError,
     ResultStatus,
     TextTooLongError,
@@ -576,6 +577,34 @@ def test_a_local_model_that_does_not_start(world: World) -> None:
     with pytest.raises(ModelNotAvailableError) as error:
         world.llm.generate(ask(SMALL), TEACHER)
     assert "too little memory" in error.value.detail
+
+
+def test_the_route_of_a_model(world: World, server: StandIn) -> None:
+    here = world.llm.find_route(SMALL)
+    assert (here.place, here.stays_here) == (Place.THIS_COMPUTER, True)
+    assert here.price_path == THIS_COMPUTER
+    nowhere = world.llm.find_route(CLAUDE)
+    assert nowhere.place is Place.NOWHERE
+    assert "Connections" in nowhere.next_step
+
+    world.connect(server, SMALL)
+    same_computer = world.llm.find_route(SMALL)
+    assert (same_computer.place, same_computer.stays_here) == (Place.CONNECTION, True)
+    world.connect(
+        server, CLAUDE, base_url="https://models.example.com/v1", internal=False, name="Elsewhere"
+    )
+    away = world.llm.find_route(CLAUDE)
+    assert (away.place, away.stays_here) == (Place.CONNECTION, False)
+    assert "Elsewhere" in away.detail
+    assert world.serving.started == []
+    assert server.requests == []
+
+
+def test_a_route_to_an_address_that_nobody_allowed(world: World, server: StandIn) -> None:
+    world.connect(server, OPEN, allow_address=False)
+    route = world.llm.find_route(OPEN)
+    assert route.place is Place.NOWHERE
+    assert route.next_step
 
 
 def test_a_connection_of_the_user_comes_before_the_own_computer(

@@ -51,6 +51,8 @@ __all__ = [
     "Message",
     "ModelNotAvailableError",
     "ModelNotReadyError",
+    "ModelRoute",
+    "Place",
     "Provenance",
     "Purpose",
     "PurposeRequiredError",
@@ -247,6 +249,36 @@ class EmbedResult:
     cost_micros: int | None = None
     currency: str = "USD"
     sample_data: bool = False
+
+
+class Place(StrEnum):
+    THIS_COMPUTER = "this_computer"
+    """A model server that the app starts here. Whether it fits is a question for
+    `Catalogue.runs_here`."""
+
+    CONNECTION = "connection"
+    """A service that the user added, such as a provider or an own GPU server."""
+
+    NOWHERE = "nowhere"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelRoute:
+    """Where the questions to a model would go."""
+
+    place: Place
+    detail: str
+    next_step: str = ""
+    """What to do when the place is `NOWHERE`."""
+
+    stays_here: bool = False
+    """The texts do not leave this computer."""
+
+    price_path: str | None = None
+    """The way of buying, for `Pricing.price`. `cost.THIS_COMPUTER` for a model that runs here."""
+
+    parallel: int = 1
+    """How many questions `generate_many` asks at the same time."""
 
 
 class CancelToken:
@@ -454,4 +486,9 @@ class Llm(Protocol):
     ) -> EmbedResult:
         """Turn texts into vectors. Uses the default local embedding model without `model_id`.
         `local_only` means the same as in `GenerateRequest`."""
+        ...
+
+    def find_route(self, model_id: str, version_id: str | None = None) -> ModelRoute:
+        """Say where questions to this model would go. Nothing is sent and nothing starts, so a
+        plan can ask this for every model. The licence gate is not asked."""
         ...

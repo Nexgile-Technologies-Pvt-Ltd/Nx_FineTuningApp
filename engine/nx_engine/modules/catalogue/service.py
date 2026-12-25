@@ -22,14 +22,16 @@ from nx_engine.contracts.catalogue import (
     ModelKind,
     ModelUse,
     Purpose,
+    RunsHereAnswer,
     UnknownModelError,
 )
+from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.contracts.security import LOCAL_USER, AuditCategory, Security
 from nx_engine.core import db, host, jobs, registry
 from nx_engine.core.ids import new_id
-from nx_engine.modules.catalogue import store
+from nx_engine.modules.catalogue import search, store
 from nx_engine.modules.catalogue.approvals import Approvals, DocumentStore
 from nx_engine.modules.catalogue.documents import ArtifactDocuments
 from nx_engine.modules.catalogue.gate import Situation, decide, refuse_unknown, terms_of
@@ -118,6 +120,7 @@ class CatalogueService:
         folder: Callable[[], Path] = models_dir,
         workspace_id: Callable[[], str] = lambda: host.workspace().id,
         file_lists: Mapping[str, Mapping[str, Any]] | None = None,
+        get_compute: Callable[[], Compute] = lambda: registry.get(Compute),
         load_jobs: Jobs = cast(Jobs, jobs),  # noqa: B008 - the module itself
     ) -> None:
         self.installed = installed or load_installed()
@@ -126,6 +129,7 @@ class CatalogueService:
         self._projects = projects
         self._versions = versions
         self._clock = clock
+        self._get_compute = get_compute
         self.approvals = Approvals(
             tables=self._store,
             audit=security.audit,
@@ -229,6 +233,9 @@ class CatalogueService:
             )
             for entry in chain
         )
+
+    def runs_here(self, model_id: str) -> RunsHereAnswer:
+        return search.runs_here(self.get_model(model_id), self._get_compute())
 
     def default_teacher(
         self, *, project_id: str | None = None, line_id: str | None = None

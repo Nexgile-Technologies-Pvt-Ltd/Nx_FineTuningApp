@@ -52,7 +52,7 @@ ADDRESSES = re.compile(
 MARK = re.compile(r"(?:#|//)\s*llm:\s*\S")
 
 KNOWN = {
-    "gateway/nx_gateway/proxy.py": (
+    "gateway/nx_gateway/attempt.py": (
         "passes on what the customer's own agents ask. No feature of the app calls it"
     ),
     "gateway/nx_gateway/public.py": "tells such an agent which paths it can use",

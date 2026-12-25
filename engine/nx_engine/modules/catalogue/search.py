@@ -4,39 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 
-from nx_engine.contracts.catalogue import ModelEntry, ModelKind, ModelUse
+from nx_engine.contracts.catalogue import (
+    ModelEntry,
+    ModelKind,
+    ModelUse,
+    RunsHere,
+    RunsHereAnswer,
+)
 from nx_engine.contracts.compute import (
     Compute,
     ComputeError,
     FitResult,
     Method,
-    ModelShape,
     Workload,
 )
 from nx_engine.modules.catalogue.gate import terms_of
 
 CHAT_BITS = 4
 """The smallest weights that the app serves. A model that is too large with them is too large."""
-
-
-class RunsHere(StrEnum):
-    YES = "yes"
-    PERHAPS = "perhaps"
-    """The estimate is close to the limit."""
-
-    NO = "no"
-    UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Answer:
-    """Whether a model can answer on this computer, and why."""
-
-    result: RunsHere
-    reason: str
-    needed_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,44 +63,27 @@ def matches(entry: ModelEntry, wanted: ModelFilter) -> bool:
     return wanted.max_parameters is None or (size is not None and size <= wanted.max_parameters)
 
 
-def shape_of(entry: ModelEntry) -> ModelShape | None:
-    """What `compute` needs to estimate memory. None when the size is unknown."""
-    if entry.parameters.value is None:
-        return None
-    details = entry.architecture
-    if details is None:
-        return ModelShape(parameters=entry.parameters.value)
-    return ModelShape(
-        parameters=entry.parameters.value,
-        layers=details.layers,
-        hidden_size=details.hidden_size,
-        attention_heads=details.attention_heads,
-        key_value_heads=details.key_value_heads,
-        intermediate_size=details.intermediate_size,
-        vocabulary_size=details.vocabulary_size,
-        architecture=details.name,
-    )
-
-
-def runs_here(entry: ModelEntry, compute: Compute) -> Answer:
+def runs_here(entry: ModelEntry, compute: Compute) -> RunsHereAnswer:
     if entry.kind is ModelKind.HOSTED:
-        return Answer(result=RunsHere.NO, reason="It runs only at its provider.")
-    shape = shape_of(entry)
+        return RunsHereAnswer(result=RunsHere.NO, reason="It runs only at its provider.")
+    shape = entry.shape()
     if shape is None:
-        return Answer(result=RunsHere.UNKNOWN, reason="The size of this model is unknown.")
+        return RunsHereAnswer(result=RunsHere.UNKNOWN, reason="The size of this model is unknown.")
     try:
         estimate = compute.estimate(
             Workload(model=shape, method=Method.CHAT, weight_bits=CHAT_BITS)
         )
     except ComputeError as error:
-        return Answer(result=RunsHere.UNKNOWN, reason=error.detail)
+        return RunsHereAnswer(result=RunsHere.UNKNOWN, reason=error.detail)
     result = {
         FitResult.FITS: RunsHere.YES,
         FitResult.MAY_NOT_FIT: RunsHere.PERHAPS,
         FitResult.DOES_NOT_FIT: RunsHere.NO,
         FitResult.UNKNOWN: RunsHere.UNKNOWN,
     }[estimate.fit]
-    return Answer(result=result, reason=estimate.headline, needed_bytes=estimate.memory_bytes)
+    return RunsHereAnswer(
+        result=result, reason=estimate.headline, needed_bytes=estimate.memory_bytes
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

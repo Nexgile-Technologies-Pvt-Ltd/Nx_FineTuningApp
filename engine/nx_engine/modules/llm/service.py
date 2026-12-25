@@ -46,6 +46,8 @@ from nx_engine.contracts.llm import (
     Message,
     ModelNotAvailableError,
     ModelNotReadyError,
+    ModelRoute,
+    Place,
     Provenance,
     PurposeRequiredError,
     RequestNotValidError,
@@ -360,6 +362,18 @@ class LlmService:
             cost_micros=call.cost_micros,
             currency=call.currency,
         )
+
+    def find_route(self, model_id: str, version_id: str | None = None) -> ModelRoute:
+        try:
+            plan = self._targets.plan(model_id, version_id)
+            target = None if plan.ref is not None else self._targets.open(plan)
+            if target is not None:
+                self._check_egress(target)
+        except (ModelNotAvailableError, EgressRefusedError) as refusal:
+            return ModelRoute(
+                place=Place.NOWHERE, detail=refusal.detail, next_step=refusal.next_step
+            )
+        return self._targets.describe(plan, target)
 
     def clear_answers(self) -> int:
         """Forget every kept answer. The next question is asked and paid again."""

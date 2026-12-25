@@ -20,6 +20,7 @@ from nx_engine.contracts.llm import (
     Llm,
     LlmCallFailedError,
     Message,
+    Place,
     PurposeRequiredError,
     ResultStatus,
     TextTooLongError,
@@ -78,6 +79,13 @@ class LlmContractSuite:
         with pytest.raises(TextTooLongError) as error:
             llm.generate(ask(open_id, "word " * 1_000_000), Purpose.TEACHER)
         assert error.value.tokens > error.value.limit
+
+    def test_says_where_a_model_answers_and_asks_nobody(self, llm: Llm, open_id: str) -> None:
+        route = llm.find_route(open_id)
+        assert route.place in (Place.THIS_COMPUTER, Place.CONNECTION)
+        assert route.detail
+        assert route.price_path
+        assert route.parallel >= 1
 
     def test_schema_answer_arrives_parsed(self, llm: Llm, open_id: str) -> None:
         result = llm.generate(ask(open_id, response_schema=SCHEMA), Purpose.JUDGE_REPORTING)

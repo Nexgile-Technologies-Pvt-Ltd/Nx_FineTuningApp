@@ -23,6 +23,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from nx_engine.contracts.compute import ModelShape
+
 NOT_LEGAL_ADVICE = (
     "This check follows the terms as we read them on the date shown. It is not legal advice."
 )
@@ -221,6 +223,24 @@ class ModelEntry:
             return None
         return self.parameters.value * bits // 8
 
+    def shape(self) -> ModelShape | None:
+        """What `compute` needs to estimate memory and time. None when the size is unknown."""
+        if self.parameters.value is None:
+            return None
+        details = self.architecture
+        if details is None:
+            return ModelShape(parameters=self.parameters.value)
+        return ModelShape(
+            parameters=self.parameters.value,
+            layers=details.layers,
+            hidden_size=details.hidden_size,
+            attention_heads=details.attention_heads,
+            key_value_heads=details.key_value_heads,
+            intermediate_size=details.intermediate_size,
+            vocabulary_size=details.vocabulary_size,
+            architecture=details.name,
+        )
+
 
 class ModelGap(StrEnum):
     """What the files of a model lack for training. Everything else works without it."""
@@ -259,6 +279,24 @@ class FetchEstimate:
 
     seconds: float | None = None
     """None until this computer has loaded something large, so that its speed is known."""
+
+
+class RunsHere(StrEnum):
+    YES = "yes"
+    PERHAPS = "perhaps"
+    """The estimate is close to the limit."""
+
+    NO = "no"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RunsHereAnswer:
+    """Whether a model can answer on this computer, and why."""
+
+    result: RunsHere
+    reason: str
+    needed_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -398,6 +436,11 @@ class Catalogue(Protocol):
 
     def licence_chain(self, model_id: str) -> tuple[LicenceStep, ...]:
         """Return the licence of each step, starting with the model itself."""
+        ...
+
+    def runs_here(self, model_id: str) -> RunsHereAnswer:
+        """Whether this computer is large enough to ask the model questions. It does not say
+        whether the files are here, or whether another service offers the model."""
         ...
 
     def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
