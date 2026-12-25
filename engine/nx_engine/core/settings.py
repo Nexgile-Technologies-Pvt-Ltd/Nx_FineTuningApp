@@ -118,6 +118,8 @@ class ServerSettings:
     telemetry: TelemetrySettings = field(default_factory=TelemetrySettings)
     ca_file: Path | None = None
     """More certificates to trust, for a database or a storage with a certificate of the company."""
+    tls_dir: Path | None = None
+    """The certificate of the server itself. None: something in front of it ends the encryption."""
 
 
 @dataclass(frozen=True)

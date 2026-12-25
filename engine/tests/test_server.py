@@ -8,6 +8,7 @@ import io
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -32,6 +33,7 @@ from nx_engine.core.object_storage import ObjectStore, StorageUnreachableError
 from nx_engine.core.server_settings import SettingsMissingError
 from nx_engine.core.settings import DatabaseServer, Settings
 from nx_engine.modules.security.service import SecurityService
+from nx_engine.testing import write_certificate
 
 TOKEN = "a made-up token with more than 32 characters"
 SIGNED_IN = {"Authorization": f"Bearer {TOKEN}"}
@@ -441,6 +443,20 @@ def test_the_settings_of_the_backups(tmp_path: Path) -> None:
     assert "a bucket of their own" in error.value.detail
 
 
+@pytest.mark.parametrize(
+    ("missing", "says"), [("tls.key", "does not exist"), ("", "without a password")]
+)
+def test_a_certificate_that_cannot_be_used_is_named(
+    tmp_path: Path, missing: str, says: str
+) -> None:
+    folder = tmp_path / "tls"
+    write_certificate(folder, password="made up")  # A server has nobody who could type it in.
+    if missing:
+        (folder / missing).unlink()
+    with pytest.raises(SettingsMissingError, match=says):
+        server_settings.read(environment(tmp_path / "s", NX_TLS_DIR=str(folder)))
+
+
 # --- As a program ---------------------------------------------------------------------------------------------------
 
 
@@ -466,8 +482,11 @@ def test_the_program_migrates_starts_and_stops_on_a_signal(
             NX_STORAGE_ENDPOINT=str(given.bucket.endpoint),
             NX_DATA_DIR=str(tmp_path / "data"),
             NX_PORT=str(port),
+            NX_TLS_DIR=str(tmp_path / "tls"),
         ),
     }
+    write_certificate(tmp_path / "tls")
+    trusting = ssl.create_default_context(cafile=str(tmp_path / "tls" / "tls.crt"))
     for name, content in (
         ("database-password", given.database.password),
         ("storage-access-key", "made-up"),
@@ -484,11 +503,11 @@ def test_the_program_migrates_starts_and_stops_on_a_signal(
     migrated = run("--migrate")
     assert migrated.returncode == 0, migrated.stderr
     with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True) as engine:
-        address = f"http://127.0.0.1:{port}"
+        address = f"https://127.0.0.1:{port}"
 
         def answer(path: str) -> Any:
             with contextlib.suppress(httpx.TransportError):
-                return httpx.get(f"{address}{path}", headers=SIGNED_IN, trust_env=False)
+                return httpx.get(f"{address}{path}", headers=SIGNED_IN, verify=trusting)
 
         until(lambda: (found := answer("/health/ready")) and found.status_code == 200)
         assert answer("/api/v1/core/status").json()["workspace"]["name"] == "Team server"
