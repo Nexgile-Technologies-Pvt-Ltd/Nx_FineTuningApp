@@ -158,9 +158,15 @@ def test_beta_belongs_to_preference_tuning_only() -> None:
     assert "is needed" in problems(data)["stages[0]"]
 
 
+GRADER = {"test_set_id": "sample-graders", "test_set_version": 2, "test_id": "sample-test"}
+
+
 def with_stage(method: str, settings: dict[str, object], **others: object) -> dict[str, object]:
     data = choices() | others
-    data["stages"] = [{**data["stages"][0], "method": method, "settings": settings}]  # type: ignore[index]
+    stage = {**data["stages"][0], "method": method, "settings": settings}  # type: ignore[index]
+    if method == "grpo":
+        stage |= {"grader": GRADER, "reinforcement": {}}
+    data["stages"] = [stage]
     return data
 
 
@@ -354,3 +360,30 @@ def test_a_run_in_the_cluster_is_paid_like_one_on_a_gpu_server() -> None:
 
     on_a_laptop = cast(Any, SimpleNamespace(target_id="the-saved-server"))
     assert ledger_item(on_a_laptop, parse_run_spec(choices()), None)[1] == THIS_COMPUTER
+
+
+# Reinforcement tuning (#130)
+
+
+def test_reinforcement_names_its_graders_and_keeps_them_in_the_digest() -> None:
+    spec = parse_run_spec(with_stage("grpo", {}))
+    stage = spec.stages[0]
+    assert stage.grader is not None and stage.grader.test_id == "sample-test"
+    assert stage.reinforcement is not None and stage.reinforcement.answers_per_question == 8
+    text = dump_run_file(spec)
+    assert "test_set_version: 2" in text and "max_answer_tokens: 512" in text
+    assert "grader" not in dump_run_file(parse_run_spec(choices())), "old files keep their digest"
+
+
+def test_reinforcement_needs_graders_and_only_it_may_have_them() -> None:
+    no_grader = with_stage("grpo", {})
+    del no_grader["stages"][0]["grader"]  # type: ignore[index]
+    assert "grader is needed" in problems(no_grader)["stages[0]"]
+    sft = with_stage("sft", {})
+    sft["stages"][0]["grader"] = GRADER  # type: ignore[index]
+    assert "only for the method 'grpo'" in problems(sft)["stages[0]"]
+
+
+def test_the_answers_to_one_question_fit_into_one_step() -> None:
+    data = with_stage("grpo", {"batch_size": 2, "gradient_accumulation": 3})
+    assert "multiple of reinforcement.answers_per_question (8)" in problems(data)["stages[0]"]

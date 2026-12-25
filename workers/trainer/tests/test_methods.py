@@ -59,14 +59,14 @@ def test_the_experimental_methods_are_those_of_the_installed_version() -> None:
     from nx_trainer.trainers import available_methods, tools_for
 
     from_trl = {}
-    for method in Method:
+    for method in set(Method) - {Method.GRPO}:
         rated = [RatedRow("a", [1, 2], [3], True), RatedRow("b", [2, 1], [4], False)]
         pairs = [PreferenceRow("a", [1, 2], [3], [4])]
         rows: Any = rated if method is Method.KTO else pairs if method.compares else []
         tools = tools_for(method, beta=0.1, batch_size=2, seed=1, train=rows, validation=[])
         from_trl[method] = tools.settings.__module__
     assert {name for name, place in from_trl.items() if ".experimental." in place} == EXPERIMENTAL
-    assert set(available_methods()) == set(Method)
+    assert set(available_methods()) == set(Method) - {Method.GRPO}
 
 
 @pytest.mark.parametrize("method", [Method.KTO, Method.ORPO])

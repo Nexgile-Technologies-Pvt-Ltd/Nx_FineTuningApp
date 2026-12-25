@@ -53,6 +53,7 @@ def available_methods() -> tuple[Method, ...]:
                 gone.add(method)
         except ImportError:
             gone.add(method)
+    gone.add(Method.GRPO)  # #130: the worker learns it in the next step
     return tuple(method for method in Method if method not in gone)
 
 

@@ -67,6 +67,7 @@ def test_the_options_name_what_a_mac_cannot_do(on_a_mac: Lab) -> None:
     assert here["uses_mlx"]
     assert [limit["choice"] for limit in here["limits"]] == [
         "dpo",
+        "reinforcement",
         "on_policy_distillation",
         "bitsandbytes",
     ]

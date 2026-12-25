@@ -200,3 +200,25 @@ class ScriptRuleRow(Base):
     block_unchecked: Mapped[bool]
     changed_by: Mapped[str]
     changed_at: Mapped[datetime]
+
+
+class GraderTestRow(Base):
+    """One test of the graders of reinforcement tuning (TRN-13). A run may start only with a test
+    that passed. The answers of the test are kept, so that a person sees why it failed."""
+
+    __tablename__ = "training_grader_tests"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    test_set_id: Mapped[str]
+    test_set_version: Mapped[int]
+    test_set_name: Mapped[str]
+    dataset_version_id: Mapped[str]
+    passed: Mapped[bool]
+    problems: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    outcomes: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    """Each answer with what it should get, what it got, and the reason."""
+    judge_models: Mapped[list[str]] = mapped_column(default=list)
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]

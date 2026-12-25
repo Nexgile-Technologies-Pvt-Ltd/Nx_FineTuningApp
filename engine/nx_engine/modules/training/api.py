@@ -31,7 +31,7 @@ from nx_engine.contracts.training import (
 from nx_engine.core import registry
 from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
-from . import api_scripts, api_search
+from . import api_graders, api_scripts, api_search
 from .apple import Limit, is_apple, limits_of
 from .choices import Choices, LaunchChoices, Wish
 from .compare import CandidateResult, common_cause, result_of
@@ -45,6 +45,7 @@ from .service import changes_of, service
 router = APIRouter()
 router.include_router(api_search.router)
 router.include_router(api_scripts.router)
+router.include_router(api_graders.router)
 
 EVENTS_AT_ONCE = 5000
 

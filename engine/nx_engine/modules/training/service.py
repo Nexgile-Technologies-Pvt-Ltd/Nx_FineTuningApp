@@ -42,6 +42,7 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.compute import RunState as ComputeRunState
 from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
@@ -101,6 +102,7 @@ from .forks import (
     require_steps_left,
     with_changes,
 )
+from .graders import GraderTests
 from .keeper import CheckpointKeeper
 from .line import RUN_FILES, TrainingOfALine
 from .locks import checkpoint_state, find_all, find_file, lock_run, unlock_run
@@ -115,6 +117,7 @@ from .plan import (
     upper_amount,
 )
 from .prepare import check_dataset, prepare_run_folder
+from .rewards import RewardDesk
 from .rules import require_confirmed, unusual
 from .scripts import Scripts
 from .searches import Searches
@@ -159,12 +162,14 @@ def start() -> None:
     _stop_listening[:] = [events.subscribe(TOPIC_FILES_DELETED, training.on_version_files_deleted)]
     training.watch()
     training.searches.watch()
+    training.rewards.watch()
 
 
 def stop() -> None:
     """The engine calls this before the workspace closes. The workers go on."""
     while _stop_listening:
         _stop_listening.pop()()
+    service().rewards.stop_watching()
     service().searches.stop_watching()
     service().stop_watching()
 
@@ -195,6 +200,10 @@ class TrainingService:
         self._gpus: dict[str, tuple[float, Gpu | None]] = {}
         self.searches = Searches(self)
         self.scripts = Scripts(folder)
+        self.graders = GraderTests(
+            lambda: registry.get(Evaluation), lambda: self._datasets, lambda: self._security
+        )
+        self.rewards = RewardDesk(self.folder, lambda: registry.get(Evaluation))
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -324,6 +333,7 @@ class TrainingService:
         ask(lambda: self.check_line(project_id, line_id))
         if run_spec.script is not None:
             ask(lambda: self.scripts.require_runnable(run_spec, project_id))
+        ask(lambda: self.graders_passed(run_spec, project_id, line_id))
         ask(lambda: self._may_use(run_spec, project_id, line_id))
         entry: list[ModelEntry] = []
         if not ask(lambda: entry.append(self._catalogue.get_model(run_spec.base_model.id))):
@@ -339,6 +349,17 @@ class TrainingService:
         ask(lambda: self._fits(run_spec, target_id))
         ask(lambda: self._budget_allows(run_spec, target_id, project_id, line_id))
         return problems
+
+    def graders_passed(self, spec: RunSpec, project_id: str, line_id: str) -> None:
+        """Reinforcement tuning starts only after its graders passed their own test (TRN-13)."""
+        for stage in spec.stages:
+            if stage.grader is not None:
+                self.graders.require_passed(
+                    stage.grader,
+                    project_id=project_id,
+                    line_id=line_id,
+                    dataset_version_id=stage.dataset.version_id,
+                )
 
     def _may_use(self, spec: RunSpec, project_id: str, line_id: str) -> None:
         decision = self._catalogue.licence_check(
@@ -688,6 +709,7 @@ class TrainingService:
             self._check_licence(row, spec)
             if spec.script is not None:
                 self.scripts.require_runnable(spec, row.project_id)
+            self.graders_passed(spec, row.project_id, row.line_id)
             entry = self._catalogue.get_model(spec.base_model.id)
             check_target(spec, entry, None)
             if spec.start_from:

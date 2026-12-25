@@ -55,11 +55,13 @@ from nx_engine.contracts.training import (
     EventWriter,
     ExitCode,
     GpuUse,
+    GraderRef,
     MemoryEvent,
     Method,
     Parent,
     PhaseEvent,
     PhaseName,
+    Reinforcement,
     ResultFile,
     RowsEvent,
     Run,
@@ -121,6 +123,27 @@ class Scenario(StrEnum):
     OUT_OF_MEMORY = "out_of_memory"
     CRASHED = "crashed"
     """No `end` event."""
+
+
+SAMPLE_GRADER = GraderRef(
+    test_set_id="sample-graders", test_set_version=1, test_id="sample-grader-test"
+)
+"""Made up: no such test set or grader test exists."""
+
+
+def sample_stage(method: Method, dataset: DatasetRef, settings: Settings | None = None) -> Stage:
+    """A stage with what its method needs: `beta` for those that compare, and made-up graders
+    for reinforcement tuning."""
+    settings = settings or Settings(beta=0.1 if method.compares else None)
+    if method is not Method.GRPO:
+        return Stage(method=method, dataset=dataset, settings=settings)
+    return Stage(
+        method=method,
+        dataset=dataset,
+        settings=settings,
+        grader=SAMPLE_GRADER,
+        reinforcement=Reinforcement(),
+    )
 
 
 def sample_spec(*, preferences: bool = False, name: str = "Sample run") -> RunSpec:

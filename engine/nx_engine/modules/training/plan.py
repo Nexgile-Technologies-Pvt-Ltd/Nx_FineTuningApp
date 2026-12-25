@@ -47,6 +47,7 @@ from nx_engine.contracts.datasets import (
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
+    ON_A_SERVER,
     SMALL_VALIDATION_SET,
     AdapterType,
     Method,
@@ -59,7 +60,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.types import BigInt
 
-from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
+from .apple import DPO, MLX_ADAPTER, REINFORCEMENT, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
 from .data import contents_of, name_of
 from .downloads import with_downloads
@@ -687,8 +688,23 @@ class Planner:
 
 def check_target(spec: RunSpec, model: ModelEntry, folder: Path | None) -> None:
     """Raises when this kind of computer has no such method, or cannot load the model (DSK-7)."""
+    reinforcement = any(stage.method is Method.GRPO for stage in spec.stages)
+    if reinforcement and spec.target.kind in ON_A_SERVER:
+        raise TrainingError(
+            "Reinforcement tuning runs on this computer in this version: the graders answer the "
+            "worker through its run folder, and a GPU server has its own.",
+            code="training.reinforcement_needs_this_computer",
+            next_step="Choose this computer as the target.",
+        )
     if spec.target.kind is not TargetKind.LOCAL_APPLE:
         return
+    if reinforcement:
+        raise TrainingError(
+            f"Reinforcement tuning does not work on a Mac. {REINFORCEMENT.reason}",
+            code="training.reinforcement_needs_nvidia",
+            next_step="Train on a computer with an NVIDIA GPU, or train only the supervised part "
+            "here.",
+        )
     comparing = [stage.method.short_name for stage in spec.stages if stage.method.compares]
     if comparing:
         raise TrainingError(

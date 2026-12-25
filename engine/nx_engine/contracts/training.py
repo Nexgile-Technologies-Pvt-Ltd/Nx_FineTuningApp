@@ -254,6 +254,9 @@ class Method(StrEnum):
     """Learn the better answer, and its difference from the worse one, in one go."""
     CONTINUED_PRETRAINING = "continued_pretraining"
     """Learn plain text, every word of it, and not only answers."""
+    GRPO = "grpo"
+    """Reinforcement tuning (TRN-13): the model writes several answers to each question, graders
+    score them, and it learns to write the ones that pass. `Stage.grader` names the graders."""
 
     @property
     def short_name(self) -> str:
@@ -371,10 +374,59 @@ class Settings(_Choices):
     started. ORPO: how much the difference counts beside the better answer."""
 
 
+class GraderRef(_Choices):
+    """The graders of a test set of `evaluation` (E16.2), which score each answer of reinforcement
+    tuning. A run may start only after they passed their own test (TRN-13)."""
+
+    test_set_id: Text
+    test_set_version: Annotated[StrictInt, Field(ge=1)]
+    test_id: Text
+    """The grader test that passed, as the engine keeps it."""
+
+
+class Reinforcement(_Choices):
+    """The settings that only reinforcement tuning has. docs/decisions/E14.11.md gives the source
+    of each default."""
+
+    answers_per_question: Annotated[StrictInt, Field(ge=2, le=64)] = 8
+    """The answers that are compared with each other. Batch size x gradient accumulation must be
+    a multiple of it."""
+    max_answer_tokens: Annotated[StrictInt, Field(ge=16, le=32_768)] = 512
+    """Longer answers are cut there, and do not count in the loss."""
+    temperature: Annotated[Number, Field(gt=0, le=2)] = 1.0
+    check_questions: Annotated[StrictInt, Field(ge=1, le=1000)] = 16
+    """Validation questions that the model answers at each check, for the test score."""
+    stop_after_falls: Annotated[StrictInt, Field(ge=2, le=20)] = 3
+    """Checks in a row in which the reward rose and the test score fell. Then the run stops."""
+
+
 class Stage(_Choices):
     method: Method
     dataset: DatasetRef
     settings: Settings = Settings()
+    grader: GraderRef | None = None
+    """Only for reinforcement tuning, which needs it."""
+    reinforcement: Reinforcement | None = None
+    """Only for reinforcement tuning, which needs it."""
+
+    @model_validator(mode="after")
+    def _graders_belong_to_reinforcement(self) -> Self:
+        grpo = self.method is Method.GRPO
+        for name, value in (("grader", self.grader), ("reinforcement", self.reinforcement)):
+            if grpo and value is None:
+                raise ValueError(f"{name} is needed for the method 'grpo'")
+            if not grpo and value is not None:
+                raise ValueError(f"{name} is only for the method 'grpo'. Leave it out")
+        if self.reinforcement is not None:
+            rows = self.settings.batch_size * self.settings.gradient_accumulation
+            answers = self.reinforcement.answers_per_question
+            if rows % answers:
+                raise ValueError(
+                    f"settings.batch_size x settings.gradient_accumulation ({rows}) must be a "
+                    f"multiple of reinforcement.answers_per_question ({answers}), because the "
+                    "answers to one question are compared within one step"
+                )
+        return self
 
     @model_validator(mode="after")
     def _settings_belong_to_the_method(self) -> Self:
@@ -675,8 +727,13 @@ def dump_run_file(spec: RunSpec) -> str:
     """The one way to write a run file. Every field is written, with its value of today, so
     that a later change of a default does not change an old run."""
     data = spec.model_dump(mode="json", by_alias=True)
+    # Newer fields are left out when they are empty, so that older files keep their digest.
     if data["script"] is None:
         del data["script"]
+    for stage in data["stages"]:
+        for name in ("grader", "reinforcement"):
+            if stage[name] is None:
+                del stage[name]
     return yaml.safe_dump(
         data,
         sort_keys=False,
@@ -708,6 +765,10 @@ class RunFolder:
     record.json     what happened, for TRN-9                        written by the worker
     checkpoints/    to resume from                                  written by the worker
     adapter/        the result of each stage, as stage-0, stage-1   written by the worker
+
+    With reinforcement tuning (TRN-13):
+    rewards/        answers that wait for grades, and the grades    worker asks, engine grades
+    samples.jsonl   some answers of each step, with their grades    written by the worker
 
     With a custom script (TRN-16):
     script/         the unpacked package, read only                 written by the engine
@@ -749,6 +810,16 @@ class RunFolder:
     @property
     def adapter(self) -> Path:
         return self.path / "adapter"
+
+    @property
+    def rewards(self) -> Path:
+        """Reinforcement tuning: the answers that wait for grades, and the grades."""
+        return self.path / REWARDS_FOLDER
+
+    @property
+    def samples(self) -> Path:
+        """Reinforcement tuning: some answers of each step, with their grades."""
+        return self.path / SAMPLES_FILE
 
     def resolve(self, relative: str) -> Path:
         """A path from an event or a record, inside this folder."""
@@ -1113,6 +1184,43 @@ class EndEvent(_Event):
     """The folder with the result, when there is one that can be used."""
 
 
+class RewardEvent(_Event):
+    """Reinforcement tuning: what the answers of one step got (TRN-13). Every 0 to 1 is a share
+    of the answers."""
+
+    type: Literal["reward"] = "reward"
+    stage: int
+    step: Annotated[int, Field(ge=1)]
+    reward: float | None
+    """The mean reward: the share of answers that passed, after the limits below."""
+    reward_spread: float | None = None
+    """Its standard deviation within the groups of answers to one question."""
+    answer_tokens: float
+    """The mean length of an answer, in tokens."""
+    longest_answer: int
+    cut: float
+    """Reached `max_answer_tokens` and were cut. They do not count in the loss."""
+    repeats: float
+    """Repeat themselves. They get no reward, whatever the graders say."""
+    undecided: float
+    """The graders could not decide. They get no reward."""
+
+
+class GraderCheckEvent(_Event):
+    """Reinforcement tuning: one check on validation questions. A reward that rises while the
+    test score falls means that the model learns a trick of the graders."""
+
+    type: Literal["grader_check"] = "grader_check"
+    stage: int
+    step: int
+    test_score: float | None
+    """The share of validation questions whose answer passed. None without a decided grade."""
+    reward: float | None
+    """The mean reward since the check before."""
+    falls: int
+    """Checks in a row in which the reward rose and the test score fell."""
+
+
 Event = (
     StartEvent
     | PhaseEvent
@@ -1124,6 +1232,8 @@ Event = (
     | WarningEvent
     | StageEndEvent
     | EndEvent
+    | RewardEvent
+    | GraderCheckEvent
 )
 
 _EVENT: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])
@@ -1761,3 +1871,94 @@ def unpack_package(archive: Path, target: Path) -> ScriptManifest:
                         )
                     out.write(part)
     return check_package(target)
+
+
+# --------------------------------------------------------------------------------------
+# 8. Grades for reinforcement tuning (TRN-13)
+# --------------------------------------------------------------------------------------
+
+REWARDS_SCHEMA = "nx.rewards/v1"
+REWARDS_FOLDER = "rewards"
+SAMPLES_FILE = "samples.jsonl"
+MAX_ANSWERS_TO_GRADE = 4096
+"""In one request."""
+
+
+class GradePurpose(StrEnum):
+    TRAIN = "train"
+    """The answers of a step. Their grades become the reward."""
+    CHECK = "check"
+    """The answers to validation questions. Their grades become the test score."""
+
+
+class AnswerToScore(_Report):
+    question: str
+    """The last message of the user."""
+    answer: str
+    reference: str
+    """The answer of the dataset row."""
+
+
+class GradeRequest(_Report):
+    """Written by the worker as `rewards/ask-<number>.json`. The engine grades the answers with
+    the graders of `evaluation` and writes `rewards/reply-<number>.json`."""
+
+    schema_: Literal["nx.rewards/v1"] = Field(default="nx.rewards/v1", alias="schema")
+    number: Annotated[int, Field(ge=1)]
+    stage: int
+    step: int
+    purpose: GradePurpose
+    answers: Annotated[tuple[AnswerToScore, ...], Field(min_length=1, max_length=4096)]
+
+
+class Grade(_Report):
+    passed: bool | None
+    """None when the graders could not decide. It never counts as passed."""
+    reason: str = ""
+
+
+class GradeProblem(_Report):
+    code: str
+    message: str
+    next_step: str | None = None
+
+
+class GradeReply(_Report):
+    schema_: Literal["nx.rewards/v1"] = Field(default="nx.rewards/v1", alias="schema")
+    number: int
+    grades: tuple[Grade, ...] = ()
+    """One for each answer, in the same order."""
+    problem: GradeProblem | None = None
+    """Set when no answer could be graded, for example because a judge is not allowed for
+    training. The worker stops with it."""
+
+
+def grade_request_path(folder: RunFolder, number: int) -> Path:
+    return folder.rewards / f"ask-{number:06d}.json"
+
+
+def grade_reply_path(folder: RunFolder, number: int) -> Path:
+    return folder.rewards / f"reply-{number:06d}.json"
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """The reader never sees half a file: it is written beside, and then renamed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{path.name}.part")
+    part.write_text(text, encoding="utf-8")
+    os.replace(part, path)
+
+
+class SampleAnswer(_Report):
+    """One line of `samples.jsonl`."""
+
+    stage: int
+    step: int
+    question: str
+    answer: str
+    reference: str
+    passed: bool | None
+    reason: str = ""
+    tokens: int
+    cut: bool = False
+    repeats: bool = False
