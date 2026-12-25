@@ -87,6 +87,22 @@ def install_pack_from_file(kind: PackKind, body: PackFile) -> PackStatus:
     return service().install_pack(kind, from_file=body.path)
 
 
+class NewPackFile(ContractModel):
+    """Where to save a pack."""
+
+    path: Path = Field(description="The new file on this computer. Its name ends in `.nxpack`.")
+
+
+@router.post(
+    "/packs/{kind}/save-to-file",
+    status_code=202,
+    openapi_extra={"x-audit": ["compute.pack_saved"]},
+)
+def save_pack_to_file(kind: PackKind, body: NewPackFile) -> PackStatus:
+    """Load a pack and save it as one file, for a computer without internet."""
+    return service().save_pack(kind, body.path)
+
+
 @router.post("/packs/{kind}/cancel")
 def cancel_pack(kind: PackKind) -> PackStatus:
     """Stop an installation. What was loaded is kept."""

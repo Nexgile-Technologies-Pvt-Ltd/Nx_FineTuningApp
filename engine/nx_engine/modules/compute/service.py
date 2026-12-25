@@ -131,6 +131,9 @@ class ComputeService:
     def install_pack(self, kind: PackKind, *, from_file: Path | None = None) -> PackStatus:
         return self._packs.install(kind, from_file=from_file)
 
+    def save_pack(self, kind: PackKind, target: Path) -> PackStatus:
+        return self._packs.save(kind, target)
+
     def cancel_pack(self, kind: PackKind) -> PackStatus:
         return self._packs.cancel(kind)
 

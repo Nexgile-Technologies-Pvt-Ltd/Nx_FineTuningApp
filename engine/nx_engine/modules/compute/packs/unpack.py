@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import tarfile
 import zipfile
 from collections.abc import Collection, Iterator
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from shutil import copyfileobj
 from typing import IO
@@ -58,19 +60,45 @@ def _zip_entries(source: Path) -> Iterator[tuple[str, IO[bytes], bool]]:
 
 
 def _tar_entries(source: Path) -> Iterator[tuple[str, IO[bytes], bool]]:
-    """Links are written as copies, so that the pack also works where links are not allowed."""
+    """Links are written as copies, so that the pack also works where links are not allowed.
+
+    The copies are made in a second pass from start to end. Following each link where it
+    stands would unpack a compressed archive from its beginning every time.
+    """
+    links: dict[str, str] = {}
     with tarfile.open(native(source)) as archive:
         for entry in archive:
-            if not (entry.isfile() or entry.issym() or entry.islnk()):
-                continue
-            try:
-                stream = archive.extractfile(entry)
-            except KeyError:
-                stream = None
-            if stream is None:
-                continue  # A link to a folder, or to nothing.
+            if entry.issym():
+                folder = posixpath.dirname(entry.name)
+                links[entry.name] = posixpath.normpath(posixpath.join(folder, entry.linkname))
+            elif entry.islnk():
+                links[entry.name] = posixpath.normpath(entry.linkname)
+            elif entry.isfile() and (stream := archive.extractfile(entry)):
+                with stream:
+                    yield entry.name, stream, bool(entry.mode & 0o111)
+    copies: dict[str, list[str]] = {}
+    for name in links:
+        copies.setdefault(_end_of(name, links), []).append(name)
+    if not copies:
+        return
+    with tarfile.open(native(source)) as archive:
+        for entry in archive:
+            names = copies.get(posixpath.normpath(entry.name), [])
+            if not names or not entry.isfile() or not (stream := archive.extractfile(entry)):
+                continue  # A link to a folder is left out.
             with stream:
-                yield entry.name, stream, bool(entry.mode & 0o111)
+                content = stream.read()
+            for name in names:
+                yield name, BytesIO(content), bool(entry.mode & 0o111)
+
+
+def _end_of(name: str, links: dict[str, str]) -> str:
+    """The file that a chain of links ends at. A circle ends at its own name."""
+    seen = {name}
+    while (following := links.get(name)) is not None and following not in seen:
+        seen.add(following)
+        name = following
+    return name
 
 
 def _place(manifest: Manifest, part: Part, name: str) -> str | None:
@@ -81,6 +109,8 @@ def _place(manifest: Manifest, part: Part, name: str) -> str | None:
         raise PackError(
             f"“{part.name}” tries to write outside its folder, so it was refused."
         ) from None
+    if "__pycache__" in path.parts:
+        return None  # Python writes these itself, and again when the time of a source differs.
     if part.format == "wheel":
         return _wheel_place(manifest, path)
     if len(path.parts) <= part.strip:

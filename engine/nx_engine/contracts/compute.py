@@ -482,6 +482,8 @@ class PackStatus:
     versions: Sequence[PackVersion] = ()
     hosts: Sequence[str] = ()
     """Where the newest version comes from. Show them before `install_pack`."""
+    licences: Sequence[str] = ()
+    """The licences of its parts. One that is not open source comes first."""
     progress: PackProgress | None = None
     job_id: str | None = None
     reason: str | None = None

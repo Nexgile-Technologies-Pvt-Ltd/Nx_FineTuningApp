@@ -84,7 +84,11 @@ function Unavailable({ packs }: { packs: readonly Pack[] }) {
   );
 }
 
-type Question = { ask: 'install' } | { ask: 'file' } | { ask: 'remove'; version: string };
+/** What NVIDIA asks everybody who uses its libraries to accept. */
+const NVIDIA_TERMS = 'https://docs.nvidia.com/cuda/eula/';
+
+type Question =
+  { ask: 'install' } | { ask: 'file' } | { ask: 'save' } | { ask: 'remove'; version: string };
 
 function PackCard({ pack, onChanged }: { pack: Pack; onChanged: () => void }) {
   const [question, setQuestion] = useState<Question | null>(null);
@@ -209,7 +213,12 @@ function PackCard({ pack, onChanged }: { pack: Pack; onChanged: () => void }) {
           )}{' '}
           <Button icon="folder" onClick={() => setQuestion({ ask: 'file' })}>
             Install from a file
-          </Button>
+          </Button>{' '}
+          {pack.newest_version && (
+            <Button icon="download" onClick={() => setQuestion({ ask: 'save' })}>
+              Save as a file
+            </Button>
+          )}
         </p>
       )}
 
@@ -237,10 +246,17 @@ function PackCard({ pack, onChanged }: { pack: Pack; onChanged: () => void }) {
           The app may then connect to these addresses to load add-on packs. It checks every file
           against a signed list. Your own Python and GPU software stay as they are.
         </p>
+        {pack.licences?.some((licence) => /nvidia/i.test(licence)) && (
+          <p>
+            Parts of this pack belong to NVIDIA and come under its own licence. By installing the
+            pack you accept it. Read it here: {NVIDIA_TERMS}
+          </p>
+        )}
       </ConfirmDialog>
-      {question?.ask === 'file' && (
-        <FromFile
+      {(question?.ask === 'file' || question?.ask === 'save') && (
+        <FileQuestion
           pack={pack}
+          ask={question.ask}
           onClose={() => setQuestion(null)}
           onStarted={() => {
             setQuestion(null);
@@ -262,31 +278,58 @@ function PackCard({ pack, onChanged }: { pack: Pack; onChanged: () => void }) {
   );
 }
 
-function FromFile(props: { pack: Pack; onClose: () => void; onStarted: () => void }) {
-  const { pack, onClose, onStarted } = props;
+const FILE_QUESTIONS = {
+  file: {
+    title: (pack: Pack) => `Install “${pack.name}” from a file`,
+    text: 'For a computer without internet. Save the file on another computer first. The app checks it against its signed list, as it does with a download.',
+    submit: 'Install from this file',
+    started: 'the installation has started.',
+  },
+  save: {
+    title: (pack: Pack) => `Save “${pack.name}” as a file`,
+    text: 'For another computer without internet, with the same system. This computer loads the pack and writes one large file.',
+    submit: 'Load and save',
+    started: 'the file is being written.',
+  },
+};
+
+interface FileQuestionProps {
+  pack: Pack;
+  ask: keyof typeof FILE_QUESTIONS;
+  onClose: () => void;
+  onStarted: () => void;
+}
+
+function FileQuestion({ pack, ask, onClose, onStarted }: FileQuestionProps) {
+  const words = FILE_QUESTIONS[ask];
   const form = useForm({
     initial: { path: '' },
     validate: ({ path }) => ({
       path: path.trim() ? null : 'Enter the folder and the name of the file.',
     }),
     onSubmit: async ({ path }) => {
+      const request = { params: { path: { kind: pack.kind } }, body: { path: path.trim() } };
       await unwrap(
-        engine.POST('/api/v1/compute/packs/{kind}/install-from-file', {
-          params: { path: { kind: pack.kind } },
-          body: { path: path.trim() },
-        }),
+        ask === 'file'
+          ? engine.POST('/api/v1/compute/packs/{kind}/install-from-file', request)
+          : engine.POST('/api/v1/compute/packs/{kind}/save-to-file', request),
       );
-      announce(`${pack.name}: the installation has started.`);
+      announce(`${pack.name}: ${words.started}`);
       onStarted();
     },
   });
   return (
-    <Dialog open title={`Install “${pack.name}” from a file`} onClose={onClose}>
-      <p>
-        For a computer without internet. Save the file on another computer first. The app checks it
-        against its signed list, as it does with a download.
-      </p>
-      <Form form={form} submitLabel="Install from this file" onCancel={onClose}>
+    <Dialog open title={words.title(pack)} onClose={onClose}>
+      <p>{words.text}</p>
+      {ask === 'save' && (
+        <KeyValueList
+          items={[
+            { label: 'To load', value: formatBytes(pack.download_bytes) },
+            { label: 'Comes from', value: pack.hosts?.join(', ') },
+          ]}
+        />
+      )}
+      <Form form={form} submitLabel={words.submit} onCancel={onClose}>
         <TextField
           label="File"
           hint="With its folder. The name ends in .nxpack."

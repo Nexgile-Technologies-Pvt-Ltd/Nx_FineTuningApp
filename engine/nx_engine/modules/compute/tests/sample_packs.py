@@ -62,6 +62,7 @@ PYTHON = tar(
 WHEEL = zipped(
     {
         "sample_lib/__init__.py": b"NAME = 'sample'\n",
+        "sample_lib/__pycache__/__init__.cpython-312.pyc": b"compiled elsewhere",
         "sample_lib/large.bin": bytes(range(256)) * 9000,
         "sample_lib-1.0.data/purelib/extra/__init__.py": b"",
         "sample_lib-1.0.data/data/share/data.txt": b"data",

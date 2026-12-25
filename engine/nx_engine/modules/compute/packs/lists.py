@@ -2,6 +2,7 @@
 
     lists/trainer-linux-x86_64.json       what `build.py` wrote
     lists/trainer-linux-x86_64.json.sig   added by the release build, never in git
+    lists/development/                    packs for tests, such as training without a GPU
 
 The public keys are in `keys.json`. A release has no other keys. On a developer's
 computer there are no signatures, so the app signs the lists there with a key of its
@@ -53,7 +54,10 @@ class PackLists:
         """The lists whose signature is good. One that is not good is left out."""
         if self._found is None:
             self._found = []
-            for file in sorted(self._folder.glob("*-*.json")):
+            files = sorted(self._folder.glob("*-*.json"))
+            if self._private_key:
+                files += sorted((self._folder / "development").glob("*-*.json"))
+            for file in files:
                 raw, place = file.read_bytes(), file.with_name(file.name + ".sig")
                 if place.is_file():
                     signature = place.read_bytes()

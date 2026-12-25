@@ -33,7 +33,9 @@ from nx_engine.contracts.security import (
     SecurityError,
 )
 from nx_engine.core.ids import new_id
-from nx_engine.modules.compute.packs.bundle import read_bundle
+from nx_engine.modules.compute.memory import text
+from nx_engine.modules.compute.packs.bundle import read_bundle, write_bundle
+from nx_engine.modules.compute.packs.files import free_space
 from nx_engine.modules.compute.packs.lists import PackLists
 from nx_engine.modules.compute.packs.manifest import SignedManifest, architecture
 from nx_engine.modules.compute.packs.progress import CancelledError, Work
@@ -118,6 +120,7 @@ class Packs:
             installed_bytes=on_disk or (offered.manifest.installed_size if offered else None),
             versions=tuple(versions),
             hosts=_hosts(offered) if offered else (),
+            licences=_licences(offered) if offered else (),
             reason=reason,
             next_step=next_step,
         )
@@ -226,14 +229,14 @@ class Packs:
                     next_step="Check that the drive is connected, or choose another file.",
                 )
 
-            def install(work: Work) -> InstalledPack:
+            def install(work: Work) -> str:
                 signed = read_bundle(from_file, self.store.downloads, self._lists.keys, work)
                 if signed.manifest.kind is not kind:
                     raise PackError(
                         f"This file holds the pack “{NAMES[signed.manifest.kind]}”.",
                         next_step=f"Choose a file with the pack “{NAMES[kind]}”.",
                     )
-                return self.store.install(signed, work)
+                return self.store.install(signed, work).version
 
             return self._start(kind, "installed", {"source": "file"}, install)
 
@@ -245,8 +248,40 @@ class Packs:
         self._allow(_hosts(offered))
         details = {"source": "network", "version": offered.manifest.version}
         return self._start(
-            kind, "installed", details, lambda work: self.store.install(offered, work)
+            kind, "installed", details, lambda work: self.store.install(offered, work).version
         )
+
+    def save(self, kind: PackKind, target: Path) -> PackStatus:
+        """Load the newest version and write it into one file, for a computer without
+        internet. The other computer checks it as if it had loaded it itself."""
+        offered = self._offered(kind)
+        if offered is None:
+            reason, next_step = self._why_not(kind)
+            raise PackError(reason, next_step=next_step)
+        if not target.parent.is_dir():
+            raise PackError(
+                f"The folder “{target.parent.name}” cannot be found.",
+                next_step="Check that the drive is connected, or choose another folder.",
+            )
+        size = offered.manifest.download_size
+        for folder, needed in (
+            (self.store.folder, self.store.downloads.missing_bytes(offered.manifest.parts)),
+            (target.parent, size),
+        ):
+            free = free_space(folder)
+            if free < needed:
+                raise PackError(
+                    f"There is not enough space on the disk. {text(needed)} is needed, and "
+                    f"{text(free)} is free.",
+                    next_step=f"Free at least {text(needed - free)}, then try again.",
+                )
+        self._allow(_hosts(offered))
+
+        def write(work: Work) -> str:
+            write_bundle(offered, self.store.downloads, target, work)
+            return offered.manifest.version
+
+        return self._start(kind, "saved", {"version": offered.manifest.version}, write)
 
     def _allow(self, hosts: Sequence[str]) -> None:
         """The user saw these addresses and pressed the button, so they are allowed now.
@@ -268,7 +303,7 @@ class Packs:
             kind,
             "repaired",
             {"version": version},
-            lambda work: self.store.repair(kind, version, work),
+            lambda work: self.store.repair(kind, version, work).version,
         )
 
     def cancel(self, kind: PackKind) -> PackStatus:
@@ -302,8 +337,9 @@ class Packs:
         kind: PackKind,
         verb: str,
         details: Mapping[str, str],
-        action: Callable[[Work], InstalledPack],
+        action: Callable[[Work], str],
     ) -> PackStatus:
+        """Do it in the background. `action` returns the version."""
         task = _Task()
         audit = self._security().audit
 
@@ -314,9 +350,9 @@ class Packs:
 
         def run() -> None:
             try:
-                pack = action(task.work())
+                version = action(task.work())
                 self._endings.pop(kind, None)
-                record(AuditResult.SUCCEEDED, version=pack.version)
+                record(AuditResult.SUCCEEDED, version=version)
             except CancelledError:
                 self._endings[kind] = _Ending(
                     "The installation was cancelled.", "Install it again. What was loaded is kept."
@@ -352,3 +388,8 @@ class Packs:
 
 def _hosts(signed: SignedManifest) -> tuple[str, ...]:
     return tuple(sorted({urlsplit(part.url).hostname or "" for part in signed.manifest.parts}))
+
+
+def _licences(signed: SignedManifest) -> tuple[str, ...]:
+    names = {part.licence for part in signed.manifest.parts} - {"unknown"}
+    return tuple(sorted(names, key=lambda name: ("proprietary" not in name.lower(), name)))

@@ -259,6 +259,29 @@ def test_a_wrong_file_is_refused_with_a_reason(setup: Setup, bundle: Path, tmp_p
     assert setup.packs.wait(TRAINER, 30).reason == "This file is not a complete add-on pack."
 
 
+def test_a_pack_can_be_saved_for_a_computer_without_internet(setup: Setup, tmp_path: Path) -> None:
+    file = tmp_path / "USB" / "training.nxpack"
+    with pytest.raises(PackError, match="folder “USB” cannot be found"):
+        setup.packs.save(TRAINER, file)
+    file.parent.mkdir()
+    setup.packs.save(TRAINER, file)
+    assert setup.packs.wait(TRAINER, 30).state is PackState.NOT_INSTALLED
+    assert setup.security.audit.actions()[-1] == "compute.pack_saved"
+    other = Setup(tmp_path / "other")
+    other.security.egress.offline = True
+    other.packs.install(TRAINER, from_file=file)
+    assert other.packs.wait(TRAINER, 30).state is PackState.READY
+
+
+def test_a_licence_that_is_not_open_source_comes_first(tmp_path: Path) -> None:
+    parts = (
+        sample.part("python.tar.gz", sample.PYTHON, format="tar", licence="PSF-2.0"),
+        sample.part("sample.whl", sample.WHEEL, licence="LicenseRef-NVIDIA-Proprietary"),
+    )
+    setup = Setup(tmp_path, None, sample.manifest(parts=parts))
+    assert setup.packs.status(TRAINER).licences == ("LicenseRef-NVIDIA-Proprietary", "PSF-2.0")
+
+
 # --- security --------------------------------------------------------------
 
 

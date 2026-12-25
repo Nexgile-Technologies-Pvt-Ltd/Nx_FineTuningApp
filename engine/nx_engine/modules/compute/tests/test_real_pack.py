@@ -1,0 +1,122 @@
+"""The real training pack, from its real addresses. #134: "the tiny model trains through
+the runner on Windows and on Linux".
+
+It loads about 0.4 GB, so it runs only when somebody asks for it:
+
+    NX_PACK_TESTS=1 uv run pytest engine/nx_engine/modules/compute/tests/test_real_pack.py
+
+With NX_PACK_FOLDER=<folder> the downloads stay there for the next time. The pack is the
+one without GPU support. A real GPU needs the test at the end, marked `needs_gpu`."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from nx_engine.contracts.compute import (
+    LOCAL_TARGET_ID,
+    PackKind,
+    PackState,
+    RunState,
+)
+from nx_engine.contracts.security import EgressPurpose
+from nx_engine.contracts.training import RunFolder, TargetKind, read_record
+from nx_engine.core.db import Database
+from nx_engine.fakes.security import FakeSecurity
+from nx_engine.modules.compute.packs.lists import PackLists
+from nx_engine.modules.compute.packs.manager import Packs
+from nx_engine.modules.compute.packs.store import PackStore
+from nx_engine.modules.compute.probe import Probe
+from nx_engine.modules.compute.runs.manager import Runs
+from nx_engine.modules.compute.runs.places import LOG, ThisComputer
+from nx_engine.modules.compute.settings import MemorySettings
+from nx_engine.modules.compute.tests.sample_run import prepare
+
+httpx = pytest.importorskip("httpx")
+
+pytestmark = [
+    pytest.mark.skipif(os.environ.get("NX_PACK_TESTS") != "1", reason="set NX_PACK_TESTS=1"),
+    pytest.mark.timeout(1800),
+]
+
+
+class RealNetwork(FakeSecurity):
+    """The rules of the stand-in, and a real connection."""
+
+
+@pytest.fixture
+def security() -> RealNetwork:
+    security = RealNetwork()
+
+    def client(purpose: EgressPurpose, **options: object) -> object:
+        assert purpose is EgressPurpose.PACK_DOWNLOAD
+        return httpx.Client(follow_redirects=True)
+
+    security.egress.client = client  # type: ignore[method-assign, assignment]
+    return security
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Iterator[Path]:
+    kept = os.environ.get("NX_PACK_FOLDER")
+    folder = Path(kept) if kept else tmp_path / "Zusätzliche Pakete"
+    yield folder
+
+
+def test_install_train_and_remove(
+    folder: Path, tmp_path: Path, workspace: Database, security: RealNetwork
+) -> None:
+    probe = Probe(MemorySettings(), tmp_path)
+    lists = PackLists(development_key=tmp_path / "development.key")
+    store = PackStore(
+        folder,
+        lambda: security.egress.client(EgressPurpose.PACK_DOWNLOAD),
+        lists.keys,
+        probe=probe.report,
+    )
+    packs = Packs(store, lists, probe.report, lambda: security)
+    kind = PackKind.TRAINER
+    packs.install(kind)
+    status = packs.wait(kind, 1500)
+    assert status.state is PackState.READY, status.reason
+    pack = packs.require(kind)
+    assert pack.version.endswith("-cpu")
+
+    model = tmp_path / "Mini model ä"
+    script = Path(__file__).with_name("make_mini_model.py")
+    python = str(pack.programs["python"])
+    subprocess.run([python, "-I", str(script), str(model)], check=True, timeout=300)
+
+    run_dir = tmp_path / "Lauf 1"
+    spec = prepare(run_dir, kind=TargetKind.LOCAL_CPU)
+    here = ThisComputer(packs.require, security.egress.worker_environment, lambda: None)
+    runs = Runs(workspace.session, workspace.read_session, lambda target: here, lambda: security)
+    runs.submit(
+        run_id="run-1",
+        name=spec.name,
+        target_id=LOCAL_TARGET_ID,
+        run_dir=run_dir,
+        model_dir=model,
+        pack=pack,
+    )
+    run = runs.join("run-1", 900)
+    log = run_dir / LOG
+    said = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.exists() else ""
+    assert run.state is RunState.SUCCEEDED, (run, said)
+    events = runs.events("run-1")
+    assert [e.data["type"] for e in events].count("step") == 4
+    result = RunFolder(run_dir).resolve(events[-1].data["adapter"])  # type: ignore[arg-type]
+    assert (result / "adapter_model.safetensors").stat().st_size > 0
+    record = read_record(RunFolder(run_dir))
+    assert record is not None
+    assert record.environment.packages["torch"].startswith("2.")
+
+    # Python wrote its own files into the pack. They have to go too.
+    assert any(pack.root.rglob("__pycache__"))
+    packs.remove(kind, pack.version)
+    assert not pack.root.exists()
+    if not os.environ.get("NX_PACK_FOLDER"):
+        assert list(folder.rglob("*")) == []

@@ -107,6 +107,7 @@ const pack: Pack = {
   installed_bytes: 6.1e9,
   versions: [],
   hosts: ['files.example.com'],
+  licences: ['MIT'],
   progress: null,
   job_id: null,
   reason: null,

@@ -44,8 +44,10 @@ class Downloader:
         total = 0
         for part in parts:
             if not self.place(part).exists():
-                partial = self._partial(part)
-                total += part.size - (partial.stat().st_size if partial.exists() else 0)
+                try:
+                    total += part.size - self._partial(part).stat().st_size
+                except FileNotFoundError:  # Not begun, or finished in this moment.
+                    total += 0 if self.place(part).exists() else part.size
         return max(total, 0)
 
     def fetch(self, parts: Sequence[Part], work: Work = NO_REPORT) -> None:

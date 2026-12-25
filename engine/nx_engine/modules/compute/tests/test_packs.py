@@ -51,6 +51,7 @@ def test_a_pack_is_installed_and_its_programs_are_found(tmp_path: Path) -> None:
     assert "python/share/data.txt" in found
     assert "python/share/notes.txt" not in found, "`only` leaves it out"
     assert "python/bin/python" in found, "a link becomes a copy"
+    assert not any("__pycache__" in path for path in found), "Python would change these files"
     assert not (tmp_path / "Pakete für Jürgen" / "downloads").exists() or not files_below(
         store.downloads.folder
     )
