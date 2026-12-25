@@ -104,6 +104,11 @@ FOR_PEOPLE: Final = frozenset(
         ("POST", "sources/documents/{document_id}/accept"),
         ("POST", "sources/held/decisions"),
         ("POST", "sources/review/decisions"),
+        ("PUT", "traces/better-answers/{better_id}/state"),
+        ("PUT", "traces/feedback/senders/{sender_id}"),
+        ("POST", "traces/items/{trace_id}/better-answers"),
+        ("PUT", "traces/items/{trace_id}/opinion"),
+        ("DELETE", "traces/review/datasets/{version_id}"),
     )
 )
 """Routes whose right a program can have, and where the answer still has to come from a person: they let
