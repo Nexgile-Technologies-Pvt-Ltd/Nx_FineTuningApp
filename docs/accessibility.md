@@ -18,7 +18,7 @@ The list `KNOWN` in [accessibility.browser.ts](../apps/desktop/e2e/accessibility
 
 - **No screen reader.** The main path has to be done once with NVDA on Windows and once with VoiceOver on macOS. That needs a person at such a computer.
 - **No test by people with a disability.**
-- **Signing in to a team server.** The program looked at the page with the list of servers. It did not open the dialogs for signing in.
+- **Some forms for team servers.** The list of servers, the warning before a session ends and six steps of signing in were tested with a played server ([team-server.browser.ts](../apps/desktop/e2e/team-server.browser.ts)). The forms for a new server, for the first setup and for the emergency code were not opened.
 - **Windows high contrast mode.** Chromium's setting for it was tested on the shared components only, not on the screens.
 - **Screens that were only seen empty.** A run of a teacher, a search for good settings, a model in the catalogue, a live check with a result, a sample for personal data, a judge and its labels: the test workspace has none, so only their message "not found" was checked.
 - Exported files, such as reports and pictures of charts.
@@ -65,7 +65,7 @@ Found on this path and repaired: when a screen had loaded, or a button made room
 ## Run it again
 
 ```
-uv run nx e2e --enable curation --enable datasets --enable distill --enable evaluation --enable router --enable serving --enable traces --enable training -- accessibility.browser keyboard-path.browser
+uv run nx e2e --enable curation --enable datasets --enable distill --enable evaluation --enable router --enable serving --enable traces --enable training -- accessibility.browser keyboard-path.browser team-server.browser
 ```
 
 Without `--enable`, the modules that are switched off by default are skipped, and the test says so.
