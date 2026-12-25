@@ -71,7 +71,9 @@ function Version({ loaded }: { loaded: VersionDetail }) {
   const path = { version_id: version.id };
   const close = () => setOpen(null);
   const navigate = useNavigate();
-  const chat = useFirstOpenPath()('/serving/chat');
+  const firstOpen = useFirstOpenPath();
+  const chat = firstOpen('/serving/chat');
+  const publish = firstOpen('/publishing/versions/:id');
   const release = version.decisions.find((it) => it.is_valid);
   const evidence = useRequest((signal) => loadEvidence(version.id, signal), [version.id]);
 
@@ -149,6 +151,11 @@ function Version({ loaded }: { loaded: VersionDetail }) {
             {version.health !== 'deleted' && (
               <>
                 <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
+                {publish && version.status !== 'retired' && (
+                  <Link to={`/publishing/versions/${version.id}`}>
+                    {version.origin === 'import' ? 'Where it came from' : 'Publish'}
+                  </Link>
+                )}
                 {chat && version.status !== 'retired' && (
                   <Link to={`${chat}?version=${version.id}`}>Chat with this version</Link>
                 )}
