@@ -135,13 +135,15 @@ function answer(path: string): unknown {
       };
     return {
       allowed: false,
-      code: engine.saved ? 'no_saving' : 'no_estimate',
+      code: engine.saved ? 'no_saving' : 'no_verdict',
       reason: engine.saved ? result.headline : 'Nobody has worked it out yet.',
       next_step: 'Save an estimate.',
+      verdict_id: engine.saved ? ESTIMATE : null,
       estimate_id: engine.saved ? ESTIMATE : null,
       notes: [],
     };
   }
+  if (path === '/api/v1/fit/verdicts') return [];
   if (path === '/api/v1/fit/overrides')
     return engine.overruled
       ? [
@@ -248,7 +250,7 @@ it('shows the result while you type, and says why no run may start', async () =>
   open();
   const refusal = await screen.findByRole('group', { name: /No run may start/ });
   expect(within(refusal).getByText('Nobody has worked it out yet.')).toBeTruthy();
-  expect(within(refusal).queryByRole('button')).toBeNull();
+  expect(within(refusal).queryByRole('button', { name: 'Overrule this' })).toBeNull();
   expect(await screen.findByText('Tuning would not pay back.')).toBeTruthy();
   expect(screen.getByText('The time of your staff.')).toBeTruthy();
   expect(screen.getByLabelText('Three cases')).toBeTruthy();

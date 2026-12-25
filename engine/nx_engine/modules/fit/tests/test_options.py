@@ -23,6 +23,7 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
+from nx_engine.contracts.projects import LineAction, LineParticipant, ProjectParticipant
 from nx_engine.contracts.security import AuditFilter, Security
 from nx_engine.core import db, registry
 from nx_engine.fakes.curation import FakeCuration
@@ -33,6 +34,7 @@ from nx_engine.fakes.evaluation import (
 )
 from nx_engine.fakes.llm import FakeCall, FakeLlm
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.modules.fit.line import FitOfALine
 from nx_engine.modules.fit.models import ComparisonRow
 from nx_engine.modules.fit.options.passages import PassageSearch, words_of
 from nx_engine.modules.fit.service import FitService
@@ -417,3 +419,18 @@ def test_the_search_goes_through_every_page() -> None:
     search = PassageSearch(CLAIMS_PROJECT_ID, FakeCuration(chunks(*many)))
     assert search.passages("item449") == ("Rule 449 about item449.",)
     assert len(search.passages("rule about")) == 5
+
+
+def test_a_running_test_stands_in_the_way(options: Options) -> None:
+    fit = registry.get(Fit)
+    assert isinstance(fit, FitService)
+    part = FitOfALine(fit.comparisons)
+    assert isinstance(part, LineParticipant)
+    assert isinstance(part, ProjectParticipant)
+    assert part.blockers(CLAIMS_LINE_ID, LineAction.DELETE) == []
+    options.evaluation.finish_at_once = False
+    found = options.start()
+    [blocker] = part.blockers(CLAIMS_LINE_ID, LineAction.DELETE)
+    assert blocker.reason == "The test of the cheaper options is still running."
+    options.client.post(f"{URL}/options/{found['id']}/cancel")
+    assert part.blockers(CLAIMS_LINE_ID, LineAction.DELETE) == []

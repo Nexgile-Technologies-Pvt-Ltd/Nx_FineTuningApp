@@ -13,6 +13,7 @@ from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets, DatasetVersion, RowKind, VersionState
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import (
+    Fit,
     FitError,
     FitVerdict,
     Override,
@@ -30,6 +31,7 @@ from nx_engine.core.types import utc_now
 
 from . import gate
 from .estimate.service import EstimateService
+from .line import FitOfALine
 from .options.prompts import Examples, PromptService
 from .options.service import ComparisonService
 from .overrides import Overrides
@@ -41,6 +43,13 @@ from .verdict.service import VerdictService
 def create() -> FitService:
     """Return the implementation of this module's contract. The registry calls this once."""
     return FitService()
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    fit = registry.get(Fit)
+    if isinstance(fit, FitService):
+        fit.start()
 
 
 class FitService:
@@ -57,7 +66,9 @@ class FitService:
         self._in_background = in_background
 
     def start(self) -> None:
-        """Go on with the comparisons that the end of the app interrupted."""
+        """Take part when a line is deleted, and go on with the tests that the end of the app
+        interrupted."""
+        registry.get(Projects).register(FitOfALine(self.comparisons))
         self.comparisons.go_on()
 
     @cached_property

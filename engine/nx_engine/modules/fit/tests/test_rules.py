@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from nx_engine.contracts.fit import Outcome, Verdict
+from nx_engine.contracts.fit import Outcome, RuleFinding, Verdict
 from nx_engine.core.types import Money
 from nx_engine.modules.fit.estimate.payback import FitOutcome
 from nx_engine.modules.fit.options.compare import FitOptionKind
@@ -245,6 +245,14 @@ def test_the_table_covers_every_rule_and_every_verdict() -> None:
     assert {verdict for _, _, _, verdict in TABLE} | {Verdict.FINE_TUNE} == set(Verdict)
 
 
+def place(finding: RuleFinding) -> tuple[int, bool, int]:
+    """The documented order: the verdict, then what is wrong before what is unknown, then the rule."""
+    assert finding.points_to is not None
+    rules = [rule.name for rule in RULES]
+    unknown = finding.outcome is Outcome.UNKNOWN
+    return ORDER.index(finding.points_to), unknown, rules.index(finding.rule)
+
+
 @pytest.mark.parametrize(
     ("one", "other"),
     [
@@ -255,7 +263,6 @@ def test_the_table_covers_every_rule_and_every_verdict() -> None:
 )
 def test_each_pair_of_rules(one: int, other: int) -> None:
     """The documented order decides, and both findings are shown."""
-    rules = [rule.name for rule in RULES]
     first, second = TABLE[one], TABLE[other]
     facts = good()
     if "passes" in first[1] + second[1]:
@@ -274,11 +281,14 @@ def test_each_pair_of_rules(one: int, other: int) -> None:
             continue
         assert shown[rule].points_to is verdict
         assert shown[rule].outcome is not Outcome.PASSED
-        pointing.append((ORDER.index(verdict), rules.index(rule), verdict))
-    expected = min(pointing)
-    assert found.verdict is expected[2]
-    assert ORDER.index(found.verdict) == expected[0]
-    assert rules.index(found.decided_by.rule) <= expected[1]
+        pointing.append((place(shown[rule]), verdict))
+    expected, verdict = min(pointing)
+    assert found.verdict is verdict
+    # a change can speak against a third rule too, and that one may come first
+    assert place(found.decided_by) <= expected
+    assert place(found.decided_by) == min(
+        place(finding) for finding in found.findings if finding.points_to is not None
+    )
 
 
 def test_the_same_facts_always_give_the_same_answer() -> None:

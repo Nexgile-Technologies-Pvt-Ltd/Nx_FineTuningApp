@@ -165,7 +165,7 @@ function open(more: Partial<Engine> = {}) {
   };
   window.nx = { request, api: {}, files: {} } as unknown as Bridge;
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/fit?part=options']}>
       <FitScreen params={{}} query={new URLSearchParams()} projectId={PROJECT} />
     </MemoryRouter>,
   );

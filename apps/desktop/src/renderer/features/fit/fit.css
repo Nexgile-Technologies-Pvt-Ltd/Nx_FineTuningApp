@@ -42,3 +42,13 @@
   border-block-start: 1px solid var(--nx-line);
   padding-block-start: var(--nx-4);
 }
+
+.fit-hint {
+  display: block;
+  margin-block-start: var(--nx-1);
+}
+
+/* It gets the focus only so that the keyboard goes on from there. */
+.fit-spot:focus {
+  outline: none;
+}

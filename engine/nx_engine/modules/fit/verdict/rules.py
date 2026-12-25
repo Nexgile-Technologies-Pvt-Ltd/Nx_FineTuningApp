@@ -92,8 +92,8 @@ def decide(facts: FitFacts, limits: FitLimits) -> Decision:
         if found.points_to is not None
     ]
     if against:
-        # `min` keeps the first one, so the order of the rules decides between equal verdicts
-        found, decided_by = min(against, key=lambda one: _rank(one[0].points_to))
+        # `min` keeps the first one, so the order of the rules decides between equals
+        found, decided_by = min(against, key=lambda one: _rank(one[0]))
         verdict = found.points_to or Verdict.NOT_YET
         next_step = found.fix or _TRAIN
     else:
@@ -119,8 +119,10 @@ def decide(facts: FitFacts, limits: FitLimits) -> Decision:
     )
 
 
-def _rank(verdict: Verdict | None) -> int:
-    return ORDER.index(verdict) if verdict else len(ORDER)
+def _rank(found: Checked) -> tuple[int, bool]:
+    """Within one verdict, something that is known to be wrong says more than an unknown."""
+    place = ORDER.index(found.points_to) if found.points_to else len(ORDER)
+    return place, found.outcome is Outcome.UNKNOWN
 
 
 def _finding(rule: Rule, found: Checked) -> RuleFinding:
@@ -163,6 +165,7 @@ _TRAIN = NextStep(text="Start a training run.", action="open_training")
 _TEST = NextStep(
     text="Test the cheaper options on the test set of this model line.", action="open_options"
 )
+_WAIT = NextStep(text="Wait for the test of the cheaper options.", action="open_options")
 
 
 def _ask(text: str) -> NextStep:
@@ -206,6 +209,8 @@ def _without_result(option: FitOptionFact, state: FitOptionState, facts: FitFact
         )
     if facts.test is not None and facts.test.newer_version is not None:
         return _unknown("The test set has changed since the test.", _TEST)
+    if facts.test is not None and facts.test.running:
+        return _unknown("The test of the cheaper options is still running.", _WAIT)
     why = option.why or "There is no result yet."
     return _unknown(f"{option.label} has no result. {why}", _TEST)
 
@@ -532,10 +537,7 @@ def _options_are_tested(facts: FitFacts, limits: FitLimits) -> Checked:
             limit=f"version {test.newer_version}",
         )
     if test.running:
-        return _unknown(
-            "The test of the cheaper options is still running.",
-            NextStep(text="Wait for the test of the cheaper options.", action="open_options"),
-        )
+        return _unknown("The test of the cheaper options is still running.", _WAIT)
     return _fine(f"They were tested on version {test.test_set_version} of “{test.test_set_name}”.")
 
 
