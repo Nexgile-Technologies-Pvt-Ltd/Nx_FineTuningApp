@@ -81,6 +81,9 @@ class Plan:
     local_only: bool = False
     """The texts may not leave this computer."""
 
+    endpoint_id: str | None = None
+    """The server that runs `ref` already."""
+
 
 class Targets:
     def __init__(
@@ -96,16 +99,25 @@ class Targets:
         self._get_versions = get_versions
 
     def plan(
-        self, model_id: str, version_id: str | None = None, *, local_only: bool = False
+        self,
+        model_id: str,
+        version_id: str | None = None,
+        *,
+        local_only: bool = False,
+        endpoint_id: str | None = None,
     ) -> Plan:
-        """Decide what runs the model. A connection that the user set up comes first."""
+        """Decide what runs the model. A connection that the user set up comes first, unless the
+        caller names a server on this computer that runs it already."""
         model = self._catalogue.get_model(model_id)
         if version_id is not None:
             self._check_version(model, version_id)
             return Plan(
-                model=model, identity=f"version:{version_id}", ref=ModelRef.version(version_id)
+                model=model,
+                identity=f"version:{version_id}",
+                ref=ModelRef.version(version_id),
+                endpoint_id=endpoint_id,
             )
-        if offered := self._offering(model_id, local_only):
+        if endpoint_id is None and (offered := self._offering(model_id, local_only)):
             connection, name = offered
             return Plan(
                 model=model,
@@ -121,7 +133,10 @@ class Targets:
                 "Add one in Model catalogue, under “Connections”.",
             )
         return Plan(
-            model=model, identity=f"local:{self._weights(model)}", ref=ModelRef.base(model.id)
+            model=model,
+            identity=f"local:{self._weights(model)}",
+            ref=ModelRef.base(model.id),
+            endpoint_id=endpoint_id,
         )
 
     def parallel(
@@ -189,12 +204,22 @@ class Targets:
         name = plan.model.name
         try:
             server = self._get_serving()
-            endpoint = server.start(ref, serving.Purpose.EVALUATION)
+            if plan.endpoint_id is None:
+                endpoint = server.start(ref, serving.Purpose.EVALUATION)
+            else:
+                endpoint = server.get(plan.endpoint_id)
+                if endpoint.model != ref:
+                    raise RequestNotValidError(
+                        f"The model server that was named does not run {name}.",
+                        "Start the model again, then ask.",
+                    )
             until = time.monotonic() + wait_seconds
             while endpoint.state is EndpointState.STARTING and time.monotonic() < until:
                 if (cancel or CancelToken()).wait(_LOOK_EVERY_SECONDS):
                     break
                 endpoint = server.get(endpoint.id)
+        except RequestNotValidError:
+            raise
         except (serving.ServingError, CatalogueError, AppError) as error:
             detail = getattr(error, "detail", str(error))
             raise ModelNotAvailableError(

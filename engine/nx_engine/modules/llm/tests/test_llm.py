@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from nx_engine.contracts import serving
 from nx_engine.contracts.catalogue import Purpose
 from nx_engine.contracts.cost import (
     THIS_COMPUTER,
@@ -562,6 +563,26 @@ def test_a_local_model_that_is_still_loading(world: World, server: StandIn) -> N
     world.serving.states = [EndpointState.STARTING, EndpointState.READY]
     outcomes = list(world.llm.generate_many([ask(SMALL, "Another")], TEACHER))
     assert isinstance(outcomes[0][1], GenerateResult)
+
+
+def test_a_server_that_runs_already_answers(world: World, server: StandIn) -> None:
+    """The test chat starts its own servers, and stops them when it closes (#137)."""
+    world.connect(server, SMALL)  # it offers the same model, and is not used
+    world.serving.server = server
+    chat = world.serving.start(ModelRef.base(SMALL), serving.Purpose.TEST_CHAT)
+    world.serving.started.clear()
+    result = world.llm.generate(ask(SMALL, endpoint_id=chat.id), TEACHER)
+    assert result.require_complete().text == "Hello there"
+    assert server.requests[-1].body["model"] == chat.model_name
+    assert world.serving.started == []
+    (entry,) = world.ledger
+    assert entry.path == THIS_COMPUTER
+    with pytest.raises(RequestNotValidError, match="does not run"):
+        world.llm.generate(ask(OPEN, endpoint_id=chat.id), TEACHER)
+    with pytest.raises(ModelNotAvailableError):
+        world.llm.generate(ask(SMALL, "Another", endpoint_id="gone"), TEACHER)
+    with pytest.raises(LicenceRefusedError):
+        world.llm.generate(ask(CLAUDE, endpoint_id=chat.id), TEACHER)
 
 
 def test_a_cancel_while_the_model_loads(world: World) -> None:

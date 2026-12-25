@@ -96,6 +96,11 @@ class GenerateRequest:
     version_id: str | None = None
     """A tuned version in the registry, built on `model_id`. It answers in place of its base."""
 
+    endpoint_id: str | None = None
+    """A model server that `serving` already runs for the caller, such as that of a test chat.
+    Nothing else is started, and no connection is used. It has to run exactly this model or
+    version. The caller stops it."""
+
     max_output_tokens: int = 1024
     """The longest answer, without reasoning steps."""
 

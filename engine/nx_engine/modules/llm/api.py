@@ -155,11 +155,13 @@ def list_connections() -> ConnectionsOut:
 
 @router.post("/connections", status_code=201, openapi_extra=_logs("llm.connection_added"))
 def add_connection(body: ConnectionIn) -> ConnectionOut:
+    """Set up a service that answers for some models. Its key goes into the secret store."""
     return _connection(_service().connections.add(body.to_draft()))
 
 
 @router.put("/connections/{connection_id}", openapi_extra=_logs("llm.connection_changed"))
 def change_connection(connection_id: str, body: ConnectionIn) -> ConnectionOut:
+    """Change a connection. Without a new key, it keeps the one that it has."""
     return _connection(_service().connections.change(connection_id, body.to_draft()))
 
 
@@ -169,6 +171,7 @@ def change_connection(connection_id: str, body: ConnectionIn) -> ConnectionOut:
     openapi_extra=_logs("llm.connection_removed"),
 )
 def remove_connection(connection_id: str) -> None:
+    """Remove a connection and its key. Its models then need another way to answer."""
     _service().connections.remove(connection_id)
 
 
@@ -195,6 +198,7 @@ def kept_answers() -> KeptAnswersOut:
 
 @router.delete("/answers", openapi_extra=_logs("llm.answers_cleared"))
 def clear_kept_answers() -> KeptAnswersOut:
+    """Delete all kept answers. The same questions are asked, and paid for, again."""
     service = _service()
     service.clear_answers()
     return KeptAnswersOut(count=service.answers.count(), keep_days=KEEP_DAYS)
