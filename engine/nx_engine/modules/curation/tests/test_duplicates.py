@@ -11,13 +11,11 @@ from typing import Any
 import pytest
 
 from nx_engine.contracts.llm import EmbedResult, Llm, ModelNotAvailableError
-from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Document, DocumentState
 from nx_engine.core import registry
 from nx_engine.core.errors import ConflictError, InvalidError
 from nx_engine.core.types import PageRequest
 from nx_engine.fakes.llm import FakeLlm
-from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources, Line
 from nx_engine.modules.curation.categories import NewCategory
 from nx_engine.modules.curation.copies.clusters import KeepReason
@@ -34,7 +32,7 @@ from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
 from nx_engine.modules.curation.runs import RunState
 from nx_engine.modules.curation.service import CurationService
 
-from .conftest import PROJECT, AddDocument
+from .conftest import PROJECT, AddDocument, logged
 
 FIXTURES = Path(__file__).parents[5] / "fixtures" / "curation" / "duplicates"
 
@@ -386,9 +384,7 @@ def test_every_decision_is_in_the_activity_log(service: CurationService, add: Ad
     service.duplicates.keep(PROJECT, cluster.kept_document_id)
     service.duplicates.keep_all(cluster.id)
     service.duplicates.ignore_templates(PROJECT, set(), ["A line"])
-    security = registry.get(Security)
-    assert isinstance(security, FakeSecurity)
-    actions = {entry.action for entry in security.audit.entries}
+    actions = {entry.action for entry in logged()}
     for action in (
         "duplicates_removed",
         "duplicates_brought_back",

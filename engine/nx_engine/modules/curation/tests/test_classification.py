@@ -12,7 +12,6 @@ import pytest
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.llm import CallRefusedError, GenerateRequest, Llm, ResultStatus
-from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.core import registry
 from nx_engine.core.errors import ConflictError, InvalidError, RefusedError
@@ -25,7 +24,6 @@ from nx_engine.fakes.catalogue import (
     FakeCatalogue,
 )
 from nx_engine.fakes.llm import FakeLlm
-from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources, Line
 from nx_engine.modules.curation.categories import NewCategory, folder_category, read_list
 from nx_engine.modules.curation.classification import (
@@ -40,7 +38,7 @@ from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
 from nx_engine.modules.curation.runs import RunState
 from nx_engine.modules.curation.service import CurationService
 
-from .conftest import PROJECT, AddDocument
+from .conftest import PROJECT, AddDocument, logged
 
 TRAVEL = "The hotel and the train for the trip to Lisbon were paid by the company."
 COMPLAINT = "The pump leaks. We want a refund, and we are very disappointed."
@@ -502,9 +500,7 @@ def test_changes_are_in_the_activity_log(
     sort_all(ready)
     ready.classification.assign(PROJECT, [document.id], category(ready, "Contracts"))
     ready.categories.merge([category(ready, "Travel")], category(ready, "Contracts"))
-    security = registry.get(Security)
-    assert isinstance(security, FakeSecurity)
-    actions = [entry.action for entry in security.audit.entries]
+    actions = [entry.action for entry in logged()]
     for action in ("categories_added", "documents_classified", "documents_assigned"):
         assert f"curation.{action}" in actions
 

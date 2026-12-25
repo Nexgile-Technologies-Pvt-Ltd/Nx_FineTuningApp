@@ -17,10 +17,8 @@ from nx_engine.contracts.curation import (
     StaleReason,
 )
 from nx_engine.contracts.llm import Llm
-from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import DocumentState, PassageKind, Sources
 from nx_engine.core import registry
-from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources, Line
 from nx_engine.modules.curation.categories import NewCategory
 from nx_engine.modules.curation.chunking.cut import ChunkSettings, CutMethod
@@ -29,7 +27,7 @@ from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
 from nx_engine.modules.curation.runs import RunState
 from nx_engine.modules.curation.service import CurationService
 
-from .conftest import PROJECT, AddDocument
+from .conftest import PROJECT, AddDocument, logged
 from .contract_suite import CurationContractSuite, read_all
 from .test_duplicates import NoEmbeddings, words
 
@@ -292,12 +290,11 @@ def test_refuses_settings_that_cannot_work() -> None:
 
 
 def test_the_activity_log_has_no_text(service: CurationService, three: list[str]) -> None:
-    security = cast(FakeSecurity, registry.get(Security))
     chunk = chunks_of(service)[0]
     service.record_use(DatasetUse("version-1", "SAMPLE v1", (chunk.id,)))
-    actions = {entry.action for entry in security.audit.entries}
+    actions = {entry.action for entry in logged()}
     assert {"curation.chunks_cut", "curation.chunks_used"} <= actions
-    assert "Claims up to" not in str(security.audit.entries)
+    assert "Claims up to" not in str(logged())
 
 
 def test_the_samples_belong_to_the_project_that_is_open(service: CurationService) -> None:

@@ -8,12 +8,20 @@ from typing import cast
 import pytest
 
 from nx_engine.contracts.curation import Curation
+from nx_engine.contracts.security import AuditEntry, AuditFilter, Security
 from nx_engine.contracts.sources import Document, Sources
 from nx_engine.core import db, registry
 from nx_engine.fakes.sources import SAMPLE_PROJECT_ID, FakeSources, Line
 from nx_engine.modules.curation.service import CurationService
 
 PROJECT = SAMPLE_PROJECT_ID
+
+
+def logged() -> list[AuditEntry]:
+    """The activity log, newest first. It works with the real module and its stand-in."""
+    return list(registry.get(Security).audit.search(AuditFilter(), limit=200).entries)
+
+
 type AddDocument = Callable[..., Document]
 
 

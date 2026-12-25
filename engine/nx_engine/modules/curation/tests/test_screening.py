@@ -13,7 +13,6 @@ from nx_engine.contracts.sources import DocumentState
 from nx_engine.core import registry
 from nx_engine.core.errors import ConflictError, NotFoundError
 from nx_engine.core.types import PageRequest
-from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.curation import screening as screening_module
 from nx_engine.modules.curation.privacy.rules import (
@@ -31,7 +30,7 @@ from nx_engine.modules.curation.screening import (
 )
 from nx_engine.modules.curation.service import CurationService
 
-from .conftest import PROJECT, AddDocument
+from .conftest import PROJECT, AddDocument, logged
 
 LETTER = "Dear Ms Mara Beispiel, please write to mara.beispiel@example.com about the claim."
 
@@ -284,9 +283,7 @@ def test_changes_are_in_the_activity_log(service: CurationService, add: AddDocum
     document = add("A.pdf", LETTER)
     check_all(service)
     service.screening.decide(document.id, release=True, seen=["email"])
-    security = registry.get(Security)
-    assert isinstance(security, FakeSecurity)
-    actions = security.audit.actions()
+    actions = [entry.action for entry in logged()]
     assert "curation.privacy_rules_changed" in actions
     assert "curation.documents_checked" in actions
     assert "curation.document_released" in actions
