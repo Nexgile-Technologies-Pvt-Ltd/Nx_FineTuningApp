@@ -26,6 +26,14 @@ export interface Feature {
   routes: readonly FeatureRoute[];
   /** Adds hits to the search box. Return only things of the given project. */
   search?: (query: string, scope: SearchScope) => Promise<readonly SearchHit[]>;
+  /**
+   * Shown in place of all screens when no workspace is open and `workspace_problem`
+   * has this code. Works also while the module is switched off. `onSolved` loads
+   * the status again.
+   */
+  problemScreens?: Readonly<Record<string, ComponentType<{ onSolved: () => void }>>>;
+  /** One more part of "About" in the settings, with a heading of its own (`Card`). */
+  about?: ComponentType;
 }
 
 /** The groups of the side menu, from top to bottom. */

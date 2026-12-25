@@ -35,6 +35,7 @@ import { SettingsScreen } from './SettingsScreen';
 import { saveFile } from './save-file';
 import { menuEntries } from './SideMenu';
 import { startTheme } from './theme';
+import { WorkspaceProblem } from './WorkspaceProblem';
 import './frame.css';
 
 startTheme();
@@ -67,6 +68,15 @@ function Started({ engineState }: { engineState: EngineState }) {
           {() => null}
         </Load>
       </main>
+    );
+  }
+  const { workspace_problem: problem } = status.data;
+  if (problem) {
+    const Own = allFeatures.map((it) => it.problemScreens?.[problem.code]).find(Boolean);
+    return Own ? (
+      <Own onSolved={reload} />
+    ) : (
+      <WorkspaceProblem {...{ problem }} onSolved={reload} />
     );
   }
   return <Frame status={status.data} engineState={engineState} />;
@@ -172,7 +182,8 @@ function FrameLayout() {
 }
 
 function Settings() {
-  return <SettingsScreen status={useFrame().status} />;
+  const { status, features } = useFrame();
+  return <SettingsScreen status={status} features={features} />;
 }
 
 function Screen({ route }: { route: FeatureRoute }) {
