@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from datetime import timedelta
 from typing import Any, cast
 
@@ -14,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.api import Access, AccessState, Api
 from nx_engine.contracts.security import AuditEntry, AuditFilter, AuditResult, Security
-from nx_engine.core import host, registry
+from nx_engine.core import db, host, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.api import door, limits
 from nx_engine.modules.api.service import ApiService
@@ -224,12 +225,17 @@ def test_a_script_opens_another_workspace(client: TestClient, script: httpx.Clie
     """Its own address closes then, and that must not wait for its own call."""
     other = host.current().create("Second").id
     began = time.monotonic()
-    with pytest.raises(httpx.HTTPError):
-        answer = script.post(f"/api/v1/core/workspaces/{other}/open", timeout=30)
-        answer.raise_for_status()
-        script.get(GREETINGS)  # each workspace has its own switch
+    with suppress(httpx.HTTPError):  # The address can close before the answer is out.
+        script.post(f"/api/v1/core/workspaces/{other}/open", timeout=30)
     assert time.monotonic() - began < 8
     eventually(lambda: host.workspace().id == other)
+    # Each workspace has its own switch. On a team server they share one database, and the switch in it.
+    if db.current().engine.dialect.name == "sqlite":
+        with pytest.raises(httpx.HTTPError):
+            script.get(GREETINGS)
+    else:
+        eventually(lambda: client.get("/api/v1/api/access").json()["state"] == "running")
+        assert script.get(GREETINGS).status_code == 200
 
 
 # --- web pages ---
