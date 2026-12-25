@@ -293,7 +293,12 @@ function StageCharts(props: { run: Run; values: StageValues; of: number }) {
 const QUIET: ReadonlySet<Event['type']> = new Set(['step', 'memory']);
 
 function Events({ events }: { events: readonly Event[] }) {
-  const shown = events.filter((event) => !QUIET.has(event.type)).reverse();
+  const end = lastOf(events, 'end');
+  const shown = events
+    .filter((event) => !QUIET.has(event.type))
+    // The end of the last part is the end of the run, with the same words.
+    .filter((event) => event.type !== 'stage_end' || event.message !== end?.message)
+    .reverse();
   if (shown.length === 0)
     return (
       <EmptyState title="Nothing has happened yet">

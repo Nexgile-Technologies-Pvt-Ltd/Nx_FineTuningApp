@@ -70,6 +70,8 @@ from nx_engine.contracts.training import (
     RunStateError,
     Settings,
     Stage,
+    StageEndEvent,
+    StageOutcome,
     StartEvent,
     StepEvent,
     Target,
@@ -164,6 +166,17 @@ def sample_events(
                 sample=True,
                 **values,
             )
+        )
+
+    def stage_end(stage: int, code: str, message: str, step: int, best: int) -> None:
+        add(
+            StageEndEvent,
+            stage=stage,
+            code=code,
+            message=f"Sample: {message}",
+            steps=step,
+            best_step=best,
+            result_step=best,
         )
 
     def end(state: EndState, code: str, message: str, **values: object) -> None:
@@ -311,10 +324,12 @@ def sample_events(
                 )
                 if scenario is Scenario.STOPPED_EARLY and without >= 2:
                     add(PhaseEvent, phase=PhaseName.SAVING, stage=stage)
+                    reason = "Validation loss did not improve in 2 checks in a row."
+                    stage_end(stage, "stopped_early", reason, step, best_step)
                     end(
                         EndState.SUCCEEDED,
                         "stopped_early",
-                        "Validation loss did not improve in 2 checks in a row.",
+                        reason,
                         stage=stage,
                         step=step,
                         best_step=best_step,
@@ -334,8 +349,9 @@ def sample_events(
                 stage=stage,
                 step=steps,
             )
-    add(PhaseEvent, phase=PhaseName.SAVING, stage=stages - 1)
-    elapsed += 2
+        add(PhaseEvent, phase=PhaseName.SAVING, stage=stage)
+        elapsed += 2
+        stage_end(stage, "finished", "The part is finished.", steps, best_step)
     end(
         EndState.SUCCEEDED,
         "finished",
@@ -375,6 +391,11 @@ def sample_record(spec: RunSpec, run_id: str, events: Sequence[Event]) -> RunRec
         message=last.message,
         steps=len(steps),
         best_step=last.best_step,
+        stages=tuple(
+            StageOutcome.model_validate(event.model_dump())
+            for event in events
+            if isinstance(event, StageEndEvent)
+        ),
         sample=True,
     )
 
@@ -576,11 +597,9 @@ def replay(
             if isinstance(event, CheckpointEvent):
                 writes.add(event.stage, event.step)
             if isinstance(event, StepEvent):
-                if event.stage > stage:
-                    writes.add_adapter(stage, step)
                 stage, step = event.stage, event.step
-            if isinstance(event, EndEvent) and event.state is EndState.SUCCEEDED:
-                writes.add_adapter(stage, event.best_step or step)
+            if isinstance(event, StageEndEvent):
+                writes.add_adapter(event.stage, event.result_step)
             new = writer.write(type(event), **values)
             written.append(new)  # type: ignore[arg-type]
     if folder.run_file.exists():
@@ -684,7 +703,7 @@ def _after_checkpoint(
         elif isinstance(event, PhaseEvent):
             if event.stage is None or event.stage >= stage:
                 yield event
-        elif isinstance(event, RowsEvent):
+        elif isinstance(event, RowsEvent | StageEndEvent):
             if event.stage >= stage:
                 yield event
         else:

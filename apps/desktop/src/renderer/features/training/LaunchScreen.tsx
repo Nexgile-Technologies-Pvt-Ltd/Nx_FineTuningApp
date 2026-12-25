@@ -28,6 +28,7 @@ import { MethodCard, Setting, UseAll, useAdvice } from './advice';
 import {
   type Bits,
   type OwnChoices,
+  hasChecks,
   problemsOf,
   type SchedulerName,
   startValues,
@@ -328,21 +329,44 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
                 </>
               )}
             </div>
-            <CheckboxField
-              label="Stop early"
-              hint="Ends the run when the validation loss does not get lower any more."
-              {...form.check('early_stopping')}
-            />
-            {values.early_stopping && (
-              <Setting name="patience" {...about}>
-                {(what) => (
+            {hasChecks(values, options) ? (
+              <>
+                <CheckboxField
+                  label="Stop early"
+                  hint="Ends the run when the validation loss does not get lower any more. The checkpoint with the lowest loss is always the result."
+                  {...form.check('early_stopping')}
+                />
+                <div className="tr-settings">
+                  {values.early_stopping && (
+                    <>
+                      <Setting name="patience" {...about}>
+                        {(what) => (
+                          <NumberField
+                            label="Checks without a lower loss before it stops"
+                            hint={what}
+                            {...form.field('patience')}
+                          />
+                        )}
+                      </Setting>
+                      <NumberField
+                        label="Smallest improvement that counts"
+                        hint="The loss has to fall by more than this. With 0, each lower loss counts."
+                        {...form.field('min_change')}
+                      />
+                    </>
+                  )}
                   <NumberField
-                    label="Checks without a lower loss before it stops"
-                    hint={what}
-                    {...form.field('patience')}
+                    label="Steps between two checks"
+                    hint="Leave it empty for ten checks in each part."
+                    {...form.field('every_steps')}
                   />
-                )}
-              </Setting>
+                </div>
+              </>
+            ) : (
+              <Notice tone="warn" title="Early stopping is off">
+                The chosen dataset has no validation rows, so nobody can see when the model starts
+                to learn the rows by heart. The last checkpoint is the result.
+              </Notice>
             )}
           </details>
         </Form>

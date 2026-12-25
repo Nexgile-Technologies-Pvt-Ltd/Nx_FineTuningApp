@@ -48,6 +48,7 @@ from nx_engine.contracts.datasets import (
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
+    SMALL_VALIDATION_SET,
     Method,
     RunSpec,
     Target,
@@ -312,11 +313,7 @@ class Planner:
         started = [plans[n] for n in ready]
         may_start = self._fit.may_start(choices.line_id, RunKind.TUNE)
         warnings = list(may_start.notes)
-        if not any(version.rows_by_split.get(Split.VALIDATION) for version in versions):
-            warnings.append(
-                "This dataset has no validation rows. The app cannot see when a model starts to "
-                "learn the rows by heart, cannot stop early, and keeps the last checkpoint."
-            )
+        warnings += [text for version in versions if (text := validation_warning(version))]
         if len({plan.model_id for plan in started}) > 1:
             warnings.append(
                 "Each model cuts text into tokens in its own way, so their losses cannot be "
@@ -720,6 +717,24 @@ def upper_amount(micros: int | None, currency: str | None, target: ComputeTarget
     if micros is not None and currency is not None:
         return Money(micros, currency)
     return Money.zero("USD") if target.id == LOCAL_TARGET_ID else None
+
+
+def validation_warning(version: DatasetVersion) -> str | None:
+    """What a run cannot do, or not well, with these rows to check with."""
+    name = f"“{version.dataset_name}, version {version.number}”"
+    rows = version.rows_by_split.get(Split.VALIDATION, 0)
+    if rows == 0:
+        return (
+            f"{name} has no validation rows. So early stopping is off, the app cannot see when a "
+            "model starts to learn the rows by heart, and the last checkpoint is the result."
+        )
+    if rows < SMALL_VALIDATION_SET:
+        return (
+            f"{name} has only {rows} validation row{'' if rows == 1 else 's'}. The validation loss "
+            f"can jump by chance, so a run can stop too early or too late. {SMALL_VALIDATION_SET} "
+            "or more are better."
+        )
+    return None
 
 
 def _best(gpus: Sequence[Gpu]) -> Gpu | None:

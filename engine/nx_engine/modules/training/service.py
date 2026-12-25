@@ -1113,12 +1113,12 @@ def _result_folder(folder: RunFolder) -> Path | None:
     done = sorted(folder.adapter.glob("stage-*/nx_adapter.json"))
     if done:
         return done[-1].parent
-    best = None
+    newest = best = None
     for event in EventReader(folder.events).read():
-        if event.type == "checkpoint" and (event.best or best is None):
-            path = folder.resolve(event.path)
-            best = path if path.is_dir() else best
-    return best
+        if event.type == "checkpoint" and (path := folder.resolve(event.path)).is_dir():
+            newest = path
+            best = path if event.best else best
+    return best or newest
 
 
 def to_run(row: RunRow) -> Run:

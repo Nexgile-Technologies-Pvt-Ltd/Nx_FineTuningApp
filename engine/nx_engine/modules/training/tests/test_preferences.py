@@ -122,9 +122,10 @@ def test_longer_answers_and_some_alike_pairs_are_only_a_warning(lab: Lab, choice
     body["stages"].append(dpo(version))
     plan = lab.post("/plan", body)
     assert plan["can_start"]
-    [alike, longer] = [text for text in plan["warnings"] if "Sample pairs" in text]
-    assert "In 1 of 13 pairs" in alike
-    assert "longer than the worse ones" in longer
+    [alike] = [text for text in plan["warnings"] if "In 1 of 13 pairs" in text]
+    [longer] = [text for text in plan["warnings"] if "longer than the worse ones" in text]
+    assert "Sample pairs" in alike
+    assert "Sample pairs" in longer
     assert warnings_of("x", look_at([])) == []
 
 

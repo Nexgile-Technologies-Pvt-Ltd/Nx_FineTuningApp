@@ -381,6 +381,8 @@ def test_a_damaged_best_checkpoint_never_becomes_the_result(
     assert adapter is not None
     assert adapter.adapter is not None
     assert adapter.adapter.step == 8
+    # Every place names the checkpoint that is used, and not the one that cannot be read.
+    assert the_end(events).best_step == adapter.best_step == adapter.stages[0].result_step == 8
 
 
 def _raise_at(step: int, wanted: int) -> None:

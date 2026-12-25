@@ -12,7 +12,7 @@ from typing import Annotated, Any, Self
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from nx_engine.contracts.catalogue import ModelEntry
-from nx_engine.contracts.datasets import DatasetVersion
+from nx_engine.contracts.datasets import DatasetVersion, Split
 from nx_engine.contracts.training import (
     Adapter,
     BaseModelRef,
@@ -172,7 +172,10 @@ def build_spec(
     versions: Sequence[DatasetVersion],
     target: Target,
 ) -> RunSpec:
-    """The run file of one candidate. The same arguments always give the same file."""
+    """The run file of one candidate. The same arguments always give the same file.
+
+    Without validation rows nothing can stop a run early, so its run file does not promise it.
+    """
     if model.revision is None:
         raise TrainingError(
             f"The catalogue has no fixed commit for {model.name}, so the run could not be "
@@ -209,7 +212,9 @@ def build_spec(
         adapter=choices.adapter,
         precision=candidate.precision or choices.precision,
         stages=tuple(stages),
-        validation=choices.validation,
+        validation=choices.validation
+        if any(version.rows_by_split.get(Split.VALIDATION) for version in versions)
+        else choices.validation.model_copy(update={"early_stopping": False}),
         checkpoints=choices.checkpoints,
         seed=choices.seed,
         target=target,

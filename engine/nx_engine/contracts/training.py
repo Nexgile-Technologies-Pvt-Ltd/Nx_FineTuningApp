@@ -352,6 +352,10 @@ class Precision(_Choices):
         return "LoRA" if self.weights_bits == 16 else "QLoRA"
 
 
+SMALL_VALIDATION_SET = 50
+"""With fewer rows than this the validation loss jumps (proposed, our choice)."""
+
+
 class Validation(_Choices):
     every_steps: Annotated[StrictInt, Field(ge=1)] | None = None
     """None means ten times per stage, evenly spread."""
@@ -945,6 +949,28 @@ class WarningEvent(_Event):
     step: int | None = None
 
 
+class StageOutcome(_Report):
+    """How one stage ended, and which of its checkpoints is the result."""
+
+    stage: int
+    code: str
+    """`finished` or `stopped_early`."""
+    message: str
+    steps: int
+    """The last step that was trained."""
+    best_step: int | None = None
+    """The step with the lowest validation loss. None when nothing was checked."""
+    result_step: int
+    """The step whose checkpoint is the result. This is `best_step` when there is one, and else
+    the last step."""
+
+
+class StageEndEvent(StageOutcome, _Event):
+    """A stage has its result. The next one starts, or the run ends."""
+
+    type: Literal["stage_end"] = "stage_end"
+
+
 class EndEvent(_Event):
     """The last event of each worker process. If it is missing, the worker crashed."""
 
@@ -970,6 +996,7 @@ Event = (
     | MemoryEvent
     | CheckpointEvent
     | WarningEvent
+    | StageEndEvent
     | EndEvent
 )
 
@@ -1275,6 +1302,8 @@ class RunRecord(_Report):
     message: str
     steps: int
     best_step: int | None = None
+    stages: tuple[StageOutcome, ...] = ()
+    """The stages that have a result, each with the reason why it ended."""
     adapter: AdapterResult | None = None
     sample: bool = False
 

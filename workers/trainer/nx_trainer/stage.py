@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
+    SMALL_VALIDATION_SET,
     AdapterFormat,
     AdapterResult,
     CheckpointEvent,
@@ -29,6 +30,7 @@ from nx_engine.contracts.training import (
     PhaseName,
     RowsEvent,
     Stage,
+    StageOutcome,
     StepEvent,
     ValidationEvent,
     file_digest,
@@ -60,9 +62,6 @@ from nx_trainer.rows import (
 )
 from nx_trainer.session import STAGE_DONE, Result, RunCancelled, Session
 from nx_trainer.stopping import BestTracker, RewardWatch
-
-SMALL_VALIDATION_SET = 50
-"""Fewer rows than this make the validation loss jump (proposed, our choice)."""
 
 
 @dataclass(slots=True)
@@ -551,8 +550,11 @@ class StageRun:
     def finish(self) -> Result:
         """Copy the best checkpoint into the folder of the result."""
         session, step = self.session, self.session.step
-        best = self.tracker.best_step
-        used = self._good_checkpoint(best if best is not None else step)
+        lowest = self.tracker.best_step
+        used = self._good_checkpoint(lowest if lowest is not None else step)
+        # A damaged checkpoint cannot be the best one. The chart, the record and the registry
+        # all name the one that is really used.
+        best = session.best_step = used if lowest is not None else None
         source = self.checkpoint_folder(used)
         target = session.adapter_folder(self.number)
         shutil.rmtree(target, ignore_errors=True)
@@ -570,8 +572,6 @@ class StageRun:
             step=used,
             started_from=file_digest(start / self.weights_file) if start else None,
         )
-        write_atomic(target / STAGE_DONE, adapter.model_dump_json(by_alias=True, indent=2) + "\n")
-        session.best_step = best
         if best is not None and best == self.forked_at and self.tracker.checks:
             session.warn(
                 "fork_did_not_help",
@@ -581,7 +581,7 @@ class StageRun:
                 stage=self.number,
                 step=step,
             )
-        elif best is not None and self.tracker.checks > 1 and best == self.tracker.first_step:
+        elif lowest is not None and self.tracker.checks > 1 and lowest == self.tracker.first_step:
             session.warn(
                 "best_at_first_check",
                 "The validation loss was lowest at the first check, so the later training did "
@@ -594,12 +594,26 @@ class StageRun:
             code = "stopped_early"
             message = (
                 f"The validation loss did not improve in {self.tracker.without_improvement} "
-                f"checks in a row, so the run stopped at step {step}. The result is the best "
-                f"checkpoint, from step {used}."
+                f"checks in a row, so the run stopped at step {step}. The result is "
+                f"{'the best checkpoint, from' if used == lowest else 'the checkpoint of'} "
+                f"step {used}."
             )
         else:
             code = "finished"
             message = f"The run is finished. The result is the checkpoint of step {used}."
+        # First the event and then the file that says that the stage is done. A worker that ends
+        # between them does this method again, so the reason is never missing.
+        session.stage_end(
+            StageOutcome(
+                stage=self.number,
+                code=code,
+                message=message,
+                steps=step,
+                best_step=best,
+                result_step=used,
+            )
+        )
+        write_atomic(target / STAGE_DONE, adapter.model_dump_json(by_alias=True, indent=2) + "\n")
         return Result(code, message, self.number, step, best, adapter)
 
     def _good_checkpoint(self, wanted: int) -> int:
@@ -684,10 +698,14 @@ def run_stages(session: Session, one_stage: Callable[[int], Result]) -> Result:
 def _finished(session: Session, number: int) -> Result:
     folder = session.adapter_folder(number)
     adapter = AdapterResult.model_validate(read_json(folder / STAGE_DONE))
-    session.step = session.best_step = adapter.step
-    return Result(
-        "finished", "The run was finished before.", number, adapter.step, adapter.step, adapter
-    )
+    outcome = session.outcomes.get(number)
+    if outcome is None:  # from a version of the app that did not write it down
+        session.step = session.best_step = adapter.step
+        return Result(
+            "finished", "The run was finished before.", number, adapter.step, adapter.step, adapter
+        )
+    session.step, session.best_step = outcome.steps, outcome.best_step
+    return Result(outcome.code, outcome.message, number, outcome.steps, outcome.best_step, adapter)
 
 
 def split_memory(

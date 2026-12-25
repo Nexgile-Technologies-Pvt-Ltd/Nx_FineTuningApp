@@ -37,6 +37,7 @@ export interface ForkValues {
   dropout: string;
   early_stopping: boolean;
   patience: string;
+  min_change: string;
   /** Why it starts although it probably does not fit on the GPU. */
   reason: string;
 }
@@ -66,6 +67,7 @@ export function startOfFork(options: ForkOptions): ForkValues {
     dropout: String(options.dropout * 100),
     early_stopping: options.validation.early_stopping,
     patience: String(options.validation.patience),
+    min_change: String(options.validation.min_change),
     reason: '',
   };
 }
@@ -76,6 +78,7 @@ const LIMITS = {
   weight_decay: [0, 1],
   dropout: [0, 99],
   patience: [1, 1000],
+  min_change: [0, 100],
 } as const;
 
 export function problemsOfFork(values: ForkValues): FormErrors<ForkValues> {
@@ -111,6 +114,7 @@ export function changesOf(values: ForkValues, options: ForkOptions): Record<stri
     ['adapter.dropout', options.dropout, dropout],
     ['validation.early_stopping', options.validation.early_stopping, values.early_stopping],
     ['validation.patience', options.validation.patience, toNumber(values.patience)],
+    ['validation.min_change', options.validation.min_change, toNumber(values.min_change)],
   ];
   return Object.fromEntries(
     now.filter(([, old, value]) => old !== value).map(([n, , v]) => [n, v]),
@@ -206,10 +210,17 @@ function ForkForm({ run, options }: { run: Run; options: ForkOptions }) {
           {...form.check('early_stopping')}
         />
         {form.values.early_stopping && (
-          <NumberField
-            label="Checks without a lower loss before it stops"
-            {...form.field('patience')}
-          />
+          <div className="tr-settings">
+            <NumberField
+              label="Checks without a lower loss before it stops"
+              {...form.field('patience')}
+            />
+            <NumberField
+              label="Smallest improvement that counts"
+              hint="With 0, each lower loss counts."
+              {...form.field('min_change')}
+            />
+          </div>
         )}
         <Notice tone="info">
           The base model, the rank, the dataset, the batch size and the seed stay as they are,

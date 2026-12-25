@@ -20,7 +20,8 @@ from typing import Any
 
 import pytest
 
-from nx_engine.contracts.training import RunFolder
+from nx_engine.contracts.datasets import Message, NewRow, RowKind, RowOrigin, Split
+from nx_engine.contracts.training import RunFolder, file_digest
 from nx_engine.core import db
 from nx_engine.fakes.catalogue import make_model
 from nx_engine.fakes.compute import laptop
@@ -39,6 +40,9 @@ pytestmark = [
 
 SIZES = {"sample/tiny-a": (64, 400), "sample/tiny-b": (96, 330), "sample/tiny-c": (128, 300)}
 """Width and vocabulary. Each vocabulary cuts the text in another way."""
+
+
+COLOURS = ("red", "blue", "green", "white", "black", "yellow", "brown", "grey")
 
 
 @pytest.fixture
@@ -65,6 +69,54 @@ def three(lab: Lab, tmp_path: Path) -> Iterator[list[str]]:
     lab.compute.command = [PYTHON, "-m", "nx_trainer"]
     lab.compute.python_path.append(WORKER)
     yield list(SIZES)
+
+
+def test_the_registry_gets_the_best_checkpoint_of_a_run_that_learns_by_heart(
+    lab: Lab, choices: Callable[..., dict[str, Any]], three: list[str]
+) -> None:
+    """The over-fit is planted: the validation rows ask the same, and name another colour."""
+
+    def row(number: int, shift: int, split: Split) -> NewRow:
+        colour = COLOURS[(number + shift) % len(COLOURS)]
+        question = Message(role="user", content=f"Sample form {number}: which colour?")
+        answer = Message(role="assistant", content=f"The colour is {colour}.")
+        return NewRow(
+            kind=RowKind.CHAT, messages=(question, answer), origin=RowOrigin.PERSON, split=split
+        )
+
+    draft = lab.datasets.create_draft(project_id=CLAIMS_PROJECT_ID, name="Sample over-fit")
+    lab.datasets.add_rows(
+        draft.id,
+        [row(n, 0, Split.TRAIN) for n in range(16)]
+        + [row(n, 3, Split.VALIDATION) for n in range(16)],
+    )
+    version = lab.datasets.freeze(draft.id)
+    settings = {"epochs": 15, "learning_rate": 0.01, "batch_size": 4, "gradient_accumulation": 1}
+    body = choices(three[0])
+    body["stages"] = [{"method": "sft", "dataset_version_id": version.id, "settings": settings}]
+    body["validation"] = {"every_steps": 3, "patience": 3}
+    [candidate] = lab.post("/plan", body)["candidates"]
+    unusual = [one["field"] for one in candidate["unusual"]]
+    launch = lab.post(
+        "/launches",
+        {"choices": body, "confirmed": [candidate["digest"]], "confirmed_unusual": unusual},
+        status=201,
+    )
+    run = lab.wait(launch["runs"][0]["id"])
+    assert run["state"] == "succeeded", run
+    record = lab.get(f"/runs/{run['id']}/record")
+    assert record["code"] == "stopped_early"
+    assert record["best_step"] < record["steps"], "the best checkpoint is not the last one"
+    [result] = lab.get(f"/launches/{launch['id']}")["results"]
+    assert result["best_step"] == record["best_step"], "what the chart marks"
+
+    # `result_files` is what the registry makes a version from. The bytes are those of the
+    # checkpoint of that step.
+    folder = RunFolder(db.current().path.parent / "runs" / run["id"])
+    checkpoint = folder.checkpoints / "stage-0" / f"checkpoint-{record['best_step']}"
+    best = file_digest(checkpoint / "adapter_model.safetensors")
+    files = {file["name"]: file["digest"] for file in lab.get(f"/runs/{run['id']}/files")}
+    assert files["adapter_model.safetensors"] == best
 
 
 def test_three_tiny_models(

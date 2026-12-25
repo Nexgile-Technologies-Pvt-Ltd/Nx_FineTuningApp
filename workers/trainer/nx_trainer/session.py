@@ -32,6 +32,8 @@ from nx_engine.contracts.training import (
     RunInputs,
     RunRecord,
     RunSpec,
+    StageEndEvent,
+    StageOutcome,
     StartEvent,
     StepEvent,
     TrainingError,
@@ -106,11 +108,17 @@ class Session:
         self.best_step: int | None = None
         self.software_changed = False
         """The app, a package or the GPU is another one than when the checkpoint was written."""
+        self.outcomes: dict[int, StageOutcome] = {}
+        """Of the stages that have a result, also from before a pause."""
         self._writer = writer
         self._cancelled = False
 
     def event(self, event_class: type, **values: Any) -> None:
         self._writer.write(event_class, **values)
+
+    def stage_end(self, outcome: StageOutcome) -> None:
+        self.outcomes[outcome.stage] = outcome
+        self.event(StageEndEvent, **outcome.model_dump())
 
     def phase(self, phase: PhaseName, stage: int | None = None) -> None:
         self.event(PhaseEvent, phase=phase, stage=stage)
@@ -239,6 +247,11 @@ def run_worker(
         now = environment(inputs.code_version, inputs.container_digest, devices)
         tokens = max((e.tokens for e in before if isinstance(e, StepEvent)), default=0)
         session = Session(spec, inputs, folder, model_dir, writer, compute, now, tokens)
+        session.outcomes = {
+            event.stage: StageOutcome.model_validate(event.model_dump())
+            for event in before
+            if isinstance(event, StageEndEvent) and session.is_done(event.stage)
+        }
         resume_stage, found = _resume_point(session)
         environment_then = (
             found.state.environment
@@ -412,6 +425,7 @@ def _record(
         message=message,
         steps=session.step,
         best_step=result.best_step if result else session.best_step,
+        stages=tuple(outcome for _, outcome in sorted(session.outcomes.items())),
         adapter=result.adapter if result else None,
         sample=inputs.sample,
     )

@@ -82,6 +82,12 @@ export const lossChart = defineChart<StageOfRun>({
         action: 'Lower the learning rate, then start again.',
         tone: 'bad',
       };
+    if (values.end?.code === 'stopped_early')
+      return {
+        finding: `The run stopped early, because the validation loss did not get lower any more. The result is step ${formatNumber(best.step)}, with ${four(best.loss)}`,
+        action: null,
+        tone: 'good',
+      };
     if (latest.step !== best.step && latest.loss > best.loss * (1 + CLEAR_RISE))
       return {
         finding: `The validation loss was lowest at step ${formatNumber(best.step)} (${four(best.loss)}), and is ${formatShare(latest.loss / best.loss - 1)} higher now`,

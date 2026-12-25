@@ -13,6 +13,7 @@ from nx_engine.contracts.training import (
     RowsEvent,
     RunRecord,
     RunState,
+    StageEndEvent,
     StepEvent,
     ValidationEvent,
     WarningEvent,
@@ -32,7 +33,7 @@ class CandidateResult(Answer):
     train_loss: float | None
     """The last one."""
     validation_loss: float | None
-    """The lowest one of the last stage. This is the checkpoint that is kept."""
+    """Of the checkpoint that is kept, in the last stage."""
     best_step: int | None
     margin: float | None
     train_rows: int | None
@@ -50,11 +51,9 @@ class CandidateResult(Answer):
 
 def result_of(run_id: str, events: Sequence[Event], record: RunRecord | None) -> CandidateResult:
     steps = [event for event in events if isinstance(event, StepEvent)]
-    checks = [event for event in events if isinstance(event, ValidationEvent)]
     rows = [event for event in events if isinstance(event, RowsEvent)]
     last_stage = steps[-1].stage if steps else 0
-    in_stage = [c for c in checks if c.stage == last_stage and c.loss is not None]
-    best = min(in_stage, key=lambda check: check.loss or 0.0, default=None)
+    best = kept_check(events, last_stage)
     last = steps[-1] if steps else None
     phases = [event.phase for event in events if isinstance(event, PhaseEvent)]
     return CandidateResult(
@@ -76,6 +75,19 @@ def result_of(run_id: str, events: Sequence[Event], record: RunRecord | None) ->
         gpu_hours=record.gpu_hours if record else None,
         warnings=sum(isinstance(event, WarningEvent) for event in events),
     )
+
+
+def kept_check(events: Sequence[Event], stage: int) -> ValidationEvent | None:
+    """The check of the checkpoint that is the result of a stage, or is it so far.
+
+    The worker says which one that is. It is the one with the lowest loss, unless that
+    checkpoint is damaged. `stagesOf` in the app has the same rule for the chart.
+    """
+    checks = [e for e in events if isinstance(e, ValidationEvent) and e.stage == stage]
+    ends = [e for e in events if isinstance(e, StageEndEvent) and e.stage == stage]
+    if ends:
+        return next((c for c in reversed(checks) if c.step == ends[-1].best_step), None)
+    return next((check for check in reversed(checks) if check.best), None)
 
 
 def common_cause(

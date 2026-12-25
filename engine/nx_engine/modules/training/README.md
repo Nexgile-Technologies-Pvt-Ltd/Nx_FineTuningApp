@@ -41,6 +41,12 @@ A program can leave out every setting that it does not change. What it leaves ou
 
 A value outside its safe range stops a start with the code `training.unusual_value` (409). The answer names each field. Send the same request again with `"confirmed_unusual": ["adapter.rank"]` to start in spite of it. This holds for `launches`, `runs/from-file` and `fork`. [E14.6](../../../../docs/decisions/E14.6.md) has the ranges, and the source of each value.
 
+## Early stopping and the best checkpoint
+
+The worker checks the validation loss ten times in each stage, or every `validation.every_steps` steps. After `patience` checks in a row that are not at least `min_change` lower, the stage ends with the code `stopped_early`. The checkpoint with the lowest loss is always the result, also when nothing stopped early.
+
+`stage_end` names that checkpoint in `best_step` and `result_step`. The chart, the comparison, the record and `result_files` all use the same one. `record.stages` keeps the reason of each stage, also after a pause. Without validation rows, early stopping is off and the last checkpoint is the result. [E14.5](../../../../docs/decisions/E14.5.md) has the reasons.
+
 ## Answers and preferences
 
 A run can have two parts: `sft`, and then `dpo` from the adapter of the first. Or the second part is a run of its own. Then `start_from` names the earlier run and the digest of its adapter:
@@ -108,6 +114,7 @@ Each line has `seq`, `at`, `elapsed_s`, `sample` and `type`. The other fields de
 | `memory` | First step, then at each check | measured memory by part. The parts add up to the total |
 | `checkpoint` | A checkpoint was saved | folder, size, reason, whether it is the best so far |
 | `warning` | Something to know | code, message, next step |
+| `stage_end` | A stage has its result | why it ended, its last step, the best step, the step whose checkpoint is the result |
 | `end` | The process ends | succeeded, failed, cancelled or paused, with the reason and the best step |
 
 Rules for a reader:

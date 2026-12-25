@@ -992,7 +992,12 @@ it('says why a run failed and what to do, and offers to resume it', async () => 
 });
 
 it('counts the later one when a step comes twice after a crash', () => {
-  const [stage] = stagesOf([step(1, 1), step(2, 2), step(3, 2, { loss: 0.3 }), check(4, 2, 0.9)]);
+  const [stage] = stagesOf([
+    step(1, 1),
+    step(2, 2),
+    step(3, 2, { loss: 0.3 }),
+    check(4, 2, 0.9, true),
+  ]);
   expect(stage?.steps.map((it) => it.loss)).toEqual([2, 0.3]);
   expect(stage?.best?.step).toBe(2);
 });
@@ -1181,4 +1186,100 @@ it('shows where a fork comes from, and what is not as before', async () => {
   await waitFor(() =>
     expect(router.state.location.pathname).toBe(`/training/runs/${fork.id}/fork`),
   );
+});
+
+// Early stopping
+
+it('sends how the checks are made, and can turn early stopping off', async () => {
+  const sent = vi.fn((_body: unknown): Answer => [200, plan()]);
+  playEngine({ 'GET /options': () => [200, options], 'POST /plan': sent });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  await screen.findByLabelText('Sample Tiny Student');
+  type('Checks without a lower loss before it stops', '5');
+  type('Smallest improvement that counts', '0.01');
+  type('Steps between two checks', 'many');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  expect(
+    await screen.findAllByText('Enter a whole number of at least 1, or leave it empty.'),
+  ).not.toHaveLength(0);
+  expect(sent).not.toHaveBeenCalled();
+  type('Steps between two checks', '20');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await screen.findByRole('heading', { name: 'Plan' });
+  expect(sent.mock.calls[0]?.[0]).toMatchObject({
+    validation: { early_stopping: true, patience: 5, min_change: 0.01, every_steps: 20 },
+  });
+
+  fireEvent.click(screen.getByLabelText('Stop early'));
+  expect(screen.queryByLabelText('Checks without a lower loss before it stops')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Show the new plan' }));
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+  expect(sent.mock.calls[1]?.[0]).toMatchObject({ validation: { early_stopping: false } });
+});
+
+it('says that early stopping is off when the dataset has no validation rows', async () => {
+  const none = {
+    ...options,
+    datasets: options.datasets.map((it) => ({ ...it, validation_rows: 0 })),
+  };
+  playEngine({ 'GET /options': () => [200, none] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  expect(await screen.findByText('Early stopping is off')).toBeTruthy();
+  expect(screen.queryByLabelText('Stop early')).toBeNull();
+});
+
+const stageEnd = (seq: number, best: number, code = 'stopped_early') =>
+  ({
+    type: 'stage_end',
+    seq,
+    at,
+    elapsed_s: 9,
+    sample: true,
+    stage: 0,
+    code,
+    message: 'The loss did not improve in 2 checks in a row.',
+    steps: 4,
+    best_step: best,
+    result_step: best,
+  }) as Event;
+
+it('marks the checkpoint that the worker kept, also when the lowest one is damaged', () => {
+  const events = [
+    step(1, 1),
+    step(2, 2),
+    check(3, 1, 0.9, true),
+    check(4, 2, 0.5, true),
+    check(5, 3, 0.6),
+    check(6, 4, 0.7),
+  ];
+  expect(stagesOf(events)[0]?.best?.step).toBe(2);
+  expect(stagesOf([...events, stageEnd(7, 2)])[0]?.best?.step).toBe(2);
+  expect(stagesOf([...events, stageEnd(7, 4)])[0]?.best?.step).toBe(4);
+  // After a pause the best checkpoint was gone, so the worker began to look for one again.
+  expect(stagesOf([...events, check(7, 5, 0.8, true)])[0]?.best?.step).toBe(5);
+});
+
+it('says why a run stopped early, once, and which checkpoint is the result', async () => {
+  const ended = run({ state: 'succeeded' });
+  const message = 'The loss did not improve in 2 checks in a row.';
+  const events = [
+    rows,
+    step(2, 1),
+    check(3, 1, 0.5, true),
+    step(4, 2),
+    check(5, 2, 0.6),
+    check(6, 3, 0.7),
+    stageEnd(7, 1),
+    { ...stageEnd(8, 1), type: 'end', state: 'succeeded', step: 3 },
+  ];
+  playEngine({
+    [`GET /runs/${ended.id}`]: () => [200, ended],
+    [`GET /runs/${ended.id}/events`]: () => [200, { state: 'succeeded', events, more: false }],
+  });
+  open(`/training/runs/${ended.id}`);
+  expect(
+    await screen.findByText(/^The run stopped early.* The result is step 1, with 0\.5/),
+  ).toBeTruthy();
+  const list = await screen.findByRole('list', { name: 'Events' });
+  expect(within(list).getAllByText(message)).toHaveLength(1);
 });

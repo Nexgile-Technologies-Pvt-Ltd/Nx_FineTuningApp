@@ -29,6 +29,9 @@ export interface LaunchValues {
   dropout: string;
   early_stopping: boolean;
   patience: string;
+  min_change: string;
+  /** Empty means ten times in each part. */
+  every_steps: string;
   seed: string;
   dpo_epochs: string;
   dpo_learning_rate: string;
@@ -123,6 +126,8 @@ export function startValues(options: Options, today: string): LaunchValues {
     preferences: options.begin ? first('preference') : '',
     target: options.targets[0]?.id ?? 'local',
     early_stopping: options.recommendation.validation.early_stopping,
+    min_change: String(options.recommendation.validation.min_change),
+    every_steps: String(options.recommendation.validation.every_steps ?? ''),
     // Those of the second part come when preferences are chosen.
     ...EMPTY,
     ...suggestedValues(options.recommendation),
@@ -139,6 +144,7 @@ const NUMBERS: Partial<Record<NumberName, [min: number, max: number, whole: bool
   gradient_accumulation: [1, 4096, true],
   max_length: [8, 1_048_576, true],
   patience: [1, 1000, true],
+  min_change: [0, 100, false],
   seed: [0, 4_294_967_295, true],
 };
 
@@ -195,7 +201,18 @@ export function problemsOf(
     if (value === null || value < min || value > max || (whole && !Number.isInteger(value)))
       errors[key] = `Enter a ${whole ? 'whole ' : ''}number from ${min} to ${max}.`;
   }
+  const steps = toNumber(values.every_steps);
+  if (values.every_steps.trim() && (steps === null || steps < 1 || !Number.isInteger(steps)))
+    errors.every_steps = 'Enter a whole number of at least 1, or leave it empty.';
   return errors;
+}
+
+/** Whether something can be checked at all. Without that, no run stops early. */
+export function hasChecks(values: LaunchValues, options: Pick<Options, 'datasets'>): boolean {
+  const chosen = options.datasets.filter((it) =>
+    [values.dataset, values.preferences].includes(it.version_id),
+  );
+  return chosen.length === 0 || chosen.some((it) => it.validation_rows > 0);
 }
 
 /** The choices that go to the engine. Call it only when `problemsOf` finds nothing. */
@@ -267,6 +284,8 @@ export function toChoices(
       ...advice.validation,
       early_stopping: values.early_stopping,
       patience: number('patience'),
+      min_change: number('min_change'),
+      every_steps: toNumber(values.every_steps),
     },
     checkpoints: advice.checkpoints,
     seed: number('seed'),

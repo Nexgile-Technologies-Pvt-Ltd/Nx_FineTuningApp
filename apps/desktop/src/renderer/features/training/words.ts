@@ -62,6 +62,8 @@ export function sentence(event: Event): string {
       return `Checkpoint of step ${formatNumber(event.step)} saved ${WHY_SAVED[event.reason]}.`;
     case 'warning':
       return [event.message, event.next_step].filter(Boolean).join(' ');
+    case 'stage_end':
+      return event.message;
     case 'end':
       return [event.message, event.next_step].filter(Boolean).join(' ');
   }

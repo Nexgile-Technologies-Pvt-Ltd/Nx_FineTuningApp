@@ -25,6 +25,7 @@ export type Event = Schemas['EventList']['events'][number];
 export type StepEvent = Extract<Event, { type: 'step' }>;
 export type ValidationEvent = Extract<Event, { type: 'validation' }>;
 export type RowsEvent = Extract<Event, { type: 'rows' }>;
+export type StageEndEvent = Extract<Event, { type: 'stage_end' }>;
 
 /** How often a screen asks for new values. #53 allows 5 seconds from the worker to the screen. */
 export const LIVE_EVERY_MS = 2000;
@@ -151,47 +152,66 @@ export interface StageValues {
   steps: readonly StepEvent[];
   checks: readonly ValidationEvent[];
   rows: RowsEvent | null;
-  /** The check with the lowest loss. Its checkpoint is the one that is kept. */
+  /** The check of the checkpoint that is the result of this stage, or is it so far. */
   best: ValidationEvent | null;
+  /** How the stage ended. None while it runs, and for runs of older versions of the app. */
+  end: StageEndEvent | null;
 }
 
 /**
  * Puts the events in order of steps. After a crash some steps come twice, and then the later
  * one counts.
+ *
+ * The worker says which checkpoint is the result. It is the one with the lowest validation loss,
+ * unless that one is damaged. `kept_check` in the engine has the same rule.
  */
 export function stagesOf(events: readonly Event[]): StageValues[] {
   const stages = new Map<
     number,
-    { steps: Map<number, StepEvent>; checks: Map<number, ValidationEvent>; rows: RowsEvent | null }
+    {
+      steps: Map<number, StepEvent>;
+      checks: Map<number, ValidationEvent>;
+      rows: RowsEvent | null;
+      best: number | null;
+      end: StageEndEvent | null;
+    }
   >();
   const at = (stage: number) => {
-    const found = stages.get(stage) ?? { steps: new Map(), checks: new Map(), rows: null };
+    const found = stages.get(stage) ?? {
+      steps: new Map(),
+      checks: new Map(),
+      rows: null,
+      best: null,
+      end: null,
+    };
     stages.set(stage, found);
     return found;
   };
   for (const event of events) {
     if (event.type === 'step') at(event.stage).steps.set(event.step, event);
-    else if (event.type === 'validation') at(event.stage).checks.set(event.step, event);
-    else if (event.type === 'rows') at(event.stage).rows = event;
+    else if (event.type === 'validation') {
+      const found = at(event.stage);
+      found.checks.set(event.step, event);
+      if (event.best) found.best = event.step;
+    } else if (event.type === 'rows') at(event.stage).rows = event;
+    else if (event.type === 'stage_end') {
+      const found = at(event.stage);
+      found.end = event;
+      found.best = event.best_step ?? null;
+    }
   }
   const inOrder = <Item extends { step: number }>(items: Map<number, Item>) =>
     [...items.values()].sort((a, b) => a.step - b.step);
   return [...stages.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([stage, values]) => {
-      const checks = inOrder(values.checks);
-      return {
-        stage,
-        steps: inOrder(values.steps),
-        checks,
-        rows: values.rows,
-        best: checks.reduce<ValidationEvent | null>(
-          (best, check) =>
-            check.loss !== null && (best?.loss == null || check.loss < best.loss) ? check : best,
-          null,
-        ),
-      };
-    });
+    .map(([stage, values]) => ({
+      stage,
+      steps: inOrder(values.steps),
+      checks: inOrder(values.checks),
+      rows: values.rows,
+      best: (values.best !== null && values.checks.get(values.best)) || null,
+      end: values.end,
+    }));
 }
 
 /** The last event of a type. */

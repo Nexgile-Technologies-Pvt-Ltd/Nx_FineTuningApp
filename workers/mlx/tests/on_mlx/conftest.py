@@ -18,7 +18,7 @@ from nx_trainer.testing import make_run_folder, sample_texts
 
 from .mini_model import build
 
-pytest.register_assert_rewrite("nx_trainer.testing.checkpoints")
+pytest.register_assert_rewrite("nx_trainer.testing.checkpoints", "nx_trainer.testing.early_stop")
 
 # On the processor MLX starts a C++ compiler for each new step, which takes longer than all
 # steps of a test. One test does it on purpose.
