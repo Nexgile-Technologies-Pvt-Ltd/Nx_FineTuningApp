@@ -232,7 +232,11 @@ class TrainingService:
         self.searches = Searches(self)
         self.scripts = Scripts(folder)
         self.graders = GraderTests(
-            lambda: registry.get(Evaluation), lambda: self._datasets, lambda: self._security
+            lambda: registry.get(Evaluation),
+            lambda: self._datasets,
+            lambda: self._security,
+            lambda: self._catalogue,
+            lambda: registry.get(Gates),
         )
         self.rewards = RewardDesk(self.folder, lambda: registry.get(Evaluation))
         self.tools = ToolSets(lambda: self._datasets, lambda: self._security)
