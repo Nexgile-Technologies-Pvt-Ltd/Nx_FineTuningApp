@@ -219,6 +219,7 @@ class Meanings(FakeLlm):
     """Gives texts with the same first word the same meaning."""
 
     def embed(self, texts: Any, **kwargs: Any) -> EmbedResult:
+        assert kwargs["local_only"]
         return super().embed([text.split()[0] for text in texts], **kwargs)
 
 

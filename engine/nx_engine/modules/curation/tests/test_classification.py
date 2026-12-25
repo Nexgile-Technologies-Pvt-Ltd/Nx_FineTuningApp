@@ -194,6 +194,7 @@ def test_a_second_run_gives_the_same_result_and_asks_nothing(
     assert len(llm.calls) == calls
     assert all(call.request.temperature == 0 and call.request.seed == 0 for call in llm.calls)
     assert {call.purpose for call in llm.calls} == {PURPOSE}
+    assert all(call.request.local_only for call in llm.calls)
 
 
 def test_the_questions_are_the_same_when_everything_starts_again(
@@ -554,6 +555,7 @@ def test_the_model_can_suggest_categories(
     llm.answer = answer
     service.runs.now(RunKind.SUGGEST, PROJECT)
     assert len(joined) == 1
+    assert all(call.request.local_only for call in llm.calls)
     assert [item.name for item in service.classification.suggestions(PROJECT)] == [
         "Travel",
         "Complaints",

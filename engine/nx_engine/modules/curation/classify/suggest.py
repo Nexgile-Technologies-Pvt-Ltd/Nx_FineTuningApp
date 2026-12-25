@@ -93,6 +93,7 @@ def _request(task: str, text: str, model_id: str, context: CallContext) -> Gener
         max_output_tokens=1500,
         temperature=0.0,
         seed=0,
+        local_only=True,  # nobody has released these documents yet
         response_schema=_SCHEMA,
     )
 

@@ -110,6 +110,7 @@ def ask(
         max_output_tokens=MAX_OUTPUT_TOKENS,
         temperature=0.0,
         seed=0,
+        local_only=True,  # nobody has released these documents yet
         response_schema=_schema([*codes.values(), NONE], len(parts)),
     )
 

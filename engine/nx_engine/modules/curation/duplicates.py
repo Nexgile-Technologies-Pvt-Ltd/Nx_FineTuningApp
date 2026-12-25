@@ -403,6 +403,7 @@ class Duplicates:
                         [texts[key] for key in group],
                         context=CallContext(project_id=project_id),
                         cancel=token,
+                        local_only=True,
                     )
                 finally:
                     progress.check()  # a stopped call ends with an error
