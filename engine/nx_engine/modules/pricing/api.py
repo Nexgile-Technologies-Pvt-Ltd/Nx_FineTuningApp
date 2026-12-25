@@ -84,6 +84,12 @@ class PriceEntryView(ContractModel):
     needs_check: bool = Field(description="Nobody compared it with its source for 90 days.")
 
 
+class SameDayView(ContractModel):
+    """The price that a new one would clash with."""
+
+    price: PriceView | None
+
+
 class BlendedView(ContractModel):
     """The blended price for 1M tokens, or why there is none."""
 
@@ -227,6 +233,15 @@ def add_price(body: PriceInput) -> PriceView:
             reason=body.reason,
         )
     )
+
+
+@router.get("/same-day")
+def get_same_day_price(
+    item: str, path: str, starts_on: date, kind: Literal["token", "gpu"]
+) -> SameDayView:
+    """Return the price that counts for this item and starts on the same day, if there is one."""
+    found = _book().same_day(kind, item, path, starts_on)
+    return SameDayView(price=_price(found) if found else None)
 
 
 @router.get("/prices/{price_id}")

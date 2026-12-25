@@ -162,7 +162,9 @@ def _look_at(book: PriceBook, rows: list[tuple[int, Mapping[str, str]]], today: 
         new = _build([values for _, values in rows])
         check_new(new, today)
         candidate = read_row(write_row(new, "preview", _ANY_TIME))
-        existing = book.same_day(new)
+        existing = book.same_day(
+            "gpu" if isinstance(candidate, GpuPrice) else "token", new.item, new.path, new.starts_on
+        )
     except PricingError as error:
         return ImportRow(
             lines=lines,

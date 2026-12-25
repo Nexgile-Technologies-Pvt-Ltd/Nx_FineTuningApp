@@ -205,7 +205,7 @@ class PriceBook:
                 price = self._add(session, new, replace_id, reason)
         except IntegrityError as error:
             # somebody saved a price for the same day between our look and our insert
-            existing = self.same_day(new)
+            existing = self.same_day(_kind(new), new.item, new.path, new.starts_on)
             if existing is None:
                 raise
             raise SameDayError(existing, new.item) from error
@@ -244,10 +244,10 @@ class PriceBook:
         self._changed(price_id, None)
         return price
 
-    def same_day(self, new: NewPrice) -> AnyPrice | None:
-        """The price that starts on the same day, if there is one."""
+    def same_day(self, kind: str, item: str, path: str, starts_on: date) -> AnyPrice | None:
+        """The price that counts and starts on this day, if there is one."""
         with db.read_session() as session:
-            row = self._same_day_row(session, new)
+            row = self._same_day_row(session, kind, item.strip(), path, starts_on)
         return read_row(row) if row else None
 
     # inside
@@ -298,7 +298,7 @@ class PriceBook:
         if row is None:
             row = self._built_in_row(price_id)
             if row is not None:
-                counts = self._same_day_row(session, self._built_in[price_id])
+                counts = self._same_day_row(session, *_start(row))
                 if counts is not None and counts.id == price_id:
                     session.add(row)
                     session.flush()
@@ -308,9 +308,11 @@ class PriceBook:
             raise _not_found(price_id)
         return row
 
-    def _same_day_row(self, session: Session, new: NewPrice) -> PriceRow | None:
-        start = (_kind(new), new.item, str(PurchasePath.parse(new.path)), new.starts_on)
-        rows = self._rows(session, PriceRow.item == new.item)
+    def _same_day_row(
+        self, session: Session, kind: str, item: str, path: str, starts_on: date
+    ) -> PriceRow | None:
+        start = (kind, item, str(PurchasePath.parse(path)), starts_on)
+        rows = self._rows(session, PriceRow.item == item)
         return next((r for r in rows if r.withdrawn_at is None and _start(r) == start), None)
 
     def _add(
@@ -332,7 +334,7 @@ class PriceBook:
                 )
             self._withdraw(session, old, reason)
             session.flush()
-        existing = self._same_day_row(session, new)
+        existing = self._same_day_row(session, _kind(new), new.item, new.path, new.starts_on)
         if existing is not None:
             raise SameDayError(read_row(existing), new.item)
         row = write_row(new, self._new_id(), self._now(), replaces=replace_id)

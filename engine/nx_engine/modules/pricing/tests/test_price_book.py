@@ -165,7 +165,7 @@ def test_the_database_itself_refuses_a_second_price_for_a_day(
     first = empty.add(NEW)
     real, calls = empty._same_day_row, itertools.count()
     monkeypatch.setattr(
-        empty, "_same_day_row", lambda s, new: None if next(calls) == 0 else real(s, new)
+        empty, "_same_day_row", lambda *start: None if next(calls) == 0 else real(*start)
     )
     with pytest.raises(SameDayError) as refused:
         empty.add(replace(NEW, rates=(TokenRates(1, 1),)))
@@ -485,6 +485,10 @@ def test_the_routes_of_the_price_book(client: TestClient) -> None:
     assert again.status_code == 409
     assert again.json()["code"] == "pricing.price_same_day"
     assert "4.00 USD input" in again.json()["detail"]
+
+    start = {**query, "item": "made-up-model", "starts_on": today, "kind": "token"}
+    assert client.get(f"{url}/same-day", params=start).json()["price"]["id"] == price["id"]
+    assert client.get(f"{url}/same-day", params={**start, "kind": "gpu"}).json() == {"price": None}
 
     done = client.post(f"{url}/prices/{price['id']}/withdraw", json={"reason": "Test"})
     assert done.status_code == 200
