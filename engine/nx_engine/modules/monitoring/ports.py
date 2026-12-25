@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, cast
 
 from sqlalchemy.orm import Session
+
+from nx_engine.contracts.evaluation import LiveScore, LiveScorer
+from nx_engine.contracts.llm import CancelToken, Message
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
 """``core.db.session`` to change something, or ``core.db.read_session`` to look at it."""
@@ -26,12 +29,6 @@ _MAX_IN_LOG = 300
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class LiveMessage:
-    role: str
-    content: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class LiveTrace:
     """One request that may be stored and used for this, without personal data."""
 
@@ -39,7 +36,7 @@ class LiveTrace:
     at: datetime
     task: str | None
     version_id: str | None
-    messages: tuple[LiveMessage, ...]
+    messages: tuple[Message, ...]
     """What the model got. The last one comes from the user."""
     answer: str
     can_be_scored: bool = True
@@ -70,40 +67,21 @@ class LiveTraces(Protocol):
         ...
 
 
-# Scores for live answers, from `evaluation`. Asked for in
-# https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/16
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class LiveScorer:
-    """Who would score now. It costs nothing to ask this."""
-
-    problem: str | None = None
-    """Why nothing can be scored, for example because nobody checked the judge."""
-    next_step: str | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class LiveScore:
-    is_good: bool | None
-    """As good as the answer of the reference. None: the judge gave no result."""
-    reference_key: str
-    """Changes when the model, its version or its prompt changes."""
-    reference_name: str
-    judge_key: str
-    judge_name: str
-
-
 class LiveScoring(Protocol):
-    """Asks the reference the same question, and then a checked judge about both answers."""
+    """The two calls of `evaluation` that score an answer to a real user."""
 
-    def scorer(self, line_id: str) -> LiveScorer: ...
+    def live_scorer(self, line_id: str) -> LiveScorer: ...
 
-    def score(
-        self, line_id: str, trace: LiveTrace, *, job_id: str, is_closing: Callable[[], bool]
-    ) -> LiveScore:
-        """Raises when it cannot go on, for example because the budget is used up."""
-        ...
+    def score_live_answer(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answer: str,
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> LiveScore: ...
 
 
 class NoTraces:
@@ -116,21 +94,6 @@ class NoTraces:
 
     def get(self, trace_id: str) -> LiveTrace | None:
         return None
-
-
-class NoScoring:
-    """Until `evaluation` can score answers that were already given."""
-
-    def scorer(self, line_id: str) -> LiveScorer:
-        return LiveScorer(
-            problem="This app cannot score live answers yet.",
-            next_step="Update the app. Until then, the checks on the schedule test the model.",
-        )
-
-    def score(
-        self, line_id: str, trace: LiveTrace, *, job_id: str, is_closing: Callable[[], bool]
-    ) -> LiveScore:
-        raise NotImplementedError
 
 
 def one_line(text: str) -> str:

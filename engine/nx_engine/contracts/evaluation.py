@@ -30,6 +30,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from nx_engine.contracts.llm import CancelToken, Message
+
 RUN_FINISHED_TOPIC = "evaluation.run.finished"
 """Data: `run_id`, `test_set_id`, `line_id`, `state`."""
 
@@ -562,6 +564,32 @@ class Assessment:
         return self.status is GateStatus.PASSED
 
 
+# --- Answers of real users ------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LiveScorer:
+    """Whether live answers of a model line can be scored now."""
+
+    problem: str | None = None
+    """Why not, for example because nobody compared the judge with people."""
+    next_step: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LiveScore:
+    is_good: bool | None
+    """As good as the answer of the reference. None: this one answer got no result."""
+    reason: str
+    """It may quote the user, so do not store it."""
+    reference_key: str | None = None
+    """Changes when the reference model, its version or its prompt changes. Scores with other
+    keys cannot be compared. None without a result."""
+    reference_name: str | None = None
+    judge_key: str | None = None
+    judge_name: str | None = None
+
+
 # --- The calls ------------------------------------------------------------
 
 
@@ -654,6 +682,32 @@ class Evaluation(Protocol):
         `note` says where it comes from. Results do not come along. Blind cases that the
         export left out are missing. Nothing is made when a line cannot be read.
         Raises EvaluationError.
+        """
+        ...
+
+    def live_scorer(self, line_id: str) -> LiveScorer:
+        """Say whether `score_live_answer` would work now. Nothing is sent, and it is free."""
+        ...
+
+    def score_live_answer(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answer: str,
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> LiveScore:
+        """Is this answer to a real user as good as the one of the reference (MON-3)?
+
+        `messages` is what the live model got, and the last one comes from the user. The
+        frontier model of the line answers the same, then a judge that people have checked
+        compares both. This costs money, booked on `job_id`, so a budget for that job limits
+        it. No text is stored, also not in the cache of `llm`.
+
+        Raises EvaluationError when no answer of this line can be scored now, and the
+        `CallRefusedError` of `llm` as it is, for example for a budget that is used up.
         """
         ...
 

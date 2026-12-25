@@ -17,13 +17,15 @@ from nx_engine.contracts.evaluation import (
     EvaluationRun,
     GateNotPassedError,
     GateResult,
+    LiveScore,
+    LiveScorer,
     PassageProvider,
     RunComparison,
     Subject,
     TestSet,
     TestSetKind,
 )
-from nx_engine.contracts.llm import CallContext, Llm
+from nx_engine.contracts.llm import CallContext, CancelToken, Llm, Message
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry, RegistryError, Version
 from nx_engine.contracts.security import Audit
@@ -51,6 +53,7 @@ from nx_engine.modules.evaluation.labels import (
     Labels,
     LabelTask,
 )
+from nx_engine.modules.evaluation.live import LiveAnswers
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
 from nx_engine.modules.evaluation.plan import LineSettings, Planner
 from nx_engine.modules.evaluation.policy import (
@@ -184,6 +187,16 @@ class EvaluationService:
             publish=publish,
             clock=clock,
         )
+        self.live = LiveAnswers(
+            test_sets=self.test_sets,
+            policies=self.policies,
+            judges=self.judges,
+            line_settings=self.runs.line_settings,
+            projects=projects,
+            catalogue=catalogue,
+            serving=serving,
+            llm=llm,
+        )
 
         self.gatekeeper = Worker("nx-gates", lambda line_id: self.gates.refresh(line_id))
         self._listen = listen
@@ -286,6 +299,23 @@ class EvaluationService:
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
         return self.test_sets.for_line(line_id)
+
+    def live_scorer(self, line_id: str) -> LiveScorer:
+        return self.live.scorer(line_id)
+
+    def score_live_answer(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answer: str,
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> LiveScore:
+        return self.live.score(
+            line_id, messages, answer, job_id=job_id, local_only=local_only, cancel=cancel
+        )
 
     def hidden_dataset_rows(self) -> frozenset[str]:
         return self.test_sets.hidden_source_rows()

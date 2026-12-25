@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import random
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -17,6 +17,8 @@ from nx_engine.contracts.cost import (
     CostSource,
     SourceKind,
 )
+from nx_engine.contracts.evaluation import LiveScore, LiveScorer
+from nx_engine.contracts.llm import CancelToken, Message
 from nx_engine.contracts.pricing import Money, TokenUsage
 from nx_engine.contracts.router import (
     DEFAULT_LIMIT,
@@ -31,7 +33,7 @@ from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.fakes.router import CLAIMS_AGENT_ID, SERVICE_AGENT_ID, FakeRouter
-from nx_engine.modules.monitoring.ports import LiveMessage, LiveScore, LiveScorer, LiveTrace
+from nx_engine.modules.monitoring.ports import LiveTrace
 
 QUESTIONS = {
     "motor": "The car was hit at a crossing in {}. Which claim type is it?",
@@ -147,21 +149,30 @@ class Judge:
         self.broken: Exception | None = None
         self.price: Money | None = None
 
-    def scorer(self, line_id: str) -> LiveScorer:
+    def live_scorer(self, line_id: str) -> LiveScorer:
         if self.problem is None:
             return LiveScorer()
         return LiveScorer(problem=self.problem, next_step="Compare the judge with people.")
 
-    def score(
-        self, line_id: str, trace: LiveTrace, *, job_id: str, is_closing: Callable[[], bool]
+    def score_live_answer(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answer: str,
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
     ) -> LiveScore:
         if self.broken is not None:
             raise self.broken
+        trace_id = answer.rsplit(" ", 1)[1]
         if self.price is not None:
-            self._pay(line_id, job_id, f"score:{trace.id}", self.price)
-        self.read.append(trace.id)
+            self._pay(line_id, job_id, f"score:{trace_id}", self.price)
+        self.read.append(trace_id)
         return LiveScore(
-            is_good=None if trace.id in self.no_result else self.good[trace.id],
+            is_good=None if trace_id in self.no_result else self.good[trace_id],
+            reason=f"It says “{answer}”.",
             reference_key=self.reference[0],
             reference_name=self.reference[1],
             judge_key=self.judge[0],
@@ -207,13 +218,14 @@ class Street:
             if dice.random() >= crowd.stored:
                 continue
             question = QUESTIONS[self._one_of(crowd.topics)].format(dice.choice(PLACES))
+            trace_id = f"{dice.getrandbits(128):032x}"
             trace = LiveTrace(
-                id=f"{dice.getrandbits(128):032x}",
+                id=trace_id,
                 at=at,
                 task=task,
                 version_id=self.version_id,
-                messages=(LiveMessage(role="user", content=question),),
-                answer="Sample: it is a claim.",
+                messages=(Message(role="user", content=question),),
+                answer=f"Sample: it is claim {trace_id}",
             )
             self.stored.add(trace)
             self.judge.good[trace.id] = dice.random() < crowd.good

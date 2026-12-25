@@ -25,6 +25,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from zlib import crc32
 
 from nx_engine.contracts.evaluation import (
     Assessment,
@@ -37,6 +38,8 @@ from nx_engine.contracts.evaluation import (
     GateResult,
     GateStatus,
     Interval,
+    LiveScore,
+    LiveScorer,
     PairedComparison,
     PassageProvider,
     Performance,
@@ -57,6 +60,7 @@ from nx_engine.contracts.evaluation import (
     TestSet,
     TestSetNotFoundError,
 )
+from nx_engine.contracts.llm import CancelToken, Message
 
 IS_FAKE = True
 
@@ -311,6 +315,8 @@ class FakeEvaluation:
         self.gates = {g.version_id: g for g in _gates()}
         self.runs: dict[str, EvaluationRun] = {}
         self.hidden_rows: set[str] = set()
+        self.live_problem: str | None = None
+        """Set it, and no live answer can be scored."""
         self.providers: dict[str, PassageProvider] = {}
         self._scripted: dict[str, _Scripted] = {}
         self._keys: dict[str, str] = {}
@@ -642,6 +648,33 @@ class FakeEvaluation:
         )
         self.test_sets[made.id] = made
         return made
+
+    def live_scorer(self, line_id: str) -> LiveScorer:
+        if self.live_problem is None:
+            return LiveScorer()
+        return LiveScorer(problem=self.live_problem, next_step="Compare the judge with people.")
+
+    def score_live_answer(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answer: str,
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> LiveScore:
+        """About five of six answers are good. The same answer always gets the same score."""
+        if self.live_problem is not None:
+            raise EvaluationError(self.live_problem, next_step="Compare the judge with people.")
+        return LiveScore(
+            is_good=crc32(answer.encode()) % 6 > 0,
+            reason="Sample: made-up reason.",
+            reference_key="sample-frontier-2026-12-01",
+            reference_name="Sample: frontier model",
+            judge_key="sample-judge",
+            judge_name="Sample: judge",
+        )
 
     def hidden_dataset_rows(self) -> frozenset[str]:
         return frozenset(self.hidden_rows)

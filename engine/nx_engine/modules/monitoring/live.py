@@ -18,6 +18,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.cost import Budget, BudgetScope
+from nx_engine.contracts.llm import CancelToken
 from nx_engine.contracts.monitoring import (
     DEFAULT_LIMIT,
     TOPIC_TRAFFIC,
@@ -73,21 +74,21 @@ class LiveTraffic:
         self._alerts = alerts
         self._rest_until: dict[tuple[str, TrafficKind], datetime] = {}
         self._told: dict[tuple[str, AlertKind], tuple[datetime, str]] = {}
-        self._is_closing = False
+        self._closing = CancelToken()
         self._comparisons = Comparisons(parts)
         self._inputs = Inputs(parts, alerts, self._comparisons)
-        self._quality = Quality(parts, alerts, self._comparisons, lambda: self._is_closing)
+        self._quality = Quality(parts, alerts, self._comparisons, self._closing)
         self.wake: Callable[[], None] = lambda: None
 
     def close(self) -> None:
-        self._is_closing = True
+        self._closing.cancel()
 
     # The clockwork
 
     def tick(self) -> None:
         for project in self._parts.projects.list_projects():
             for line in self._parts.projects.list_lines(project.id):
-                if self._is_closing:
+                if self._closing.cancelled:
                     return
                 live = self._live(line.id)
                 if live:
@@ -124,7 +125,7 @@ class LiveTraffic:
                 stopped = self._quality.look_at(line, live)
             except Exception as error:
                 stopped = reason_of(error, "The answers of %s could not be scored", line.id)
-            if stopped is not None and not self._is_closing:
+            if stopped is not None and not self._closing.cancelled:
                 self._quality_stopped(line, live, stopped)
 
     def _rests(self, line_id: str, kind: TrafficKind) -> bool:

@@ -131,12 +131,14 @@ class JudgeGrader:
         context: CallContext | None = None,
         cancel: CancelToken | None = None,
         use_cache: bool = True,
+        local_only: bool = False,
     ) -> None:
         self._values = self.about.read(settings)
         self._llm = llm
         self._context = context or CallContext()
         self._cancel = cancel
         self._use_cache = use_cache
+        self._local_only = local_only
         self._scored = self._values["scale"] == "one_to_five"
         settings_text = json.dumps(self._values, sort_keys=True, ensure_ascii=False)
         self.identity = JudgeIdentity(
@@ -198,6 +200,7 @@ class JudgeGrader:
                 "additionalProperties": False,
             },
             use_cache=self._use_cache,
+            local_only=self._local_only,
         )
 
     def grade(self, item: GraderInput, *, other_order: bool = False) -> Grade:
@@ -219,9 +222,10 @@ class JudgeGrader:
                 f"The judge could not be asked. {refused.detail} {refused.next_step}",
                 details={"refused": refused.code},
             )
-        return self._read(result)
+        return self.read(result)
 
-    def _read(self, result: GenerateResult) -> Grade:
+    def read(self, result: GenerateResult) -> Grade:
+        """What the judge said, for a caller that asked with `request` itself."""
         about: dict[str, str | int | float | bool | None] = {
             "judge_model_version": result.provenance.model_version,
             "judge_key": self.identity.key,

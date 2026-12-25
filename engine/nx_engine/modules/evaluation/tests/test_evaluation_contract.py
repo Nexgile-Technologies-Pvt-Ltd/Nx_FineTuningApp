@@ -19,6 +19,7 @@ from nx_engine.contracts.evaluation import (
     EvaluationRun,
     GateNotPassedError,
     GateStatus,
+    LiveScore,
     RuleStatus,
     RunNotFoundError,
     RunState,
@@ -27,9 +28,10 @@ from nx_engine.contracts.evaluation import (
     TestSetKind,
     TestSetNotFoundError,
 )
+from nx_engine.contracts.llm import Message
 from nx_engine.fakes import evaluation as fake
 from nx_engine.modules.evaluation import safety
-from nx_engine.modules.evaluation.tests.helpers import blind_case, open_case
+from nx_engine.modules.evaluation.tests.helpers import LINE, blind_case, open_case
 from nx_engine.modules.evaluation.tests.world import (
     CANDIDATE,
     SafetyModels,
@@ -361,3 +363,28 @@ def test_the_limits_from_the_requirements(cases: int, limit: float) -> None:
 def test_no_cases_give_no_number() -> None:
     score = fake.make_score(0, 0)
     assert score.rate is None and score.interval is None and score.failure_limit is None
+
+
+@pytest.mark.parametrize("problem", [None, "Sample: nobody compared the judge with people."])
+def test_a_live_answer_is_scored_or_the_reason_is_known_before(
+    make: Make, problem: str | None
+) -> None:
+    given = make(GateStatus.PASSED)
+    if isinstance(given.evaluation, fake.FakeEvaluation):
+        given.evaluation.live_problem = problem
+
+    def score() -> LiveScore:
+        question = Message(role="user", content="Sample question?")
+        return given.evaluation.score_live_answer(LINE, [question], "Sample", job_id="sample")
+
+    scorer = given.evaluation.live_scorer(LINE)
+    if scorer.problem is None:
+        found = score()
+        assert found == score()
+        assert found.reference_key and found.reference_name
+        assert found.judge_key and found.judge_name
+    else:
+        assert scorer.next_step
+        with pytest.raises(EvaluationError) as stopped:
+            score()
+        assert stopped.value.detail == scorer.problem

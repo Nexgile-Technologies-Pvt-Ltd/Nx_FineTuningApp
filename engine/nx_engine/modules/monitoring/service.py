@@ -95,7 +95,6 @@ from nx_engine.modules.monitoring.ports import (
     Clock,
     LiveScoring,
     LiveTraces,
-    NoScoring,
     NoTraces,
     OpenSession,
     Publish,
@@ -1004,7 +1003,7 @@ def _make() -> MonitoringService:
             router=later(lambda: modules.get(Router)),
             cost=later(lambda: modules.get(Cost)),
             traces=NoTraces(),
-            scoring=NoScoring(),
+            scoring=later(lambda: modules.get(Evaluation)),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
         )

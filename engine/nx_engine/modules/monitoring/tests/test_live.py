@@ -379,7 +379,7 @@ def test_no_text_of_a_user_is_in_a_table_an_alert_or_the_log(scored: World) -> N
             for row in session.execute(text(f"SELECT * FROM {name}"))
         ]
     everything = "\n".join([*rows, *(str(it) for it in scored.security.audit.entries)])
-    for part in ("tiles off", "Which claim", "Aadorf", "Sample: it is a claim"):
+    for part in ("tiles off", "Which claim", "Aadorf", "Sample: it is claim"):
         assert part not in everything
 
 
@@ -519,13 +519,14 @@ def test_closing_the_app_stops_after_the_answer_that_is_scored(world: World) -> 
     world.score_live_answers()
     world.street.day(world.clock.now.replace(hour=0), NORMAL)
     world.clock.go(days=1)
-    score = world.judge.score
+    score = world.judge.score_live_answer
 
     def score_and_close(*args: object, **more: object) -> object:
+        assert more["cancel"] is not None  # So that a slow answer ends at once.
         world.service.live_traffic.close()
         return score(*args, **more)  # type: ignore[arg-type]
 
-    world.judge.score = score_and_close  # type: ignore[method-assign,assignment]
+    world.judge.score_live_answer = score_and_close  # type: ignore[method-assign,assignment]
     world.look()
     assert len(world.judge.read) == 1
     assert world.alerts() == []

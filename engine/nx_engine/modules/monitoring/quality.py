@@ -7,7 +7,7 @@ a crash, and each one is scored once. No text is kept here.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -16,6 +16,8 @@ from sqlalchemy import Select, delete, func, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.cost import BudgetScope, BudgetState
+from nx_engine.contracts.evaluation import LiveScore
+from nx_engine.contracts.llm import CancelToken
 from nx_engine.contracts.monitoring import (
     AlertKind,
     CheckFinding,
@@ -44,7 +46,6 @@ from nx_engine.modules.monitoring.comparisons import (
 )
 from nx_engine.modules.monitoring.judge import MOST_ERRORS, Share, difference, limits
 from nx_engine.modules.monitoring.models import LiveSampleRow, TrafficRow, TrafficStartRow
-from nx_engine.modules.monitoring.ports import LiveScore
 from nx_engine.modules.monitoring.traffic import DAY, LONGEST, MIN_SCORED
 
 GIVE_UP_AFTER = timedelta(days=7)
@@ -62,7 +63,7 @@ class Quality:
         parts: LiveParts,
         alerts: Alerts,
         comparisons: Comparisons,
-        is_closing: Callable[[], bool],
+        closing: CancelToken,
     ) -> None:
         self._parts = parts
         self._session = parts.session
@@ -70,7 +71,7 @@ class Quality:
         self._now = parts.clock
         self._alerts = alerts
         self._comparisons = comparisons
-        self._is_closing = is_closing
+        self._closing = closing
 
     def look_at(self, line: ModelLine, live: Sequence[Version]) -> Stop | None:
         with self._read() as session:
@@ -84,7 +85,7 @@ class Quality:
         if self.count_waiting(line.id) == 0 and self._has_points(line.id, live, end):
             return None
         stopped = self._score(line.id, end)
-        if stopped is not None or self._is_closing():
+        if stopped is not None or self._closing.cancelled:
             return stopped
         failed: Stop | None = None
         for version in live:
@@ -147,7 +148,7 @@ class Quality:
             ).all()
         if not waiting:
             return None
-        scorer = self._parts.scoring.scorer(line_id)
+        scorer = self._parts.scoring.live_scorer(line_id)
         if scorer.problem is not None:
             return Stop(scorer.problem, scorer.next_step or "Open the evaluation of this line.")
         if self.budget(line_id) is None:
@@ -157,12 +158,17 @@ class Quality:
             score = None
             if trace is not None:
                 try:
-                    score = self._parts.scoring.score(
-                        line_id, trace, job_id=job_id(line_id), is_closing=self._is_closing
+                    score = self._parts.scoring.score_live_answer(
+                        line_id,
+                        trace.messages,
+                        trace.answer,
+                        job_id=job_id(line_id),
+                        local_only=trace.local_only,
+                        cancel=self._closing,
                     )
                 except Exception as error:
                     return reason_of(error, "An answer of the line %s was not scored", line_id)
-            if self._is_closing():
+            if self._closing.cancelled:
                 return None
             self._keep_score(row.id, score)
         return None
@@ -231,7 +237,8 @@ class Quality:
             stopped = Stop(
                 f"{missed} of {size + missed} drawn answers of {version.name} got no score, "
                 "so the others say too little.",
-                "Look at the judge and at the reference model of this line.",
+                "Look at the judge and at the reference model of this line. Texts that have to "
+                "stay on this computer need models that run here.",
             )
             point = replace(point, state=PointState.NOT_RUN, reason=stopped.reason)
         elif not width:
@@ -352,7 +359,7 @@ class Quality:
                 self._parts.traces.problem,
                 "Until then, the checks on the schedule test the live model.",
             )
-        scorer = self._parts.scoring.scorer(line_id)
+        scorer = self._parts.scoring.live_scorer(line_id)
         if scorer.problem is not None:
             return Stop(scorer.problem, scorer.next_step or "Open the evaluation of this line.")
         if needs_budget and self.budget(line_id) is None:
