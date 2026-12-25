@@ -1,5 +1,5 @@
-/** The screens that hold the data, runs, versions, tests, policy and endpoint of a line. */
-import { Card } from '@nexgile/ui';
+/** Parts that several screens of this folder show. */
+import { Card, EmptyState } from '@nexgile/ui';
 import { Link } from 'react-router';
 import { useFirstOpenPath } from '../../app/open-paths';
 import type { Line } from './words';
@@ -58,6 +58,16 @@ const PARTS: readonly Part[] = [
   },
 ];
 
+/** On the team server, for people who see no project and may not create one. */
+export function NoRole() {
+  return (
+    <EmptyState title="You are in no project yet">
+      Your projects appear here as soon as you have a role in one. Ask an admin of the team server.
+    </EmptyState>
+  );
+}
+
+/** The screens that hold the data, runs, versions, tests, policy and endpoint of a line. */
 export function LineParts({ line }: { line: Line }) {
   const firstOpen = useFirstOpenPath();
   const query = new URLSearchParams({ project: line.project_id, line: line.id });

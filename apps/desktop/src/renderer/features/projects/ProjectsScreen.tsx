@@ -16,6 +16,8 @@ import {
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
+import { useRights } from '../../app/rights';
+import { NoRole } from './parts';
 import { ProjectForm } from './forms';
 import { PractiseButton } from './guide/Practise';
 import { useProjectList } from './use-project-list';
@@ -67,6 +69,7 @@ export function ProjectsScreen() {
     },
     [archived],
   );
+  const mayAdd = useRights()('manage', null);
   const add = (
     <Button variant="primary" icon="add" onClick={() => setAdding(true)}>
       Create a project
@@ -77,10 +80,12 @@ export function ProjectsScreen() {
       <PageHeader
         title="All projects"
         actions={
-          <>
-            <PractiseButton label="Open the practice project" />
-            {add}
-          </>
+          mayAdd && (
+            <>
+              <PractiseButton label="Open the practice project" />
+              {add}
+            </>
+          )
         }
       >
         One project for each business unit. What belongs to one is never shown in another.
@@ -95,10 +100,14 @@ export function ProjectsScreen() {
         rowId={(one) => one.id}
         onOpenRow={(one) => void navigate(projectPath(one.id))}
         whenEmpty={
-          <EmptyState title="No project yet" action={add}>
-            A project keeps the documents, datasets, models and costs of one business unit apart
-            from all others.
-          </EmptyState>
+          mayAdd ? (
+            <EmptyState title="No project yet" action={add}>
+              A project keeps the documents, datasets, models and costs of one business unit apart
+              from all others.
+            </EmptyState>
+          ) : (
+            <NoRole />
+          )
         }
       />
       <Dialog open={adding} title="Create a project" onClose={() => setAdding(false)}>

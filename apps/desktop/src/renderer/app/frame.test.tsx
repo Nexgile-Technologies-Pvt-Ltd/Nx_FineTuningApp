@@ -10,6 +10,7 @@ import type { Feature, ScreenProps, SearchHit } from './feature';
 import type { JobSource } from './JobTray';
 import type { Job } from './jobs';
 import type { ProjectChoice } from './projects';
+import { type MyRights, RightsProvider, useRights } from './rights';
 import { menuEntries, openEntry } from './SideMenu';
 import { saveFile } from './save-file';
 
@@ -90,6 +91,12 @@ function Broken(): never {
   throw new Error('made to fail');
 }
 
+function Ask() {
+  const can = useRights();
+  const asked = [can('build', 'p1'), can('build', 'p2'), can('manage', null), can('look', 'p2')];
+  return <p>{asked.join(' ')}</p>;
+}
+
 function features(search?: Feature['search']): Feature[] {
   return [
     {
@@ -97,7 +104,7 @@ function features(search?: Feature['search']): Feature[] {
       menu: [
         { label: 'Things', icon: 'table', path: '/things', group: 'data', order: 20 },
         { label: 'Form', icon: 'edit', path: '/things/form', group: 'data', order: 10 },
-        { label: 'Broken', icon: 'stateBad', path: '/broken', group: 'system' },
+        { label: 'Broken', icon: 'stateBad', path: '/broken', group: 'system', needs: 'build' },
       ],
       routes: [
         { path: '/things', title: 'Things', screen: Things },
@@ -118,6 +125,7 @@ interface Options {
   jobs?: JobSource;
   engineState?: EngineState;
   projects?: Loadable<readonly ProjectChoice[]>;
+  rights?: MyRights;
 }
 
 function open(options: Options = {}) {
@@ -141,6 +149,7 @@ function open(options: Options = {}) {
         features: all,
         jobs: options.jobs ?? null,
         projects: options.projects ?? ready(PROJECTS),
+        rights: options.rights ?? null,
       }}
     >
       <RouterProvider router={router} />
@@ -195,6 +204,52 @@ describe('the menu', () => {
   it('names the parts that give made-up data', () => {
     open();
     expect(screen.getByText(/made-up data: other\./)).toBeTruthy();
+  });
+});
+
+describe('the rights on the team server', () => {
+  const VIEWER: MyRights = { everywhere: [], projects: [{ project_id: 'p1', rights: ['look'] }] };
+
+  it('leaves out of the menu and the search what the person can do in no project', async () => {
+    open({ rights: VIEWER });
+    await heading('Things');
+    const labels = () =>
+      within(screen.getByRole('navigation', { name: 'Main' }))
+        .getAllByRole('link')
+        .map((link) => link.textContent);
+    expect(labels()).toEqual(['Form', 'Things', 'Settings']);
+    const box = screen.getByRole('combobox', { name: 'Search this project' });
+    fireEvent.change(box, { target: { value: 'o' } });
+    await screen.findByRole('option', { name: /^Form/ });
+    expect(screen.queryByRole('option', { name: /^Broken/ })).toBeNull();
+    cleanup();
+
+    // One project is enough, because the screen shows the open project only.
+    open({ rights: { everywhere: [], projects: [{ project_id: 'p2', rights: ['build'] }] } });
+    await heading('Things');
+    expect(labels()).toContain('Broken');
+  });
+
+  it('asks for one project, or for what all projects share', () => {
+    const see = (mine: MyRights | null) => {
+      render(
+        <RightsProvider mine={mine}>
+          <Ask />
+        </RightsProvider>,
+      );
+      const words = screen.getByText(/true|false/).textContent;
+      cleanup();
+      return words;
+    };
+    expect(see({ everywhere: ['look'], projects: [{ project_id: 'p1', rights: ['build'] }] })).toBe(
+      'true false false true',
+    );
+    // A right for one project says nothing about what all projects share.
+    expect(see({ everywhere: [], projects: [{ project_id: 'p1', rights: ['manage'] }] })).toBe(
+      'false false false false',
+    );
+    // Nobody knows: nothing is left out, and the engine says why it refuses.
+    expect(see(null)).toBe('true true true true');
   });
 });
 

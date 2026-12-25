@@ -1,5 +1,6 @@
 /** What the app does and what the user decides, the same in the bar and on the page of the guide. */
 import { Button, Notice, StatusLabel } from '@nexgile/ui';
+import { useRights } from '../../../app/rights';
 import { savePracticeFile, sayStep, useAction } from './use-guide';
 import { type Guide, STEP_STATES, STEP_WORDS, type Step } from './words';
 
@@ -71,6 +72,7 @@ export function StepNow({ step }: { step: Step }) {
 export function StepActions(props: { guide: Guide; step: Step; onChanged: () => void }) {
   const { guide, step, onChanged } = props;
   const { busy, problem, run } = useAction();
+  const asks = useRights()('build', guide.project_id) && step.asks_user;
   const file = guide.is_sample ? STEP_WORDS[step.id].file : undefined;
   const isSaid = step.said_at !== null;
   const say = (done: boolean) =>
@@ -90,12 +92,12 @@ export function StepActions(props: { guide: Guide; step: Step; onChanged: () => 
           {file.label}
         </Button>
       )}
-      {step.asks_user && !isSaid && (
+      {asks && !isSaid && (
         <Button size="small" busy={busy === 'say'} onClick={() => say(true)}>
           {step.state === 'not_here' ? 'Skip this step' : 'This step is done'}
         </Button>
       )}
-      {step.asks_user && isSaid && (
+      {asks && isSaid && (
         <Button size="small" busy={busy === 'say'} onClick={() => say(false)}>
           {step.state === 'not_needed' ? 'Do not skip it' : 'It is not done yet'}
         </Button>

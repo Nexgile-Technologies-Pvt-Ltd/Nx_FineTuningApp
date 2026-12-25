@@ -28,6 +28,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { useOpenProject } from '../../app/projects';
+import { useRights } from '../../app/rights';
 import { saveFile } from '../../app/save-file';
 import { FirstSteps } from './guide/Practise';
 import { requestsWords, savingsChart } from './home-chart';
@@ -194,6 +195,7 @@ function Period(props: {
     setAsking(null);
     onChanged();
   };
+  const mayChoose = useRights()('manage', null);
   const isLoss = micros(total.saving) < 0;
   const several = currenciesOf(value).length > 1 || value.settings.currency;
   return (
@@ -266,15 +268,17 @@ function Period(props: {
       <Card
         title="Baseline"
         actions={
-          <>
-            {several && <Button onClick={() => setAsking('rates')}>Currency and rates</Button>}
-            <Button
-              variant={value.settings.baseline ? 'secondary' : 'primary'}
-              onClick={() => setAsking('baseline')}
-            >
-              {value.settings.baseline ? 'Change the baseline' : 'Choose a baseline'}
-            </Button>
-          </>
+          mayChoose && (
+            <>
+              {several && <Button onClick={() => setAsking('rates')}>Currency and rates</Button>}
+              <Button
+                variant={value.settings.baseline ? 'secondary' : 'primary'}
+                onClick={() => setAsking('baseline')}
+              >
+                {value.settings.baseline ? 'Change the baseline' : 'Choose a baseline'}
+              </Button>
+            </>
+          )
         }
       >
         <BaselineWords value={value} />

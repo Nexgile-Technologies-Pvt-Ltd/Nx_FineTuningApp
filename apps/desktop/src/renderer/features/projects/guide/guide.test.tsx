@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Bridge, EngineRequest } from '../../../../shared/bridge';
 import { App } from '../../../app/App';
+import type { MyRights } from '../../../app/rights';
 import type { Line, Project } from '../words';
 import { type Guide, STEP_WORDS, type Step, type StepId } from './words';
 
@@ -47,6 +48,7 @@ const withStep = (guide: Guide, id: StepId, more: Partial<Step>): Guide => ({
 
 let guide: Guide;
 let projects: Project[];
+let rights: MyRights | undefined;
 const sent: { method: string; path: string; body: unknown }[] = [];
 
 const project = (id: string, name: string, is_sample = false): Project => ({
@@ -88,6 +90,7 @@ function answer({ method, path, body }: EngineRequest): unknown {
       sample_data_from: [],
     };
   }
+  if (parts[0] === 'security') return rights;
   if (parts[0] !== 'projects') return undefined;
   if (parts[1] === 'sample') {
     projects.push(project('p9', 'Practice: expense claims', true));
@@ -123,6 +126,7 @@ beforeEach(() => {
   window.nx = { request };
   projects = [project('p1', 'Sample: Claims')];
   guide = guideWith('connect');
+  rights = undefined;
 });
 
 afterEach(() => {
@@ -250,10 +254,10 @@ it('begins in an empty workspace with the practice project, and marks every scre
   fireEvent.click(await screen.findByRole('button', { name: 'Practise on made-up data' }));
   expect(await screen.findByRole('heading', { level: 1, name: /^Guide/ })).toBeTruthy();
   expect(await screen.findByText(/This is the practice project/)).toBeTruthy();
+  expect((await screen.findAllByText('For practice')).length).toBeGreaterThan(0);
+  expect(await screen.findByRole('button', { name: 'Save the practice file' })).toBeTruthy();
   // Someone who practises has a file, so nobody asks for documents.
   expect(screen.queryByRole('group', { name: 'What do you have?' })).toBeNull();
-  expect(screen.getAllByText('For practice').length).toBeGreaterThan(0);
-  expect(screen.getByRole('button', { name: 'Save the practice file' })).toBeTruthy();
 });
 
 it('shows no practice words and files next to real work', async () => {
@@ -263,4 +267,18 @@ it('shows no practice words and files next to real work', async () => {
   expect(shown.queryByText('For practice')).toBeNull();
   expect(shown.queryByRole('button', { name: 'Save the practice file' })).toBeNull();
   expect(screen.queryByText(/This is the practice project/)).toBeNull();
+});
+
+it('is not shown to people who only look, because they could not close it', async () => {
+  rights = { everywhere: [], projects: [{ project_id: 'p1', rights: ['look'] }] };
+  guide = withStep(guide, 'connect', { asks_user: true });
+  open('/projects/lines/l1/guide');
+  await screen.findByRole('list', { name: 'Steps of the guide' });
+  for (const name of [/guide$/, 'Go on', 'This step is done']) {
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  }
+  cleanup();
+  open('/projects/all');
+  await screen.findByRole('heading', { level: 1, name: 'All projects' });
+  expect(screen.queryByRole('region', { name: 'Guide' })).toBeNull();
 });

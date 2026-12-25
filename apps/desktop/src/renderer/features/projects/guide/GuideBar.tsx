@@ -3,6 +3,7 @@ import { announce, Button, cx, Notice, SampleDataNotice } from '@nexgile/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { useOpenProject } from '../../../app/projects';
+import { useRights } from '../../../app/rights';
 import { StepActions, StepNow, StepState, StepText } from './StepText';
 import { changeGuide, useAction, useOpenGuide, useStepPath } from './use-guide';
 import { type Guide, guidePath, STEP_WORDS, type Step } from './words';
@@ -16,7 +17,9 @@ export function AboveScreens() {
     projects?.status === 'ready' ? projects.data.find((one) => one.id === projectId) : undefined;
   const { guide, reload } = useOpenGuide(projectId);
   const { pathname } = useLocation();
-  const isShown = guide !== null && pathname !== guidePath(guide).split('?')[0];
+  // The guide belongs to the line and not to a person. Who only looks could not close it.
+  const mayBuild = useRights()('build', projectId);
+  const isShown = mayBuild && guide !== null && pathname !== guidePath(guide).split('?')[0];
   return (
     <>
       {project?.sample && (

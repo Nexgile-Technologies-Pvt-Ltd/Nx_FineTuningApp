@@ -32,6 +32,7 @@ import { Layout } from './Layout';
 import { OpenPathsContext } from './open-paths';
 import { useProjectList } from './project-list';
 import { OpenProjectProvider, type ProjectChoice, useOpenProject } from './projects';
+import { type MyRights, RightsProvider, useMyRights } from './rights';
 import { SettingsScreen } from './SettingsScreen';
 import { saveFile } from './save-file';
 import { menuEntries } from './SideMenu';
@@ -90,6 +91,8 @@ interface FrameState {
   features: readonly Feature[];
   jobs: JobSource | null;
   projects: Loadable<readonly ProjectChoice[]> | null;
+  /** Null when nobody knows. Then nothing is left out. */
+  rights: MyRights | null;
 }
 
 const FrameContext = createContext<FrameState | null>(null);
@@ -111,8 +114,21 @@ function Frame({ status, engineState }: { status: Status; engineState: EngineSta
   }, [key]);
   const router = useMemo(() => createHashRouter(frameRoutes(features)), [features]);
   const projects = useProjectList(names.includes('projects'));
+  const mine = useMyRights();
+  const [started, setStarted] = useState(false);
+  if (!started && mine.status !== 'loading') setStarted(true);
+  // Otherwise the menu and the buttons would grow in front of the user. Only at the start: later on
+  // it would take away the screen that is open.
+  if (!started && mine.status === 'loading') {
+    return (
+      <main className="app-start">
+        <LoadingState label="Starting the engine" since={mine.since} onCancel={mine.cancel} />
+      </main>
+    );
+  }
+  const rights = mine.status === 'ready' ? mine.data : null;
   return (
-    <FrameProvider state={{ status, engineState, features, jobs: engineJobs, projects }}>
+    <FrameProvider state={{ status, engineState, features, jobs: engineJobs, projects, rights }}>
       <RouterProvider router={router} />
     </FrameProvider>
   );
@@ -128,9 +144,13 @@ export function FrameProvider(props: { state: FrameState; children: React.ReactN
   return (
     <FrameContext value={props.state}>
       <OpenPathsContext value={paths}>
-        <OpenProjectProvider projects={props.state.projects}>
-          <ChartServicesProvider services={CHART_SERVICES}>{props.children}</ChartServicesProvider>
-        </OpenProjectProvider>
+        <RightsProvider mine={props.state.rights}>
+          <OpenProjectProvider projects={props.state.projects}>
+            <ChartServicesProvider services={CHART_SERVICES}>
+              {props.children}
+            </ChartServicesProvider>
+          </OpenProjectProvider>
+        </RightsProvider>
       </OpenPathsContext>
     </FrameContext>
   );

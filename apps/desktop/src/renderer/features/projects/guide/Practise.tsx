@@ -2,6 +2,7 @@
 import { Button, Card, Notice } from '@nexgile/ui';
 import { useNavigate } from 'react-router';
 import { useOpenProject } from '../../../app/projects';
+import { useRights } from '../../../app/rights';
 import { useAction, useOpenPractice } from './use-guide';
 
 export function PractiseButton({ label = 'Practise on made-up data' }: { label?: string }) {
@@ -21,6 +22,8 @@ export function PractiseButton({ label = 'Practise on made-up data' }: { label?:
 export function FirstSteps() {
   const { projects } = useOpenProject();
   const navigate = useNavigate();
+  const mayAdd = useRights()('manage', null);
+  if (!mayAdd) return null;
   if (projects?.status !== 'ready' || projects.data.some((one) => !one.sample)) return null;
   return (
     <Card title="New here?">

@@ -3,6 +3,7 @@ import { Button, Card, Load, Notice, PageHeader, RadioField } from '@nexgile/ui'
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import type { ScreenProps } from '../../../app/feature';
+import { useRights } from '../../../app/rights';
 import { linePath } from '../words';
 import '../projects.css';
 import { Stop } from './GuideBar';
@@ -66,6 +67,7 @@ function Begin({ guide, onChanged }: { guide: Guide; onChanged: () => void }) {
   const pathOf = useStepPath();
   const [start, setStart] = useState<Start>(guide.starts_from);
   const { busy, problem, run } = useAction();
+  const mayBuild = useRights()('build', guide.project_id);
   const change = (isOpen: boolean) =>
     run(isOpen ? 'open' : 'leave', async () => {
       const now = await changeGuide(guide.line_id, isOpen, start);
@@ -74,6 +76,7 @@ function Begin({ guide, onChanged }: { guide: Guide; onChanged: () => void }) {
       if (path) void navigate(path);
       else onChanged();
     });
+  if (!mayBuild) return null;
   return (
     <Card title={guide.started_at ? 'Go on with the guide' : 'Start with the guide'}>
       <div className="nx-stack">

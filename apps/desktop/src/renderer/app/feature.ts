@@ -1,5 +1,6 @@
 import type { IconName } from '@nexgile/ui';
 import type { ComponentType } from 'react';
+import type { Right } from './rights';
 
 /**
  * How a module adds its screens to the app.
@@ -59,6 +60,8 @@ export interface MenuEntry {
   group: MenuGroup;
   /** Lower numbers come first inside the group. 50 when left out. */
   order?: number;
+  /** On the team server: shown only to people who have this right in some project, or for all. */
+  needs?: Right;
 }
 
 export interface FeatureRoute {

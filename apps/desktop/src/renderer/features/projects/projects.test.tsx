@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { NxBridge } from '../../../preload/contract';
 import type { Bridge, EngineRequest } from '../../../shared/bridge';
 import { App } from '../../app/App';
+import type { MyRights } from '../../app/rights';
 import type { StageView } from './stages';
 import type { Line, Project } from './words';
 
@@ -73,6 +74,8 @@ let runs: Run[];
 let entries: Entry[];
 let lines: Line[];
 let loss: Loss;
+/** Null: the engine does not say it, as in most of these tests. */
+let rights: MyRights | null;
 
 /** Answers like the engine, from the three lists above. */
 function answer({ method, path, body }: EngineRequest): unknown {
@@ -84,6 +87,7 @@ function answer({ method, path, body }: EngineRequest): unknown {
       sample_data_from: [],
     };
   }
+  if (parts[0] === 'security') return rights;
   if (parts[1] === 'lines') {
     const found = lines.find((one) => one.id === parts[2]);
     if (parts[3] === 'pipeline') return { line_id: parts[2], reached: 'train', stages };
@@ -137,6 +141,7 @@ beforeEach(() => {
   projects = [project('p1', 'Sample: Claims'), project('p2', 'Sample: Service')];
   lines = [line('l1', 'p1', 'Claims triage'), line('l2', 'p2', 'Answer letters')];
   loss = { blockers: [], deleted: [], kept: [] };
+  rights = null;
   stages = [stage({})];
   runs = [run({})];
   entries = [];
@@ -388,4 +393,45 @@ it('asks the engine for what the filters say, with whole days of this computer',
   });
   fireEvent.click(await screen.findByRole('button', { name: 'Show everything' }));
   expect(await screen.findByText('Nothing has run yet')).toBeTruthy();
+});
+
+it('leaves out what the person may not do on the team server', async () => {
+  const names = () => screen.queryAllByRole('button').map((one) => one.textContent);
+  const items = async (menu: string) => {
+    fireEvent.click(screen.getByRole('button', { name: menu }));
+    const found = (await screen.findAllByRole('menuitem')).map((one) => one.textContent);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    return found;
+  };
+  rights = { everywhere: [], projects: [{ project_id: 'p1', rights: ['look'] }] };
+  open('/projects/lines/l1?project=p1');
+  await screen.findByRole('heading', { level: 1, name: 'Claims triage' });
+  expect(names()).not.toContain('Model line');
+  cleanup();
+
+  rights = { everywhere: [], projects: [{ project_id: 'p1', rights: ['look', 'build'] }] };
+  open('/projects?project=p1');
+  await screen.findByRole('heading', { level: 1, name: 'Sample: Claims' });
+  expect(names()).toContain('Add a model line');
+  expect(names()).not.toContain('Project');
+  cleanup();
+  open('/projects/lines/l1?project=p1');
+  await screen.findByRole('heading', { level: 1, name: 'Claims triage' });
+  expect(await items('Model line')).toEqual(['Change', 'Archive']);
+  cleanup();
+
+  // Who manages one project does not delete it: that needs the right for all projects.
+  rights = { everywhere: [], projects: [{ project_id: 'p1', rights: ['look', 'manage'] }] };
+  open('/projects?project=p1');
+  await screen.findByRole('heading', { level: 1, name: 'Sample: Claims' });
+  expect(names()).not.toContain('Add a model line');
+  expect(await items('Project')).toEqual(['Change', 'Archive']);
+});
+
+it('sends somebody without a role to an admin', async () => {
+  rights = { everywhere: [], projects: [] };
+  projects = [];
+  open('/projects');
+  await screen.findByRole('heading', { name: 'You are in no project yet' });
+  expect(screen.queryByRole('button', { name: /first project|Practise/ })).toBeNull();
 });

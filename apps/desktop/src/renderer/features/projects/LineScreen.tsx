@@ -8,6 +8,7 @@ import {
   KeyValueList,
   Load,
   MenuButton,
+  type MenuItem,
   Notice,
   PageHeader,
   Tabs,
@@ -18,6 +19,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useRights } from '../../app/rights';
 
 import { LineForm } from './forms';
 import { guidePath } from './guide/words';
@@ -77,6 +79,8 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
   const [restoring, setRestoring] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const home = projectPath(line.project_id);
+  const can = useRights();
+  const mayBuild = can('build', line.project_id);
   const pipeline = usePipeline(line.id);
   const [query, setQuery] = useSearchParams();
   const view = VIEWS.find((one) => one.id === query.get('view'))?.id ?? 'overview';
@@ -99,6 +103,29 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
     }
   }
 
+  const actions: MenuItem[] = [];
+  if (mayBuild) {
+    actions.push(
+      {
+        label: 'Change',
+        icon: 'edit',
+        onSelect: () => setEditing(true),
+        blockedReason: line.read_only_reason,
+      },
+      line.archived_at
+        ? { label: 'Restore', icon: 'refresh', onSelect: () => void restore() }
+        : {
+            label: 'Archive',
+            icon: 'archive',
+            onSelect: () => setRemoval('archive'),
+            blockedReason: line.read_only_reason,
+          },
+    );
+  }
+  if (can('manage', line.project_id)) {
+    actions.push({ label: 'Delete', icon: 'trash', onSelect: () => setRemoval('delete') });
+  }
+
   return (
     <div className="nx-stack">
       <PageHeader
@@ -116,26 +143,7 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
                 Guide
               </Button>
             )}
-            <MenuButton
-              label="Model line"
-              items={[
-                {
-                  label: 'Change',
-                  icon: 'edit',
-                  onSelect: () => setEditing(true),
-                  blockedReason: line.read_only_reason,
-                },
-                line.archived_at
-                  ? { label: 'Restore', icon: 'refresh', onSelect: () => void restore() }
-                  : {
-                      label: 'Archive',
-                      icon: 'archive',
-                      onSelect: () => setRemoval('archive'),
-                      blockedReason: line.read_only_reason,
-                    },
-                { label: 'Delete', icon: 'trash', onSelect: () => setRemoval('delete') },
-              ]}
-            />
+            {actions.length > 0 && <MenuButton label="Model line" items={actions} />}
           </>
         }
       />
@@ -145,9 +153,11 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
           title="Read-only"
           action={
             line.archived_at ? (
-              <Button size="small" busy={restoring} onClick={() => void restore()}>
-                Restore model line
-              </Button>
+              mayBuild && (
+                <Button size="small" busy={restoring} onClick={() => void restore()}>
+                  Restore model line
+                </Button>
+              )
             ) : (
               <Link to={home}>Open the project</Link>
             )

@@ -97,6 +97,7 @@ function answer({ method, path, body }: EngineRequest): unknown {
       next_cursor: null,
     };
   }
+  if (url.pathname.endsWith('/my-rights')) return { everywhere: ['look', 'manage'], projects: [] };
   return { items: [], next_cursor: null };
 }
 

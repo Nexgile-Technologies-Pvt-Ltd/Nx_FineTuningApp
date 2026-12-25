@@ -31,6 +31,7 @@ import type { Feature } from './feature';
 import { type JobSource, JobTray } from './JobTray';
 import { focusHeading, keepFocus } from './keep-focus';
 import { ProjectSwitcher } from './ProjectSwitcher';
+import { useRightSomewhere } from './rights';
 import { SearchBox } from './SearchBox';
 import { menuEntries, openEntry, SideMenu } from './SideMenu';
 
@@ -44,7 +45,11 @@ export interface LayoutProps {
 const MENU_ID = 'app-menu';
 
 export function Layout({ features, sampleDataFrom, jobs, engineState }: LayoutProps) {
-  const entries = useMemo(() => menuEntries(features), [features]);
+  const may = useRightSomewhere();
+  const entries = useMemo(
+    () => menuEntries(features).filter((entry) => !entry.needs || may(entry.needs)),
+    [features, may],
+  );
   const { pathname } = useLocation();
   const current = openEntry(entries, pathname);
   const main = useRef<HTMLElement>(null);

@@ -12,6 +12,7 @@ import {
   KeyValueList,
   Load,
   MenuButton,
+  type MenuItem,
   Notice,
   PageHeader,
   SearchField,
@@ -26,6 +27,8 @@ import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useOpenProject } from '../../app/projects';
+import { useRights } from '../../app/rights';
+import { NoRole } from './parts';
 import { LineForm, ProjectForm } from './forms';
 import { PractiseButton } from './guide/Practise';
 import { type Removal, RemoveDialog } from './RemoveDialog';
@@ -79,6 +82,8 @@ function NoProject() {
   const [adding, setAdding] = useState(false);
   const navigate = useNavigate();
   const list = useProjectList();
+  const can = useRights();
+  if (!can('manage', null)) return <NoRole />;
   return (
     <>
       <EmptyState
@@ -143,6 +148,8 @@ function OpenProject({ project, onChanged }: { project: Project; onChanged: () =
   const [problem, setProblem] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const archived = project.archived_at !== null;
+  const can = useRights();
+  const mayManage = can('manage', project.id);
 
   const changed = () => {
     list.reload();
@@ -167,11 +174,28 @@ function OpenProject({ project, onChanged }: { project: Project; onChanged: () =
     }
   }
 
-  const add = (
+  const add = can('build', project.id) && (
     <Button variant="primary" icon="add" onClick={() => setAdding(true)}>
       Add a model line
     </Button>
   );
+  const actions: MenuItem[] = [];
+  if (mayManage) {
+    actions.push(
+      {
+        label: 'Change',
+        icon: 'edit',
+        onSelect: () => setEditing(true),
+        blockedReason: archived ? 'Restore the project first.' : null,
+      },
+      archived
+        ? { label: 'Restore', icon: 'refresh', onSelect: () => void restore() }
+        : { label: 'Archive', icon: 'archive', onSelect: () => setRemoval('archive') },
+    );
+  }
+  if (can('manage', null)) {
+    actions.push({ label: 'Delete', icon: 'trash', onSelect: () => setRemoval('delete') });
+  }
 
   return (
     <div className="nx-stack">
@@ -179,21 +203,7 @@ function OpenProject({ project, onChanged }: { project: Project; onChanged: () =
         title={project.name}
         actions={
           <>
-            <MenuButton
-              label="Project"
-              items={[
-                {
-                  label: 'Change',
-                  icon: 'edit',
-                  onSelect: () => setEditing(true),
-                  blockedReason: archived ? 'Restore the project first.' : null,
-                },
-                archived
-                  ? { label: 'Restore', icon: 'refresh', onSelect: () => void restore() }
-                  : { label: 'Archive', icon: 'archive', onSelect: () => setRemoval('archive') },
-                { label: 'Delete', icon: 'trash', onSelect: () => setRemoval('delete') },
-              ]}
-            />
+            {actions.length > 0 && <MenuButton label="Project" items={actions} />}
             {!archived && add}
           </>
         }
@@ -205,9 +215,11 @@ function OpenProject({ project, onChanged }: { project: Project; onChanged: () =
           tone="info"
           title="This project is archived"
           action={
-            <Button size="small" busy={restoring} onClick={() => void restore()}>
-              Restore project
-            </Button>
+            mayManage && (
+              <Button size="small" busy={restoring} onClick={() => void restore()}>
+                Restore project
+              </Button>
+            )
           }
         >
           You can read everything. To change something, restore the project first.
