@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
+import anyio
 import anyio.from_thread
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Scope
@@ -31,11 +32,13 @@ class AnswerError(AppError):
 
 
 class Inside:
-    """For a route that runs in a thread of the pool, as every `def` route does."""
+    """For a route that runs in a thread of the pool, as every `def` route does. With `own_loop` it is for a thread
+    that the module started itself."""
 
-    def __init__(self, app: ASGIApp, headers: Headers) -> None:
+    def __init__(self, app: ASGIApp, headers: Headers, *, own_loop: bool = False) -> None:
         """`headers` are those of the call that is being answered."""
         self._app = app
+        self._own_loop = own_loop
         self._headers = [
             (name.encode(), headers[name].encode())
             for name in ("host", "authorization")
@@ -45,7 +48,8 @@ class Inside:
 
     def ask(self, method: str, path: str, body: object = None) -> Any:
         """The answer of the app. Raises `AnswerError` when it is not a good one."""
-        status, content = anyio.from_thread.run(self._call, method, path, body)
+        run = anyio.run if self._own_loop else anyio.from_thread.run
+        status, content = run(self._call, method, path, body)
         answer = json.loads(content) if content else {}
         if status >= 400:
             raise AnswerError(status, answer)

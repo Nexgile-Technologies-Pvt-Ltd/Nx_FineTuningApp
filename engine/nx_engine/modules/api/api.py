@@ -16,6 +16,7 @@ from nx_engine.core import host, registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
 from .api_agents import router as agents_router
+from .api_tuning import router as tuning_router
 from .reference import for_scripts
 from .run_copies.sender import RunCopy
 from .run_copies.targets import RunTarget, TargetWanted
@@ -23,6 +24,7 @@ from .service import service
 
 router = APIRouter()
 router.include_router(agents_router)
+router.include_router(tuning_router)
 
 ONLY_A_PERSON = "A person decides which scripts may call the app, and for how long."
 RUNS_LEAVE = "A person decides whether copies of runs leave the app, and where they go."

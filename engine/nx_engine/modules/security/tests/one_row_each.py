@@ -21,6 +21,7 @@ THEIRS = {*SEPARATED, "datasets_passage"}
 """Whose content no route shows. Passages have no rule, but are found only through a row."""
 MARK = "belongs-to-payments"
 REAL = {
+    ("api_tuning_files", "ends_at"): datetime(2100, 1, 1, tzinfo=UTC),
     ("registry_keys", "state"): "trusted",
     ("traces_trace", "keep_until"): datetime(2100, 1, 1, tzinfo=UTC),
 }

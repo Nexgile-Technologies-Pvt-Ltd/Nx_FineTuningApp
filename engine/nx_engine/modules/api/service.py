@@ -13,8 +13,9 @@ from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy import select
+from starlette.datastructures import Headers
 
 from nx_engine.contracts.api import (
     DEFAULT_PORT,
@@ -46,9 +47,13 @@ from nx_engine.core.types import utc_now
 
 from .agents.calls import ToolCalls
 from .agents.errands import Errands
-from .door import Door, address_of
+from .agents.inside import Inside
+from .door import HOST, Door, address_of
 from .models import AccessRow, KeyRow
 from .run_copies.sender import Sender
+from .tuning import files
+from .tuning.jobs import Ask
+from .tuning.keeper import Keeper
 
 log = logging.getLogger(__name__)
 
@@ -77,18 +82,41 @@ def start() -> None:
         here.open()
     registry.get(Projects).register(here.sender.targets)
     registry.get(Projects).register(here.errands)
+    registry.get(Projects).register(here.tuning)
     here.sender.start()
+    host.every_hour(files.remove_old)
+    if not host.current().is_server:
+        here.tuning.start(inside_as_the_user())
 
 
 def stop() -> None:
     """The engine calls this before the workspace closes."""
     here = service()
+    here.tuning.close()
     here.sender.close()
     here.close()
 
 
 def service() -> ApiService:
     return cast(ApiService, registry.get(Api))
+
+
+def inside(request: Request) -> Ask:
+    """Asks the app with the rights of whoever sent this call."""
+    app = host.current().app
+    assert app is not None
+    asker = Inside(app, request.headers)
+    return lambda method, path, body: asker.ask(method, f"/api/v1{path}", body)
+
+
+def inside_as_the_user() -> Ask:
+    """Asks the app as its only user. Not on a team server."""
+    app = host.current().app
+    assert app is not None, "the app is built before a workspace opens"
+    # The engine wants the name with a port, whichever it is.
+    headers = Headers({"host": f"{HOST}:0", "authorization": f"Bearer {_token_of(app)}"})
+    asker = Inside(app, headers, own_loop=True)
+    return lambda method, path, body: asker.ask(method, f"/api/v1{path}", body)
 
 
 class ApiService:
@@ -105,6 +133,7 @@ class ApiService:
         self.sender = Sender()
         self.errands = Errands()
         self.tool_calls = ToolCalls()
+        self.tuning = Keeper()
 
     # --- the address ---
 

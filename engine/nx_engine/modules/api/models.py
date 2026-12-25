@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey
+from sqlalchemy import JSON, BigInteger, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -121,3 +121,67 @@ class RunCopyRow(Base):
     is_gone: Mapped[bool]
     """Somebody deleted it in the tool. The app does not make it again."""
     changed_at: Mapped[datetime]
+
+
+class TuningLineRow(Base):
+    """What a script cannot say in a tuning job, chosen by a person for one model line."""
+
+    __tablename__ = "api_tuning_lines"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    names: Mapped[dict[str, str]] = mapped_column(JSON)
+    """Which model of this app stands for a name in a script."""
+    written_by: Mapped[str | None]
+    """Who wrote the answers in the files: `people` or `model`."""
+    writer_model_id: Mapped[str | None]
+    licence: Mapped[str]
+    target_id: Mapped[str]
+    changed_at: Mapped[datetime]
+
+
+class TuningFileRow(Base):
+    """A file that a script has sent."""
+
+    __tablename__ = "api_tuning_files"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    digest: Mapped[str]
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    content: Mapped[str]
+    """`chat` or `pairs`."""
+    rows: Mapped[int]
+    created_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    """The app deletes it then."""
+
+
+class TuningJobRow(Base):
+    """One tuning job, and how far it is on the way through the app."""
+
+    __tablename__ = "api_tuning_jobs"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    asked: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """The order as the script sent it, without what it left out."""
+    model_id: Mapped[str]
+    choices: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """Of the settings of the model line, when the job was made. A later change is for later jobs."""
+    actor: Mapped[dict[str, Any]] = mapped_column(JSON)
+    step: Mapped[str]
+    work: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """What the job has started so far. Nothing is started twice."""
+    said: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    """What the script can read among the events, before the training has its own."""
+    waits: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """What a person has to do."""
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    created_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    held_until: Mapped[datetime | None]
+    """Somebody takes the job a step further now. It is a time, in case the engine stops meanwhile."""

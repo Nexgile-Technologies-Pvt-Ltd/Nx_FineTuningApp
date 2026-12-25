@@ -13,6 +13,7 @@ import { blocksOf } from './Markdown';
 import { ReferenceScreen } from './ReferenceScreen';
 import { RouteScreen } from './RouteScreen';
 import { contentOf, type Description, routesOf, typeWords } from './reference';
+import { TuningScreen } from './TuningScreen';
 import { recordOf, wheel } from './wheel';
 import { zipOf } from './zip';
 
@@ -93,7 +94,7 @@ type Answer = unknown | ((body: unknown) => unknown);
 function playEngine(answers: Record<string, Answer>) {
   const sent: { call: string; body: unknown }[] = [];
   const request = vi.fn<NxBridge['request']>(async ({ method, path, body }) => {
-    const call = `${method} ${path.replace('/api/v1/api', '')}`;
+    const call = `${method} ${path.replace(/^\/api\/v1(\/api)?|\?.*$/g, '')}`;
     const data = body ? JSON.parse(body) : null;
     sent.push({ call, body: data });
     const answer = answers[call];
@@ -434,4 +435,160 @@ it('shows why an answer did not arrive, and lets the person answer again', async
   fireEvent.click(screen.getByRole('button', { name: 'Refuse' }));
   expect(await screen.findByText('Somebody has answered already.')).toBeDefined();
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Refuse' }).disabled).toBe(false);
+});
+
+it('has guides without parts inside a list, because the screen shows a list line by line', () => {
+  for (const page of PAGES)
+    expect(guideText(page)?.match(/^[ \t]+(```|[-*] |\d+\. ).*$/m)?.[0], page).toBeUndefined();
+});
+
+const LINES = [
+  { id: 'line-1', name: 'SAMPLE Claims triage' },
+  { id: 'line-2', name: 'SAMPLE Letters' },
+];
+const JOB: Schemas['TuningJobSummary'] = {
+  id: 'ftjob-1',
+  model: 'gpt-sample-mini',
+  model_id: 'sample/student-8b',
+  status: 'queued',
+  dataset_version_id: 'd1',
+  run_id: null,
+  version_id: null,
+  waits_for: 'Nobody has approved the dataset “claims”.',
+  next_step: 'Ask an owner of the data.',
+  place: '/registry/gates/g1',
+  problem: null,
+  created_at: '2026-12-25T09:00:00Z',
+  ended_at: null,
+};
+const NOTHING_CHOSEN: Schemas['TuningSettings'] = {
+  line_id: 'line-1',
+  project_id: 'p1',
+  path: '/api/openai/line-1',
+  names: {},
+  written_by: null,
+  writer_model_id: null,
+  licence: '',
+  target_id: 'local',
+  missing: ['who wrote the answers in the files', 'what allows the use of the data'],
+  changed_at: null,
+};
+const TUNING: Schemas['TuningOverview'] = {
+  settings: NOTHING_CHOSEN,
+  address: 'http://127.0.0.1:17861/api/v1/api/openai/line-1',
+  is_on: true,
+  jobs: [],
+};
+const LISTS = {
+  'GET /training/lines': LINES,
+  'GET /training/options': {
+    models: [
+      { id: 'sample/student-8b', name: 'SAMPLE Student 8B', blocked_reason: null },
+      {
+        id: 'sample/closed-8b',
+        name: 'SAMPLE Closed 8B',
+        blocked_reason: 'Its licence forbids it',
+      },
+    ],
+    targets: [{ id: 'local', name: 'This computer' }],
+  },
+  'GET /catalogue/models': { items: [{ id: 'sample/teacher', name: 'SAMPLE Teacher' }] },
+};
+const showTuning = (where = 'project=p1') =>
+  show(<TuningScreen projectId={null} query={new URLSearchParams(where)} params={{}} />);
+
+it('takes what a script cannot say, and shows the address for it', async () => {
+  let now = TUNING;
+  const sent = playEngine({
+    ...LISTS,
+    'GET /lines/line-1/tuning': () => now,
+    'PUT /lines/line-1/tuning': (body: unknown) => {
+      const settings = { ...NOTHING_CHOSEN, ...(body as object), missing: [] };
+      now = { ...TUNING, settings };
+      return settings;
+    },
+  });
+  showTuning();
+  expect(await screen.findByText(`OPENAI_BASE_URL=${TUNING.address}`)).toBeDefined();
+  expect(screen.getByText('No job can start yet')).toBeDefined();
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a name' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Give each line a name and a model, or remove it.')).toBeDefined();
+
+  fireEvent.change(screen.getByLabelText('Name in the script'), {
+    target: { value: ' gpt-sample-mini ' },
+  });
+  const model = screen.getByLabelText<HTMLSelectElement>('Model that is trained');
+  expect(within(model).getByText<HTMLOptionElement>(/Closed 8B \(Its licence/).disabled).toBe(true);
+  fireEvent.change(model, { target: { value: 'sample/student-8b' } });
+  fireEvent.click(screen.getByLabelText('A model'));
+  fireEvent.change(screen.getByLabelText(/^What allows you to use the data/), {
+    target: { value: 'Our own data' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Choose the model that wrote the answers.')).toBeDefined();
+  fireEvent.change(screen.getByLabelText('Model that wrote the answers'), {
+    target: { value: 'sample/teacher' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByText('No job can start yet')).toBeNull());
+  expect(sent.find(({ call }) => call === 'PUT /lines/line-1/tuning')?.body).toEqual({
+    names: { 'gpt-sample-mini': 'sample/student-8b' },
+    written_by: 'model',
+    writer_model_id: 'sample/teacher',
+    licence: 'Our own data',
+    target_id: 'local',
+  });
+});
+
+it('shows what a job of a script waits for, and looks again when somebody asks', async () => {
+  let jobs = [JOB];
+  const sent = playEngine({
+    ...LISTS,
+    'GET /lines/line-1/tuning': () => ({ ...TUNING, is_on: false, jobs }),
+    'POST /lines/line-1/tuning/ftjob-1/go-on': () => {
+      jobs = [{ ...JOB, status: 'succeeded', version_id: 'v1', waits_for: null }];
+      return jobs[0];
+    },
+  });
+  showTuning();
+  expect(await screen.findByText('Waits for you')).toBeDefined();
+  expect(screen.getByText('Scripts get no answer now')).toBeDefined();
+  expect(screen.getByText(/Nobody has approved the dataset “claims”/)).toBeDefined();
+  expect(screen.getByRole('link', { name: 'Open the page' }).getAttribute('href')).toBe(
+    '/registry/gates/g1',
+  );
+  fireEvent.click(screen.getByRole('button', { name: /^Look again whether the job/ }));
+  const done = await screen.findByRole('link', { name: 'A new candidate, open it' });
+  expect(done.getAttribute('href')).toBe('/registry/versions/v1');
+  expect(screen.getByText('Done')).toBeDefined();
+  expect(sent.some(({ call }) => call.endsWith('/go-on'))).toBe(true);
+});
+
+it('opens the model line of the address, and says when there is none', async () => {
+  playEngine({
+    ...LISTS,
+    'GET /lines/line-2/tuning': {
+      ...TUNING,
+      address: null,
+      settings: { ...NOTHING_CHOSEN, line_id: 'line-2', path: '/api/openai/line-2' },
+      jobs: [{ ...JOB, status: 'failed', waits_for: null, problem: 'Somebody said no.' }],
+    },
+  });
+  showTuning('project=p1&line=line-2');
+  expect(
+    await screen.findByText(`OPENAI_BASE_URL=${window.location.origin}/api/v1/api/openai/line-2`),
+  ).toBeDefined();
+  expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Model line' }).value).toBe(
+    'line-2',
+  );
+  expect(screen.getByText('Somebody said no.')).toBeDefined();
+  cleanup();
+
+  playEngine({ 'GET /training/lines': [] });
+  showTuning();
+  expect(await screen.findByText('This project has no model line yet')).toBeDefined();
+  cleanup();
+  showTuning('');
+  expect(screen.getByText('No project is open')).toBeDefined();
 });

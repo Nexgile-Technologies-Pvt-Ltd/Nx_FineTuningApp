@@ -52,6 +52,7 @@ from nx_engine.core import registry
 from nx_engine.core.api import create_app
 from nx_engine.core.settings import Settings
 from nx_engine.fakes.catalogue import (
+    LOCKED_TEACHER_ID,
     OPEN_STUDENT_ID,
     OPEN_TEACHER_ID,
     OTHER_STUDENT_ID,
@@ -147,8 +148,9 @@ class QuickCatalogue(FakeCatalogue):
 def catalogue_with_files(folder: Path) -> FakeCatalogue:
     """Made-up models whose terms are clear, as if somebody had downloaded all of them."""
     clear = (OPEN_TEACHER_ID, OPEN_STUDENT_ID, OTHER_STUDENT_ID)
-    catalogue = QuickCatalogue([model for model in sample_models() if model.id in clear])
-    for number, model_id in enumerate(catalogue.models):
+    known = (*clear, LOCKED_TEACHER_ID)  # a hosted one, which may not teach
+    catalogue = QuickCatalogue([model for model in sample_models() if model.id in known])
+    for number, model_id in enumerate(clear):
         place = folder / str(number)
         place.mkdir(parents=True)
         (place / "model.safetensors").write_bytes(b"sample")
