@@ -9,6 +9,7 @@ import {
 } from 'react';
 
 import { ChartCorners, ChartKinds } from './Charts';
+import { TimelineExample } from './Timeline';
 import { ListScreen } from './examples/ListScreen';
 import { sampleRow, sampleRows, wait, type SampleRow } from './data';
 import {
@@ -812,6 +813,12 @@ const SECTIONS: Array<{ id: string; title: string; note: string; Body: () => Rea
     title: 'Charts',
     note: 'Each one states its finding and opens the rows behind every mark.',
     Body: ChartKinds,
+  },
+  {
+    id: 'timeline',
+    title: 'Several measures on one time axis',
+    note: 'Drag over a stretch to zoom in, or use the buttons. The mark of a change opens it.',
+    Body: TimelineExample,
   },
   {
     id: 'chart-corners',

@@ -26,7 +26,7 @@ async function openCharts(page: Page, section = 'charts', more = ''): Promise<vo
 
 test.describe('accessibility checks of the charts', () => {
   for (const theme of ['light', 'dark'] as const) {
-    for (const section of ['charts', 'chart-corners']) {
+    for (const section of ['charts', 'chart-corners', 'timeline']) {
       test(`${section}, ${theme} theme`, async ({ page }) => {
         await openCharts(page, section, `&theme=${theme}`);
         await expectAccessible(page);
@@ -315,4 +315,71 @@ test('charts fit in a narrow window and at 200% zoom', async ({ page }) => {
   await page.setViewportSize({ width: 512, height: 700 });
   await openCharts(page);
   await expectNothingCutOff(page);
+});
+
+test.describe('several measures on one time axis', () => {
+  const panel = (page: Page, id: string) => page.locator(`[data-panel="${id}"]`);
+  const changes = (page: Page) => page.getByRole('list', { name: 'Changes in this time' });
+
+  /** Where the ring around the mark of a day stands, from the edge of the window. */
+  async function placeOf(page: Page, id: string, day: string): Promise<number> {
+    const plot = panel(page, id).getByRole('listbox');
+    await plot.focus();
+    const mark = plot.getByRole('option');
+    // Along the first version to its end, then the next one.
+    for (const others of [0, 1]) {
+      await page.keyboard.press('Home');
+      for (let i = 0; i < others; i += 1) await page.keyboard.press('ArrowUp');
+      for (let before = '', now = await mark.innerText(); now !== before; ) {
+        if (now.includes(day)) break;
+        await page.keyboard.press('ArrowRight');
+        [before, now] = [now, await mark.innerText()];
+      }
+      if ((await mark.innerText()).includes(day)) break;
+    }
+    await expect(mark).toContainText(day);
+    const box = await panel(page, id).locator('.nx-chart-ring').boundingBox();
+    if (!box) throw new Error(`No ring in ${id}`);
+    return box.x + box.width / 2;
+  }
+
+  test('a day is at the same place in every panel, at every zoom level', async ({ page }) => {
+    await openCharts(page, 'timeline');
+    for (let level = 0; level < 4; level += 1) {
+      const [quality, savings] = [
+        await placeOf(page, 'quality', 'Nov 10, 2026'),
+        await placeOf(page, 'savings', 'Nov 10, 2026'),
+      ];
+      expect(Math.abs(quality - savings), `level ${level}`).toBeLessThanOrEqual(1);
+      await page.getByRole('button', { name: 'Zoom in' }).click();
+    }
+  });
+
+  test('a change opens with the keyboard, and gives the focus back', async ({ page }) => {
+    await openCharts(page, 'timeline');
+    const mark = changes(page).getByRole('button', { name: /v3 replaced v2/ });
+    await mark.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('dialog[open]');
+    await expect(dialog).toContainText('v3 replaced v2');
+    await expect(dialog).toContainText('Routing policy 2 replaced 1');
+    await page.keyboard.press('Escape');
+    await expect(mark).toBeFocused();
+  });
+
+  test('dragging zooms in and opens nothing', async ({ page }) => {
+    await openCharts(page, 'timeline');
+    const box = await panel(page, 'savings').locator('canvas').boundingBox();
+    if (!box) throw new Error('No plot');
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width * 0.5, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, y, { steps: 4 });
+    await page.mouse.move(box.x + box.width * 0.75, y, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.getByRole('group', { name: 'Stretch of time' })).not.toContainText('90 days');
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Show all' }).click();
+    await expect(page.getByRole('group', { name: 'Stretch of time' })).toContainText('90 days');
+  });
 });

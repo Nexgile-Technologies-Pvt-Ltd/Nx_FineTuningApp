@@ -25,6 +25,7 @@ export interface Placed {
 export type ToPixel = (x: number, y: number) => { x: number; y: number };
 
 export const MAX_BAR = 24;
+export const DAY = 86_400_000;
 const GAP = 2;
 
 export interface Layout {
@@ -42,7 +43,9 @@ export interface Layout {
  * number on an axis of names is a position between them, such as 3.5.
  */
 export function placeOf(layout: Pick<Layout, 'plot' | 'names'>, x: number | string): number {
-  if (layout.plot.x.kind !== 'category') return Number(x);
+  if (layout.plot.x.kind !== 'category') {
+    return Number(x) + (layout.plot.x.days ? DAY / 2 : 0);
+  }
   const place = layout.names.indexOf(String(x));
   return place < 0 && typeof x === 'number' ? x : place;
 }
@@ -81,12 +84,14 @@ export function placeMarks(layout: Layout, toPixel: ToPixel): Placed[] {
         continue;
       }
       let from = zero;
+      let onAnother = false;
       let to = clampValue(scale, y);
       if (plot.stacked) {
         const key = `${place}:${y < 0 ? '-' : '+'}`;
         const before = totals.get(key) ?? 0;
         totals.set(key, before + y);
         from = clampValue(scale, before);
+        onAnother = before !== 0;
         to = clampValue(scale, before + y);
       }
       const a = toPixel(place, from);
@@ -105,7 +110,7 @@ export function placeMarks(layout: Layout, toPixel: ToPixel): Placed[] {
             width: thick,
             height: Math.abs(b.y - a.y),
           };
-      if (plot.stacked && seriesIndex > 0) {
+      if (onAnother) {
         // A gap in the colour of the surface keeps two parts apart.
         if (plot.horizontal && box.width > GAP * 2) {
           box.x += GAP;

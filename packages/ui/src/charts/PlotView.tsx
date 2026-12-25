@@ -12,9 +12,10 @@ import {
 } from 'react';
 
 import { type Layout, markAt, type Placed, placeMarks } from './geometry';
-import { drawPlot, markColour, markShape, pixels } from './option';
+import { drawPlot, type Frame, markColour, markShape, pixels } from './option';
 import { getPalette, type Palette, SHAPE_PATHS } from './palette';
 import { chartHeight, startCanvas } from './render';
+import { formatNumber, plural } from '../lib/format';
 import { axisFormat, writeValue } from './table';
 import type { Plot } from './types';
 import { useChartTheme } from './useChartTheme';
@@ -24,7 +25,13 @@ export interface PlotViewProps {
   /** What the chart is about, for people who cannot see it. */
   label: string;
   onOpen: (placed: Placed) => void;
-  onNotes: (notes: string[]) => void;
+  onNotes?: ((notes: string[]) => void) | undefined;
+  /** For a panel of a timeline: its edges and its stretch of time. Keep the object. */
+  frame?: Frame | undefined;
+  /** Left out, the height fits the content. */
+  height?: number | undefined;
+  /** The place of the mark that somebody looks at, in pixels, or null. */
+  onPoint?: ((x: number | null) => void) | undefined;
 }
 
 /** "Step 700, validation: 0.88, 0.85 to 0.91, best checkpoint" */
@@ -44,10 +51,14 @@ export function describeMark(plot: Plot, placed: Placed): string {
     `${plot.series.length > 1 && plot.kind !== 'scatter' ? series.name : plot.y.label}: ${y}`,
     range,
     mark.note ?? null,
-    mark.count === undefined ? null : `from ${new Intl.NumberFormat().format(mark.count)}`,
+    mark.count === undefined ? null : `from ${countWords(plot, mark.count)}`,
   ]
     .filter(Boolean)
     .join(', ');
+}
+
+function countWords(plot: Plot, count: number): string {
+  return plot.counted ? plural(count, ...plot.counted) : formatNumber(count);
 }
 
 function Swatch(props: { placed: Placed; palette: Palette }) {
@@ -86,6 +97,9 @@ function Tooltip(props: { plot: Plot; active: Placed; same: readonly Placed[]; p
             </span>
           )}
           {item.drawn.mark.note && <span>{item.drawn.mark.note}</span>}
+          {plot.counted && item.drawn.mark.count !== undefined && (
+            <span>from {countWords(plot, item.drawn.mark.count)}</span>
+          )}
         </div>
       ))}
       <div className="nx-hint">Click or press Enter to open the rows</div>
@@ -97,7 +111,8 @@ function Tooltip(props: { plot: Plot; active: Placed; same: readonly Placed[]; p
  * The picture. A canvas has no parts that the keyboard could reach, so this
  * keeps the place of every mark and moves its own focus ring between them.
  */
-export function PlotView({ plot, label, onOpen, onNotes }: PlotViewProps) {
+export function PlotView(props: PlotViewProps) {
+  const { plot, label, onOpen, onNotes, frame, onPoint } = props;
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -111,7 +126,7 @@ export function PlotView({ plot, label, onOpen, onNotes }: PlotViewProps) {
   const [focused, setFocused] = useState(false);
   const { theme, moreContrast } = useChartTheme();
   const palette = useMemo(() => getPalette(theme, moreContrast), [theme, moreContrast]);
-  const height = useMemo(() => chartHeight(plot), [plot]);
+  const height = useMemo(() => props.height ?? chartHeight(plot), [plot, props.height]);
 
   useLayoutEffect(() => {
     const element = box.current;
@@ -144,15 +159,15 @@ export function PlotView({ plot, label, onOpen, onNotes }: PlotViewProps) {
     const current = chart.current;
     if (!current || width === 0) return;
     current.resize({ width, height });
-    const drawing = drawPlot(plot, palette, { width });
+    const drawing = drawPlot(plot, palette, { width, frame });
     current.setOption(drawing.option, { notMerge: true });
     current.getZr().flush();
     layout.current = drawing.layout;
     const coord = (point: [number, number]) =>
       current.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, point) as [number, number];
     setPlaced(placeMarks(drawing.layout, pixels(plot, coord)));
-    onNotes(drawing.notes);
-  }, [plot, palette, width, height, ratio, onNotes]);
+    onNotes?.(drawing.notes);
+  }, [plot, palette, width, height, ratio, frame, onNotes]);
 
   // The order for the arrow keys: along the first axis, and there by series.
   const ordered = useMemo(() => {
@@ -264,6 +279,8 @@ export function PlotView({ plot, label, onOpen, onNotes }: PlotViewProps) {
       }
     : active && { left: active.point.x - 9, top: active.point.y - 9, width: 18, height: 18 };
   const tipLeft = active ? active.point.x > width / 2 : false;
+  const lookedAt = active && showing ? active.point.x : null;
+  useEffect(() => onPoint?.(lookedAt), [lookedAt, onPoint]);
 
   return (
     <div

@@ -1215,6 +1215,166 @@ input[type='radio'] {
   list-style: none;
 }
 
+/* Several measures on one time axis */
+
+.nx-timeline-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nx-2) var(--nx-4);
+}
+
+.nx-timeline-kinds,
+.nx-timeline-window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nx-1) var(--nx-2);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.nx-timeline-kinds {
+  column-gap: var(--nx-4);
+}
+
+.nx-timeline-kinds label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-block-size: 1.75rem;
+}
+
+.nx-timeline {
+  position: relative;
+  /* Time runs from left to right in every language. */
+  direction: ltr;
+}
+
+.nx-timeline-lane {
+  position: relative;
+  z-index: 2;
+  block-size: 2.25rem;
+}
+
+.nx-timeline-lane ul {
+  padding: 0;
+  list-style: none;
+}
+
+.nx-timeline-lane li {
+  position: absolute;
+  inset-block-end: 0.1rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: -0.8125rem;
+  font-size: var(--nx-text-s);
+  white-space: nowrap;
+}
+
+.nx-timeline-lane li button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 1.625rem;
+  block-size: 1.625rem;
+  padding: 0;
+  border: var(--nx-line-width) solid var(--nx-control-line);
+  border-radius: 50%;
+  background: var(--nx-raised);
+  color: var(--nx-text);
+  cursor: pointer;
+}
+
+.nx-timeline-lane li button:hover {
+  border-color: var(--nx-text);
+}
+
+.nx-timeline-name {
+  position: absolute;
+  inset-block-start: -0.9rem;
+  transform: translateX(-50%);
+  font-weight: 600;
+}
+
+.nx-timeline-lines {
+  position: absolute;
+  inset: 2.25rem 0 0;
+  pointer-events: none;
+}
+
+.nx-timeline-line,
+.nx-timeline-cross {
+  position: absolute;
+  inset-block: 0;
+  inline-size: 0;
+  border-inline-start: 1px dashed var(--nx-text-2);
+}
+
+.nx-timeline-cross {
+  border-inline-start: 1px solid var(--nx-text);
+}
+
+.nx-timeline-period,
+.nx-timeline-drag {
+  position: absolute;
+  inset-block: 0;
+  border-inline: 1px solid var(--nx-text-2);
+  background: color-mix(in srgb, var(--nx-text-2) 12%, transparent);
+}
+
+.nx-timeline-drag {
+  border-color: var(--nx-accent);
+}
+
+.nx-timeline-title {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--nx-4);
+  padding-block: var(--nx-2) 0;
+  background: var(--nx-surface);
+}
+
+.nx-timeline-title p,
+.nx-timeline-title .nx-chart-legend {
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+}
+
+.nx-timeline-plot {
+  position: relative;
+}
+
+.nx-timeline-before {
+  position: absolute;
+  inset-block: 0.6rem 0.4rem;
+  background: repeating-linear-gradient(135deg, var(--nx-line) 0 1px, transparent 1px 7px);
+}
+
+.nx-timeline-nothing {
+  position: relative;
+  padding-block: var(--nx-3);
+  background: var(--nx-surface);
+}
+
+.nx-timeline-change h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--nx-2);
+}
+
+.nx-timeline-change + .nx-timeline-change {
+  padding-block-start: var(--nx-4);
+  border-block-start: var(--nx-line-width) solid var(--nx-line);
+}
+
 @media (forced-colors: active) {
   .nx-chart-canvas {
     forced-color-adjust: none;

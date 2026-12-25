@@ -87,6 +87,8 @@ const lengthChart = defineChart<Lengths>({
 
 [`gallery/Charts.tsx`](gallery/Charts.tsx) has a complete example of each kind.
 
+`Timeline` shows several measures of one thing below each other on one time axis, with a mark for each thing that changed meanwhile. All panels keep the same edges and the same stretch of time. Describe it with `defineTimeline`. [`gallery/Timeline.tsx`](gallery/Timeline.tsx) has an example. Set `days` on the axis when each mark is a whole day in UTC, and `apart` on a mark that cannot be compared with the one before it, so that no line joins the two.
+
 ## Rules
 
 - Colours, spaces and sizes come from [`src/styles/tokens.css`](src/styles/tokens.css). Never write a raw colour. Dark mode and high contrast then work by themselves.

@@ -7,6 +7,16 @@ export {
   downloadFile,
 } from './services';
 export { type Interval, shareDifference, shareInterval } from './stats';
+export { spanWords, Timeline, type TimelineProps } from './Timeline';
+export {
+  clipPlot,
+  defineTimeline,
+  type Moment,
+  type MomentKind,
+  type Span,
+  type TimelinePanel,
+  type TimelineSpec,
+} from './timeline-parts';
 export {
   type Axis,
   type ChartSource,

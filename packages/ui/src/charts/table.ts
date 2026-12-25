@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, NO_VALUE } from '../lib/format';
+import { formatDate, formatDateTime, formatNumber, NO_VALUE } from '../lib/format';
 import { count, NOBODY_ACTS, sentence } from './headline';
 import type { Axis, ChartSource, Headline, Mark, Plot, Series } from './types';
 
@@ -19,6 +19,7 @@ export interface ChartTable {
 
 export function axisFormat(axis: Axis): (value: number) => string {
   if (axis.format) return axis.format;
+  if (axis.days) return (value) => formatDate(new Date(value).toISOString().slice(0, 10));
   if (axis.kind === 'time') return (value) => formatDateTime(value);
   return (value) => formatNumber(value, { maximumSignificantDigits: 6 });
 }
@@ -68,7 +69,12 @@ function extraColumns(
   }
   if (has(plot, (m) => m.count !== undefined)) {
     found.push([
-      { id: `${id}count`, header: `${prefix}number behind it`, kind: 'number', format: plain },
+      {
+        id: `${id}count`,
+        header: `${prefix}${plot.counted ? `${plot.counted[1]} behind it` : 'number behind it'}`,
+        kind: 'number',
+        format: plain,
+      },
       (m) => m.count ?? null,
     ]);
   }

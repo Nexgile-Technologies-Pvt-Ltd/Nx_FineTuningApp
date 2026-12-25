@@ -1,7 +1,10 @@
 import type { EChartsCoreOption } from 'echarts/core';
 
+import { formatNumber } from '../lib/format';
+
 import {
   clampValue,
+  DAY,
   placeMarks,
   placeOf,
   type Layout,
@@ -9,7 +12,7 @@ import {
   type ToPixel,
 } from './geometry';
 import { DASHES, SHAPE_PATHS, SHAPES, TONE_SHAPES, type Palette, type Shape } from './palette';
-import { reduceMarks, value } from './reduce';
+import { type DrawnMark, reduceMarks, value } from './reduce';
 import { type ValueScale, valueScale } from './scale';
 import { axisFormat } from './table';
 import type { Mark, Plot, Reference, Series } from './types';
@@ -17,6 +20,24 @@ import type { Mark, Plot, Reference, Series } from './types';
 // Single quotes: ECharts writes the name into a double-quoted attribute of the SVG file as it is.
 export const FONT = "system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif";
 const FONT_SIZE = 12;
+const COUNT_SIZE = 11;
+/** With so many pixels for each day, every day gets its dot. */
+const DOTS_FROM = 14;
+
+/**
+ * For panels that stand below each other on one time axis. All of them get the same edges and the
+ * same stretch of time, so a moment is at the same place in each. Nothing widens it.
+ */
+export interface Frame {
+  /** In milliseconds. */
+  from: number;
+  to: number;
+  /** Pixels beside the drawing. `sideSpace` says what the numbers of a panel need. */
+  left: number;
+  right: number;
+  /** Writes the times below. The last panel does it for all. */
+  times: boolean;
+}
 
 export interface Drawing {
   option: EChartsCoreOption;
@@ -126,8 +147,47 @@ interface RenderParams {
 
 type Element = Record<string, unknown>;
 
+/** Everything on the value axis has to be seen, so the lines across the chart count too. */
+function scaleOf(plot: Plot, drawn: readonly (readonly DrawnMark[])[]): [ValueScale, boolean] {
+  const values: number[] = [];
+  const stackTotals = new Map<string, number>();
+  for (const marks of drawn) {
+    for (const { mark } of marks) {
+      const y = value(mark);
+      if (y === null) continue;
+      if (plot.stacked) {
+        const key = `${mark.x}:${y < 0}`;
+        stackTotals.set(key, (stackTotals.get(key) ?? 0) + y);
+        continue;
+      }
+      values.push(y);
+      if (typeof mark.low === 'number' && Number.isFinite(mark.low)) values.push(mark.low);
+      if (typeof mark.high === 'number' && Number.isFinite(mark.high)) values.push(mark.high);
+    }
+  }
+  values.push(...stackTotals.values());
+  const across = (plot.references ?? []).flatMap((it) => (it.axis === 'y' ? [Number(it.at)] : []));
+  return [valueScale(values, plot.y, plot.kind, across), values.length > 0];
+}
+
+/** The pixels that the numbers of the value axis need on the left. */
+export function sideSpace(plot: Plot): number {
+  const [scale] = scaleOf(plot, reduceMarks(plot).drawn);
+  const format = axisFormat(plot.y);
+  let widest = 0;
+  for (let at = scale.min; at <= scale.max + scale.step / 2; at += scale.step) {
+    widest = Math.max(widest, textWidth(format(at)));
+  }
+  return Math.ceil(widest) + 12;
+}
+
 /** Turns a plot into an option for Apache ECharts. It has no state and needs no page. */
-export function drawPlot(plot: Plot, palette: Palette, size: { width: number }): Drawing {
+export function drawPlot(
+  plot: Plot,
+  palette: Palette,
+  size: { width: number; frame?: Frame | undefined },
+): Drawing {
+  const { frame } = size;
   const horizontal = Boolean(plot.horizontal);
   const reduced = reduceMarks(plot);
   const names: string[] = [];
@@ -144,51 +204,44 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
     }
   }
 
-  const values: number[] = [];
-  const stackTotals = new Map<string, number>();
-  for (const marks of reduced.drawn) {
-    for (const { mark } of marks) {
-      const y = value(mark);
-      if (y === null) continue;
-      if (plot.stacked) {
-        const key = `${mark.x}:${y < 0}`;
-        stackTotals.set(key, (stackTotals.get(key) ?? 0) + y);
-        continue;
-      }
-      values.push(y);
-      if (typeof mark.low === 'number' && Number.isFinite(mark.low)) values.push(mark.low);
-      if (typeof mark.high === 'number' && Number.isFinite(mark.high)) values.push(mark.high);
-    }
-  }
-  values.push(...stackTotals.values());
   const references = plot.references ?? [];
-  const across = references.flatMap((it) => (it.axis === 'y' ? [Number(it.at)] : []));
-  const hasValues = values.length > 0;
-  const scale = valueScale(values, plot.y, plot.kind, across);
+  // The scale comes from all marks, so it stays the same however far somebody zooms in.
+  const [scale, hasValues] = scaleOf(plot, reduced.drawn);
   const formatY = axisFormat(plot.y);
   const formatX = axisFormat(plot.x);
+  const drawn = frame
+    ? reduced.drawn.map((marks) =>
+        marks.filter(({ mark }) => {
+          const at = placeOf({ plot, names }, mark.x);
+          return at >= frame.from && at <= frame.to;
+        }),
+      )
+    : reduced.drawn;
 
-  const layout: Layout = { plot, scale, names, drawn: reduced.drawn, band: 0 };
+  const layout: Layout = { plot, scale, names, drawn, band: 0 };
 
   const axisText = { color: palette.text2, fontSize: FONT_SIZE, fontFamily: FONT };
   const nameSpace = Math.max(80, Math.min(240, size.width * 0.34));
   /** On a narrow window the words beside a bar take two lines. */
   const wordSpace = horizontal ? Math.min(180, size.width * 0.27) : Number.POSITIVE_INFINITY;
   const wordsOf = (mark: Mark) => fold(markText(mark, plot, formatY), wordSpace, 2);
-  const ends = endLabels(plot);
+  // The names of panels stand in their legends, so that all panels keep the same edges.
+  const ends = !frame && endLabels(plot);
   const longestName = ends ? Math.max(...plot.series.map((one) => textWidth(one.name))) : 0;
   const right = ends
     ? Math.min(size.width * 0.3, longestName + 16)
     : horizontal
       ? rightSpace(plot, wordsOf)
       : 16;
+  const counts = plot.showCounts && plot.kind === 'line' ? COUNT_SIZE + 6 : 0;
   const step = horizontal ? widerStep(scale, formatY, size.width - nameSpace - right) : scale.step;
   const valueAxis = {
     type: scale.kind === 'log' ? 'log' : 'value',
     min: scale.min,
     max: scale.max,
     ...(scale.kind === 'log' ? {} : { interval: step }),
-    name: scale.kind === 'log' ? `${plot.y.label} (log axis)` : plot.y.label,
+    // A panel has its name above it.
+    name: frame ? undefined : scale.kind === 'log' ? `${plot.y.label} (log axis)` : plot.y.label,
     nameLocation: 'middle',
     nameGap: horizontal ? 10 : 14,
     nameTextStyle: axisText,
@@ -198,6 +251,7 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
     axisLabel: { ...axisText, hideOverlap: true, formatter: (v: number) => formatY(v) },
   };
   const line = { show: true, lineStyle: { color: palette.axis, width: 1 } };
+  const days = frame && plot.x.days ? dayTicks(frame, size.width - frame.left - frame.right) : null;
   const firstAxis =
     plot.x.kind === 'category'
       ? {
@@ -224,21 +278,26 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
         }
       : {
           type: plot.x.kind === 'time' ? 'time' : 'value',
-          ...firstRange(
-            plot,
-            reduced.drawn.flat().map((item) => Number(item.mark.x)),
-          ),
-          name: plot.x.label,
+          ...(frame
+            ? { min: frame.from, max: frame.to }
+            : firstRange(
+                plot,
+                drawn.flat().map((item) => placeOf({ plot, names }, item.mark.x)),
+              )),
+          name: frame ? undefined : plot.x.label,
           nameLocation: 'middle',
           nameGap: 10,
           nameTextStyle: axisText,
           axisLine: line,
-          axisTick: { show: false },
-          splitLine: { show: false },
+          // The lines follow these values too.
+          axisTick: { show: false, ...(days ? { customValues: days.at } : {}) },
+          splitLine: { show: Boolean(frame), lineStyle: { color: palette.grid, width: 1 } },
           axisLabel: {
             ...axisText,
+            show: !frame || frame.times,
             hideOverlap: true,
             ...(plot.x.kind === 'number' ? { formatter: (v: number) => formatX(v) } : {}),
+            ...(days ? { customValues: days.at, formatter: days.words } : {}),
           },
         };
 
@@ -262,7 +321,7 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
   });
 
   const measureBand = (params: RenderParams) => {
-    layout.band = bandWidth(layout, params.coordSys);
+    layout.band = bandWidth(layout, params.coordSys, frame);
   };
 
   const rows = labelRows(references.filter(({ axis }) => axis === (horizontal ? 'y' : 'x')));
@@ -280,6 +339,11 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
     plot.series.forEach((one, index) => {
       const marks = reduced.drawn[index] ?? [];
       const colour = seriesColour(one, index, palette);
+      if (one.marks.some((mark) => typeof mark.low === 'number')) {
+        series.push(
+          custom(2, (params, api) => bands(marks, layout, toPixel(api), colour, params.coordSys)),
+        );
+      }
       series.push({
         type: 'line',
         silent: true,
@@ -287,12 +351,14 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
         connectNulls: false,
         showSymbol: false,
         z: one.muted ? 5 : 6,
-        data: marks.map(({ mark }) => {
+        data: marks.flatMap(({ mark }) => {
           const y = value(mark);
-          return [
-            plot.x.kind === 'category' ? String(mark.x) : mark.x,
+          const x = plot.x.kind === 'category' ? String(mark.x) : placeOf({ plot, names }, mark.x);
+          const point = [
+            x,
             y === null || (scale.kind === 'log' && y <= 0) ? null : clampValue(scale, y),
           ];
+          return mark.apart ? [[x, null], point] : [point];
         }),
         lineStyle: {
           color: colour,
@@ -308,8 +374,11 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
         measureBand(params);
         const placed = placeMarks(layout, toPixel(api));
         return [
-          ...placed.filter(needsDot).flatMap((item) => dot(item, palette, params.coordSys)),
+          ...placed
+            .filter((item) => needsDot(item) || (plot.x.days && layout.band >= DOTS_FROM))
+            .flatMap((item) => dot(item, palette, params.coordSys)),
           ...(ends ? lineNames(plot, placed, params, palette) : []),
+          ...(counts > 0 ? countsAbove(placed, params, palette) : []),
         ];
       }),
     );
@@ -339,6 +408,22 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
   }
 
   const above = rows.size > 0 ? 12 + 14 * (Math.max(...rows.values()) + 1) : 14;
+  const grid = frame
+    ? {
+        left: frame.left,
+        right: frame.right,
+        top: 10 + counts,
+        bottom: frame.times ? 22 : 6,
+        outerBoundsMode: 'none',
+      }
+    : {
+        left: 4,
+        right,
+        top: above + counts,
+        bottom: 4,
+        outerBoundsMode: 'same',
+        outerBoundsContain: 'all',
+      };
 
   return {
     layout,
@@ -347,14 +432,8 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
       animation: false,
       backgroundColor: 'transparent',
       textStyle: { fontFamily: FONT, color: palette.text },
-      grid: {
-        left: 4,
-        right,
-        top: above,
-        bottom: 4,
-        outerBoundsMode: 'same',
-        outerBoundsContain: 'all',
-      },
+      useUTC: Boolean(plot.x.days),
+      grid,
       xAxis: horizontal ? valueAxis : firstAxis,
       yAxis: horizontal ? firstAxis : valueAxis,
       series,
@@ -384,11 +463,50 @@ function firstRange(plot: Plot, places: number[]): Element {
   return { min: nice.min, max: nice.max };
 }
 
-function bandWidth(layout: Layout, area: RenderParams['coordSys']): number {
+function bandWidth(layout: Layout, area: RenderParams['coordSys'], frame?: Frame): number {
   const length = layout.plot.horizontal ? area.height : area.width;
   if (layout.plot.x.kind === 'category') return length / Math.max(1, layout.names.length);
+  if (frame && layout.plot.x.days) return (length * DAY) / (frame.to - frame.from);
   const places = new Set(layout.drawn.flat().map((item) => Number(item.mark.x)));
   return length / Math.max(1, places.size);
+}
+
+/** What fits below a day: "Nov 24". Below a month: "Nov 2026". */
+const TICK = 64;
+
+/**
+ * The days that are named below panels: every day, every second one, Mondays or the first of a
+ * month. They stand in the middle of the day, as its mark does, and stay when somebody moves on.
+ */
+export function dayTicks({ from, to }: Pick<Frame, 'from' | 'to'>, width: number) {
+  const most = Math.max(1, Math.floor(width / TICK));
+  const perPixel = (to - from) / width;
+  // Half a name has to fit between the last tick and the edge.
+  const fits = (at: number) => at >= from && at <= to - 12 * perPixel;
+  const step = [1, 2, 7, 14].find((days) => (to - from) / DAY / days <= most);
+  const at: number[] = [];
+  if (step) {
+    // Day 4 since 1970 was a Monday.
+    const start = step < 7 ? 0 : 4;
+    const first = Math.floor((Math.floor(from / DAY) - start) / step) * step + start;
+    for (let day = first; day * DAY <= to; day += step) at.push((day + 0.5) * DAY);
+  } else {
+    const begin = new Date(from);
+    const months = (to - from) / DAY / 30.4;
+    const every = [1, 2, 3, 6, 12].find((count) => months / count <= most) ?? 12;
+    const first = Math.floor(begin.getUTCMonth() / every) * every;
+    for (let month = first; ; month += every) {
+      const day = Date.UTC(begin.getUTCFullYear(), month, 1);
+      if (day > to) break;
+      at.push(day + DAY / 2);
+    }
+  }
+  const format = new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    ...(step ? { day: 'numeric' } : { year: 'numeric' }),
+    timeZone: 'UTC',
+  });
+  return { at: at.filter(fits), words: (time: number) => format.format(time) };
 }
 
 /** Up to four lines are named at their ends. More would only cover each other. */
@@ -437,6 +555,61 @@ function firstPlace(layout: Layout): number {
   if (layout.plot.x.kind === 'category') return 0;
   for (const marks of layout.drawn) if (marks[0]) return Number(marks[0].mark.x);
   return 0;
+}
+
+/** How sure the values of a line are: a light band behind it, with a gap where a value is missing. */
+function bands(
+  marks: readonly DrawnMark[],
+  layout: Layout,
+  toPixel: ToPixel,
+  colour: string,
+  area: RenderParams['coordSys'],
+): Element[] {
+  const runs: Array<Array<{ low: [number, number]; high: [number, number] }>> = [[]];
+  for (const { mark } of marks) {
+    const { low, high } = mark;
+    if (mark.apart) runs.push([]);
+    if (value(mark) === null || typeof low !== 'number' || typeof high !== 'number') {
+      runs.push([]);
+      continue;
+    }
+    const place = placeOf(layout, mark.x);
+    const [a, b] = [low, high].map((y) => toPixel(place, clampValue(layout.scale, y)));
+    if (a && b) runs.at(-1)?.push({ low: [a.x, a.y], high: [b.x, b.y] });
+  }
+  return runs
+    .filter((run) => run.length > 1)
+    .map((run) => ({
+      type: 'polygon',
+      z2: 0,
+      shape: { points: [...run.map((it) => it.high), ...run.map((it) => it.low).toReversed()] },
+      style: { fill: colour, opacity: 0.18 },
+      // A neighbour outside the window belongs to the shape, but must not be seen.
+      clipPath: { type: 'rect', shape: { ...area } },
+    }));
+}
+
+/** How many items are behind each mark, in one row above the drawing. Some are left out when they
+ * would touch. The pointer, the keyboard and the table have all of them. */
+function countsAbove(placed: readonly Placed[], params: RenderParams, palette: Palette): Element[] {
+  let free = Number.NEGATIVE_INFINITY;
+  return placed
+    .toSorted((a, b) => a.point.x - b.point.x)
+    .flatMap(({ drawn: { mark }, point }) => {
+      if (mark.count === undefined) return [];
+      const words = formatNumber(mark.count);
+      const half = textWidth(words, COUNT_SIZE) / 2;
+      if (point.x - half < free) return [];
+      free = point.x + half + 8;
+      return [
+        text(words, point.x, params.coordSys.y - 5, {
+          fill: palette.text2,
+          fontSize: COUNT_SIZE,
+          align: 'center',
+          verticalAlign: 'bottom',
+        }),
+      ];
+    });
 }
 
 /** Up to three rows above the chart, so that the names of neighbours do not cover each other. */

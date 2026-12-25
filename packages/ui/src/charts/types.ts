@@ -19,6 +19,11 @@ export interface Axis {
   domain?: readonly [number, number];
   /** Left out, the kit picks a log axis, or cuts the axis, when one value dwarfs the others. */
   scale?: 'linear' | 'log';
+  /**
+   * Only for `time`: each mark is a whole day in UTC, and its place is the start of that day. It is
+   * drawn in the middle of its day, and written without a time.
+   */
+  days?: boolean;
 }
 
 /** The meaning of a mark. It changes the shape or the label too, never only the colour. */
@@ -44,6 +49,8 @@ export interface Mark {
   note?: string;
   /** How many items are behind this mark. */
   count?: number;
+  /** On a line: it cannot be compared with the mark before, so nothing joins the two. */
+  apart?: boolean;
 }
 
 export interface Series {
@@ -82,6 +89,10 @@ export interface Plot {
   stacked?: boolean;
   /** For `bar` and `interval`: names on the side. Use it for long names. */
   horizontal?: boolean;
+  /** What the `count` of a mark counts, for one and for many: ["answer", "answers"]. */
+  counted?: readonly [one: string, many: string];
+  /** For `line`: writes the counts above it too, as far as there is room. */
+  showCounts?: boolean;
 }
 
 export interface ChartSource {
