@@ -7,7 +7,7 @@ names each person by their ID.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from nx_engine.contracts.datasets import Datasets, DatasetsError
 from nx_engine.contracts.registry import GateMaker, GateRequest
@@ -134,6 +134,10 @@ def brought_in(version_id: str) -> Look:
         where=AuditFilter(object_type="model_version", object_id=version_id),
         counts=lambda entry: entry.action == "registry.version_registered",
     )
+
+
+def built(version_id: str) -> Look:
+    return replace(brought_in(version_id), did="made this build")
 
 
 def tests(test_set_id: str) -> Look:

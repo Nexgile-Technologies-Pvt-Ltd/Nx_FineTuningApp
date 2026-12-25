@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -132,6 +132,10 @@ class VersionOrigin(StrEnum):
     """The run failed but left a checkpoint, and a person registered it by hand."""
     IMPORT = "import"
     """Came from outside this workspace."""
+    BUILD = "build"
+    """The same version with fewer bits (SRV-8), made from ``parent_version_id``. No run trained it.
+    It has the base model, the method, the datasets and the files of its original, and needs its
+    own tests and its own release."""
 
 
 class Method(StrEnum):
@@ -271,6 +275,35 @@ class NewVersion:
     trained_at: datetime | None = None
     note: str | None = None
     """Needed for ``FAILED_RUN``: why this checkpoint is worth keeping."""
+
+
+def trained_version(version: Version, get: Callable[[str], Version]) -> Version:
+    """The version that ``version.run_id`` trained. For a build that is its original."""
+    while version.origin is VersionOrigin.BUILD and version.parent_version_id is not None:
+        version = get(version.parent_version_id)
+    return version
+
+
+def check_build(new: NewVersion, original: Version | None) -> None:
+    """Raises InvalidVersionError when a build is not made from this version."""
+    if original is None:
+        raise InvalidVersionError(
+            "The field “parent_version_id” is empty. A build has an original."
+        )
+    same = (
+        ("line_id", new.line_id == original.line_id),
+        ("base", new.base == original.base),
+        ("method", new.method == original.method),
+        ("datasets", tuple(new.datasets) == original.datasets),
+        ("teachers", tuple(new.teachers) == original.teachers),
+        ("files", tuple(new.files) == original.files),
+    )
+    for field_name, is_same in same:
+        if not is_same:
+            raise InvalidVersionError(
+                f"The field “{field_name}” is not the one of {original.name}, which this build is "
+                "made from."
+            )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1818,9 +1851,11 @@ __all__ = [
     "VersionStatus",
     "check_answer",
     "check_approvals_needed",
+    "check_build",
     "explain_hold",
     "explain_refusal",
     "join_approvals",
+    "trained_version",
     "weights_digest",
     "why_not",
 ]

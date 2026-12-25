@@ -36,12 +36,14 @@ from nx_engine.contracts.registry import (
     VersionNotFoundError,
     VersionOrigin,
     VersionStatus,
+    trained_version,
 )
 from nx_engine.contracts.security import Actor, ActorKind
 from nx_engine.fakes.registry import (
     SAMPLE_DATASET_VERSION_ID,
     SAMPLE_LINE_ID,
     SAMPLE_START,
+    sample_build,
     sample_digest,
     sample_new_version,
 )
@@ -294,6 +296,24 @@ class VersionsSuite:
         assert sorted(_at_once(6, go_live)) == ["live"] + ["refused"] * 5
         shown = harness.registry.list_versions(SAMPLE_LINE_ID, statuses=(S.LIVE,))
         assert len(shown.items) == 1
+
+    def test_a_build_has_what_its_original_has(self, harness: Harness) -> None:
+        original = harness.add("run-1")
+        registry, build = harness.registry, sample_build(original)
+        made = registry.register(build)
+        assert (made.origin, made.number) == (VersionOrigin.BUILD, original.number + 1)
+        assert registry.register(build).id == made.id
+        assert trained_version(made, registry.get).run_id == "run-1"
+        assert trained_version(original, registry.get) == original
+        assert not registry.can_serve(made.id).allowed, "it needs a release of its own"
+        for wrong in (
+            replace(build, run_id="other", parent_version_id=None),
+            replace(build, run_id="other", datasets=()),
+            replace(build, run_id="other", files=original.files[:1]),
+            replace(build, run_id="other", base=replace(original.base, revision="b" * 40)),
+        ):
+            with pytest.raises(InvalidVersionError):
+                registry.register(wrong)
 
     # can_serve
 

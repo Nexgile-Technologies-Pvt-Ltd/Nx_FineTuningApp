@@ -127,6 +127,7 @@ from nx_engine.contracts.registry import (
     VersionStatus,
     check_answer,
     check_approvals_needed,
+    check_build,
     explain_hold,
     explain_refusal,
     why_not,
@@ -208,6 +209,25 @@ def sample_new_version(run_id: str = "sample-run", line_id: str = SAMPLE_LINE_ID
         settings={"rank": 16, "learning_rate": 0.0002, "seed": 7},
         precision="4bit",
         trained_at=SAMPLE_START,
+    )
+
+
+def sample_build(original: Version, bits: int = 4) -> NewVersion:
+    """A build of this version with fewer bits, as `serving` registers it."""
+    return NewVersion(
+        line_id=original.line_id,
+        run_id=f"{original.id}-llama-cpp-{bits}",
+        origin=VersionOrigin.BUILD,
+        parent_version_id=original.id,
+        base=original.base,
+        method=original.method,
+        datasets=original.datasets,
+        teachers=original.teachers,
+        files=original.files,
+        owner_name=original.owner_name,
+        settings={**original.settings, "build_bits": bits},
+        precision=original.precision,
+        trained_at=original.trained_at,
     )
 
 
@@ -305,6 +325,9 @@ class FakeRegistry:
                     "The field “note” is empty. Say why the checkpoint of a failed run is "
                     "worth keeping."
                 )
+            if new.origin is VersionOrigin.BUILD:
+                original = new.parent_version_id and self.get(new.parent_version_id)
+                check_build(new, original or None)
             now = datetime.now(UTC)
             version = Version(
                 id=f"01900000-0000-7000-8017-{next(self._ids):012d}",

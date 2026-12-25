@@ -36,7 +36,7 @@ from nx_engine.modules.registry.gates import (
     newest_row,
     subject_key,
 )
-from nx_engine.modules.registry.makers import Look, Makers, brought_in, tests, trained
+from nx_engine.modules.registry.makers import Look, Makers, brought_in, built, tests, trained
 from nx_engine.modules.registry.models import VersionRow
 from nx_engine.modules.registry.ports import Clock, OpenSession, line_names
 
@@ -155,9 +155,14 @@ class Releases:
             row = session.get(VersionRow, version_id)
             if row is None:
                 raise VersionNotFoundError(f"There is no version with the ID {version_id}.")
-            looks: list[Look] = [trained(row.run_id)]
-            if row.origin == VersionOrigin.IMPORT:
-                looks.append(brought_in(row.id))
+            looks: list[Look] = []
+            made = row
+            while made.origin == VersionOrigin.BUILD and made.parent_version_id is not None:
+                looks.append(built(made.id))
+                made = session.get_one(VersionRow, made.parent_version_id)
+            looks.append(trained(made.run_id))
+            if made.origin == VersionOrigin.IMPORT:
+                looks.append(brought_in(made.id))
             data = [link.dataset_version_id for link in row.datasets]
         for id in data:
             looks += self._makers.dataset(id, "changed its dataset")

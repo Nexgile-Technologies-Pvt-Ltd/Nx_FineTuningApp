@@ -79,6 +79,7 @@ from nx_engine.contracts.registry import (
     VersionOrigin,
     VersionPage,
     VersionStatus,
+    check_build,
     explain_hold,
     explain_refusal,
     why_unusable,
@@ -488,15 +489,21 @@ class RegistryService:
         """The version stays when it cannot be signed now, for example because the secret
         store is locked. Then it cannot be loaded until the user signs it."""
         try:
-            self.signer.sign_own(version.id, reason="Signed after its run.", actor=THE_APP)
+            why = "Signed after its run."
+            if version.origin is VersionOrigin.BUILD:
+                why = "Signed after it was made from a version with a valid signature."
+            self.signer.sign_own(version.id, reason=why, actor=THE_APP)
         except RegistryError as error:
             _log.warning("%s was registered without a signature: %s", version.id, error.code)
 
     def _insert(
         self, session: Session, new: NewVersion, of_line: ModelLine, content: str
     ) -> VersionRow:
+        parent = None
         if new.parent_version_id is not None:
-            _load(session, new.parent_version_id)
+            parent = _version(_load(session, new.parent_version_id))
+        if new.origin is VersionOrigin.BUILD:
+            check_build(new, parent)
         line = _lock_line(session, new.line_id)
         if line is None:
             line = LineRow(line_id=new.line_id, project_id=of_line.project_id, last_number=0)
@@ -1211,7 +1218,7 @@ def check_new_version(new: NewVersion) -> None:
     for field, digest in digests:
         if not _DIGEST.fullmatch(digest):
             raise InvalidVersionError(f"The digest in “{field}” is not a SHA-256 in small letters.")
-    if not new.datasets and new.origin is not VersionOrigin.IMPORT:
+    if not new.datasets and new.origin not in (VersionOrigin.IMPORT, VersionOrigin.BUILD):
         raise InvalidVersionError(
             "The field “datasets” is empty. A run has at least one dataset version."
         )
@@ -1395,13 +1402,15 @@ def _change(row: StatusChangeRow) -> StatusChange:
 
 def _content_digest(new: NewVersion) -> str:
     """What makes two registrations of one run the same."""
-    content = {
+    content: dict[str, object] = {
         "line": new.line_id,
         "base": new.base.digest,
         "method": new.method.value,
         "datasets": sorted((d.dataset_version_id, d.digest, d.role.value) for d in new.datasets),
         "files": sorted((f.name, f.digest) for f in new.files),
     }
+    if new.origin is VersionOrigin.BUILD:  # only these say what is new about it
+        content |= {"original": new.parent_version_id, "settings": dict(new.settings)}
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
