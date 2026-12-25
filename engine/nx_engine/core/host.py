@@ -394,6 +394,13 @@ class Host:
                 return moved
             return files.read(target)
 
+    def back_up(self) -> Backup:
+        """Copy the database of the open workspace now. The copy belongs to the caller, who removes it."""
+        with self._lock:
+            if self._opened is None:
+                raise self.problem or NoWorkspaceYetError()
+            return files.back_up(self._opened.info, self._opened.sqlite, reason="taken")
+
     def restore(self, workspace_id: str) -> Backup:
         """Go back to the latest good copy of a workspace, and open it. The damaged file is kept."""
         with self._lock:
