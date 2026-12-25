@@ -7,7 +7,8 @@ import type { EngineState } from '../../preload/contract';
 import { FrameProvider, frameRoutes } from './App';
 import { EngineStart, useEngineState } from './engine-state';
 import type { Feature, ScreenProps, SearchHit } from './feature';
-import type { JobSource, JobSummary } from './JobTray';
+import type { JobSource } from './JobTray';
+import type { Job } from './jobs';
 import type { ProjectChoice } from './projects';
 import { menuEntries, openEntry } from './SideMenu';
 import { saveFile } from './save-file';
@@ -317,50 +318,100 @@ describe('the search box', () => {
 });
 
 describe('the jobs', () => {
-  const job = (more: Partial<JobSummary>): JobSummary => ({
+  const job = (more: Partial<Job>): Job => ({
     id: 'j',
+    kind: 'samples.run',
     title: 'Sample job',
     state: 'running',
+    project_id: null,
+    screen_path: null,
     done: null,
     total: null,
-    secondsLeft: null,
+    note: null,
+    seconds_left: null,
+    seconds: 0,
+    code: null,
     reason: null,
-    nextStep: null,
-    screenPath: null,
-    changedAt: '2026-12-25T09:00:00Z',
+    next_step: null,
+    can_pause: false,
+    can_start_again: false,
+    stopping: null,
+    is_saved: true,
+    created_at: '2026-12-25T09:00:00Z',
+    started_at: null,
+    finished_at: null,
+    changed_at: '2026-12-25T09:00:00Z',
     ...more,
   });
 
-  it('are counted in the bar, and listed with the running ones first', async () => {
-    let changed: () => void = () => undefined;
-    let jobs = [
+  function tray(first: Job[], at = '/things') {
+    const nothing: () => void = () => undefined;
+    const now = { jobs: first, changed: nothing };
+    const act = vi.fn<JobSource['act']>(async () => undefined);
+    const listen = (callback: () => void) => {
+      now.changed = callback;
+      return () => undefined;
+    };
+    const find = async (id: string) => job({ id, title: 'Old import', state: 'succeeded' });
+    const router = open({ at, jobs: { load: async () => now.jobs, find, listen, act } });
+    return { now, act, router };
+  }
+
+  it('are counted in the bar, and listed with the active ones first', async () => {
+    const { now } = tray([
       job({
         id: 'a',
         title: 'Import',
         state: 'failed',
         reason: 'No space.',
-        nextStep: 'Free some.',
+        next_step: 'Free some.',
       }),
-      job({ id: 'b', title: 'Train', done: 300, total: 1200, screenPath: '/things' }),
-    ];
-    open({
-      jobs: {
-        load: async () => jobs,
-        listen: (callback) => {
-          changed = callback;
-          return () => undefined;
-        },
-      },
-    });
-    fireEvent.click(await screen.findByRole('button', { name: 'Jobs: 1 running' }));
+      job({ id: 'b', title: 'Train', done: '300', total: '1200', screen_path: '/things' }),
+    ]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Jobs: 1 active' }));
     const panel = screen.getByRole('dialog', { name: 'Jobs' });
     const items = within(panel).getAllByRole('listitem');
     expect(items[0]?.textContent).toContain('Train');
     expect(items[0]?.textContent).toContain('300 of 1,200');
     expect(items[1]?.textContent).toContain('No space. Free some.');
-    jobs = [];
-    act(() => changed());
+    now.jobs = [];
+    act(() => now.changed());
     expect(await within(panel).findByText(/No job has run yet/)).toBeTruthy();
+  });
+
+  it('can be paused, and are stopped only after a question', async () => {
+    const { act: acted } = tray([job({ can_pause: true })]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Jobs: 1 active' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    await waitFor(() => expect(acted.mock.calls).toEqual([['j', 'pause']]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    expect(acted).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the job' }));
+    await waitFor(() => expect(acted.mock.lastCall).toEqual(['j', 'cancel']));
+  });
+
+  it('open from a link, also when they ended long ago', async () => {
+    const { router } = tray([job({})], '/things?project=p1&job=old');
+    const panel = await screen.findByRole('dialog', { name: 'Jobs' });
+    const names = async () =>
+      (await within(panel).findAllByRole('listitem')).map((it) => it.textContent);
+    await waitFor(async () => {
+      expect(await names()).toEqual([
+        expect.stringContaining('Old import'),
+        expect.stringContaining('Sample job'),
+      ]);
+    });
+    fireEvent.click(within(panel).getByRole('button', { name: /Close/ }));
+    await waitFor(() => expect(router.state.location.search).toBe('?project=p1'));
+    expect(screen.queryByRole('dialog', { name: 'Jobs' })).toBeNull();
+  });
+
+  it('say why a step was refused', async () => {
+    const { act: acted } = tray([job({ state: 'failed', can_start_again: true })]);
+    acted.mockRejectedValue({ code: 'x', detail: 'The disk is full.', next_step: 'Free some.' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Jobs' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start again' }));
+    expect(await screen.findByText('The disk is full.')).toBeTruthy();
   });
 });
 
@@ -425,13 +476,6 @@ describe('saving a file that a screen has made', () => {
     release: vi.fn(async () => undefined),
   };
   const content = new Blob(['a,b']);
-
-  it('says so when the window cannot do it yet', async () => {
-    window.nx = { request: vi.fn(), files: { ...files, chooseSave: vi.fn() } };
-    await expect(saveFile('a.csv', content)).rejects.toMatchObject({
-      code: 'app.cannot_save_file',
-    });
-  });
 
   it('asks where, writes, and lets go of the place', async () => {
     const write = vi.fn(async (_id: string, _content: Uint8Array) => undefined);

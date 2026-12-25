@@ -5,11 +5,11 @@ export type Project = Schemas['ProjectView'];
 export type Line = Schemas['ModelLineView'];
 export type Stage = Schemas['Stage'];
 
-/** The eight steps of a model line, in order. */
+/** The eight steps of a model line, in order and in the words of docs/images/model-line-lifecycle.png. */
 export const STAGES: ReadonlyArray<{ id: Stage; label: string }> = [
-  { id: 'connect', label: 'Connect sources' },
-  { id: 'curate', label: 'Curate documents' },
-  { id: 'build_dataset', label: 'Build the dataset' },
+  { id: 'connect', label: 'Connect' },
+  { id: 'curate', label: 'Curate' },
+  { id: 'build_dataset', label: 'Build dataset' },
   { id: 'train', label: 'Train' },
   { id: 'evaluate', label: 'Evaluate' },
   { id: 'approve', label: 'Approve' },

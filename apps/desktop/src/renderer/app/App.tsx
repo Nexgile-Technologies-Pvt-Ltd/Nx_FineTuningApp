@@ -27,6 +27,7 @@ import { EngineStart, useEngineState } from './engine-state';
 import type { Feature, FeatureRoute } from './feature';
 import { allFeatures } from './features';
 import type { JobSource } from './JobTray';
+import { engineJobs } from './jobs';
 import { Layout } from './Layout';
 import { OpenPathsContext } from './open-paths';
 import { useProjectList } from './project-list';
@@ -110,7 +111,7 @@ function Frame({ status, engineState }: { status: Status; engineState: EngineSta
   const router = useMemo(() => createHashRouter(frameRoutes(features)), [features]);
   const projects = useProjectList(names.includes('projects'));
   return (
-    <FrameProvider state={{ status, engineState, features, jobs: null, projects }}>
+    <FrameProvider state={{ status, engineState, features, jobs: engineJobs, projects }}>
       <RouterProvider router={router} />
     </FrameProvider>
   );

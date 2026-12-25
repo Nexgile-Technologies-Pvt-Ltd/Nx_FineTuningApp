@@ -2,6 +2,7 @@
 import { unwrap } from '@nexgile/api-client';
 import { type Loadable, useRequest } from '@nexgile/ui';
 import { engine } from './engine';
+import { useLiveReload } from './live';
 import type { ProjectChoice } from './projects';
 
 export async function loadProjects(signal: AbortSignal): Promise<readonly ProjectChoice[]> {
@@ -38,5 +39,6 @@ export function useProjectList(isOn: boolean): Loadable<readonly ProjectChoice[]
     (signal) => (isOn ? loadProjects(signal) : Promise.resolve([] as const)),
     [isOn],
   );
+  useLiveReload(isOn ? ['projects.changed'] : [], list.reload);
   return isOn ? list : null;
 }

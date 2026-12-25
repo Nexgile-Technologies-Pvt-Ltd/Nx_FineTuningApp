@@ -10,18 +10,28 @@ import {
   MenuButton,
   Notice,
   PageHeader,
+  Tabs,
   toProblem,
   useRequest,
 } from '@nexgile/ui';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { LineForm } from './forms';
+import { PipelineDiagram, StageTracker, usePipeline } from './Pipeline';
 import { LineParts } from './parts';
 import { type Removal, RemoveDialog } from './RemoveDialog';
+import { RunLog } from './RunLog';
 import { type Line, linePath, projectPath, stageLabel } from './words';
 import './projects.css';
+
+const VIEWS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'pipeline', label: 'Pipeline' },
+  { id: 'log', label: 'Run log' },
+] as const;
+type View = (typeof VIEWS)[number]['id'];
 
 export function LineScreen({ params, projectId }: ScreenProps) {
   const id = params.id ?? '';
@@ -53,7 +63,7 @@ export function LineScreen({ params, projectId }: ScreenProps) {
       </div>
     );
   }
-  return <OpenLine line={line.data} onChanged={line.reload} />;
+  return <OpenLine key={line.data.id} line={line.data} onChanged={line.reload} />;
 }
 
 function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
@@ -63,6 +73,9 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
   const [restoring, setRestoring] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const home = projectPath(line.project_id);
+  const pipeline = usePipeline(line.id);
+  const [query, setQuery] = useSearchParams();
+  const view = VIEWS.find((one) => one.id === query.get('view'))?.id ?? 'overview';
 
   async function restore() {
     setRestoring(true);
@@ -132,20 +145,26 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
           {problem}
         </Notice>
       )}
-      <Card title="Task">
-        <p className="projects-task" dir="auto">
-          {line.task_description}
-        </p>
-        <KeyValueList
-          items={[
-            { label: 'Step', value: stageLabel(line.stage) },
-            { label: 'Owner', value: line.owner_name },
-            { label: 'Created', value: formatDateTime(line.created_at) },
-            { label: 'Changed', value: formatDateTime(line.updated_at) },
-          ]}
-        />
-      </Card>
-      <LineParts line={line} />
+      <StageTracker pipeline={pipeline} />
+      <Tabs<View>
+        label="Views of the model line"
+        tabs={VIEWS}
+        active={view}
+        onChange={(next) =>
+          setQuery(
+            (old) => {
+              const changed = new URLSearchParams(old);
+              changed.set('view', next);
+              return changed;
+            },
+            { replace: true },
+          )
+        }
+      >
+        {view === 'overview' && <Overview line={line} />}
+        {view === 'pipeline' && <PipelineDiagram pipeline={pipeline} />}
+        {view === 'log' && <RunLog line={line} />}
+      </Tabs>
 
       <Dialog open={editing} title="Change the model line" onClose={() => setEditing(false)}>
         <LineForm
@@ -168,6 +187,27 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
           onClose={() => setRemoval(null)}
         />
       )}
+    </div>
+  );
+}
+
+function Overview({ line }: { line: Line }) {
+  return (
+    <div className="nx-stack">
+      <Card title="Task">
+        <p className="projects-task" dir="auto">
+          {line.task_description}
+        </p>
+        <KeyValueList
+          items={[
+            { label: 'Step', value: stageLabel(line.stage) },
+            { label: 'Owner', value: line.owner_name },
+            { label: 'Created', value: formatDateTime(line.created_at) },
+            { label: 'Changed', value: formatDateTime(line.updated_at) },
+          ]}
+        />
+      </Card>
+      <LineParts line={line} />
     </div>
   );
 }

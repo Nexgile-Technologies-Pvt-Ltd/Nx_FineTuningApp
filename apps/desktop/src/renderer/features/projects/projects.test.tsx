@@ -2,11 +2,15 @@
 import type { Schemas } from '@nexgile/api-client';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import type { NxBridge } from '../../../preload/contract';
 import type { Bridge, EngineRequest } from '../../../shared/bridge';
 import { App } from '../../app/App';
+import type { StageView } from './stages';
 import type { Line, Project } from './words';
 
 type Loss = Schemas['LossView'];
+type Run = Schemas['LineRunView'];
+type Entry = Schemas['RunEntryView'];
 
 const project = (id: string, name: string, archived_at: string | null = null): Project => ({
   id,
@@ -34,7 +38,38 @@ const line = (id: string, project_id: string, name: string): Line => ({
   read_only_reason: null,
 });
 
+const stage = (more: Partial<StageView>): StageView => ({
+  stage: 'train',
+  number: 4,
+  title: 'Train',
+  state: 'not_started',
+  reported_state: 'not_started',
+  reason: 'Nothing has been trained yet.',
+  next_step: 'Start a training run.',
+  screen_path: '/training?project=p1&line=l1',
+  changed_at: null,
+  active_runs: [],
+  ...more,
+});
+
+const run = (more: Partial<Run>): Run => ({
+  id: 'r1',
+  stage: 'train',
+  summary: 'Trained Sample 7B',
+  trigger: { kind: 'user', name: 'Dana (made up)' },
+  outcome: 'succeeded',
+  job_id: 'j1',
+  result_path: '/registry?version=v1',
+  reason: null,
+  started_at: '2026-12-25T09:00:00Z',
+  ended_at: '2026-12-25T09:01:35Z',
+  ...more,
+});
+
 let projects: Project[];
+let stages: StageView[];
+let runs: Run[];
+let entries: Entry[];
 let lines: Line[];
 let loss: Loss;
 
@@ -50,6 +85,9 @@ function answer({ method, path, body }: EngineRequest): unknown {
   }
   if (parts[1] === 'lines') {
     const found = lines.find((one) => one.id === parts[2]);
+    if (parts[3] === 'pipeline') return { line_id: parts[2], reached: 'train', stages };
+    if (parts[5] === 'entries') return entries;
+    if (parts[3] === 'runs') return { items: runs, next_cursor: null };
     return parts[3] === 'loss' ? loss : found;
   }
   if (parts[2] === 'lines') {
@@ -97,6 +135,9 @@ beforeEach(() => {
   projects = [project('p1', 'Sample: Claims'), project('p2', 'Sample: Service')];
   lines = [line('l1', 'p1', 'Claims triage'), line('l2', 'p2', 'Answer letters')];
   loss = { blockers: [], deleted: [], kept: [] };
+  stages = [stage({})];
+  runs = [run({})];
+  entries = [];
 });
 
 afterEach(() => {
@@ -211,4 +252,138 @@ it('says what is lost and what stays, and asks for the name', async () => {
 it('says so when a line is not there any more', async () => {
   open('/projects/lines/gone');
   expect(await screen.findByText('It is not there.')).toBeTruthy();
+});
+
+const LINE = '/projects/lines/l1?project=p1';
+
+it('shows both runs of a stage, why a stage is out of date, and a part that is off', async () => {
+  const running = (run_id: string, name: string) => ({
+    run_id,
+    name,
+    job_id: null,
+    started_at: null,
+  });
+  stages = [
+    stage({
+      state: 'running',
+      reason: '2 runs are active.',
+      active_runs: [running('a', 'Sample 7B'), running('b', 'Sample 3B')],
+    }),
+    stage({
+      stage: 'evaluate',
+      number: 5,
+      title: 'Evaluate',
+      state: 'out_of_date',
+      reported_state: 'done',
+      reason: 'Train changed after this step was done.',
+      screen_path: '/evaluation?project=p1&line=l1',
+    }),
+    stage({
+      stage: 'monitor',
+      number: 8,
+      title: 'Monitor',
+      state: 'not_available',
+      reason: 'This part of the app is switched off.',
+      next_step: null,
+      screen_path: null,
+    }),
+  ];
+  open(`${LINE}&view=pipeline`);
+  const diagram = await screen.findByRole('list', { name: 'Pipeline' });
+  const [train, evaluate, monitor] = Array.from(diagram.children) as HTMLElement[];
+  if (!train || !evaluate || !monitor) throw new Error('A stage is missing.');
+  expect(train.getAttribute('aria-current')).toBe('step');
+  expect(within(train).getByText('Running')).toBeTruthy();
+  const active = within(train).getByRole('list', { name: 'Running now' });
+  expect(Array.from(active.children, (it) => it.textContent)).toEqual(['Sample 7B', 'Sample 3B']);
+  expect(within(evaluate).getByText('Out of date')).toBeTruthy();
+  expect(within(evaluate).getByText('Train changed after this step was done.')).toBeTruthy();
+  expect(within(evaluate).getByRole('link').getAttribute('href')).toBe(
+    '#/evaluation?project=p1&line=l1',
+  );
+  expect(within(monitor).getByText('Not available')).toBeTruthy();
+  expect(within(monitor).queryByRole('link')).toBeNull();
+  // The row of steps at the top says the same.
+  const steps = within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem');
+  expect(steps.map((it) => it.textContent)).toEqual([
+    '4. TrainRunning',
+    '5. EvaluateOut of date',
+    '8. MonitorNot available',
+  ]);
+});
+
+it('loads the stages again when a part reports a change', async () => {
+  let send: (topic: string) => void = () => undefined;
+  const subscribe: NxBridge['events']['subscribe'] = ({ topics }, onEvent) => {
+    if (topics?.includes('training')) send = (topic) => onEvent({ id: '1', topic, data: {} });
+    return () => undefined;
+  };
+  window.nx = { request, events: { subscribe } };
+  open(`${LINE}&view=pipeline`);
+  const diagram = await screen.findByRole('list', { name: 'Pipeline' });
+  stages = [stage({ state: 'done', reason: 'One version is trained.' })];
+  send('training.run_finished');
+  expect(await within(diagram).findByText('Done')).toBeTruthy();
+});
+
+it('names what started a run, and leads to its job and its result', async () => {
+  entries = [
+    {
+      id: 'e1',
+      summary: 'Started',
+      outcome: 'started',
+      reason: null,
+      at: '2026-12-25T09:00:00Z',
+      closed_from: null,
+      closed_from_is_known: false,
+    },
+    {
+      id: 'e2',
+      summary: 'The app was closed.',
+      outcome: 'interrupted',
+      reason: null,
+      at: '2026-12-25T09:01:00Z',
+      closed_from: '2026-12-25T09:00:30Z',
+      closed_from_is_known: false,
+    },
+  ];
+  open(`${LINE}&view=log`);
+  const log = await screen.findByRole('grid', { name: 'Run log' });
+  const row = (await within(log).findByText('Trained Sample 7B')).closest('[role=row]');
+  expect(row?.textContent).toContain('Person: Dana (made up)');
+  expect(row?.textContent).toContain('1 min 35 s');
+  expect(row?.textContent).toContain('Succeeded');
+  fireEvent.click(within(log).getByText('Trained Sample 7B'));
+  const panel = await screen.findByRole('dialog', { name: 'Trained Sample 7B' });
+  expect(within(panel).getByRole('link', { name: 'Open the result' }).getAttribute('href')).toBe(
+    '#/registry?version=v1',
+  );
+  expect(within(panel).getByRole('link', { name: 'Show the job' }).getAttribute('href')).toBe(
+    '#/projects/lines/l1?project=p1&view=log&job=j1',
+  );
+  const happened = await within(panel).findByRole('list', { name: 'What happened' });
+  const [, gap] = within(happened).getAllByRole('listitem');
+  expect(gap?.textContent).toMatch(/^From some time after .+ to .+The app was closed\.$/);
+});
+
+it('asks the engine for what the filters say, with whole days of this computer', async () => {
+  runs = [];
+  open(`${LINE}&view=log`);
+  expect(await screen.findByText('Nothing has run yet')).toBeTruthy();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Step' }), { target: { value: 'train' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Result' }), {
+    target: { value: 'failed' },
+  });
+  fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-24' } });
+  fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-12-24' } });
+  await waitFor(() => {
+    const last = request.mock.calls.map(([it]) => it.path).findLast((it) => it.includes('/runs?'));
+    const query = new URL(last ?? '', 'http://engine').searchParams;
+    expect(query.get('stage')).toBe('train');
+    expect(query.getAll('outcome')).toEqual(['failed']);
+    expect(query.get('since')).toBe(new Date(2026, 11, 24).toISOString());
+    expect(query.get('until')).toBe(new Date(2026, 11, 25).toISOString());
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Show everything' }));
+  expect(await screen.findByText('Nothing has run yet')).toBeTruthy();
 });

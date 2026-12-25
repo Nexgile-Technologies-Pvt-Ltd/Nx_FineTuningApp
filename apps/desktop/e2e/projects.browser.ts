@@ -206,3 +206,145 @@ test('a project is changed, archived, restored and deleted', async ({ page }) =>
   await expect(heading(page, 'All projects')).toBeVisible();
   await expect(page.getByRole('grid', { name: 'Projects' }).getByText(name)).toHaveCount(0);
 });
+
+const STAGES = [
+  ['connect', 'Connect', '/sources'],
+  ['curate', 'Curate', '/curation'],
+  ['build_dataset', 'Build dataset', '/datasets'],
+  ['train', 'Train', '/training'],
+  ['evaluate', 'Evaluate', '/evaluation'],
+  ['approve', 'Approve', '/registry'],
+  ['serve', 'Serve', '/serving'],
+  ['monitor', 'Monitor', '/monitoring'],
+] as const;
+
+/** What the engine says when the first stages are done. The other modules are played by this. */
+function pipelineOf(lineId: string, query: string, done: number) {
+  const stages = STAGES.map(([stage, title, path], at) => {
+    const state = at < done ? 'done' : at === done ? 'waiting' : 'not_started';
+    return {
+      stage,
+      number: at + 1,
+      title,
+      state,
+      reported_state: state,
+      reason: state === 'waiting' ? `Waits for you: ${title} (made up).` : `${title} (made up).`,
+      next_step: state === 'waiting' ? 'Open the step and start it.' : null,
+      screen_path: `${path}${query}`,
+      changed_at: at < done ? '2026-12-25T09:00:00Z' : null,
+      active_runs: [],
+    };
+  });
+  return { line_id: lineId, reached: STAGES[Math.min(done, 7)]?.[0], stages };
+}
+
+test('a line walks through all stages, and each one opens its own screen', async ({ page }) => {
+  await createProject(page, unique('Stages'));
+  await fillLine(page, 'Walks through');
+  await expect(heading(page, 'Walks through')).toBeVisible();
+  const id = page.url().match(/lines\/([^?]+)/)?.[1] ?? '';
+  const project = page.url().match(/project=([^&]+)/)?.[1] ?? '';
+  const query = `?project=${project}&line=${id}`;
+  let done = 0;
+  await page.route(`**/api/v1/projects/lines/${id}/pipeline`, (route) =>
+    route.fulfill({ json: pipelineOf(id, query, done) }),
+  );
+  await page.getByRole('tab', { name: 'Pipeline' }).click();
+  await page.reload();
+
+  const diagram = page.getByRole('list', { name: 'Pipeline' });
+  const steps = page.getByRole('list', { name: 'Steps' });
+  for (const [at, [, title]] of STAGES.entries()) {
+    done = at;
+    // A real change of the line. The event of the engine makes the open screen load again.
+    const changed = await page.request.put(`/api/v1/projects/lines/${id}`, {
+      data: {
+        name: 'Walks through',
+        task_description: `Sample: step ${at + 1}`,
+        owner_name: 'Dana (made up)',
+      },
+    });
+    expect(changed.ok()).toBe(true);
+    await expect(diagram.getByText(`Waits for you: ${title} (made up).`)).toBeVisible();
+    await expect(steps.getByRole('listitem').nth(at)).toHaveText(`${at + 1}. ${title}Waiting`);
+    await expect(steps.getByText('Done')).toHaveCount(at);
+  }
+  await expectAccessible(page);
+
+  for (const [at, [, title, path]] of STAGES.entries()) {
+    await diagram.getByRole('link', { name: `${at + 1}. ${title}` }).click();
+    await expect(page).toHaveURL(new RegExp(`#${path}\\?project=${project}&line=${id}$`));
+    await page.goBack();
+  }
+});
+
+test('the run log names triggers, filters and opens a run on the narrowest window', async ({
+  page,
+}) => {
+  await createProject(page, unique('Log'));
+  await fillLine(page, 'Has run');
+  await expect(heading(page, 'Has run')).toBeVisible();
+  await page.getByRole('tab', { name: 'Run log' }).click();
+  await expect(page.getByRole('heading', { name: 'Nothing has run yet' })).toBeVisible();
+  await expectAccessible(page);
+
+  const run = (number: number, outcome: string, kind: string, name: string) => ({
+    id: `01a00000-0000-7000-8000-00000000000${number}`,
+    stage: 'train',
+    summary: `Sample run ${number}`,
+    trigger: { kind, name },
+    outcome,
+    job_id: null,
+    result_path: '/datasets',
+    reason: null,
+    started_at: '2026-12-25T09:00:00Z',
+    ended_at: '2026-12-25T09:01:35Z',
+  });
+  const runs = [
+    run(4, 'succeeded', 'api', 'Key “Nightly” (made up)'),
+    run(3, 'failed', 'document_change', 'handbook.pdf (made up)'),
+    run(2, 'succeeded', 'schedule', 'Every night (made up)'),
+    run(1, 'cancelled', 'user', 'Dana (made up)'),
+  ];
+  await page.route('**/api/v1/projects/lines/*/runs?*', (route) => {
+    const wanted = new URL(route.request().url()).searchParams.get('outcome');
+    const items = runs.filter((one) => !wanted || one.outcome === wanted);
+    return route.fulfill({ json: { items, next_cursor: null } });
+  });
+  await page.route('**/api/v1/projects/lines/*/runs/*/entries', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: 'e1',
+          summary: 'The app was closed.',
+          outcome: 'interrupted',
+          reason: null,
+          at: '2026-12-25T09:01:00Z',
+          closed_from: '2026-12-25T09:00:30Z',
+          closed_from_is_known: true,
+        },
+      ],
+    }),
+  );
+  await page.reload();
+  const log = page.getByRole('grid', { name: 'Run log' });
+  for (const trigger of [
+    'API: Key “Nightly” (made up)',
+    'Changed document: handbook.pdf (made up)',
+    'Schedule: Every night (made up)',
+    'Person: Dana (made up)',
+  ]) {
+    await expect(log.getByText(trigger)).toBeVisible();
+  }
+  await page.getByRole('combobox', { name: 'Result' }).selectOption('failed');
+  await expect(log.getByText(/^Sample run/)).toHaveText(['Sample run 3']);
+  await expectAccessible(page);
+
+  await page.setViewportSize({ width: 400, height: 800 });
+  await log.getByText('Sample run 3').click();
+  const panel = page.getByRole('dialog', { name: 'Sample run 3' });
+  await expect(panel).toContainText('The app was closed.');
+  await expectAccessible(page);
+  await panel.getByRole('link', { name: 'Open the result' }).click();
+  await expect(page).toHaveURL(/#\/datasets$/);
+});

@@ -244,6 +244,17 @@ html {
   border-block-end: var(--nx-line-width) solid var(--nx-line);
 }
 
+.app-jobs-wanted {
+  margin-block: 0 var(--nx-4);
+  padding: var(--nx-3) var(--nx-3) 0;
+  border: 2px solid var(--nx-accent);
+  border-radius: var(--nx-radius);
+}
+
+.app-jobs-wanted > li {
+  border: 0;
+}
+
 .app-job-head {
   display: flex;
   flex-wrap: wrap;
