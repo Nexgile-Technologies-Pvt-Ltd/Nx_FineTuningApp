@@ -33,7 +33,7 @@ from nx_engine.modules.sources.parsers import (
 )
 from nx_engine.modules.sources.ports import ARTIFACT_TEXT, USE_READING, Ports
 from nx_engine.modules.sources.reading import to_json
-from nx_engine.modules.sources.sync import Progress, keep_file
+from nx_engine.modules.sources.sync import Progress, keep_file, next_version
 
 DEFAULT_CONFIDENCE_LIMIT = 0.8
 """(proposed)"""
@@ -215,7 +215,7 @@ def new_text_version(
     session: Session, row: DocumentRow, old: VersionRow, ports: Ports
 ) -> VersionRow:
     """Another version of the same file, for another text."""
-    row.version += 1
+    row.version = next_version(session, row)
     version = VersionRow(
         document_id=row.id,
         version=row.version,

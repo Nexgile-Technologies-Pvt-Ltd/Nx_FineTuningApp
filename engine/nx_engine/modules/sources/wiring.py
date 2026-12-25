@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,9 +17,34 @@ from nx_engine.modules.sources.parsers import Parser
 from nx_engine.modules.sources.parsing import ParserByType
 from nx_engine.modules.sources.parsing.docling import DoclingParser
 from nx_engine.modules.sources.parsing.packs import find_reader
-from nx_engine.modules.sources.ports import ARTIFACT_PAGE_IMAGE, JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.ports import (
+    ARTIFACT_PAGE_IMAGE,
+    JOB_PREVIEW,
+    JOB_READ,
+    JOB_SYNC,
+    Ports,
+)
+from nx_engine.modules.sources.schedule import Ticker
 from nx_engine.modules.sources.service import SourcesService
 from nx_engine.modules.sources.work import Report, ShouldStop, Task, Works
+
+
+class _Jobs:
+    """The jobs of the core, as this module needs them."""
+
+    submit = staticmethod(jobs.submit)
+
+    @staticmethod
+    def is_active(job_id: str) -> bool:
+        try:
+            return jobs.get(job_id).state in jobs.ACTIVE
+        except jobs.JobNotFoundError:
+            return False
+
+    @staticmethod
+    def cancel(job_id: str) -> None:
+        with suppress(jobs.JobNotFoundError, jobs.JobStateError):
+            jobs.cancel(job_id)
 
 
 @dataclass(frozen=True)
@@ -27,6 +53,7 @@ class _Open:
     parser: Parser
     reader: DoclingParser
     works: Works
+    ticker: Ticker
     tasks: Mapping[str, Task]
 
 
@@ -42,7 +69,7 @@ def connect() -> SourcesService:
         artifacts=artifacts,
         events=events,
         security=registry.get(Security),
-        jobs=jobs,
+        jobs=_Jobs(),
         now=utc_now,
     )
     service = SourcesService(ports)
@@ -63,15 +90,27 @@ def connect() -> SourcesService:
         extractor.run(payload["project_id"], payload.get("source_id"))
         return dict(extractor.counts)
 
-    tasks = {JOB_SYNC: sync, JOB_READ: read}
-    _open = _Open(service, parser, reader, Works(), tasks)
+    def preview(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
+        done = service.run_preview(payload, progress=report, should_stop=stop)
+        if done is not None and done.error is not None:
+            raise jobs.JobFailedError(done.error, next_step=done.error_next_step or "Try again.")
+        return {"found": done.found if done is not None else 0}
+
+    tasks = {JOB_SYNC: sync, JOB_READ: read, JOB_PREVIEW: preview}
+    _open = _Open(service, parser, reader, Works(), Ticker(service.start_due_syncs), tasks)
     return service
+
+
+def start_schedule() -> None:
+    """From now on, the syncs of the open workspace start by themselves."""
+    _here().ticker.start()
 
 
 def disconnect() -> None:
     """Ends all work and the program that reads files. The next start goes on with the rest."""
     global _open
     if _open is not None:
+        _open.ticker.close()
         _open.works.close()
         _open.reader.close()
         _open = None

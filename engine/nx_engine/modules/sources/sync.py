@@ -4,7 +4,8 @@ The order keeps the data right when anything stops halfway:
 
 1. List every file. Nothing is changed while the list is incomplete.
 2. Read new and changed files, one after the other, each saved on its own.
-3. Only then decide which files were moved and which are gone.
+3. Only then decide which files were moved and which are gone. When too many are gone
+   at once, ask first, because the source may be broken.
 
 A sync that is stopped or fails never marks a file as deleted. The next one
 continues, because the files that were already saved are unchanged by then.
@@ -15,14 +16,14 @@ from __future__ import annotations
 import errno
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Any, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import THE_APP, Actor, AuditCategory, AuditResult
@@ -57,6 +58,7 @@ from nx_engine.modules.sources.models import (
 from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, USE_VERSION, Ports
 from nx_engine.modules.sources.problems import Problem, ProblemCode
 from nx_engine.modules.sources.rules import Rules
+from nx_engine.modules.sources.vanished import ManyMissingError, looks_broken
 
 #: These are never documents, so they appear in the report but not in the list.
 _NOT_DOCUMENTS = frozenset(
@@ -77,6 +79,8 @@ class SyncState(StrEnum):
     FINISHED = "finished"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    WAITING = "waiting"
+    """It stopped with a question, because too many files are missing. None was marked."""
 
 
 class EntryKind(StrEnum):
@@ -117,6 +121,15 @@ class _Known:
     size: int
     is_archive: bool
 
+    @property
+    def is_present(self) -> bool:
+        return self.digest is not None and self.state not in (_DELETED, _EXCLUDED)
+
+    @property
+    def is_put_aside(self) -> bool:
+        """A person excluded it, so a sync leaves it alone, whatever becomes of the file."""
+        return self.state == _EXCLUDED and self.state_code != ProblemCode.OUTSIDE_RULES
+
 
 class Syncer:
     """Runs one sync. Make a new one for each run."""
@@ -131,6 +144,7 @@ class Syncer:
         progress: Callable[[Progress], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
         actor: Actor = THE_APP,
+        accept_gone: int = 0,
     ) -> None:
         self._ports = ports
         self._source = source
@@ -139,6 +153,7 @@ class Syncer:
         self._progress = progress or (lambda _: None)
         self._should_stop = should_stop or (lambda: False)
         self._actor = actor
+        self._accept_gone = accept_gone
         self._rules = Rules.from_dict(source.rules)
         self._sync_id = new_id()
         self._counts: Counter[str] = Counter()
@@ -153,6 +168,8 @@ class Syncer:
             finished = self._sync()
         except ConnectionProblemError as error:
             self._finish(SyncState.FAILED, error.detail, error.next_step)
+        except ManyMissingError as error:
+            self._finish(SyncState.WAITING, error.detail, error.next_step, error.question)
         except OSError as error:
             if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                 self._finish(SyncState.FAILED, *_UNEXPECTED)
@@ -190,9 +207,12 @@ class Syncer:
                 continue
             if not self._rules.wants(entry.path):
                 self._counts["left_out"] += 1
-                excluded = by_item.get(entry.id)
-                if excluded is not None:
-                    unseen.pop(excluded.id, None)
+                outside = by_item.get(entry.id)
+                if outside is not None:
+                    unseen.pop(outside.id, None)
+                    # What the user chose to keep has not moved, and stays as it is.
+                    if outside.digest is None or outside.path != entry.path:
+                        self._leave_out(outside)
                 continue
             self._counts["found"] += 1
             key = match_key(entry.path)
@@ -203,7 +223,9 @@ class Syncer:
             match = by_item.get(entry.id) or by_key.get(key)
             if match is not None:
                 unseen.pop(match.id, None)
-            if match is not None and self._is_unchanged(entry, match):
+            if match is not None and match.is_put_aside:
+                self._note_put_aside(entry, key, match)
+            elif match is not None and self._is_unchanged(entry, match):
                 self._note_unchanged(entry, key, match)
             elif entry.problem is not None:
                 self._save_problem(entry, key, match, entry.problem)
@@ -211,7 +233,10 @@ class Syncer:
                 pending.append((entry, key, match))
             self._show(Progress(self._counts["found"], None))
 
-        gone = unseen if scan.full else {}
+        gone = unseen if scan.full else _named(by_item, removed)
+        present = sum(entry.is_present for entry in known)
+        new_sizes = Counter(item.size for item, _, match in pending if match is None)
+        self._ask_when_many_are(missing_for_sure(gone.values(), new_sizes), present)
         movable = _by_digest([*unseen.values()] if scan.full else [])
         for done, (item, key, match) in enumerate(pending):
             self._show(Progress(done, len(pending)))
@@ -222,9 +247,8 @@ class Syncer:
                 gone.pop(moved, None)
         self._show(Progress(len(pending), len(pending)))
 
-        if not scan.full:
-            gone = {by_item[id_].id: by_item[id_] for id_ in removed if id_ in by_item}
-        self._mark_deleted([entry for entry in gone.values() if entry.state != _DELETED])
+        self._ask_when_many_are([entry for entry in gone.values() if entry.is_present], present)
+        self._mark_deleted(gone.values())
         with self._ports.session() as session:
             session.execute(
                 update(DocumentRow)
@@ -232,12 +256,20 @@ class Syncer:
                 .values(last_seen_at=self._ports.now())
             )
             session.execute(
-                update(SourceRow).where(SourceRow.id == self._source.id).values(marker=scan.marker)
+                update(SourceRow)
+                .where(SourceRow.id == self._source.id)
+                .values(marker=scan.marker, question=None)
             )
         return True
 
+    def _ask_when_many_are(self, missing: Sequence[_Known], present: int) -> None:
+        if looks_broken(len(missing), present) and len(missing) > self._accept_gone:
+            raise ManyMissingError(
+                self._source.name, [entry.path for entry in missing], present, self._sync_id
+            )
+
     def _is_unchanged(self, item: SourceItem, known: _Known) -> bool:
-        if known.state == _DELETED:
+        if known.state == _DELETED or (known.state == _EXCLUDED and known.digest is None):
             return False
         if item.problem is not None and known.digest is None:
             return known.state_code == item.problem.code
@@ -248,7 +280,9 @@ class Syncer:
         return known.state_code not in problems.RETRY_CODES
 
     def _note_unchanged(self, item: SourceItem, key: str, known: _Known) -> None:
-        if known.digest is None and known.state_code is not None:
+        if known.state == _EXCLUDED:
+            self._let_in(known)
+        elif known.digest is None and known.state_code is not None:
             self._skipped[known.state_code] += 1
         else:
             self._counts["unchanged"] += 1
@@ -257,6 +291,27 @@ class Syncer:
             with self._ports.session() as session:
                 row = session.get_one(DocumentRow, known.id)
                 self._move(session, row, item, key)
+
+    def _note_put_aside(self, item: SourceItem, key: str, known: _Known) -> None:
+        self._counts["put_aside"] += 1
+        if item.path != known.path:
+            with self._ports.session() as session:
+                self._move(session, session.get_one(DocumentRow, known.id), item, key)
+
+    def _leave_out(self, known: _Known) -> None:
+        """A document was moved to a place that the rules leave out."""
+        with self._ports.session() as session:
+            for row in with_members(session, session.get_one(DocumentRow, known.id)):
+                if leave_out(row, self._ports.now()):
+                    self._announce(row, ChangeKind.EXCLUDED, row.version)
+
+    def _let_in(self, known: _Known) -> None:
+        """The rules let a document in again, and its file has not changed meanwhile."""
+        with self._ports.session() as session:
+            row = session.get_one(DocumentRow, known.id)
+            self._settle(session, row)
+            self._report(session, EntryKind.RESTORED, row, message=_IN_AGAIN)
+            self._announce(row, ChangeKind.INCLUDED, row.version)
 
     # One file
 
@@ -274,6 +329,9 @@ class Syncer:
                     self._save_problem(content.item, key, known, content.detected.problem)
                     return None
                 origin = known or _take_moved(movable, content)
+                if origin is not None and origin.is_put_aside:
+                    self._note_put_aside(content.item, key, origin)
+                    return origin.id
                 if content.detected.is_archive:
                     self._save_archive(content, key, origin)
                 else:
@@ -297,12 +355,16 @@ class Syncer:
         now = self._ports.now()
         item = content.item
         row = session.get(DocumentRow, known.id) if known is not None else None
+        change = None
+        message = None
         if row is None:
             row = self._new_row(item, key, archive_id, now)
             session.add(row)
             kind = EntryKind.ADDED
         elif row.state == _DELETED:
             kind = EntryKind.RESTORED
+        elif row.state == _EXCLUDED:
+            kind, change, message = EntryKind.RESTORED, ChangeKind.INCLUDED, _IN_AGAIN
         elif row.digest is None:
             # It was skipped before, so its content is new to us.
             kind = EntryKind.ADDED
@@ -323,23 +385,46 @@ class Syncer:
                 self._counts["unchanged"] += 1
             return row
         if not same_content:
-            row.version += 1
-            row.digest = content.digest
-            row.page_count = row.confidence = None
-            row.corrected = False
-            if not row.is_archive:
-                version = _version_row(row, now)
-                session.add(version)
-                keep_file(self._ports, version)
-        self._set_state(row, DocumentState.STORED, None, now)
+            earlier = _earlier_version(session, row, content.digest)
+            if earlier is not None:
+                message = f"The file is the same as in version {earlier.version} again."
+            self._use_version(session, row, content.digest, earlier)
+        self._settle(session, row)
         if not row.is_archive:
-            self._report(session, kind, row)
-            self._announce(row, _CHANGE_OF[kind], previous)
+            self._report(session, kind, row, message=message)
+            self._announce(row, change or _CHANGE_OF[kind], previous)
         return row
+
+    def _use_version(
+        self, session: Session, row: DocumentRow, digest: str, earlier: VersionRow | None
+    ) -> None:
+        row.digest = digest
+        if earlier is not None:
+            row.version = earlier.version
+            row.page_count = earlier.page_count
+            row.confidence = earlier.confidence
+            row.corrected = earlier.corrected
+            return
+        row.version = next_version(session, row)
+        row.page_count = row.confidence = None
+        row.corrected = False
+        if not row.is_archive:
+            version = _version_row(row, self._ports.now())
+            session.add(version)
+            keep_file(self._ports, version)
+
+    def _settle(self, session: Session, row: DocumentRow) -> None:
+        """A version that was ready once is ready again. Any other still has to be read."""
+        version = session.get(VersionRow, (row.id, row.version))
+        was_ready = version is not None and version.ready_at is not None
+        state = DocumentState.READY if was_ready else DocumentState.STORED
+        self._set_state(row, state, None, self._ports.now())
 
     def _save_archive(self, content: Content, key: str, known: _Known | None) -> None:
         with self._ports.session() as session:
             row = self._save(session, content, key, known)
+            # Set again at the end, so that a sync that stops in between starts here again.
+            row.source_version = None
             archive_id, archive_path, item_id = row.id, row.path, row.item_id
         members = self._load_known(archive_id=archive_id)
         by_key = {entry.path_key: entry for entry in members}
@@ -364,7 +449,13 @@ class Syncer:
             match = by_key.get(member_key)
             if match is not None:
                 unseen.pop(match.id, None)
+            if not self._rules.wants_inside(path):
+                self._counts["left_out"] += 1
+                continue
             self._counts["in_archives"] += 1
+            if match is not None and match.is_put_aside:
+                self._counts["put_aside"] += 1
+                continue
             if member.problem is not None or member.file is None:
                 problem = member.problem or problems.damaged()
                 self._save_problem(item, member_key, match, problem, archive_id)
@@ -378,10 +469,15 @@ class Syncer:
                     match = _take_moved(movable, copy)
                     if match is not None:
                         unseen.pop(match.id, None)
+                        if match.is_put_aside:
+                            self._note_put_aside(copy.item, member_key, match)
+                            continue
                 self._ports.artifacts.put(copy.file, ARTIFACT_DOCUMENT)
                 with self._ports.session() as session:
                     self._save(session, copy, member_key, match, archive_id)
-        self._mark_deleted([entry for entry in unseen.values() if entry.state != _DELETED])
+        self._mark_deleted(unseen.values())
+        with self._ports.session() as session:
+            session.get_one(DocumentRow, archive_id).source_version = content.item.version
 
     def _save_problem(
         self,
@@ -401,7 +497,7 @@ class Syncer:
             if row is not None:
                 if row.path != item.path:
                     self._move(session, row, item, key)
-                if row.digest is None or row.state == _DELETED:
+                if row.digest is None or row.state in (_DELETED, _EXCLUDED):
                     self._describe(row, item)
                     self._set_state(row, DocumentState.SKIPPED, problem, now)
                 elif not problem.retry:
@@ -417,7 +513,7 @@ class Syncer:
 
     def _mark_deleted(self, entries: Iterable[_Known]) -> None:
         now = self._ports.now()
-        waiting = [entry.id for entry in entries]
+        waiting = [e.id for e in entries if e.state != _DELETED and not e.is_put_aside]
         while waiting:
             row_id = waiting.pop()
             with self._ports.session() as session:
@@ -560,7 +656,11 @@ class Syncer:
             self._audit(session, "sources.sync_started", AuditResult.STARTED)
 
     def _finish(
-        self, state: SyncState, error: str | None = None, next_step: str | None = None
+        self,
+        state: SyncState,
+        error: str | None = None,
+        next_step: str | None = None,
+        question: Mapping[str, Any] | None = None,
     ) -> None:
         counts: dict[str, object] = dict(self._counts)
         counts["skipped"] = self._skipped.total()
@@ -572,6 +672,9 @@ class Syncer:
             row.counts = counts
             row.error = error
             row.error_next_step = next_step
+            if question is not None:
+                source = session.get_one(SourceRow, self._source.id)
+                source.question = {**question, "asked_at": row.finished_at.isoformat()}
             self._audit(session, "sources.sync_finished", _AUDIT_RESULT[state])
         for change in self._changes:
             self._ports.events.publish(TOPIC_DOCUMENT_CHANGED, change.as_dict())
@@ -607,11 +710,18 @@ class Syncer:
         self._skipped[problem.code.value] += 1
 
     def _report(
-        self, session: Session, kind: EntryKind, row: DocumentRow, previous: str | None = None
+        self,
+        session: Session,
+        kind: EntryKind,
+        row: DocumentRow,
+        previous: str | None = None,
+        *,
+        message: str | None = None,
     ) -> None:
         self._counts[kind.value] += 1
         entry = self._entry(kind, row.path, row)
         entry.previous_path = previous
+        entry.message = message
         session.add(entry)
 
     def _entry(self, kind: EntryKind, path: str, row: DocumentRow | None) -> SyncEntryRow:
@@ -639,6 +749,8 @@ class Syncer:
 
 
 _DELETED = DocumentState.DELETED.value
+_EXCLUDED = DocumentState.EXCLUDED.value
+_IN_AGAIN = "The rules let it in again."
 _GONE_AT_SOURCE = Problem(
     ProblemCode.GONE,
     "The file is no longer at the source.",
@@ -652,12 +764,75 @@ _AUDIT_RESULT = {
     SyncState.FINISHED: AuditResult.SUCCEEDED,
     SyncState.FAILED: AuditResult.FAILED,
     SyncState.CANCELLED: AuditResult.CANCELLED,
+    SyncState.WAITING: AuditResult.CANCELLED,
 }
 _CHANGE_OF = {
     EntryKind.ADDED: ChangeKind.ADDED,
     EntryKind.CHANGED: ChangeKind.CHANGED,
     EntryKind.RESTORED: ChangeKind.RESTORED,
 }
+
+
+def with_members(session: Session, row: DocumentRow) -> list[DocumentRow]:
+    """The document, and what is in it when it is an archive."""
+    members = select(DocumentRow).where(DocumentRow.archive_id == row.id)
+    return [row, *(session.scalars(members) if row.is_archive else ())]
+
+
+def leave_out(row: DocumentRow, now: datetime) -> bool:
+    """Excludes a document because of the rules. ``False`` when nobody else has to know."""
+    if row.state in (_DELETED, _EXCLUDED):
+        return False
+    problem = problems.outside_rules()
+    row.state = DocumentState.EXCLUDED
+    row.state_code = problem.code
+    row.state_reason = problem.message
+    row.state_next_step = problem.next_step
+    row.changed_at = now
+    return has_content(row.digest, row.is_archive)
+
+
+def has_content(digest: str | None, is_archive: bool) -> bool:
+    """Whether others can have used this document. An archive is not one by itself."""
+    return digest is not None and not is_archive
+
+
+def next_version(session: Session, row: DocumentRow) -> int:
+    """After a file has changed back, the current version is not the highest one."""
+    highest = select(func.max(VersionRow.version)).where(VersionRow.document_id == row.id)
+    return max(row.version, session.scalar(highest) or 0) + 1
+
+
+def _earlier_version(session: Session, row: DocumentRow, digest: str) -> VersionRow | None:
+    found = (
+        select(VersionRow)
+        .where(VersionRow.document_id == row.id, VersionRow.digest == digest)
+        .order_by(VersionRow.version.desc())
+    )
+    return session.scalars(found).first()
+
+
+def _named(by_item: Mapping[str, _Known], ids: Iterable[str]) -> dict[str, _Known]:
+    return {by_item[id_].id: by_item[id_] for id_ in ids if id_ in by_item}
+
+
+def missing_for_sure(gone: Iterable[_Known], new_sizes: Counter[int | None]) -> list[_Known]:
+    """The missing files that cannot be among the new ones, which are not read yet.
+
+    When a folder gets another name, every file in it is missing and as many of the same
+    sizes are new. Those were moved, and reading them shows it.
+    """
+    left = new_sizes.copy()
+    missing = []
+    for entry in gone:
+        if not entry.is_present:
+            continue
+        size = entry.size if left[entry.size] else None
+        if left[size]:
+            left[size] -= 1
+        else:
+            missing.append(entry)
+    return missing
 
 
 def keep_file(ports: Ports, version: VersionRow) -> None:

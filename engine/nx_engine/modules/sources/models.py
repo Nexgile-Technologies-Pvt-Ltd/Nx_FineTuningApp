@@ -35,6 +35,8 @@ class SourceRow(Base):
     """The languages for OCR, the limit for low confidence, and similar choices."""
     schedule: Mapped[dict[str, Any]] = mapped_column(default=dict)
     next_sync_at: Mapped[datetime | None]
+    sync_job_id: Mapped[str | None]
+    """The last sync that was asked for. The schedule waits until it has ended."""
     question: Mapped[dict[str, Any] | None]
     """Something only the user can decide, for example whether half of the files are
     really gone. The next syncs wait for the answer."""
@@ -151,6 +153,28 @@ class UploadRow(Base):
     size_bytes: Mapped[int]
     modified_at: Mapped[datetime | None]
     uploaded_at: Mapped[datetime]
+
+
+class PreviewRow(Base):
+    """The last look at a source: what a sync would bring in (SRC-4)."""
+
+    __tablename__ = "sources_preview"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    source_id: Mapped[str] = mapped_column(index=True)
+    job_id: Mapped[str | None]
+    state: Mapped[str]
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+    found: Mapped[int]
+    listing_digest: Mapped[str | None]
+    """Path, size and problem of each file, as one file in the store."""
+    sample: Mapped[dict[str, Any]]
+    """The paths of the PDF files that were opened, and whether each is a scan."""
+    reasons: Mapped[dict[str, Any]]
+    """The words for each code in the list."""
+    error: Mapped[str | None]
+    error_next_step: Mapped[str | None]
 
 
 class SyncRow(Base):

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import Annotated, Any, cast
+from collections.abc import AsyncIterator, Mapping
+from typing import Annotated, Any, Literal, cast
 
 import anyio.from_thread
 import anyio.to_thread
@@ -23,10 +23,13 @@ from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.connect import KINDS
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
-from nx_engine.modules.sources.models import SourceRow, SyncEntryRow, SyncRow
+from nx_engine.modules.sources.models import PreviewRow, SourceRow, SyncEntryRow, SyncRow
 from nx_engine.modules.sources.multipart import read_files
+from nx_engine.modules.sources.preview import Scope, type_label
+from nx_engine.modules.sources.previews import PreviewState
 from nx_engine.modules.sources.rules import Rules
-from nx_engine.modules.sources.service import SourcesService
+from nx_engine.modules.sources.schedule import Every, Schedule
+from nx_engine.modules.sources.service import KnownFiles, SourcesService
 
 router = APIRouter()
 
@@ -68,6 +71,27 @@ class SyncReport(ContractModel):
     error_next_step: str | None
 
 
+class ScheduleModel(ContractModel):
+    """When a source is synced by itself, by the clock of this computer."""
+
+    every: Every = Every.NEVER
+    at: str = "02:00"
+    """Hours and minutes, for a day and a week."""
+    weekday: int = Field(default=0, ge=0, le=6)
+    """For a week. 0 is Monday."""
+
+
+class ManyMissing(ContractModel):
+    """So many files are missing at the source that only the user can say what happened."""
+
+    kind: Literal["vanished"]
+    gone: int
+    known: int
+    examples: list[str]
+    sync_id: Id
+    asked_at: UtcDatetime
+
+
 class SourceInfo(ContractModel):
     id: Id
     project_id: Id
@@ -77,6 +101,10 @@ class SourceInfo(ContractModel):
     settings: dict[str, Any]
     rules: RulesModel
     reading: ReadingModel
+    schedule: ScheduleModel
+    next_sync_at: UtcDatetime | None
+    question: ManyMissing | None
+    """The source waits for this answer. Until then, no document is marked as deleted."""
     created_at: UtcDatetime
     updated_at: UtcDatetime
     documents_by_state: dict[str, int]
@@ -115,6 +143,9 @@ class SourceChange(ContractModel):
     settings: dict[str, Any] | None = None
     rules: RulesModel | None = None
     reading: ReadingModel | None = None
+    schedule: ScheduleModel | None = None
+    known_files: KnownFiles | None = None
+    """What happens to documents that new rules leave out. Asked for when there are any."""
     secrets: dict[str, SecretStr] = Field(default_factory=dict)
     session_only: bool = False
 
@@ -130,6 +161,62 @@ class SyncEntry(ContractModel):
     code: str | None
     message: str | None
     next_step: str | None
+
+
+class PreviewCount(ContractModel):
+    """What the rules of a source let in, as far as its list of files tells."""
+
+    files: int
+    """As many as the first sync reports as found."""
+    size_bytes: int
+    files_without_size: int
+    left_out: int
+    left_out_examples: list[str]
+    types: list[TypeCount]
+    skipped: list[SkippedCount]
+    archives: int
+    """What is in them is counted by the first sync."""
+    pdfs_opened: int
+    scans: int | None
+    """An estimate, from the PDF files that were opened. Null when there was none to open."""
+
+
+class TypeCount(ContractModel):
+    media_type: str
+    label: str
+    files: int
+    size_bytes: int
+
+
+class SkippedCount(ContractModel):
+    """Files that a sync cannot read, and why."""
+
+    code: str
+    message: str
+    next_step: str
+    files: int
+
+
+class PreviewInfo(ContractModel):
+    """The last look at a source. Nothing of it is a document yet."""
+
+    id: Id
+    source_id: Id
+    job_id: str | None
+    state: PreviewState
+    started_at: UtcDatetime
+    finished_at: UtcDatetime | None
+    found: int
+    """All files at the source, before any rule."""
+    count: PreviewCount | None
+    """With the rules of the source. Null until the look is finished."""
+    error: str | None
+    error_next_step: str | None
+
+
+class NewSync(ContractModel):
+    accept_gone: int = Field(default=0, ge=0)
+    """The answer to the question about missing files: so many were really deleted."""
 
 
 class JobStarted(ContractModel):
@@ -219,6 +306,8 @@ def change_connection(source_id: Id, body: SourceChange) -> SourceInfo:
         settings=body.settings,
         rules=_rules(body.rules) if body.rules is not None else None,
         reading=ReadingChoice.of(body.reading.languages) if body.reading is not None else None,
+        schedule=Schedule(**body.schedule.model_dump()) if body.schedule is not None else None,
+        known_files=body.known_files,
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
     )
@@ -238,10 +327,40 @@ def check_connection(source_id: Id) -> ConnectionWorks:
     return ConnectionWorks()
 
 
+@router.post(
+    "/connections/{source_id}/preview",
+    status_code=202,
+    openapi_extra={"x-audit": "Lists files and stores no document. The job log shows it."},
+)
+def start_preview(source_id: Id) -> PreviewInfo:
+    """Look at what a sync would bring in, in the background. Nothing is brought in."""
+    return _preview(_service(), _service().start_preview(source_id))
+
+
+@router.get("/connections/{source_id}/preview")
+def get_preview(source_id: Id) -> PreviewInfo | None:
+    """The last look at a source, or nothing when there was none."""
+    service = _service()
+    row = service.get_preview(source_id)
+    return _preview(service, row) if row is not None else None
+
+
+@router.post(
+    "/connections/{source_id}/preview/count",
+    openapi_extra={"x-audit": "Changes nothing. It counts files with rules that are not saved."},
+)
+def count_scope(source_id: Id, body: RulesModel) -> PreviewCount:
+    """What other rules would let in, before they are saved."""
+    service = _service()
+    row = service.get_preview(source_id)
+    return _count(service.count_scope(source_id, _rules(body)), row.reasons if row else {})
+
+
 @router.post("/connections/{source_id}/syncs", status_code=202)
-def start_sync(source_id: Id) -> JobStarted:
+def start_sync(source_id: Id, body: NewSync | None = None) -> JobStarted:
     """Bring the documents of a source up to date, in the background."""
-    return JobStarted(job_id=_service().start_sync(source_id))
+    accept_gone = body.accept_gone if body is not None else 0
+    return JobStarted(job_id=_service().start_sync(source_id, accept_gone=accept_gone))
 
 
 @router.get("/connections/{source_id}/syncs")
@@ -448,10 +567,55 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         settings=row.settings,
         rules=RulesModel(**row.rules),
         reading=ReadingModel(**ReadingChoice.from_dict(row.reading.get("settings", {})).as_dict()),
+        schedule=ScheduleModel(**Schedule.from_dict(row.schedule).as_dict()),
+        next_sync_at=row.next_sync_at,
+        question=ManyMissing(**row.question) if row.question else None,
         created_at=row.created_at,
         updated_at=row.updated_at,
         documents_by_state=service.count_by_state(row.project_id, row.id),
         last_sync=_sync(syncs[0]) if syncs else None,
+    )
+
+
+def _preview(service: SourcesService, row: PreviewRow) -> PreviewInfo:
+    is_finished = row.state == PreviewState.FINISHED
+    return PreviewInfo(
+        id=row.id,
+        source_id=row.source_id,
+        job_id=row.job_id,
+        state=PreviewState(row.state),
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+        found=row.found,
+        count=_count(service.count_scope(row.source_id), row.reasons) if is_finished else None,
+        error=row.error,
+        error_next_step=row.error_next_step,
+    )
+
+
+def _count(scope: Scope, reasons: Mapping[str, Mapping[str, str]]) -> PreviewCount:
+    return PreviewCount(
+        files=scope.files,
+        size_bytes=scope.size_bytes,
+        files_without_size=scope.without_size,
+        left_out=scope.left_out,
+        left_out_examples=scope.left_out_examples,
+        types=[
+            TypeCount(
+                media_type=found.media_type,
+                label=type_label(found.media_type),
+                files=found.files,
+                size_bytes=found.size_bytes,
+            )
+            for found in sorted(scope.types.values(), key=lambda found: -found.files)
+        ],
+        skipped=[
+            SkippedCount(files=files, **reasons[code])
+            for code, files in scope.skipped.most_common()
+        ],
+        archives=scope.archives,
+        pdfs_opened=scope.sampled,
+        scans=scope.scans,
     )
 
 

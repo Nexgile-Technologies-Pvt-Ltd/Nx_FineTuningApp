@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any
 
@@ -45,6 +45,13 @@ class Rules:
         if self.media_types and guess_from_name(path) not in self.media_types:
             return False
         return not self.include or any(_compile(p).fullmatch(key) for p in self.include)
+
+    def wants_inside(self, path: str) -> bool:
+        """For a file in an archive that is wanted itself.
+
+        The include rules chose the archive, so they do not have to name its files too.
+        """
+        return replace(self, include=()).wants(path)
 
     def as_dict(self) -> dict[str, Any]:
         return {

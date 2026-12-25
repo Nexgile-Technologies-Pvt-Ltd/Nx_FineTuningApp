@@ -33,15 +33,24 @@ _OFFICE = {
 
 def pdf(pages: Sequence[str] = ("Made-up text.",), *, password: str | None = None) -> bytes:
     """A small, valid PDF with one line of text on each page."""
-    count = len(pages)
+    lines = [f"BT /F1 12 Tf 72 720 Td ({_escape(text)}) Tj ET" if text else "" for text in pages]
+    return _pdf([line.encode() for line in lines], password)
+
+
+def scan(pages: int = 1) -> bytes:
+    """A PDF whose pages are one grey picture each, with no text behind it."""
+    return _pdf([b"q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q"] * pages)
+
+
+def _pdf(contents: Sequence[bytes], password: str | None = None) -> bytes:
+    count = len(contents)
     kids = " ".join(f"{4 + 2 * n} 0 R" for n in range(count))
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         f"<< /Type /Pages /Kids [{kids}] /Count {count} >>".encode(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
-    for number, text in enumerate(pages):
-        content = f"BT /F1 12 Tf 72 720 Td ({_escape(text)}) Tj ET".encode() if text else b""
+    for number, content in enumerate(contents):
         objects.append(
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5 + 2 * number} 0 R "
             "/Resources << /Font << /F1 3 0 R >> >> >>".encode()

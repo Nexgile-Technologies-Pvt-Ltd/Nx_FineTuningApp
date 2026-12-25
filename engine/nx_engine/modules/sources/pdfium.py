@@ -46,3 +46,27 @@ def pdf_problem(file: BinaryIO) -> Problem | None:
             return problems.protected()
         return problems.damaged("The PDF is damaged and cannot be opened.")
     return None
+
+
+LOOKED_PAGES = 3
+"""Pages that are looked at to tell a scan from a PDF with text (proposed)."""
+FEWEST_LETTERS = 10
+"""A page with fewer has no text worth the name, only a page number for example (proposed)."""
+
+
+def looks_scanned(file: BinaryIO) -> bool | None:
+    """Whether most of the first pages have a picture but no text. ``None`` when unreadable."""
+    try:
+        with open_pdf(file) as document:
+            pages = min(len(document), LOOKED_PAGES)
+            scans = sum(_is_picture_only(document[number]) for number in range(pages))
+            return scans * 2 > pages
+    except pypdfium2.PdfiumError:
+        return None
+
+
+def _is_picture_only(page: pypdfium2.PdfPage) -> bool:
+    text = page.get_textpage().get_text_bounded()
+    if sum(letter.isalnum() for letter in text) >= FEWEST_LETTERS:
+        return False
+    return any(True for _ in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]))

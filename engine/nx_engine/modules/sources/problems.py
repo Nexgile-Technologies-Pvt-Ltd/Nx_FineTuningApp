@@ -32,6 +32,8 @@ class ProblemCode(StrEnum):
     CONNECTION = "connection"
     TOO_SLOW = "too_slow"
     NOT_PARSED = "not_parsed"
+    OUTSIDE_RULES = "outside_rules"
+    """The file is there, and the rules of its source leave it out."""
 
 
 #: Problems that can go away by themselves, so the next sync tries again even
@@ -186,6 +188,14 @@ def gone() -> Problem:
         ProblemCode.GONE,
         "The file was deleted between listing and reading.",
         "Nothing to do. The next sync checks again.",
+    )
+
+
+def outside_rules() -> Problem:
+    return Problem(
+        ProblemCode.OUTSIDE_RULES,
+        "The rules of its source leave this file out.",
+        "Change the rules of the source if you need this document.",
     )
 
 

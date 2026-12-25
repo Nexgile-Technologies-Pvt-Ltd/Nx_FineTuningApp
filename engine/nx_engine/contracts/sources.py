@@ -382,7 +382,11 @@ class Sources(Protocol):
         ...
 
     def get_document(self, document_id: str, *, version: int | None = None) -> Document:
-        """Raises ``DocumentNotFoundError``. The newest version when none is given."""
+        """Raises ``DocumentNotFoundError``. The current version when none is given.
+
+        The current version is the newest one, except after a file has changed back to
+        an earlier content. Then that earlier version is the current one again.
+        """
         ...
 
     def get_text(

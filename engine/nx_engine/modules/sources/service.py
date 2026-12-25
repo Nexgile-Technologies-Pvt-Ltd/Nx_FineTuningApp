@@ -6,10 +6,11 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any, BinaryIO, cast
 
-from sqlalchemy import ColumnElement, Select, func, or_, select
+from sqlalchemy import ColumnElement, Select, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import LOCAL_USER, Actor
@@ -34,6 +35,7 @@ from nx_engine.contracts.sources import (
     SourcesError,
     TextNotAvailableError,
 )
+from nx_engine.core import registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.archives import clean_path
@@ -49,6 +51,7 @@ from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnecto
 from nx_engine.modules.sources.languages import ReadingChoice
 from nx_engine.modules.sources.models import (
     DocumentRow,
+    PreviewRow,
     SourceRow,
     SyncEntryRow,
     SyncRow,
@@ -56,13 +59,18 @@ from nx_engine.modules.sources.models import (
     VersionRow,
 )
 from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.preview import Scope
+from nx_engine.modules.sources.previews import Previews
 from nx_engine.modules.sources.problems import readable_size
 from nx_engine.modules.sources.reading import Reading, as_page, as_text, from_json
 from nx_engine.modules.sources.render import render_pdf_page
 from nx_engine.modules.sources.rules import Rules
-from nx_engine.modules.sources.sync import Limits, Progress, Syncer
+from nx_engine.modules.sources.schedule import Schedule
+from nx_engine.modules.sources.sync import Limits, Progress, Syncer, has_content, leave_out
 
 MAX_NAME_LENGTH = 200
+KEEP_ENTRIES = timedelta(days=90)
+"""How long the list of files of a report is kept (proposed)."""
 _SHOWN_BY_BROWSERS = frozenset({filetypes.PNG, filetypes.JPEG, filetypes.WEBP, filetypes.BMP})
 
 
@@ -86,6 +94,20 @@ class InvalidInputError(SourcesError):
     status = 422
 
 
+class KnownFiles(StrEnum):
+    """What happens to documents that new rules leave out."""
+
+    KEEP = "keep"
+    """They stay in use as they are, and are not brought up to date any more."""
+    EXCLUDE = "exclude"
+    """They are not used any more. Their versions stay readable for what was made of them."""
+
+
+class KnownFilesError(SourcesError):
+    code = "sources.known_files_outside_rules"
+    status = 409
+
+
 @dataclass(frozen=True, slots=True)
 class Page[T]:
     items: tuple[T, ...]
@@ -100,6 +122,7 @@ class SourcesService:
     def __init__(self, ports: Ports, *, limits: Limits | None = None) -> None:
         self._ports = ports
         self._limits = limits or Limits()
+        self._previews = Previews(ports, self._connect, self._limits.file_bytes)
 
     # The contract
 
@@ -230,16 +253,26 @@ class SourcesService:
         settings: Mapping[str, Any] | None = None,
         rules: Rules | None = None,
         reading: ReadingChoice | None = None,
+        schedule: Schedule | None = None,
+        known_files: KnownFiles | None = None,
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
         actor: Actor = LOCAL_USER,
     ) -> SourceRow:
-        """Only what is given changes."""
+        """Only what is given changes.
+
+        Raises ``KnownFilesError`` when new rules leave out documents that are in the app
+        already, and ``known_files`` does not say what happens to them.
+        """
         current = self.get_source(source_id)
         checked = None
         if settings is not None:
             merged = {**current.settings, **settings}
             checked = check_settings(current.kind, merged).model_dump(mode="json")
+        if schedule is not None and current.kind == UPLOADS:
+            raise _no_sync()
+        now = self._ports.now()
+        left_out: list[DocumentRow] = []
         self._put_secrets(current, secrets or {}, session_only=session_only)
         with self._ports.session() as session:
             row = _get_source(session, source_id)
@@ -249,12 +282,15 @@ class SourcesService:
                 row.settings = checked
                 # A marker belongs to one place at the source, so list everything again.
                 row.marker = None
+                row.question = None
             if rules is not None and rules.as_dict() != row.rules:
-                row.rules = rules.as_dict()
-                row.marker = None
+                left_out = _apply_rules(session, row, rules, known_files, now)
             if reading is not None:
                 row.reading = {**row.reading, "settings": reading.as_dict()}
-            row.updated_at = self._ports.now()
+            if schedule is not None:
+                row.schedule = schedule.as_dict()
+                row.next_sync_at = schedule.next_after(now)
+            row.updated_at = now
             self._audit(
                 session,
                 "sources.source_changed",
@@ -264,8 +300,13 @@ class SourcesService:
                 settings_changed=settings is not None,
                 rules_changed=rules is not None,
                 reading_changed=reading is not None,
+                schedule_changed=schedule is not None,
                 access_changed=bool(secrets),
+                excluded_document_count=len(left_out),
             )
+        if checked is not None and checked != current.settings:
+            self._previews.forget(source_id)
+        self._announce(_change(document, ChangeKind.EXCLUDED, now) for document in left_out)
         return row
 
     def remove_source(self, source_id: str, *, actor: Actor = LOCAL_USER) -> None:
@@ -277,6 +318,8 @@ class SourcesService:
             row = _get_source(session, source_id)
             row.removed_at = now
             row.updated_at = now
+            row.next_sync_at = None
+            job_id = row.sync_job_id
             documents = select(DocumentRow).where(
                 DocumentRow.source_id == source_id,
                 DocumentRow.state.not_in([DocumentState.DELETED, DocumentState.EXCLUDED]),
@@ -290,6 +333,9 @@ class SourcesService:
                 if document.digest is not None and not document.is_archive:
                     changes.append(_change(document, ChangeKind.EXCLUDED, now))
             self._audit(session, "sources.source_removed", row, actor, document_count=len(changes))
+        if job_id is not None:
+            self._ports.jobs.cancel(job_id)
+        self._previews.forget(source_id)
         for field in find_kind(row.kind).secrets:
             self._ports.security.secrets.delete(secret_name(source_id, field))
         self._announce(changes)
@@ -326,25 +372,96 @@ class SourcesService:
         finally:
             connector.close()
 
-    # Sync
+    # Preview
 
-    def start_sync(self, source_id: str, *, trigger: str = "manual") -> str:
-        """Returns the ID of the job."""
+    def start_preview(self, source_id: str) -> PreviewRow:
+        """Looks at what a sync would bring in, and brings in nothing."""
         source = self.get_source(source_id)
         if source.kind == UPLOADS:
-            raise NotAllowedHereError(
-                "Uploads have no source to sync with.", "Upload a new version of the file instead."
-            )
-        return self._submit_sync(source, {"source_id": source_id, "trigger": trigger})
+            raise _no_sync()
+        return self._previews.start(source)
+
+    def run_preview(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        progress: Callable[[Progress], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> PreviewRow | None:
+        """The work of the job ``sources.preview``."""
+        source = self.get_source(str(payload["source_id"]))
+        return self._previews.run(
+            source, str(payload["preview_id"]), progress=progress, should_stop=should_stop
+        )
+
+    def get_preview(self, source_id: str) -> PreviewRow | None:
+        self.get_source(source_id)
+        return self._previews.get(source_id)
+
+    def count_scope(self, source_id: str, rules: Rules | None = None) -> Scope:
+        """What the rules of the source, or other rules, let in. The source is not asked."""
+        source = self.get_source(source_id)
+        return self._previews.count(source_id, rules or Rules.from_dict(source.rules))
+
+    # Sync
+
+    def start_sync(self, source_id: str, *, trigger: str = "manual", accept_gone: int = 0) -> str:
+        """Returns the ID of the job.
+
+        ``accept_gone`` is the answer to the question about missing files: so many were
+        really deleted. When more are missing by then, the sync asks again.
+        """
+        source = self.get_source(source_id)
+        if source.kind == UPLOADS:
+            raise _no_sync()
+        return self._submit_sync(
+            source, {"source_id": source_id, "trigger": trigger, "accept_gone": accept_gone}
+        )
 
     def _submit_sync(self, source: SourceRow, payload: Mapping[str, object]) -> str:
-        return self._ports.jobs.submit(
+        job_id = self._ports.jobs.submit(
             JOB_SYNC,
             payload,
             source.project_id,
             title=f"Sync “{source.name}”",
             screen_path=screen_of(source),
         )
+        with self._ports.session() as session:
+            session.get_one(SourceRow, source.id).sync_job_id = job_id
+        return job_id
+
+    def start_due_syncs(self) -> list[str]:
+        """Starts the syncs whose time has come, and returns the IDs of their jobs.
+
+        A time that passed while the computer was off counts once, however many were
+        missed. While an earlier sync still waits or runs, the next one waits for its end.
+        """
+        now = self._ports.now()
+        waiting = select(SourceRow).where(
+            SourceRow.removed_at.is_(None), SourceRow.next_sync_at.is_not(None)
+        )
+        with self._ports.read_session() as session:
+            sources = list(session.scalars(waiting))
+        started = []
+        for source in sources:
+            following = Schedule.from_dict(source.schedule).next_after(now)
+            due_at = source.next_sync_at
+            if due_at is not None and due_at > now:
+                # Later than the schedule allows: the clock of the computer was wrong.
+                if following is not None and due_at > following:
+                    self._set_next_sync(source.id, following)
+                continue
+            if source.sync_job_id is not None and self._ports.jobs.is_active(source.sync_job_id):
+                continue
+            # The first sync of a source is always started by a person, who saw what comes in.
+            if source.sync_job_id is not None:
+                started.append(self.start_sync(source.id, trigger="schedule"))
+            self._set_next_sync(source.id, following)
+        return started
+
+    def _set_next_sync(self, source_id: str, at: datetime | None) -> None:
+        with self._ports.session() as session:
+            session.get_one(SourceRow, source_id).next_sync_at = at
 
     def run_sync(
         self,
@@ -365,12 +482,21 @@ class SourcesService:
                 limits=self._limits,
                 progress=progress,
                 should_stop=should_stop,
+                accept_gone=int(payload.get("accept_gone", 0)),
             ).run(str(payload.get("trigger", "manual")))
         finally:
             connector.close()
+        self._forget_old_entries(source.id)
         if self.count_by_state(source.project_id, source.id).get(DocumentState.STORED):
             self.start_reading(source.project_id, source.id)
         return sync_id
+
+    def _forget_old_entries(self, source_id: str) -> None:
+        """The numbers of a report stay. Its list of files goes after some time."""
+        oldest = self._ports.now() - KEEP_ENTRIES
+        old = select(SyncRow.id).where(SyncRow.source_id == source_id, SyncRow.started_at < oldest)
+        with self._ports.session() as session:
+            session.execute(delete(SyncEntryRow).where(SyncEntryRow.sync_id.in_(old)))
 
     def start_reading(self, project_id: str, source_id: str | None = None) -> str:
         """Reads the documents that are stored and have no text yet. Returns a job ID."""
@@ -619,6 +745,67 @@ def _get_source(session: Session, source_id: str) -> SourceRow:
     return row
 
 
+def _apply_rules(
+    session: Session, source: SourceRow, rules: Rules, answer: KnownFiles | None, now: datetime
+) -> list[DocumentRow]:
+    """Returns the documents that were excluded because of the new rules."""
+    outside = _newly_outside(session, source, rules)
+    count = sum(outside.values())
+    if count and answer is None:
+        documents = "1 document" if count == 1 else f"{count:,} documents"
+        raise KnownFilesError(
+            f"These rules leave out {documents} that the app already has.",
+            "Say whether to keep or to exclude what is already there, then save again.",
+        )
+    source.rules = rules.as_dict()
+    source.marker = None
+    # What is in an archive is only compared with the rules when the archive is read.
+    session.execute(
+        update(DocumentRow)
+        .where(DocumentRow.source_id == source.id, DocumentRow.is_archive.is_(True))
+        .values(source_version=None)
+    )
+    # A file that was never read has nothing to keep.
+    chosen = [id_ for id_, is_known in outside.items() if not (is_known and answer == "keep")]
+    rows = [session.get_one(DocumentRow, id_) for id_ in chosen]
+    return [row for row in rows if leave_out(row, now)]
+
+
+def _newly_outside(session: Session, source: SourceRow, rules: Rules) -> dict[str, bool]:
+    """The IDs of what the current rules let in and the new ones do not, and whether the app
+    has a text of each."""
+    found = select(
+        DocumentRow.id,
+        DocumentRow.path,
+        DocumentRow.digest,
+        DocumentRow.is_archive,
+        DocumentRow.archive_id,
+    ).where(
+        DocumentRow.source_id == source.id,
+        DocumentRow.state.not_in([DocumentState.DELETED, DocumentState.EXCLUDED]),
+    )
+    rows = session.execute(found).all()
+    archives = {row.id: row.path for row in rows if row.is_archive}
+
+    def wants(chosen: Rules, path: str, archive_id: str | None) -> bool:
+        if archive_id is None:
+            return chosen.wants(path)
+        return chosen.wants(archives.get(archive_id, path)) and chosen.wants_inside(path)
+
+    before = Rules.from_dict(source.rules)
+    return {
+        row.id: has_content(row.digest, row.is_archive)
+        for row in rows
+        if wants(before, row.path, row.archive_id) and not wants(rules, row.path, row.archive_id)
+    }
+
+
+def _no_sync() -> NotAllowedHereError:
+    return NotAllowedHereError(
+        "Uploads have no source to sync with.", "Upload a new version of the file instead."
+    )
+
+
 def _source_names(session: Session, rows: Iterable[DocumentRow]) -> dict[str, str]:
     found = select(SourceRow.id, SourceRow.name).where(
         SourceRow.id.in_({row.source_id for row in rows})
@@ -783,12 +970,15 @@ def _change(row: DocumentRow, kind: ChangeKind, at: datetime) -> DocumentChange:
 
 __all__ = [
     "InvalidInputError",
+    "KnownFiles",
+    "KnownFilesError",
     "NotAllowedHereError",
     "Page",
     "SourceNotFoundError",
     "SourcesService",
     "SyncNotFoundError",
     "create",
+    "start",
     "stop",
 ]
 
@@ -798,6 +988,14 @@ def create() -> Sources:
     from nx_engine.modules.sources.wiring import connect
 
     return connect()
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    from nx_engine.modules.sources.wiring import start_schedule
+
+    if isinstance(registry.get(Sources), SourcesService):
+        start_schedule()
 
 
 def stop() -> None:

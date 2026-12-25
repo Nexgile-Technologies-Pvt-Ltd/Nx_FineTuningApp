@@ -20,7 +20,7 @@ from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.filetypes import PDF, decode_text
 from nx_engine.modules.sources.models import SourceRow
 from nx_engine.modules.sources.parsers import ParseFailedError, ReadSettings
-from nx_engine.modules.sources.ports import JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.ports import JOB_PREVIEW, JOB_READ, JOB_SYNC, Ports
 from nx_engine.modules.sources.problems import damaged
 from nx_engine.modules.sources.reading import (
     PartDraft,
@@ -85,6 +85,8 @@ class RecordedJobs:
     def __init__(self) -> None:
         self.waiting: list[tuple[str, dict[str, object]]] = []
         self.count = 0
+        self.active: set[str] = set()
+        self.cancelled: list[str] = []
 
     def submit(
         self,
@@ -98,7 +100,16 @@ class RecordedJobs:
         assert title and screen_path.startswith("/")
         self.waiting.append((kind, dict(payload)))
         self.count += 1
-        return f"job-{self.count}"
+        job_id = f"job-{self.count}"
+        self.active.add(job_id)
+        return job_id
+
+    def is_active(self, job_id: str) -> bool:
+        return job_id in self.active
+
+    def cancel(self, job_id: str) -> None:
+        self.active.discard(job_id)
+        self.cancelled.append(job_id)
 
 
 class FakeClock:
@@ -145,6 +156,8 @@ class World:
             kind, payload = self.jobs.waiting.pop(0)
             if kind == JOB_SYNC:
                 results.append(self.service.run_sync(payload))
+            elif kind == JOB_PREVIEW:
+                self.service.run_preview(payload)
             elif kind == JOB_READ:
                 source_id = payload.get("source_id")
                 Extractor(self.ports, self.parser).run(
@@ -152,6 +165,7 @@ class World:
                 )
             else:
                 raise AssertionError(f"no handler for {kind}")
+        self.jobs.active.clear()
         return results
 
     def add_source(self, kind: str = "local_folder", **values: Any) -> SourceRow:

@@ -60,6 +60,14 @@ class Jobs(Protocol):
         """Starts slow work and returns the ID of the job."""
         ...
 
+    def is_active(self, job_id: str) -> bool:
+        """Whether the job waits, runs or is paused."""
+        ...
+
+    def cancel(self, job_id: str) -> None:
+        """Ends the job. Does nothing when it has already ended."""
+        ...
+
 
 @dataclass(frozen=True)
 class Ports:
@@ -75,7 +83,9 @@ class Ports:
 ARTIFACT_DOCUMENT = "documents"
 ARTIFACT_TEXT = "document_text"
 ARTIFACT_PAGE_IMAGE = "document_page_image"
+ARTIFACT_LISTING = "source_listings"
 
+USE_PREVIEW = "sources.preview"
 USE_VERSION = "sources.version"
 """A version of a document uses its file, and its text when a person corrected it."""
 USE_READING = "sources.reading"

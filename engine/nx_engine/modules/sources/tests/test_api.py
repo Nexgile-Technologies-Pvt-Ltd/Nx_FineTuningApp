@@ -153,3 +153,61 @@ def test_a_failed_sync_is_a_failed_job_with_the_same_words(
     assert job.title == "Sync “Shared”"
     report = client.get(f"{BASE}/connections/{source_id}").json()["last_sync"]
     assert (job.reason, job.next_step) == (report["error"], report["error_next_step"])
+
+
+def test_look_choose_and_schedule(client: TestClient, folder: Path) -> None:
+    source_id = connect(client, folder)
+    place = f"{BASE}/connections/{source_id}"
+    assert client.get(f"{place}/preview").json() is None
+    refused = client.post(f"{place}/preview/count", json={})
+    assert (refused.status_code, refused.json()["code"]) == (409, "sources.no_preview")
+
+    started = client.post(f"{place}/preview")
+    assert (started.status_code, started.json()["state"]) == (202, "running")
+    jobs.wait(started.json()["job_id"])
+    seen = client.get(f"{place}/preview").json()
+    assert (seen["state"], seen["found"], seen["count"]["files"]) == ("finished", 3, 3)
+    assert (seen["count"]["scans"], seen["count"]["pdfs_opened"]) == (0, 1)
+    assert [(t["label"], t["files"]) for t in seen["count"]["types"]] == [
+        ("Plain text", 1),
+        ("PDF", 1),
+    ]
+    [skipped] = seen["count"]["skipped"]
+    assert (skipped["code"], skipped["files"]) == ("empty", 1)
+    fewer = client.post(f"{place}/preview/count", json={"include": ["*.pdf"]}).json()
+    assert (fewer["files"], fewer["left_out"]) == (1, 2)
+    assert client.get(place).json()["rules"]["include"] == [], "counting saves nothing"
+
+    client.post(f"{place}/syncs")
+    source = wait_for(client, source_id, "ready", 1)
+    assert source["last_sync"]["counts"]["found"] == seen["count"]["files"]
+
+    rules = {"include": ["*.pdf"], "exclude": [], "media_types": []}
+    asked = client.patch(place, json={"rules": rules})
+    assert (asked.status_code, asked.json()["code"]) == (409, "sources.known_files_outside_rules")
+    changed = client.patch(place, json={"rules": rules, "known_files": "exclude"}).json()
+    assert changed["documents_by_state"]["excluded"] == 2
+
+    daily = {"every": "day", "at": "03:15"}
+    changed = client.patch(place, json={"schedule": daily}).json()
+    assert changed["schedule"] == {"every": "day", "at": "03:15", "weekday": 0}
+    assert changed["next_sync_at"]
+    wrong = client.patch(place, json={"schedule": {"every": "day", "at": "25:00"}})
+    assert (wrong.status_code, wrong.json()["code"]) == (422, "sources.schedule_not_valid")
+
+
+def test_the_question_about_missing_files(client: TestClient, folder: Path) -> None:
+    source_id = connect(client, folder)
+    place = f"{BASE}/connections/{source_id}"
+    jobs.wait(client.post(f"{place}/syncs").json()["job_id"])
+    for file in folder.iterdir():
+        file.unlink()
+    job = jobs.wait(client.post(f"{place}/syncs").json()["job_id"])
+    assert job.state == "failed"
+    question = client.get(place).json()["question"]
+    assert (question["kind"], question["gone"], question["known"]) == ("vanished", 2, 2)
+    answer = {"accept_gone": question["gone"]}
+    jobs.wait(client.post(f"{place}/syncs", json=answer).json()["job_id"])
+    after = client.get(place).json()
+    assert after["question"] is None
+    assert after["documents_by_state"] == {"deleted": 3}
