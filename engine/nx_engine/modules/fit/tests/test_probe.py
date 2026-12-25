@@ -25,8 +25,14 @@ from nx_engine.contracts.datasets import (
     Split,
     ToolCall,
 )
-from nx_engine.contracts.evaluation import Evaluation, EvaluationError
-from nx_engine.contracts.llm import CallContext, GenerateRequest, Llm, ResultStatus
+from nx_engine.contracts.evaluation import (
+    AnswerGrade,
+    AnswersNotGradedError,
+    AnswerToGrade,
+    Evaluation,
+    EvaluationError,
+)
+from nx_engine.contracts.llm import CallContext, CancelToken, GenerateRequest, Llm, ResultStatus
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import AuditFilter, Security
 from nx_engine.core import db, registry
@@ -37,7 +43,6 @@ from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.modules.fit.models import ProbeRowRow
 from nx_engine.modules.fit.probe import service as probe_service
-from nx_engine.modules.fit.probe.grading import AnswerToGrade
 from nx_engine.modules.fit.service import FitService
 from nx_engine.modules.fit.tests.world import URL, Here, ScriptedEvaluation, forget
 
@@ -59,7 +64,7 @@ IN_OTHER_WORDS = {"Paris": "It is the city of Paris.", "7": "Seven days.", "H2O"
 
 
 class Graders(ScriptedEvaluation):
-    """The call that #16 is asked for: graders that know a fact in several words."""
+    """Graders that know a fact in several words."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -76,7 +81,9 @@ class Graders(ScriptedEvaluation):
         version: int | None = None,
         purpose: Purpose = Purpose.JUDGE_REPORTING,
         context: CallContext | None = None,
-    ) -> list[Any]:
+        cancel: CancelToken | None = None,
+    ) -> list[AnswerGrade]:
+        assert cancel is not None  # a click on "Stop" also stops a judge
         assert (test_set_id, version) == (
             CLAIMS_TEST_SET_ID,
             self.get_test_set(test_set_id).version,
@@ -86,13 +93,22 @@ class Graders(ScriptedEvaluation):
         self.graded += [(one, purpose, context) for one in answers]
         return [self._grade(one) for one in answers]
 
-    def _grade(self, one: AnswerToGrade) -> Any:
+    def _grade(self, one: AnswerToGrade) -> AnswerGrade:
         right = one.answer in (one.reference, IN_OTHER_WORDS.get(one.reference))
         passed = None if one.question in self.undecided else right
-        return type("Grade", (), {"passed": passed, "reason": "Made-up reason."})()
+        return AnswerGrade(passed=passed, reason="Made-up reason.")
 
     def judge_models(self, test_set_id: str, *, version: int | None = None) -> Sequence[str]:
+        if isinstance(self.problem, AnswersNotGradedError):
+            raise self.problem
         return self.judges
+
+
+class WithoutGraders(ScriptedEvaluation):
+    """An app whose `evaluation` is older."""
+
+    grade_answers: Any = None
+    judge_models: Any = None
 
 
 class Probing:
@@ -552,12 +568,26 @@ def test_only_models_that_could_be_tuned_are_offered(probing: Probing, facts: st
 
 
 def test_without_graders_nothing_starts(probing: Probing, facts: str) -> None:
-    registry.current().provide(Evaluation, ScriptedEvaluation())
+    registry.current().provide(Evaluation, WithoutGraders())
     forget()
     found = probing.client.get(f"{URL}/probes/setup", params={"line_id": CLAIMS_LINE_ID}).json()
     assert found["can_grade"] is False
     answer = probing.post("/probes/plan", **probing.body(facts))
     assert (answer.status_code, answer.json()["code"]) == (409, "fit.graders_not_ready")
+
+
+def test_a_judge_that_nobody_compared_with_people_stops_it_before_anything_is_paid(
+    probing: Probing, facts: str
+) -> None:
+    probing.evaluation.problem = AnswersNotGradedError(
+        "The judge “Sample” does not count yet.", next_step="Sample: compare it with people."
+    )
+    for path, more in (("/probes/plan", {}), ("/probes", {"seen_cost": None})):
+        answer = probing.post(path, **probing.body(facts, **more))
+        problem = answer.json()
+        assert (answer.status_code, problem["code"]) == (409, "fit.graders_cannot_decide")
+        assert "does not count yet" in repr(problem) and "compare it with people" in repr(problem)
+    assert probing.llm.calls == []
 
 
 def test_a_probe_goes_with_its_line(probing: Probing, facts: str) -> None:

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import batched
 
 from nx_engine.contracts.catalogue import Purpose
+from nx_engine.contracts.evaluation import AnswerGrade, AnswerToGrade
 from nx_engine.contracts.llm import (
     CallContext,
     CallRefusedError,
@@ -18,7 +19,7 @@ from nx_engine.contracts.llm import (
     TextTooLongError,
 )
 
-from .grading import AnswerGrade, AnswerToGrade, Graders
+from .grading import Graders
 from .groups import FitProbeAnswer
 from .questions import Question
 from .refusals import is_refusal
@@ -98,7 +99,7 @@ def ask(
         raise StoppedError
     _stop_when_nothing_works(outcomes)
     asked = [question for question in questions for _ in range(subject.answers)]
-    answers = _grade(graders, subject, asked, outcomes)
+    answers = _grade(graders, subject, asked, outcomes, cancel)
     if cancel.cancelled:
         raise StoppedError
     return list(batched(answers, subject.answers))
@@ -130,6 +131,7 @@ def _grade(
     subject: Subject,
     asked: Sequence[Question],
     outcomes: Sequence[GenerateResult | TextTooLongError | None],
+    cancel: CancelToken,
 ) -> list[ProbeAnswer]:
     answers: list[ProbeAnswer | None] = []
     to_grade: list[AnswerToGrade] = []
@@ -151,6 +153,7 @@ def _grade(
             version=subject.test_set_version,
             purpose=Purpose.JUDGE_SHAPING,
             context=subject.context,
+            cancel=cancel,
         )
         if to_grade
         else ()

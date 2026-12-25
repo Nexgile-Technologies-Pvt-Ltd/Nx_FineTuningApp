@@ -23,7 +23,12 @@ from nx_engine.contracts.catalogue import (
 )
 from nx_engine.contracts.cost import Activity, BudgetDecision, Cost, CostScope
 from nx_engine.contracts.datasets import Datasets, DatasetsError, DatasetVersion, Split
-from nx_engine.contracts.evaluation import Evaluation, EvaluationError, TestSet
+from nx_engine.contracts.evaluation import (
+    AnswersNotGradedError,
+    Evaluation,
+    EvaluationError,
+    TestSet,
+)
 from nx_engine.contracts.fit import FitError
 from nx_engine.contracts.llm import (
     CallContext,
@@ -250,7 +255,12 @@ class ProbeService:
                 f"No training row of {_name(dataset)} is a question with an answer.",
                 "Choose another version of the dataset.",
             )
-        judges = tuple(graders.judge_models(test_set.id, version=test_set.version))
+        try:
+            judges = tuple(graders.judge_models(test_set.id, version=test_set.version))
+        except AnswersNotGradedError as error:  # for example, nobody compared the judge with people
+            raise FitError(
+                "graders_cannot_decide", error.detail, error.next_step, status=409
+            ) from None
         most, note = self._most_cost(entry.id, route, drawn, wanted.answers, judges)
         return ProbePlan(
             line=line,
