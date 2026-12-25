@@ -20,13 +20,18 @@ from nx_engine.modules.traces.models import (
     CaptureRow,
     ConversationRow,
     FeedbackRow,
+    GradeRow,
+    GroupingRow,
     ImportRow,
     LeftInDatasetRow,
     LeftOutRow,
     RewriteRow,
     SampleRow,
     SenderRow,
+    ThemeCaseRow,
+    ThemeRow,
     TraceRow,
+    VectorRow,
     ViewRow,
 )
 from nx_engine.modules.traces.ports import Ports
@@ -42,6 +47,11 @@ _OF_A_PROJECT = (
     BetterRow,
     RewriteRow,
     LeftInDatasetRow,
+    GradeRow,
+    VectorRow,
+    GroupingRow,
+    ThemeRow,
+    ThemeCaseRow,
 )
 _AT_ONCE = 500
 """Traces that are deleted in one step, so that nobody waits long for the database."""
@@ -252,6 +262,8 @@ def _delete(session: Session, which: ColumnElement[bool], now: datetime) -> int:
     ids_of_them = select(TraceRow.id).where(which)
     _note_datasets(session, BetterRow.trace_id.in_(ids_of_them), now)
     session.execute(delete(BetterRow).where(BetterRow.trace_id.in_(ids_of_them)))
+    for table in (GradeRow, VectorRow, ThemeCaseRow):
+        session.execute(delete(table).where(table.trace_id.in_(ids_of_them)))
     said = session.execute(delete(FeedbackRow).where(FeedbackRow.trace_id.in_(ids_of_them)))
     if said.rowcount:  # type: ignore[attr-defined]
         session.execute(delete(SenderRow).where(~_has_feedback()))

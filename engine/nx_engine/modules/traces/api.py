@@ -39,6 +39,7 @@ from nx_engine.modules.traces.api_shared import (
     summary_of,
     summary_values,
 )
+from nx_engine.modules.traces.api_themes import router as themes_router
 from nx_engine.modules.traces.capture import (
     LONGEST_REASON,
     MOST_KEEP_DAYS,
@@ -56,6 +57,7 @@ router = APIRouter()
 router.include_router(cases_router)
 router.include_router(feedback_router)
 router.include_router(rewriting_router)
+router.include_router(themes_router)
 
 # What goes over the wire
 

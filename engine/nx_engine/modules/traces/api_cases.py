@@ -217,7 +217,9 @@ def list_trace_views(project_id: Id) -> list[SavedTraceView]:
 @router.put("/views", openapi_extra={"x-right": "build", "x-audit": ["traces.view_saved"]})
 def save_trace_view(body: NewSavedTraceView) -> SavedTraceView:
     """Keep a filter for everybody in the project. The same name again changes that view."""
-    choice = ViewChoice(name=body.name, where=_where(body.filter), last_days=body.last_days)
+    choice = ViewChoice(
+        name=body.name, where=filter_from_body(body.filter), last_days=body.last_days
+    )
     return _view(service().views.save(body.project_id, choice))
 
 
@@ -297,7 +299,10 @@ def list_trace_samples(project_id: Id) -> list[TraceSample]:
 def make_trace_sample(body: NewTraceSample) -> TraceSample:
     """Choose free cases by chance. The same filter, seed and data give the same sample."""
     wish = SampleWish(
-        where=_where(body.filter), size=body.size, balance_by=body.balance_by, seed=body.seed
+        where=filter_from_body(body.filter),
+        size=body.size,
+        balance_by=body.balance_by,
+        seed=body.seed,
     )
     return _sample(service().samples.make(body.project_id, wish))
 
@@ -330,7 +335,7 @@ def list_sampled_cases(sample_id: Id, page: PageQuery) -> Page[SampledCase]:
 # From the module to the wire
 
 
-def _where(body: CaseFilter) -> TraceFilter:
+def filter_from_body(body: CaseFilter) -> TraceFilter:
     return TraceFilter(
         agent_id=body.agent_id or None,
         model=body.model or None,
@@ -346,7 +351,7 @@ def _where(body: CaseFilter) -> TraceFilter:
     )
 
 
-def _filter(where: TraceFilter) -> CaseFilter:
+def filter_for_body(where: TraceFilter) -> CaseFilter:
     return CaseFilter(
         agent_id=where.agent_id,
         model=where.model,
@@ -366,7 +371,7 @@ def _view(row: ViewRow) -> SavedTraceView:
     return SavedTraceView(
         id=row.id,
         name=row.name,
-        filter=_filter(service().views.filter_of(row)),
+        filter=filter_for_body(service().views.filter_of(row)),
         last_days=row.last_days,
         made_by=row.made_by,
         made_at=row.made_at,
@@ -405,7 +410,7 @@ def _sample(row: SampleRow) -> TraceSample:
     ]
     return TraceSample(
         id=row.id,
-        filter=_filter(filter_from(row.wanted)),
+        filter=filter_for_body(filter_from(row.wanted)),
         size=row.size,
         count=len(row.picked),
         balance_by=BalanceBy(row.balance_by) if row.balance_by else None,

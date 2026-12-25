@@ -19,19 +19,24 @@ from nx_engine.modules.traces.better import Better
 from nx_engine.modules.traces.capture import AgentCapture, Capture, CaptureChoice
 from nx_engine.modules.traces.cases import Cases
 from nx_engine.modules.traces.digests import Digests
+from nx_engine.modules.traces.failures import Failures
 from nx_engine.modules.traces.feedback import Feedback
 from nx_engine.modules.traces.filters import Views
 from nx_engine.modules.traces.forgetting import Forgetting
 from nx_engine.modules.traces.imports.work import Imports
 from nx_engine.modules.traces.models import TraceRow
 from nx_engine.modules.traces.names import Names
-from nx_engine.modules.traces.ports import Ports
+from nx_engine.modules.traces.ports import JOB_GROUP, JOB_REWRITE, Ports
 from nx_engine.modules.traces.project import TraceKeeper, TracesOfAProject
 from nx_engine.modules.traces.reading import Reading
 from nx_engine.modules.traces.rewriting import Rewriting
 from nx_engine.modules.traces.samples import Samples
 from nx_engine.modules.traces.taking import Taker
+from nx_engine.modules.traces.themes import Themes
+from nx_engine.modules.traces.theming import Theming
 from nx_engine.modules.traces.to_dataset import ToDataset
+from nx_engine.modules.traces.vectors import QuestionVectors
+from nx_engine.modules.traces.work import Followed
 
 
 class TracesService:
@@ -48,6 +53,10 @@ class TracesService:
         self.to_dataset = ToDataset(ports, self.cases)
         self.rewriting = Rewriting(ports, self.reading, self.better)
         self.feedback = Feedback(ports, digests, self.better)
+        self.failures = Failures(ports, self.reading)
+        vectors = QuestionVectors(ports)
+        self.theming = Theming(ports, self.failures, vectors)
+        self.themes = Themes(ports, self.failures, vectors)
         self.names = Names(ports, self.capture)
         self._taker = Taker(ports, self.capture, digests, self.forgetting)
         self.imports = Imports(ports, self.capture, digests)
@@ -89,6 +98,11 @@ class TracesService:
         return self.cases.sides_like(project_id, conversations)
 
     # The screens
+
+    @property
+    def works(self) -> Mapping[str, Followed]:
+        """What each kind of job follows."""
+        return {JOB_REWRITE: self.rewriting, JOB_GROUP: self.theming}
 
     def agents(self, project_id: str | None = None) -> Sequence[AgentCapture]:
         return self.capture.agents(project_id)

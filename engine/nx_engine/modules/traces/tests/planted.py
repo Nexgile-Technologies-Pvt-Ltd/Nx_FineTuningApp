@@ -8,9 +8,13 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
+from nx_engine.contracts.llm import EmbedResult
+from nx_engine.fakes.catalogue import FakeCatalogue
+from nx_engine.fakes.llm import FakeLlm
 from nx_engine.modules.traces.grouping import Vectors
 
 FILE = Path(__file__).parents[5] / "fixtures" / "traces" / "failure-themes.jsonl"
@@ -52,3 +56,26 @@ def landed_right(
                 right += count
                 break
     return right
+
+
+class PlantedLlm(FakeLlm):
+    """Knows the vectors that the real embedding model made of the planted questions."""
+
+    def __init__(self) -> None:
+        super().__init__(FakeCatalogue())
+        self.version = "1"
+        self.vectors = {
+            row.question: row.vector for about in ("insurance", "shop") for row in planted(about)
+        }
+
+    def embed(self, texts: Sequence[str], **options: Any) -> EmbedResult:
+        assert options["local_only"] is True
+        self.embedded.extend(texts)
+        sample = super().embed([], **options)
+        return EmbedResult(
+            vectors=tuple(self.vectors[text] for text in texts),
+            model_id=sample.model_id,
+            model_version=self.version,
+            dimensions=256,
+            usage=sample.usage,
+        )

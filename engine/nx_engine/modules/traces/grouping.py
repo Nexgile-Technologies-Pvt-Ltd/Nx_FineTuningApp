@@ -56,6 +56,16 @@ class Shape:
     fits: float
     """How near a case has to be to the centre of a group."""
 
+    def to_bytes(self) -> bytes:
+        rows = np.vstack([self.middle[None], self.centres])
+        return np.concatenate([[self.fits], rows.ravel()]).astype("<f4").tobytes()
+
+    @classmethod
+    def from_bytes(cls, data: bytes, dimensions: int) -> Shape:
+        numbers = np.frombuffer(data, "<f4").astype(np.float32)
+        rows = numbers[1:].reshape(-1, dimensions)
+        return cls(middle=rows[0], centres=rows[1:], fits=float(numbers[0]))
+
 
 def group(vectors: Vectors) -> Groups:
     """Finds the themes."""

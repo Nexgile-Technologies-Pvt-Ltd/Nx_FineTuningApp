@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import suppress
 from typing import Any, Protocol, cast
 
@@ -18,9 +18,9 @@ from nx_engine.contracts.traces import Traces
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.traces.ports import Cleaned, Ports
-from nx_engine.modules.traces.rewriting import Rewriting
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.ticker import Ticker
+from nx_engine.modules.traces.work import Followed
 
 NO_CLEAN_UP = (
     "The app cannot remove personal data from requests yet, so it stores none of them. The agents"
@@ -79,7 +79,7 @@ class _Jobs:
 
 _ticker: Ticker | None = None
 _comparing: Ticker | None = None
-_rewriting: Rewriting | None = None
+_works: Collection[Followed] = ()
 
 
 def _router() -> Router:
@@ -116,11 +116,11 @@ def service() -> TracesService:
 
 def begin() -> None:
     """The workspace is open: the regular work begins, and the others learn what is kept here."""
-    global _ticker, _comparing, _rewriting
+    global _ticker, _comparing, _works
     if not isinstance(registry.get(Traces), TracesService):
         return  # its stand-in plays this module
     here = service()
-    _rewriting = here.rewriting
+    _works = here.works.values()
     registry.get(Projects).register(here.of_a_project)
     registry.get(Security).retention.register(here.keeper)
     _ticker = Ticker(
@@ -138,10 +138,10 @@ def begin() -> None:
 
 
 def disconnect() -> None:
-    global _ticker, _comparing, _rewriting
-    if _rewriting is not None:
-        _rewriting.close()
-    _rewriting = None
+    global _ticker, _comparing, _works
+    for work in _works:
+        work.close()
+    _works = ()
     for ticker in (_ticker, _comparing):
         if ticker is not None:
             ticker.close()
