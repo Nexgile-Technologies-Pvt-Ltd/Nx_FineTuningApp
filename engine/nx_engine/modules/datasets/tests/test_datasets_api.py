@@ -102,6 +102,7 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         ("post", f"/versions/{version}/rows/put-back"): {"row_ids": [row]},
         ("post", f"/versions/{version}/split"): {},
         ("post", f"/versions/{version}/freeze"): None,
+        ("post", f"/versions/{version}/support"): {"model_id": None},
         ("post", f"/versions/{version}/pairs"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/pairs/preview"): {"model_id": "sample-open-teacher"},
     }
@@ -112,7 +113,14 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
     assert client.get(f"{BASE}/versions/{version}").json()["version"] == before
 
     # A new route that writes to a version has to be added above, or to the ones that may.
-    allowed = {"/overlaps/check", "/overlaps/keep", "/overlaps/reopen", "/exports", ""}
+    allowed = {
+        f"/support/sample/{row}",
+        "/overlaps/check",
+        "/overlaps/keep",
+        "/overlaps/reopen",
+        "/exports",
+        "",
+    }
     start = f"{BASE}/versions/{{version_id}}"
     app = client.app
     assert isinstance(app, FastAPI)
@@ -208,7 +216,8 @@ def test_split_overlap_and_comparison(client: TestClient, service: DatasetsServi
     assert sum(done["rows"].values()) == 40
     details = client.get(f"{BASE}/versions/{draft}").json()
     assert details["split"]["seed"] == 7
-    assert (details["overlap"]["open"], details["blockers"]) == (0, [])
+    assert details["overlap"]["open"] == 0
+    assert [b["code"] for b in details["blockers"]] == ["datasets.not_checked"]
     wrong = {"shares": {"train": 50, "validation": 10, "test": 10}}
     assert client.post(f"{BASE}/versions/{draft}/split", json=wrong).status_code == 422
 
@@ -233,6 +242,8 @@ def test_split_overlap_and_comparison(client: TestClient, service: DatasetsServi
         f"{BASE}/versions/{draft}/overlaps/keep", json={"reason": "A smoke test.", "numbers": [1]}
     )
     assert kept.json() == {"count": 1}
+    assert client.get(f"{BASE}/versions/{draft}/support").json()["waiting"] == 40
+    service.runs.wait(client.post(f"{BASE}/versions/{draft}/support", json={}).json()["id"])
     details = client.get(f"{BASE}/versions/{draft}").json()
     assert (details["kept_overlap_reasons"], details["blockers"]) == (["A smoke test."], [])
     assert client.post(f"{BASE}/versions/{draft}/overlaps/reopen", json={}).json() == {"count": 1}
@@ -250,6 +261,43 @@ def test_split_overlap_and_comparison(client: TestClient, service: DatasetsServi
     ).json()["items"]
     assert changes[0]["old"] is None
     assert changes[0]["new"]["messages"][0]["content"] == "A new question about hail?"
+
+
+def test_the_check_of_the_answers(client: TestClient, service: DatasetsService) -> None:
+    draft = new_draft(client)
+    service.add_rows(
+        draft,
+        [
+            chat("How long do I have?", "You have 14 days.", citations=(passage("d1", "14 days"),)),
+            chat("What does it pay?", "It pays 9,000 euros.", citations=(passage("d2", "Hail."),)),
+            chat("Who wrote this?", "A person."),
+        ],
+    )
+    version = f"{BASE}/versions/{draft}"
+    status = client.get(f"{version}/support").json()
+    assert (status["waiting"], status["without_passage"], status["results"]) == (2, 1, {})
+    run = client.post(f"{version}/support", json={"model_id": None})
+    assert (run.status_code, run.json()["kind"]) == (201, "support")
+    service.runs.wait(run.json()["id"])
+    again = client.post(f"{version}/support", json={"model_id": None})
+    assert (again.status_code, again.json()["code"]) == (422, "datasets.nothing_to_check")
+
+    status = client.get(f"{version}/support").json()
+    assert (status["waiting"], status["rejected"]) == (0, 0)
+    first = rows(client, draft)[0]["row_id"]
+    support = client.get(f"{version}/rows/{first}").json()["support"]
+    assert (support["result"], support["judge"], support["own_work"]) == ("unsure", None, False)
+    assert support["reason"]
+    assert client.get(version).json()["version"]["rows_by_check"]["unsure"] == 2
+
+    sample = client.get(f"{version}/support/sample").json()
+    assert {row["question"] for row in sample} == {"How long do I have?", "What does it pay?"}
+    judged = f"{version}/support/sample/{sample[0]['row_id']}"
+    assert client.put(judged, json={"supported": True}).status_code == 204
+    assert len(client.get(f"{version}/support/sample").json()) == 1
+    assert client.get(f"{version}/support").json()["accuracy"]["unsure"] == 1
+    unknown = client.put(f"{version}/support/sample/{draft}", json={"supported": True})
+    assert unknown.status_code == 404
 
 
 def test_no_answer_holds_the_text_of_a_blind_case(

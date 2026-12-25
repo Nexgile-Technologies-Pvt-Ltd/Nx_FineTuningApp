@@ -77,7 +77,8 @@ function RunCard({ run, onChanged }: { run: Run; onChanged: () => void }) {
         <JobStatusLabel state={run.state} />
         <strong>{RUN_KIND[run.kind]}</strong>
         <span>
-          with {run.model_id}, {formatDateTime(run.created_at)}
+          {run.model_id ? `with ${run.model_id}` : 'without a model'},{' '}
+          {formatDateTime(run.created_at)}
         </span>
       </div>
       <Progress
@@ -93,7 +94,7 @@ function RunCard({ run, onChanged }: { run: Run; onChanged: () => void }) {
       <KeyValueList
         items={[
           { label: words.made, value: formatNumber(run.made) },
-          { label: words.empty, value: formatNumber(run.empty) },
+          ...(words.empty ? [{ label: words.empty, value: formatNumber(run.empty) }] : []),
           { label: 'Failed', value: formatNumber(run.failed) },
           {
             label: 'Tokens',

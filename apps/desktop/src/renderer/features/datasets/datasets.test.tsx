@@ -3,7 +3,7 @@ import { createMemoryRouter, RouterProvider, useParams, useSearchParams } from '
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
 import type { FeatureRoute } from '../../app/feature';
-import type { Preview, Row, RowDetails, Run, Version, VersionDetails } from './api';
+import type { Preview, Row, RowDetails, Run, SupportStatus, Version, VersionDetails } from './api';
 import feature from './feature';
 
 // Made-up data.
@@ -28,6 +28,7 @@ const version: Version = {
   kinds: ['chat'],
   rows_by_split: { train: 1 },
   rows_by_category: { Hail: 1 },
+  rows_by_check: { failed: 1 },
   synthetic_count: 1,
   teachers: [],
 };
@@ -96,6 +97,7 @@ const rowDetails: RowDetails = {
       note: 'This document was deleted.',
     },
   ],
+  support: null,
 };
 
 type Answer = [status: number, body: unknown];
@@ -511,4 +513,119 @@ it('says why a run stopped and how far it came, and lets it go on', async () => 
   await screen.findByText('Running');
   expect(screen.getByText('1 min')).toBeDefined();
   expect(request.mock.calls.some(([call]) => call.path.endsWith('/resume'))).toBe(true);
+});
+
+const support: SupportStatus = {
+  results: { passed: 6, unsure: 1 },
+  waiting: 2,
+  without_passage: 0,
+  rejected: 1,
+  accuracy: { right: 3, wrong: 1, unsure: 1, passed_without_support: 1, failed_with_support: 0 },
+};
+
+it('checks answers with a judge, and warns when it checks its own work', async () => {
+  const own = { model_id: 'sample-teacher', provider: 'Sample', terms_version: '1' };
+  const request = playEngine({
+    ...teacher(true),
+    [`GET /versions/${ID}`]: [
+      200,
+      {
+        ...details,
+        version: { ...version, teachers: [{ ...own, prompt_version: null, approver: null }] },
+      },
+    ],
+    [`GET /versions/${ID}/rows`]: [200, one(row)],
+    [`GET /versions/${ID}/support`]: [200, support],
+    [`GET /versions/${ID}/runs`]: [200, []],
+    [`POST /versions/${ID}/support`]: [201, { ...run, kind: 'support' }],
+  });
+  open(`/datasets/versions/${ID}`);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Checks' }));
+  await screen.findByText(/It does not mean that the passage is right/);
+  expect(screen.getByText(/marks no row as “Supported”/)).toBeDefined();
+  await screen.findByRole('option', { name: 'Sample teacher (sample data)' });
+  fireEvent.change(screen.getByLabelText('Judge'), { target: { value: 'sample-teacher' } });
+  await screen.findByText('This model checks its own work');
+  await screen.findByText('The licence allows it.');
+  fireEvent.click(screen.getByRole('button', { name: 'Check 2 rows' }));
+  await waitFor(() => expect(request.mock.calls.some(([c]) => c.method === 'POST')).toBe(true));
+  const sent = await waitFor(() => {
+    const call = request.mock.calls.find(
+      ([c]) => c.method === 'POST' && c.path.endsWith('/support'),
+    );
+    expect(call).toBeDefined();
+    return call?.[0];
+  });
+  expect(JSON.parse(String(sent?.body))).toEqual({ model_id: 'sample-teacher', again: false });
+
+  // The rejected rows open in the table, with the filters that show only them.
+  fireEvent.click(await screen.findByRole('button', { name: 'Show 1 rejected row' }));
+  await waitFor(() => {
+    const last = request.mock.calls.findLast(([c]) => c.path.includes('/rows'))?.[0].path;
+    expect(last).toMatch(/check=failed.*left_out=true/);
+  });
+});
+
+it('measures the check with rows that a person judges, and does not lead that person', async () => {
+  let accuracy = { ...support.accuracy };
+  const request = playEngine({
+    [`GET /versions/${ID}`]: [200, { ...details, version: { ...version, state: 'frozen' } }],
+    [`GET /versions/${ID}/rows`]: [200, one(row)],
+    [`GET /versions/${ID}/support`]: () => [200, { ...support, accuracy }],
+    [`GET /versions/${ID}/runs`]: [200, []],
+    [`GET /versions/${ID}/support/sample`]: [
+      200,
+      [{ row_id: ROW, question: 'What is paid?', answer: 'All.', passages: ['The repair.'] }],
+    ],
+    [`PUT /versions/${ID}/support/sample/${ROW}`]: () => {
+      accuracy = { ...accuracy, wrong: 2, passed_without_support: 2 };
+      return [204, null];
+    },
+  });
+  open(`/datasets/versions/${ID}`);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Checks' }));
+  await screen.findByText(/It let 1 row through that the passage does not support/);
+  expect(screen.queryByLabelText('Judge')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Judge some rows' }));
+  const shown = within(await screen.findByRole('region', { name: 'Row to judge' }));
+  expect(shown.getByText('The repair.')).toBeDefined();
+  expect(shown.queryByText(/Supported/)).toBeNull();
+  fireEvent.click(shown.getByRole('button', { name: 'No, or only a part' }));
+  await screen.findByText('All of these are judged');
+  await screen.findByText(/It let 2 rows through/);
+  const sent = request.mock.calls.find(([c]) => c.method === 'PUT')?.[0];
+  expect(JSON.parse(String(sent?.body))).toEqual({ supported: false });
+});
+
+it('shows why the check rejected a row', async () => {
+  const rejected: Row = { ...row, left_out: 'not_supported' };
+  playEngine({
+    [`GET /versions/${ID}`]: [200, details],
+    [`GET /versions/${ID}/rows`]: [200, one(rejected)],
+    [`GET /versions/${ID}/rows/${ROW}`]: [
+      200,
+      {
+        ...rowDetails,
+        row: rejected,
+        support: {
+          result: 'failed',
+          reason: 'The passage names no amount.',
+          sentence: null,
+          chunk_id: null,
+          findings: [{ kind: 'number', text: '9,000', state: 'missing', how: null }],
+          judge: 'sample-teacher',
+          own_work: true,
+          checked_at: '2026-12-25T09:00:00Z',
+        },
+      },
+    ],
+  });
+  open(`/datasets/versions/${ID}`);
+  fireEvent.click(await screen.findByText('What does it pay for hail?'));
+  const panel = within(await screen.findByRole('dialog', { name: 'Row' }));
+  await panel.findByText('This row was rejected, because no passage supports it');
+  expect(panel.getByText('The passage names no amount.')).toBeDefined();
+  expect(panel.getByText('“9,000” is in no passage')).toBeDefined();
+  expect(panel.getByText('The judge checked its own work')).toBeDefined();
+  expect(panel.getByRole('button', { name: 'Put back' })).toBeDefined();
 });

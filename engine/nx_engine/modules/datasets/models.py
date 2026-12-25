@@ -285,6 +285,8 @@ class MemberRecord(Base):
     # True when the split put this row on its side, or when it came with a side.
     placed: Mapped[bool] = mapped_column(Boolean)
     check: Mapped[str] = mapped_column("check_result", String(16))
+    # What the check found, with its reason.
+    support_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_support.key"))
     review: Mapped[str] = mapped_column(String(16))
     # Why this row is not part of the version. None for a row that is.
     left_out: Mapped[str | None] = mapped_column(String(32))
@@ -392,3 +394,35 @@ class RunItemRecord(Base):
     state: Mapped[str] = mapped_column(String(8))
     made: Mapped[int] = mapped_column(Integer, default=0)
     reason: Mapped[str | None]
+
+
+class SupportRecord(Base):
+    """What a check of one text against its passages found. A new check adds a new record."""
+
+    __tablename__ = "datasets_support"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    rev: Mapped[int] = mapped_column(ForeignKey("datasets_row.rev"), index=True)
+    result: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str]
+    # The sentence of a passage that supports the answer, and which passage it is.
+    sentence: Mapped[str | None]
+    chunk_id: Mapped[str | None]
+    # JSON: numbers, dates and names of the answer that no passage has.
+    findings: Mapped[str]
+    # The judge, in the same table as the teachers. None when only the rules looked.
+    judge_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_teacher.key"))
+    checked_at: Mapped[datetime]
+
+
+class SupportLabelRecord(Base):
+    """What a person says about the same question, to measure the check."""
+
+    __tablename__ = "datasets_support_label"
+
+    rev: Mapped[int] = mapped_column(
+        ForeignKey("datasets_row.rev"), primary_key=True, autoincrement=False
+    )
+    supported: Mapped[bool] = mapped_column(Boolean)
+    labelled_by: Mapped[str]
+    labelled_at: Mapped[datetime]

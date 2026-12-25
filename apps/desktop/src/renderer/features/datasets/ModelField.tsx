@@ -17,8 +17,10 @@ export function ModelField(props: {
   purpose: Purpose;
   projectId: string;
   lineId: string | null;
+  /** What it means to go on without a model. Leave it out when a model is needed. */
+  none?: string;
   value: ChosenModel | null;
-  onChange: (model: ChosenModel) => void;
+  onChange: (model: ChosenModel | null) => void;
 }) {
   const { purpose, projectId, lineId, value, onChange } = props;
   const models = useRequest(
@@ -54,17 +56,18 @@ export function ModelField(props: {
       <SelectField
         label={props.label}
         hint={props.hint}
-        placeholder={models.status === 'loading' ? 'Loading models' : 'Choose a model'}
+        {...(props.none === undefined && {
+          placeholder: models.status === 'loading' ? 'Loading models' : 'Choose a model',
+        })}
         value={id ?? ''}
-        onChange={(chosen) => onChange({ id: chosen, allowed: null })}
-        options={
-          models.status === 'ready'
-            ? models.data.items.map((it) => ({
-                value: it.id,
-                label: it.sample_data ? `${it.name} (sample data)` : it.name,
-              }))
-            : []
-        }
+        onChange={(chosen) => onChange(chosen ? { id: chosen, allowed: null } : null)}
+        options={[
+          ...(props.none === undefined ? [] : [{ value: '', label: props.none }]),
+          ...(models.status === 'ready' ? models.data.items : []).map((it) => ({
+            value: it.id,
+            label: it.sample_data ? `${it.name} (sample data)` : it.name,
+          })),
+        ]}
       />
       {models.status === 'error' && (
         <ErrorState problem={models.problem} onRetry={models.reload} compact />

@@ -29,11 +29,13 @@ from nx_engine.contracts.datasets import (
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, RowChange
+from nx_engine.modules.datasets.facts import FactKind, FactState
 from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
 from nx_engine.modules.datasets.pairs import PassageGroup, Preview
 from nx_engine.modules.datasets.runs import Run, RunKind, RunState
 from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
+from nx_engine.modules.datasets.support import SampleRow, SupportDetails, SupportStatus
 from nx_engine.modules.datasets.trail import PassageState, RowDetails
 
 Text = Annotated[str, StringConstraints(max_length=1_000_000)]
@@ -67,6 +69,7 @@ class DatasetVersionView(ContractModel):
     kinds: list[RowKind]
     rows_by_split: dict[Split, int]
     rows_by_category: dict[str, int]
+    rows_by_check: dict[CheckResult, int]
     synthetic_count: int
     teachers: list[DatasetTeacher]
 
@@ -89,6 +92,7 @@ def version_view(version: DatasetVersion) -> DatasetVersionView:
         kinds=list(version.kinds),
         rows_by_split=dict(version.rows_by_split),
         rows_by_category=dict(version.rows_by_category),
+        rows_by_check=dict(version.rows_by_check),
         synthetic_count=version.synthetic_count,
         teachers=[
             DatasetTeacher(
@@ -288,12 +292,48 @@ class DatasetPassage(ContractModel):
     note: str
 
 
+class DatasetFinding(ContractModel):
+    """A number, a date or a name of the answer that no passage has."""
+
+    kind: FactKind
+    text: str
+    state: FactState
+    how: str | None = Field(description="How it could have been calculated")
+
+
+class DatasetSupport(ContractModel):
+    """Whether the passages support the answer. It does not say that the passages are true."""
+
+    result: CheckResult
+    reason: str
+    sentence: str | None = Field(description="The sentence of a passage that supports the answer")
+    chunk_id: str | None
+    findings: list[DatasetFinding]
+    judge: str | None = Field(description="Empty when only the simple rules looked")
+    own_work: bool = Field(description="The judge also wrote the row")
+    checked_at: UtcDatetime
+
+
+def support_view(support: SupportDetails) -> DatasetSupport:
+    return DatasetSupport(
+        result=support.result,
+        reason=support.reason,
+        sentence=support.sentence,
+        chunk_id=support.chunk_id,
+        findings=[DatasetFinding(**asdict(f)) for f in support.findings],
+        judge=None if support.judge is None else support.judge.model_id,
+        own_work=support.own_work,
+        checked_at=support.checked_at,
+    )
+
+
 class DatasetRowDetails(ContractModel):
     row: DatasetRowView
     original: DatasetRowView | None = Field(description="The row before its last edit")
     written: str = Field(description="Who wrote it, for example “Written by Kim on 2026-12-25”")
     teacher: DatasetTeacher | None
     passages: list[DatasetPassage]
+    support: DatasetSupport | None = Field(description="Empty as long as nothing was checked")
 
 
 def details_view(details: RowDetails, hidden: frozenset[str]) -> DatasetRowDetails:
@@ -318,6 +358,8 @@ def details_view(details: RowDetails, hidden: frozenset[str]) -> DatasetRowDetai
             DatasetPassage(**asdict(step) | ({"chunk_text": None} if blind else {}))
             for step in details.steps
         ],
+        # Its reason quotes the answer and the passage.
+        support=None if blind or details.support is None else support_view(details.support),
     )
 
 
@@ -586,3 +628,48 @@ def run_view(run: Run) -> DatasetRun:
 class DatasetRunFailure(ContractModel):
     target: str
     reason: str
+
+
+class DatasetCheckAccuracy(ContractModel):
+    """How often the check agreed with the people who judged the same rows."""
+
+    right: int
+    wrong: int
+    unsure: int
+    passed_without_support: int
+    failed_with_support: int
+
+
+class DatasetSupportStatus(ContractModel):
+    results: dict[CheckResult, int]
+    waiting: int = Field(description="Rows that need a result before the version can be frozen")
+    without_passage: int = Field(description="Rows that cite nothing, so nothing can be checked")
+    rejected: int = Field(description="Rows that were left out, because no passage supports them")
+    accuracy: DatasetCheckAccuracy
+
+
+def support_status_view(status: SupportStatus) -> DatasetSupportStatus:
+    return DatasetSupportStatus(
+        results=dict(status.results),
+        waiting=status.waiting,
+        without_passage=status.without_passage,
+        rejected=status.rejected,
+        accuracy=DatasetCheckAccuracy(**asdict(status.accuracy)),
+    )
+
+
+class DatasetSampleRow(ContractModel):
+    """A row for a person to judge, without what the check found."""
+
+    row_id: str
+    question: str
+    answer: str
+    passages: list[str]
+
+
+def sample_view(row: SampleRow) -> DatasetSampleRow:
+    return DatasetSampleRow(**asdict(row))
+
+
+class DatasetJudgement(ContractModel):
+    supported: bool = Field(description="Whether the passages support the answer")

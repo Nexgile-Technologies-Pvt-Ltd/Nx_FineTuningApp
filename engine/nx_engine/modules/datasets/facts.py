@@ -369,7 +369,8 @@ def names(text: str, *, context: str = "") -> list[str]:
     for word, start, end, starts in words:
         short = len(word) >= 2 and word.isupper() and word.isalpha()
         capital = word[0].isupper() and len(word) > 1 and not starts and not many
-        if short or capital:
+        # A name with digits, such as "A17", is one of the numbers.
+        if (short or capital) and not any(c.isdigit() for c in word):
             if found and text[found[-1][1] : start] in {" ", "\u00a0"}:
                 found[-1] = (found[-1][0], end)
             else:

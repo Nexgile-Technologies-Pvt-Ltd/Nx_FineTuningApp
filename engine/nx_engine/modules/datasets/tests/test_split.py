@@ -200,7 +200,7 @@ def test_a_new_near_copy_of_a_test_document_goes_to_the_test_side(
     world.service.splits.split(draft, seed=7)
     before = sides(world, draft)
     in_test = next(d for d, s in before.items() if s == {Split.TEST})
-    world.service.freeze(draft)
+    world.freeze(draft)
 
     monkeypatch.setattr(
         world.curation,

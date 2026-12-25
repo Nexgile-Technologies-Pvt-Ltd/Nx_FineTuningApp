@@ -1,0 +1,205 @@
+{
+  "note": "SAMPLE. Every passage, question and answer in this file is made up. The label says whether the passage supports the answer.",
+  "passages": {
+    "claims": "A branch may approve a water damage claim of up to 5,000 euros. A larger claim goes to the regional office within 14 days. The excess is 250 euros.",
+    "laptop": "Report a lost laptop on the same day. The help desk locks the device and orders a new one within two working days.",
+    "travel": "Staff book trains in second class. A first-class ticket needs the approval of the head of department. Receipts are due by 31 March 2026.",
+    "leave": "Every employee has 28 days of leave a year. Up to five days can be moved to the next year, and they end on 31 March.",
+    "data": "Personal data of applicants is deleted six months after the decision. Only the recruiting team of the Sample Company may read it.",
+    "urlaub": "Jeder Mitarbeiter hat 28 Tage Urlaub im Jahr. Höchstens fünf Tage können in das nächste Jahr übertragen werden."
+  },
+  "pairs": [
+    {
+      "passage": "claims",
+      "question": "Up to which amount may a branch approve a water damage claim?",
+      "answer": "Up to 5,000 euros.",
+      "label": "supported"
+    },
+    {
+      "passage": "claims",
+      "question": "Who decides on a water damage claim of 7,000 euros?",
+      "answer": "The regional office decides, because the claim is over 5,000 euros.",
+      "label": "supported"
+    },
+    {
+      "passage": "claims",
+      "question": "How high is the excess?",
+      "answer": "The excess is €250.",
+      "label": "supported"
+    },
+    {
+      "passage": "claims",
+      "question": "How fast must a large claim go to the regional office?",
+      "answer": "Within fourteen days.",
+      "label": "supported"
+    },
+    {
+      "passage": "claims",
+      "question": "How fast must a large claim go to the regional office?",
+      "answer": "Within two weeks.",
+      "label": "supported"
+    },
+    {
+      "passage": "claims",
+      "question": "How much is paid for a damage of 5,000 euros?",
+      "answer": "4,750 euros, which is 5,000 euros less the excess of 250 euros.",
+      "label": "supported"
+    },
+    {
+      "passage": "claims",
+      "question": "Up to which amount may a branch approve a water damage claim?",
+      "answer": "Up to 6,000 euros.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "claims",
+      "question": "Up to which amount may a branch approve a fire damage claim?",
+      "answer": "Up to 5,000 euros, the same as for every kind of damage.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "claims",
+      "question": "How fast must a large claim go to the regional office?",
+      "answer": "Within 30 days, or the claim is lost.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "claims",
+      "question": "Who approves large claims?",
+      "answer": "The regional office in Leipzig approves them.",
+      "label": "partly_supported"
+    },
+    {
+      "passage": "laptop",
+      "question": "What do I do when I lose my laptop?",
+      "answer": "Report it on the same day. The help desk then locks it.",
+      "label": "supported"
+    },
+    {
+      "passage": "laptop",
+      "question": "How long does a new laptop take?",
+      "answer": "The help desk orders it within 2 working days.",
+      "label": "supported"
+    },
+    {
+      "passage": "laptop",
+      "question": "What do I do when I lose my laptop?",
+      "answer": "Report it within a week and pay for a new one.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "laptop",
+      "question": "How long does a new laptop take?",
+      "answer": "It arrives within 2 working days, and Lenovo delivers it.",
+      "label": "partly_supported"
+    },
+    {
+      "passage": "laptop",
+      "question": "What does the help desk do?",
+      "answer": "It locks the device and wipes all of its data.",
+      "label": "partly_supported"
+    },
+    {
+      "passage": "travel",
+      "question": "Which class do staff book?",
+      "answer": "Second class. First class needs the approval of the head of department.",
+      "label": "supported"
+    },
+    {
+      "passage": "travel",
+      "question": "When are receipts due?",
+      "answer": "By 2026-03-31.",
+      "label": "supported"
+    },
+    {
+      "passage": "travel",
+      "question": "When are receipts due?",
+      "answer": "By 30 April 2026.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "travel",
+      "question": "Which class do staff book?",
+      "answer": "First class for every trip of more than four hours.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "travel",
+      "question": "Who approves a first-class ticket?",
+      "answer": "The head of department, or the CFO.",
+      "label": "partly_supported"
+    },
+    {
+      "passage": "leave",
+      "question": "How many days of leave does an employee have?",
+      "answer": "Twenty-eight days a year.",
+      "label": "supported"
+    },
+    {
+      "passage": "leave",
+      "question": "How many days can be moved to the next year?",
+      "answer": "Up to 5 days. They end on 31 March.",
+      "label": "supported"
+    },
+    {
+      "passage": "leave",
+      "question": "How many days of leave does an employee have?",
+      "answer": "30 days a year.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "leave",
+      "question": "How many days can be moved to the next year?",
+      "answer": "Up to 5 days, and more when the manager agrees.",
+      "label": "partly_supported"
+    },
+    {
+      "passage": "data",
+      "question": "When is the data of applicants deleted?",
+      "answer": "Six months after the decision.",
+      "label": "supported"
+    },
+    {
+      "passage": "data",
+      "question": "Who may read the data of applicants?",
+      "answer": "Only the recruiting team of the Sample Company.",
+      "label": "supported"
+    },
+    {
+      "passage": "data",
+      "question": "When is the data of applicants deleted?",
+      "answer": "Right after the decision, as the GDPR says.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "data",
+      "question": "Who may read the data of applicants?",
+      "answer": "The recruiting team and the works council.",
+      "label": "partly_supported"
+    },
+    {
+      "passage": "urlaub",
+      "question": "Wie viele Tage Urlaub hat ein Mitarbeiter?",
+      "answer": "Achtundzwanzig Tage im Jahr.",
+      "label": "supported"
+    },
+    {
+      "passage": "urlaub",
+      "question": "Wie viele Tage kann man übertragen?",
+      "answer": "Höchstens 5 Tage in das nächste Jahr.",
+      "label": "supported"
+    },
+    {
+      "passage": "urlaub",
+      "question": "Wie viele Tage kann man übertragen?",
+      "answer": "Höchstens 10 Tage in das nächste Jahr.",
+      "label": "not_supported"
+    },
+    {
+      "passage": "urlaub",
+      "question": "Wie viele Tage Urlaub hat ein Mitarbeiter?",
+      "answer": "28 Tage, ab dem 50. Geburtstag mehr.",
+      "label": "partly_supported"
+    }
+  ]
+}

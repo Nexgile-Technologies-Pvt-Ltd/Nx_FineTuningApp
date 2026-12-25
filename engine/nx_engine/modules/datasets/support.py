@@ -1,0 +1,567 @@
+"""Check whether the cited passages support the answer of a row (DAT-3).
+
+First come simple rules for numbers, dates and names (`facts.py`), then a judge model. The
+result says that a passage supports the answer. It never says that the passage is true.
+
+| The judge says | The rules found | Result |
+| --- | --- | --- |
+| Supported, with a sentence of the passage | nothing | passed |
+| Supported, with a sentence of the passage | a number, date or name without a source | review |
+| Supported, but its sentence is in no passage | anything | unsure |
+| Partly supported, or not supported | anything | failed, and the row is left out |
+| Not clear, no usable answer | anything | unsure |
+| Not asked | a number or a date that nothing explains | failed, and the row is left out |
+| Not asked | something else | review |
+| Not asked | nothing | unsure |
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from pydantic import Field
+from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy.orm import Session
+
+from nx_engine.contracts.catalogue import Purpose
+from nx_engine.contracts.curation import ChunkNotFoundError
+from nx_engine.contracts.datasets import (
+    CheckResult,
+    DatasetRow,
+    DatasetsError,
+    ReviewState,
+    RowKind,
+    RowPurpose,
+    TeacherRecord,
+)
+from nx_engine.contracts.llm import CallContext, GenerateRequest, GenerateResult, ResultStatus
+from nx_engine.core.types import ContractModel
+from nx_engine.modules.datasets import prompts, store
+from nx_engine.modules.datasets.facts import FactKind, FactState, Finding, check_facts
+from nx_engine.modules.datasets.models import (
+    MemberRecord,
+    RowPassage,
+    RowRecord,
+    SupportLabelRecord,
+    SupportRecord,
+    TeacherRow,
+)
+from nx_engine.modules.datasets.prompts import Verdict
+from nx_engine.modules.datasets.runs import Job, Outcome, Run, RunKind, Step, words_for
+from nx_engine.modules.datasets.similar import normalise
+from nx_engine.modules.datasets.sources_of import teacher_of
+
+if TYPE_CHECKING:
+    from nx_engine.modules.datasets.service import DatasetsService
+
+REJECTED = "not_supported"
+# How many rows a person judges to measure the check (proposed).
+SAMPLE = 30
+MAX_OUTPUT = 600
+
+
+class SupportSettings(ContractModel):
+    model_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=300,
+        description="The judge. Without one, only numbers, dates and names are checked.",
+    )
+    again: bool = Field(default=False, description="Also check rows that have a result already")
+
+
+class NothingToCheckError(DatasetsError):
+    code = "datasets.nothing_to_check"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SupportDetails:
+    """The result of one row, with its reason."""
+
+    result: CheckResult
+    reason: str
+    sentence: str | None
+    chunk_id: str | None
+    findings: tuple[Finding, ...]
+    judge: TeacherRecord | None
+    # The judge also wrote the row, so it checked its own work.
+    own_work: bool
+    checked_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Accuracy:
+    """How often the check agreed with a person."""
+
+    right: int
+    wrong: int
+    # Rows for which the check gave no clear answer.
+    unsure: int
+    # The two ways to be wrong.
+    passed_without_support: int
+    failed_with_support: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SupportStatus:
+    # Rows in the version by their result.
+    results: Mapping[CheckResult, int]
+    waiting: int
+    # Rows that cite no passage, such as rows typed by hand. There is nothing to check.
+    without_passage: int
+    # Rows that the check left out, because no passage supports them.
+    rejected: int
+    accuracy: Accuracy
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SampleRow:
+    """A row for a person to judge. It does not tell what the check found."""
+
+    row_id: str
+    question: str
+    answer: str
+    passages: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Asked:
+    """What a step is about, kept until its answer comes."""
+
+    rev: int
+    findings: tuple[Finding, ...]
+    # Passage ID and text.
+    passages: tuple[tuple[str, str], ...]
+
+
+def question_of(row: DatasetRow) -> str:
+    """Everything before the last answer. Several turns are named by their role."""
+    before = row.messages if row.kind is RowKind.PREFERENCE else row.messages[:-1]
+    turns = [(m.role, m.content) for m in before if m.content and m.role != "system"]
+    if len(turns) == 1:
+        return turns[0][1]
+    return "\n\n".join(f"{role}: {text}" for role, text in turns)
+
+
+def answer_of(row: DatasetRow) -> str:
+    last = row.chosen if row.kind is RowKind.PREFERENCE else row.messages
+    return (last[-1].content or "") if last else ""
+
+
+def words_of(finding: Finding) -> str:
+    match finding.state:
+        case FactState.IN_QUESTION:
+            return f"“{finding.text}” is in the question and not in the passage."
+        case FactState.CALCULATED:
+            return f"“{finding.text}” is not in the passage. It could be {finding.how}."
+        case FactState.MISSING:
+            return f"“{finding.text}” is not in the passage."
+
+
+def decide(
+    findings: Sequence[Finding],
+    verdict: Verdict | None,
+    reason: str = "",
+    *,
+    has_sentence: bool = False,
+) -> tuple[CheckResult, str]:
+    """See the table at the top. `verdict` is None when no judge was asked."""
+    found = " ".join(words_of(f) for f in findings)
+    if verdict is None:
+        if any(f.state is FactState.MISSING and f.kind is not FactKind.NAME for f in findings):
+            return CheckResult.FAILED, found
+        if findings:
+            return CheckResult.REVIEW, found
+        return CheckResult.UNSURE, "Every number, date and name is in the passage. No judge looked."
+    both = f"{reason} {found}".strip()
+    match verdict:
+        case Verdict.SUPPORTED if not has_sentence:
+            return (
+                CheckResult.UNSURE,
+                f"The judge named a sentence that is in no passage. {both}".strip(),
+            )
+        case Verdict.SUPPORTED if findings:
+            return CheckResult.REVIEW, both
+        case Verdict.SUPPORTED:
+            return CheckResult.PASSED, reason
+        case Verdict.PARTLY | Verdict.NOT_SUPPORTED:
+            return CheckResult.FAILED, both or "The passage does not support the answer."
+        case Verdict.UNCLEAR:
+            return CheckResult.UNSURE, both or "The judge could not decide."
+
+
+def find_sentence(sentence: str, passages: Iterable[tuple[str, str]]) -> str | None:
+    """The ID of the passage that holds the sentence, apart from spaces and punctuation."""
+    wanted = normalise(sentence)
+    if not wanted:
+        return None
+    return next((name for name, text in passages if wanted in normalise(text)), None)
+
+
+class Support:
+    """The task that checks rows. See `runs.Task`."""
+
+    # Its answers decide what a model learns, so it needs the same permission as a teacher.
+    purpose = Purpose.JUDGE_SHAPING
+    prompt_version = prompts.SUPPORT_VERSION
+
+    def __init__(self, datasets: DatasetsService) -> None:
+        self._datasets = datasets
+        self._asked: dict[tuple[str, int], _Asked] = {}
+
+    # What the screens call
+
+    def start(self, version_id: str, settings: SupportSettings) -> Run:
+        """Check the rows of a draft against the passages that they cite."""
+        version = self._datasets.draft(version_id)
+        if settings.model_id is not None:
+            self._datasets.require_allowed(
+                settings.model_id, self.purpose, version.project_id, version.line_id
+            )
+        m, r = MemberRecord, RowRecord
+        with self._datasets.reading() as session:
+            key = self._datasets.find(session, version_id)[0].key
+            query = (
+                select(r.row_id)
+                .join(m, m.rev == r.rev)
+                .where(m.version_key == key, self._has_passage())
+                .order_by(m.position)
+            )
+            if settings.again:
+                query = query.where(or_(m.left_out.is_(None), m.left_out == REJECTED))
+            else:
+                query = query.where(m.left_out.is_(None), m.check == CheckResult.NOT_CHECKED.value)
+            targets = session.scalars(query).all()
+        if not targets:
+            raise NothingToCheckError(
+                "There is no row to check.",
+                next_step="Rows that cite a passage and have no result yet are checked. To check "
+                "all of them again, say so in the settings.",
+            )
+        return self._datasets.runs.start(
+            version_id, RunKind.SUPPORT, settings.model_dump(mode="json"), targets
+        )
+
+    @staticmethod
+    def _has_passage() -> Any:
+        return exists().where(RowPassage.rev == MemberRecord.rev)
+
+    def waiting(self, session: Session, version_key: int) -> int:
+        """Rows that need a result before the version can be frozen."""
+        m = MemberRecord
+        return (
+            session.scalar(
+                select(func.count()).where(
+                    m.version_key == version_key,
+                    m.left_out.is_(None),
+                    m.check == CheckResult.NOT_CHECKED.value,
+                    self._has_passage(),
+                )
+            )
+            or 0
+        )
+
+    def status(self, version_id: str) -> SupportStatus:
+        m = MemberRecord
+        with self._datasets.reading() as session:
+            key = self._datasets.find(session, version_id)[0].key
+            counts = {
+                CheckResult(check): count
+                for check, count in session.execute(
+                    select(m.check, func.count())
+                    .where(m.version_key == key, m.left_out.is_(None))
+                    .group_by(m.check)
+                )
+            }
+            waiting = self.waiting(session, key)
+            rejected = session.scalar(
+                select(func.count()).where(m.version_key == key, m.left_out == REJECTED)
+            )
+            return SupportStatus(
+                results={k: v for k, v in counts.items() if k is not CheckResult.NOT_CHECKED},
+                waiting=waiting,
+                without_passage=counts.get(CheckResult.NOT_CHECKED, 0) - waiting,
+                rejected=rejected or 0,
+                accuracy=self._accuracy(session, key),
+            )
+
+    def details(self, session: Session, support_key: int, row: DatasetRow) -> SupportDetails:
+        found = session.get_one(SupportRecord, support_key)
+        judge = None if found.judge_key is None else session.get_one(TeacherRow, found.judge_key)
+        return SupportDetails(
+            result=CheckResult(found.result),
+            reason=found.reason,
+            sentence=found.sentence,
+            chunk_id=found.chunk_id,
+            findings=tuple(
+                Finding(
+                    kind=FactKind(f["kind"]),
+                    text=f["text"],
+                    state=FactState(f["state"]),
+                    how=f["how"],
+                )
+                for f in json.loads(found.findings)
+            ),
+            judge=None if judge is None else store.teacher(judge),
+            own_work=judge is not None
+            and row.teacher is not None
+            and row.teacher.model_id == judge.model_id,
+            checked_at=found.checked_at,
+        )
+
+    # The labelled sample
+
+    def _accuracy(self, session: Session, version_key: int) -> Accuracy:
+        m, label = MemberRecord, SupportLabelRecord
+        counts = {
+            (CheckResult(check), supported): count
+            for check, supported, count in session.execute(
+                select(m.check, label.supported, func.count())
+                .join(label, label.rev == m.rev)
+                .where(m.version_key == version_key, m.check != CheckResult.NOT_CHECKED.value)
+                .group_by(m.check, label.supported)
+            )
+        }
+        passed, failed = CheckResult.PASSED, CheckResult.FAILED
+        return Accuracy(
+            right=counts.get((passed, True), 0) + counts.get((failed, False), 0),
+            wrong=counts.get((passed, False), 0) + counts.get((failed, True), 0),
+            unsure=sum(n for (check, _), n in counts.items() if check not in (passed, failed)),
+            passed_without_support=counts.get((passed, False), 0),
+            failed_with_support=counts.get((failed, True), 0),
+        )
+
+    def sample(self, version_id: str, *, size: int = SAMPLE) -> list[SampleRow]:
+        """Rows that were checked and that no person has judged yet.
+
+        Each result gives about the same number of rows, because a check that passes nearly
+        everything would otherwise hardly ever be tested on what it rejected. The choice is
+        always the same for the same rows.
+        """
+        m, r = MemberRecord, RowRecord
+        hidden = self._datasets.hidden_rows()
+        with self._datasets.reading() as session:
+            key = self._datasets.find(session, version_id)[0].key
+            groups: dict[str, list[tuple[bytes, int]]] = {}
+            for rev, row_id, check in session.execute(
+                select(m.rev, r.row_id, m.check)
+                .join(r, r.rev == m.rev)
+                .where(
+                    m.version_key == key,
+                    m.check != CheckResult.NOT_CHECKED.value,
+                    or_(m.left_out.is_(None), m.left_out == REJECTED),
+                    ~exists().where(SupportLabelRecord.rev == m.rev),
+                )
+            ):
+                if row_id not in hidden:
+                    order = hashlib.sha256(row_id.encode()).digest()
+                    groups.setdefault(check, []).append((order, rev))
+            for group in groups.values():
+                group.sort()
+            chosen: list[tuple[bytes, int]] = []
+            depth = 0
+            while len(chosen) < size and any(len(g) > depth for g in groups.values()):
+                chosen += [g[depth] for g in groups.values() if len(g) > depth]
+                depth += 1
+            # In an order that says nothing about the result.
+            revs = [rev for _, rev in sorted(chosen[:size])]
+            found = {
+                f.rev: f
+                for f in session.execute(
+                    store.member_query().where(m.version_key == key, m.rev.in_(revs))
+                )
+            }
+            rows = store.load(session, [found[rev] for rev in revs])
+        texts = self._texts(rows)
+        return [
+            SampleRow(
+                row_id=row.row_id,
+                question=question_of(row),
+                answer=answer_of(row),
+                passages=tuple(texts.get(c.chunk_id) or "" for c in row.citations),
+            )
+            for row in rows
+        ]
+
+    def label(self, version_id: str, row_id: str, *, supported: bool) -> None:
+        """Keep what a person says about a row, to measure the check. It changes no row."""
+        self._datasets.require_visible(row_id)
+        with self._datasets.session() as session:
+            version, dataset = self._datasets.find(session, version_id)
+            self._datasets.require_writable(dataset.line_id)
+            rev = self._datasets.member(session, version.key, row_id).rev
+            session.merge(
+                SupportLabelRecord(
+                    rev=rev,
+                    supported=supported,
+                    labelled_by=self._datasets.user(),
+                    labelled_at=self._datasets.now(),
+                )
+            )
+            self._datasets.audit.record(
+                "datasets.check_judged",
+                "dataset_row",
+                row_id,
+                {"version_id": version_id, "supported": supported},
+                project_id=dataset.project_id,
+                session=session,
+            )
+
+    # The task
+
+    def _texts(self, rows: Iterable[DatasetRow]) -> dict[str, str | None]:
+        """The text of each cited passage. None for one that is gone."""
+        texts: dict[str, str | None] = {}
+        for chunk_id in {c.chunk_id for row in rows for c in row.citations}:
+            try:
+                texts[chunk_id] = self._datasets.curation.get_chunk(chunk_id).text
+            except ChunkNotFoundError:
+                texts[chunk_id] = None
+        return texts
+
+    def ask(self, job: Job, steps: Sequence[Step]) -> list[GenerateRequest | Outcome]:
+        settings = SupportSettings.model_validate(job.settings)
+        with self._datasets.reading() as session:
+            found = session.execute(
+                store.member_query().where(
+                    MemberRecord.version_key == job.version_key,
+                    RowRecord.row_id.in_([step.target for step in steps]),
+                )
+            ).all()
+            rows = {row.row_id: row for row in store.load(session, found)}
+            revs = {f.row_id: f.rev for f in found}
+        texts = self._texts(rows.values())
+        context = CallContext(
+            project_id=job.project_id,
+            line_id=job.line_id,
+            job_id=job.run_id,
+            prompt_version=self.prompt_version,
+        )
+        out: list[GenerateRequest | Outcome] = []
+        for step in steps:
+            row = rows.get(step.target)
+            if row is None:
+                out.append(Outcome(failure="The row is not in this version any more."))
+                continue
+            known = [(c.chunk_id, texts[c.chunk_id]) for c in row.citations]
+            passages = tuple((name, text) for name, text in known if text is not None)
+            question, answer = question_of(row), answer_of(row)
+            findings = check_facts(question, answer, [text for _, text in passages])
+            asked = _Asked(rev=revs[row.row_id], findings=findings, passages=passages)
+            if len(passages) < len(known):
+                words = "A passage that this row cites is not stored any more."
+                out.append(self._outcome(job, step, asked, CheckResult.UNSURE, words))
+            elif row.purpose is not RowPurpose.ANSWER:
+                words = "This row declines to answer, so a person has to say whether that is right."
+                out.append(self._outcome(job, step, asked, CheckResult.REVIEW, words))
+            elif settings.model_id is None:
+                out.append(self._outcome(job, step, asked, *decide(findings, None)))
+            else:
+                self._asked[job.run_id, step.position] = asked
+                out.append(
+                    GenerateRequest(
+                        model_id=settings.model_id,
+                        messages=prompts.support_messages(
+                            question, answer, [text for _, text in passages]
+                        ),
+                        context=context,
+                        max_output_tokens=MAX_OUTPUT,
+                        response_schema=prompts.support_schema(),
+                    )
+                )
+        return out
+
+    def save(self, session: Session, job: Job, step: Step, result: GenerateResult) -> Outcome:
+        if result.status is not ResultStatus.COMPLETE:
+            return self.fail(job, step, words_for(result))
+        asked = self._asked.pop((job.run_id, step.position))
+        said = result.data
+        sentence = said["sentence"].strip()
+        where = find_sentence(sentence, asked.passages)
+        check, reason = decide(
+            asked.findings,
+            Verdict(said["verdict"]),
+            said["reason"].strip(),
+            has_sentence=where is not None,
+        )
+        return self._outcome(
+            job,
+            step,
+            asked,
+            check,
+            reason,
+            sentence=sentence if where is not None else None,
+            chunk_id=where,
+            judge=teacher_of(result.provenance),
+        )
+
+    def fail(self, job: Job, step: Step, words: str) -> Outcome:
+        """No usable answer is "unsure", and never "passed"."""
+        asked = self._asked.pop((job.run_id, step.position), None)
+        if asked is None:
+            return Outcome(failure=words)
+        outcome = self._outcome(
+            job, step, asked, CheckResult.UNSURE, f"The judge gave no result. {words}"
+        )
+        return Outcome(failure=words, write=outcome.write)
+
+    def _outcome(
+        self,
+        job: Job,
+        step: Step,
+        asked: _Asked,
+        result: CheckResult,
+        reason: str,
+        *,
+        sentence: str | None = None,
+        chunk_id: str | None = None,
+        judge: TeacherRecord | None = None,
+    ) -> Outcome:
+        def write(session: Session) -> None:
+            m = MemberRecord
+            place = session.execute(
+                select(m.position, m.left_out, m.review).where(
+                    m.version_key == job.version_key, m.rev == asked.rev
+                )
+            ).one_or_none()
+            if place is None:
+                # Edited while the judge was reading. The new text waits for its own check.
+                return
+            record = SupportRecord(
+                rev=asked.rev,
+                result=result.value,
+                reason=reason,
+                sentence=sentence,
+                chunk_id=chunk_id,
+                findings=json.dumps([asdict(f) for f in asked.findings], ensure_ascii=False),
+                judge_key=None if judge is None else store.teacher_key(session, judge),
+                checked_at=self._datasets.now(),
+            )
+            session.add(record)
+            session.flush()
+            left_out = place.left_out
+            if left_out == REJECTED:
+                left_out = None
+            by_person = place.review in (ReviewState.ACCEPTED.value, ReviewState.EDITED.value)
+            if result is CheckResult.FAILED and left_out is None and not by_person:
+                left_out = REJECTED
+            session.execute(
+                update(m)
+                .where(m.version_key == job.version_key, m.position == place.position)
+                .values(check=result.value, support_key=record.key, left_out=left_out)
+                .execution_options(synchronize_session=False)
+            )
+            store.touch(session, job.version_key)
+
+        return Outcome(made=int(result is CheckResult.PASSED), write=write)
+
+    def finish(self, job: Job) -> None:
+        for key in [key for key in self._asked if key[0] == job.run_id]:
+            del self._asked[key]
+        # Rows that were left out or put back can change the split and the overlap.
+        self._datasets.after_change(job.version_id)

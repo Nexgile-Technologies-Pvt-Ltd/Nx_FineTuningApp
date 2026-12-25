@@ -19,13 +19,14 @@ import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useAction, type Version, type VersionDetails } from './api';
+import { CheckTab } from './CheckTab';
 import './datasets.css';
 import { SIDE, SIDES, VersionState, versionName } from './labels';
 import { MakeTab } from './MakeTab';
 import { RowsTab } from './RowsTab';
 import { SplitTab } from './SplitTab';
 
-type TabId = 'rows' | 'make' | 'split';
+type TabId = 'rows' | 'make' | 'check' | 'split';
 
 function facts(version: Version) {
   const teachers = version.teachers.map((teacher) => teacher.model_id);
@@ -55,6 +56,7 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
   const { version, blockers, uses } = details;
   const navigate = useNavigate();
   const [tab, setTab] = useState<TabId>('rows');
+  const [rejected, setRejected] = useState(false);
   const [asking, setAsking] = useState<'freeze' | 'delete' | null>(null);
   const [twin, setTwin] = useState<Version | null>(null);
   const draftAction = useAction();
@@ -154,10 +156,14 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
       <Tabs<TabId>
         label="Parts of this version"
         active={tab}
-        onChange={setTab}
+        onChange={(next) => {
+          setRejected(false);
+          setTab(next);
+        }}
         tabs={[
           { id: 'rows', label: 'Rows', note: formatNumber(version.row_count) },
           { id: 'make', label: 'Make rows' },
+          { id: 'check', label: 'Checks' },
           {
             id: 'split',
             label: 'Split and overlap',
@@ -165,8 +171,25 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
           },
         ]}
       >
-        {tab === 'rows' && <RowsTab details={details} onChanged={reload} />}
+        {tab === 'rows' && (
+          <RowsTab
+            key={String(rejected)}
+            details={details}
+            onlyRejected={rejected}
+            onChanged={reload}
+          />
+        )}
         {tab === 'make' && <MakeTab details={details} onChanged={reload} />}
+        {tab === 'check' && (
+          <CheckTab
+            details={details}
+            onChanged={reload}
+            onShowRejected={() => {
+              setRejected(true);
+              setTab('rows');
+            }}
+          />
+        )}
         {tab === 'split' && <SplitTab details={details} onChanged={reload} />}
       </Tabs>
       <ConfirmDialog

@@ -9,6 +9,7 @@ After: nothing
 
 import sqlalchemy as sa
 from alembic import op
+from nx_engine.core.db import UtcDateTime
 
 revision = "datasets_0001"
 down_revision = None
@@ -119,7 +120,7 @@ def upgrade() -> None:
         sa.Column("project_id", sa.String(length=36), nullable=False),
         sa.Column("line_id", sa.String(length=36), nullable=True),
         sa.Column("name", sa.Text(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("created_at", UtcDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_datasets_dataset")),
     )
     with op.batch_alter_table("datasets_dataset", schema=None) as batch_op:
@@ -133,7 +134,7 @@ def upgrade() -> None:
         sa.Column("pair", sa.String(length=64), nullable=False),
         sa.Column("reason", sa.Text(), nullable=False),
         sa.Column("decided_by", sa.Text(), nullable=False),
-        sa.Column("decided_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("decided_at", UtcDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("pair", name=op.f("pk_datasets_overlap_decision")),
     )
     op.create_table(
@@ -227,11 +228,11 @@ def upgrade() -> None:
             "teacher_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
         ),
         sa.Column("written_by", sa.Text(), nullable=True),
-        sa.Column("written_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("written_at", UtcDateTime(), nullable=True),
         sa.Column(
             "previous_rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
         ),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("created_at", UtcDateTime(), nullable=False),
         sa.ForeignKeyConstraint(
             ["teacher_key"],
             ["datasets_teacher.key"],
@@ -259,11 +260,11 @@ def upgrade() -> None:
         sa.Column("state", sa.String(length=16), nullable=False),
         sa.Column("digest", sa.String(length=64), nullable=True),
         sa.Column("parent_version_id", sa.String(length=36), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("created_at", UtcDateTime(), nullable=False),
         sa.Column("created_by", sa.Text(), nullable=False),
-        sa.Column("frozen_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("frozen_at", UtcDateTime(), nullable=True),
         sa.Column("frozen_by", sa.Text(), nullable=True),
-        sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("deleted_at", UtcDateTime(), nullable=True),
         sa.Column("changes", sa.Integer(), nullable=False),
         sa.Column("summary", sa.Text(), nullable=True),
         sa.ForeignKeyConstraint(
@@ -300,7 +301,7 @@ def upgrade() -> None:
         sa.Column("unchanged", sa.Integer(), nullable=False),
         sa.Column("order_changed", sa.Boolean(), nullable=False),
         sa.Column("milliseconds", sa.Integer(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("created_at", UtcDateTime(), nullable=False),
         sa.ForeignKeyConstraint(
             ["new_key"],
             ["datasets_version.key"],
@@ -314,36 +315,6 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("key", name=op.f("pk_datasets_comparison")),
         sa.UniqueConstraint("id", name=op.f("uq_datasets_comparison_id")),
     )
-    op.create_table(
-        "datasets_member",
-        sa.Column(
-            "version_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
-        ),
-        sa.Column("position", sa.Integer(), nullable=False),
-        sa.Column("rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
-        sa.Column("row_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
-        sa.Column("split", sa.String(length=16), nullable=False),
-        sa.Column("placed", sa.Boolean(), nullable=False),
-        sa.Column("check_result", sa.String(length=16), nullable=False),
-        sa.Column("review", sa.String(length=16), nullable=False),
-        sa.Column("left_out", sa.String(length=32), nullable=True),
-        sa.ForeignKeyConstraint(
-            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_member_rev_datasets_row")
-        ),
-        sa.ForeignKeyConstraint(
-            ["version_key"],
-            ["datasets_version.key"],
-            name=op.f("fk_datasets_member_version_key_datasets_version"),
-        ),
-        sa.PrimaryKeyConstraint("version_key", "position", name=op.f("pk_datasets_member")),
-        sa.UniqueConstraint(
-            "version_key", "row_key", name=op.f("uq_datasets_member_version_key_row_key")
-        ),
-        sqlite_with_rowid=False,
-    )
-    with op.batch_alter_table("datasets_member", schema=None) as batch_op:
-        batch_op.create_index("ix_datasets_member_rev", ["rev"], unique=False)
-
     op.create_table(
         "datasets_overlap",
         sa.Column(
@@ -388,7 +359,7 @@ def upgrade() -> None:
         sa.Column("cases_checked", sa.Integer(), nullable=False),
         sa.Column("found", sa.Integer(), nullable=False),
         sa.Column("complete", sa.Boolean(), nullable=False),
-        sa.Column("checked_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("checked_at", UtcDateTime(), nullable=False),
         sa.ForeignKeyConstraint(
             ["version_key"],
             ["datasets_version.key"],
@@ -447,8 +418,8 @@ def upgrade() -> None:
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("next_step", sa.Text(), nullable=True),
         sa.Column("created_by", sa.Text(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("created_at", UtcDateTime(), nullable=False),
+        sa.Column("finished_at", UtcDateTime(), nullable=True),
         sa.Column("milliseconds", sa.BigInteger(), nullable=False),
         sa.ForeignKeyConstraint(
             ["version_key"],
@@ -491,13 +462,58 @@ def upgrade() -> None:
         sa.Column("train", sa.Integer(), nullable=False),
         sa.Column("validation", sa.Integer(), nullable=False),
         sa.Column("test", sa.Integer(), nullable=False),
-        sa.Column("made_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("made_at", UtcDateTime(), nullable=False),
         sa.ForeignKeyConstraint(
             ["version_key"],
             ["datasets_version.key"],
             name=op.f("fk_datasets_split_version_key_datasets_version"),
         ),
         sa.PrimaryKeyConstraint("version_key", name=op.f("pk_datasets_split")),
+    )
+    op.create_table(
+        "datasets_support",
+        sa.Column(
+            "key",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=True,
+            nullable=False,
+        ),
+        sa.Column("rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("result", sa.String(length=16), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=False),
+        sa.Column("sentence", sa.Text(), nullable=True),
+        sa.Column("chunk_id", sa.Text(), nullable=True),
+        sa.Column("findings", sa.Text(), nullable=False),
+        sa.Column("judge_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True),
+        sa.Column("checked_at", UtcDateTime(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["judge_key"],
+            ["datasets_teacher.key"],
+            name=op.f("fk_datasets_support_judge_key_datasets_teacher"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_support_rev_datasets_row")
+        ),
+        sa.PrimaryKeyConstraint("key", name=op.f("pk_datasets_support")),
+    )
+    with op.batch_alter_table("datasets_support", schema=None) as batch_op:
+        batch_op.create_index(batch_op.f("ix_datasets_support_rev"), ["rev"], unique=False)
+
+    op.create_table(
+        "datasets_support_label",
+        sa.Column(
+            "rev",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=False,
+            nullable=False,
+        ),
+        sa.Column("supported", sa.Boolean(), nullable=False),
+        sa.Column("labelled_by", sa.Text(), nullable=False),
+        sa.Column("labelled_at", UtcDateTime(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_support_label_rev_datasets_row")
+        ),
+        sa.PrimaryKeyConstraint("rev", name=op.f("pk_datasets_support_label")),
     )
     op.create_table(
         "datasets_text_key",
@@ -520,7 +536,7 @@ def upgrade() -> None:
         sa.Column("user_kind", sa.String(length=32), nullable=False),
         sa.Column("user_id", sa.Text(), nullable=False),
         sa.Column("user_name", sa.Text(), nullable=False),
-        sa.Column("recorded_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("recorded_at", UtcDateTime(), nullable=False),
         sa.ForeignKeyConstraint(
             ["version_key"],
             ["datasets_version.key"],
@@ -549,6 +565,44 @@ def upgrade() -> None:
         ),
         sqlite_with_rowid=False,
     )
+    op.create_table(
+        "datasets_member",
+        sa.Column(
+            "version_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.Column("position", sa.Integer(), nullable=False),
+        sa.Column("rev", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("row_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("split", sa.String(length=16), nullable=False),
+        sa.Column("placed", sa.Boolean(), nullable=False),
+        sa.Column("check_result", sa.String(length=16), nullable=False),
+        sa.Column(
+            "support_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=True
+        ),
+        sa.Column("review", sa.String(length=16), nullable=False),
+        sa.Column("left_out", sa.String(length=32), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["rev"], ["datasets_row.rev"], name=op.f("fk_datasets_member_rev_datasets_row")
+        ),
+        sa.ForeignKeyConstraint(
+            ["support_key"],
+            ["datasets_support.key"],
+            name=op.f("fk_datasets_member_support_key_datasets_support"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["version_key"],
+            ["datasets_version.key"],
+            name=op.f("fk_datasets_member_version_key_datasets_version"),
+        ),
+        sa.PrimaryKeyConstraint("version_key", "position", name=op.f("pk_datasets_member")),
+        sa.UniqueConstraint(
+            "version_key", "row_key", name=op.f("uq_datasets_member_version_key_row_key")
+        ),
+        sqlite_with_rowid=False,
+    )
+    with op.batch_alter_table("datasets_member", schema=None) as batch_op:
+        batch_op.create_index("ix_datasets_member_rev", ["rev"], unique=False)
+
     op.create_table(
         "datasets_run_item",
         sa.Column("run_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
@@ -584,12 +638,21 @@ def downgrade() -> None:
         batch_op.drop_index("ix_datasets_run_item_state")
 
     op.drop_table("datasets_run_item")
+    with op.batch_alter_table("datasets_member", schema=None) as batch_op:
+        batch_op.drop_index("ix_datasets_member_rev")
+
+    op.drop_table("datasets_member")
     op.drop_table("datasets_comparison_item")
     op.drop_table("datasets_use")
     with op.batch_alter_table("datasets_text_key", schema=None) as batch_op:
         batch_op.drop_index("ix_datasets_text_key_rev")
 
     op.drop_table("datasets_text_key")
+    op.drop_table("datasets_support_label")
+    with op.batch_alter_table("datasets_support", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_datasets_support_rev"))
+
+    op.drop_table("datasets_support")
     op.drop_table("datasets_split")
     op.drop_table("datasets_sketch")
     with op.batch_alter_table("datasets_run", schema=None) as batch_op:
@@ -605,10 +668,6 @@ def downgrade() -> None:
         batch_op.drop_index(batch_op.f("ix_datasets_overlap_pair"))
 
     op.drop_table("datasets_overlap")
-    with op.batch_alter_table("datasets_member", schema=None) as batch_op:
-        batch_op.drop_index("ix_datasets_member_rev")
-
-    op.drop_table("datasets_member")
     op.drop_table("datasets_comparison")
     with op.batch_alter_table("datasets_version", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_datasets_version_digest"))

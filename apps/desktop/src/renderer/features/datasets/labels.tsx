@@ -133,12 +133,13 @@ export const QUESTION_KINDS: Record<QuestionKind, string> = {
 
 export const RUN_KIND: Record<Run['kind'], string> = {
   pairs: 'Questions and answers from passages',
+  support: 'Check of the answers against their passages',
 };
 
-/** What the steps and the results of a run are called. */
+/** What the steps and the results of a run are called. Without `empty`, a run has no such steps. */
 export const RUN_RESULT: Record<
   Run['kind'],
-  { step: string; steps: string; made: string; empty: string }
+  { step: string; steps: string; made: string; empty?: string }
 > = {
   pairs: {
     step: 'passage',
@@ -146,4 +147,5 @@ export const RUN_RESULT: Record<
     made: 'Rows made',
     empty: 'Passages with too little for a question',
   },
+  support: { step: 'row', steps: 'rows', made: 'Rows with support' },
 };

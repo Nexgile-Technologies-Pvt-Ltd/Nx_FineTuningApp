@@ -103,11 +103,11 @@ def test_an_overlap_blocks_freezing_until_it_is_gone(world: World) -> None:
     version_id = draft(world)
     world.service.add_rows(version_id, [chat(QUESTION), chat(QUESTION, split=Split.TEST)])
     with pytest.raises(VersionNotReadyError, match="1 overlap") as error:
-        world.service.freeze(version_id)
+        world.freeze(version_id)
     assert "overlap report" in error.value.next_step
     first = next(iter(world.service.iter_rows(version_id)))
     world.service.leave_out(version_id, [first.row_id], LeftOut.BY_USER)
-    assert world.service.freeze(version_id).state is VersionState.FROZEN
+    assert world.freeze(version_id).state is VersionState.FROZEN
 
 
 def test_an_overlap_is_kept_only_with_a_reason(world: World) -> None:
@@ -117,7 +117,7 @@ def test_an_overlap_is_kept_only_with_a_reason(world: World) -> None:
         world.service.overlaps.keep(version_id, "  ")
     assert world.service.overlaps.keep(version_id, "Fixed wording that everyone uses.") == 1
 
-    version = world.service.freeze(version_id)
+    version = world.freeze(version_id)
     assert version.accepted_overlaps == ("Fixed wording that everyone uses.",)
     assert world.service.require_trainable(version_id) == version
     (entry,) = world.service.overlaps.list(version_id)
@@ -151,7 +151,7 @@ def test_a_decision_can_be_taken_back(world: World) -> None:
 def test_a_test_set_is_checked_against_all_training_data_of_the_line(world: World) -> None:
     first, second, elsewhere = draft(world), draft(world), draft(world, line_id=None)
     world.service.add_rows(first, [chat(QUESTION), chat("Who?", citations=(passage("a", "p"),))])
-    world.service.freeze(first)
+    world.freeze(first)
     world.service.add_rows(second, [chat("What is covered in winter?")])
     world.service.add_rows(elsewhere, [chat("Another line?")])
     report = world.service.check_overlap(
@@ -178,7 +178,7 @@ def test_a_test_set_is_checked_against_all_training_data_of_the_line(world: Worl
 def test_a_new_test_set_blocks_training_on_a_frozen_version(world: World) -> None:
     version_id = draft(world)
     world.service.add_rows(version_id, [chat(QUESTION)])
-    world.service.freeze(version_id)
+    world.freeze(version_id)
     assert world.service.require_trainable(version_id).id == version_id
 
     case = TestCase(case_id="c1", question=QUESTION)
@@ -286,4 +286,4 @@ def test_a_large_draft_is_checked_in_the_background(
         time.sleep(0.02)
     assert service.overlaps.status(large).open == 1
     with pytest.raises(VersionNotReadyError):
-        service.freeze(large)
+        world.freeze(large)

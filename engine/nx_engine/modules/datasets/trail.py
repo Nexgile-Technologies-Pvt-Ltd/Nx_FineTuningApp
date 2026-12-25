@@ -14,6 +14,7 @@ from nx_engine.contracts.datasets import CheckResult, DatasetRow, ReviewState, R
 from nx_engine.contracts.sources import DocumentFilter, DocumentState
 from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.models import RowRecord
+from nx_engine.modules.datasets.support import SupportDetails
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
@@ -56,6 +57,8 @@ class RowDetails:
     # Who wrote it, in words: "Written by Kim on 2026-12-25".
     written: str
     steps: tuple[TrailStep, ...]
+    # What the check found. None as long as nothing was checked.
+    support: SupportDetails | None = None
 
 
 class Trails:
@@ -71,12 +74,16 @@ class Trails:
             original = None
             if found.previous_rev is not None:
                 original = self._stored_row(session, found.previous_rev, row)
+            support = None
+            if found.support_key is not None:
+                support = self._datasets.support.details(session, found.support_key, row)
         return RowDetails(
             row=row,
             left_out=found.left_out,
             original=original,
             written=self._written(row),
             steps=self._steps(row),
+            support=support,
         )
 
     @staticmethod
@@ -90,6 +97,7 @@ class Trails:
             "position": like.position,
             "split": like.split.value,
             "check": CheckResult.NOT_CHECKED.value,
+            "support_key": None,
             "review": ReviewState.UNREVIEWED.value,
             "left_out": None,
         }

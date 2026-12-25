@@ -11,6 +11,7 @@ from nx_engine.contracts.datasets import (
     Citation,
     Datasets,
     DatasetsError,
+    DatasetVersion,
     ExportFormat,
     FormatNotPossibleError,
     Message,
@@ -28,6 +29,8 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.fakes import datasets as fake
+from nx_engine.modules.datasets.service import DatasetsService
+from nx_engine.modules.datasets.support import SupportSettings
 from nx_engine.modules.datasets.tests.conftest import World
 
 PROJECT = "01900000-0000-7000-8000-000000000001"
@@ -68,6 +71,13 @@ def chat(question: str = "How long?", answer: str = "Ten days.", **changes: obje
     return NewRow(**(values | changes))  # type: ignore[arg-type]
 
 
+def freeze(datasets: Datasets, version_id: str) -> DatasetVersion:
+    """Rows that cite a passage need a check first. The stand-in does not ask for it."""
+    if isinstance(datasets, DatasetsService) and datasets.support.status(version_id).waiting:
+        datasets.runs.wait(datasets.support.start(version_id, SupportSettings()).id)
+    return datasets.freeze(version_id)
+
+
 def test_it_satisfies_the_contract(make: Callable[[], Datasets]) -> None:
     assert isinstance(make(), Datasets)
 
@@ -78,7 +88,7 @@ def test_a_draft_takes_rows_and_a_frozen_version_does_not(make: Callable[[], Dat
     assert (draft.state, draft.number, draft.digest) == (VersionState.DRAFT, 1, None)
 
     assert datasets.add_rows(draft.id, [chat(), chat("Why?", "Because.")]) == 2
-    frozen = datasets.freeze(draft.id)
+    frozen = freeze(datasets, draft.id)
 
     assert frozen.state is VersionState.FROZEN
     assert frozen.row_count == 2
@@ -87,7 +97,7 @@ def test_a_draft_takes_rows_and_a_frozen_version_does_not(make: Callable[[], Dat
         datasets.add_rows(draft.id, [chat("One more?", "No.")])
     assert error.value.next_step
     with pytest.raises(VersionFrozenError):
-        datasets.freeze(draft.id)
+        freeze(datasets, draft.id)
     assert datasets.get_version(draft.id) == frozen
 
 
@@ -106,7 +116,7 @@ def test_a_new_draft_starts_with_the_rows_of_its_parent(make: Callable[[], Datas
     datasets = make()
     first = datasets.create_draft(name="Sample", project_id=PROJECT)
     datasets.add_rows(first.id, [chat()])
-    datasets.freeze(first.id)
+    freeze(datasets, first.id)
     second = datasets.create_draft(project_id=PROJECT, parent_version_id=first.id)
     assert (second.number, second.dataset_id) == (2, first.dataset_id)
     assert second.dataset_name == "Sample"
@@ -122,10 +132,10 @@ def test_freezing_the_same_content_points_to_the_existing_version(
     datasets = make()
     first = datasets.create_draft(name="Sample", project_id=PROJECT)
     datasets.add_rows(first.id, [chat()])
-    datasets.freeze(first.id)
+    freeze(datasets, first.id)
     second = datasets.create_draft(name="Copy", project_id=PROJECT)
     datasets.add_rows(second.id, [chat()])
-    assert datasets.freeze(second.id).id == first.id
+    assert freeze(datasets, second.id).id == first.id
 
 
 def test_a_new_dataset_needs_a_name(make: Callable[[], Datasets]) -> None:
@@ -145,7 +155,7 @@ def test_an_empty_draft_is_not_frozen(make: Callable[[], Datasets]) -> None:
     datasets = make()
     draft = datasets.create_draft(name="Sample", project_id=PROJECT)
     with pytest.raises(VersionNotReadyError):
-        datasets.freeze(draft.id)
+        freeze(datasets, draft.id)
 
 
 def test_a_version_that_a_model_uses_is_not_deleted(make: Callable[[], Datasets]) -> None:
@@ -154,7 +164,7 @@ def test_a_version_that_a_model_uses_is_not_deleted(make: Callable[[], Datasets]
     datasets.add_rows(draft.id, [chat()])
     with pytest.raises(VersionNotReadyError):
         datasets.record_use(draft.id, user_kind="run", user_id="r1", user_name="Sample run")
-    datasets.freeze(draft.id)
+    freeze(datasets, draft.id)
     datasets.record_use(draft.id, user_kind="model", user_id="m1", user_name="Sample model 3")
     with pytest.raises(VersionInUseError, match="Sample model 3"):
         datasets.delete_version(draft.id)
@@ -177,7 +187,7 @@ def test_an_export_has_one_file_for_each_split(make: Callable[[], Datasets]) -> 
     datasets.add_rows(
         draft.id, [chat(), chat("Why?", "Because.", split=Split.VALIDATION, citations=())]
     )
-    version = datasets.freeze(draft.id)
+    version = freeze(datasets, draft.id)
 
     export = datasets.export(version.id, ExportFormat.CHAT)
 

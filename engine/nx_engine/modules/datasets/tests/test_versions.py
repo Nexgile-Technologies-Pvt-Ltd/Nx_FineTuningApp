@@ -103,7 +103,7 @@ def row_ids(world: World, version_id: str) -> list[str]:
         "UPDATE datasets_member SET left_out = 'by_user'",
         "DELETE FROM datasets_member",
         "INSERT INTO datasets_member SELECT version_key, 99, rev, 99, split, placed, check_result, "
-        "review, left_out FROM datasets_member LIMIT 1",
+        "support_key, review, left_out FROM datasets_member LIMIT 1",
         "UPDATE datasets_version SET state = 'draft'",
         "UPDATE datasets_version SET digest = 'x'",
         "UPDATE datasets_version SET digest = NULL",
@@ -120,7 +120,7 @@ def row_ids(world: World, version_id: str) -> list[str]:
 def test_the_database_refuses_to_change_a_frozen_version(world: World, statement: str) -> None:
     chunk = a_chunk(world)
     version_id = draft(world, chat(citations=(cite(chunk),)))
-    world.service.freeze(version_id)
+    world.freeze(version_id)
     before = list(world.service.iter_rows(version_id))
     with pytest.raises(IntegrityError, match="datasets:"), world.engine.begin() as connection:
         connection.execute(text(statement))
@@ -130,7 +130,7 @@ def test_the_database_refuses_to_change_a_frozen_version(world: World, statement
 
 def test_no_call_changes_a_frozen_version(world: World) -> None:
     version_id = draft(world, chat())
-    world.service.freeze(version_id)
+    world.freeze(version_id)
     (row_id,) = row_ids(world, version_id)
     service = world.service
     answer = (Message(role="user", content="?"), Message(role="assistant", content="New."))
@@ -140,7 +140,7 @@ def test_no_call_changes_a_frozen_version(world: World) -> None:
         lambda: service.edit_row(version_id, row_id, messages=answer),
         lambda: service.leave_out(version_id, [row_id], LeftOut.BY_USER),
         lambda: service.put_back(version_id, [row_id]),
-        lambda: service.freeze(version_id),
+        lambda: world.freeze(version_id),
     ):
         with pytest.raises(VersionFrozenError):
             call()
@@ -148,14 +148,14 @@ def test_no_call_changes_a_frozen_version(world: World) -> None:
 
 def test_a_later_draft_does_not_change_the_version_it_came_from(world: World) -> None:
     first = draft(world, *many(5))
-    digest = world.service.freeze(first).digest
+    digest = world.freeze(first).digest
     rows = list(world.service.iter_rows(first))
 
     second = world.service.create_draft(project_id=PROJECT, parent_version_id=first).id
     world.service.edit_row(second, rows[0].row_id, category="Other")
     world.service.leave_out(second, [rows[1].row_id], LeftOut.BY_USER)
     world.service.add_rows(second, [chat("New?", "Yes.")])
-    world.service.freeze(second)
+    world.freeze(second)
 
     assert list(world.service.iter_rows(first)) == rows
     assert world.service.get_version(first).digest == digest
@@ -165,7 +165,7 @@ def test_a_later_draft_does_not_change_the_version_it_came_from(world: World) ->
 
 def test_a_change_behind_our_back_is_found(world: World) -> None:
     version_id = draft(world, *many(3))
-    world.service.freeze(version_id)
+    world.freeze(version_id)
     with world.engine.begin() as connection:
         connection.execute(text("DROP TRIGGER datasets_member_update"))
         connection.execute(text("UPDATE datasets_member SET split = 'test' WHERE position = 1"))
@@ -186,10 +186,10 @@ def test_an_interrupted_freeze_leaves_a_draft(
     with monkeypatch.context() as patch:
         patch.setattr(DIGEST, stop)
         with pytest.raises(KeyboardInterrupt):
-            world.service.freeze(version_id)
+            world.freeze(version_id)
     version = world.service.get_version(version_id)
     assert (version.state, version.digest) == (VersionState.DRAFT, None)
-    assert world.service.freeze(version_id).state is VersionState.FROZEN
+    assert world.freeze(version_id).state is VersionState.FROZEN
 
 
 def test_a_freeze_that_cannot_be_logged_leaves_a_draft(
@@ -203,7 +203,7 @@ def test_a_freeze_that_cannot_be_logged_leaves_a_draft(
     with monkeypatch.context() as patch:
         patch.setattr(world.audit, "record", refuse)
         with pytest.raises(AuditUnavailableError):
-            world.service.freeze(version_id)
+            world.freeze(version_id)
     assert world.service.get_version(version_id).state is VersionState.DRAFT
 
 
@@ -219,13 +219,13 @@ def test_a_draft_that_changes_during_the_freeze_stays_a_draft(
 
     monkeypatch.setattr(DIGEST, slow)
     with pytest.raises(VersionNotReadyError, match="was changed while"):
-        world.service.freeze(version_id)
+        world.freeze(version_id)
     assert world.service.get_version(version_id).state is VersionState.DRAFT
 
 
 def test_the_same_content_points_to_the_existing_version(world: World) -> None:
     first = draft(world, *many(3))
-    world.service.freeze(first)
+    world.freeze(first)
     second = draft(world, *many(3))
     result = world.service.freeze_or_find(second)
     assert (result.version.id, result.already_there) == (first, True)
@@ -244,7 +244,7 @@ def test_freezing_tells_curation_which_chunks_are_used(world: World) -> None:
         folder="/",
     )
     version_id = draft(world, chat(citations=(cite(chunk), elsewhere)))
-    world.service.freeze(version_id)
+    world.freeze(version_id)
     assert world.curation.uses[version_id].chunk_ids == (chunk.id,)
 
 
@@ -374,7 +374,7 @@ def test_a_row_shows_its_trail(world: World) -> None:
         page=2,
     )
     version_id = draft(world, chat(citations=(citation,)))
-    world.service.freeze(version_id)
+    world.freeze(version_id)
     (row_id,) = row_ids(world, version_id)
 
     (step,) = world.service.trails.details(version_id, row_id).steps
@@ -434,7 +434,7 @@ def test_a_row_written_by_hand_names_its_writer(world: World) -> None:
 
 def test_deleting_a_version_keeps_the_rows_that_another_one_uses(world: World) -> None:
     first = draft(world, *many(4))
-    world.service.freeze(first)
+    world.freeze(first)
     second = world.service.create_draft(project_id=PROJECT, parent_version_id=first).id
     kept = row_ids(world, second)
     world.service.edit_row(second, kept[0], category="Edited")
@@ -455,7 +455,7 @@ def test_deleting_a_version_keeps_the_rows_that_another_one_uses(world: World) -
 
 def test_a_number_is_never_used_twice(world: World) -> None:
     first = draft(world, chat())
-    world.service.freeze(first)
+    world.freeze(first)
     second = world.service.create_draft(project_id=PROJECT, parent_version_id=first)
     world.service.delete_version(second.id)
     third = world.service.create_draft(project_id=PROJECT, parent_version_id=first)
@@ -468,7 +468,7 @@ def test_every_change_is_in_the_activity_log(world: World) -> None:
     world.service.edit_row(version_id, ids[0], category="New")
     world.service.leave_out(version_id, ids[1:], LeftOut.BY_USER)
     world.service.put_back(version_id, ids[1:])
-    world.service.freeze(version_id)
+    world.freeze(version_id)
     world.service.record_use(version_id, user_kind="run", user_id="r", user_name="Sample run")
     other = draft(world, chat())
     world.service.delete_version(other)
@@ -493,7 +493,7 @@ def test_the_files_of_a_frozen_version_stay_as_long_as_the_version(world: World)
     (of_draft,) = service.export(draft, ExportFormat.CHAT).files
     assert artifacts.users(of_draft.digest) == ()
 
-    service.freeze(draft)
+    world.freeze(draft)
     (file,) = service.export(draft, ExportFormat.CHAT).files
     (use,) = artifacts.users(file.digest)
     assert (use.label, use.file_name) == ("Claims, version 1", "train.jsonl")
@@ -514,7 +514,7 @@ def test_a_version_waits_for_a_decision_before_it_is_trained_on(world: World) ->
     service = world.service
     draft = service.create_draft(project_id=PROJECT, line_id=LINE, name="Claims").id
     service.add_rows(draft, [chat("Who files a claim?")])
-    first = service.freeze(draft)
+    first = world.freeze(draft)
     with pytest.raises(GateOpenError):
         service.require_trainable(first.id)
     (gate,) = world.gates.list_gates().items
@@ -527,7 +527,7 @@ def test_a_version_waits_for_a_decision_before_it_is_trained_on(world: World) ->
     # The decision holds for exactly these rows.
     second = service.create_draft(project_id=PROJECT, parent_version_id=first.id).id
     service.add_rows(second, [chat("Who pays?")])
-    service.freeze(second)
+    world.freeze(second)
     with pytest.raises(GateOpenError):
         service.require_trainable(second)
     changes = world.gates.list_gates(states=(GateState.OPEN,)).items[0].request.changes

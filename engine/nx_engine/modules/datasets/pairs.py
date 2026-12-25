@@ -15,7 +15,7 @@ from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from nx_engine.contracts.catalogue import LicenceDecision, Purpose
+from nx_engine.contracts.catalogue import Purpose
 from nx_engine.contracts.curation import (
     MAX_PAGE_SIZE,
     Chunk,
@@ -25,7 +25,6 @@ from nx_engine.contracts.curation import (
 )
 from nx_engine.contracts.datasets import (
     DatasetsError,
-    DatasetVersion,
     Message,
     NewRow,
     RowKind,
@@ -66,17 +65,6 @@ class PairSettings(ContractModel):
     skip_used: bool = Field(
         default=True, description="Leave out passages that already have a row in this draft"
     )
-
-
-class TeacherNotAllowedError(DatasetsError):
-    """The licence gate does not allow this model as a teacher."""
-
-    code = "datasets.teacher_not_allowed"
-    status = 403
-
-    def __init__(self, decision: LicenceDecision) -> None:
-        super().__init__(decision.reason, next_step=decision.next_step)
-        self.decision = decision
 
 
 class NoPassagesError(DatasetsError):
@@ -131,27 +119,12 @@ class Pairs:
 
     # What the screens call
 
-    def allowed(
-        self, settings: PairSettings, project_id: str, line_id: str | None
-    ) -> LicenceDecision:
-        """Ask the licence gate. It says no before anything is saved or sent."""
-        decision = self._datasets.catalogue.licence_check(
-            settings.model_id, Purpose.TEACHER, project_id=project_id, line_id=line_id
-        )
-        if not decision.allowed:
-            raise TeacherNotAllowedError(decision)
-        return decision
-
-    def _draft(self, version_id: str) -> DatasetVersion:
-        """The version, when it can still get rows."""
-        with self._datasets.reading() as session:
-            self._datasets.find_draft(session, version_id)
-        return self._datasets.get_version(version_id)
-
     def start(self, version_id: str, settings: PairSettings) -> Run:
         """Write pairs for every chosen passage, in the background."""
-        version = self._draft(version_id)
-        self.allowed(settings, version.project_id, version.line_id)
+        version = self._datasets.draft(version_id)
+        self._datasets.require_allowed(
+            settings.model_id, self.purpose, version.project_id, version.line_id
+        )
         targets = [chunk.id for chunk in self._chosen(version_id, version.project_id, settings)]
         if not targets:
             raise self._nothing(settings)
@@ -175,8 +148,10 @@ class Pairs:
 
     def preview(self, version_id: str, settings: PairSettings) -> Preview:
         """Write pairs for a few passages and save nothing."""
-        version = self._draft(version_id)
-        decision = self.allowed(settings, version.project_id, version.line_id)
+        version = self._datasets.draft(version_id)
+        decision = self._datasets.require_allowed(
+            settings.model_id, self.purpose, version.project_id, version.line_id
+        )
         chunks = list(self._chosen(version_id, version.project_id, settings))
         if not chunks:
             raise self._nothing(settings)
@@ -330,6 +305,9 @@ class Pairs:
         if rows:
             self._datasets.append(session, job.version_key, rows)
         return Outcome(made=len(rows), failure=failure)
+
+    def fail(self, job: Job, step: Step, words: str) -> Outcome:
+        return Outcome(failure=words)
 
     def finish(self, job: Job) -> None:
         self._datasets.after_change(job.version_id)

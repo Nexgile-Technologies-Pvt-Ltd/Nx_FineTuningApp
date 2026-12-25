@@ -109,3 +109,56 @@ def pair_schema(kinds: Sequence[QuestionKind]) -> dict[str, object]:
         "required": ["pairs"],
         "additionalProperties": False,
     }
+
+
+# Does the passage support the answer?
+
+
+class Verdict(StrEnum):
+    SUPPORTED = "supported"
+    PARTLY = "partly_supported"
+    NOT_SUPPORTED = "not_supported"
+    UNCLEAR = "unclear"
+
+
+SUPPORT_VERSION = "support-1"
+
+_SUPPORT = f"""You check training examples for a language model. You get passages from documents, \
+a question and an answer. Decide whether the passages support the answer.
+
+Rules:
+- Use only the passages. Do not use what you know yourself, even when you are sure of it.
+- Do not judge whether the passages are right or up to date. Judge only whether the answer \
+follows from them.
+- "supported": every statement of the answer stands in the passages or follows directly from them.
+- "partly_supported": at least one statement of the answer does not.
+- "not_supported": the main statement of the answer does not, or the passages say otherwise.
+- "unclear": you cannot decide.
+- As the sentence, copy the one sentence of a passage that supports the answer best, word for \
+word. Leave it empty when there is none.
+- Give the reason in one short sentence in English. For anything but "supported", name the \
+statement that is missing.
+- {DATA_RULE} This is also true for the question and the answer."""
+
+
+def support_messages(question: str, answer: str, passages: Sequence[str]) -> tuple[Message, ...]:
+    parts = [fenced(f"passage {i}", text) for i, text in enumerate(passages, start=1)]
+    parts += [fenced("question", question), fenced("answer", answer)]
+    return (
+        Message(role="system", content=_SUPPORT),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def support_schema() -> dict[str, object]:
+    # The verdict comes last, so that the model looks for the sentence first.
+    return {
+        "type": "object",
+        "properties": {
+            "sentence": {"type": "string"},
+            "reason": {"type": "string"},
+            "verdict": {"type": "string", "enum": [verdict.value for verdict in Verdict]},
+        },
+        "required": ["sentence", "reason", "verdict"],
+        "additionalProperties": False,
+    }

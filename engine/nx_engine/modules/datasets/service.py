@@ -19,7 +19,7 @@ from typing import Any, BinaryIO, cast
 from sqlalchemy import Select, and_, delete, exists, func, insert, literal, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
-from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, Purpose
 from nx_engine.contracts.curation import ChunkNotFoundError, Curation, DatasetUse
 from nx_engine.contracts.datasets import (
     Audience,
@@ -77,6 +77,8 @@ from nx_engine.modules.datasets.models import (
     RowRecord,
     SketchRecord,
     SplitRecord,
+    SupportLabelRecord,
+    SupportRecord,
     TeacherRow,
     TextKeyRecord,
     UseRecord,
@@ -86,6 +88,7 @@ from nx_engine.modules.datasets.overlap_service import NEXT_STEP, OverlapService
 from nx_engine.modules.datasets.pairs import Pairs
 from nx_engine.modules.datasets.runs import RunKind, Runs
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
+from nx_engine.modules.datasets.support import Support
 from nx_engine.modules.datasets.trail import Trails
 from nx_engine.modules.datasets.validate import require_valid
 
@@ -105,6 +108,8 @@ class LeftOut(StrEnum):
     """Why a row of a draft does not go into the frozen version."""
 
     BY_USER = "by_user"
+    NOT_SUPPORTED = "not_supported"
+    """The check found that no passage supports the answer (DAT-3)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -149,6 +154,17 @@ class Use:
     id: str
     name: str
     recorded_at: datetime
+
+
+class ModelNotAllowedError(DatasetsError):
+    """The licence gate does not allow this model to write or to choose training data."""
+
+    code = "datasets.model_not_allowed"
+    status = 403
+
+    def __init__(self, decision: LicenceDecision) -> None:
+        super().__init__(decision.reason, next_step=decision.next_step)
+        self.decision = decision
 
 
 class RowHiddenError(DatasetsError):
@@ -197,7 +213,9 @@ class DatasetsService:
         self.trails = Trails(self)
         self.runs = Runs(self, llm)
         self.pairs = Pairs(self)
+        self.support = Support(self)
         self.runs.register(RunKind.PAIRS, self.pairs)
+        self.runs.register(RunKind.SUPPORT, self.support)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
         # Large drafts whose check was asked for and has not begun.
@@ -227,6 +245,31 @@ class DatasetsService:
         calls for other modules, such as `iter_rows` and `check_overlap`, still see it.
         """
         return self._evaluation().hidden_dataset_rows()
+
+    def require_visible(self, row_id: str) -> None:
+        """Refuse to work on the text of a blind test case."""
+        if row_id in self.hidden_rows():
+            raise RowHiddenError(
+                "This row is a blind test case, so its text cannot be read or changed.",
+                next_step="Take it out of the test set first, or leave it as it is.",
+            )
+
+    def draft(self, version_id: str) -> DatasetVersion:
+        """The version, when it can still be changed."""
+        with self.reading() as session:
+            self.find_draft(session, version_id)
+        return self.get_version(version_id)
+
+    def require_allowed(
+        self, model_id: str, purpose: Purpose, project_id: str, line_id: str | None
+    ) -> LicenceDecision:
+        """Ask the licence gate. It says no before anything is saved or sent."""
+        decision = self.catalogue.licence_check(
+            model_id, purpose, project_id=project_id, line_id=line_id
+        )
+        if not decision.allowed:
+            raise ModelNotAllowedError(decision)
+        return decision
 
     def require_writable(self, line_id: str | None) -> None:
         """Refuse a change to the data of an archived model line."""
@@ -271,13 +314,15 @@ class DatasetsService:
         kinds: set[str] = set()
         teacher_keys: set[int] = set()
         rows = synthetic = 0
-        for split, category, kind, made_up, teacher_key, count in session.execute(
-            select(m.split, r.category, r.kind, r.synthetic, r.teacher_key, func.count())
+        checks: dict[str, int] = {}
+        for split, category, kind, made_up, teacher_key, check, count in session.execute(
+            select(m.split, r.category, r.kind, r.synthetic, r.teacher_key, m.check, func.count())
             .join(r, r.rev == m.rev)
             .where(m.version_key == version.key, m.left_out.is_(None))
-            .group_by(m.split, r.category, r.kind, r.synthetic, r.teacher_key)
+            .group_by(m.split, r.category, r.kind, r.synthetic, r.teacher_key, m.check)
         ):
             rows += count
+            checks[check] = checks.get(check, 0) + count
             splits[split] = splits.get(split, 0) + count
             if category is not None:
                 categories[category] = categories.get(category, 0) + count
@@ -292,6 +337,7 @@ class DatasetsService:
             "row_count": rows,
             "rows_by_split": dict(sorted(splits.items())),
             "rows_by_category": dict(sorted(categories.items())),
+            "rows_by_check": dict(sorted(checks.items())),
             "kinds": sorted(kinds),
             "synthetic_count": synthetic,
             "teachers": [
@@ -321,6 +367,7 @@ class DatasetsService:
             parent_version_id=version.parent_version_id,
             kinds=tuple(RowKind(k) for k in counted["kinds"]),
             rows_by_split={Split(k): v for k, v in counted["rows_by_split"].items()},
+            rows_by_check={CheckResult(k): v for k, v in counted["rows_by_check"].items()},
             rows_by_category=counted["rows_by_category"],
             synthetic_count=counted["synthetic_count"],
             teachers=tuple(TeacherRecord(**t) for t in counted["teachers"]),
@@ -410,6 +457,7 @@ class DatasetsService:
                     m.split,
                     m.placed,
                     m.check,
+                    m.support_key,
                     m.review,
                     m.left_out,
                 ).where(m.version_key == parent.key)
@@ -423,6 +471,7 @@ class DatasetsService:
                             "split",
                             "placed",
                             "check_result",
+                            "support_key",
                             "review",
                             "left_out",
                         ],
@@ -471,6 +520,15 @@ class DatasetsService:
                     code="datasets.run_active",
                     detail="A run is still working on this draft.",
                     next_step="Wait until it is done, or cancel it.",
+                )
+            )
+        if waiting := self.support.waiting(session, version.key):
+            rows = "1 row was" if waiting == 1 else f"{waiting:,} rows were"
+            found.append(
+                Blocker(
+                    code="datasets.not_checked",
+                    detail=f"{rows} not checked against the passages they cite.",
+                    next_step="Run the check on “Checks”.",
                 )
             )
         last = session.get(OverlapCheckRecord, version.key)
@@ -725,7 +783,13 @@ class DatasetsService:
                     )
                 ).all()
                 revs = [g.rev for g in gone]
-                for table in (RowPassage, SketchRecord, TextKeyRecord):
+                for table in (
+                    RowPassage,
+                    SketchRecord,
+                    TextKeyRecord,
+                    SupportRecord,
+                    SupportLabelRecord,
+                ):
                     session.execute(delete(table).where(table.rev.in_(revs)))
                 session.execute(delete(RowRecord).where(RowRecord.rev.in_(revs)))
                 candidates = {g.previous_rev for g in gone if g.previous_rev is not None}
@@ -970,13 +1034,10 @@ class DatasetsService:
     ) -> DatasetRow:
         """Change the text or the category of a row in a draft. The original is kept.
 
-        The check and the review start again, because they were about the old text.
+        With another text, the check and the review start again. Another category changes
+        neither of them.
         """
-        if row_id in self.hidden_rows():
-            raise RowHiddenError(
-                "This row is a blind test case, so its text cannot be read or changed.",
-                next_step="Take it out of the test set first, or leave it as it is.",
-            )
+        self.require_visible(row_id)
         with self.session() as session:
             version, dataset = self.find_draft(session, version_id)
             found = self.member(session, version.key, row_id)
@@ -1004,6 +1065,11 @@ class DatasetsService:
                 row.category,
             ):
                 return row
+            same_text = (changed.messages, changed.chosen, changed.rejected) == (
+                row.messages,
+                row.chosen,
+                row.rejected,
+            )
             ((rev, _),) = store.write_rows(
                 session,
                 [changed],
@@ -1018,12 +1084,18 @@ class DatasetsService:
                     MemberRecord.version_key == version.key,
                     MemberRecord.position == row.position,
                 )
-                .values(
-                    rev=rev,
-                    check=CheckResult.NOT_CHECKED.value,
-                    review=ReviewState.UNREVIEWED.value,
-                )
+                .values(rev=rev, **({} if same_text else store.FRESH))
             )
+            if not same_text and found.left_out == LeftOut.NOT_SUPPORTED:
+                # The new text deserves a new check.
+                session.execute(
+                    update(MemberRecord)
+                    .where(
+                        MemberRecord.version_key == version.key,
+                        MemberRecord.position == row.position,
+                    )
+                    .values(left_out=None)
+                )
             store.touch(session, version.key)
             self.audit.record(
                 "datasets.row_edited",
@@ -1042,6 +1114,11 @@ class DatasetsService:
         return self._set_left_out(version_id, row_ids, reason.value, "datasets.rows_left_out")
 
     def put_back(self, version_id: str, row_ids: Sequence[str]) -> int:
+        """Take rows into the version again.
+
+        For a row that the check rejected, this is the decision of a person that it is good.
+        A later check does not reject it again.
+        """
         return self._set_left_out(version_id, row_ids, None, "datasets.rows_put_back")
 
     def _set_left_out(
@@ -1051,14 +1128,22 @@ class DatasetsService:
             version, dataset = self.find_draft(session, version_id)
             changed = 0
             for batch in batched(row_ids, store.BATCH):
+                these = (
+                    MemberRecord.version_key == version.key,
+                    MemberRecord.row_key.in_(
+                        select(RowRecord.row_key).where(RowRecord.row_id.in_(batch))
+                    ),
+                )
+                if reason is None:
+                    session.execute(
+                        update(MemberRecord)
+                        .where(*these, MemberRecord.left_out == LeftOut.NOT_SUPPORTED.value)
+                        .values(review=ReviewState.ACCEPTED.value)
+                        .execution_options(synchronize_session=False)
+                    )
                 result = session.execute(
                     update(MemberRecord)
-                    .where(
-                        MemberRecord.version_key == version.key,
-                        MemberRecord.row_key.in_(
-                            select(RowRecord.row_key).where(RowRecord.row_id.in_(batch))
-                        ),
-                    )
+                    .where(*these)
                     .values(left_out=reason)
                     .execution_options(synchronize_session=False)
                 )
@@ -1154,6 +1239,11 @@ class DatasetsService:
                 ),
             ),
             evidence=(
+                GateEvidence(
+                    label="Rows whose passages support the answer",
+                    value=f"{version.rows_by_check.get(CheckResult.PASSED, 0):,} of "
+                    f"{version.row_count:,}",
+                ),
                 GateEvidence(
                     label="Reasons given to keep an overlap of training and test data",
                     value=str(kept),

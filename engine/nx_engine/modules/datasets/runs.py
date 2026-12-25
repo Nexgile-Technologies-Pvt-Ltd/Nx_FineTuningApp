@@ -87,6 +87,7 @@ _RESULT = {RunState.FAILED: AuditResult.FAILED, RunState.CANCELLED: AuditResult.
 
 class RunKind(StrEnum):
     PAIRS = "pairs"
+    SUPPORT = "support"
 
 
 class RunNotFoundError(DatasetsError):
@@ -148,6 +149,8 @@ class Outcome:
     made: int = 0
     # Why nothing came out of it. None when that is a good result, such as a thin passage.
     failure: str | None = None
+    # What else to save, in the same write.
+    write: Callable[[Session], None] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -176,6 +179,10 @@ class Task(Protocol):
 
     def save(self, session: Session, job: Job, step: Step, result: GenerateResult) -> Outcome:
         """Save the answer to a step, in the given session."""
+        ...
+
+    def fail(self, job: Job, step: Step, words: str) -> Outcome:
+        """The outcome of a step that got no usable answer, for the reason in `words`."""
         ...
 
     def finish(self, job: Job) -> None:
@@ -238,7 +245,7 @@ class Runs:
                 kind=kind.value,
                 state=RunState.QUEUED.value,
                 settings=json.dumps(settings, ensure_ascii=False, sort_keys=True),
-                model_id=settings["model_id"],
+                model_id=settings.get("model_id") or "",
                 prompt_version=self._tasks[kind].prompt_version,
                 total=len(targets),
                 created_by=self._datasets.user(),
@@ -574,7 +581,7 @@ class Runs:
                         continue
                     tries[step.position] = tries.get(step.position, 0) + 1
                     if tries[step.position] >= TRIES:
-                        self._save(job, step, Outcome(failure=words), None)
+                        self._save(job, step, task.fail(job, step, words), None)
                 seconds = self.waits[0]
             else:
                 if silent >= len(self.waits):
@@ -624,7 +631,7 @@ class Runs:
                 step = steps[index][0]
                 if isinstance(answer, CallRefusedError):
                     if isinstance(answer, TextTooLongError):
-                        self._save(job, step, Outcome(failure=answer.detail), None)
+                        self._save(job, step, task.fail(job, step, answer.detail), None)
                     elif isinstance(answer, ModelNotReadyError):
                         trouble.append((step, answer.retry_after_seconds, answer.detail))
                     elif stop is None:
@@ -647,7 +654,7 @@ class Runs:
                             stop = stop or _Stop(RunState.PAUSED, words, error.next_step)
                             batch.cancel()
                     case _:
-                        self._save(job, step, Outcome(failure=words_for(answer)), answer)
+                        self._save(job, step, task.fail(job, step, words_for(answer)), answer)
         finally:
             undo()
         if stop is not None:
@@ -699,6 +706,8 @@ class Runs:
                 if task is None or result is None:
                     raise ValueError("A step without an outcome needs a task and a result.")
                 outcome = task.save(session, job, step, result)
+            if outcome.write is not None:
+                outcome.write(session)
             if outcome.failure is not None:
                 item.state = "failed"
             else:

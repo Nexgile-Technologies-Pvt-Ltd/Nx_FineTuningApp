@@ -41,6 +41,12 @@ from nx_engine.modules.datasets.models import (
 )
 
 BATCH = 1_000
+# A row whose text nobody has looked at yet.
+FRESH = {
+    "check": CheckResult.NOT_CHECKED.value,
+    "support_key": None,
+    "review": ReviewState.UNREVIEWED.value,
+}
 
 
 def _fingerprint(values: Sequence[object]) -> str:
@@ -87,6 +93,12 @@ def _teacher_values(teacher: TeacherRecord) -> dict[str, Any]:
 
 def _citation_values(citation: Citation) -> dict[str, Any]:
     return {name: getattr(citation, name) for name in Citation.__slots__}
+
+
+def teacher_key(session: Session, teacher: TeacherRecord) -> int:
+    """The key of a stored model record, which is added when it is new."""
+    fingerprint = _fingerprint(astuple(teacher))
+    return _keys(session, TeacherRow, {fingerprint: _teacher_values(teacher)})[fingerprint]
 
 
 def write_rows(
@@ -197,9 +209,8 @@ def add_members(
                 "row_key": row_key,
                 "split": row.split.value,
                 "placed": row.split is not Split.TRAIN,
-                "check": CheckResult.NOT_CHECKED.value,
-                "review": ReviewState.UNREVIEWED.value,
                 "left_out": None,
+                **FRESH,
             }
             for index, (row, (rev, row_key)) in enumerate(zip(rows, written, strict=True))
         ],
@@ -227,6 +238,7 @@ def member_query() -> Select[*tuple[Any, ...]]:
         m.position,
         m.split,
         m.check,
+        m.support_key,
         m.review,
         m.left_out,
         r.rev,
@@ -249,6 +261,10 @@ def member_query() -> Select[*tuple[Any, ...]]:
     ).join(r, r.rev == m.rev)
 
 
+def teacher(stored: TeacherRow) -> TeacherRecord:
+    return TeacherRecord(**{name: getattr(stored, name) for name in TeacherRecord.__slots__})
+
+
 def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:
     """Turn the result of `member_query` into rows, with their passages and teachers."""
     if not found:
@@ -268,7 +284,7 @@ def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:
             )
     keys = {f.teacher_key for f in found if f.teacher_key is not None}
     teachers = {
-        t.key: TeacherRecord(**{name: getattr(t, name) for name in TeacherRecord.__slots__})
+        t.key: teacher(t)
         for t in (
             session.scalars(select(TeacherRow).where(TeacherRow.key.in_(keys))) if keys else ()
         )

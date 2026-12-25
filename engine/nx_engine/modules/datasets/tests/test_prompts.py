@@ -18,6 +18,7 @@ CHUNK = make_chunk(
 # When a test here fails, give the prompt a new version, and only then put the new code here.
 PINNED = {
     "pairs-1": "9b9ff692ef990f7b",
+    "support-1": "4cf80cb0926e1462",
 }
 
 
@@ -31,6 +32,10 @@ def current() -> dict[str, str]:
     return {
         prompts.PAIRS_VERSION: digest(
             prompts.pair_messages(CHUNK, kinds, 3), prompts.pair_schema(kinds)
+        ),
+        prompts.SUPPORT_VERSION: digest(
+            prompts.support_messages("A question?", "An answer.", ["A passage."]),
+            prompts.support_schema(),
         ),
     }
 

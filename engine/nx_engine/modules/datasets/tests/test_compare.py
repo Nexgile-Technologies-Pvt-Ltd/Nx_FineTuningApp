@@ -137,7 +137,7 @@ def compared(world: World) -> Comparison:
     service = world.service
     first = service.create_draft(name="Sample", project_id=PROJECT).id
     service.add_rows(first, [row(Item(i, Split.TRAIN)) for i in range(5)])
-    service.freeze(first)
+    world.freeze(first)
     second = service.create_draft(project_id=PROJECT, parent_version_id=first).id
     ids = [r.row_id for r in service.iter_rows(second)]
     service.edit_row(second, ids[1], messages=row(Item(100, Split.TRAIN)).messages)

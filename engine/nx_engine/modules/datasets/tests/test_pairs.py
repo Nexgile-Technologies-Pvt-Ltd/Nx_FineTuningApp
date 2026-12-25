@@ -33,10 +33,9 @@ from nx_engine.fakes.curation import FakeCuration, make_chunk
 from nx_engine.modules.datasets.pairs import (
     NoPassagesError,
     PairSettings,
-    TeacherNotAllowedError,
 )
 from nx_engine.modules.datasets.runs import TRIES, Run, RunNotPossibleError, RunState
-from nx_engine.modules.datasets.service import DatasetsService
+from nx_engine.modules.datasets.service import DatasetsService, ModelNotAllowedError
 from nx_engine.modules.datasets.tests.conftest import World
 from nx_engine.modules.datasets.tests.samples import LINE, PROJECT, chat, fill, pairs_json
 from nx_engine.modules.datasets.trail import PassageState
@@ -118,7 +117,7 @@ def test_a_teacher_that_the_gate_refuses_never_gets_a_call(world: World, model_i
     version = draft(world)
     settings = PairSettings(model_id=model_id)
     for call in (world.service.pairs.start, world.service.pairs.preview):
-        with pytest.raises(TeacherNotAllowedError) as refused:
+        with pytest.raises(ModelNotAllowedError) as refused:
             call(version, settings)
         assert refused.value.next_step
     assert world.llm.calls == []
@@ -411,12 +410,12 @@ def test_a_version_waits_for_its_run(world: World) -> None:
     started = world.service.pairs.start(version, SETTINGS)
     assert entered.wait(10)
     with pytest.raises(VersionNotReadyError, match="still working"):
-        world.service.freeze(version)
+        world.freeze(version)
     with pytest.raises(RunNotPossibleError, match="Another run"):
         world.service.pairs.start(version, SETTINGS)
     go.set()
     world.service.runs.wait(started.id)
-    world.service.freeze(version)
+    world.freeze(version)
     with pytest.raises(VersionFrozenError):
         world.service.pairs.start(version, SETTINGS.model_copy(update={"skip_used": False}))
 

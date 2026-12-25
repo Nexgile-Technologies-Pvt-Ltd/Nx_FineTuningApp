@@ -11,6 +11,7 @@ from nx_engine.contracts.curation import Chunk
 from nx_engine.contracts.datasets import Citation, Message, NewRow, RowKind, RowOrigin
 from nx_engine.fakes.curation import FakeCuration, make_chunk
 from nx_engine.fakes.sources import Line
+from nx_engine.modules.datasets.sources_of import citation_of
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.tests.conftest import World
@@ -48,6 +49,10 @@ def chat(question: str = "How long?", answer: str = "Ten days.", **changes: obje
 def pairs_json(*pairs: tuple[str, str]) -> str:
     """What a teacher answers when it follows the asked form."""
     return json.dumps({"pairs": [{"kind": "fact", "question": q, "answer": a} for q, a in pairs]})
+
+
+def cite(chunk: Chunk) -> Citation:
+    return citation_of(chunk, None)
 
 
 def fill(world: World, texts: Sequence[str], *, each: int = 2) -> list[Chunk]:

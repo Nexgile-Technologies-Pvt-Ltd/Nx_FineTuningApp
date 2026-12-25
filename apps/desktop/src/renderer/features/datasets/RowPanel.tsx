@@ -63,6 +63,51 @@ export function RowText({ row }: { row: Row }) {
   );
 }
 
+const FOUND: Record<Schemas['FactState'], string> = {
+  missing: 'in no passage',
+  in_question: 'only in the question',
+  calculated: 'in no passage, but it can be calculated',
+};
+
+/** What the check found, and by whom it was found. */
+function Support(props: { support: Schemas['DatasetSupport']; passages: readonly Passage[] }) {
+  const { support } = props;
+  const source = props.passages.find((passage) => passage.chunk_id === support.chunk_id);
+  return (
+    <Card title="Does the passage support it?">
+      <div className="nx-stack">
+        <CheckLabel check={support.result} />
+        <p dir="auto">{support.reason}</p>
+        {support.sentence && (
+          <figure className="ds-quote">
+            <blockquote dir="auto">{support.sentence}</blockquote>
+            {source && <figcaption>{source.document_name}</figcaption>}
+          </figure>
+        )}
+        {support.findings.length > 0 && (
+          <ul>
+            {support.findings.map((finding) => (
+              <li key={finding.kind + finding.text}>
+                “{finding.text}” is {FOUND[finding.state]}
+                {finding.how && `: ${finding.how}`}
+              </li>
+            ))}
+          </ul>
+        )}
+        {support.own_work && (
+          <Notice tone="warn" title="The judge checked its own work">
+            {support.judge} also wrote this row.
+          </Notice>
+        )}
+        <p>
+          Checked {support.judge ? `by ${support.judge}` : 'with simple rules, without a judge'},{' '}
+          {formatDateTime(support.checked_at)}. This does not say that the passage is right.
+        </p>
+      </div>
+    </Card>
+  );
+}
+
 function Trail({ details }: { details: RowDetails }) {
   return (
     <Card title="Where it comes from">
@@ -238,8 +283,17 @@ export function RowPanel(props: {
       {(data) => (
         <div className="nx-stack">
           {data.row.left_out && (
-            <Notice tone="warn" title="This row is left out">
+            <Notice
+              tone="warn"
+              title={
+                data.row.left_out === 'not_supported'
+                  ? 'This row was rejected, because no passage supports it'
+                  : 'This row is left out'
+              }
+            >
               It stays in the draft and does not go into the frozen version.
+              {data.row.left_out === 'not_supported' &&
+                ' If you put it back, it counts as accepted by you.'}
             </Notice>
           )}
           {editing ? (
@@ -278,6 +332,7 @@ export function RowPanel(props: {
             <ReviewLabel review={data.row.review} />
             {data.row.synthetic && <StatusLabel tone="warn">Made up</StatusLabel>}
           </div>
+          {data.support && <Support support={data.support} passages={data.passages} />}
           <KeyValueList
             items={[
               { label: 'Side', value: SIDE[data.row.split] },

@@ -273,6 +273,9 @@ class DatasetVersion:
     kinds: tuple[RowKind, ...] = ()
     rows_by_split: Mapping[Split, int] = field(default_factory=dict)
     rows_by_category: Mapping[str, int] = field(default_factory=dict)
+    # What the check of answers against their passages found. Rows that cite no passage stay
+    # `NOT_CHECKED`.
+    rows_by_check: Mapping[CheckResult, int] = field(default_factory=dict)
     synthetic_count: int = 0
     teachers: tuple[TeacherRecord, ...] = ()
     # Reasons a user gave for keeping an overlap with the test data. The evidence pack

@@ -157,7 +157,7 @@ function Settings(props: {
         lineId={version.line_id}
         value={model}
         onChange={(next) => {
-          if (next.id !== model?.id) setPreview(null);
+          if (next?.id !== model?.id) setPreview(null);
           setModel(next);
         }}
       />

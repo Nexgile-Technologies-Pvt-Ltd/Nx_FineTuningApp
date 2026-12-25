@@ -104,7 +104,7 @@ def test_a_locked_teacher_is_refused_with_the_next_step(
 ) -> None:
     for path in ("pairs", "pairs/preview"):
         problem = ask(client, "POST", f"/versions/{draft}/{path}", 403, model_id=LOCKED_TEACHER_ID)
-        assert problem["code"] == "datasets.teacher_not_allowed"
+        assert problem["code"] == "datasets.model_not_allowed"
         assert problem["next_step"]
     assert llm.calls == []
 

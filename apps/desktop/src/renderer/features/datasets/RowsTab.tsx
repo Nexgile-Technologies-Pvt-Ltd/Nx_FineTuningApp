@@ -59,7 +59,7 @@ const columns: ReadonlyArray<Column<Row>> = [
     cell: (row) =>
       row.left_out ? (
         <StatusLabel tone="warn" icon="stateOff">
-          Left out
+          {row.left_out === 'not_supported' ? 'Not supported' : 'Left out'}
         </StatusLabel>
       ) : row.review === 'unreviewed' ? (
         <CheckLabel check={row.check} />
@@ -126,15 +126,23 @@ function AddRow(props: { versionId: string; onSaved: () => void; onCancel: () =>
   );
 }
 
-export function RowsTab(props: { details: VersionDetails; onChanged: () => void }) {
+export function RowsTab(props: {
+  details: VersionDetails;
+  /** Start with the rows that the support check left out. */
+  onlyRejected?: boolean;
+  onChanged: () => void;
+}) {
+  const { onlyRejected = false } = props;
   const { version } = props.details;
   const draft = version.state === 'draft';
   const [search, setSearch] = useState('');
   const [side, setSide] = useState<Side | 'all'>('all');
   const [category, setCategory] = useState('');
-  const [check, setCheck] = useState<Row['check'] | 'all'>('all');
+  const [check, setCheck] = useState<Row['check'] | 'all'>(onlyRejected ? 'failed' : 'all');
   const [review, setReview] = useState<Row['review'] | 'all'>('all');
-  const [kind, setKind] = useState<'all' | 'synthetic' | 'left_out'>('all');
+  const [kind, setKind] = useState<'all' | 'synthetic' | 'left_out'>(
+    onlyRejected ? 'left_out' : 'all',
+  );
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);

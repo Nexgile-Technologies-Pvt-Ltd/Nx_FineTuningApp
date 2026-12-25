@@ -18,6 +18,7 @@ from nx_engine.modules.datasets import views as v
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOut, RowFilter
+from nx_engine.modules.datasets.support import SupportSettings
 
 router = APIRouter()
 
@@ -338,6 +339,38 @@ def preview_dataset_pairs(version_id: Id, body: PairSettings) -> v.DatasetPrevie
 def write_dataset_pairs(version_id: Id, body: PairSettings) -> v.DatasetRun:
     """Start to write pairs for every chosen passage."""
     return v.run_view(_service().pairs.start(version_id, body))
+
+
+@router.get("/versions/{version_id}/support")
+def get_dataset_support(version_id: Id) -> v.DatasetSupportStatus:
+    """Return what the check of answers against their passages found, and how good it is."""
+    return v.support_status_view(_service().support.status(version_id))
+
+
+@router.post(
+    "/versions/{version_id}/support",
+    status_code=201,
+    openapi_extra=_logs("datasets.run_started"),
+)
+def check_dataset_support(version_id: Id, body: SupportSettings) -> v.DatasetRun:
+    """Start to check whether the cited passages support each answer."""
+    return v.run_view(_service().support.start(version_id, body))
+
+
+@router.get("/versions/{version_id}/support/sample")
+def list_dataset_support_sample(version_id: Id) -> list[v.DatasetSampleRow]:
+    """Return up to 30 checked rows that nobody has judged yet."""
+    return [v.sample_view(row) for row in _service().support.sample(version_id)]
+
+
+@router.put(
+    "/versions/{version_id}/support/sample/{row_id}",
+    status_code=204,
+    openapi_extra=_logs("datasets.check_judged"),
+)
+def judge_dataset_row(version_id: Id, row_id: Id, body: v.DatasetJudgement) -> None:
+    """Keep what a person says about a row, to measure the check."""
+    _service().support.label(version_id, row_id, supported=body.supported)
 
 
 @router.get("/versions/{version_id}/runs")
