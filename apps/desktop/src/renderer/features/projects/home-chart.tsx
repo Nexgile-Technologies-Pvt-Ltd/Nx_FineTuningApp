@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import {
   digitsFor,
   findingOf,
+  hiddenCosts,
   isPartial,
   type HomeValue,
   micros,
@@ -36,6 +37,7 @@ export function pictureNote(value: HomeValue): string {
     `Baseline: ${settings.baseline?.model ?? 'none'}, ${price}`,
     ...rateWords(settings),
     value.includes_tests ? 'Tests are included' : null,
+    ...hiddenCosts(value).map((text) => text.replace(/\.$/, '')),
   ]
     .filter(Boolean)
     .join('. ');
@@ -70,7 +72,7 @@ export function savingsChart(
       }
       return {
         ...found,
-        action: isPartial(value) ? 'Read below what these figures leave out' : null,
+        action: isPartial(value) ? 'Check what these figures leave out' : null,
       };
     },
     source: (value) => ({

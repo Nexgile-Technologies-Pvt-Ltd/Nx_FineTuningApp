@@ -99,9 +99,13 @@ export const rateWords = ({ rates = [], currency }: HomeSettings): string[] =>
 
 const HIDES_A_COST = ['no_gpu_hours', 'gpu_without_price', 'gpu_other_currency'];
 
+/** The costs that nobody recorded or priced. Without them the saving looks higher than it is. */
+export const hiddenCosts = ({ notes }: HomeValue): string[] =>
+  notes.filter((note) => HIDES_A_COST.includes(note.code)).map((note) => note.text);
+
 /** A saving is only as good as what it covers: most of the requests, and every known cost. */
-export const isPartial = ({ total, notes }: HomeValue): boolean =>
-  total.compared * 2 < total.requests || notes.some((note) => HIDES_A_COST.includes(note.code));
+export const isPartial = (value: HomeValue): boolean =>
+  value.total.compared * 2 < value.total.requests || hiddenCosts(value).length > 0;
 
 /** The finding of the period in one sentence: the saving, or a loss. Null if there is neither. */
 export function findingOf(value: HomeValue): {

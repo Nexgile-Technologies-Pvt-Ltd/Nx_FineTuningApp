@@ -377,4 +377,7 @@ it('gives the picture everything it needs to stand alone', () => {
   ]) {
     expect(note).toContain(part);
   }
+  const text = 'No hours are recorded for the GPUs.';
+  const hidden = { code: 'no_gpu_hours', about: 'cost', text, next_step: null } as const;
+  expect(pictureNote(with_({}, { notes: [hidden] }))).toContain('No hours are recorded');
 });
