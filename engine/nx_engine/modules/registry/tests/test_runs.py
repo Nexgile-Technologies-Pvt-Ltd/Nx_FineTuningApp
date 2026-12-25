@@ -27,13 +27,15 @@ from nx_engine.contracts.training import (
     RunSpec,
     StartFrom,
 )
-from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, FakeCatalogue
+from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID, FakeCatalogue
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID, FakeDatasets
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, SAMPLE_PROJECT_ID, sample_digest
 from nx_engine.fakes.training import FakeTraining, Scenario, sample_spec
 from nx_engine.modules.registry.runs import RunRegistrar, _method
 
 from .support import World
+
+TEACHER = BaseModelRef(id=OPEN_TEACHER_ID, commit="0" * 40)
 
 
 class SampleRuns(FakeTraining):
@@ -141,8 +143,13 @@ def test_the_last_stage_names_the_method(
     last: tr.Method, runs: SampleRuns, registrar: RunRegistrar
 ) -> None:
     spec = sample_spec(preferences=True)
+    on_policy = last is tr.Method.DISTIL_ON_POLICY
     second = spec.stages[1].model_copy(
-        update={"method": last, "settings": tr.Settings(beta=0.1 if last.compares else None)}
+        update={
+            "method": last,
+            "settings": tr.Settings(beta=0.1 if last.compares else None),
+            "teacher": tr.Teacher(model=TEACHER) if on_policy else None,
+        }
     )
     version = registrar.on_run_finished(
         {"run_id": runs.finish(stages=(spec.stages[0], second), base_model=spec.base_model)}
@@ -156,6 +163,9 @@ def test_the_last_stage_names_the_method(
         DatasetRole.TRAINING,
         DatasetRole.PREFERENCE if last.compares else DatasetRole.TRAINING,
     ]
+    scored = [teacher for teacher in version.teachers if teacher.model_id == TEACHER.id]
+    assert len(scored) == on_policy, "a teacher that wrote no row belongs to the version too"
+    assert all(teacher.terms_version for teacher in scored)
 
 
 def test_a_method_that_is_newer_than_this_list_does_not_cost_the_version() -> None:
