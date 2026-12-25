@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import URL, create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -40,9 +40,10 @@ def _with_foreign_keys(connection: Any, _record: object) -> None:
 
 
 @contextmanager
-def file_db(folder: Path) -> Iterator[SessionFactory]:
-    """For a test with more than one thread. `memory_db` has one connection for all of them."""
-    database = Database(folder / "sample.db")
+def file_db(folder: Path | URL) -> Iterator[SessionFactory]:
+    """For a test with more than one thread. `memory_db` has one connection for all of them. With
+    the address of a PostgreSQL database, the test runs as on a team server."""
+    database = Database(folder / "sample.db" if isinstance(folder, Path) else folder)
     Base.metadata.create_all(database.engine)
     try:
         yield database.session
