@@ -42,6 +42,7 @@ from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.security import THE_APP, Actor, Audit, AuditCategory
 from nx_engine.core.ids import new_id
 from nx_engine.modules.monitoring.case_data import CaseData, Comparison, Found
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import CaseLookRow, CaseSuggestionRow
 from nx_engine.modules.monitoring.ports import (
     Clock,
@@ -163,7 +164,7 @@ class TestCases:
                     self._take(line, mark, found)
                 self._looked(line, problem=None)
             except Exception as error:
-                detail = getattr(error, "detail", None)
+                detail = detail_of(error)
                 if detail is None:
                     _log.exception("The test cases of %s could not be compared", line.id)
                 self._looked(line, problem=str(detail or "The app had an error. The log has more."))
@@ -572,7 +573,7 @@ class TestCases:
                     _request(row, found), Purpose.JUDGE_REPORTING
                 ).require_complete()
         except Exception as error:
-            detail, step = getattr(error, "detail", None), getattr(error, "next_step", None)
+            detail, step = detail_of(error), getattr(error, "next_step", None)
             if detail is None:
                 _log.exception("No draft was written for the suggestion %s", row.id)
             problem = f"{detail or 'The app had an error. The log has more.'} {step or ''}".strip()

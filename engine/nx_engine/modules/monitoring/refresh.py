@@ -110,6 +110,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.ids import new_id
 from nx_engine.modules.monitoring.alerts import Alerts, Problem
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import RefreshLineRow, RefreshNoteRow, RefreshRow
 from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount, one_line
 from nx_engine.modules.monitoring.refresh_data import Choice, DataParts, RefreshData
@@ -273,7 +274,7 @@ class Refreshes:
 
     def _after(self, error: Exception, row: RefreshRow) -> _Outcome:
         """What an error means. Only what may work the next time counts as a try."""
-        detail = getattr(error, "detail", None)
+        detail = detail_of(error)
         if detail is None:
             _log.exception("The refresh %s had an error", row.id, exc_info=error)
         reason = str(detail or "The app had an error. The log of the engine has more.")

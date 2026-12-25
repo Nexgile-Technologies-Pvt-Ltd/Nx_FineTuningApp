@@ -24,6 +24,7 @@ from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import THE_APP, DataKind, StoredItem
 from nx_engine.modules.monitoring.cases import TestCases
 from nx_engine.modules.monitoring.eraser import Erased, Eraser
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import pattern
 from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount
@@ -131,7 +132,7 @@ class RemovalWork:
                 if wait is not None:
                     return wait
         except Exception as error:
-            detail = getattr(error, "detail", None)
+            detail = detail_of(error)
             if detail is None:
                 _log.exception("The removal %s could not go on", removal_id)
             return Wait(

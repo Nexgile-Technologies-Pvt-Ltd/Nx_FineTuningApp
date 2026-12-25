@@ -10,6 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from nx_engine.contracts.datasets import DatasetVersion, VersionInUseError, VersionState
 from nx_engine.contracts.distill import DistillError, ForgottenTexts
@@ -540,7 +541,24 @@ def test_a_test_that_still_runs_is_waited_for(office: Office) -> None:
     assert office.later(minutes=11).about.state is S.DONE
 
 
-# A legal hold
+def test_an_error_of_the_database_is_in_the_log(
+    office: Office, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It has an empty `detail`, so it once looked like an error that explains itself."""
+
+    def broken(*args: object, **more: object) -> None:
+        raise OperationalError("Sample statement", {}, Exception("Sample: a syntax error"))
+
+    office.withdraw("letter")
+    office.tick()
+    monkeypatch.setattr(office.estate.evaluation, "delete_cases", broken)
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    now = office.tick()
+    assert now.about.waits_for == "The app had an error. The log has more."
+    assert "Sample: a syntax error" in caplog.text
+
+
+# Prompts for teachers, and their answers
 
 
 def test_prompts_and_answers_of_teachers_go_too(office: Office) -> None:
@@ -597,6 +615,9 @@ def test_an_app_without_distillation_can_remove(office: Office) -> None:
     office.tick(3)
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     assert office.tick().about.state is S.DONE
+
+
+# A legal hold
 
 
 def test_a_legal_hold_stops_everything_and_shows_the_conflict(office: Office) -> None:

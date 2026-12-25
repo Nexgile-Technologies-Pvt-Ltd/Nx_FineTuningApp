@@ -99,6 +99,7 @@ from nx_engine.modules.monitoring.alerts import FINDINGS, WORKSPACE, Alerts, Pro
 from nx_engine.modules.monitoring.cases import TICK_SECONDS as CASES_TICK_SECONDS
 from nx_engine.modules.monitoring.cases import CaseParts, TestCases
 from nx_engine.modules.monitoring.comparisons import ANSWERS_USERS, LiveParts
+from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.judge import StartValue, Verdict, judge, results_of
 from nx_engine.modules.monitoring.live import TICK_SECONDS as TRAFFIC_TICK_SECONDS
 from nx_engine.modules.monitoring.live import LiveTraffic
@@ -347,7 +348,7 @@ class MonitoringService:
                 return
             self._failed_at[line_id] = self._now()
             _log.exception("The model line %s could not be checked", line_id)
-            detail = getattr(error, "detail", None) or "The app had an error. The log has more."
+            detail = detail_of(error) or "The app had an error. The log has more."
             self.alert_book.raise_alert(
                 Problem(
                     kind=AlertKind.NOT_RUN,
@@ -1129,7 +1130,7 @@ def _is_late(row: CheckRow, now: datetime) -> bool:
 
 
 def _did_not_start(error: Exception) -> Verdict:
-    detail = getattr(error, "detail", None)
+    detail = detail_of(error)
     if detail is None:
         _log.exception("A check of a live version did not run", exc_info=error)
     return Verdict(
