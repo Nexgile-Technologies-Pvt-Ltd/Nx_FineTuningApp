@@ -125,6 +125,10 @@ class Gateway:
         self.document["targets"][0] |= values
         self.apply()
 
+    def change(self, **values: Any) -> None:
+        self.document |= values
+        self.apply()
+
     async def entries(self, count: int = 1) -> list[dict[str, Any]]:
         await until(lambda: self.runtime.log.waiting >= count)
         batch = await self.runtime.log.read(after=0, limit=1000, wait_seconds=0)

@@ -167,6 +167,9 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
         # it still answers, because that is where the traffic is today.
         candidates = [c for c in candidates if c.target_id != agent.target_id]
         candidates.append(_usual(book.targets[agent.target_id], request, task, limits))
+    if rule is not None and rule.last is not None:
+        # Behind every other model, also the usual one of the agent.
+        candidates.sort(key=lambda c: c.target_id == rule.last)
 
     allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
     if allowed:
@@ -184,6 +187,30 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
         reason=_summary(book, rule, fitting, task, unknown, allowed, candidates),
         details=known,
         unknown_details=tuple(n for n in said if said[n] is not None and known[n] is None),
+    )
+
+
+def after_failures(
+    decision: Decision, book: Book, failed: Mapping[str, tuple[str, str]], answered_by: str | None
+) -> Decision:
+    """The decision with what came of it. ``failed`` has the code and the reason of each
+    model that was tried, or skipped because it is paused, and gave no answer."""
+
+    def outcome(candidate: Candidate) -> Candidate:
+        if candidate.target_id in failed:
+            code, reason = failed[candidate.target_id]
+            return replace(candidate, verdict=Verdict.FAILED, reason_code=code, reason=reason)
+        if candidate.target_id == answered_by:
+            return replace(candidate, verdict=Verdict.CHOSEN)
+        return candidate
+
+    reason = decision.reason
+    if answered_by is not None:
+        names = [f"“{book.targets[t].name}”" for t in decision.plan if t in failed]
+        reason += f" {' and '.join(names)} gave no answer, so"
+        reason += f" “{book.targets[answered_by].name}” got the request."
+    return replace(
+        decision, candidates=tuple(outcome(c) for c in decision.candidates), reason=reason
     )
 
 
@@ -326,12 +353,21 @@ def _by_rule(
             refused.append(_not_passed(target_id, task))
         else:
             allowed.append(_priced(target, request, proof))
-    if rule.choose is Choose.IN_ORDER:
-        return [
+    reason = "It passed the tests. The rule keeps it for the end, after every other model."
+    pinned = [
+        replace(c, reason_code="router.last_model", reason=reason)
+        for c in allowed
+        if c.target_id == rule.last
+    ]
+    allowed = [c for c in allowed if c.target_id != rule.last]
+    if rule.choose is Choose.CHEAPEST:
+        allowed = _cheapest_first(allowed)
+    else:
+        allowed = [
             replace(c, reason_code="router.in_order", reason=f"Number {n} in the written order.")
             for n, c in enumerate(allowed, 1)
-        ] + refused
-    return _cheapest_first(allowed) + refused
+        ]
+    return allowed + pinned + refused
 
 
 def _cheapest_first(allowed: list[Candidate]) -> list[Candidate]:

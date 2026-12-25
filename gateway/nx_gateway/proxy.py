@@ -3,33 +3,46 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, MutableMapping
-from contextlib import aclosing
+import math
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx2
-
-from nx_gateway import errors, sse
-from nx_gateway.decide import Book, Decision, Request, TaskNotAllowedError, decide
+from nx_gateway import sse
+from nx_gateway.attempt import OPERATIONS, Attempt, Message, Reply, Send, count
+from nx_gateway.decide import (
+    Book,
+    Decision,
+    Request,
+    TaskNotAllowedError,
+    after_failures,
+    decide,
+)
 from nx_gateway.errors import GatewayError, model_error
+from nx_gateway.fallback import (
+    RULES,
+    UNKNOWN_ERROR,
+    Permit,
+    Step,
+    asked_wait,
+    service_runs_tools,
+    wait_before,
+)
 from nx_gateway.ids import new_id
 from nx_gateway.log import Entry, Result
 from nx_gateway.runtime import Runtime
-from nx_gateway.settings import Agent, Key, Limits, Target
+from nx_gateway.settings import Agent, Key, Limits, Settings, Target, Timeouts
 from nx_gateway.timing import Stopwatch
+
+__all__ = ["AUTO", "OPERATIONS", "Exchange", "Message", "Receive", "Reply", "Send"]
 
 logger = logging.getLogger(__name__)
 
-type Message = MutableMapping[str, Any]
 type Receive = Callable[[], Awaitable[Message]]
-type Send = Callable[[Message], Awaitable[None]]
-
-CHAT = "chat/completions"
-EMBEDDINGS = "embeddings"
-OPERATIONS = (CHAT, EMBEDDINGS)
 
 #: The name to send as ``model``. The router then chooses.
 AUTO = "auto"
@@ -37,45 +50,20 @@ AUTO = "auto"
 #: For the price before the model has counted: an estimate, and it is only used to compare.
 BYTES_PER_TOKEN = 4
 
-#: Errors that the caller can correct. They go back as the model wrote them.
-_CALLER_CAN_CORRECT = (400, 409, 413, 415, 422)
-_MAX_ERROR_BYTES = 256 * 1024
+#: How long the caller waits: for the whole answer, or for the next bytes. The OpenAI client
+#: sends the second one by itself.
+TIME_LIMIT_HEADER = "x-nx-time-limit"
+CLIENT_LIMIT_HEADER = "x-stainless-read-timeout"
+
+#: "safe" says that a tool of the model's service may run twice for this request.
+REPEAT_HEADER = "x-nx-repeat"
+
+
+CHECK_FAILED = "router.check_failed"
 
 
 class CallerGoneError(Exception):
     """The caller hung up. Nobody is left to answer."""
-
-
-class Reply:
-    """The answer to the caller. It knows whether anything was sent yet."""
-
-    def __init__(self, send: Send, request_id: str, watch: Stopwatch) -> None:
-        self._send = send
-        self._request_id = request_id
-        self._watch = watch
-        self.status: int | None = None
-
-    async def start(self, status: int, headers: dict[str, str]) -> None:
-        self.status = status
-        headers = headers | {"x-nx-request-id": self._request_id}
-        encoded = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in headers.items()]
-        await self._pass_on({"type": "http.response.start", "status": status, "headers": encoded})
-
-    async def write(self, data: bytes, *, more: bool) -> None:
-        await self._pass_on({"type": "http.response.body", "body": data, "more_body": more})
-
-    async def whole(self, status: int, data: bytes, headers: dict[str, str]) -> None:
-        await self.start(status, headers | {"content-length": str(len(data))})
-        await self.write(data, more=False)
-
-    async def error(self, error: GatewayError) -> None:
-        await self.whole(
-            error.status, error.encode(), {"content-type": "application/json"} | error.headers
-        )
-
-    async def _pass_on(self, message: Message) -> None:
-        with self._watch.waiting():
-            await self._send(message)
 
 
 class Exchange:
@@ -116,7 +104,7 @@ class Exchange:
             # The type and the place are enough to find it. A message could hold text.
             logger.exception("Unexpected error in request %s", entry.id)
             await self._fail(
-                errors.model_error(
+                model_error(
                     "router.internal_error",
                     "The gateway could not handle this request.",
                     "Try again. If it happens again, look at the router screen.",
@@ -127,7 +115,7 @@ class Exchange:
             entry.status = self.reply.status
             entry.total_ms = self.watch.elapsed_ms()
             entry.added_ms = self.watch.added_ms()
-            if entry.result is Result.ANSWERED:
+            if entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK):
                 self.runtime.added_times.add(entry.added_ms)
             self.runtime.log.add(entry)
 
@@ -139,12 +127,27 @@ class Exchange:
         self.entry.streamed = payload.get("stream") is True
         if (user := _user(headers, payload)) is not None:
             self.entry.user_digest = self.runtime.digests.user(user)
-        decision = self._decide(book, agent, key, headers, payload, len(body))
-        target = book.targets[decision.plan[0]]
-        self._note_target(target)
+        limits = _time_limits(headers, book.settings.timeouts, self.watch)
+        try:
+            decision = self._decide(book, agent, key, headers, payload, len(body))
+        except GatewayError:
+            raise
+        except Exception:
+            # A check that cannot run must not let a request through.
+            logger.exception("The rules could not be checked for request %s", self.entry.id)
+            raise GatewayError(
+                503,
+                CHECK_FAILED,
+                "The rules for this request could not be checked, so no model got it.",
+                "Try again. If it happens again, look at the rules on the router screen.",
+                kind="api_error",
+            ) from None
+        self._note_target(book.targets[decision.plan[0]])
         self.runtime.log.begin(self.entry)
-        with self.runtime.answering(target):
-            await self._until_caller_leaves(self._ask(target, payload))
+        repeatable = headers.get(REPEAT_HEADER, "").strip().lower() == "safe"
+        await self._until_caller_leaves(
+            self._answer(book, decision, payload, limits, repeatable=repeatable)
+        )
 
     def _decide(
         self,
@@ -166,7 +169,7 @@ class Exchange:
             user_group=headers.get("x-nx-user-group") or None,
             has_tools=bool(payload.get("tools") or payload.get("functions")),
             input_tokens=size // BYTES_PER_TOKEN,
-            max_output_tokens=_count(longest),
+            max_output_tokens=count(longest),
         )
         try:
             decision = decide(book, request, key)
@@ -215,8 +218,9 @@ class Exchange:
     async def _fail(self, error: GatewayError) -> None:
         self.entry.error_code = error.code
         busy = error.code == "router.model_busy"
-        self.entry.result = Result.FAILED if busy or error.status >= 500 else Result.REFUSED
-        if self.reply.status is None:
+        failed = busy or (error.status >= 500 and error.code != CHECK_FAILED)
+        self.entry.result = Result.FAILED if failed else Result.REFUSED
+        if not self.reply.started:
             await self.reply.error(error)
         else:
             # Part of a stream is out, so the status cannot change any more. This event
@@ -278,279 +282,215 @@ class Exchange:
             # Wait until the connection to the model is really closed.
             await asyncio.gather(answer, left, return_exceptions=True)
 
-    # The model
+    # The models
 
-    async def _ask(self, target: Target, payload: dict[str, Any]) -> None:
-        total = target.timeouts.total_seconds
+    async def _answer(
+        self,
+        book: Book,
+        decision: Decision,
+        payload: dict[str, Any],
+        limits: _TimeLimits,
+        *,
+        repeatable: bool,
+    ) -> None:
+        """Go through the allowed models until one answers, all within the time limits."""
+        repeatable = repeatable or not service_runs_tools(payload)
+        failed: dict[str, _Failure] = {}
         try:
-            async with asyncio.timeout(total):
-                await self._ask_in_time(target, payload)
-        except TimeoutError:
-            raise model_error(
-                "router.model_too_slow",
-                f"The model “{target.name}” did not finish within {total:g} seconds.",
-                "Ask for a shorter answer, or raise the time limit of this model.",
-                status=504,
-            ) from None
-
-    async def _ask_in_time(self, target: Target, payload: dict[str, Any]) -> None:
-        request, hide_usage = self._request(target, payload)
-        response = await self._send(target, request)
-        try:
-            if response.status_code != 200:
-                raise await self._refusal(target, response)
-            if response.headers.get("content-type", "").startswith("text/event-stream"):
-                await self._stream(target, response, hide_usage=hide_usage)
-            else:
-                await self._whole(target, response)
-        finally:
-            await response.aclose()
-
-    def _request(self, target: Target, payload: dict[str, Any]) -> tuple[httpx2.Request, bool]:
-        """Every field goes on as it came, known or not. Only ``model`` changes, and a
-        stream is asked for its token count."""
-        payload = payload | {"model": target.upstream_model}
-        hide_usage = False
-        if self.entry.streamed and self.entry.operation == CHAT and target.stream_usage:
-            options = payload.get("stream_options")
-            options = options if isinstance(options, dict) else {}
-            hide_usage = options.get("include_usage") is not True
-            payload["stream_options"] = options | {"include_usage": True}
-        headers = {
-            "content-type": "application/json",
-            "accept": "text/event-stream" if self.entry.streamed else "application/json",
-            "accept-encoding": "identity",
-            "user-agent": "nx-gateway",
-            "x-request-id": self.entry.id,
-        }
-        key = self.runtime.service_key(target)
-        if key is not None:
-            headers["authorization"] = f"Bearer {key}"
-        # Built by hand, not by the client, so that no cookie of an earlier answer goes out.
-        request = httpx2.Request(
-            "POST",
-            f"{(target.base_url or '').rstrip('/')}/{self.entry.operation}",
-            headers=headers,
-            content=json.dumps(payload, separators=(",", ":")).encode("ascii"),
-            extensions={
-                "timeout": httpx2.Timeout(
-                    None, connect=target.timeouts.connect_seconds, write=30
-                ).as_dict(),
-                "trace": self.watch.trace,
-            },
-        )
-        return request, hide_usage
-
-    async def _send(self, target: Target, request: httpx2.Request) -> httpx2.Response:
-        limits = target.timeouts
-        try:
-            async with asyncio.timeout(limits.connect_seconds + limits.first_byte_seconds):
-                return await self.runtime.client_for(target).send(request, stream=True)
-        except (TimeoutError, httpx2.WriteTimeout):
-            raise model_error(
-                "router.model_too_slow",
-                f"The model “{target.name}” did not start to answer within "
-                f"{limits.first_byte_seconds:g} seconds.",
-                "Send a shorter prompt, or raise the time limit of this model.",
-                status=504,
-            ) from None
-        except (httpx2.ConnectError, httpx2.ConnectTimeout):
-            raise model_error(
-                "router.model_unreachable",
-                f"The gateway cannot reach the model “{target.name}”.",
-                "Check that the model is running and that its address is right.",
-            ) from None
-        except httpx2.HTTPError:
-            raise _broke_off(target) from None
-
-    async def _pieces(self, target: Target, response: httpx2.Response) -> AsyncGenerator[bytes]:
-        """The bytes of the answer. Waiting for them is the time of the model."""
-        idle = target.timeouts.idle_seconds
-        pieces = response.aiter_raw()
-        while True:
-            try:
-                with self.watch.waiting():
-                    async with asyncio.timeout(idle):
-                        piece = await anext(pieces, None)
-            except TimeoutError:
-                raise model_error(
-                    "router.model_stopped",
-                    f"The model “{target.name}” sent nothing for {idle:g} seconds.",
-                    "Send the request again. If it happens again, look at the model server.",
-                    status=504,
-                ) from None
-            except httpx2.HTTPError:
-                raise _broke_off(target) from None
-            if piece is None:
-                return
-            yield piece
-
-    async def _read(self, target: Target, response: httpx2.Response, limit: int) -> bytes:
-        data = bytearray()
-        async with aclosing(self._pieces(target, response)) as pieces:
-            async for piece in pieces:
-                data += piece
-                if len(data) > limit:
-                    raise model_error(
-                        "router.answer_too_large",
-                        f"The answer of “{target.name}” is larger than {limit:,} bytes.",
-                        "Ask for a shorter answer, or raise the limit on the router screen.",
+            async with asyncio.timeout_at(limits.start) as clock:
+                self.reply.on_start = lambda: clock.reschedule(limits.end)
+                for target_id in decision.plan:
+                    target = book.targets[target_id]
+                    permit = self.runtime.breaker.ask(
+                        target_id, last=target_id == decision.plan[-1]
                     )
-        return bytes(data)
+                    if permit is None:
+                        failed[target_id] = _Failure(_paused(target))
+                        continue
+                    self._note_target(target)
+                    if failed:
+                        self._note_failures(book, decision, failed, target_id)
+                    work = _Work(book.settings, target, permit, payload, repeatable, limits.start)
+                    with self.runtime.answering(target):
+                        failure = await self._try(work)
+                    if failure is None:
+                        by_fallback = target_id != decision.plan[0]
+                        self.entry.result = (
+                            Result.ANSWERED_BY_FALLBACK if by_fallback else Result.ANSWERED
+                        )
+                        return
+                    failed[target_id] = failure
+        except TimeoutError:
+            raise _out_of_time(limits, failed, started=self.reply.started) from None
+        finally:
+            self.reply.on_start = None
+        self._note_failures(book, decision, failed, None)
+        raise _nobody_answered([failure.error for failure in failed.values()])
 
-    async def _whole(self, target: Target, response: httpx2.Response) -> None:
-        data = await self._read(target, response, self.runtime.settings.limits.max_answer_bytes)
-        answer = _object(data)
-        if answer is None:
-            raise model_error(
-                "router.answer_not_readable",
-                f"The model “{target.name}” sent something that is not an answer.",
-                "Check that its address belongs to an OpenAI-compatible service.",
+    async def _try(self, work: _Work) -> _Failure | None:
+        """Ask one model, and once more where that makes sense. After a failure that comes
+        back, the next model may answer. Any other one is raised."""
+        fallback, permit = work.settings.fallback, work.permit
+        for tries in itertools.count(1):
+            try:
+                await self._ask(work)
+            except GatewayError as error:
+                permit.failed(error.code)
+                rule = RULES.get(error.code, UNKNOWN_ERROR)
+                if self.reply.started or rule.step is Step.STOP:
+                    raise
+                if rule.may_have_acted and not work.repeatable:
+                    self._note_not_repeated()
+                    # The client of OpenAI repeats a request by itself, unless told not to.
+                    error.headers["x-should-retry"] = "false"
+                    raise
+                failure = _Failure(error, tries)
+                if rule.step is Step.NEXT or tries > fallback.repeats or permit.once:
+                    return failure
+                wait = wait_before(tries, fallback, asked_wait(error.headers.get("retry-after")))
+                if wait is None or asyncio.get_running_loop().time() + wait >= work.latest:
+                    return failure
+                with self.watch.waiting():
+                    await asyncio.sleep(wait)
+            except BaseException:
+                permit.dropped()
+                raise
+            else:
+                permit.worked()
+                return None
+        raise AssertionError("unreachable")
+
+    async def _ask(self, work: _Work) -> None:
+        entry = self.entry
+        # Counts of an answer that broke off are not those of the next one.
+        entry.input_tokens = entry.cached_input_tokens = entry.output_tokens = None
+        await Attempt(
+            settings=work.settings,
+            target=work.target,
+            key=self.runtime.service_key(work.target),
+            client=self.runtime.client_for(work.target),
+            payload=work.payload,
+            entry=entry,
+            reply=self.reply,
+            watch=self.watch,
+        ).run()
+
+    def _note_failures(
+        self, book: Book, decision: Decision, failed: dict[str, _Failure], next_one: str | None
+    ) -> None:
+        reasons = {target_id: failure.reason() for target_id, failure in failed.items()}
+        after = after_failures(decision, book, reasons, next_one)
+        self.entry.decision = after.as_dict(book)
+
+    def _note_not_repeated(self) -> None:
+        if self.entry.decision is not None:
+            self.entry.decision["reason"] += (
+                " It was not asked again, and no other model was, because its service runs "
+                "tools by itself and may already have run one."
             )
-        self._note_usage(answer)
-        model_ms = self.watch.not_ours * 1000
-        added_ms = self.watch.added_ms()
-        await self.reply.whole(
-            200,
-            data,
-            {
-                "content-type": "application/json",
-                "server-timing": f"model;dur={model_ms:.1f}, gateway;dur={added_ms:.1f}",
-            },
+
+
+@dataclass(frozen=True, slots=True)
+class _Work:
+    """One model, and what there is to ask it."""
+
+    settings: Settings
+    target: Target
+    permit: Permit
+    payload: dict[str, Any]
+    repeatable: bool
+    """The request may go out again after a model could have worked on it."""
+    latest: float
+
+
+@dataclass(frozen=True, slots=True)
+class _Failure:
+    error: GatewayError
+    tries: int = 0
+
+    def reason(self) -> tuple[str, str]:
+        """The same words for the same failure, because the log keeps them only once."""
+        times = f" It was asked {self.tries} times." if self.tries > 1 else ""
+        return self.error.code, self.error.message + times
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _TimeLimits:
+    """When the answer must start, and when it must be complete, by the clock of the event
+    loop. The seconds are the same, for a person."""
+
+    start: float
+    end: float
+    start_seconds: float
+    end_seconds: float
+
+
+def _time_limits(headers: dict[str, str], timeouts: Timeouts, watch: Stopwatch) -> _TimeLimits:
+    """The limits of the settings, or those of the caller where they are shorter."""
+    whole = _seconds(headers.get(TIME_LIMIT_HEADER))
+    if whole is None and headers.get(TIME_LIMIT_HEADER):
+        raise GatewayError(
+            400,
+            "router.time_limit_not_valid",
+            f"The time limit in the header {TIME_LIMIT_HEADER} is not a number of seconds.",
+            "Send a number above zero, for example 60.",
         )
-        self.entry.result = Result.ANSWERED
+    next_bytes = _seconds(headers.get(CLIENT_LIMIT_HEADER))
+    end = min(timeouts.total_seconds, whole or math.inf)
+    start = min(end, next_bytes or math.inf)
+    arrived = asyncio.get_running_loop().time() - watch.elapsed_ms() / 1000
 
-    async def _stream(self, target: Target, response: httpx2.Response, *, hide_usage: bool) -> None:
-        splitter = sse.EventSplitter(self.runtime.settings.limits.max_answer_bytes)
-        finished = done = False
-        await self.reply.start(
-            200,
-            {
-                "content-type": "text/event-stream; charset=utf-8",
-                "cache-control": "no-cache",
-                "x-accel-buffering": "no",
-            },
-        )
-        async with aclosing(self._pieces(target, response)) as pieces:
-            async for piece in pieces:
-                out = bytearray()
-                try:
-                    for event in splitter.feed(piece):
-                        data = sse.event_data(event)
-                        if data is not None and data.strip() == b"[DONE]":
-                            done = True
-                        elif data is not None:
-                            chunk = _object(data)
-                            if chunk is not None:
-                                if chunk.get("error"):
-                                    raise _broke_off(target)
-                                finished |= self._note_chunk(chunk)
-                                if hide_usage and chunk.get("usage") and not chunk.get("choices"):
-                                    continue
-                        out += event
-                except sse.TooLongError:
-                    raise _broke_off(target) from None
-                finally:
-                    if out:
-                        await self.reply.write(bytes(out), more=True)
-                if done:
-                    break
-        if not done:
-            if not finished or splitter.rest().strip():
-                raise _broke_off(target)
-            # Some servers end without the mark, although the answer is complete.
-            await self.reply.write(sse.DONE, more=True)
-        self.entry.result = Result.ANSWERED
-        await self.reply.write(b"", more=False)
+    def early(seconds: float) -> float:
+        """A little earlier, so that a clear error arrives before the caller hangs up."""
+        return arrived + seconds - min(0.5, seconds / 10)
 
-    def _note_chunk(self, chunk: dict[str, Any]) -> bool:
-        """Read the counts and times. True when this piece says why the answer ended."""
-        self._note_usage(chunk)
-        finished = False
-        choices = chunk.get("choices")
-        for choice in choices if isinstance(choices, list) else ():
-            if not isinstance(choice, dict):
-                continue
-            finished |= choice.get("finish_reason") is not None
-            delta = choice.get("delta")
-            has_content = isinstance(delta, dict) and any(
-                value for name, value in delta.items() if name != "role"
-            )
-            if has_content and self.entry.first_token_ms is None:
-                self.entry.first_token_ms = self.watch.elapsed_ms()
-        return finished
-
-    def _note_usage(self, answer: dict[str, Any]) -> None:
-        usage = answer.get("usage")
-        if not isinstance(usage, dict):
-            return
-        self.entry.input_tokens = _count(usage.get("prompt_tokens"))
-        self.entry.output_tokens = _count(usage.get("completion_tokens"))
-        details = usage.get("prompt_tokens_details")
-        if isinstance(details, dict):
-            self.entry.cached_input_tokens = _count(details.get("cached_tokens"))
-
-    async def _refusal(self, target: Target, response: httpx2.Response) -> GatewayError:
-        """Turn an error of the model into one that is true for the caller."""
-        status = response.status_code
-        retry = response.headers.get("retry-after")
-        headers = {"retry-after": retry} if retry else {}
-        if status in _CALLER_CAN_CORRECT:
-            answer = _object(await self._read(target, response, _MAX_ERROR_BYTES))
-            return ModelRefusedError(status, target, answer)
-        if status == 429:
-            return GatewayError(
-                429,
-                "router.model_busy",
-                f"The model “{target.name}” takes no more requests now.",
-                "Wait a moment, then try again.",
-                kind="rate_limit_error",
-                headers=headers,
-            )
-        if status in (401, 403):
-            # Not the caller's key. Passing the status on would send them the wrong way.
-            return model_error(
-                "router.model_key_refused",
-                f"The service behind “{target.name}” did not accept our key.",
-                "Enter the key of this service again on the router screen.",
-            )
-        if status == 404:
-            return model_error(
-                "router.model_not_found",
-                f"The service behind “{target.name}” does not know this model.",
-                "Check the model name and the address on the router screen.",
-            )
-        error = model_error(
-            "router.model_failed",
-            f"The model “{target.name}” answered with the error {status}.",
-            "Try again. If it happens again, look at the model server.",
-            status=status if status in (503, 504) else 502,
-        )
-        error.headers = headers
-        return error
+    return _TimeLimits(start=early(start), end=early(end), start_seconds=start, end_seconds=end)
 
 
-class ModelRefusedError(GatewayError):
-    """The model did not accept the request. Its own words help the caller most."""
-
-    def __init__(self, status: int, target: Target, answer: dict[str, Any] | None) -> None:
-        super().__init__(
-            status,
-            "router.model_refused_request",
-            f"The model “{target.name}” did not accept this request.",
-            "Check the fields of the request.",
-        )
-        self._answer = answer if answer is not None and answer.get("error") else None
-
-    def body(self) -> dict[str, Any]:
-        return self._answer if self._answer is not None else super().body()
+def _seconds(text: str | None) -> float | None:
+    try:
+        seconds = float(text or "")
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
 
 
-def _broke_off(target: Target) -> GatewayError:
+def _out_of_time(
+    limits: _TimeLimits, failed: dict[str, _Failure], *, started: bool
+) -> GatewayError:
+    seconds = limits.end_seconds if started else limits.start_seconds
+    before = " ".join(failure.error.message for failure in failed.values())
     return model_error(
-        "router.model_broke_off",
-        f"The model “{target.name}” stopped before its answer was complete.",
-        "Send the request again. If it happens again, look at the model server.",
+        "router.time_limit",
+        f"The answer was not {'complete' if started else 'there'} within {seconds:g} seconds."
+        f" {before}".rstrip(),
+        "Ask for a shorter answer, or allow more time.",
+        status=504,
+    )
+
+
+def _paused(target: Target) -> GatewayError:
+    return model_error(
+        "router.model_paused",
+        f"The model “{target.name}” is paused, because it failed several times in a row.",
+        "Wait a moment. The gateway tries this model again by itself.",
+        status=503,
+    )
+
+
+def _nobody_answered(errors: list[GatewayError]) -> GatewayError:
+    """One error for the caller, also when several models failed."""
+    codes = {error.code for error in errors}
+    if len(errors) == 1 or codes == {"router.request_too_long"}:
+        return errors[-1]
+    busy = codes == {"router.model_busy"}
+    return GatewayError(
+        429 if busy else 502,
+        "router.all_models_failed",
+        f"No model could answer. {' '.join(error.message for error in errors)}",
+        "Send the request again in a moment. If it happens again, look at the router screen.",
+        kind="rate_limit_error" if busy else "api_error",
+        headers=errors[-1].headers,
     )
 
 
@@ -578,18 +518,6 @@ def _parse(body: bytes) -> dict[str, Any]:
             param="model",
         )
     return payload
-
-
-def _object(data: bytes) -> dict[str, Any] | None:
-    try:
-        value = json.loads(data)
-    except (ValueError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def _count(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def _user(headers: dict[str, str], payload: dict[str, Any]) -> str | None:

@@ -38,6 +38,12 @@ class Plan:
     tool_call: bool = False
     raw: bytes | None = None
     """Send exactly this as the answer."""
+    comment: bool = False
+    """Begin a stream with a comment that only keeps the line open."""
+    first_event_seconds: float = 0
+    """Between the headers of a stream and its first event."""
+    error_event: bool = False
+    """Send an error as the first event of a stream."""
 
 
 class StandIn:
@@ -46,6 +52,8 @@ class StandIn:
         self.plan = Plan()
         self.requests: list[dict[str, Any]] = []
         self.headers: list[dict[str, str]] = []
+        self.fail_first: int | None = None
+        """Only this many requests get ``plan.status``."""
         self.open = 0
         self.hung_up = 0
         """Requests that the gateway left before the answer was complete."""
@@ -78,7 +86,8 @@ class StandIn:
     async def _answer(self, path: str, payload: dict[str, Any], send: Any) -> None:
         plan = self.plan
         await asyncio.sleep(plan.wait_seconds)
-        if plan.status != 200:
+        failing = self.fail_first is None or len(self.requests) <= self.fail_first
+        if plan.status != 200 and failing:
             await _whole(send, plan.status, plan.error_body, plan.headers)
         elif plan.raw is not None:
             await _whole(send, 200, plan.raw, plan.headers)
@@ -107,6 +116,10 @@ class StandIn:
         headers = [(b"content-type", b"text/event-stream"), (b"set-cookie", b"sample=1")]
         await send({"type": "http.response.start", "status": 200, "headers": headers})
         count = 0
+        if self.plan.comment:
+            event = {"type": "http.response.body", "body": b": sample\n\n", "more_body": True}
+            await send(event)
+        await asyncio.sleep(self.plan.first_event_seconds)
         async for data in self._events(payload):
             if self.plan.break_after == count:
                 raise ConnectionAbortedError("Planned break of the stand-in.")
@@ -131,6 +144,9 @@ class StandIn:
             choice = {"index": 0, "delta": delta, "finish_reason": reason}
             return json.dumps(self._frame("chat.completion.chunk", [choice]) | extra).encode()
 
+        if self.plan.error_event:
+            yield b'{"error": {"message": "Sample: overloaded"}}'
+            return
         yield chunk({"role": "assistant", "content": ""})
         if self.plan.tool_call:
             yield chunk({"tool_calls": [{"index": 0} | _tool_call()]})

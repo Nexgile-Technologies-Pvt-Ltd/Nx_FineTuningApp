@@ -137,6 +137,23 @@ def test_the_written_order_can_decide_instead_of_the_price() -> None:
     assert of(decision, "eu").cost_picos is not None
 
 
+@pytest.mark.parametrize("choose", ["cheapest", "in_order"])
+def test_the_last_model_of_a_rule_comes_after_every_other_one(choose: str) -> None:
+    decision = ask(book(rules=[rule("cheap", "eu", "unpriced", choose=choose, last="cheap")]))
+    assert decision.plan == ("eu", "unpriced", "usual", "cheap")
+    assert of(decision, "cheap").reason_code == "router.last_model"
+    assert of(decision, "cheap").verdict is Verdict.NOT_NEEDED
+    # It stays under the same limits and tests as any other model.
+    only = ask(book(rules=[rule("cheap", last="cheap")], limits=[NO_FRONTIER]))
+    assert only.plan == ("cheap",)
+    assert ask(book(rules=[rule("eu", "ended", last="ended")])).plan == ("eu", "usual")
+
+
+def test_the_last_model_is_one_of_the_rule() -> None:
+    with pytest.raises(ValueError, match="one of its candidates"):
+        book(rules=[rule("cheap", last="eu")])
+
+
 def test_prices_in_two_currencies_are_never_compared() -> None:
     models = [
         model("dollar", prices=[price(9)], proofs=passed("triage")),
@@ -392,6 +409,8 @@ def cases(draw: st.DrawFn) -> tuple[Book, Request]:
         }
         for n in range(draw(st.integers(0, 3)))
     ]
+    for one in rules:
+        one["last"] = draw(st.none() | st.sampled_from(one["candidates"]))
     document = {
         "schema": "nx.gateway/v1",
         "targets": targets,
@@ -454,4 +473,8 @@ def test_no_random_policy_breaks_a_limit_or_skips_the_tests(case: tuple[Book, Re
             assert task is None or task in {p.task for p in target.proofs}
             assert task is not None or target_id == book.agents["agent"].target_id
     assert sum(c.verdict is Verdict.CHOSEN for c in decision.candidates) == bool(decision.plan)
+    assert len(set(decision.plan)) == len(decision.plan)
+    last = next((r.last for r in policy.rules if r.id in decision.rule_ids), None)
+    if last in decision.plan:
+        assert decision.plan[-1] == last
     assert decide(book, request) == decision

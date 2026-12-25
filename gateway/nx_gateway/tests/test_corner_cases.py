@@ -53,6 +53,7 @@ async def test_the_model_stops_when_the_caller_hangs_up(
 async def test_an_error_of_the_model(
     gateway: Gateway, standin: StandIn, status: int, seen: int, code: str
 ) -> None:
+    gateway.change(fallback={"repeats": 0})
     standin.plan.status = status
     standin.plan.headers = {"retry-after": "7", "location": "http://127.0.0.1:1/elsewhere"}
     for stream in (False, True):
@@ -83,7 +84,7 @@ async def test_no_model_at_the_address(gateway: Gateway) -> None:
 
 
 async def test_the_model_does_not_start_to_answer(gateway: Gateway, standin: StandIn) -> None:
-    gateway.change_target(timeouts={"connect_seconds": 0.1, "first_byte_seconds": 0.2})
+    gateway.change(timeouts={"connect_seconds": 0.1, "first_byte_seconds": 0.2})
     standin.plan.wait_seconds = 3600
     answer = await gateway.ask()
     assert (answer.status_code, answer.json()["error"]["code"]) == (504, "router.model_too_slow")
@@ -98,7 +99,7 @@ async def test_the_model_does_not_start_to_answer(gateway: Gateway, standin: Sta
 async def test_a_stream_that_never_ends_is_ended(
     gateway: Gateway, standin: StandIn, timeouts: dict[str, float]
 ) -> None:
-    gateway.change_target(timeouts=timeouts)
+    gateway.change(timeouts=timeouts)
     standin.plan.hang_after = 2
     async with asyncio.timeout(3):
         answer = await gateway.ask(stream=True)

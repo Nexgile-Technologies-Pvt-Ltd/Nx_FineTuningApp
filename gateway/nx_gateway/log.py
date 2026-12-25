@@ -35,6 +35,7 @@ LIFE_SECONDS = 60.0
 
 class Result(StrEnum):
     ANSWERED = "answered"
+    ANSWERED_BY_FALLBACK = "answered_by_fallback"
     REFUSED = "refused"
     FAILED = "failed"
     INTERRUPTED = "interrupted"

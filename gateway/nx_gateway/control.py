@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import os
+from dataclasses import asdict
 from typing import Any
 
 from starlette.applications import Starlette
@@ -70,6 +71,7 @@ class Control:
                 "lost_entries": log.lost,
                 "log_problem": log.problem,
                 "in_flight": dict(self.runtime.in_flight),
+                "paused_models": [asdict(pause) for pause in self.runtime.breaker.paused()],
                 **self.listener.describe(),
                 **self.runtime.added_times.summary(),
             }

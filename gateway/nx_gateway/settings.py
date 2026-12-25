@@ -49,15 +49,32 @@ class Limits(_Frozen):
 
 
 class Timeouts(_Frozen):
-    """A slow model is not a broken one, so waiting has limits of its own."""
+    """A slow model is not a broken one, so waiting has limits of its own. All starting
+    values are proposed."""
 
     connect_seconds: Annotated[float, Field(gt=0)] = 5
     first_byte_seconds: Annotated[float, Field(gt=0)] = 300
-    """From the end of the request to the start of the answer. Long, because a model
-    on a normal computer may read a long prompt for minutes."""
+    """From sending the request to the start of the answer. Long, because a model
+    on a normal computer may read a long prompt for minutes. After it, the next model
+    gets the request."""
     idle_seconds: Annotated[float, Field(gt=0)] = 60
     """Between two pieces of an answer."""
     total_seconds: Annotated[float, Field(gt=0)] = 1800
+    """For the whole request, with each repeat and each model that is tried."""
+
+
+class Fallback(_Frozen):
+    """How the gateway goes on when a model fails. All starting values are proposed."""
+
+    repeats: Annotated[int, Field(ge=0, le=5)] = 1
+    """How often the same model is asked again before the next one gets the request."""
+    first_wait_seconds: Annotated[float, Field(ge=0)] = 0.5
+    longest_wait_seconds: Annotated[float, Field(ge=0)] = 4
+    errors_before_pause: Annotated[int, Field(ge=1)] = 5
+    """This many errors in a row pause a model."""
+    pause_seconds: Annotated[float, Field(gt=0)] = 30
+    """The first pause. Each further one in a row is longer by the same time."""
+    longest_pause_seconds: Annotated[float, Field(gt=0)] = 300
 
 
 class Refusal(_Frozen):
@@ -126,7 +143,6 @@ class Target(_Frozen):
     stream_usage: bool = True
     """Ask for the token count at the end of a stream. Turn it off for a service that
     refuses ``stream_options``. Then the cost of streams is unknown."""
-    timeouts: Timeouts = Timeouts()
 
     @model_validator(mode="after")
     def _address(self) -> Self:
@@ -223,6 +239,15 @@ class Rule(_Frozen):
     when: Match = Match()
     candidates: Annotated[tuple[Id, ...], Field(min_length=1)]
     choose: Choose = Choose.CHEAPEST
+    last: Id | None = None
+    """One of the candidates that is only tried after every other model, whatever it costs.
+    None: the usual model of the agent is the last one, if it is no candidate."""
+
+    @model_validator(mode="after")
+    def _last_is_a_candidate(self) -> Self:
+        if self.last is not None and self.last not in self.candidates:
+            raise ValueError("the last model of a rule must be one of its candidates")
+        return self
 
 
 class Policy(_Frozen):
@@ -246,6 +271,8 @@ class Settings(_Frozen):
     revision: Annotated[int, Field(ge=0)] = 0
     listen: Listen = Listen()
     limits: Limits = Limits()
+    timeouts: Timeouts = Timeouts()
+    fallback: Fallback = Fallback()
     targets: tuple[Target, ...] = ()
     agents: tuple[Agent, ...] = ()
     keys: tuple[Key, ...] = ()

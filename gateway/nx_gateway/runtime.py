@@ -10,7 +10,7 @@ import os
 import re
 import secrets
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +21,7 @@ from pydantic import SecretStr, ValidationError
 
 from nx_gateway import errors
 from nx_gateway.decide import Book
+from nx_gateway.fallback import Breaker
 from nx_gateway.ids import Digests
 from nx_gateway.log import EntryLog
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
@@ -48,6 +49,7 @@ class Runtime:
         self.log = EntryLog()
         self.added_times = AddedTimes()
         self.in_flight: Counter[str] = Counter()
+        self.breaker = Breaker()
         self._secrets: dict[str, SecretStr] = {}
         self._agents: dict[str, Agent] = {}
         self._keys: dict[str, Key] = {}
@@ -67,6 +69,13 @@ class Runtime:
     def apply(self, bundle: Bundle) -> None:
         """Take over new settings as a whole. Open requests keep what they started with."""
         settings = bundle.settings
+        now = {target.id: target for target in settings.targets}
+        for target_id, before in self.book.targets.items():
+            after = now.get(target_id)
+            if after is None or _way(before, self._secrets) != _way(after, bundle.secrets):
+                # Somebody changed or replaced it, so its old errors say nothing.
+                self.breaker.forget(target_id)
+        self.breaker.settings = settings.fallback
         self._agents = {agent.slug: agent for agent in settings.agents}
         self._keys = {key.digest: key for key in settings.keys}
         self._secrets = dict(bundle.secrets)
@@ -162,6 +171,11 @@ def read_bundle(data: bytes) -> Bundle:
             for e in error.errors(include_input=False, include_url=False)[:5]
         )
         raise SettingsRefusedError(problems) from None
+
+
+def _way(target: Target, secrets: Mapping[str, SecretStr]) -> tuple[object, ...]:
+    key = secrets.get(target.secret) if target.secret is not None else None
+    return target.base_url, target.upstream_model, key
 
 
 def _private(path: str, flags: int) -> int:
