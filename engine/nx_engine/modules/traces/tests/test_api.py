@@ -16,7 +16,7 @@ from nx_engine.contracts.traces import AnswerState, CaseSide, Delivery, LeftOut,
 from nx_engine.core import registry
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
 from nx_engine.fakes.router import CLAIMS_AGENT_ID, FakeRouter
-from nx_engine.modules.traces import wiring
+from nx_engine.modules.traces import feedback, wiring
 from nx_engine.modules.traces.api import TraceLeftOut
 from nx_engine.modules.traces.api_shared import TraceSide, TraceState
 from nx_engine.modules.traces.service import TracesService
@@ -285,6 +285,108 @@ def test_the_api_has_every_value_of_the_contract() -> None:
 def compare() -> None:
     """The regular work does it too, some time later."""
     cast(TracesService, registry.get(Traces)).cases.compare_new()  # type: ignore[type-abstract]
+
+
+def test_feedback_from_a_script_and_its_review(client: TestClient) -> None:
+    capture(client)
+    send("One?", version_id="version-7", policy_version_id="policy-3")
+    send("Two?")
+    first, second = _items(client)[::-1]
+    given = {"request_id": "One?", "score": 0, "corrected_answer": "No.", "given_by": "user-1"}
+    taken = client.post(f"{BASE}/feedback", json=given)
+    assert taken.status_code == 200, taken.text
+    assert taken.json() | {"id": "", "corrected_answer_id": ""} == {
+        "id": "",
+        "corrected_answer_id": "",
+        "trace_id": first["id"],
+        "project_id": CLAIMS_PROJECT_ID,
+        "agent_id": CLAIMS_AGENT_ID,
+        "model": client.get(f"{BASE}/items/{first['id']}").json()["model"],
+        "version_id": "version-7",
+        "policy_version_id": "policy-3",
+        "counts": True,
+    }
+    opposite = {"trace_id": first["id"], "score": 1, "given_by": "user-2"}
+    assert client.post(f"{BASE}/feedback", json=opposite).status_code == 200
+
+    unknown = client.post(f"{BASE}/feedback", json=given | {"request_id": "never-seen"})
+    assert (unknown.status_code, unknown.json()["code"]) == (404, "traces.no_trace_for_feedback")
+    wrong = client.post(f"{BASE}/feedback", json=given | {"score": 2})
+    assert wrong.status_code == 422
+
+    opinions = f"{BASE}/items/{first['id']}/opinions"
+    said = client.get(opinions).json()
+    assert (said["opinion"], said["decided_by"]) == ("mixed", None)
+    assert {(it["given_by"], it["score"]) for it in said["feedback"]} == {
+        ("user-1", 0),
+        ("user-2", 1),
+    }
+    assert client.get(f"{BASE}/review", params=PROJECT).json() == {"traces": 1, "senders": []}
+    [waits] = client.get(f"{BASE}/review/items", params=PROJECT).json()["items"]
+    assert (waits["trace"]["id"], waits["waiting"], waits["is_mixed"]) == (first["id"], 1, True)
+
+    [better] = said["better_answers"]
+    decision = client.put(
+        f"{BASE}/better-answers/{better['id']}/state", json={"state": "accepted"}
+    ).json()
+    assert (decision["state"], decision["decided_by"]) == ("accepted", "Local user")
+    assert client.get(opinions).json()["opinion"] == "bad"
+    assert client.get(f"{BASE}/review", params=PROJECT).json()["traces"] == 0
+    trace = client.get(f"{BASE}/items/{first['id']}").json()
+    assert trace["answer"] == first["answer"], "the first answer stays"
+    bad = client.get(f"{BASE}/items", params=PROJECT | {"opinion": "bad"}).json()["items"]
+    assert [it["id"] for it in bad] == [first["id"]]
+
+    own = client.post(
+        f"{BASE}/items/{second['id']}/better-answers", json={"text": "Yes.", "accept": True}
+    ).json()
+    assert (own["state"], own["writer"], own["written_by"]) == ("accepted", "person", "Local user")
+    settled = client.put(f"{BASE}/items/{second['id']}/opinion", json={"is_good": True}).json()
+    assert (settled["opinion"], settled["decided_by"]) == ("good", "Local user")
+
+
+def test_too_much_feedback_says_how_long_to_wait(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(feedback, "A_MINUTE", 1)
+    capture(client)
+    send("One?")
+    given = {"request_id": "One?", "score": 0, "given_by": "user-1"}
+    assert client.post(f"{BASE}/feedback", json=given).status_code == 200
+    refused = client.post(f"{BASE}/feedback", json=given)
+    assert (refused.status_code, refused.json()["code"]) == (429, "traces.too_much_feedback")
+    assert 1 <= int(refused.headers["Retry-After"]) <= 60
+    other = client.post(f"{BASE}/feedback", json=given, headers={"x-nx-key-id": "another"})
+    assert other.status_code == 200
+
+
+def test_an_unusual_sender_is_decided_about(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(feedback, "SAME_FROM", 2)
+    capture(client)
+    send("One?")
+    send("Two?")
+    counted = [
+        client.post(
+            f"{BASE}/feedback", json={"request_id": name, "score": 0, "given_by": "user-1"}
+        ).json()["counts"]
+        for name in ("One?", "Two?")
+    ]
+    assert counted == [True, False]
+    [sender] = client.get(f"{BASE}/review", params=PROJECT).json()["senders"]
+    assert (sender["name"], sender["unusual"], sender["scores"], sender["counts"]) == (
+        "user-1",
+        "all_the_same",
+        2,
+        None,
+    )
+    done = client.put(f"{BASE}/feedback/senders/{sender['id']}", json=PROJECT | {"counts": True})
+    assert done.json()["senders"][0]["counts"] is True
+
+
+def _items(client: TestClient) -> Any:
+    return client.get(f"{BASE}/items", params=PROJECT).json()["items"]
 
 
 def _numbers(client: TestClient) -> Any:

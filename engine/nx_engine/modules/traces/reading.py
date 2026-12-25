@@ -20,6 +20,7 @@ from nx_engine.contracts.traces import (
     ConsentBasis,
     InvalidTraceFilterError,
     LeftOut,
+    Opinion,
     Origin,
     TraceCounts,
     TraceFilter,
@@ -47,13 +48,15 @@ class Reading:
             raise InvalidTraceFilterError(f"A page can have from 1 to {MAX_LIMIT} traces.")
         query = select(TraceRow).where(*fits(where or TraceFilter(), self._ports.now()))
         if cursor is not None:
-            query = query.where(tuple_(TraceRow.at, TraceRow.id) < tuple_(*_place(cursor)))
+            query = query.where(tuple_(TraceRow.at, TraceRow.id) < tuple_(*place_of(cursor)))
         query = query.order_by(TraceRow.at.desc(), TraceRow.id.desc()).limit(limit + 1)
         with self._ports.read_session() as session:
             rows = list(session.scalars(query))
             sides = _sides(session, {row.conversation_id for row in rows})
         items = [trace_of(row, sides[row.conversation_id]) for row in rows[:limit]]
-        return TracePage(items=items, next_cursor=_cursor(items[-1]) if len(rows) > limit else None)
+        return TracePage(
+            items=items, next_cursor=cursor_at(items[-1]) if len(rows) > limit else None
+        )
 
     def one(self, trace_id: str) -> AgentTrace:
         return self.with_side(self.row(trace_id))
@@ -144,6 +147,8 @@ def fits(where: TraceFilter, now: datetime) -> list[ColumnElement[bool]]:
         found.append(TraceRow.state.in_(where.states))
     if where.origins:
         found.append(TraceRow.origin.in_(where.origins))
+    if where.opinions:
+        found.append(TraceRow.opinion.in_(where.opinions))
     if where.sides:
         sides = select(ConversationRow.id).where(ConversationRow.side.in_(where.sides))
         if where.project_id is not None:
@@ -178,6 +183,7 @@ def trace_of(row: TraceRow, side: CaseSide = CaseSide.FREE) -> AgentTrace:
         redactions=dict(row.redactions),
         redaction_version=row.redaction_version,
         side=side,
+        opinion=Opinion(row.opinion) if row.opinion is not None else None,
     )
 
 
@@ -191,11 +197,11 @@ def _sides(session: Session, conversation_ids: Collection[str]) -> defaultdict[s
     return sides
 
 
-def _cursor(last: AgentTrace) -> str:
+def cursor_at(last: AgentTrace | TraceRow) -> str:
     return base64.urlsafe_b64encode(json.dumps([last.at.isoformat(), last.id]).encode()).decode()
 
 
-def _place(cursor: str) -> tuple[datetime, str]:
+def place_of(cursor: str) -> tuple[datetime, str]:
     try:
         at, trace_id = json.loads(base64.urlsafe_b64decode(cursor.encode()))
         moment = datetime.fromisoformat(at)

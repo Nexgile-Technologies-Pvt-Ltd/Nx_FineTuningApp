@@ -7,6 +7,7 @@ from contextlib import suppress
 from typing import Any, Protocol, cast
 
 from nx_engine.contracts.curation import Curation
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.router import Router
@@ -91,6 +92,7 @@ def connect() -> TracesService:
             projects=lambda: registry.get(Projects),
             router=lambda: _router(),
             versions=lambda: registry.get(Registry),
+            datasets=lambda: registry.get(Datasets),
             cleaner=CurationCleaner(),
             jobs=_Jobs(),
             now=utc_now,

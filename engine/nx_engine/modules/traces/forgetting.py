@@ -16,16 +16,29 @@ from nx_engine.contracts.security import THE_APP, Actor
 from nx_engine.contracts.traces import TOPIC_TRACES_REMOVED, TraceNotFoundError, Withdrawal
 from nx_engine.modules.traces.marks import forget_conversations, forget_project
 from nx_engine.modules.traces.models import (
+    BetterRow,
     CaptureRow,
     ConversationRow,
+    FeedbackRow,
     ImportRow,
     LeftOutRow,
     SampleRow,
+    SenderRow,
     TraceRow,
     ViewRow,
 )
 from nx_engine.modules.traces.ports import Ports
 
+_OF_A_PROJECT = (
+    CaptureRow,
+    LeftOutRow,
+    ImportRow,
+    ViewRow,
+    SampleRow,
+    FeedbackRow,
+    SenderRow,
+    BetterRow,
+)
 _AT_ONCE = 500
 """Traces that are deleted in one step, so that nobody waits long for the database."""
 
@@ -174,7 +187,7 @@ class Forgetting:
         with self._ports.session() as session:
             count = _delete(session, TraceRow.project_id == project_id)
             forget_project(session, project_id)
-            for table in (CaptureRow, LeftOutRow, ImportRow, ViewRow, SampleRow):
+            for table in _OF_A_PROJECT:
                 session.execute(delete(table).where(table.project_id == project_id))
             if count:
                 self._ports.security.audit.record(
@@ -204,8 +217,25 @@ def _on(project_id: str, day: date) -> ColumnElement[bool]:
     )
 
 
+def _has_feedback() -> ColumnElement[bool]:
+    return (
+        select(FeedbackRow.id)
+        .where(
+            FeedbackRow.project_id == SenderRow.project_id,
+            or_(FeedbackRow.giver == SenderRow.digest, FeedbackRow.key == SenderRow.digest),
+        )
+        .exists()
+    )
+
+
 def _delete(session: Session, which: ColumnElement[bool]) -> int:
     conversations = set(session.scalars(select(TraceRow.conversation_id).where(which).distinct()))
+    # What people said about them can quote them.
+    ids_of_them = select(TraceRow.id).where(which)
+    session.execute(delete(BetterRow).where(BetterRow.trace_id.in_(ids_of_them)))
+    said = session.execute(delete(FeedbackRow).where(FeedbackRow.trace_id.in_(ids_of_them)))
+    if said.rowcount:  # type: ignore[attr-defined]
+        session.execute(delete(SenderRow).where(~_has_feedback()))
     count: int = session.execute(delete(TraceRow).where(which)).rowcount  # type: ignore[attr-defined]
     ids = sorted(conversations)
     for start in range(0, len(ids), _AT_ONCE):

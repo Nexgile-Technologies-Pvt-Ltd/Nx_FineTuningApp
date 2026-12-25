@@ -205,6 +205,15 @@ class CaseSide(StrEnum):
     for neither."""
 
 
+class Opinion(StrEnum):
+    """What the people who gave feedback think of an answer (TRC-5)."""
+
+    GOOD = "good"
+    BAD = "bad"
+    MIXED = "mixed"
+    """They do not agree, and nobody has decided yet."""
+
+
 TEXT_KINDS = frozenset({PartKind.TEXT, PartKind.TOOL_CALL, PartKind.TOOL_RESULT})
 
 
@@ -274,6 +283,8 @@ class AgentTrace:
     side: CaseSide = CaseSide.FREE
     """Of its whole conversation. ``FREE`` can change at any time, so it is no permission. Only
     ``use_for`` is."""
+    opinion: Opinion | None = None
+    """Of those who gave feedback, or of the person who decided. None when nobody did."""
 
     @property
     def question(self) -> str:
@@ -315,6 +326,7 @@ class TraceFilter:
     """Empty means every state."""
     origins: frozenset[Origin] = frozenset()
     sides: frozenset[CaseSide] = frozenset()
+    opinions: frozenset[Opinion] = frozenset()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -463,6 +475,7 @@ __all__ = [
     "InvalidTraceFilterError",
     "LeftOut",
     "NotGiven",
+    "Opinion",
     "Origin",
     "Part",
     "PartKind",

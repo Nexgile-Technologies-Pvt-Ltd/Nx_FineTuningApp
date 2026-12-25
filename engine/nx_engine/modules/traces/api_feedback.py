@@ -1,0 +1,362 @@
+"""Routes for what people think of the answers, for better answers, and for their review."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Path, Request
+from fastapi.responses import JSONResponse
+from pydantic import Field as Limits
+
+from nx_engine.contracts.security import Security
+from nx_engine.contracts.traces import Opinion
+from nx_engine.core import registry
+from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
+from nx_engine.core.web import PageQuery, problem_from
+from nx_engine.modules.traces.api_shared import (
+    LOOK,
+    READ,
+    TraceSummary,
+    service,
+    summary_of,
+)
+from nx_engine.modules.traces.better import LONGEST_ANSWER, BetterState, BetterWriter
+from nx_engine.modules.traces.feedback import (
+    LONGEST_NAME,
+    NewFeedback,
+    Said,
+    Sender,
+    TooMuchFeedbackError,
+    UnusualFeedback,
+)
+from nx_engine.modules.traces.models import BetterRow, TraceRow
+
+router = APIRouter()
+
+KEY_HEADER = "x-nx-key-id"
+"""The address for scripts can say in it which key a call came with. See `docs/decisions/E09.3.md`."""
+
+_Answer = Annotated[str, Limits(max_length=LONGEST_ANSWER)]
+_Digest = Annotated[str, Path(max_length=64)]
+_Reason = Annotated[str, Limits(max_length=200)]
+
+
+class FeedbackToGive(ContractModel):
+    """What one person thinks of one answer. Send a score, a corrected answer, or both."""
+
+    request_id: Annotated[str, Limits(max_length=200)] | None = None
+    """The ID that came back with the answer of the gateway, in the header `x-nx-request-id`."""
+    trace_id: Id | None = None
+    """Or the ID of the stored trace."""
+    score: Annotated[float, Limits(ge=0, le=1)] | None = None
+    """From 0, the worst, to 1, the best."""
+    corrected_answer: _Answer | None = None
+    """The whole answer as it should have been."""
+    given_by: Annotated[str, Limits(min_length=1, max_length=LONGEST_NAME)]
+    """What your app calls the person, such as a number. The same person can change the feedback
+    by sending it again."""
+
+
+class FeedbackTaken(ContractModel):
+    """The feedback was stored, and this is the answer that it belongs to."""
+
+    id: str
+    trace_id: str
+    project_id: str
+    agent_id: str
+    model: str | None
+    version_id: str | None
+    """The tuned version that answered."""
+    policy_version_id: str | None
+    """The version of the routing that chose it."""
+    corrected_answer_id: str | None
+    counts: bool
+    """False when the feedback of this person or key looks unusual. It is kept, and does not
+    count until somebody has looked at it."""
+
+
+class TraceFeedback(ContractModel):
+    """What one person thinks of an answer."""
+
+    id: str
+    given_by: str
+    score: float | None
+    at: UtcDatetime
+    counts: bool
+
+
+class BetterAnswer(ContractModel):
+    """A new answer beside the one that the agent got."""
+
+    id: str
+    trace_id: str
+    text: str
+    writer: BetterWriter
+    written_by: str
+    made_at: UtcDatetime
+    is_worse: bool
+    """A judge gave the answer of the agent a higher score."""
+    state: BetterState
+    decided_by: str | None
+    decided_at: UtcDatetime | None
+    reason: str | None
+    dataset_version_id: str | None
+    dataset_name: str | None
+
+
+class TraceOpinions(ContractModel):
+    """Everything that people said about one answer."""
+
+    opinion: Opinion | None
+    decided_by: str | None
+    """The person who decided it. None: worked out from the feedback."""
+    decided_at: UtcDatetime | None
+    feedback: list[TraceFeedback]
+    better_answers: list[BetterAnswer]
+
+
+class NewOpinion(ContractModel):
+    is_good: bool | None
+    """None: those who gave feedback decide again."""
+
+
+class NewBetterAnswer(ContractModel):
+    text: Annotated[str, Limits(min_length=1, max_length=LONGEST_ANSWER)]
+    accept: bool = False
+    """It needs no other look before it can go into a dataset."""
+
+
+class BetterAnswerDecision(ContractModel):
+    state: BetterState
+    reason: _Reason | None = None
+
+
+class TraceToReview(ContractModel):
+    """A stored request that waits for a person."""
+
+    trace: TraceSummary
+    waiting: int
+    """New answers that nobody has accepted or rejected."""
+    is_mixed: bool
+    """People gave opposite feedback."""
+
+
+class FeedbackSender(ContractModel):
+    """A person or a key with feedback that looks unusual."""
+
+    id: str
+    is_key: bool
+    name: str
+    unusual: UnusualFeedback
+    unusual_at: UtcDatetime
+    scores: int
+    counts: bool | None
+    """None: nobody has decided yet, and until then it does not count."""
+    decided_by: str | None
+    decided_at: UtcDatetime | None
+
+
+class ReviewOverview(ContractModel):
+    """What waits for a person."""
+
+    traces: int
+    senders: list[FeedbackSender]
+
+
+class SenderDecision(ContractModel):
+    project_id: Id
+    counts: bool
+
+
+# Feedback
+
+
+@router.post(
+    "/feedback",
+    response_model=FeedbackTaken,
+    openapi_extra={"x-right": "build", "x-audit": ["traces.feedback_given"]},
+)
+def give_feedback(body: FeedbackToGive, request: Request) -> FeedbackTaken | JSONResponse:
+    """Say what a person thinks of an answer, from your own app.
+
+    `404 traces.no_trace_for_feedback`: this request was not stored, or it was deleted. An answer
+    is stored some seconds after it was given. `429 traces.too_much_feedback`: wait as long as the
+    header `Retry-After` says. Personal data in the corrected answer and in the name is removed
+    before anything is stored.
+    """
+    new = NewFeedback(
+        trace_id=body.trace_id,
+        request_id=body.request_id,
+        score=body.score,
+        better_answer=body.corrected_answer,
+        given_by=body.given_by,
+    )
+    try:
+        taken = service().feedback.give(new, _key(request))
+    except TooMuchFeedbackError as error:
+        refusal = problem_from(error)
+        assert refusal is not None
+        refusal.headers["Retry-After"] = str(error.wait_seconds)
+        return refusal
+    trace = taken.trace
+    return FeedbackTaken(
+        id=taken.row.id,
+        trace_id=trace.id,
+        project_id=trace.project_id,
+        agent_id=trace.agent_id,
+        model=trace.model,
+        version_id=trace.version_id,
+        policy_version_id=trace.policy_version_id,
+        corrected_answer_id=taken.better_id,
+        counts=taken.unusual is None,
+    )
+
+
+def _key(request: Request) -> str:
+    """Who has the limit. On the team server each program has an account of its own. In the
+    desktop app every call comes from the person at the computer."""
+    security: Security = registry.get(Security)
+    return security.identity.current().id or request.headers.get(KEY_HEADER) or "this computer"
+
+
+@router.put(
+    "/feedback/senders/{sender_id}",
+    openapi_extra={"x-right": "build", "x-audit": ["traces.feedback_decided"]},
+)
+def decide_about_sender(sender_id: _Digest, body: SenderDecision) -> ReviewOverview:
+    """Say whether the feedback of an unusual person or key counts, now and later."""
+    service().feedback.decide(body.project_id, sender_id, counts=body.counts)
+    return _overview(body.project_id)
+
+
+# One trace
+
+
+@router.get("/items/{trace_id}/opinions", openapi_extra=READ)
+def get_opinions(trace_id: Id) -> TraceOpinions:
+    """The feedback about an answer, and the better answers beside it."""
+    return _opinions(service().reading.row(trace_id))
+
+
+@router.put(
+    "/items/{trace_id}/opinion",
+    openapi_extra={"x-right": "build", "x-audit": ["traces.opinion_changed"]},
+)
+def decide_opinion(trace_id: Id, body: NewOpinion) -> TraceOpinions:
+    """Decide whether the answer of the agent was good, whatever others said."""
+    here = service()
+    here.feedback.settle(trace_id, is_good=body.is_good)
+    return _opinions(here.reading.row(trace_id))
+
+
+@router.post(
+    "/items/{trace_id}/better-answers",
+    openapi_extra={
+        "x-right": "build",
+        "x-audit": ["traces.better_answer_written", "traces.better_answer_decided"],
+    },
+)
+def write_better_answer(trace_id: Id, body: NewBetterAnswer) -> BetterAnswer:
+    """Write a better answer. The one that the agent got stays as it is."""
+    return _better(service().better.write(trace_id, body.text, accept=body.accept))
+
+
+# The review
+
+
+@router.put(
+    "/better-answers/{better_id}/state",
+    openapi_extra={"x-right": "build", "x-audit": ["traces.better_answer_decided"]},
+)
+def decide_better_answer(better_id: Id, body: BetterAnswerDecision) -> BetterAnswer:
+    """Accept or reject a better answer. One that a judge found worse needs a reason."""
+    return _better(service().better.decide(better_id, body.state, body.reason))
+
+
+@router.get("/review", openapi_extra=LOOK)
+def get_review(project_id: Id) -> ReviewOverview:
+    """How many traces wait for a person, and which feedback looks unusual."""
+    return _overview(project_id)
+
+
+@router.get("/review/items", openapi_extra=READ)
+def list_traces_to_review(project_id: Id, page: PageQuery) -> Page[TraceToReview]:
+    """Traces with a new answer that nobody has looked at, or with opposite feedback."""
+    here = service()
+    rows, following = here.better.to_review(project_id, cursor=page.cursor, limit=page.limit)
+    items = [
+        TraceToReview(
+            trace=summary_of(here.reading.with_side(it.trace)),
+            waiting=it.waiting,
+            is_mixed=it.is_mixed,
+        )
+        for it in rows
+    ]
+    return Page(items=items, next_cursor=following)
+
+
+# From the module to the wire
+
+
+def _overview(project_id: str) -> ReviewOverview:
+    here = service()
+    return ReviewOverview(
+        traces=here.better.count_to_review(project_id),
+        senders=[_sender(it) for it in here.feedback.unusual(project_id)],
+    )
+
+
+def _sender(sender: Sender) -> FeedbackSender:
+    row = sender.row
+    assert row.unusual is not None
+    assert row.unusual_at is not None
+    return FeedbackSender(
+        id=row.digest,
+        is_key=row.is_key,
+        name=row.name,
+        unusual=UnusualFeedback(row.unusual),
+        unusual_at=row.unusual_at,
+        scores=sender.scores,
+        counts=row.counts,
+        decided_by=row.decided_by,
+        decided_at=row.decided_at,
+    )
+
+
+def _opinions(row: TraceRow) -> TraceOpinions:
+    here = service()
+    return TraceOpinions(
+        opinion=Opinion(row.opinion) if row.opinion else None,
+        decided_by=row.opinion_by,
+        decided_at=row.opinion_at,
+        feedback=[_said(it) for it in here.feedback.of_trace(row.id)],
+        better_answers=[_better(it) for it in here.better.of_trace(row.id)],
+    )
+
+
+def _said(said: Said) -> TraceFeedback:
+    return TraceFeedback(
+        id=said.row.id,
+        given_by=said.name,
+        score=said.row.score,
+        at=said.row.at,
+        counts=said.counts,
+    )
+
+
+def _better(row: BetterRow) -> BetterAnswer:
+    return BetterAnswer(
+        id=row.id,
+        trace_id=row.trace_id,
+        text=row.text,
+        writer=BetterWriter(row.writer),
+        written_by=row.written_by,
+        made_at=row.made_at,
+        is_worse=row.is_worse,
+        state=BetterState(row.state),
+        decided_by=row.decided_by,
+        decided_at=row.decided_at,
+        reason=row.reason,
+        dataset_version_id=row.dataset_version_id,
+        dataset_name=row.dataset_name,
+    )

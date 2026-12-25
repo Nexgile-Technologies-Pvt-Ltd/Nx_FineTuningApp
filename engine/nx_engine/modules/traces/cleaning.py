@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from nx_engine.contracts.traces import LeftOut
+from nx_engine.contracts.traces import LeftOut, TracesError
 from nx_engine.modules.traces.ports import Cleaned, Cleaner
 from nx_engine.modules.traces.shape import Said, texts_of, with_texts
 
@@ -36,6 +36,28 @@ class NotStoredError(Exception):
     def __init__(self, reason: LeftOut) -> None:
         super().__init__(reason.value)
         self.reason = reason
+
+
+class CleanUpNotReadyError(TracesError):
+    code = "traces.cannot_clean"
+    status = 503
+    next_step = "Try again in some minutes. Nothing was stored."
+
+
+class TextNotStoredError(TracesError):
+    code = "traces.text_not_stored"
+
+
+_WHY = {
+    LeftOut.HELD_BACK: (
+        "The text has data that the privacy rules of this project hold back.",
+        "Leave this data out, and try again.",
+    ),
+    LeftOut.LANGUAGE_NOT_CHECKED: (
+        "The app cannot check the language of this text for personal data.",
+        "Write it in a language that the app checks, or change the rules under “Curation”.",
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +100,19 @@ def clean(
         cleaned.redaction_version,
         language_known,
     )
+
+
+def clean_texts(cleaner: Cleaner, project_id: str, texts: Sequence[str]) -> Sequence[str]:
+    """What somebody writes about a trace is cleaned like the trace. Raises TracesErrors."""
+    try:
+        return clean(cleaner, project_id, Said(()), texts).labels
+    except CleaningFailedError:
+        raise CleanUpNotReadyError(
+            "The app cannot remove personal data now, so it stores no text."
+        ) from None
+    except NotStoredError as error:
+        detail, next_step = _WHY[error.reason]
+        raise TextNotStoredError(detail, next_step=next_step) from None
 
 
 def _plain(text: str) -> str:

@@ -238,6 +238,7 @@ class FakeTraces:
             for trace in self._traces.values()
             if _fits(trace, where)
             and (not where.sides or self._with_side(trace).side in where.sides)
+            and (not where.opinions or trace.opinion in where.opinions)
         ]
         return sorted(found, key=lambda trace: (trace.at, trace.id), reverse=True)
 

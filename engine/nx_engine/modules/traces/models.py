@@ -123,6 +123,7 @@ class TraceRow(Base):
         Index(None, "agent_id", "user_digest"),
         Index(None, "agent_id", "after_digest"),
         Index(None, "line_id", "at"),
+        Index(None, "external_id"),
     )
 
     id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
@@ -160,9 +161,91 @@ class TraceRow(Base):
     total_ms: Mapped[float | None]
     redactions: Mapped[dict[str, Any]]
     redaction_version: Mapped[str]
+    opinion: Mapped[str | None]
+    """See ``Opinion``. It is worked out from the feedback, until a person decides."""
+    opinion_by: Mapped[str | None]
+    """The person who decided whether the answer was good. New feedback does not change it."""
+    opinion_at: Mapped[datetime | None]
     language_known: Mapped[bool]
     """False for a few words without a clear language. Less may have been found in them."""
     stored_at: Mapped[datetime]
+
+
+class FeedbackRow(Base):
+    """What one person thinks of one answer (TRC-5). It goes with its trace.
+
+    The trace says which version of the model and of the routing answered.
+    """
+
+    __tablename__ = "traces_feedback"
+    __table_args__ = (
+        UniqueConstraint("trace_id", "giver"),
+        Index(None, "project_id", "giver", "at"),
+        Index(None, "project_id", "key", "at"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str]
+    trace_id: Mapped[str]
+    giver: Mapped[str]
+    """A digest of who gave it."""
+    key: Mapped[str]
+    """A digest of the key that the program used which sent it."""
+    score: Mapped[float | None]
+    """From 0, the worst, to 1, the best."""
+    at: Mapped[datetime]
+
+
+class SenderRow(Base):
+    """Somebody who gives feedback, or a key that sends it."""
+
+    __tablename__ = "traces_feedback_sender"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    is_key: Mapped[bool]
+    name: Mapped[str]
+    """What the program calls the person, after the clean-up."""
+    first_at: Mapped[datetime]
+    unusual: Mapped[str | None]
+    """Why the app does not count this feedback. See ``UnusualFeedback``."""
+    unusual_at: Mapped[datetime | None]
+    counts: Mapped[bool | None]
+    """What a person decided about it."""
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+
+
+class BetterRow(Base):
+    """A new answer to a stored request. The one that the agent got never changes (TRC-4)."""
+
+    __tablename__ = "traces_better"
+    __table_args__ = (Index(None, "project_id", "state", "made_at"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str]
+    trace_id: Mapped[str] = mapped_column(index=True)
+    writer: Mapped[str]
+    """See ``BetterWriter``."""
+    written_by: Mapped[str]
+    """The name of the person, or of the model."""
+    giver: Mapped[str | None]
+    """For an answer that came with feedback, see ``FeedbackRow.giver``."""
+    text: Mapped[str]
+    teacher: Mapped[dict[str, Any] | None]
+    """The model and the terms under which it wrote this (DAT-11)."""
+    judge: Mapped[dict[str, Any] | None]
+    """See ``Verdict``."""
+    is_worse: Mapped[bool]
+    """A judge gave the answer of the agent a higher score."""
+    state: Mapped[str]
+    """See ``BetterState``."""
+    made_at: Mapped[datetime]
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+    reason: Mapped[str | None]
+    dataset_version_id: Mapped[str | None] = mapped_column(index=True)
+    dataset_name: Mapped[str | None]
 
 
 class ViewRow(Base):

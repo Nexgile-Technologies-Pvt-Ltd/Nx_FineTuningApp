@@ -13,6 +13,7 @@ from nx_engine.contracts.router import Agent
 from nx_engine.contracts.traces import TracesError
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
+from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.router import FakeRouter
@@ -106,6 +107,7 @@ class World:
         self.projects = FakeProjects()
         self.router = FakeRouter()
         self.versions = FakeRegistry()
+        self.datasets = FakeDatasets()
         self.cleaner = SimpleCleaner()
         self.jobs = RecordedJobs()
         self.time = START + timedelta(minutes=5)
@@ -118,6 +120,7 @@ class World:
             projects=lambda: self.projects,
             router=lambda: self.router,
             versions=lambda: self.versions,
+            datasets=lambda: self.datasets,
             cleaner=self.cleaner,
             jobs=self.jobs,
             now=lambda: self.time,

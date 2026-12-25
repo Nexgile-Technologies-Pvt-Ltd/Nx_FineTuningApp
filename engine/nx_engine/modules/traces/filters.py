@@ -10,14 +10,21 @@ from typing import Any
 from sqlalchemy import select
 
 from nx_engine.contracts.security import Actor
-from nx_engine.contracts.traces import AnswerState, CaseSide, Origin, TraceFilter, TracesError
+from nx_engine.contracts.traces import (
+    AnswerState,
+    CaseSide,
+    Opinion,
+    Origin,
+    TraceFilter,
+    TracesError,
+)
 from nx_engine.core.ids import new_id
 from nx_engine.modules.traces.models import ViewRow
 from nx_engine.modules.traces.ports import Ports
 
 LONGEST_NAME = 100
 MOST_VIEWS = 200
-_SETS = {"states": AnswerState, "origins": Origin, "sides": CaseSide}
+_SETS = {"states": AnswerState, "origins": Origin, "sides": CaseSide, "opinions": Opinion}
 _TIMES = ("since", "until")
 
 

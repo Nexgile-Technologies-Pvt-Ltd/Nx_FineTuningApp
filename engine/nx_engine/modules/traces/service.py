@@ -15,9 +15,11 @@ from nx_engine.contracts.traces import (
     TraceFilter,
     TracePage,
 )
+from nx_engine.modules.traces.better import Better
 from nx_engine.modules.traces.capture import AgentCapture, Capture, CaptureChoice
 from nx_engine.modules.traces.cases import Cases
 from nx_engine.modules.traces.digests import Digests
+from nx_engine.modules.traces.feedback import Feedback
 from nx_engine.modules.traces.filters import Views
 from nx_engine.modules.traces.forgetting import Forgetting
 from nx_engine.modules.traces.imports.work import Imports
@@ -40,6 +42,8 @@ class TracesService:
         self.cases = Cases(ports)
         self.samples = Samples(ports, self.cases)
         self.views = Views(ports)
+        self.better = Better(ports)
+        self.feedback = Feedback(ports, digests, self.better)
         self.names = Names(ports, self.capture)
         self._taker = Taker(ports, self.capture, digests, self.forgetting)
         self.imports = Imports(ports, self.capture, digests)

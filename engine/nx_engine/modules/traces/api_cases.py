@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter
 from pydantic import Field as Limits
 
-from nx_engine.contracts.traces import AnswerState, CaseSide, Origin, TraceFilter
+from nx_engine.contracts.traces import AnswerState, CaseSide, Opinion, Origin, TraceFilter
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.traces.api_shared import (
@@ -49,6 +49,8 @@ class CaseFilter(ContractModel):
     states: list[TraceState] = Limits(default_factory=list)
     origins: list[Origin] = Limits(default_factory=list)
     sides: list[TraceSide] = Limits(default_factory=list)
+    opinions: list[Opinion] = Limits(default_factory=list)
+    """What the people who gave feedback think of the answer."""
 
 
 class TraceChoice(ContractModel):
@@ -340,6 +342,7 @@ def _where(body: CaseFilter) -> TraceFilter:
         states=frozenset(AnswerState(it) for it in body.states),
         origins=frozenset(body.origins),
         sides=frozenset(CaseSide(it) for it in body.sides),
+        opinions=frozenset(body.opinions),
     )
 
 
@@ -355,6 +358,7 @@ def _filter(where: TraceFilter) -> CaseFilter:
         states=sorted(TraceState(it) for it in where.states),
         origins=sorted(where.origins),
         sides=sorted(TraceSide(it) for it in where.sides),
+        opinions=sorted(where.opinions),
     )
 
 

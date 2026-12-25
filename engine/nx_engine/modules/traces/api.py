@@ -16,6 +16,7 @@ from nx_engine.contracts.traces import (
     AnswerState,
     CaseSide,
     LeftOut,
+    Opinion,
     Origin,
     Part,
     PartKind,
@@ -25,6 +26,7 @@ from nx_engine.contracts.traces import (
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.traces.api_cases import router as cases_router
+from nx_engine.modules.traces.api_feedback import router as feedback_router
 from nx_engine.modules.traces.api_shared import (
     LOOK,
     READ,
@@ -51,6 +53,7 @@ from nx_engine.modules.traces.upload import in_form
 
 router = APIRouter()
 router.include_router(cases_router)
+router.include_router(feedback_router)
 
 # What goes over the wire
 
@@ -255,6 +258,7 @@ def list_traces(
     state: Annotated[list[TraceState], Query()] = [],  # noqa: B006 - FastAPI copies it
     origin: Annotated[list[Origin], Query()] = [],  # noqa: B006
     side: Annotated[list[TraceSide], Query()] = [],  # noqa: B006
+    opinion: Annotated[list[Opinion], Query()] = [],  # noqa: B006
     model: str | None = None,
     version_id: str | None = None,
     line_id: str | None = None,
@@ -270,6 +274,7 @@ def list_traces(
             states=frozenset(AnswerState(it) for it in state),
             origins=frozenset(origin),
             sides=frozenset(CaseSide(it) for it in side),
+            opinions=frozenset(opinion),
             model=model,
             version_id=version_id,
             line_id=line_id,
