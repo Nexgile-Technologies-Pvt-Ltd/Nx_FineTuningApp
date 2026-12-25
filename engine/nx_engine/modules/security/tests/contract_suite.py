@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import pickle
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from nx_engine.contracts.security import (
     AuditHead,
     AuditResult,
     AuditUnavailableError,
+    DataKind,
     Details,
     Egress,
     EgressPurpose,
@@ -48,6 +49,8 @@ from nx_engine.contracts.security import (
     SecretStoreUnavailableError,
     SecretTooLongError,
     SecurityError,
+    StillInUseError,
+    StoredItem,
     UnderHoldError,
     UnsafeFileError,
     WorkspaceFiles,
@@ -584,6 +587,44 @@ class FileScannerSuite:
         return {name: folder / f"{number}" for number, name in enumerate(files)}
 
 
+class _OneKind:
+    """Keeps made-up test sets."""
+
+    module = "sample"
+    kinds = (DataKind.CHECKPOINT,)
+
+    def __init__(self) -> None:
+        self.items: dict[str, StoredItem] = {}
+        self.needed: set[str] = set()
+        self.broken: set[str] = set()
+
+    def add(self, name: str, project_id: str) -> StoredItem:
+        item = StoredItem(
+            kind=DataKind.CHECKPOINT,
+            id=new_id(),
+            name=name,
+            project_id=project_id,
+            since=datetime.now(UTC),
+        )
+        self.items[item.id] = item
+        return item
+
+    def older_than(
+        self, kind: DataKind, moment: datetime, *, project_id: str | None
+    ) -> Sequence[StoredItem]:
+        return ()
+
+    def delete(self, item: StoredItem, *, although_in_use: bool = False) -> None:
+        if item.id in self.needed and not although_in_use:
+            raise StillInUseError("A live model needs it.")
+        if item.id in self.broken:
+            raise OSError("The disk is gone.")
+        self.items.pop(item.id, None)
+
+    def left_of(self, item: StoredItem) -> Sequence[str]:
+        return ["Its row."] if item.id in self.items else []
+
+
 class RetentionSuite:
     """Needs the fixtures `retention`, and `hold`, which puts an object of a project under a hold. For the
     whole project it gets the project twice."""
@@ -595,6 +636,35 @@ class RetentionSuite:
         assert isinstance(retention, Retention)
         assert not retention.held_projects()
         retention.refuse_held(project_id=self.CLAIMS, object_id=new_id())
+
+    def test_items_that_somebody_wants_gone_now(
+        self, retention: Retention, hold: Callable[[str, str], None]
+    ) -> None:
+        kept = _OneKind()
+        retention.register(kept)
+        first, used, third = (kept.add(name, self.CLAIMS) for name in ("One", "Two", "Three"))
+        kept.needed.add(used.id)
+        result = retention.delete_now([used, first], why="Removal 7")
+        found = {it.item.id: it for it in result.items if it.module == kept.module}
+        assert result.certificate_id
+        assert found[first.id].deleted and not found[first.id].problem
+        assert not found[used.id].deleted and found[used.id].problem == "A live model needs it."
+        assert set(kept.items) == {used.id, third.id}
+        again = retention.delete_now([used, first], why="Removal 7", although_in_use=True)
+        assert all(it.deleted for it in again.items if it.module == kept.module)
+        broken, good = (kept.add(name, self.CLAIMS) for name in ("Broken", "Good"))
+        kept.broken.add(broken.id)
+        done = retention.delete_now([broken, good], why="Removal 7")
+        found = {it.item.id: it for it in done.items if it.module == kept.module}
+        assert found[broken.id].problem and not found[broken.id].deleted
+        assert found[good.id].deleted, "one that fails does not stop the others"
+        del kept.items[broken.id]
+        hold(third.id, self.CLAIMS)
+        other = kept.add("Four", self.CLAIMS)
+        with pytest.raises(UnderHoldError):
+            retention.delete_now([other, third], why="Removal 8")
+        assert set(kept.items) == {third.id, other.id}, "nothing was deleted at all"
+        assert retention.backups().says
 
     def test_a_project_under_a_hold(
         self, retention: Retention, hold: Callable[[str, str], None]

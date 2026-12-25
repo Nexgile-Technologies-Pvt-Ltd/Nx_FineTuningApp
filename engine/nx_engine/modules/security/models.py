@@ -550,6 +550,8 @@ class DeletionRow(Base):
     """JSON: what stays in backups, and until when."""
     digest: Mapped[str | None]
     """SHA-256 of the file of the certificate. The activity log has it too."""
+    is_asked: Mapped[bool] = mapped_column(default=False, server_default=false())
+    """Somebody has asked for exactly these items. No rule has found them."""
 
 
 class DeletedItemRow(Base):

@@ -52,6 +52,10 @@ from nx_engine.contracts.security import (
     AuditResult,
     AuditUnavailableError,
     BackupKey,
+    BackupsHold,
+    DataKind,
+    DeletedNow,
+    DeletionResult,
     Details,
     Directory,
     DirectoryGroup,
@@ -80,12 +84,14 @@ from nx_engine.contracts.security import (
     SecretStoreState,
     SecretStoreStatus,
     SecretStoreUnavailableError,
+    StoredItem,
     UnderHoldError,
     UnsafeFileError,
     check_details,
     check_object,
     check_secret,
 )
+from nx_engine.core.ids import new_id
 
 if TYPE_CHECKING:
     import httpx
@@ -820,6 +826,33 @@ class FakeRetention:
         in_project = object_id is None and project_id in self.holds.values()
         if in_project or project_id in self.holds or object_id in self.holds:
             raise UnderHoldError("A legal hold protects this, so nobody can delete it.")
+
+    def delete_now(
+        self, items: Sequence[StoredItem], *, why: str, although_in_use: bool = False
+    ) -> DeletionResult:
+        for item in items:
+            self.refuse_held(project_id=item.project_id, object_id=item.id)
+        done = list[DeletedNow]()
+        for item in sorted(items, key=lambda it: list(DataKind).index(it.kind)):
+            keepers = [it for it in self.keepers.values() if item.kind in it.kinds]
+            done += [self._delete(it, item, although_in_use) for it in keepers] or [
+                DeletedNow(item=item, module="", deleted=False, problem="Nobody can delete this.")
+            ]
+        some = any(it.module for it in done)
+        return DeletionResult(certificate_id=new_id() if some else None, items=tuple(done))
+
+    @staticmethod
+    def _delete(keeper: Keeper, item: StoredItem, although_in_use: bool) -> DeletedNow:
+        try:
+            keeper.delete(item, although_in_use=although_in_use)
+        except Exception as error:  # one item that fails does not stop the others
+            problem = getattr(error, "detail", None) or "An unexpected error."
+            return DeletedNow(item=item, module=keeper.module, deleted=False, problem=problem)
+        left = tuple(keeper.left_of(item))
+        return DeletedNow(item=item, module=keeper.module, deleted=True, left=left)
+
+    def backups(self) -> BackupsHold:
+        return BackupsHold(says="A made-up copy can still hold it.", count=1, until=None)
 
 
 class FakeResidency:

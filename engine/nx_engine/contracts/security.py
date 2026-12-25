@@ -1174,6 +1174,38 @@ class Keeper(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeletedNow:
+    """What one keeper did with one item."""
+
+    item: StoredItem
+    module: str
+    """Empty when no part of the app can delete this kind of data."""
+    deleted: bool
+    left: tuple[str, ...] = ()
+    """What can still be found of it, in plain sentences."""
+    problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeletionResult:
+    certificate_id: str | None
+    """None when nobody could delete any of the items, so there is no certificate."""
+    items: tuple[DeletedNow, ...]
+    """In the order in which they went."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackupsHold:
+    """What backups can still hold of something that is deleted now."""
+
+    says: str
+    count: int | None
+    """None: the app does not know."""
+    until: datetime | None
+    """When the last of them goes. None: nobody knows the day, and `says` tells why."""
+
+
 @runtime_checkable
 class Retention(Protocol):
     def register(self, keeper: Keeper) -> None:
@@ -1191,6 +1223,24 @@ class Retention(Protocol):
         it protects anything in it. Call it before you delete files, because a file does not come back.
 
         The database refuses to delete documents, datasets, runs and versions under a hold by itself."""
+        ...
+
+    def delete_now(
+        self, items: Sequence[StoredItem], *, why: str, although_in_use: bool = False
+    ) -> DeletionResult:
+        """Delete exactly these items, with every keeper of their kind, and write one certificate. For a
+        person who has read what goes and confirmed it, so check their right before you call this.
+
+        `why` stands in the certificate in place of a time limit, so never quote the content there.
+        Raises UnderHoldError before anything is deleted when a legal hold protects one of them. An item
+        that something still needs, or that fails, has a `problem`, and the others go on. With
+        `although_in_use`, the person has read what needs them, too.
+
+        After a stop in the middle, call it again with the same items. What is gone already stays gone."""
+        ...
+
+    def backups(self) -> BackupsHold:
+        """What backups can still hold of something that is deleted now, and until when."""
         ...
 
 

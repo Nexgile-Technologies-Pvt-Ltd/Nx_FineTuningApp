@@ -23,7 +23,10 @@ from nx_engine.contracts.security import (
     THE_APP,
     AuditCategory,
     AuditResult,
+    BackupsHold,
     DataKind,
+    DeletedNow,
+    DeletionResult,
     Keeper,
     StillInUseError,
     StoredItem,
@@ -36,7 +39,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.security.alerts.service import Alerts
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.models import DeletedItemRow, DeletionRow, Sessions, SettingRow
-from nx_engine.modules.security.retention.backups import InBackups, in_backups
+from nx_engine.modules.security.retention.backups import in_backups
 from nx_engine.modules.security.retention.holds import Holds
 from nx_engine.modules.security.retention.keepers import (
     ActivityLogKeeper,
@@ -61,6 +64,10 @@ _DELETING, _DELETED, _FAILED = "deleting", "deleted", "failed"
 PREVIEW: Final = 100
 """Items that the preview shows of each kind of data in each project (proposed)."""
 _AT_ONCE: Final = 100
+_IN_USE: Final = "Somebody has confirmed it, although something still needed it."
+_NOBODY_GOES_ON: Final = timedelta(hours=1)
+"""After this time the daily round ends a deletion that somebody has asked for (proposed). Until then it may
+still go on, perhaps in the process of a job."""
 
 
 class DeletionNotFoundError(NotFoundError):
@@ -97,7 +104,7 @@ class Deletion:
     items: int
     failed: int
     with_rest: int
-    backups: InBackups | None
+    backups: BackupsHold | None
     digest: str | None
 
 
@@ -164,6 +171,29 @@ class RetentionService:
 
     def refuse_held(self, *, project_id: str | None = None, object_id: str | None = None) -> None:
         self.holds.refuse_held(project_id=project_id, object_id=object_id)
+
+    def backups(self) -> BackupsHold:
+        return in_backups(self.now())
+
+    def delete_now(
+        self, items: Sequence[StoredItem], *, why: str, although_in_use: bool = False
+    ) -> DeletionResult:
+        for item in items:
+            self.refuse_held(project_id=item.project_id, object_id=item.id)
+        order = list(DataKind)
+        round_id, done = None, list[DeletedNow]()
+        decided = _IN_USE if although_in_use else None
+        for item in sorted(items, key=lambda it: order.index(it.kind)):
+            keepers = self.keepers(item.kind)
+            if not keepers:
+                says = f"No part of the app can delete {TITLES[item.kind]} yet."
+                done.append(DeletedNow(item=item, module="", deleted=False, problem=says))
+            for keeper in keepers:
+                round_id, position = self._note(round_id, keeper, item, why, decided, asked=True)
+                done.append(self._delete_asked(round_id, position, keeper, item, although_in_use))
+        if round_id is not None:
+            self._finish(round_id)
+        return DeletionResult(certificate_id=round_id, items=tuple(done))
 
     def forget_project(self, project_id: str) -> None:
         self.limits.forget_project(project_id)
@@ -314,28 +344,43 @@ class RetentionService:
         limit = found.limit
         if found.law and by_law and by_law.choice is Choice.DELETE:
             limit, decided = found.law, decided or by_law
+        open_round, position = self._note(
+            open_round, keeper, item, limit.in_words(), decided.in_words() if decided else None
+        )
+        self._delete(open_round, position, keeper, item, although_in_use=question is not None)
+        return open_round
+
+    def _note(
+        self,
+        round_id: str | None,
+        keeper: Keeper,
+        item: StoredItem,
+        rule: str,
+        decided: str | None,
+        *,
+        asked: bool = False,
+    ) -> tuple[str, int]:
+        """Before the deletion. The first item begins the round."""
         with self._sessions.session() as session:
-            if open_round is None:
-                open_round = new_id()
+            if round_id is None:
+                round_id = new_id()
                 session.add(
                     DeletionRow(
-                        id=open_round, started_at=self.now(), finished_at=None, items=0, failed=0,
-                        with_rest=0, backups="null", digest=None,
+                        id=round_id, started_at=self.now(), finished_at=None, items=0, failed=0,
+                        with_rest=0, backups="null", digest=None, is_asked=asked,
                     )
                 )  # fmt: skip
                 session.flush()
-            position = _count(session, open_round) + 1
+            position = _count(session, round_id) + 1
             session.add(
                 DeletedItemRow(
-                    deletion_id=open_round, position=position, module=keeper.module,
+                    deletion_id=round_id, position=position, module=keeper.module,
                     kind=item.kind.value, object_id=item.id, name=item.name,
                     project_id=item.project_id, since=item.since, content_digest=item.digest,
-                    rule=limit.in_words(), decided=decided.in_words() if decided else None,
-                    state=_DELETING, at=self.now(), left="[]", problem=None,
+                    rule=rule, decided=decided, state=_DELETING, at=self.now(), left="[]", problem=None,
                 )
             )  # fmt: skip
-        self._delete(open_round, position, keeper, item, although_in_use=question is not None)
-        return open_round
+        return round_id, position
 
     def _delete(
         self,
@@ -346,27 +391,60 @@ class RetentionService:
         *,
         although_in_use: bool,
     ) -> None:
-        state, problem, left = _DELETED, None, list[str]()
+        """By a rule. Somebody is asked about what something still needs."""
         try:
-            keeper.delete(item, although_in_use=although_in_use)
-            left = list(keeper.left_of(item))
+            problem, left = self._carry_out(keeper, item, although_in_use)
         except StillInUseError as error:
             if not although_in_use:
                 self.questions.ask_about_use(item, error.detail)
                 self._take_back(round_id, position)
                 return
-            state, problem = _FAILED, error.detail
+            problem, left = error.detail, ()
         except UnderHoldError:  # somebody began a hold in this moment
             self._take_back(round_id, position)
             return
+        self._write(round_id, position, item, problem, left)
+
+    def _delete_asked(
+        self, round_id: str, position: int, keeper: Keeper, item: StoredItem, although_in_use: bool
+    ) -> DeletedNow:
+        """Because somebody wants it now. They get to know what stands against it, and nobody else is asked."""
+        try:
+            problem, left = self._carry_out(keeper, item, although_in_use)
+        except (StillInUseError, UnderHoldError) as error:
+            problem, left = error.detail, ()
+        self._write(round_id, position, item, problem, left)
+        return DeletedNow(
+            item=item, module=keeper.module, deleted=problem is None, left=left, problem=problem
+        )
+
+    @staticmethod
+    def _carry_out(
+        keeper: Keeper, item: StoredItem, although_in_use: bool
+    ) -> tuple[str | None, tuple[str, ...]]:
+        """What went wrong, and what is left."""
+        try:
+            keeper.delete(item, although_in_use=although_in_use)
+            return None, tuple(keeper.left_of(item))
+        except (StillInUseError, UnderHoldError):
+            raise
         except Exception as error:
             _log.exception("%s could not delete %s.", keeper.module, item.id)
-            state, problem = _FAILED, getattr(error, "detail", None) or "An unexpected error."
+            return getattr(error, "detail", None) or "An unexpected error.", ()
+
+    def _write(
+        self,
+        round_id: str,
+        position: int,
+        item: StoredItem,
+        problem: str | None,
+        left: Sequence[str],
+    ) -> None:
         with self._sessions.session() as session:
             row = session.get_one(DeletedItemRow, (round_id, position))
-            row.state, row.problem, row.left = state, problem, json.dumps(left, ensure_ascii=False)
-            row.at = self.now()
-        if state == _DELETED:
+            row.state, row.problem = _FAILED if problem else _DELETED, problem
+            row.left, row.at = json.dumps(left, ensure_ascii=False), self.now()
+        if problem is None:
             self.questions.forget(item)
 
     def _take_back(self, round_id: str, position: int) -> None:
@@ -381,6 +459,7 @@ class RetentionService:
         )
         with self._sessions.read_session() as session:
             rows = list(session.scalars(query))
+            asked = session.get_one(DeletionRow, round_id).is_asked
         for row in rows:
             with self._lock:
                 keeper = self._keepers.get(row.module)
@@ -391,6 +470,9 @@ class RetentionService:
             if keeper is None:
                 _log.error("Nobody can delete the rest of %s, a part of `%s`.", item.id, row.module)
                 continue
+            if asked:
+                self._delete_asked(round_id, row.position, keeper, item, row.decided == _IN_USE)
+                continue
             question = self.questions.about_item(item)
             in_use = question is not None and question.choice is Choice.DELETE
             self._delete(round_id, row.position, keeper, item, although_in_use=in_use)
@@ -399,6 +481,7 @@ class RetentionService:
         """Writes the certificate. False: nothing was deleted after all, so there is none."""
         with self._sessions.session() as session:
             row = session.get_one(DeletionRow, round_id)
+            actor = None if row.is_asked else THE_APP
             counts = {
                 state: count
                 for state, count in session.execute(
@@ -434,13 +517,14 @@ class RetentionService:
                 "security.data_deleted", "deletion", round_id,
                 {"count": row.items, "failed": row.failed, "with_rest": row.with_rest,
                  "certificate_sha256": row.digest},
-                category=AuditCategory.SECURITY, actor=THE_APP, session=session,
+                category=AuditCategory.SECURITY, actor=actor, session=session,
                 result=AuditResult.FAILED if row.failed and not row.items else AuditResult.SUCCEEDED,
             )  # fmt: skip
         return True
 
     def _unfinished(self) -> str | None:
-        query = sa.select(DeletionRow.id).where(DeletionRow.finished_at.is_(None))
+        ended = sa.or_(~DeletionRow.is_asked, ~_noted_since(self.now() - _NOBODY_GOES_ON))
+        query = sa.select(DeletionRow.id).where(DeletionRow.finished_at.is_(None), ended)
         with self._sessions.read_session() as session:
             return session.scalars(query).first()
 
@@ -503,6 +587,12 @@ class RetentionService:
             after = some[-1].position
 
 
+def _noted_since(moment: datetime) -> sa.ColumnElement[bool]:
+    return sa.exists().where(
+        DeletedItemRow.deletion_id == DeletionRow.id, DeletedItemRow.at >= moment
+    )
+
+
 def _count(session: Any, round_id: str) -> int:
     query = sa.select(sa.func.max(DeletedItemRow.position))
     return session.scalar(query.where(DeletedItemRow.deletion_id == round_id)) or 0
@@ -519,7 +609,7 @@ def _deletion(row: DeletionRow) -> Deletion:
         said["until"] = datetime.fromisoformat(said["until"])
     return Deletion(
         id=row.id, started_at=row.started_at, finished_at=row.finished_at, items=row.items,
-        failed=row.failed, with_rest=row.with_rest, backups=InBackups(**said) if said else None,
+        failed=row.failed, with_rest=row.with_rest, backups=BackupsHold(**said) if said else None,
         digest=row.digest,
     )  # fmt: skip
 
