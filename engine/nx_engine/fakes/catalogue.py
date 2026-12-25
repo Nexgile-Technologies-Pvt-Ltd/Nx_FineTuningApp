@@ -305,6 +305,7 @@ class FakeCatalogue:
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        route_id: str | None = None,
         only_look: bool = False,
     ) -> LicenceDecision:
         decision = self._decide(model_id, Purpose(purpose), line_id)
