@@ -41,6 +41,7 @@ DEFAULT_PARALLEL = 8
 
 MOST_PARALLEL = 64
 SCREEN_PATH = "/catalogue/connections"
+_NOTE = "Model connection"
 
 _SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,199}")
 
@@ -189,6 +190,16 @@ class Connections:
             purpose=EgressPurpose.MODEL_CALL,
         )
 
+    def is_allowed(self, connection: Connection) -> bool:
+        """Whether the app may send questions to this address."""
+        host, port = _host(connection)
+        return any(
+            rule.port == port
+            and rule.purpose is EgressPurpose.MODEL_CALL
+            and (rule.host == host or (rule.host[:2] == "*." and host.endswith(rule.host[1:])))
+            for rule in self._egress.rules()
+        )
+
     # --- changing --------------------------------------------------------------
 
     def add(self, draft: ConnectionDraft) -> Connection:
@@ -199,6 +210,7 @@ class Connections:
                 f"{KINDS[draft.kind].title} needs a key.",
                 next_step="Create a key at the service, then enter it here.",
             )
+        self._allow(connection, draft)
         self._save_key(connection, draft)
         try:
             with self._session() as session:
@@ -209,7 +221,6 @@ class Connections:
         except BaseException:
             self._secrets.delete(connection.secret_name)
             raise
-        self._allow(connection, draft)
         return connection
 
     def change(self, connection_id: str, draft: ConnectionDraft) -> Connection:
@@ -224,21 +235,23 @@ class Connections:
                 "The new address is at another place, so the app does not send it the old key.",
                 next_step="Enter the key for the new address.",
             )
+        self._allow(connection, draft)
         self._save_key(connection, draft)
         with self._session() as session:
             _fill(_row(session, connection_id), connection)
             self._record("llm.connection_changed", connection, session)
-        self._allow(connection, draft)
+        self._take_back(old)
         return connection
 
     def remove(self, connection_id: str) -> None:
-        """Remove it and its key. What was recorded about its calls stays."""
+        """Remove it, its key and its allowed address. The records of its calls stay."""
         with self._session() as session:
             row = _row(session, connection_id)
             connection = _connection(row)
             session.delete(row)
             self._record("llm.connection_removed", connection, session)
         self._secrets.delete(connection.secret_name)
+        self._take_back(connection)
 
     def check(self, connection_id: str) -> ConnectionCheck:
         """Ask the service for its list of models. That costs nothing and sends no text."""
@@ -335,8 +348,18 @@ class Connections:
                 port,
                 EgressPurpose.MODEL_CALL,
                 internal=draft.internal,
-                note=f"Model connection “{connection.name}”",
+                note=f"{_NOTE} “{connection.name}”",
             )
+
+    def _take_back(self, old: Connection) -> None:
+        """Close the address that a connection had opened, unless another one still uses it."""
+        place = _host(old)
+        if any(_host(connection) == place for connection in self.list()):
+            return
+        for rule in self._egress.rules():
+            same = (rule.host, rule.port) == place and rule.purpose is EgressPurpose.MODEL_CALL
+            if same and not rule.managed and rule.note.startswith(_NOTE):
+                self._egress.take_back(rule.id)
 
     def _record(self, action: str, connection: Connection, session: Session) -> None:
         details = {
@@ -413,7 +436,7 @@ def _checked_url(text: str) -> str:
 
 def _host(connection: Connection) -> tuple[str, int]:
     parts = urlsplit(connection.base_url)
-    return (parts.hostname or ""), parts.port or (443 if parts.scheme == "https" else 80)
+    return (parts.hostname or "").lower(), parts.port or (443 if parts.scheme == "https" else 80)
 
 
 def _path_from(base_url: str) -> str:

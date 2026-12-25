@@ -58,7 +58,7 @@ from nx_engine.contracts.llm import (
 )
 from nx_engine.contracts.pricing import Money, Pricing, TokenUsage, token_cost
 from nx_engine.contracts.registry import Registry
-from nx_engine.contracts.security import Audit, AuditCategory, AuditResult, Egress, Secrets
+from nx_engine.contracts.security import Audit, AuditCategory, AuditResult, Egress, Security
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, registry
 from nx_engine.core.ids import new_id
@@ -96,24 +96,23 @@ _FINISH = {
 def create() -> Llm:
     """Return the implementation of this module's contract. The registry calls this once."""
     catalogue = registry.get(Catalogue)
-    audit = registry.get(Audit)
-    egress = registry.get(Egress)
-    sender = Sender(egress)
+    parts = registry.get(Security)
+    sender = Sender(parts.egress)
     connections = Connections(
         session=db.session,
         read_session=db.read_session,
         catalogue=catalogue,
-        audit=audit,
-        secrets=registry.get(Secrets),
-        egress=egress,
+        audit=parts.audit,
+        secrets=parts.secrets,
+        egress=parts.egress,
         sender=sender,
     )
     return LlmService(
         catalogue=catalogue,
         cost=registry.get(Cost),
         pricing=registry.get(Pricing),
-        audit=audit,
-        egress=egress,
+        audit=parts.audit,
+        egress=parts.egress,
         sender=sender,
         connections=connections,
         targets=Targets(
@@ -361,6 +360,11 @@ class LlmService:
             currency=call.currency,
         )
 
+    def clear_answers(self) -> int:
+        """Forget every kept answer. The next question is asked and paid again."""
+        self._audit.record("llm.answers_cleared", "llm_answers", "all", {})
+        return self.answers.clear()
+
     # --- one call --------------------------------------------------------------
 
     def _generate(
@@ -419,8 +423,9 @@ class LlmService:
                 self._cost.release(held)
                 raise
             outcome = self._answer(call, plan, request, ask, held, cancel, say)
+            answered_at = self._now()
             if key is not None and outcome.status is ResultStatus.COMPLETE:
-                self._keep(key, call, outcome)
+                self._keep(key, call, outcome, answered_at)
         finally:
             self._say_ended(call, outcome, started)
         return GenerateResult(
@@ -436,7 +441,7 @@ class LlmService:
             cost_micros=call.cost_micros,
             currency=call.currency,
             duration_ms=_since(started),
-            answered_at=self._now(),
+            answered_at=answered_at,
             settings_not_used=outcome.not_used,
         )
 
@@ -789,14 +794,14 @@ class LlmService:
 
     # --- kept answers ----------------------------------------------------------
 
-    def _keep(self, key: str, call: _Call, outcome: _Outcome) -> None:
+    def _keep(self, key: str, call: _Call, outcome: _Outcome, answered_at: datetime) -> None:
         answer = outcome.answer
         kept = KeptAnswer(
             model_version=self._version(call, answer),
             text=answer.text,
             reasoning=answer.reasoning or None,
             settings_not_used=outcome.not_used,
-            answered_at=self._now(),
+            answered_at=answered_at,
         )
         self.answers.keep(key, call.model_id, kept)
 

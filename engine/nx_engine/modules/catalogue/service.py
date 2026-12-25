@@ -24,7 +24,7 @@ from nx_engine.contracts.catalogue import (
 )
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import Registry, RegistryError
-from nx_engine.contracts.security import LOCAL_USER, Audit, AuditCategory
+from nx_engine.contracts.security import LOCAL_USER, Audit, AuditCategory, Security
 from nx_engine.core import db, registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.catalogue import store
@@ -71,7 +71,7 @@ class ConditionNotFoundError(CatalogueError):
 def create() -> Catalogue:
     """Return the implementation of this module's contract. The registry calls this once."""
     return CatalogueService(
-        audit=registry.get(Audit),
+        audit=registry.get(Security).audit,
         projects=registry.get(Projects),
         versions=registry.get(Registry),
         documents=ArtifactDocuments(),
