@@ -16,7 +16,7 @@ def main(project_id, line_id, dataset_id):
     # The plan says what would run, how long and at what cost. Nothing starts without it.
     plan = call("POST", "/training/plan", choices)
     if not plan["can_start"]:
-        raise SystemExit(plan["blocked"])
+        raise SystemExit("{detail}\n{next_step}".format(**plan["blocked"]))
     confirmed = [candidate["digest"] for candidate in plan["candidates"]]
     launch = call("POST", "/training/launches", {"choices": choices, "confirmed": confirmed})
     for started in launch["runs"]:

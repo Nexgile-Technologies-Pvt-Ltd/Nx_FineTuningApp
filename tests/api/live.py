@@ -1,4 +1,5 @@
-"""A real engine with its own port, for the examples in `docs/api/examples/`.
+"""A real engine with its own port, for the examples in `docs/api/examples/` and for the acceptance
+scenarios 5 and 6.
 
 Everything that a script talks to is the real app. What has no place in a test is played by
 stand-ins with made-up data: the models, the graphics card and the program that trains.
@@ -13,12 +14,13 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import nx_engine
@@ -40,6 +42,7 @@ from nx_engine.contracts.compute import (
     RunSpec,
     RunState,
 )
+from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.llm import GenerateRequest
 from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.contracts.training import RunFolder
@@ -55,6 +58,8 @@ from nx_engine.fakes.catalogue import (
 )
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.llm import FakeLlm
+from nx_engine.fakes.serving import FakeServing
+from nx_engine.modules.evaluation.service import EvaluationService
 
 #: The parts that the examples use, and that may still be switched off in the app.
 PARTS = frozenset({"projects", "datasets", "training", "evaluation", "registry", "fit"})
@@ -95,17 +100,18 @@ class QuickCompute(FakeCompute):
             [*command, "--speed", "100000"], env=os.environ | {"PYTHONPATH": there}, check=False
         )
         if done.returncode == 0:
-            _leave_adapter(RunFolder(run_dir))
+            _leave_adapter(RunFolder(run_dir), run_id)
         return self.finish(run_id, RunState.FAILED if done.returncode else RunState.SUCCEEDED)
 
 
-def _leave_adapter(folder: RunFolder) -> None:
-    """What a run leaves when it ends well, as small as the format allows."""
+def _leave_adapter(folder: RunFolder, run_id: str) -> None:
+    """What a run leaves when it ends well, as small as the format allows. Two runs never leave the
+    same weights, because the app does not ask the same model the same question twice."""
     place = folder.adapter / "stage-1"
     place.mkdir(parents=True, exist_ok=True)
     names = {"sample": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}
     header = json.dumps(names).encode()
-    weights = len(header).to_bytes(8, "little") + header + bytes(4)
+    weights = len(header).to_bytes(8, "little") + header + sha256(run_id.encode()).digest()[:4]
     (place / "adapter_model.safetensors").write_bytes(weights)
     (place / "adapter_config.json").write_text('{"peft_type": "LORA", "r": 16}', "utf-8")
     (place / "nx_adapter.json").write_text('{"sample": true}', "utf-8")
@@ -155,26 +161,37 @@ class Engine:
 
 
 @contextmanager
-def running(folder: Path) -> Iterator[Engine]:
-    """An engine that answers on a port of its own until the block ends."""
+def running(
+    folder: Path,
+    *,
+    says: Callable[[GenerateRequest], str] | None = None,
+    real_serving: bool = False,
+) -> Iterator[Engine]:
+    """An engine that answers on a port of its own until the block ends.
+
+    `says` gives the answers of the made-up models. With `real_serving`, the real module decides who
+    may answer real users. No model server can start, so the tests of a version do not wait for one."""
     settings = Settings(
         data_dir=folder / "data",
         token="sample-token",
         allow_fakes=True,
-        enable_modules=PARTS,
-        disable_modules=PLAYED,
+        enable_modules=PARTS | {"serving"} if real_serving else PARTS,
+        disable_modules=PLAYED - {"serving"} if real_serving else PLAYED,
     )
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     server = uvicorn.Server(uvicorn.Config(create_app(settings), log_config=None, access_log=False))
     thread = threading.Thread(target=server.run, args=([listener],), daemon=True)
-    with _stand_ins(folder / "models"):
+    with _stand_ins(folder / "models", says or answer):
         thread.start()
         try:
             until = time.monotonic() + 60
             while not server.started:
                 assert thread.is_alive() and time.monotonic() < until, "the engine did not start"
                 time.sleep(0.05)
+            if real_serving:
+                evaluation = cast(EvaluationService, registry.get(Evaluation))
+                evaluation.judges._servers._serving = FakeServing()
             yield Engine(f"http://127.0.0.1:{listener.getsockname()[1]}", settings.token)
         finally:
             server.should_exit = True
@@ -182,13 +199,13 @@ def running(folder: Path) -> Iterator[Engine]:
 
 
 @contextmanager
-def _stand_ins(folder: Path) -> Iterator[None]:
+def _stand_ins(folder: Path, says: Callable[[GenerateRequest], str]) -> Iterator[None]:
     """The registry makes a stand-in by its name, so these take the place of the usual ones."""
     catalogue = catalogue_with_files(folder)
     with (
         patch.object(fakes.catalogue, "FakeCatalogue", lambda: catalogue),
         patch.object(fakes.compute, "FakeCompute", QuickCompute),
-        patch.object(fakes.llm, "FakeLlm", lambda: FakeLlm(catalogue, answer=answer)),
+        patch.object(fakes.llm, "FakeLlm", lambda: FakeLlm(catalogue, answer=says)),
     ):
         yield
 

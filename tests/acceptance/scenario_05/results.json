@@ -1,0 +1,7 @@
+{
+  "about": "Made-up results for scenario 5 and 6. The numbers are cases that a version gets wrong. SAMPLE Claims has 160 cases, 1001 to 1160, and the first five are critical.",
+  "wrong_cases": {
+    "SAMPLE Claims, v2": [1003],
+    "SAMPLE Claims, v3": [1010, 1020, 1030, 1040, 1050, 1060, 1070, 1080]
+  }
+}
