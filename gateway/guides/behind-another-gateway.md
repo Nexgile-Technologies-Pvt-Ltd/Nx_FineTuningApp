@@ -23,6 +23,9 @@ Do not install LiteLLM 1.82.7 or 1.82.8. These two releases contained malicious 
 
 ## Choose one of two ways
 
+In both ways your gateway keeps the keys of Nx, and your agents know only the keys of your gateway.
+The open-source Portkey is different, because it keeps no keys.
+
 | | One entry for all agents | One entry for each agent |
 | --- | --- | --- |
 | Use it when | Your gateway can sign a request | It cannot, or it removes headers that it does not know |
