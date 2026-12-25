@@ -1,22 +1,28 @@
-"""The door of the team server: no request gets in without an open session.
+"""The door of the team server: no request gets in without an open session and the right for it.
 
-It is plain ASGI and stands in front of the whole app, so that a new route is behind it without
+It is plain ASGI and stands in front of every route, so that a new one is behind it without
 anybody having to think of it. The desktop app has the one-time token of the core instead.
+
+    app.add_middleware(Gate, always_open=("/api/v1/core/health",))
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Collection
+from dataclasses import replace
 
 import anyio
+from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from nx_engine.contracts.security import SecurityError
+from nx_engine.contracts.security import RightRequiredError, SecurityError
+from nx_engine.core.errors import NotFoundError
 from nx_engine.core.web import problem_from
-from nx_engine.modules.security.identity import who
+from nx_engine.modules.security.identity import places, rights, who
 from nx_engine.modules.security.identity.providers import ROUTES as SIGN_IN
 from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.identity.sessions import SignedOutError
@@ -29,6 +35,8 @@ its session is still open."""
 BACKGROUND = "x-nx-background"
 """The app sends this header with what it asks by itself, so that an app that nobody uses is
 signed out all the same."""
+DESCRIPTION = "/api/v1/openapi.json"
+"""The list of all routes, which is not in the list itself."""
 
 type FindService = Callable[[], IdentityService]
 
@@ -38,6 +46,13 @@ class SetupOnlyError(SecurityError):
     next_step = "Finish the setup of the login, then sign in."
 
 
+class UnclearRightError(SecurityError):
+    """A mistake in the app: `tests/test_rights.py` finds it before anybody gets it."""
+
+    code = "security.route_not_allowed"
+    next_step = "Tell the people who run the server."
+
+
 class Gate:
     def __init__(
         self, app: ASGIApp, *, identity: FindService, always_open: Collection[str] = ()
@@ -45,6 +60,8 @@ class Gate:
         self._app = app
         self._identity = identity
         self._always_open = frozenset(always_open)
+        self._routes: rights.Routes | None = None
+        self._lock = threading.Lock()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -60,9 +77,11 @@ class Gate:
         headers = Headers(scope=scope)
         token = _token(headers)
         try:
-            caller = await run_in_threadpool(self._find, token, BACKGROUND not in headers)
-            if caller.session_id is None and not _is_within(path, FOR_SETUP):
-                raise SetupOnlyError("The setup code only opens the settings of the login.")
+            caller, route = await run_in_threadpool(
+                self._let_in, scope, token, BACKGROUND not in headers
+            )
+            if route in places.NAMED and not self._identity().manages(caller):
+                receive = await places.refuse_places(route, receive)
         except Exception as error:
             answer = problem_from(error)
             if answer is None:
@@ -73,6 +92,37 @@ class Gate:
             return
         with who.acting(caller), anyio.CancelScope() as whole:
             await self._app(scope, receive, self._watched(send, token, caller, whole))
+
+    def _let_in(self, scope: Scope, token: str, counts_as_use: bool) -> tuple[who.Caller, str]:
+        """Who is calling, with the projects in which they may do this, and the route."""
+        caller, path = self._find(token, counts_as_use), scope["path"]
+        if caller.session_id is None:
+            if not _is_within(path, FOR_SETUP):
+                raise SetupOnlyError("The setup code only opens the settings of the login.")
+            return caller, path
+        if path == DESCRIPTION:
+            return caller, path
+        meant = self._routes_of(scope["app"]).matching(scope["method"], path)
+        if not meant:
+            raise NotFoundError(
+                "There is nothing at this address.", next_step="Update the app, then try again."
+            )
+        reach = rights.EVERYWHERE
+        for route, need in meant:
+            if need is None:
+                raise UnclearRightError("Nobody said who may use this part of the server.")
+            try:
+                reach &= rights.check(need, caller.grants)
+            except (RightRequiredError, rights.DesktopOnlyError):
+                self._identity().note_refusal(caller, scope["method"], route, need)
+                raise
+        return replace(caller, reach=reach), f"{scope['method']} {meant[0][0]}"
+
+    def _routes_of(self, app: FastAPI) -> rights.Routes:
+        with self._lock:
+            if self._routes is None:
+                self._routes = rights.Routes(app.openapi()["paths"])
+            return self._routes
 
     def _find(self, token: str, counts_as_use: bool) -> who.Caller:
         return self._identity().caller_with(token, counts_as_use=counts_as_use)

@@ -30,7 +30,7 @@ import ipaddress
 import itertools
 import json
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -60,6 +60,8 @@ from nx_engine.contracts.security import (
     EgressState,
     FileDamagedError,
     MalwareFoundError,
+    OwnWorkError,
+    Right,
     ScanReport,
     Secret,
     SecretInfo,
@@ -103,9 +105,18 @@ class FakeIdentity:
 
     def __init__(self) -> None:
         self.acting = LOCAL_USER
+        self.missing: set[Right] = set()
+        """Rights that whoever is acting does not have. Like the local user, they have all."""
 
     def current(self) -> Actor:
         return self.acting
+
+    def can(self, right: Right, project_id: str | None = None) -> bool:
+        return right not in self.missing
+
+    def check_not_own_work(self, made_by: Collection[str]) -> None:
+        if self.acting.id and self.acting.id in made_by:
+            raise OwnWorkError("You made this yourself, so another person has to approve it.")
 
 
 class FakeAudit:

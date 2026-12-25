@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
-from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor
+from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor, Right
 from nx_engine.core import host
 from nx_engine.core.errors import NotAvailableError
-from nx_engine.modules.security.identity.roles import Grant
+from nx_engine.modules.security.identity.rights import EVERYWHERE, NOWHERE, Reach, reach_of
+from nx_engine.modules.security.identity.roles import EVERY_PROJECT, Grant
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -23,6 +24,8 @@ class Caller:
     """None during the first setup."""
     grants: Sequence[Grant]
     ends_at: datetime | None
+    reach: Reach = NOWHERE
+    """The projects in which they have the right that this request needs."""
 
 
 _caller: ContextVar[Caller | None] = ContextVar("security_caller", default=None)
@@ -48,6 +51,34 @@ def acting(caller: Caller | None) -> Iterator[None]:
         yield
     finally:
         _caller.reset(token)
+
+
+def reach() -> Reach:
+    """The projects whose data this request may touch. What the app does by itself, and the
+    user of the desktop app, reach everything."""
+    found = _caller.get()
+    return EVERYWHERE if found is None else found.reach
+
+
+@contextmanager
+def reaching(wanted: Reach) -> Iterator[None]:
+    """The same person acts, in other projects."""
+    found = _caller.get()
+    with acting(replace(found, reach=wanted) if found else None):
+        yield
+
+
+def rights() -> tuple[list[Right], dict[str, list[Right]]]:
+    """The rights for every project, and those in each project."""
+    found = _caller.get()
+    if found is None:
+        return list(Right), {}
+    reaches = {right: reach_of(found.grants, right) for right in Right}
+    projects = sorted({it.project_id for it in found.grants} - {EVERY_PROJECT})
+    return (
+        [right for right, where in reaches.items() if where.everywhere],
+        {it: [right for right, where in reaches.items() if where.covers(it)] for it in projects},
+    )
 
 
 def current() -> Actor:

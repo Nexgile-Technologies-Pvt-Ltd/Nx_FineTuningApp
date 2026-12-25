@@ -22,7 +22,7 @@ This file needs nothing outside the standard library. Times are UTC.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -858,6 +858,45 @@ class FileScanner(Protocol):
 # --------------------------------------------------------------------------- #
 
 
+class Right(StrEnum):
+    """What somebody may do in a project. Each role has some of these (ADM-2), see docs/roles.md.
+
+    A route names the one that it needs: `openapi_extra={"x-right": "build"}`. Then the engine lets
+    nobody else in, and shows only the projects in which the person has this right. A route
+    for things that all projects share says `"build everywhere"`."""
+
+    LOOK = "look"
+    """Dashboards, lists, logs and evidence packs. No text of documents or of training data."""
+    READ_CONTENT = "read_content"
+    """Documents, passages, training rows, test cases that are not blind, and answers of models."""
+    REVIEW = "review"
+    """Judge what somebody was asked to judge."""
+    BUILD = "build"
+    """Connect sources, prepare data, check the fit, train, distil, run tests."""
+    SET_RULES = "set_rules"
+    """Write the tests and the rules for a release."""
+    READ_BLIND_TEST = "read_blind_test"
+    APPROVE = "approve"
+    """Decide about datasets, models and routing, and take a model out of the app."""
+    MANAGE = "manage"
+    """Settings of the server, budgets, prices and allowed models."""
+
+
+class RightRequiredError(SecurityError):
+    """Whoever is acting has no role for this. Only about things that they may know of: an object
+    of another project is "not found" instead."""
+
+    code = "security.right_required"
+    next_step = "Ask an admin of the server for a role that may do this."
+
+
+class OwnWorkError(SecurityError):
+    """Nobody approves their own work, whatever their roles are (REG-5)."""
+
+    code = "security.own_work_not_allowed"
+    next_step = "Ask another person with the role Approver to decide."
+
+
 @runtime_checkable
 class Identity(Protocol):
     def current(self) -> Actor:
@@ -866,6 +905,21 @@ class Identity(Protocol):
         In the desktop app this is always `LOCAL_USER`. On the team server it is the
         person who sent the request, or the one who started the job, and `THE_APP` for
         what the server does by itself. Compare people by `id`, never by `name`."""
+        ...
+
+    def can(self, right: Right, project_id: str | None = None) -> bool:
+        """Whether whoever is acting has this right in a project, or with None for what all
+        projects share. Always true in the desktop app, and for what the server does by itself.
+
+        The engine checks the right of each route before your code runs. Ask here only when the
+        same route shows more to some people than to others."""
+        ...
+
+    def check_not_own_work(self, made_by: Collection[str]) -> None:
+        """Raises OwnWorkError when whoever is acting is one of these people. Give the
+        `Actor.id` of everybody who built, trained, changed or wrote what is to be approved.
+
+        In the desktop app it never raises: there is one user, who approves with a reason."""
         ...
 
 
@@ -929,7 +983,10 @@ __all__ = [
     "KeyFileDamagedError",
     "MalwareFoundError",
     "OpenConnection",
+    "OwnWorkError",
     "PrivateFolder",
+    "Right",
+    "RightRequiredError",
     "ScanFailedError",
     "ScanReport",
     "Secret",

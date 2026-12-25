@@ -2,22 +2,32 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import datetime
+from collections.abc import Callable, Collection
+from datetime import datetime, timedelta
 
-from nx_engine.contracts.security import Actor, ActorKind
+from nx_engine.contracts.security import (
+    Actor,
+    ActorKind,
+    AuditCategory,
+    AuditResult,
+    OwnWorkError,
+    Right,
+)
 from nx_engine.core.types import utc_now
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.identity import who
 from nx_engine.modules.security.identity.options import Options
 from nx_engine.modules.security.identity.providers import Providers
-from nx_engine.modules.security.identity.roles import RoleRules
+from nx_engine.modules.security.identity.rights import Need, reach_of
+from nx_engine.modules.security.identity.roles import RoleRules, manages_the_server
 from nx_engine.modules.security.identity.sessions import OpenSessions
 from nx_engine.modules.security.identity.sign_in import SignIns
 from nx_engine.modules.security.models import Sessions
 from nx_engine.modules.security.secret_store.service import SecretService
 
+SAME_REFUSAL = timedelta(minutes=10)
+"""(proposed) A screen may ask the same thing every few seconds. The log notes it once in this time."""
 FIRST_SETUP = Actor(kind=ActorKind.USER, name="First setup", id="first-setup")
 
 
@@ -40,12 +50,56 @@ class IdentityService:
             sessions, audit, self.options, self.providers, self.rules, self.sessions, now
         )
         self.now = now
+        self._audit = audit
+        self._refused: dict[tuple[str, str], datetime] = {}
 
     def current(self) -> Actor:
         return who.current()
+
+    def can(self, right: Right, project_id: str | None = None) -> bool:
+        caller = who.caller()
+        return caller is None or reach_of(caller.grants, right).covers(project_id)
+
+    def check_not_own_work(self, made_by: Collection[str]) -> None:
+        me = who.current().id
+        if me and me in made_by:
+            raise OwnWorkError("You made this yourself, so another person has to approve it.")
+
+    def manages(self, caller: who.Caller) -> bool:
+        """Whether they may change what all projects share, and see the folders of the server."""
+        return manages_the_server(caller.grants)
+
+    def note_refusal(self, caller: who.Caller, method: str, route: str, need: Need) -> None:
+        now, key = self.now(), (caller.actor.id, f"{method} {route}")
+        self._refused = {
+            it: at for it, at in self._refused.items() if timedelta() <= now - at < SAME_REFUSAL
+        }
+        if key in self._refused:
+            return
+        self._refused[key] = now
+        self._audit.record(
+            "security.request_refused",
+            "route",
+            key[1],
+            {"needs": str(need), "roles": _in_words(caller)},
+            category=AuditCategory.SECURITY,
+            result=AuditResult.REFUSED,
+            actor=caller.actor,
+        )
 
     def caller_with(self, token: str, *, counts_as_use: bool = True) -> who.Caller:
         """Who sent this request. Raises SignedOutError."""
         if self.options.is_setup_code(token):
             return who.Caller(actor=FIRST_SETUP, session_id=None, grants=(), ends_at=None)
         return self.sessions.find(token, counts_as_use=counts_as_use)
+
+
+def _in_words(caller: who.Caller) -> str:
+    """The roles, such as "builder in 2 projects, viewer"."""
+    counted: dict[str, set[str]] = {}
+    for grant in caller.grants:
+        counted.setdefault(grant.role.value, set()).add(grant.project_id)
+    return ", ".join(
+        role if "" in projects else f"{role} in {len(projects)} projects"
+        for role, projects in sorted(counted.items())
+    )

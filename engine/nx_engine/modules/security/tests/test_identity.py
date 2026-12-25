@@ -16,16 +16,13 @@ from cryptography.hazmat.primitives import serialization
 from fastapi.testclient import TestClient
 from lxml import etree
 from signxml.algorithms import DigestAlgorithm, SignatureMethod
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from nx_engine.contracts.security import AuditFilter, AuditResult
 from nx_engine.core import db
-from nx_engine.core.api import create_app
-from nx_engine.core.host import Host
 from nx_engine.core.settings import Settings
 from nx_engine.modules.security.identity import gate
 from nx_engine.modules.security.identity.oidc import challenge_of
-from nx_engine.modules.security.service import Gate, SecurityService, for_workspace
+from nx_engine.modules.security.service import SecurityService, for_workspace
 from nx_engine.modules.security.tests.internet import Internet
 from nx_engine.modules.security.tests.login_services import (
     KEY,
@@ -36,30 +33,10 @@ from nx_engine.modules.security.tests.login_services import (
     SamlService,
     make_certificate,
 )
+from nx_engine.modules.security.tests.team_server import ADDRESS, CLAIMS, as_server
 
 API = "/api/v1/security"
 SETUP_CODE = "made-up-setup-code-0123456789"
-ADDRESS = "https://nx.example.com"
-CLAIMS = "01900000-0000-7000-8000-000000000001"
-"""The ID of a project."""
-
-
-class Token:
-    """Plays the change of the core in #29: behind the gate there is no one-time token."""
-
-    def __init__(self, app: ASGIApp, token: str) -> None:
-        self._app = app
-        self._token = token
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
-            headers = [it for it in scope["headers"] if it[0] not in (b"authorization", b"host")]
-            headers += [
-                (b"authorization", f"Bearer {self._token}".encode()),
-                (b"host", b"127.0.0.1:80"),
-            ]
-            scope = {**scope, "headers": headers}
-        await self._app(scope, receive, send)
 
 
 class Server:
@@ -152,15 +129,11 @@ def _internet(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Internet]:
 def server(
     settings: Settings, _internet: Internet, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Server]:
-    monkeypatch.setenv("NX_TEST_SECRET_STORE", "memory")
     monkeypatch.setenv("NX_SETUP_CODE", SETUP_CODE)
-    monkeypatch.setattr(Host, "mode", "server", raising=False)
     oidc = OidcService()
     _internet.respond = oidc.respond
     _internet.play(monkeypatch)
-    app = create_app(settings)
-    guarded = Gate(Token(app, settings.token), always_open=("/api/v1/core/health",))
-    with TestClient(guarded, ADDRESS) as client:
+    with TestClient(as_server(settings, monkeypatch), ADDRESS) as client:
         security = for_workspace()
         monkeypatch.setattr(security.egress, "_look_up", _internet.look_up, raising=True)
         security.egress.set_certificate_file(str(_internet.certificate_file))

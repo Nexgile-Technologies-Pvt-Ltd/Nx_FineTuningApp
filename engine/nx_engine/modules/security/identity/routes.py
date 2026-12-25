@@ -14,7 +14,7 @@ from fastapi import APIRouter, Cookie, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse, Response
 from pydantic import Field, SecretStr
 
-from nx_engine.contracts.security import SecurityError
+from nx_engine.contracts.security import Right, SecurityError
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.security.audit.routes import leaves
 from nx_engine.modules.security.identity import pages, who
@@ -22,6 +22,13 @@ from nx_engine.modules.security.identity.oidc import SCOPES, OidcSettings
 from nx_engine.modules.security.identity.options import Limits
 from nx_engine.modules.security.identity.provider import ending_soon
 from nx_engine.modules.security.identity.providers import ROUTES, KnownProvider, answer_addresses
+from nx_engine.modules.security.identity.rights import (
+    MARK,
+    RIGHTS_OF,
+    ROLE_TITLES,
+    TITLES,
+    in_order,
+)
 from nx_engine.modules.security.identity.roles import Grant, Role, RoleRule
 from nx_engine.modules.security.identity.saml import read_metadata
 from nx_engine.modules.security.identity.service import IdentityService
@@ -263,6 +270,61 @@ def list_my_sessions(service: Service, me: SignedIn) -> list[SessionView]:
 def sign_out_everywhere(service: Service, me: SignedIn) -> None:
     """End every session of this person, also this one."""
     service.sessions.end_all(me.actor.id)
+
+
+# -- roles and rights --------------------------------------------------------------------------- #
+
+
+class ProjectRights(ContractModel):
+    project_id: Id
+    rights: list[Right]
+    """Also those that the person has for every project."""
+
+
+class MyRights(ContractModel):
+    """What the screens hide. The engine checks each request again."""
+
+    everywhere: list[Right]
+    """For every project, and for what all projects share."""
+    projects: list[ProjectRights]
+
+
+class RightView(ContractModel):
+    id: Right
+    title: str
+
+
+class RoleView(ContractModel):
+    id: Role
+    title: str
+    rights: list[Right]
+
+
+class Roles(ContractModel):
+    roles: list[RoleView]
+    rights: list[RightView]
+
+
+@router.get("/my-rights", openapi_extra={MARK: "everyone"})
+def get_my_rights() -> MyRights:
+    """What whoever asks may do. The user of the desktop app may do everything."""
+    everywhere, projects = who.rights()
+    return MyRights(
+        everywhere=everywhere,
+        projects=[ProjectRights(project_id=it, rights=rights) for it, rights in projects.items()],
+    )
+
+
+@router.get("/roles", openapi_extra={MARK: "everyone"})
+def list_roles() -> Roles:
+    """The roles, and what each may do."""
+    return Roles(
+        roles=[
+            RoleView(id=role, title=ROLE_TITLES[role], rights=in_order(RIGHTS_OF[role]))
+            for role in Role
+        ],
+        rights=[RightView(id=right, title=TITLES[right]) for right in Right],
+    )
 
 
 # -- settings of the login --------------------------------------------------------------------- #
