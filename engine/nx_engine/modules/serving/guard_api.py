@@ -16,7 +16,13 @@ from nx_engine.modules.serving.figure_api import PeriodError, Speed
 from nx_engine.modules.serving.figures import percentiles
 from nx_engine.modules.serving.guard.asking import CheckFailedError
 from nx_engine.modules.serving.guard.check import Guard, Notes, StoppedError, without
-from nx_engine.modules.serving.guard.rules import GuardAction, GuardDirection, GuardMode, Guardrails
+from nx_engine.modules.serving.guard.rules import (
+    GuardAction,
+    GuardDirection,
+    GuardMode,
+    Guardrails,
+    require_sound,
+)
 from nx_engine.modules.serving.line_api import version_names
 from nx_engine.modules.serving.service import service
 
@@ -165,6 +171,7 @@ def change_guardrails(line_id: Id, body: NewGuardrails) -> LineGuardrails:
 )
 async def try_guardrails(line_id: Id, body: GuardTrial) -> GuardTrialResult:
     """Show what the rules would do with a text, as if the guardrails were on."""
+    require_sound(body.settings)
     settings = body.settings.model_copy(update={"mode": GuardMode.ON})
     guard = Guard(settings, line_id=line_id)
     notes = Notes()

@@ -68,7 +68,8 @@ class Note:
     rule_name: str
     direction: GuardDirection
     action: GuardAction
-    """What the rule asks for."""
+    """What the rule asks for. When its check has failed: BLOCK when this stopped the text, and LOG
+    when the text went through."""
     count: int = 1
     is_test: bool = False
     """Nothing was done, because the guardrails run as a test."""
@@ -84,7 +85,13 @@ class Notes:
     each: dict[tuple[str, GuardDirection, bool], Note] = field(default_factory=dict)
 
     def add(
-        self, rule: GuardRule, direction: GuardDirection, count: int = 1, *, failed: bool = False
+        self,
+        rule: GuardRule,
+        direction: GuardDirection,
+        count: int = 1,
+        *,
+        failed: bool = False,
+        stopped: bool = False,
     ) -> None:
         key = (rule.id, direction, failed)
         before = self.each.get(key)
@@ -92,7 +99,7 @@ class Notes:
             rule_id=rule.id,
             rule_name=rule.name,
             direction=direction,
-            action=rule.action,
+            action=_action_after(stopped) if failed else rule.action,
             count=count + (before.count if before else 0),
             is_test=self.is_test,
             failed=failed,
@@ -102,6 +109,7 @@ class Notes:
         """The names of the rules that only warn."""
         if self.is_test:
             return []
+        # A check that failed says nothing about the text, so it is no warning.
         found = (it.rule_name for it in self.each.values() if it.action is GuardAction.WARN)
         return list(dict.fromkeys(found))
 
@@ -158,9 +166,17 @@ class Guard:
 
     def failed(self, rule: GuardRule, notes: Notes, direction: GuardDirection) -> None:
         """Write it down. Then raise StoppedError, or let the text through."""
-        notes.add(rule, direction, failed=True)
-        if self.stops_when_check_fails and self.does(rule, GuardAction.BLOCK, GuardAction.REDACT):
+        if self.note_failed(rule, notes, direction) and not self.is_test:
             raise StoppedError(CHECK_FAILED, failed=True)
+
+    def note_failed(self, rule: GuardRule, notes: Notes, direction: GuardDirection) -> bool:
+        """Whether this stops the text. In a test: whether it would."""
+        stops = self.stops_when_check_fails and rule.action in (
+            GuardAction.BLOCK,
+            GuardAction.REDACT,
+        )
+        notes.add(rule, direction, failed=True, stopped=stops)
+        return stops
 
     def does(self, rule: GuardRule, *actions: GuardAction) -> bool:
         """Whether the rule really does one of these. As a test, nothing is ever done."""
@@ -168,6 +184,10 @@ class Guard:
 
     def stopped(self) -> StoppedError:
         return StoppedError(self.settings.message)
+
+
+def _action_after(stopped: bool) -> GuardAction:
+    return GuardAction.BLOCK if stopped else GuardAction.LOG
 
 
 def _scanner(rule: GuardRule) -> Scanner:

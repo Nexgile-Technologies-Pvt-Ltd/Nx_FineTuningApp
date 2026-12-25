@@ -14,6 +14,7 @@ import {
   Notice,
   PageHeader,
   type Problem,
+  plural,
   SelectField,
   StatusLabel,
   TextField,
@@ -29,6 +30,7 @@ import { LineFigures } from './LineFigures';
 import {
   isSwitching,
   type LiveLineDetail,
+  MODES,
   nameOf,
   STATES,
   SWITCHES,
@@ -135,6 +137,7 @@ function Line({ line, onChanged }: PartProps) {
         </Notice>
       )}
       <Now line={line} onChanged={onChanged} />
+      <GuardrailsCard lineId={line.line_id} />
       <LineFigures lineId={line.line_id} />
       <Another line={line} onChanged={onChanged} />
       <Card title="Last changes">
@@ -294,6 +297,49 @@ function Now({ line, onChanged }: PartProps) {
         Real users of this model line get no answers any more, and the memory is free again. You can
         switch {live?.name} on again at any time.
       </ConfirmDialog>
+    </Card>
+  );
+}
+
+/** One line about the guardrails, and the way to them. */
+function GuardrailsCard({ lineId }: { lineId: string }) {
+  const found = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/serving/lines/{line_id}/guardrails', {
+          params: { path: { line_id: lineId } },
+          signal,
+        }),
+      ),
+    [lineId],
+  );
+  return (
+    <Card
+      title="Guardrails"
+      actions={<Link to={`/serving/live/${lineId}/guardrails`}>Open the guardrails</Link>}
+    >
+      <Load state={found} loadingLabel="Loading the guardrails">
+        {({ settings, small_models: models }) => {
+          const { tone, word } = MODES[settings.mode];
+          const active = settings.rules.filter((it) => it.enabled).length;
+          const broken = models.find((it) => it.state === 'failed');
+          return (
+            <>
+              <p>
+                <StatusLabel tone={tone}>{word}</StatusLabel>{' '}
+                {settings.mode === 'off'
+                  ? 'Nobody checks what goes in and what comes out.'
+                  : `${plural(active, 'rule checks', 'rules check')} what goes in and what comes out.`}
+              </p>
+              {broken && (
+                <Notice tone="bad" title="A small model that a rule asks does not run.">
+                  {broken.reason}
+                </Notice>
+              )}
+            </>
+          );
+        }}
+      </Load>
     </Card>
   );
 }

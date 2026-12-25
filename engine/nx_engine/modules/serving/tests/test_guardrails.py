@@ -299,6 +299,7 @@ def test_the_setting_decides_when_a_check_fails(
     assert text_of(town.stream()) == expected
     (hit,) = town.hits(1)
     assert hit.failed
+    assert hit.action == ("block" if fails == "closed" else "log")
 
 
 def test_closed_is_the_default() -> None:
@@ -407,6 +408,9 @@ def test_set_try_and_look_over_the_routes(desk: Desk) -> None:
     [
         ({"kind": "pattern", "pattern": "("}, "cannot be read"),
         ({"words": []}, "at least one word"),
+        ({"words": ["bomb", "-*"]}, "no letter"),
+        ({"applies_to": ["answer", "answer"]}, "once"),
+        ({"kind": "model", "question": "Is it?", "model_id": "m", "action": "redact"}, "yes or no"),
         ({"kind": "model"}, "needs a question"),
         ({"kind": "ready"}, "Choose what"),
         ({"name": " "}, ""),
@@ -417,4 +421,6 @@ def test_a_rule_that_is_not_complete(desk: Desk, change: dict[str, Any], says: s
     broken = {"rules": [rule().model_dump(mode="json") | change]}
     body = {"settings": broken, "revision": 0}
     refused = desk.call("PUT", f"/lines/{line}/guardrails", 422, json=body)
-    assert says in json.dumps(refused)
+    assert says in refused["detail"]
+    trial = {"settings": broken, "text": "x", "direction": "answer"}
+    assert desk.call("POST", f"/lines/{line}/guardrails/try", 422, json=trial) == refused

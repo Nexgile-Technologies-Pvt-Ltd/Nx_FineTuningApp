@@ -36,6 +36,7 @@ from nx_engine.modules.serving.guard.rules import (
     GuardRule,
     GuardRuleKind,
     WhenCheckFails,
+    require_sound,
 )
 from nx_engine.modules.serving.guard.saved import KEPT, Saved, SavedGuardrails
 
@@ -146,7 +147,8 @@ class Keeper:
         return self._settings.get(line_id, Saved(Guardrails()))
 
     def save(self, line_id: str, settings: Guardrails, revision: int) -> Saved:
-        """They count from the next request on."""
+        """They count from the next request on. Raises RuleError when a rule cannot work."""
+        require_sound(settings)
         saved = self.saved.save(line_id, settings, revision)
         self._use(line_id, saved)
         self.look_soon()
@@ -187,14 +189,14 @@ class Keeper:
                     if await self._ask(rule, guard.line_id, text):
                         notes.add(rule, said)
             except CheckFailedError:
-                notes.add(rule, said, failed=True)
+                guard.note_failed(rule, notes, said)
             if notes.each:
                 watch.note(notes)
 
         if self._turns is None:
             self._turns = asyncio.Semaphore(AT_ONCE)
         if len(self._later) >= MOST_LATER:
-            notes.add(rule, said, failed=True)
+            guard.note_failed(rule, notes, said)
             watch.note(notes)
             return
         task = asyncio.create_task(work())

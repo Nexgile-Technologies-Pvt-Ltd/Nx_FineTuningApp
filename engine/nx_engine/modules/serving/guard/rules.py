@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints
 
+from nx_engine.contracts.serving import ServingError
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.serving.guard.patterns import Pattern, PatternError
 from nx_engine.modules.serving.guard.ready import ReadyFinder
@@ -15,9 +16,17 @@ MOST_RULES = 50
 MOST_WORDS = 5_000
 DEFAULT_MESSAGE = "This was stopped by a rule of the model line."
 
-type Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-type RuleId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,40}$")]
-type Entry = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+_Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+_RuleId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,40}$")]
+_Word = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+
+
+class RuleError(ServingError):
+    """A rule that cannot work as it stands."""
+
+    code = "serving.guardrail_rule"
+    status = 422
+    next_step = "Open the rule and correct it."
 
 
 class GuardMode(StrEnum):
@@ -59,13 +68,13 @@ class WhenCheckFails(StrEnum):
 
 
 class GuardRule(ContractModel):
-    id: RuleId
-    name: Name
+    id: _RuleId
+    name: _Name
     kind: GuardRuleKind
     applies_to: list[GuardDirection] = Field(min_length=1, max_length=2)
     action: GuardAction
     enabled: bool = True
-    words: list[Entry] = Field([], max_length=MOST_WORDS)
+    words: list[_Word] = Field([], max_length=MOST_WORDS)
     pattern: str = Field("", max_length=500, description="In the syntax of RE2.")
     ignore_case: bool = False
     ready: ReadyFinder | None = None
@@ -75,31 +84,6 @@ class GuardRule(ContractModel):
     model_id: str | None = Field(
         None, max_length=200, description="The small model in the catalogue."
     )
-
-    @model_validator(mode="after")
-    def _is_complete(self) -> Self:
-        if len(set(self.applies_to)) != len(self.applies_to):
-            raise ValueError("A rule names each direction once.")
-        if self.kind is GuardRuleKind.WORDS and not any(
-            letter.isalnum() for word in self.words for letter in word
-        ):
-            raise ValueError(f"Add at least one word to the rule “{self.name}”.")
-        if self.kind is GuardRuleKind.READY and self.ready is None:
-            raise ValueError(f"Choose what the rule “{self.name}” looks for.")
-        if self.kind is GuardRuleKind.PATTERN:
-            try:
-                Pattern(self.pattern, ignore_case=self.ignore_case)
-            except PatternError as error:
-                raise ValueError(f"The rule “{self.name}”: {error}") from None
-        if self.kind is GuardRuleKind.MODEL:
-            if not self.question.strip() or not self.model_id:
-                raise ValueError(f"The rule “{self.name}” needs a question and a small model.")
-            if self.action is GuardAction.REDACT:
-                raise ValueError(
-                    f"The rule “{self.name}” asks a model. It says yes or no, and not which words "
-                    "it means. Choose to stop, to warn, or only to log."
-                )
-        return self
 
 
 class Guardrails(ContractModel):
@@ -115,12 +99,6 @@ class Guardrails(ContractModel):
     )
     rules: list[GuardRule] = Field([], max_length=MOST_RULES)
 
-    @model_validator(mode="after")
-    def _ids_are_different(self) -> Self:
-        if len({rule.id for rule in self.rules}) != len(self.rules):
-            raise ValueError("Two rules have the same ID.")
-        return self
-
     @property
     def is_active(self) -> bool:
         return self.mode is not GuardMode.OFF and any(rule.enabled for rule in self.rules)
@@ -135,3 +113,41 @@ class Guardrails(ContractModel):
             for rule in self.rules
             if rule.enabled and rule.kind is GuardRuleKind.MODEL and rule.model_id
         }
+
+
+def require_sound(settings: Guardrails) -> None:
+    """Raises RuleError for the first rule that cannot work, in words for the person."""
+    if len({rule.id for rule in settings.rules}) != len(settings.rules):
+        raise RuleError("Two rules have the same ID.")
+    for rule in settings.rules:
+        if mistake := _mistake(rule):
+            raise RuleError(f"The rule “{rule.name}”: {mistake}")
+
+
+def _mistake(rule: GuardRule) -> str | None:
+    if len(set(rule.applies_to)) != len(rule.applies_to):
+        return "Name each direction once."
+    match rule.kind:
+        case GuardRuleKind.WORDS:
+            for word in rule.words:
+                if not any(letter.isalnum() for letter in word):
+                    return f"“{word}” has no letter and no digit."
+            if not rule.words:
+                return "Add at least one word."
+        case GuardRuleKind.READY:
+            if rule.ready is None:
+                return "Choose what it finds."
+        case GuardRuleKind.PATTERN:
+            try:
+                Pattern(rule.pattern, ignore_case=rule.ignore_case)
+            except PatternError as error:
+                return str(error)
+        case GuardRuleKind.MODEL:
+            if not rule.question.strip() or not rule.model_id:
+                return "It needs a question and a small model."
+            if rule.action is GuardAction.REDACT:
+                return (
+                    "A small model says yes or no, and not which words it means. Choose to stop, "
+                    "to warn, or only to log."
+                )
+    return None

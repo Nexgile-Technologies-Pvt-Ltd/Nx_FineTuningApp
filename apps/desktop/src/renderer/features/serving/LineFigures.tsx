@@ -19,32 +19,35 @@ type Figures = Schemas['LineFigures'];
 type VersionFigures = Schemas['VersionFigures'];
 
 const HOUR = 3_600_000;
-const PERIODS = [
+export const PERIODS = [
   { value: '1', label: 'The last hour' },
   { value: '24', label: 'The last 24 hours' },
   { value: '168', label: 'The last 7 days' },
   { value: '720', label: 'The last 30 days' },
   { value: '2160', label: 'The last 90 days' },
 ];
+/** From so many hours ago until now. */
+export function periodOf(hours: string): { since: string; until: string } {
+  const until = Date.now();
+  return {
+    since: new Date(until - Number(hours) * HOUR).toISOString(),
+    until: new Date(until).toISOString(),
+  };
+}
+
 /** A long period needs a second to calculate, and a new request hardly changes it. */
 const lookEvery = (hours: number) => (hours > 24 ? 60_000 : 10_000);
 
 export function LineFigures({ lineId }: { lineId: string }) {
   const [hours, setHours] = useState('24');
   const figures = useRequest(
-    (signal) => {
-      const until = new Date();
-      const since = new Date(until.getTime() - Number(hours) * HOUR);
-      return unwrap(
+    (signal) =>
+      unwrap(
         engine.GET('/api/v1/serving/lines/{line_id}/figures', {
-          params: {
-            path: { line_id: lineId },
-            query: { since: since.toISOString(), until: until.toISOString() },
-          },
+          params: { path: { line_id: lineId }, query: periodOf(hours) },
           signal,
         }),
-      );
-    },
+      ),
     [lineId, hours],
   );
   const { reload } = figures;
@@ -68,6 +71,7 @@ function Tables({ figures }: { figures: Figures }) {
   const uses = versions.flatMap((version) =>
     version.agents.map((agent) => ({ ...agent, version: version.name, of: version.version_id })),
   );
+  const isChecked = versions.some((it) => it.guardrails_total);
   const isSmall = versions.some((it) => it.total && it.total.requests < 20);
   return (
     <div className="nx-stack">
@@ -119,6 +123,16 @@ function Tables({ figures }: { figures: Figures }) {
             header: 'Whole answer',
             cell: (it) => <Speed of={it.total} in={it} />,
           },
+          ...(isChecked
+            ? [
+                {
+                  id: 'guardrails',
+                  minWidth: 9,
+                  header: 'Of it guardrails',
+                  cell: (it: VersionFigures) => <Guardrails in={it} />,
+                },
+              ]
+            : []),
           {
             id: 'errors',
             minWidth: 5.5,
@@ -175,10 +189,12 @@ function Tables({ figures }: { figures: Figures }) {
         <summary>How this is measured</summary>
         <p>
           The gateway measures from the arrival of a request to the last word, with the time in the
-          queue. The speed counts complete answers only, and p50 and p95 come from the single values
-          of the period. A caller who hangs up is not an error. Per minute and per second mean the
-          whole period, also the quiet hours. The GPU use is that of all programs on the GPU, and
-          only NVIDIA GPUs report it. The app keeps the figures for {figures.kept_days} days.
+          queue and in the guardrails. The app measures the time of the guardrails on its own, so
+          that you can tell it from the time of the model. The speed counts complete answers only,
+          and p50 and p95 come from the single values of the period. A caller who hangs up is not an
+          error. Per minute and per second mean the whole period, also the quiet hours. The GPU use
+          is that of all programs on the GPU, and only NVIDIA GPUs report it. The app keeps the
+          figures for {figures.kept_days} days.
         </p>
       </details>
     </div>
@@ -206,6 +222,23 @@ function Speed({ of: speed, in: version }: { of?: Schemas['Speed'] | null; in: V
         </>
       }
       second={`of ${formatNumber(speed.requests)} ${speed.requests === 1 ? 'answer' : 'answers'}`}
+    />
+  );
+}
+
+/** What the guardrails added. It is a part of the times beside it. */
+function Guardrails({ in: version }: { in: VersionFigures }) {
+  const { guardrails_first: first, guardrails_total: total } = version;
+  if (!total) return version.requests === 0 ? '' : 'not measured';
+  return (
+    <Lines
+      first={
+        <>
+          {first && <div>First word: p95 {seconds(first.p95_ms)}</div>}
+          <div>Whole: p95 {seconds(total.p95_ms)}</div>
+        </>
+      }
+      second={`of ${formatNumber(total.requests)} ${total.requests === 1 ? 'answer' : 'answers'}`}
     />
   );
 }

@@ -90,3 +90,53 @@ export function nameOf(change: VersionSwitch): string {
   const from = change.from_name ? ` from ${change.from_name}` : '';
   return `${change.is_rollback ? 'Rollback' : 'Switch'}${from} to ${change.to_name}`;
 }
+
+export type Guardrails = Schemas['Guardrails'];
+export type LineGuardrails = Schemas['LineGuardrails'];
+export type GuardRule = Schemas['GuardRule'];
+export type GuardAction = Schemas['GuardAction'];
+export type GuardDirection = Schemas['GuardDirection'];
+
+export const MODES: Record<Schemas['GuardMode'], { tone: Tone; word: string; hint: string }> = {
+  off: { tone: 'quiet', word: 'Off', hint: 'No rule is checked.' },
+  test: {
+    tone: 'info',
+    word: 'Test',
+    hint: 'Every rule is checked, and nothing is changed or stopped. The list below shows what would have happened.',
+  },
+  on: { tone: 'good', word: 'On', hint: 'Every rule is checked and does what it says.' },
+};
+
+export const RULE_KINDS: Record<GuardRule['kind'], string> = {
+  words: 'Words from a list',
+  ready: 'Personal data or a secret',
+  pattern: 'A pattern',
+  model: 'Ask a small model',
+};
+
+export const READY: Record<Schemas['ReadyFinder'], string> = {
+  email: 'Email addresses',
+  phone: 'Phone numbers that begin with +',
+  card: 'Card numbers',
+  iban: 'Bank accounts (IBAN)',
+  secret: 'Private keys and access tokens',
+};
+
+/** What a rule does, what it did, and what it would have done in a test. */
+export const ACTIONS: Record<GuardAction, { does: string; did: string; would: string }> = {
+  block: { does: 'Stop it', did: 'Stopped', would: 'Would have been stopped' },
+  redact: { does: 'Remove the words', did: 'Words removed', would: 'Words would have gone' },
+  warn: { does: 'Warn', did: 'Warned', would: 'Would have warned' },
+  log: { does: 'Only log it', did: 'Logged', would: 'Would have been logged' },
+};
+
+export const DIRECTIONS: Record<GuardDirection, string> = {
+  question: 'Question',
+  answer: 'Answer',
+};
+
+/** “Questions and answers”. */
+export function placesOf(rule: Pick<GuardRule, 'applies_to'>): string {
+  if (rule.applies_to.length > 1) return 'Questions and answers';
+  return rule.applies_to[0] === 'question' ? 'Questions' : 'Answers';
+}

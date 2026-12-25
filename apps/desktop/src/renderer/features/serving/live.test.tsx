@@ -68,6 +68,15 @@ const NONE = {
   versions: [],
 };
 
+const GUARDRAILS = {
+  line_id: LINE,
+  line_name: 'Expenses',
+  is_live: true,
+  settings: { mode: 'off', when_check_fails: 'closed', message: 'Stopped.', rules: [] },
+  revision: 0,
+  small_models: [],
+};
+
 type Call = { method: string; path: string; body?: unknown };
 let calls: Call[];
 let shown: LiveLineDetail;
@@ -81,7 +90,14 @@ beforeEach(() => {
     request: async ({ method, path, body }: { method: string; path: string; body?: string }) => {
       calls.push({ method, path, body: body ? JSON.parse(body) : undefined });
       const isFigures = path.includes('/figures');
-      const is = path === '/api/v1/serving/lines' ? { items: [shown] } : isFigures ? NONE : shown;
+      const is =
+        path === '/api/v1/serving/lines'
+          ? { items: [shown] }
+          : path.includes('/guardrails')
+            ? GUARDRAILS
+            : isFigures
+              ? NONE
+              : shown;
       const reply = method === 'GET' ? { status: 200, body: is } : answer;
       return {
         status: reply.status,

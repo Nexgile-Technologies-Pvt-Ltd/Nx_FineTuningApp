@@ -550,7 +550,7 @@ def test_the_check_of_a_question_fails(fails: str) -> None:
     body = {"messages": [{"role": "user", "content": "Hello"}]}
     if fails == "open":
         (note,) = ask(guard, body, SmallModel(fails=True)).each.values()
-        assert note.failed
+        assert (note.failed, note.action) == (True, GuardAction.LOG)
         return
     with pytest.raises(StoppedError) as stopped:
         ask(guard, body, SmallModel(fails=True))
