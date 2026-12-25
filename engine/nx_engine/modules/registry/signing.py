@@ -126,6 +126,22 @@ class CheckedSignature:
     key_id: str
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignatureInfo:
+    """What a person sees about the signature of a version. It says nothing about its worth."""
+
+    key_id: str
+    """The key that the version came with, or the key of this workspace."""
+    signed_by: SignedBy | None = None
+    """``None`` while the user has not confirmed the key that the version came with."""
+    signed_at: datetime | None = None
+    reason: str | None = None
+
+    @property
+    def fingerprint(self) -> str:
+        return crypto.fingerprint(self.key_id)
+
+
 type LoadVersion = Callable[[Session, str], Version]
 
 
@@ -377,6 +393,19 @@ class Signer:
                 signature=row.signature,
                 public_key=_find_key(session, row.key_id).public_key,
             )
+
+    def info(self, version_id: str) -> SignatureInfo | None:
+        with self._read() as session:
+            row = _newest(session, version_id)
+            if row is not None:
+                return SignatureInfo(
+                    key_id=row.source_key_id or row.key_id,
+                    signed_by=SignedBy(row.signed_by),
+                    signed_at=row.signed_at,
+                    reason=row.reason,
+                )
+            received = session.get(StatementRow, version_id)
+            return None if received is None else SignatureInfo(key_id=received.key_id)
 
     def is_received(self, version_id: str) -> bool:
         with self._read() as session:

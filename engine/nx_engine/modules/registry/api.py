@@ -1,7 +1,140 @@
-"""Routes of `registry`. The app adds `/api/v1/registry` in front of each path."""
+"""Routes of ``registry``. The app adds ``/api/v1/registry`` in front of each path."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Query
+from pydantic import Field
+
+from nx_engine.contracts.registry import Registry, StatusChangeRefusedError, VersionStatus
+from nx_engine.core import registry as modules
+from nx_engine.core.types import ContractModel, Id, Page
+from nx_engine.core.web import PageQuery
+from nx_engine.modules.registry import views
+from nx_engine.modules.registry.service import RegistryService
 
 router = APIRouter()
+
+Reason = Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+def _service() -> RegistryService:
+    service = modules.get(Registry)
+    if not isinstance(service, RegistryService):
+        raise TypeError("these routes need the real registry")
+    return service
+
+
+# Versions
+
+
+@router.get("/versions")
+def list_versions(
+    page: PageQuery,
+    project_id: Id | None = None,
+    line_id: Id | None = None,
+    status: Annotated[list[VersionStatus] | None, Query()] = None,
+) -> Page[views.VersionSummary]:
+    """List the versions of all model lines, newest first."""
+    found = _service().find_versions(
+        page, project_id=project_id, line_id=line_id, statuses=status or ()
+    )
+    line_name = views.line_names()
+    return Page(
+        items=[views.summary(version, line_name) for version in found.items],
+        next_cursor=found.next_cursor,
+    )
+
+
+@router.get("/versions/{version_id}")
+def get_version(version_id: Id) -> views.VersionDetail:
+    """Return one version with everything it was made of, and its history."""
+    return views.detail(_service(), version_id)
+
+
+class StatusRequest(ContractModel):
+    """A change of state that moves no traffic."""
+
+    status: Literal[VersionStatus.CANDIDATE, VersionStatus.RETIRED]
+    reason: Reason
+    expected_revision: int
+    """The `revision` on the screen. A change in between is then not overwritten."""
+
+
+@router.post("/versions/{version_id}/status")
+def change_status(version_id: Id, body: StatusRequest) -> views.VersionDetail:
+    """Retire a version, or make it a candidate again. Traffic is moved by serving and the router."""
+    service = _service()
+    refusal = views.refuse_by_hand(service.get(version_id), body.status)
+    if refusal is not None:
+        raise StatusChangeRefusedError(refusal[0], next_step=refusal[1])
+    service.set_status(
+        version_id, body.status, reason=body.reason, expected_revision=body.expected_revision
+    )
+    return views.detail(service, version_id)
+
+
+@router.post("/versions/{version_id}/check")
+def check_files(version_id: Id) -> views.VersionDetail:
+    """Read every file of a version again, and mark the version when one is missing or changed."""
+    service = _service()
+    service.check_files(version_id)
+    return views.detail(service, version_id)
+
+
+# Signatures and keys
+
+
+class ReasonRequest(ContractModel):
+    reason: Reason
+
+
+@router.post("/versions/{version_id}/sign")
+def sign_version(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
+    """Sign a version that was made here, for example one from before signatures existed."""
+    service = _service()
+    service.signer.sign_own(version_id, reason=body.reason)
+    return views.detail(service, version_id)
+
+
+@router.post("/versions/{version_id}/accept")
+def accept_import(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
+    """Accept a version from outside that has no signature of a known key."""
+    service = _service()
+    service.signer.accept_import(version_id, reason=body.reason)
+    return views.detail(service, version_id)
+
+
+@router.get("/keys")
+def list_keys() -> list[views.KeyView]:
+    """List the signing keys of this workspace, and the keys that came with imports."""
+    return [views.key_view(key) for key in _service().signer.list_keys()]
+
+
+class NewKeyRequest(ContractModel):
+    reason: Reason
+    session_only: bool = False
+    """Keep the key only until the app closes. For a computer without a secret store."""
+
+
+@router.post("/keys", status_code=201)
+def create_key(body: NewKeyRequest) -> views.KeyView:
+    """Make a new signing key. The old one stays, to check what was signed with it."""
+    return views.key_view(
+        _service().signer.create_key(reason=body.reason, session_only=body.session_only)
+    )
+
+
+class KeyDecisionRequest(ContractModel):
+    trust: bool
+    reason: Reason
+    label: Annotated[str, Field(max_length=200)] | None = None
+
+
+@router.post("/keys/{key_id}/decision")
+def decide_key(key_id: str, body: KeyDecisionRequest) -> views.KeyView:
+    """Confirm the key of another workspace, or stop trusting it."""
+    return views.key_view(
+        _service().signer.decide_key(key_id, trust=body.trust, label=body.label, reason=body.reason)
+    )

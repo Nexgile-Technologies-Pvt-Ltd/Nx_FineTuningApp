@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.registry import NewVersion, Registry, Version
 from nx_engine.core.db import Database
+from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
@@ -60,6 +61,7 @@ class World:
             Base.metadata.create_all(connection)
             connection.commit()
         self.projects = FakeProjects()
+        self.datasets = FakeDatasets()
         self.files = MemoryFiles()
         self.security = FakeSecurity()
         self.events: list[tuple[str, dict[str, object]]] = []
@@ -68,6 +70,7 @@ class World:
             session=self.database.session,
             read_session=self.database.read_session,
             projects=self.projects,
+            datasets=self.datasets,
             files=self.files,
             audit=self.security.audit,
             publish=self.publish,

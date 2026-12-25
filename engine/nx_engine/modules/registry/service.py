@@ -6,13 +6,15 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.datasets import Datasets, DatasetsError
+from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
@@ -25,6 +27,7 @@ from nx_engine.contracts.registry import (
     BaseModelMismatchError,
     DatasetRef,
     DatasetRole,
+    Direction,
     FileChangedError,
     FileRole,
     Health,
@@ -35,7 +38,9 @@ from nx_engine.contracts.registry import (
     LoadRefusedError,
     Method,
     NewVersion,
+    NodeKind,
     NotReleasedError,
+    Registry,
     RegistryError,
     RunAlreadyRegisteredError,
     Score,
@@ -46,6 +51,7 @@ from nx_engine.contracts.registry import (
     StatusChangeRefusedError,
     StatusConflictError,
     TeacherRef,
+    Trace,
     Version,
     VersionDamagedError,
     VersionFile,
@@ -65,10 +71,15 @@ from nx_engine.contracts.security import (
     AuditResult,
     Details,
     Secrets,
+    Security,
     SecurityError,
 )
+from nx_engine.core import db
+from nx_engine.core import registry as modules
+from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
-from nx_engine.core.types import utc_now
+from nx_engine.core.types import Page, PageRequest, utc_now
+from nx_engine.modules.registry.files import FolderFiles
 from nx_engine.modules.registry.models import (
     DatasetLinkRow,
     FileRow,
@@ -83,6 +94,7 @@ from nx_engine.modules.registry.ports import (
     FileStore,
     OpenSession,
     Publish,
+    later,
 )
 from nx_engine.modules.registry.signing import Signer
 
@@ -98,6 +110,38 @@ type ReleaseCheck = Callable[[Session, VersionRow], Sequence[str]]
 """Gives every reason why a version has no valid release. Empty means that it has one."""
 
 
+def create() -> Registry:
+    """The registry of the open workspace."""
+    return RegistryService(
+        session=db.session,
+        read_session=db.read_session,
+        projects=later(lambda: modules.get(Projects)),
+        datasets=later(lambda: modules.get(Datasets)),
+        files=workspace_files(),
+        audit=later(lambda: modules.get(Security).audit),
+        publish=_publish,
+        release_check=_tests_passed,
+        secrets=later(lambda: modules.get(Security).secrets),
+    )
+
+
+def workspace_files() -> FileStore:
+    return FolderFiles(lambda: db.current().path.parent / "artifacts")
+
+
+def _publish(topic: str, data: Mapping[str, object]) -> None:
+    """Nobody can listen before ``core.events`` (#28) is there. Nothing depends on these
+    messages. They only make a screen show a change earlier."""
+    _log.debug("%s: %s", topic, data.get("version_id"))
+
+
+def _tests_passed(session: Session, row: VersionRow) -> Sequence[str]:
+    """Until the promotion gate (#159) keeps releases, a version counts as released while the
+    evaluation gate is passed (EVL-8)."""
+    result = modules.get(Evaluation).gate(row.id)
+    return () if result.passed else (result.summary,)
+
+
 class RegistryService:
     def __init__(
         self,
@@ -105,6 +149,7 @@ class RegistryService:
         session: OpenSession,
         read_session: OpenSession,
         projects: Projects,
+        datasets: Datasets,
         files: FileStore,
         audit: Audit,
         publish: Publish,
@@ -115,6 +160,7 @@ class RegistryService:
         self._session = session
         self._read = read_session
         self._projects = projects
+        self._datasets = datasets
         self._files = files
         self._audit = audit
         self._publish = publish
@@ -148,12 +194,31 @@ class RegistryService:
                 # Somebody registered the same run, or used the same number, just now.
                 if attempt == _ATTEMPTS - 1:
                     raise
+        self._hold_datasets(version)
         if new.origin is not VersionOrigin.IMPORT:
             self._sign_new(version)
         self._publish(TOPIC_VERSION_REGISTERED, version.as_dict())
         if version.health is Health.DAMAGED:
             self._publish(TOPIC_VERSION_DAMAGED, version.as_dict())
         return version
+
+    def _hold_datasets(self, version: Version) -> None:
+        """A dataset that a version was trained on cannot be deleted any more."""
+        for dataset in version.datasets:
+            try:
+                self._datasets.record_use(
+                    dataset.dataset_version_id,
+                    user_kind="model_version",
+                    user_id=version.id,
+                    user_name=version.name,
+                )
+            except (DatasetsError, NotAvailableError) as error:
+                _log.warning(
+                    "The use of the dataset %s by %s was not noted: %s",
+                    dataset.dataset_version_id,
+                    version.id,
+                    error.code,
+                )
 
     def _sign_new(self, version: Version) -> None:
         """The version stays when it cannot be signed now, for example because the secret
@@ -271,6 +336,26 @@ class RegistryService:
         return VersionPage(
             items=items, next_cursor=str(items[-1].number) if len(rows) > limit else None
         )
+
+    def find_versions(
+        self,
+        page: PageRequest,
+        *,
+        project_id: str | None = None,
+        line_id: str | None = None,
+        statuses: Sequence[VersionStatus] = (),
+    ) -> Page[Version]:
+        """The versions of all lines, newest first, for the screens."""
+        query = select(VersionRow)
+        if project_id is not None:
+            query = query.where(VersionRow.project_id == project_id)
+        if line_id is not None:
+            query = query.where(VersionRow.line_id == line_id)
+        if statuses:
+            query = query.where(VersionRow.status.in_(list(statuses)))
+        with self._read() as session:
+            rows = db.paginate(session, query, page, key=VersionRow.id, newest_first=True)
+            return Page(items=[_version(r) for r in rows.items], next_cursor=rows.next_cursor)
 
     def live(self, line_id: str) -> Version | None:
         with self._read() as session:
@@ -482,6 +567,23 @@ class RegistryService:
             actor=actor,
         )
         return change
+
+    # Lineage
+
+    def trace(
+        self,
+        id: str,
+        direction: Direction,
+        *,
+        kind: NodeKind | None = None,
+        only: Sequence[NodeKind] = (),
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Trace:
+        raise NotAvailableError(
+            "The registry cannot follow links yet.",
+            next_step="Open the version to see its datasets.",
+        )
 
     # Serve
 

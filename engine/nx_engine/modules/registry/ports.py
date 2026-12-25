@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from datetime import datetime
 from enum import StrEnum
-from typing import BinaryIO, Protocol
+from typing import Any, BinaryIO, Protocol, cast
 
 from sqlalchemy.orm import Session
 
@@ -46,3 +46,17 @@ class FileStore(Protocol):
     def put(self, stream: BinaryIO, kind: str) -> str:
         """Stores a file and returns its digest."""
         ...
+
+
+class _Later:
+    def __init__(self, find: Callable[[], object]) -> None:
+        self._find = find
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._find(), name)
+
+
+def later[C](find: Callable[[], C]) -> C:
+    """Looks another module up at each call. Modules that need each other can then start in
+    any order, and a module that is missing gives its error only when it is needed."""
+    return cast(C, _Later(find))
