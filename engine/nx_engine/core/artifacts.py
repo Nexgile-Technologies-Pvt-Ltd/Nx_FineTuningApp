@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import BinaryIO, Protocol, cast
+from typing import BinaryIO, Protocol, cast, runtime_checkable
 
 import sqlalchemy as sa
 
@@ -287,6 +287,11 @@ class Cipher(Protocol):
         """Return a file that can be read from any place. Closing it closes `source`."""
         ...
 
+
+@runtime_checkable
+class CipherOfProjects(Cipher, Protocol):
+    """A cipher that has a key for each project. A cipher without this method treats all files alike."""
+
     def for_project(self, project_id: str) -> Cipher:
         """The same with a key that belongs to one project."""
         ...
@@ -303,7 +308,9 @@ def use_cipher(cipher: Cipher | None) -> None:
 
 def cipher(project_id: str = SHARED) -> Cipher | None:
     """Return what encrypts the files of a project, or those for everybody."""
-    return _cipher.for_project(project_id) if _cipher and project_id != SHARED else _cipher
+    if project_id != SHARED and isinstance(_cipher, CipherOfProjects):
+        return _cipher.for_project(project_id)
+    return _cipher
 
 
 # --- The store of the open workspace ------------------------------------------------------------------------
