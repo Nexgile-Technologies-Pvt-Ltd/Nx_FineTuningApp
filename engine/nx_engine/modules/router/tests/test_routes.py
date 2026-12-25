@@ -18,6 +18,7 @@ from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, events
 from nx_engine.core import registry as modules
+from nx_engine.core.types import utc_now
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.registry import (
@@ -401,3 +402,30 @@ def test_the_screens_and_other_parts_hear_about_changes(client: TestClient) -> N
     stop()
     assert {TOPIC_GATEWAY_CHANGED, TOPIC_DECISIONS_LOGGED} == {event.topic for event in heard}
     assert heard[-1].data == {"count": 2}, "IDs and counts, no names and no texts"
+
+
+def test_the_draft_is_replayed_on_past_requests(client: TestClient) -> None:
+    replay = f"{URL}/policy/draft/replay"
+    assert client.get(replay).status_code == 404, "there is no draft"
+    egress = modules.get(Security).egress
+    egress.allow("127.0.0.1", 9, EgressPurpose.MODEL_CALL, internal=True)
+    fields = MODEL | {"model_id": "granite-4.2-3b", "base_url": "http://127.0.0.1:9/v1"}
+    model = client.post(f"{URL}/targets", json=fields).json()["target"]
+    body = {"name": "Sample: Claims agent", "project_id": CLAIMS_PROJECT_ID, "model": model["id"]}
+    agent = client.post(f"{URL}/agents", json=body).json()["agent"]
+    current().change_listen(18_124, network_access=False)
+    values = {"agent_id": agent["id"], "target_id": model["id"]}
+    tokens = {"input_tokens": 1000, "output_tokens": 7, "total_ms": 250.0}
+    current().store("gateway-1", [item(1, at=utc_now(), **values, **tokens)])
+    active = client.get(f"{URL}/policy").json()["active"]["version"]["policy"]
+    assert (
+        client.put(f"{URL}/policy/draft", json={"policy": active, "revision": None}).status_code
+        == 200
+    )
+
+    found = client.get(replay, params={"days": 7, "prices": "today"}).json()
+    assert (found["replayed"], found["prices"], found["can_measure"]) == (1, "today", False)
+    (task,) = found["tasks"]
+    assert (task["task"], task["requests"], task["moved"]) == (None, 1, 0)
+    assert task["before"]["p50_ms"] == task["draft"]["p50_ms"] == 250.0
+    assert client.get(replay, params={"days": 0}).status_code == 422

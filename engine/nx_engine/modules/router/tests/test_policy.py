@@ -165,6 +165,14 @@ def test_the_newest_run_of_an_open_model_decides(world: World, usual: str, agent
     run(Subject.stock_model("sample-open-student"), 200)
     assert ask(world, agent).target_id == model
     assert ask(world, agent, FRAUD).target_id == usual
+
+    # A run about general skills says nothing about this task.
+    general = world.evaluation.add_general_set(CLAIMS_LINE_ID)
+    world.evaluation.set_result("sample-open-student", passed=0)
+    world.evaluation.run(general.id, Subject.stock_model("sample-open-student"))
+    world.router.targets.forget_checks()
+    assert ask(world, agent).target_id == model
+
     run(Subject.stock_model("sample-open-student"), 20)
     assert ask(world, agent).target_id == usual
 

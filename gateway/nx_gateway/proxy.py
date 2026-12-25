@@ -122,6 +122,16 @@ def caller_of(scope: Message) -> str:
     return str(client[0]) if client else ""
 
 
+def _known_by(task: str, request: Request, key: Key) -> str:
+    """How the task of a request was found. A replay with another policy needs that. The word
+    of the agent itself is not kept when it is no task."""
+    if key.tasks is not None and len(key.tasks) == 1:
+        return "key"
+    if request.named_task is None:
+        return "signs"
+    return "name" if request.named_task == task else "other_name"
+
+
 class CallerGoneError(Exception):
     """The caller hung up. Nobody is left to answer."""
 
@@ -393,6 +403,8 @@ class Exchange:
             "request_tokens": request.input_tokens,
             "max_output_tokens": request.max_output_tokens,
         }
+        if decision.task is not None:
+            self.entry.details["task_known_by"] = _known_by(decision.task, request, key)
         self._signal = signal
         self._note_hard_case(decision, signal)
         if decision.stronger is not None and is_new_question(payload.get("messages")):

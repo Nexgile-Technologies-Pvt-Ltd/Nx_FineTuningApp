@@ -246,6 +246,10 @@ class Routing:
         version = self.policies.active()
         return self._snapshot(version.intact(), version)
 
+    def book_of(self, policy: RoutingPolicy) -> rules.Book:
+        """The settings with this policy, without moves in steps and without budgets."""
+        return self._snapshot(policy, None).book
+
     def models_of_task(self, task: str, snapshot: Snapshot | None = None) -> list[str]:
         """The IDs of the models that get this task by the policy alone, the most usual one
         first. ``snapshot`` saves the time to put it together again."""

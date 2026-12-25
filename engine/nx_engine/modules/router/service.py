@@ -80,11 +80,13 @@ from nx_engine.modules.router.link import (
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
 from nx_engine.modules.router.log_queries import KeyUse
+from nx_engine.modules.router.model_results import ModelResults
 from nx_engine.modules.router.models import GATEWAY_ROW, GatewayRow
 from nx_engine.modules.router.own_gpus import GpuPlan
 from nx_engine.modules.router.parts import Parts, later
 from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
 from nx_engine.modules.router.price_paths import PricePaths
+from nx_engine.modules.router.replay import Replays
 from nx_engine.modules.router.rollout_store import RolloutStore
 from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
@@ -187,6 +189,7 @@ class RouterService:
         self.history = LogHistory(parts)
         self.asking = Asking(parts, self.targets, self._ask)
         self.confidence = ConfidenceChecks(parts, self.routing, self.asking)
+        self.replays = Replays(parts, self.routing, ModelResults(parts, self.targets))
         self._stopping = threading.Event()
         self._new_entries = threading.Event()
         self.ledger_problem: str | None = None

@@ -301,6 +301,40 @@ async def test_an_entry_has_counts_and_no_text(gateway: Gateway) -> None:
     assert KEY not in text
 
 
+async def test_the_log_says_how_the_task_was_known(gateway: Gateway) -> None:
+    """Another policy may read the signs in another way. A word that is no task stays out of
+    the log, because it could be anything."""
+    marker = "MARKER4T"
+    gateway.document["policy"] = {
+        "version_id": "v",
+        "number": 1,
+        "tasks": ["triage", "letters"],
+        "task_rules": [
+            {"id": "word", "task": "letters", "names": [marker]},
+            {"id": "tools", "task": "letters", "has_tools": True},
+        ],
+    }
+    gateway.apply()
+    tools = [{"type": "function", "function": {"name": "find_claim"}}]
+    await gateway.ask(model="triage")
+    await gateway.ask(model="auto", tools=tools)
+    await gateway.ask(model=marker)
+    await gateway.ask(model="auto")
+    gateway.document["keys"][0]["tasks"] = ["triage"]
+    gateway.apply()
+    await gateway.ask(model=marker)
+    entries = await gateway.entries(5)
+    found = [(e["task"], e["details"].get("task_known_by")) for e in entries]
+    assert found == [
+        ("triage", "name"),
+        ("letters", "signs"),
+        ("letters", "other_name"),
+        (None, None),
+        ("triage", "key"),
+    ]
+    assert marker not in json.dumps(entries)
+
+
 async def test_an_answer_without_counts_gets_an_estimate(
     gateway: Gateway, standin: StandIn
 ) -> None:

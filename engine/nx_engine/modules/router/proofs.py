@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 from nx_gateway import settings as gateway
 
-from nx_engine.contracts.evaluation import RunState, SubjectKind
+from nx_engine.contracts.evaluation import Evaluation, RunState, SubjectKind, TestSetKind
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.policy import RoutingTask
 from nx_engine.modules.router.targets import Targets
@@ -19,7 +19,14 @@ RUNS_TO_SEARCH = 500
 
 #: What was tested has to be what answers. A run with a prompt or with passages of its own
 #: says nothing about the model alone.
-_THE_MODEL_ALONE = (SubjectKind.STOCK_MODEL, SubjectKind.HOSTED_MODEL)
+THE_MODEL_ALONE = (SubjectKind.STOCK_MODEL, SubjectKind.HOSTED_MODEL)
+
+
+def quality_sets(evaluation: Evaluation, line_id: str) -> set[str]:
+    """The test sets that say how well a task is done. A set about safety or about general
+    skills says nothing about that."""
+    sets = evaluation.list_test_sets(line_id)
+    return {found.id for found in sets if found.kind is TestSetKind.QUALITY}
 
 
 class Proofs:
@@ -63,11 +70,13 @@ class Proofs:
     def _run(self, model_id: str, line_id: str) -> gateway.Proof | None:
         def look_up() -> gateway.Proof | None:
             try:
+                wanted = quality_sets(self._parts.evaluation, line_id)
                 runs = self._parts.evaluation.list_runs(line_id, limit=RUNS_TO_SEARCH)
                 for run in runs:  # The newest first.
                     if (
                         run.state is RunState.SUCCEEDED
-                        and run.subject.kind in _THE_MODEL_ALONE
+                        and run.test_set_id in wanted
+                        and run.subject.kind in THE_MODEL_ALONE
                         and run.subject.model_id == model_id
                     ):
                         if not self._parts.evaluation.assess(run.id).passed:

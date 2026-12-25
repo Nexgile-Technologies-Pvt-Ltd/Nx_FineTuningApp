@@ -25,6 +25,7 @@ from nx_engine.modules.router import (
     key_api,
     log_api,
     price_api,
+    replay_api,
     rollout_api,
     share_api,
 )
@@ -48,6 +49,7 @@ router.include_router(log_api.router)
 router.include_router(rollout_api.router)
 router.include_router(price_api.router)
 router.include_router(hard_case_api.router)
+router.include_router(replay_api.router)
 router.include_router(confidence_api.router)
 router.include_router(share_api.router)
 

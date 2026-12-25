@@ -124,6 +124,11 @@ class Targets:
             row = session.get(TargetRow, target_id)
         return row if row is not None and row.removed_at is None else None
 
+    def with_removed(self, target_id: str) -> TargetRow | None:
+        """Also a model that nobody can choose any more, for what it did in the past."""
+        with self._parts.read_session() as session:
+            return session.get(TargetRow, target_id)
+
     def secret_name(self, target_id: str | None) -> str | None:
         row = self.row(target_id) if target_id is not None else None
         return row.secret_name if row is not None else None
