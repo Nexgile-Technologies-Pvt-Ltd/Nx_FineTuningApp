@@ -62,6 +62,8 @@ export function LoadProgress(props: { load: ModelLoad; onChanged: () => void }) 
   const { busy, problem, take } = useStep(onChanged);
   const waits = load.state === 'queued';
   const runs = load.state === 'running' || waits;
+  const cancelWords =
+    load.kind === 'check' ? 'Cancel the check' : 'Cancel and delete what was loaded';
   const detail = [
     `${formatBytes(load.done_bytes)} of ${formatBytes(load.total_bytes)}`,
     load.bytes_per_second ? `${formatBytes(load.bytes_per_second)} a second` : null,
@@ -106,9 +108,9 @@ export function LoadProgress(props: { load: ModelLoad; onChanged: () => void }) 
         <Button
           busy={busy === 'cancel'}
           onClick={() => take(load, 'cancel')}
-          aria-label={`Cancel “${load.name}”`}
+          aria-label={`${cancelWords}: “${load.name}”`}
         >
-          {load.kind === 'check' ? 'Cancel the check' : 'Cancel and delete what was loaded'}
+          {cancelWords}
         </Button>
       </div>
       {problem && <ErrorState problem={problem} compact />}

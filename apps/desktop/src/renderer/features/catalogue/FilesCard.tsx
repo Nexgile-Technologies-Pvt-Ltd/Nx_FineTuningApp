@@ -232,6 +232,7 @@ function Files(props: { model: ModelDetails; files: ModelFiles; reload: () => vo
         onClose={close}
         onConfirm={async () => {
           await unwrap(engine.DELETE('/api/v1/catalogue/models/{model_id}', path));
+          announce(`${model.name} was removed from the catalogue.`);
           navigate('/catalogue');
         }}
       >

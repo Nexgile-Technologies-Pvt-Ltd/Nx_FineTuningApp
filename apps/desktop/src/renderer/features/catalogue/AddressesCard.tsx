@@ -81,7 +81,7 @@ export function AddressesCard(props: { addresses: ModelAddress[]; onChanged: () 
               <div className="nx-row">
                 <Button
                   size="small"
-                  aria-label={`${row.has_token ? 'Replace' : 'Enter'} the token for “${row.name}”`}
+                  aria-label={`${row.has_token ? 'Replace' : 'Enter'} token for “${row.name}”`}
                   onClick={() => setQuestion({ ask: 'token', address: row })}
                 >
                   {row.has_token ? 'Replace token' : 'Enter token'}
@@ -89,7 +89,7 @@ export function AddressesCard(props: { addresses: ModelAddress[]; onChanged: () 
                 {row.has_token && (
                   <Button
                     size="small"
-                    aria-label={`Delete the token for “${row.name}”`}
+                    aria-label={`Delete token for “${row.name}”`}
                     onClick={() => setQuestion({ ask: 'forget', address: row })}
                   >
                     Delete token
@@ -116,7 +116,7 @@ export function AddressesCard(props: { addresses: ModelAddress[]; onChanged: () 
       <ConfirmDialog
         open={question?.ask === 'forget'}
         danger
-        title={`Delete the token for “${address?.name}”?`}
+        title={`Delete token for “${address?.name}”?`}
         confirmLabel="Delete the token"
         onClose={close}
         onConfirm={async () => {
