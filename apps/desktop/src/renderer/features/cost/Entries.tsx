@@ -33,20 +33,20 @@ const BASIS = {
 } satisfies Record<Entry['basis'], ReactNode>;
 
 const columns: Array<Column<Entry>> = [
-  { id: 'at', header: 'When', cell: (row) => formatDateTime(row.occurred_at), minWidth: 13 },
+  { id: 'at', header: 'When', cell: (row) => formatDateTime(row.occurred_at), minWidth: 12 },
   { id: 'activity', header: 'Kind of work', cell: (row) => ACTIVITIES[row.activity], minWidth: 10 },
   {
     id: 'item',
     header: 'Model or GPU',
     cell: (row) => row.item ?? 'Not named',
-    minWidth: 12,
+    minWidth: 9,
     grow: 2,
   },
   {
     id: 'owner',
     header: 'For',
     cell: (row) => row.line?.label ?? row.project?.label ?? 'Not assigned',
-    minWidth: 12,
+    minWidth: 9,
     grow: 2,
   },
   {

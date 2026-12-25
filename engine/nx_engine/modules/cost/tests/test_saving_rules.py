@@ -200,8 +200,8 @@ def test_gross_minus_the_deductions_is_the_net_saving_exactly() -> None:
         assert abs(saving.net.total_picos - exact) <= (len(known) + 2) * CENT // 2
         savings.append(saving)
     [total] = add_up(savings)
-    assert total.net == total.gross - sum(
-        (amount for _, amount in total.deductions[1:]), start=total.deductions[0][1]
+    assert total.net.total_picos == total.gross.total_picos - sum(
+        amount.total_picos for _, amount in total.deductions if amount
     )
     assert total.lines == 300
 

@@ -69,7 +69,7 @@ function OneLine({ data }: { data: SavingDetails }) {
         title={`${saving.line.label}, ${label}`}
         trail={<Link to={`/cost?view=savings&month=${month}`}>Net savings</Link>}
       >
-        {saving.reason}
+        What this model line saved in the month, after everything that it cost.
       </PageHeader>
       {!data.is_over && (
         <Notice tone="info" title={`${label} is not over.`}>
@@ -146,7 +146,9 @@ function linesOf(saving: Saving): Line[] {
       id: 'answers_cost',
       name: 'Cost of the answers',
       amount: minus(saving.answers_cost),
-      detail: 'Requests, and GPU time in which the model server worked.',
+      detail: saving.answers_cost
+        ? 'Requests, and GPU time in which the model server worked.'
+        : 'Nobody knows it yet, so it is not in the net saving.',
       part: 'answers',
     },
     {

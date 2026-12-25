@@ -63,15 +63,17 @@ class DayResult:
     cached_before: int
     """What the old model would have read from its cache."""
     old_cost: int
-    answers: int
-    idle: int
-    failed: int
+    answers: int | None
+    """None, here and in the next two: no cost of it has a price yet."""
+    idle: int | None
+    failed: int | None
     lost_cache: int | None
 
     @property
     def net(self) -> int:
         """Before the cost of making the model."""
-        return self.old_cost - self.answers - self.idle - self.failed - (self.lost_cache or 0)
+        costs = (self.answers, self.idle, self.failed, self.lost_cache)
+        return self.old_cost - sum(it or 0 for it in costs)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -118,7 +120,9 @@ def work_out(facts: LineFacts) -> LineMonth:
     newest, first_day = counted[-1][1], counted[0][0]
     currency = newest.currency
     days = tuple(
-        _day(facts.days[day], baseline, currency) for day, baseline in counted if day in facts.days
+        _day(facts.days[day], baseline, currency, _gpus_are_missing(facts))
+        for day, baseline in counted
+        if day in facts.days
     )
     made = tuple(_made(facts, currency))
     used = [facts.days[it.day] for it in days]
@@ -183,7 +187,15 @@ def _counted(facts: LineFacts) -> list[tuple[date, CostBaseline]]:
 # --- One day ----------------------------------------------------------------------------------------
 
 
-def _day(facts: DayFacts, baseline: CostBaseline, currency: str) -> DayResult:
+def _gpus_are_missing(facts: LineFacts) -> bool:
+    """The line ran on own GPUs, and the ledger has not a second of them."""
+    used = (
+        gpus for day in facts.days.values() for gpus in (day.worked, day.waited, day.unmeasured)
+    )
+    return facts.own_gpus and not any(gpus.seconds for gpus in used)
+
+
+def _day(facts: DayFacts, baseline: CostBaseline, currency: str, no_gpus: bool) -> DayResult:
     use = facts.answered
     before = _cached_before(baseline, use.input_tokens)
     truth = baseline.cost_in_picos(
@@ -199,6 +211,10 @@ def _day(facts: DayFacts, baseline: CostBaseline, currency: str) -> DayResult:
     failed_gpus = (
         round_half_even(Fraction(working * facts.failed.tokens, all_tokens)) if all_tokens else 0
     )
+    answers = facts.token_costs[currency] - failed_requests + working - failed_gpus
+    failed = failed_requests + failed_gpus + _more_than_before(facts, baseline, currency)
+    missing = facts.open_requests + facts.worked.open_entries + facts.unmeasured.open_entries
+    is_open = bool(missing) or (no_gpus and all_tokens > 0)
     return DayResult(
         day=facts.day,
         requests=use.requests,
@@ -207,9 +223,9 @@ def _day(facts: DayFacts, baseline: CostBaseline, currency: str) -> DayResult:
         cached_tokens=use.cached_tokens if known else None,
         cached_before=before,
         old_cost=truth + (lost or 0),
-        answers=facts.token_costs[currency] - failed_requests + working - failed_gpus,
-        idle=facts.waited.paid[currency],
-        failed=failed_requests + failed_gpus + _more_than_before(facts, baseline, currency),
+        answers=answers or (None if is_open else 0),
+        idle=facts.waited.paid[currency] or (None if facts.waited.open_entries else 0),
+        failed=failed or (None if is_open and facts.failed.requests else 0),
         lost_cache=lost,
     )
 
@@ -268,6 +284,12 @@ def _months_between(start: Month, end: Month) -> int:
 # --- The statement ----------------------------------------------------------------------------------
 
 
+def _sum(amounts: Iterable[int | None]) -> int | None:
+    """None when there is nothing but amounts that nobody knows."""
+    found = list(amounts)
+    return sum(it or 0 for it in found) or (None if None in found else 0)
+
+
 def _statement(
     facts: LineFacts,
     currency: str,
@@ -278,13 +300,13 @@ def _statement(
     baseline: CostBaseline,
     is_over: bool,
 ) -> NetSaving:
-    old_cost, answers = sum(it.old_cost for it in days), sum(it.answers for it in days)
+    old_cost, answers = sum(it.old_cost for it in days), _sum(it.answers for it in days)
     parts = list(_deductions(facts, currency, days, made, used, baseline))
-    largest = max(abs(it) for it in (old_cost, answers, *(amount or 0 for _, amount, _ in parts)))
+    largest = max(abs(it or 0) for it in (old_cost, answers, *(amount for _, amount, _ in parts)))
     step = CENT if largest >= UNIT else PICOS_PER_MICRO
 
-    def rounded(picos: int) -> Money:
-        return Money.from_picos(round_half_even(Fraction(picos, step)) * step, currency)
+    def rounded(picos: int | None) -> Money:
+        return Money.from_picos(round_half_even(Fraction(picos or 0, step)) * step, currency)
 
     deductions = tuple(
         Deduction(kind=kind, amount=None if amount is None else rounded(amount), detail=detail)
@@ -296,27 +318,31 @@ def _statement(
         if one.amount is not None:
             net = net - one.amount
     requests = sum(it.requests for it in days)
+    caveats = tuple(_caveats(facts, currency, used, first_day))
+    is_at_most = any(it.real_saving is RealSaving.LOWER for it in caveats)
     return NetSaving(
         line_id=facts.line_id,
         month=str(facts.month),
         state=SavingState.REPORTED,
-        reason=_in_words(net, requests),
+        reason=_in_words(net, requests, is_at_most),
         is_over=is_over,
         requests=requests,
         old_cost=rounded(old_cost),
-        answers_cost=rounded(answers),
+        answers_cost=None if answers is None else rounded(answers),
         gross=gross,
         deductions=deductions,
         net=net,
-        caveats=tuple(_caveats(facts, currency, used, first_day)),
+        caveats=caveats,
     )
 
 
-def _in_words(net: Money, requests: int) -> str:
+def _in_words(net: Money, requests: int, is_at_most: bool) -> str:
     if net.total_picos > 0:
-        said = f"The tuned model saved {net.show()} after all costs."
+        most = "at most " if is_at_most else ""
+        said = f"The tuned model saved {most}{net.show()} after all costs."
     elif net.total_picos < 0:
-        said = f"The tuned model cost {(-net).show()} more than the model before it."
+        least = "at least " if is_at_most else ""
+        said = f"The tuned model cost {least}{(-net).show()} more than the model before it."
     else:
         said = "The tuned model saved nothing, and cost nothing more."
     return said if requests else f"{said} It answered no request in this month."
@@ -332,10 +358,16 @@ def _deductions(
 ) -> Iterator[tuple[DeductionKind, int | None, str]]:
     for kind in MADE.values():
         parts = [it for it in made if it.kind is kind]
-        if parts or kind is DeductionKind.TRAINING:
-            yield kind, sum(it.part for it in parts), _made_in_words(facts, currency, parts)
+        missing = sum(it.open_entries for it in facts.made if MADE[it.activity] is kind)
+        if missing and not parts:
+            yield kind, None, f"{_count(missing, 'cost')} {_have(missing)} no price yet."
+        elif parts or kind is DeductionKind.TRAINING:
+            said = _made_in_words(facts, currency, parts)
+            if missing:
+                said += f" {_count(missing, 'cost')} {_have(missing)} no price yet."
+            yield kind, sum(it.part for it in parts), said
     yield DeductionKind.IDLE_GPUS, *_idle(facts, days, used)
-    yield DeductionKind.FAILED_ANSWERS, sum(it.failed for it in days), _failed_in_words(used)
+    yield DeductionKind.FAILED_ANSWERS, _sum(it.failed for it in days), _failed_in_words(used)
     yield DeductionKind.LOST_CACHE, *_lost_cache(days, baseline)
 
 
@@ -380,7 +412,12 @@ def _idle(
             f" For {_hours(unmeasured)} more hours nobody measured it. Their cost is in the cost of "
             "the answers."
         )
-    return sum(it.idle for it in days), said
+    amount = _sum(it.idle for it in days)
+    if amount is None:
+        said += " This time has no price yet."
+    elif any(it.waited.open_entries for it in used):
+        said += " A part of this time has no price yet."
+    return amount, said
 
 
 def _failed_in_words(used: Sequence[DayFacts]) -> str:
@@ -464,8 +501,7 @@ def _caveats(
             "an hour in the price book.",
             real_saving=RealSaving.LOWER,
         )
-    has_gpus = any(it.seconds for day in used for it in (day.worked, day.waited, day.unmeasured))
-    if facts.own_gpus and not has_gpus:
+    if _gpus_are_missing(facts):
         yield SavingCaveat(
             text="The ledger has no GPU time for this model line, so what the model server cost is "
             "missing here.",

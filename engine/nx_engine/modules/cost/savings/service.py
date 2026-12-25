@@ -45,9 +45,9 @@ class SavingSum:
 
     lines: int
     old_cost: Money
-    answers_cost: Money
+    answers_cost: Money | None
     gross: Money
-    deductions: tuple[tuple[DeductionKind, Money], ...]
+    deductions: tuple[tuple[DeductionKind, Money | None], ...]
     net: Money
     is_at_most: bool
 
@@ -207,8 +207,12 @@ def add_up(savings: Sequence[NetSaving]) -> tuple[SavingSum, ...]:
 
 
 def _sum(currency: str, savings: Sequence[NetSaving]) -> SavingSum:
-    def total(amounts: list[Money | None]) -> Money:
+    def total(amounts: Sequence[Money | None]) -> Money:
         return sum((it for it in amounts if it is not None), start=Money.zero(currency))
+
+    def known(amounts: Sequence[Money | None]) -> Money | None:
+        """None when nobody knows any of them. That is not zero."""
+        return None if all(it is None for it in amounts) else total(amounts)
 
     found: dict[DeductionKind, list[Money | None]] = {}
     for one in savings:
@@ -217,9 +221,9 @@ def _sum(currency: str, savings: Sequence[NetSaving]) -> SavingSum:
     return SavingSum(
         lines=len(savings),
         old_cost=total([it.old_cost for it in savings]),
-        answers_cost=total([it.answers_cost for it in savings]),
+        answers_cost=known([it.answers_cost for it in savings]),
         gross=total([it.gross for it in savings]),
-        deductions=tuple((kind, total(found[kind])) for kind in DeductionKind if kind in found),
+        deductions=tuple((kind, known(found[kind])) for kind in DeductionKind if kind in found),
         net=total([it.net for it in savings]),
         is_at_most=any(it.is_at_most for it in savings),
     )

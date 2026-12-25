@@ -242,9 +242,13 @@ def _read_day(
     for added in add_up(session, where, None, (EntryRow.line_id, is_gpu, EntryRow.idle)):
         line_id, of_gpus, idle = added.owner
         facts = _of(days, line_id, day)
-        facts.open_entries += added.open_entries
+        if of_gpus:
+            gpus = _gpus(facts, idle)
+            gpus.open_entries += added.open_entries
+        else:
+            facts.open_requests += added.open_entries
         if added.currency is not None:
-            paid = _gpus(facts, idle).paid if of_gpus else facts.token_costs
+            paid = gpus.paid if of_gpus else facts.token_costs
             paid[added.currency] += added.picos
     correction = aliased(EntryRow)
     corrected = exists().where(correction.corrects == EntryRow.id)

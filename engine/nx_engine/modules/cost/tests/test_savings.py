@@ -25,6 +25,7 @@ from nx_engine.contracts.router import Result
 from nx_engine.core import db
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID, SERVICE_LINE_ID
 from nx_engine.modules.cost.finance.month import Month
+from nx_engine.modules.cost.savings.service import add_up
 
 from .savings_world import DECEMBER, LINES, SavingsWorld, baseline, in_usd, read_month
 
@@ -45,8 +46,8 @@ def part(saving: NetSaving, kind: DeductionKind) -> Deduction:
 
 
 def adds_up(saving: NetSaving) -> bool:
-    assert saving.old_cost and saving.answers_cost and saving.gross and saving.net
-    left = saving.old_cost - saving.answers_cost
+    assert saving.old_cost and saving.gross and saving.net
+    left = saving.old_cost - (saving.answers_cost or usd("0"))
     assert left == saving.gross
     for one in saving.deductions:
         if one.amount is not None:
@@ -94,7 +95,7 @@ def test_the_loss_comes_first_and_the_sum_is_the_sum_of_the_rows(
     assert total.net == usd(by_hand["all"]["net"])
     left = total.gross
     for _, amount in total.deductions:
-        left = left - amount
+        left = left - (amount or usd("0"))
     assert left == total.net
 
 
@@ -294,6 +295,8 @@ def test_gpus_without_a_price_and_without_an_entry_are_named(world: SavingsWorld
     nothing = world.cost.savings(CLAIMS_LINE_ID, "2026-12")
     assert part(nothing, DeductionKind.IDLE_GPUS).amount is None
     assert any("has no GPU time" in it.text for it in nothing.caveats) and nothing.is_at_most
+    assert nothing.answers_cost is None and nothing.gross == nothing.old_cost
+    assert nothing.reason.startswith("The tuned model saved at most ")
     world.serve(world.at(3), {CLAIMS_LINE_ID: 1}, busy=1800, path=THIS_COMPUTER)
     free = world.cost.savings(CLAIMS_LINE_ID, "2026-12")
     assert [it.text for it in free.caveats] == [
@@ -309,10 +312,45 @@ def test_costs_without_a_price_are_never_zero(world: SavingsWorld) -> None:
     saving = world.cost.savings(CLAIMS_LINE_ID, "2026-12")
     assert "1 cost of this model line has no price yet" in saving.caveats[0].text
     assert saving.is_at_most
+    training = part(saving, DeductionKind.TRAINING)
+    assert (training.amount, training.detail) == (None, "1 cost has no price yet.")
+    world.pay(CLAIMS_LINE_ID, Activity.TRAINING, world.at(4), "24")
+    training = part(world.cost.savings(CLAIMS_LINE_ID, "2026-12"), DeductionKind.TRAINING)
+    assert training.amount == usd("2") and training.detail.endswith("1 cost has no price yet.")
     world.cost.correct(entry, usd("12"), "The bill came")
     saving = world.cost.savings(CLAIMS_LINE_ID, "2026-12")
     assert saving.caveats == ()
-    assert part(saving, DeductionKind.TRAINING).amount == usd("1")
+    assert part(saving, DeductionKind.TRAINING).amount == usd("3")
+
+
+def test_gpus_whose_price_nobody_knows_are_not_free(world: SavingsWorld) -> None:
+    """Answers, waiting and failed answers. A price for one of the hours gives a number again."""
+    world.fit.freeze(baseline(CLAIMS_LINE_ID, AUTUMN))
+    world.ask(CLAIMS_LINE_ID, world.at(3))
+    world.ask(CLAIMS_LINE_ID, world.at(3), result=Result.INTERRUPTED)
+    world.serve(world.at(3), {CLAIMS_LINE_ID: 1}, busy=1800, path="own_gpu:sample-without-price")
+    saving = world.cost.savings(CLAIMS_LINE_ID, "2026-12")
+    [answers, idle, failed] = [
+        saving.answers_cost,
+        part(saving, DeductionKind.IDLE_GPUS).amount,
+        part(saving, DeductionKind.FAILED_ANSWERS).amount,
+    ]
+    assert (answers, idle, failed) == (None, None, None)
+    assert saving.is_at_most and saving.gross == saving.old_cost
+    assert part(saving, DeductionKind.IDLE_GPUS).detail.endswith("This time has no price yet.")
+    [total] = add_up([saving])
+    assert total.answers_cost is None and total.is_at_most
+    assert dict(total.deductions)[DeductionKind.IDLE_GPUS] is None
+    [day] = world.savings.line_in_month(CLAIMS_LINE_ID, DECEMBER).found.days
+    assert (day.answers, day.idle, day.failed) == (None, None, None)
+
+    world.serve(world.at(4), {CLAIMS_LINE_ID: 1}, busy=1800)
+    saving = world.cost.savings(CLAIMS_LINE_ID, "2026-12")
+    assert saving.answers_cost and part(saving, DeductionKind.IDLE_GPUS).amount == usd("2")
+    assert part(saving, DeductionKind.IDLE_GPUS).detail.endswith(
+        "A part of this time has no price yet."
+    )
+    assert saving.is_at_most
 
 
 def test_answers_without_a_token_count_are_named(world: SavingsWorld) -> None:

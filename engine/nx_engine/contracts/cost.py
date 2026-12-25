@@ -449,7 +449,9 @@ class NetSaving:
     """What a model line saved in one month. All amounts are rounded, and add up exactly::
 
     gross = old_cost - answers_cost
-    net = gross - every deduction with an amount
+    net = gross - every deduction
+
+    An amount that nobody knows is None. It is left out, and ``caveats`` says so.
     """
 
     line_id: str
@@ -464,6 +466,7 @@ class NetSaving:
     requests: int = 0
     old_cost: Money | None = None
     answers_cost: Money | None = None
+    """None beside a net saving: nobody knows yet what the answers cost, so it is "at most"."""
     gross: Money | None = None
     deductions: tuple[Deduction, ...] = ()
     net: Money | None = None

@@ -231,7 +231,8 @@ def _one_line(one: LineInMonth) -> Iterator[str]:
 def statement(saving: NetSaving) -> Iterator[tuple[str, Money | None, str, bool]]:
     """The lines of a statement, in order: name, amount, note, and whether it is a sum."""
     yield "Cost before", saving.old_cost, f"{saving.requests:,} requests", False
-    yield "Cost of the answers", _minus(saving.answers_cost), "", False
+    unknown = "" if saving.answers_cost else "Nobody knows it yet, so it is not in the net saving."
+    yield "Cost of the answers", _minus(saving.answers_cost), unknown, False
     yield "Gross saving", saving.gross, "", True
     for one in saving.deductions:
         yield NAMES[one.kind], _minus(one.amount), one.detail, False

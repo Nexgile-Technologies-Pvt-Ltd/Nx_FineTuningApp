@@ -58,7 +58,9 @@ class CostSaving(ContractModel):
     next_step: str
     requests: int
     old_cost: Money | None = Field(description="What the model before would have cost.")
-    answers_cost: Money | None
+    answers_cost: Money | None = Field(
+        description="Empty beside a net saving when nobody knows it yet. That is not zero."
+    )
     gross: Money | None
     deductions: list[CostDeduction]
     net: Money | None
@@ -71,7 +73,7 @@ class CostSavingSum(ContractModel):
 
     lines: int
     old_cost: Money
-    answers_cost: Money
+    answers_cost: Money | None
     gross: Money
     deductions: list[CostDeduction]
     net: Money
@@ -107,9 +109,9 @@ class CostSavingDay(ContractModel):
     cached_tokens: BigInt | None = Field(description="Empty when the model server does not say.")
     cached_before: BigInt = Field(description="What the model before would have had in its cache.")
     old_cost: Money
-    answers_cost: Money
-    idle_gpus: Money
-    failed_answers: Money
+    answers_cost: Money | None
+    idle_gpus: Money | None
+    failed_answers: Money | None
     lost_cache: Money | None
 
 
@@ -293,10 +295,10 @@ def _sum(total: SavingSum) -> CostSavingSum:
     return CostSavingSum(
         lines=total.lines,
         old_cost=money(total.old_cost),
-        answers_cost=money(total.answers_cost),
+        answers_cost=_optional(total.answers_cost),
         gross=money(total.gross),
         deductions=[
-            CostDeduction(kind=kind, amount=money(amount), detail="")
+            CostDeduction(kind=kind, amount=_optional(amount), detail="")
             for kind, amount in total.deductions
         ],
         net=money(total.net),
@@ -305,8 +307,8 @@ def _sum(total: SavingSum) -> CostSavingSum:
 
 
 def _day(day: DayResult, currency: str) -> CostSavingDay:
-    def amount(picos: int) -> Money:
-        return money(pricing.Money.from_picos(picos, currency))
+    def amount(picos: int | None) -> Money | None:
+        return None if picos is None else money(pricing.Money.from_picos(picos, currency))
 
     return CostSavingDay(
         day=day.day,
@@ -315,11 +317,11 @@ def _day(day: DayResult, currency: str) -> CostSavingDay:
         output_tokens=day.output_tokens,
         cached_tokens=day.cached_tokens,
         cached_before=day.cached_before,
-        old_cost=amount(day.old_cost),
+        old_cost=money(pricing.Money.from_picos(day.old_cost, currency)),
         answers_cost=amount(day.answers),
         idle_gpus=amount(day.idle),
         failed_answers=amount(day.failed),
-        lost_cache=None if day.lost_cache is None else amount(day.lost_cache),
+        lost_cache=amount(day.lost_cache),
     )
 
 

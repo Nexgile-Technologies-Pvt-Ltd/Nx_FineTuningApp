@@ -41,6 +41,8 @@ class GpuUse:
     free_seconds: int = 0
     """Seconds without a price. The ledger counts them as zero."""
     paid: Counter[str] = field(default_factory=Counter)
+    open_entries: int = 0
+    """Costs whose price nobody knows. They are in no sum."""
 
 
 @dataclass(slots=True)
@@ -60,8 +62,13 @@ class DayFacts:
     worked: GpuUse = field(default_factory=GpuUse)
     waited: GpuUse = field(default_factory=GpuUse)
     unmeasured: GpuUse = field(default_factory=GpuUse)
-    open_entries: int = 0
-    """Costs without a price."""
+    open_requests: int = 0
+    """Requests whose price nobody knows."""
+
+    @property
+    def open_entries(self) -> int:
+        gpus = (self.worked, self.waited, self.unmeasured)
+        return self.open_requests + sum(it.open_entries for it in gpus)
 
 
 @dataclass(frozen=True, slots=True)
