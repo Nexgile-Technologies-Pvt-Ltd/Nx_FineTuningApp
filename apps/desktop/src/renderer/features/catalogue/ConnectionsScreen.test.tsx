@@ -37,6 +37,8 @@ const connection = {
   kind: 'compatible',
   base_url: 'https://models.example.com/v1',
   path: 'direct:sample',
+  gpu: null as string | null,
+  gpu_count: 1,
   max_parallel: 4,
   models: [{ model_id: 'sample-open', service_name: 'sample/open' }],
   has_key: true,
@@ -143,6 +145,56 @@ it('changes a server of the user without asking for the key again', async () => 
     internal: true,
     models: [{ model_id: 'sample-open', service_name: 'sample/new' }],
   });
+});
+
+it('asks for the GPU of a server that is paid by the hour', async () => {
+  const sent = playEngine([connection], { 'PUT /llm/connections/c1': [200, connection] });
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Change “Sample connection”' }));
+  const form = within(await screen.findByRole('dialog'));
+  const save = () => fireEvent.click(form.getByRole('button', { name: 'Save connection' }));
+  const type = (label: string, value: string) =>
+    fireEvent.change(form.getByLabelText(label), { target: { value } });
+  const buying = () => form.getByLabelText<HTMLInputElement>(/^Way of buying/).value;
+  expect(buying()).toBe('direct:sample');
+  type('How it is paid', 'hours');
+  expect(buying()).toBe('own_gpu:');
+  type('Number of GPUs', '0');
+  save();
+  await form.findByText('Enter own_gpu: and a name, for example own_gpu:company-server.');
+  form.getByText('Enter the GPU as in the price book.');
+  form.getByText('Enter a whole number from 1 to 64.');
+  expect(sent).toEqual([]);
+  type('Way of buying', 'own_gpu:sample-server');
+  type('GPU', ' sample-gpu ');
+  type('Number of GPUs', '2');
+  save();
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]?.body).toMatchObject({
+    path: 'own_gpu:sample-server',
+    gpu: 'sample-gpu',
+    gpu_count: 2,
+  });
+});
+
+it('sends no GPU for a server on this computer, and knows it again', async () => {
+  const rented = { ...connection, path: 'own_gpu:sample-server', gpu: 'sample-gpu', gpu_count: 2 };
+  const here = { ...connection, id: 'c2', name: 'Here', path: 'own_gpu:local' };
+  const sent = playEngine([rented, here], { 'PUT /llm/connections/c1': [200, here] });
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Change “Here”' }));
+  let form = within(await screen.findByRole('dialog'));
+  expect(form.getByLabelText<HTMLSelectElement>('How it is paid').value).toBe('here');
+  expect(form.queryByLabelText(/^Way of buying/)).toBeNull();
+  fireEvent.click(form.getByRole('button', { name: 'Cancel' }));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Change “Sample connection”' }));
+  form = within(await screen.findByRole('dialog'));
+  expect(form.getByLabelText<HTMLInputElement>('GPU').value).toBe('sample-gpu');
+  fireEvent.change(form.getByLabelText('How it is paid'), { target: { value: 'here' } });
+  fireEvent.click(form.getByRole('button', { name: 'Save connection' }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]?.body).toMatchObject({ path: 'own_gpu:local', gpu: null, gpu_count: null });
 });
 
 it('says what a check found', async () => {

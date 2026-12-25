@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import ipaddress
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
 from nx_engine.contracts import serving
 from nx_engine.contracts.catalogue import (
@@ -29,7 +27,8 @@ from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.contracts.security import EgressPurpose, SecurityError
 from nx_engine.contracts.serving import Endpoint, EndpointState, Engine, ModelRef, Serving
 from nx_engine.core.errors import AppError
-from nx_engine.modules.llm.connections import Connection, Connections
+from nx_engine.modules.llm.connections import Connection, Connections, is_here
+from nx_engine.modules.llm.gpu_time import Gpus
 from nx_engine.modules.llm.sender import Address
 from nx_engine.modules.llm.services import OpenAiService
 
@@ -59,6 +58,9 @@ class Target:
     """The way of buying, for the ledger."""
 
     context_tokens: int | None
+    gpus: Gpus | None = None
+    """What works on the answer, when it is a GPU of the user's own."""
+
     version: str = ""
     """Only for local models, whose exact weights are known."""
 
@@ -92,11 +94,13 @@ class Targets:
         connections: Connections,
         get_serving: Callable[[], Serving],
         get_versions: Callable[[], Registry],
+        this_gpu: Callable[[], str | None],
     ) -> None:
         self._catalogue = catalogue
         self._connections = connections
         self._get_serving = get_serving
         self._get_versions = get_versions
+        self._this_gpu = this_gpu
 
     def plan(
         self,
@@ -172,29 +176,47 @@ class Targets:
             model_name=name,
             path=connection.path,
             context_tokens=plan.model.context_length.value,
+            gpus=self._behind(connection),
         )
+
+    def _behind(self, connection: Connection) -> Gpus | None:
+        if connection.path == THIS_COMPUTER:
+            return self._here()
+        if connection.gpu is None:
+            return None
+        return Gpus(connection.path, connection.gpu, connection.gpu_count)
+
+    def _here(self) -> Gpus | None:
+        name = self._this_gpu()
+        return Gpus(THIS_COMPUTER, name) if name else None
 
     def describe(self, plan: Plan, target: Target | None) -> ModelRoute:
         """Where the plan leads. `target` is the open connection, if it goes to one."""
+        gpus = self._here() if target is None else target.gpus
+        gpu, gpu_count = (gpus.name, gpus.count) if gpus else (None, 1)
         if target is None:
             return ModelRoute(
                 place=Place.THIS_COMPUTER,
                 detail="A model server on this computer answers.",
                 stays_here=True,
                 price_path=THIS_COMPUTER,
+                gpu=gpu,
+                gpu_count=gpu_count,
                 parallel=LOCAL_PARALLEL,
             )
         return ModelRoute(
             place=Place.CONNECTION,
             detail=f"The connection {target.title} answers.",
-            stays_here=_is_here(target.address.base_url),
+            stays_here=is_here(target.address.base_url),
             price_path=target.path,
+            gpu=gpu,
+            gpu_count=gpu_count,
             parallel=target.address.max_parallel,
         )
 
     def _offering(self, model_id: str, local_only: bool) -> tuple[Connection, str] | None:
         offered = self._connections.offering(model_id)
-        if offered and local_only and not _is_here(offered[0].base_url):
+        if offered and local_only and not is_here(offered[0].base_url):
             return None
         return offered
 
@@ -234,7 +256,9 @@ class Targets:
                 f"{name} did not start. {endpoint.reason or 'The model server has stopped.'}",
                 endpoint.next_step or "Look at the list of model servers, then try again.",
             )
-        return _local_target(plan, endpoint)
+        # `serving` writes the time of a server for real users itself, split between its lines.
+        live = endpoint.purpose is serving.Purpose.PRODUCTION
+        return _local_target(plan, endpoint, None if live else self._here())
 
     def _check_version(self, model: ModelEntry, version_id: str) -> None:
         try:
@@ -256,18 +280,7 @@ class Targets:
             return model.revision or model.id
 
 
-def _is_here(url: str) -> bool:
-    """Whether the address leads to a program on this computer."""
-    host = urlsplit(url).hostname or ""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def _local_target(plan: Plan, endpoint: Endpoint) -> Target:
+def _local_target(plan: Plan, endpoint: Endpoint, gpus: Gpus | None) -> Target:
     limits = [n for n in (endpoint.context_tokens, plan.model.context_length.value) if n]
     return Target(
         title="The model server on this computer",
@@ -284,6 +297,7 @@ def _local_target(plan: Plan, endpoint: Endpoint) -> Target:
         model_name=endpoint.model_name,
         path=THIS_COMPUTER,
         context_tokens=min(limits, default=None),
+        gpus=gpus,
         version=plan.identity.partition(":")[2],
         is_local=True,
     )

@@ -32,6 +32,10 @@ class ConnectionRow(Base):
     path: Mapped[str]
     """The way of buying, as in the price book, for example "direct:anthropic"."""
 
+    gpu: Mapped[str | None]
+    """The GPU that is paid by the hour, as in the price book. None for a price for each token."""
+
+    gpu_count: Mapped[int]
     max_parallel: Mapped[int]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]

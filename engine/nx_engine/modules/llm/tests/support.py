@@ -56,12 +56,15 @@ class LocalServing(FakeServing):
 
         self.engine = Engine.LLAMA_CPP
         self.context_tokens: int | None = 4096
+        self.live: set[str] = set()
+        """The endpoints that answer real users."""
 
     def _now(self, endpoint: Endpoint) -> Endpoint:
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
         reason = "Sample: too little memory." if state is EndpointState.FAILED else None
         return replace(
             endpoint,
+            purpose=serving.Purpose.PRODUCTION if endpoint.id in self.live else endpoint.purpose,
             base_url=self.server.url if self.server else endpoint.base_url,
             state=state,
             engine=self.engine,
@@ -89,6 +92,8 @@ class World:
         self.egress = StreamingEgress()
         self.serving = LocalServing()
         self.versions = FakeRegistry(samples=False)
+        self.gpu: str | None = None
+        """What answers on this computer. None means its processor."""
         self.sender = Sender(self.egress, QUICK)
         self.connections = Connections(
             session=db.session,
@@ -110,7 +115,11 @@ class World:
             sender=self.sender,
             connections=self.connections,
             targets=Targets(
-                self.catalogue, self.connections, lambda: self.serving, lambda: self.versions
+                self.catalogue,
+                self.connections,
+                get_serving=lambda: self.serving,
+                get_versions=lambda: self.versions,
+                this_gpu=lambda: self.gpu,
             ),
             answers=self.answers,
             now=self.now,

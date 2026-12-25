@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -13,7 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind
-from nx_engine.contracts.pricing import PurchasePath
+from nx_engine.contracts.cost import THIS_COMPUTER
+from nx_engine.contracts.pricing import PathKind, PurchasePath
 from nx_engine.contracts.security import (
     Audit,
     AuditCategory,
@@ -41,6 +43,7 @@ DEFAULT_PARALLEL = 8
 """Calls at the same time to one service (proposed). The user can change it."""
 
 MOST_PARALLEL = 64
+MOST_GPUS = 64
 SCREEN_PATH = "/catalogue/connections"
 _NOTE = "Model connection"
 
@@ -76,6 +79,10 @@ class Connection:
     kind: ConnectionKind
     base_url: str
     path: str
+    gpu: str | None
+    """The GPU behind it, when it is paid by the hour."""
+
+    gpu_count: int
     max_parallel: int
     models: tuple[OfferedModel, ...]
     created_at: datetime
@@ -94,6 +101,10 @@ class ConnectionDraft:
     kind: ConnectionKind
     base_url: str | None = None
     path: str | None = None
+    gpu: str | None = None
+    """The name in the price book, for a server that is paid by the hour."""
+
+    gpu_count: int = 1
     max_parallel: int = DEFAULT_PARALLEL
     models: tuple[OfferedModel, ...] | None = None
     key: str | None = None
@@ -300,13 +311,16 @@ class Connections:
                 next_step="Enter a smaller number.",
             )
         base_url = _checked_url(draft.base_url or info.base_url or "")
-        path = str(PurchasePath.parse(draft.path or info.path or _path_from(base_url)))
+        path = PurchasePath.parse(draft.path or info.path or _path_from(base_url))
+        gpu = _checked_gpu(draft, path)
         return Connection(
             id=id,
             name=name,
             kind=draft.kind,
             base_url=base_url,
-            path=path,
+            path=str(path),
+            gpu=gpu,
+            gpu_count=draft.gpu_count if gpu else 1,
             max_parallel=draft.max_parallel,
             models=self._checked_models(draft),
             created_at=created_at,
@@ -439,8 +453,48 @@ def _host(connection: Connection) -> tuple[str, int]:
     return (parts.hostname or "").lower(), parts.port or (443 if parts.scheme == "https" else 80)
 
 
+def is_here(url: str) -> bool:
+    """Whether the address leads to a program on this computer."""
+    host = urlsplit(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _checked_gpu(draft: ConnectionDraft, path: PurchasePath) -> str | None:
+    """A GPU has a price for an hour, so somebody has to say which one it is."""
+    gpu = (draft.gpu or "").strip()
+    if path.kind is not PathKind.OWN_GPU:
+        if gpu:
+            raise ConnectionNotValidError(
+                f"The way of buying “{path}” has a price for each token, and no GPU.",
+                next_step="Leave the GPU empty, or enter a way of buying that starts with own_gpu:",
+            )
+        return None
+    if str(path) == THIS_COMPUTER:
+        return None  # the app knows it
+    if not 1 <= len(gpu) <= 100:
+        raise ConnectionNotValidError(
+            "This server is paid by the hour, and the name of its GPU is missing."
+            if not gpu
+            else "The name of the GPU is longer than 100 characters.",
+            next_step="Enter its name as in the price book, for example nvidia-h100.",
+        )
+    if not 1 <= draft.gpu_count <= MOST_GPUS:
+        raise ConnectionNotValidError(
+            f"The number of GPUs has to be between 1 and {MOST_GPUS}.",
+            next_step="Enter how many GPUs the server has.",
+        )
+    return gpu
+
+
 def _path_from(base_url: str) -> str:
-    """A way of buying for a service that is not known: "direct:" and its host name."""
+    """A way of buying for a service that is not known: "direct:" and its host name. That has no
+    price, also for an address on this computer: what answers there can pass the question on to a
+    service that costs money. Somebody has to say that it does not."""
     host = re.sub(r"[^a-z0-9.\-]", "-", (urlsplit(base_url).hostname or "").lower()).strip(".-")
     return f"direct:{host or 'unknown'}"
 
@@ -457,6 +511,8 @@ def _fill(row: ConnectionRow, connection: Connection) -> None:
     row.kind = connection.kind.value
     row.base_url = connection.base_url
     row.path = connection.path
+    row.gpu = connection.gpu
+    row.gpu_count = connection.gpu_count
     row.max_parallel = connection.max_parallel
     row.updated_at = connection.updated_at
     there = {model.model_id: model for model in row.models}
@@ -474,6 +530,8 @@ def _connection(row: ConnectionRow) -> Connection:
         kind=ConnectionKind(row.kind),
         base_url=row.base_url,
         path=row.path,
+        gpu=row.gpu,
+        gpu_count=row.gpu_count,
         max_parallel=row.max_parallel,
         models=tuple(
             OfferedModel(model_id=m.model_id, service_name=m.service_name) for m in row.models

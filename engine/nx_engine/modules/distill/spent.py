@@ -6,7 +6,7 @@ calculated a second time here.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from nx_engine.contracts.cost import (
     THIS_COMPUTER,
@@ -23,6 +23,8 @@ from nx_engine.core.types import BigInt
 
 from .models import RunRow
 from .money import Answer
+
+JUDGES = "The time of its test includes a judge that runs on the same kind of GPU."
 
 
 class DistilAmount(Answer):
@@ -62,9 +64,9 @@ def teacher_cost(row: RunRow) -> DistilTeacherCost:
     ).total
     test = None
     if row.teacher_test_id is not None:
-        # The judges of the test set are in the same job. Only the teacher counts here.
-        rows = cost.totals(GroupBy.MODEL, CostFilter(job_id=row.teacher_test_id)).rows
-        test = next((one for one in rows if one.key == row.teacher_id), None)
+        test = _of_the_teacher(
+            cost.totals(GroupBy.MODEL, CostFilter(job_id=row.teacher_test_id)).rows, row.teacher_id
+        )
     parts = [part for part in (answers, test) if part is not None]
     return DistilTeacherCost(
         answers=_spent(answers),
@@ -72,6 +74,24 @@ def teacher_cost(row: RunRow) -> DistilTeacherCost:
         total=_amounts(_add_up(parts)),
         open_entries=sum(part.open_entries for part in parts),
         hosting=_hosting(row),
+    )
+
+
+def _of_the_teacher(rows: Sequence[TotalRow], teacher_id: str) -> TotalRow | None:
+    """The judges of the test set are in the same job, and do not count here. GPU hours belong to
+    a GPU and not to a model, so they do: a judge on the same GPU is in them."""
+    its = [one for one in rows if one.key == teacher_id or one.gpu_seconds]
+    if not its:
+        return None
+    return TotalRow(
+        key=teacher_id,
+        amounts=tuple(_add_up(its)),
+        entries=sum(one.entries for one in its),
+        open_entries=sum(one.open_entries for one in its),
+        estimated_entries=sum(one.estimated_entries for one in its),
+        input_tokens=sum(one.input_tokens for one in its if one.key == teacher_id),
+        output_tokens=sum(one.output_tokens for one in its if one.key == teacher_id),
+        gpu_seconds=sum(one.gpu_seconds for one in its),
     )
 
 
@@ -112,11 +132,11 @@ def _hosting(row: RunRow) -> str:
     if route.price_path == THIS_COMPUTER:
         return (
             f"{row.teacher_name} runs on this computer. Its GPU hours count here, and they are "
-            "free unless the price book has a price for this GPU."
+            f"free unless the price book has a price for this GPU. {JUDGES}"
         )
     if PurchasePath.parse(route.price_path).kind is PathKind.OWN_GPU:
         return (
             f"{row.teacher_name} runs on a GPU server that is paid by the hour. Only the time in "
-            "which it answered counts here. Hours in which it waited come on top."
+            f"which it answered counts here. Hours in which it waited come on top. {JUDGES}"
         )
     return f"A provider runs {row.teacher_name}. The price of its tokens includes the hosting."

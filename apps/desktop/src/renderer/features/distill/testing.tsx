@@ -121,6 +121,7 @@ export const estimate: Estimate = {
     low_output_tokens: '51200',
     high_output_tokens: '409600',
     cost: cost(520_000, 4_100_000),
+    by_the_hour: false,
   },
   training: {
     rows: 400,

@@ -282,6 +282,11 @@ class ModelRoute:
     price_path: str | None = None
     """The way of buying, for `Pricing.price`. `cost.THIS_COMPUTER` for a model that runs here."""
 
+    gpu: str | None = None
+    """The GPU that answers, for `Pricing.gpu_price`, when the path is one of the user's own GPUs.
+    None when nobody knows it, or when a processor does the work."""
+
+    gpu_count: int = 1
     parallel: int = 1
     """How many questions `generate_many` asks at the same time."""
 

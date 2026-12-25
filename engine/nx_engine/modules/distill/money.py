@@ -35,7 +35,8 @@ class DistilProblem(Answer):
 
 
 class CostRange(Answer):
-    """None means that nobody knows."""
+    """None means that nobody knows it, or that it is paid by the hour and nobody knows how many
+    hours it takes. `basis` says which."""
 
     low_micros: BigInt | None
     high_micros: BigInt | None
@@ -50,6 +51,8 @@ class TeacherPart(Answer):
     low_output_tokens: BigInt
     high_output_tokens: BigInt
     cost: CostRange
+    by_the_hour: bool = False
+    """Its GPU has a price for an hour. The budget then says when it stops."""
 
 
 class TrainingPart(Answer):
@@ -131,6 +134,7 @@ def estimate_of(
             low_output_tokens=costs.low_output_tokens,
             high_output_tokens=costs.high_output_tokens,
             cost=_range(costs.low, costs.high, costs.basis),
+            by_the_hour=costs.hourly is not None,
         ),
         training=_training_part(
             training,
@@ -141,13 +145,11 @@ def estimate_of(
         total=_range(
             total_low,
             total_high,
-            (
-                "Teacher and training together. The test of both models comes on top."
-                if second is None
-                else "Teacher and both trainings together. The tests come on top."
-            )
-            if total_high is not None
-            else "One of the parts has no known price.",
+            _about_the_total(
+                known=total_high is not None,
+                hourly=costs.hourly is not None,
+                two=second is not None,
+            ),
         ),
         budget=BudgetPart(
             amount_micros=budget.micros,
@@ -157,6 +159,16 @@ def estimate_of(
             needed=needed,
         ),
     )
+
+
+def _about_the_total(*, known: bool, hourly: bool, two: bool) -> str:
+    if known and two:
+        return "Teacher and both trainings together. The tests come on top."
+    if known:
+        return "Teacher and training together. The test of both models comes on top."
+    if hourly:
+        return "The teacher is paid by the hour, so the sum is not known before."
+    return "One of the parts has no known price."
 
 
 def _training_part(training: Estimate | None, rows: int, cost: CostRange) -> TrainingPart:
@@ -227,6 +239,8 @@ def budget_problem(
     choice: Distillation, costs: TeacherEstimate, estimate: DistilEstimate, *, accept_part: bool
 ) -> DistilProblem | None:
     budget = choice.budget.money
+    if costs.hourly is not None:
+        return _problem_by_the_hour(budget, costs.hourly, estimate)
     if costs.high is None:
         return DistilProblem(
             code="distill.price_unknown",
@@ -235,12 +249,7 @@ def budget_problem(
             next_step="Enter the price under Costs, in the price book.",
         )
     if costs.high.total_picos and costs.high.currency != budget.currency:
-        return DistilProblem(
-            code="distill.budget_currency",
-            detail=f"The budget is in {budget.currency}, and the price of the teacher is in "
-            f"{costs.high.currency}.",
-            next_step=f"Enter the budget in {costs.high.currency}.",
-        )
+        return _other_currency(budget, costs.high)
     part = estimate.budget
     if part.covers_all or part.covers_prompts is None:
         return None
@@ -275,6 +284,35 @@ def budget_problem(
     )
 
 
+def _other_currency(budget: Money, price: Money) -> DistilProblem:
+    return DistilProblem(
+        code="distill.budget_currency",
+        detail=f"The budget is in {budget.currency}, and the price of the teacher is in "
+        f"{price.currency}.",
+        next_step=f"Enter the budget in {price.currency}.",
+    )
+
+
+def _problem_by_the_hour(
+    budget: Money, hourly: Money, estimate: DistilEstimate
+) -> DistilProblem | None:
+    """Nobody can say whether the budget covers everything. It has to cover something."""
+    if hourly.total_picos and hourly.currency != budget.currency:
+        return _other_currency(budget, hourly)
+    if hourly.total_picos == 0 or left_for_the_teacher(budget, estimate).total_picos:
+        return None
+    return DistilProblem(
+        code="distill.budget_too_small",
+        detail=f"The training can cost all of {budget.show()}, so nothing is left for the teacher.",
+        next_step="Choose a higher budget.",
+    )
+
+
+def left_for_the_teacher(budget: Money, estimate: DistilEstimate) -> Money:
+    """What the teacher can use before the run stops and asks."""
+    return _left_for_the_teacher(budget, _training_high(estimate))
+
+
 def _training_high(estimate: DistilEstimate) -> Money | None:
     """Both trainings."""
     parts = [estimate.training, *([estimate.ordinary] if estimate.ordinary else [])]
@@ -297,4 +335,4 @@ def teacher_limit(choice: Distillation, estimate: DistilEstimate) -> Money | Non
     cost = estimate.teacher.cost
     if cost.high_micros == 0:
         return None
-    return _left_for_the_teacher(choice.budget.money, _training_high(estimate))
+    return left_for_the_teacher(choice.budget.money, estimate)

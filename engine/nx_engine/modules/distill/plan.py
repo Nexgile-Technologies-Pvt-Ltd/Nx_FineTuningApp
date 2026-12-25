@@ -41,6 +41,7 @@ from .money import (
     DistilProblem,
     budget_problem,
     estimate_of,
+    left_for_the_teacher,
     prompts_in_words,
 )
 from .ordinary import Labelled, LabelledData, OrdinaryError
@@ -384,6 +385,12 @@ class Planner:
         warnings += self._overruled(line_id, teacher, student)
         warnings += self._about_the_checks(choice, teacher, experts)
         warnings += _warnings(spec, teacher, student, sizes, training)
+        if costs.hourly is not None and costs.hourly.total_picos and budget is None:
+            most = left_for_the_teacher(choice.budget.money, estimate)
+            warnings.append(
+                f"{teacher.name} is paid by the hour, {costs.hourly.show()} each. Nobody knows yet "
+                f"how many hours it needs. The run stops and asks when it has used {most.show()}."
+            )
         return DistilPlan(
             can_start=not problems,
             problems=problems,

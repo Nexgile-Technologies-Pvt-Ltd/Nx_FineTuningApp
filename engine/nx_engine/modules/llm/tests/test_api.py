@@ -53,6 +53,28 @@ def test_a_connection_from_start_to_end(client: TestClient) -> None:
     assert gone.json()["code"] == "llm.connection_not_found"
 
 
+def test_a_server_by_the_hour_keeps_its_gpu(client: TestClient) -> None:
+    server = {
+        "name": "Sample server",
+        "kind": "compatible",
+        "base_url": "http://127.0.0.1:9/v1",
+        "path": "own_gpu:sample-server",
+        "gpu": "sample-gpu",
+        "gpu_count": 2,
+        "models": [{"model_id": OPEN, "service_name": "sample/open"}],
+    }
+    added = client.post("/api/v1/llm/connections", json=server)
+    assert added.status_code == 201, added.text
+    place = f"/api/v1/llm/connections/{added.json()['id']}"
+    (shown,) = client.get("/api/v1/llm/connections").json()["connections"]
+    assert (shown["path"], shown["gpu"], shown["gpu_count"]) == (server["path"], "sample-gpu", 2)
+    by_token = server | {"path": "direct:sample", "gpu": None, "gpu_count": 1}
+    changed = client.put(place, json=by_token).json()
+    assert (changed["path"], changed["gpu"], changed["gpu_count"]) == ("direct:sample", None, 1)
+    refused = client.put(place, json=server | {"gpu": None})
+    assert refused.json()["code"] == "llm.connection_not_valid"
+
+
 def test_a_wrong_connection_says_what_to_do(client: TestClient) -> None:
     refused = client.post("/api/v1/llm/connections", json=CLAUDE | {"key": None})
     assert refused.status_code == 422

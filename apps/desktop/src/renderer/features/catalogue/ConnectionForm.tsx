@@ -18,6 +18,13 @@ import type { Connection, ConnectionKind, ModelRow, NewConnection } from './word
 type Offered = { row: number; model_id: string; service_name: string };
 
 const MOST_PARALLEL = 64;
+const MOST_GPUS = 64;
+
+/** Ways of buying that start with it have a price for an hour of a GPU, and not for a token. */
+const OWN_GPU = 'own_gpu:';
+const THIS_COMPUTER = 'own_gpu:local';
+
+type Payment = 'tokens' | 'hours' | 'here';
 
 export function ConnectionForm(props: {
   connection: Connection | null;
@@ -32,7 +39,11 @@ export function ConnectionForm(props: {
       kind: connection?.kind ?? ('anthropic' as NewConnection['kind']),
       name: connection?.name ?? '',
       base_url: connection?.base_url ?? '',
-      path: connection?.path ?? '',
+      payment: paymentOf(connection),
+      path: paymentOf(connection) === 'tokens' ? (connection?.path ?? '') : '',
+      server: paymentOf(connection) === 'hours' ? (connection?.path ?? '') : OWN_GPU,
+      gpu: connection?.gpu ?? '',
+      gpu_count: String(connection?.gpu_count ?? 1),
       key: '',
       max_parallel: String(connection?.max_parallel ?? 8),
       offered: firstRows(connection),
@@ -41,9 +52,8 @@ export function ConnectionForm(props: {
       session_only: false,
     },
     validate: (values) => {
-      const parallel = parseNumber(values.max_parallel);
-      const wrong = parallel === null || !Number.isInteger(parallel) || parallel < 1;
       const own = values.kind === 'compatible';
+      const hours = own && values.payment === 'hours';
       const complete = values.offered.every((row) => row.model_id && row.service_name.trim());
       return {
         name: values.name.trim() ? null : 'Enter a name.',
@@ -52,20 +62,29 @@ export function ConnectionForm(props: {
             ? 'Enter the whole address, for example https://models.example.com/v1'
             : null,
         key: own || connection || values.key.trim() ? null : 'Enter the key of the service.',
-        max_parallel:
-          wrong || parallel > MOST_PARALLEL
-            ? `Enter a whole number from 1 to ${MOST_PARALLEL}.`
-            : null,
+        path: own && values.payment === 'tokens' ? wrongPath(values.path.trim()) : null,
+        server: hours ? wrongServer(values.server.trim()) : null,
+        gpu: hours && !values.gpu.trim() ? 'Enter the GPU as in the price book.' : null,
+        gpu_count: hours ? wrongCount(values.gpu_count, MOST_GPUS) : null,
+        max_parallel: wrongCount(values.max_parallel, MOST_PARALLEL),
         offered: own && !complete ? 'Choose the model and enter its name in each row.' : null,
       };
     },
     onSubmit: async (values) => {
       const own = values.kind === 'compatible';
+      const hours = own && values.payment === 'hours';
+      const path = {
+        tokens: values.path.trim() || null,
+        hours: values.server.trim(),
+        here: THIS_COMPUTER,
+      }[values.payment];
       const body: NewConnection = {
         name: values.name.trim(),
         kind: values.kind,
         base_url: own ? values.base_url.trim() : null,
-        path: own ? values.path.trim() || null : null,
+        path: own ? path : null,
+        gpu: hours ? values.gpu.trim() : null,
+        gpu_count: hours ? parseNumber(values.gpu_count) : null,
         max_parallel: parseNumber(values.max_parallel) ?? 8,
         models: own
           ? values.offered.map((row) => ({
@@ -144,13 +163,39 @@ export function ConnectionForm(props: {
         />
       )}
       {own && (
+        <SelectField<Payment>
+          label="How it is paid"
+          hint={PAYMENT_HINTS[values.payment]}
+          options={PAYMENTS}
+          {...form.field('payment')}
+        />
+      )}
+      {own && values.payment === 'tokens' && (
         <TextField
           label="Way of buying"
           optional
-          hint="As in the price book, for example direct:provider-name. Without a price there, the cost of these calls stays unknown, and a budget stops them."
+          hint="As in the price book, for example direct:provider-name."
           dir="ltr"
           {...form.field('path')}
         />
+      )}
+      {own && values.payment === 'hours' && (
+        <>
+          <TextField
+            label="Way of buying"
+            hint={`As in the price book, for example ${OWN_GPU}company-server.`}
+            dir="ltr"
+            {...form.field('server')}
+          />
+          <TextField
+            label="GPU"
+            hint="As in the price book, for example nvidia-h100."
+            dir="ltr"
+            maxLength={100}
+            {...form.field('gpu')}
+          />
+          <NumberField label="Number of GPUs" {...form.field('gpu_count')} />
+        </>
       )}
       <NumberField
         label="Calls at the same time"
@@ -175,6 +220,44 @@ export function ConnectionForm(props: {
       />
     </Form>
   );
+}
+
+const PAYMENTS: { value: Payment; label: string }[] = [
+  { value: 'tokens', label: 'For each token' },
+  { value: 'hours', label: 'For each hour of its GPUs' },
+  { value: 'here', label: 'Not at all, it runs on this computer' },
+];
+
+const PAYMENT_HINTS: Record<Payment, string> = {
+  tokens:
+    'Without a price in the price book, the cost of these calls stays unknown, and a budget stops them.',
+  hours:
+    'The app counts the time in which the server answers. Hours in which it waits come on top. Without a price in the price book, a budget stops these calls.',
+  here: 'Choose it only when no other service answers in the end. The time of your GPU counts, and it is free unless the price book has a price for it.',
+};
+
+function paymentOf(connection: Connection | null): Payment {
+  if (connection?.path === THIS_COMPUTER) return 'here';
+  return connection?.path.startsWith(OWN_GPU) ? 'hours' : 'tokens';
+}
+
+function wrongPath(path: string): string | null {
+  return path.startsWith(OWN_GPU)
+    ? 'This has a price for an hour. Choose “For each hour of its GPUs” above.'
+    : null;
+}
+
+function wrongServer(path: string): string | null {
+  return path.startsWith(OWN_GPU) && path !== OWN_GPU && path !== THIS_COMPUTER
+    ? null
+    : `Enter ${OWN_GPU} and a name, for example ${OWN_GPU}company-server.`;
+}
+
+function wrongCount(text: string, most: number): string | null {
+  const count = parseNumber(text);
+  return count !== null && Number.isInteger(count) && count >= 1 && count <= most
+    ? null
+    : `Enter a whole number from 1 to ${most}.`;
 }
 
 function ModelRows(props: {

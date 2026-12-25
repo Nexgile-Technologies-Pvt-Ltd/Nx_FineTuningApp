@@ -23,7 +23,9 @@ from datetime import datetime
 
 from nx_engine.contracts import security
 from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, ModelKind, Purpose
+from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import (
+    THIS_COMPUTER,
     Activity,
     Cost,
     CostEntry,
@@ -58,7 +60,17 @@ from nx_engine.contracts.llm import (
     Usage,
     check_request,
 )
-from nx_engine.contracts.pricing import Money, Pricing, TokenUsage, token_cost
+from nx_engine.contracts.pricing import (
+    GpuUsage,
+    Money,
+    PathKind,
+    PriceStatus,
+    Pricing,
+    PurchasePath,
+    TokenUsage,
+    gpu_cost,
+    token_cost,
+)
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import Audit, AuditCategory, AuditResult, Egress, Security
 from nx_engine.contracts.serving import Serving
@@ -68,6 +80,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.llm import schemas, tokens
 from nx_engine.modules.llm.answers import Answers, KeptAnswer, key_of
 from nx_engine.modules.llm.connections import Connections
+from nx_engine.modules.llm.gpu_time import WRITE_EVERY_SECONDS, GpuClock, GpuWork, ThisGpu
 from nx_engine.modules.llm.sender import Cancelled, Sender
 from nx_engine.modules.llm.services import OpenAiService, embedding_call, read_embeddings
 from nx_engine.modules.llm.targets import Plan, Target, Targets
@@ -109,10 +122,11 @@ def create() -> Llm:
         egress=parts.egress,
         sender=sender,
     )
+    pricing = registry.get(Pricing)
     return LlmService(
         catalogue=catalogue,
         cost=registry.get(Cost),
-        pricing=registry.get(Pricing),
+        pricing=pricing,
         audit=parts.audit,
         egress=parts.egress,
         sender=sender,
@@ -122,6 +136,7 @@ def create() -> Llm:
             connections,
             get_serving=lambda: registry.get(Serving),
             get_versions=lambda: registry.get(Registry),
+            this_gpu=ThisGpu(lambda: registry.get(Compute), pricing).name,
         ),
         answers=Answers(db.session, db.read_session),
     )
@@ -157,6 +172,11 @@ class _Call:
         if self.context.job_id is not None:
             return CostSource(SourceKind.JOB, self.context.job_id)
         return CostSource(SourceKind.REQUEST, self.id)
+
+    @property
+    def gpu_work(self) -> GpuWork | None:
+        gpus = self.target.gpus
+        return GpuWork(gpus, self.scope, self.source) if gpus else None
 
     @property
     def cost_micros(self) -> int | None:
@@ -207,6 +227,7 @@ class LlmService:
         self._sender = sender
         self._targets = targets
         self._now = now
+        self._gpu_clock = GpuClock(cost.record, now)
         self.connections = connections
         self.answers = answers
         self._refused_settings: dict[tuple[str, str], frozenset[str]] = {}
@@ -554,14 +575,15 @@ class LlmService:
                 question = _with_schema_told(ask, service.enforces(ask.schema or {}, without))
                 request = service.ask(question, without)
                 try:
-                    answer = self._sender.ask(
-                        address,
-                        request,
-                        silent_seconds=silent,
-                        cancel=cancel,
-                        tries=tries,
-                        say=say,
-                    )
+                    with self._gpu_clock.working(call.gpu_work):
+                        answer = self._sender.ask(
+                            address,
+                            request,
+                            silent_seconds=silent,
+                            cancel=cancel,
+                            tries=tries,
+                            say=say,
+                        )
                     return answer, request.not_used
                 except Trouble as trouble:
                     setting = trouble.setting
@@ -588,12 +610,13 @@ class LlmService:
         started_at = self._now()
         used = Answer(output_tokens=0)
         try:
-            body = self._sender.fetch(
-                target.address,
-                embedding_call(target.model_name, texts),
-                silent_seconds=target.silence(120),
-                cancel=cancel,
-            )
+            with self._gpu_clock.working(call.gpu_work):
+                body = self._sender.fetch(
+                    target.address,
+                    embedding_call(target.model_name, texts),
+                    silent_seconds=target.silence(120),
+                    cancel=cancel,
+                )
             used.accepted = True
             vectors, version, used.input_tokens = read_embeddings(body, len(texts))
             return vectors, version
@@ -667,8 +690,9 @@ class LlmService:
     def _hold(self, call: _Call, ask: Ask) -> str:
         """Ask every budget, and hold what this question can cost at most."""
         call.questions += 1
-        amount: Money | None = Money.zero("USD")
-        if not call.target.is_local:
+        if PurchasePath.parse(call.target.path).kind is PathKind.OWN_GPU:
+            amount = self._price_of_time(call.target)
+        else:
             answer = self._pricing.price(call.model_id, call.target.path, self._now())
             most = TokenUsage(
                 input_tokens=tokens.at_most(ask.messages), output_tokens=ask.most_tokens
@@ -685,6 +709,20 @@ class LlmService:
             decision = reservation.decision
             raise BudgetRefusedError(decision.reason, decision.next_step)
         return reservation.id
+
+    def _price_of_time(self, target: Target) -> Money | None:
+        """What one call holds on GPUs that are paid by the hour: its share of the time until the
+        clock writes again. Nobody knows how long the answer takes, so the budget stops the next
+        call, and not this one. None means that the price is missing."""
+        free, here = Money.zero("USD"), target.path == THIS_COMPUTER
+        if target.gpus is None:
+            return free if here else None
+        found = self._pricing.gpu_price(target.gpus.name, target.path, self._now())
+        if found.price is None:
+            return free if here and found.status is PriceStatus.UNKNOWN else None
+        use = GpuUsage(target.gpus.count, round(WRITE_EVERY_SECONDS))
+        whole = gpu_cost(found.price, use).amount
+        return Money.from_picos(whole.total_picos // target.address.max_parallel, whole.currency)
 
     def _settle(
         self, call: _Call, ask: Ask, held: str, started_at: datetime, tries: Sequence[Answer]

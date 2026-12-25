@@ -19,6 +19,7 @@ from nx_engine.core.types import ContractModel, UtcDatetime
 from nx_engine.modules.llm.answers import KEEP_DAYS
 from nx_engine.modules.llm.connections import (
     DEFAULT_PARALLEL,
+    MOST_GPUS,
     MOST_PARALLEL,
     Connection,
     ConnectionDraft,
@@ -57,6 +58,10 @@ class ConnectionOut(ContractModel):
     kind: ConnectionKind
     base_url: str
     path: str
+    gpu: str | None
+    """The GPU that is paid by the hour. None for a price for each token."""
+
+    gpu_count: int
     max_parallel: int
     models: list[OfferedModelModel]
     has_key: bool
@@ -75,6 +80,11 @@ class ConnectionIn(ContractModel):
     kind: ConnectionKind
     base_url: Annotated[str | None, Field(max_length=2000)] = None
     path: Annotated[str | None, Field(max_length=200)] = None
+    gpu: Annotated[str | None, Field(max_length=200)] = None
+    """Its name in the price book, for a server that is paid by the hour."""
+
+    gpu_count: Annotated[int | None, Field(ge=1, le=MOST_GPUS)] = None
+    """One, when nobody says it."""
     max_parallel: Annotated[int, Field(ge=1, le=MOST_PARALLEL)] = DEFAULT_PARALLEL
     models: Annotated[list[OfferedModelModel] | None, Field(max_length=500)] = None
     """Without a list, every model of this provider in the catalogue."""
@@ -95,6 +105,8 @@ class ConnectionIn(ContractModel):
             kind=self.kind,
             base_url=self.base_url,
             path=self.path,
+            gpu=self.gpu,
+            gpu_count=self.gpu_count or 1,
             max_parallel=self.max_parallel,
             models=None if models is None else _offered(models),
             key=self.key.get_secret_value() if self.key else None,
@@ -213,6 +225,8 @@ def _connection(connection: Connection) -> ConnectionOut:
         kind=connection.kind,
         base_url=connection.base_url,
         path=connection.path,
+        gpu=connection.gpu,
+        gpu_count=connection.gpu_count,
         max_parallel=connection.max_parallel,
         models=_models(connection.models),
         has_key=connections.has_key(connection),

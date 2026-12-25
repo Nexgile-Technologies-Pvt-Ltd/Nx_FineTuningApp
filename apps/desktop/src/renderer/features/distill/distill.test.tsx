@@ -213,6 +213,32 @@ it('turns the offers for a budget that is too small into a new plan', async () =
   expect(screen.getByLabelText<HTMLInputElement>('Prompts to use (optional)').value).toBe('97');
 });
 
+it('shows a teacher that is paid by the hour without a made-up sum', async () => {
+  const nobody = { low_micros: null, high_micros: null, currency: null };
+  const hour = 'Sample: 4.00 USD for an hour of sample-gpu.';
+  playEngine({
+    'POST /plan': () => [
+      200,
+      plan({
+        estimate: {
+          ...estimate,
+          teacher: { ...estimate.teacher, by_the_hour: true, cost: { ...nobody, basis: hour } },
+          total: { ...nobody, basis: 'Sample: the sum is not known before.' },
+          budget: { ...estimate.budget, covers_all: null, covers_prompts: null },
+        },
+      }),
+    ],
+  });
+  open(NEW);
+  await showPlan();
+  const table = within(screen.getByRole('grid', { name: 'Estimate' }));
+  expect(table.getByText('by the hour')).toBeTruthy();
+  expect(table.getByText(hour)).toBeTruthy();
+  expect(
+    screen.getByText('the training, and as many hours of the teacher as the rest pays for'),
+  ).toBeTruthy();
+});
+
 it('offers a server or another teacher when the teacher does not fit', async () => {
   const other = { ...model('sample-locked-teacher'), blocked_reason: null };
   const sent = vi.fn((body: unknown): Answer => {

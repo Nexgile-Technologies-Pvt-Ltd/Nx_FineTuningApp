@@ -240,6 +240,8 @@ interface Row {
   what: string;
   time: string;
   cost: Cost;
+  /** Nobody knows how many hours it needs, only what an hour costs. */
+  byTheHour?: boolean;
 }
 
 const columns: ReadonlyArray<Column<Row>> = [
@@ -257,7 +259,13 @@ const columns: ReadonlyArray<Column<Row>> = [
     grow: 3,
   },
   { id: 'time', header: 'Time', cell: (row) => row.time, minWidth: 8 },
-  { id: 'cost', header: 'Cost', cell: (row) => costRange(row.cost), align: 'end', minWidth: 9 },
+  {
+    id: 'cost',
+    header: 'Cost',
+    cell: (row) => (row.byTheHour ? 'by the hour' : costRange(row.cost)),
+    align: 'end',
+    minWidth: 9,
+  },
 ];
 
 /** "400 rows, 9 GB of 22 GB of memory". */
@@ -288,6 +296,7 @@ export function EstimateView({ estimate }: { estimate: Estimate }) {
             what: `${formatNumber(teacher.answers)} answers to ${promptsInWords(teacher.prompts)}, ${formatNumber(big(teacher.input_tokens))} tokens to read and up to ${formatNumber(big(teacher.high_output_tokens))} to write`,
             time: 'not known yet',
             cost: teacher.cost,
+            byTheHour: teacher.by_the_hour,
           },
           {
             id: 'training',
@@ -324,17 +333,22 @@ export function EstimateView({ estimate }: { estimate: Estimate }) {
           },
           {
             label: 'It covers',
-            value:
-              budget.covers_all === null
-                ? 'not known, because a price is missing'
-                : budget.covers_all
-                  ? 'everything, even when all answers are as long as you allow'
-                  : `${promptsInWords(budget.covers_prompts ?? 0)} and ${ordinary ? 'both trainings' : 'the training'}, when all answers are as long as you allow`,
+            value: whatItCovers(estimate),
           },
         ]}
       />
     </>
   );
+}
+
+function whatItCovers({ teacher, ordinary, budget }: Estimate): string {
+  const trainings = ordinary ? 'both trainings' : 'the training';
+  if (teacher.by_the_hour)
+    return `${trainings}, and as many hours of the teacher as the rest pays for`;
+  if (budget.covers_all === null) return 'not known, because a price is missing';
+  return budget.covers_all
+    ? 'everything, even when all answers are as long as you allow'
+    : `${promptsInWords(budget.covers_prompts ?? 0)} and ${trainings}, when all answers are as long as you allow`;
 }
 
 function OverrideForm(props: { onSaved: (reason: string) => void; onCancel: () => void }) {

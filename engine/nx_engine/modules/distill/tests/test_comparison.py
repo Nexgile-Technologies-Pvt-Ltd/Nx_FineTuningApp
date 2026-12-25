@@ -31,6 +31,7 @@ from nx_engine.contracts.training import RunState as TrainingState
 from nx_engine.core import events
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import OPEN_TEACHER_ID
+from nx_engine.fakes.pricing import SAMPLE_GPU, SAMPLE_OWN_GPU
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.modules.distill.service import service
 
@@ -400,3 +401,26 @@ def test_the_cost_of_the_teacher_is_what_the_ledger_says(bench: Bench, choices: 
     assert [int(one["micros"]) for one in cost["test"]["amounts"]] == [600_000]
     assert int(cost["total"][0]["micros"]) == int(answers["amounts"][0]["micros"]) + 600_000
     assert "A provider runs" in cost["hosting"]
+
+
+def test_the_test_of_a_teacher_by_the_hour_counts_its_hours(bench: Bench, choices: Make) -> None:
+    run = until_trained(bench, choices(20))
+    test_id = bench.row(run["id"]).teacher_test_id
+    assert test_id is not None
+    bench.cost.record(
+        CostEntry(
+            key="sample-hours",
+            occurred_at=utc_now(),
+            scope=CostScope(
+                activity=Activity.EVALUATION, project_id=CLAIMS_PROJECT_ID, job_id=test_id
+            ),
+            source=CostSource(SourceKind.JOB, test_id),
+            item=SAMPLE_GPU,  # 4.00 an hour
+            path=SAMPLE_OWN_GPU,
+            usage=GpuUsage(1, 900),
+        )
+    )
+    cost = report_of(bench, run)["teacher_cost"]
+    assert int(cost["test"]["gpu_seconds"]) == 900
+    assert [int(one["micros"]) for one in cost["test"]["amounts"]] == [1_000_000]
+    assert "includes a judge that runs on the same kind of GPU" in cost["hosting"]

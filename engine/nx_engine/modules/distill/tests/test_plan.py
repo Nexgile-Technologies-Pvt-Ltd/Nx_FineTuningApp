@@ -8,8 +8,9 @@ from typing import Any
 import pytest
 
 from nx_engine.contracts.compute import FitResult
+from nx_engine.contracts.cost import THIS_COMPUTER, BudgetScope
 from nx_engine.contracts.llm import ModelRoute, Place
-from nx_engine.contracts.pricing import Pricing
+from nx_engine.contracts.pricing import Money, Pricing, PurchasePath
 from nx_engine.core import registry
 from nx_engine.fakes.catalogue import (
     CONDITIONAL_ID,
@@ -22,7 +23,7 @@ from nx_engine.fakes.catalogue import (
 )
 from nx_engine.fakes.compute import FakeCompute, laptop
 from nx_engine.fakes.fit import BLOCKED_LINE_ID
-from nx_engine.fakes.pricing import FakePricing
+from nx_engine.fakes.pricing import SAMPLE_GPU, SAMPLE_GPU_PRICES, SAMPLE_OWN_GPU, FakePricing
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
 from .conftest import Bench, Make, codes
@@ -239,6 +240,75 @@ def test_a_budget_in_another_currency_is_not_compared(bench: Bench, choices: Mak
     bench.catalogue.approve(HOSTED_ID)
     registry.current().provide(Pricing, FakePricing(token_prices=[made_up_price(currency="EUR")]))
     assert codes(bench.plan(hosted(choices()))) == ["distill.budget_currency"]
+
+
+# --- a teacher that is paid by the hour ----------------------------------------
+
+
+def by_the_hour(bench: Bench, *, path: str = SAMPLE_OWN_GPU, count: int = 1) -> None:
+    """The made-up price of this GPU is 4.00 for an hour."""
+    bench.llm.routes[OPEN_TEACHER_ID] = ModelRoute(
+        place=Place.CONNECTION,
+        detail="The connection “Sample server” answers.",
+        price_path=path,
+        gpu=SAMPLE_GPU,
+        gpu_count=count,
+        parallel=4,
+    )
+
+
+def test_a_teacher_by_the_hour_can_start_and_the_budget_stops_it(
+    bench: Bench, choices: Make
+) -> None:
+    by_the_hour(bench, count=2)
+    plan = bench.plan(choices(budget={"amount": "25.00", "currency": "USD"}))
+    assert plan["can_start"], plan["problems"]
+    teacher = plan["estimate"]["teacher"]
+    assert teacher["by_the_hour"]
+    assert teacher["cost"]["high_micros"] is None, "nobody knows how many hours it needs"
+    assert "8.00 USD for an hour of 2 × sample-gpu" in teacher["cost"]["basis"]
+    assert plan["estimate"]["total"]["high_micros"] is None
+    assert "paid by the hour" in plan["estimate"]["total"]["basis"]
+    # The training needs up to 2.00, so 23.00 of the 25.00 is left.
+    assert any("asks when it has used 23.00 USD" in warning for warning in plan["warnings"])
+
+
+def test_the_ledger_gets_the_limit_of_a_teacher_by_the_hour(bench: Bench, choices: Make) -> None:
+    by_the_hour(bench)
+    run = bench.start(choices(budget={"amount": "25.00", "currency": "USD"}))
+    ((limit, _),) = bench.cost.budgets(BudgetScope.JOB, run["id"])
+    assert limit.limit == Money.from_decimal("23", "USD")
+
+
+def test_a_budget_that_the_training_uses_up_leaves_nothing_for_the_hours(
+    bench: Bench, choices: Make
+) -> None:
+    by_the_hour(bench)
+    plan = bench.plan(choices(budget={"amount": "2.00", "currency": "USD"}))
+    assert codes(plan) == ["distill.budget_too_small"]
+    assert "nothing is left for the teacher" in plan["problems"][0]["detail"]
+
+
+def test_a_budget_in_another_currency_cannot_count_hours(bench: Bench, choices: Make) -> None:
+    by_the_hour(bench)
+    plan = bench.plan(choices(budget={"amount": "25.00", "currency": "EUR"}))
+    assert codes(plan) == ["distill.budget_currency"]
+
+
+def test_a_rented_gpu_without_a_price_stops_the_start(bench: Bench, choices: Make) -> None:
+    by_the_hour(bench, path="own_gpu:another-place")
+    assert codes(bench.plan(choices())) == ["distill.price_unknown"]
+
+
+def test_this_computer_is_free_until_its_gpu_has_a_price(bench: Bench, choices: Make) -> None:
+    by_the_hour(bench, path=THIS_COMPUTER)
+    teacher = bench.plan(choices())["estimate"]["teacher"]
+    assert not teacher["by_the_hour"]
+    assert dollars(teacher["cost"]) == (0, 0)
+    (price,) = SAMPLE_GPU_PRICES
+    here = dataclasses.replace(price, path=PurchasePath.parse(THIS_COMPUTER))
+    registry.current().provide(Pricing, FakePricing(gpu_prices=[here]))
+    assert bench.plan(choices())["estimate"]["teacher"]["by_the_hour"]
 
 
 # --- what else stands in the way ---------------------------------------------
