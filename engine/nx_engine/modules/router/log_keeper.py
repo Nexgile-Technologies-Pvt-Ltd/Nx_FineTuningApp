@@ -20,11 +20,14 @@ from nx_engine.modules.router.models import (
     DecisionRow,
     GatewayRow,
     LogHourRow,
+    LogSumRow,
     ShadowAnswerRow,
 )
 from nx_engine.modules.router.parts import Parts
 
 _BEGINNING = datetime(1970, 1, 1, tzinfo=UTC)
+
+type _Table = type[DecisionRow | LogHourRow | LogSumRow | ShadowAnswerRow]
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +51,7 @@ class _Month:
         month, _, project_id = item.id.partition("/")
         return cls(project_id, datetime.strptime(month, "%Y-%m").replace(tzinfo=UTC))
 
-    def has(self, table: type[DecisionRow | LogHourRow | ShadowAnswerRow]) -> ColumnElement[bool]:
+    def has(self, table: _Table) -> ColumnElement[bool]:
         in_it = (table.at >= self.start) & (table.at < self.end)
         return (table.project_id == self.project_id) & in_it
 
@@ -84,7 +87,8 @@ class LogKeeper:
         with self._parts.session() as session:
             booked = month.has(ShadowAnswerRow) & ShadowAnswerRow.is_booked
             session.execute(delete(ShadowAnswerRow).where(booked))
-            session.execute(delete(LogHourRow).where(month.has(LogHourRow)))
+            for table in (LogHourRow, LogSumRow):
+                session.execute(delete(table).where(month.has(table)))
             forget_explanations(session)
             self._parts.security.audit.record(
                 "router.log_deleted",
@@ -112,7 +116,9 @@ class LogKeeper:
         with self._parts.read_session() as session:
             found = {
                 "requests in the decision log": _count(session, month.has(DecisionRow)),
-                "hours with sums of requests": _count(session, month.has(LogHourRow), LogHourRow),
+                "hours with sums of requests": sum(
+                    _count(session, month.has(table), table) for table in (LogHourRow, LogSumRow)
+                ),
                 "answers in shadow, without a text": _count(
                     session, month.has(ShadowAnswerRow), ShadowAnswerRow
                 ),
@@ -145,6 +151,6 @@ def _has_ledger(session: Session) -> ColumnElement[bool]:
 def _count(
     session: Session,
     which: ColumnElement[bool],
-    table: type[DecisionRow | LogHourRow | ShadowAnswerRow] = DecisionRow,
+    table: _Table = DecisionRow,
 ) -> int:
     return session.scalar(select(func.count()).select_from(table).where(which)) or 0
