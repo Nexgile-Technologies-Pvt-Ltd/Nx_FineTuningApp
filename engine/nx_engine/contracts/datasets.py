@@ -1,0 +1,402 @@
+"""What the `datasets` module offers the other modules.
+
+A dataset has versions. A version starts as a draft and can then be frozen. A frozen
+version never changes, so a model can always be traced back to the exact rows it learned
+from. Every row carries its own trail: row, chunk, document, folder.
+
+Other modules import only this file, never `nx_engine.modules.datasets`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import BinaryIO, Protocol, runtime_checkable
+
+
+class VersionState(StrEnum):
+    DRAFT = "draft"
+    FROZEN = "frozen"
+
+
+class RowKind(StrEnum):
+    """`chat` rows train with SFT. `preference` rows train with DPO."""
+
+    CHAT = "chat"
+    PREFERENCE = "preference"
+
+
+class Split(StrEnum):
+    TRAIN = "train"
+    VALIDATION = "validation"
+    TEST = "test"
+
+
+class RowOrigin(StrEnum):
+    TEACHER = "teacher"
+    PERSON = "person"
+    IMPORT = "import"
+
+
+class RowPurpose(StrEnum):
+    ANSWER = "answer"
+    NOT_IN_DOCUMENTS = "not_in_documents"
+    REFUSAL = "refusal"
+
+
+class CheckResult(StrEnum):
+    """Whether the cited passages support the answer. It never says the answer is true."""
+
+    NOT_CHECKED = "not_checked"
+    PASSED = "passed"
+    FAILED = "failed"
+    REVIEW = "review"
+    UNSURE = "unsure"
+
+
+class ReviewState(StrEnum):
+    UNREVIEWED = "unreviewed"
+    ACCEPTED = "accepted"
+    EDITED = "edited"
+    REJECTED = "rejected"
+
+
+class ExportFormat(StrEnum):
+    """`rows` is our own JSONL format and the only one that keeps every field."""
+
+    ROWS = "rows"
+    PARQUET = "parquet"
+    CHAT = "chat"
+    ALPACA = "alpaca"
+    SHAREGPT = "sharegpt"
+    PREFERENCE = "preference"
+    CSV = "csv"
+
+
+class OverlapCause(StrEnum):
+    SAME_TEXT = "same_text"
+    NEAR_COPY = "near_copy"
+    SAME_PASSAGE = "same_passage"
+
+
+class DatasetsError(Exception):
+    """An error with a stable code, a plain sentence and a next step."""
+
+    code = "datasets.error"
+
+    def __init__(self, detail: str, *, next_step: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.next_step = next_step
+
+
+class VersionNotFoundError(DatasetsError):
+    code = "datasets.version_not_found"
+
+
+class VersionFrozenError(DatasetsError):
+    """Someone tried to change a frozen version."""
+
+    code = "datasets.version_frozen"
+
+
+class VersionInUseError(DatasetsError):
+    """A model was trained on this version, so it cannot be deleted."""
+
+    code = "datasets.version_in_use"
+
+
+class VersionNotReadyError(DatasetsError):
+    """The draft cannot be frozen yet, for example because of an overlap."""
+
+    code = "datasets.version_not_ready"
+
+
+class FormatNotPossibleError(DatasetsError):
+    """The chosen format cannot hold these rows."""
+
+    code = "datasets.format_not_possible"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolCall:
+    id: str
+    name: str
+    # The JSON text exactly as the model or the file wrote it. It may be invalid JSON.
+    arguments: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Message:
+    """One turn. `role` is system, developer, user, assistant or tool."""
+
+    role: str
+    content: str | None
+    name: str | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
+    tool_call_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Citation:
+    """The passage a row was made from.
+
+    The names, the version and the digests are copied here when the row is made. The
+    trail therefore still reads correctly after the source document is deleted.
+    """
+
+    chunk_id: str
+    chunk_digest: str
+    document_id: str
+    document_name: str
+    document_version: str
+    document_digest: str
+    folder: str
+    page: int | None = None
+    heading: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TeacherRecord:
+    """Which model wrote the row, and under which terms (DAT-11)."""
+
+    model_id: str
+    provider: str
+    terms_version: str
+    prompt_version: str
+    approver: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DatasetRow:
+    """One training example.
+
+    A `chat` row holds the whole conversation in `messages`, including the answer.
+    A `preference` row holds the prompt in `messages`, and the better and the worse
+    answer in `chosen` and `rejected`.
+    """
+
+    row_id: str
+    position: int
+    kind: RowKind
+    messages: tuple[Message, ...]
+    content_digest: str
+    chosen: tuple[Message, ...] = ()
+    rejected: tuple[Message, ...] = ()
+    # Tool definitions as JSON text, when the example uses tools.
+    tools: str | None = None
+    category: str | None = None
+    split: Split = Split.TRAIN
+    origin: RowOrigin = RowOrigin.TEACHER
+    purpose: RowPurpose = RowPurpose.ANSWER
+    # True for made-up rows that fill a thin category. It is never set back to False.
+    synthetic: bool = False
+    citations: tuple[Citation, ...] = ()
+    teacher: TeacherRecord | None = None
+    # Set when a person typed or edited the row.
+    written_by: str | None = None
+    written_at: datetime | None = None
+    check: CheckResult = CheckResult.NOT_CHECKED
+    review: ReviewState = ReviewState.UNREVIEWED
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NewRow:
+    """A row that another module, such as `distill`, adds to a draft."""
+
+    kind: RowKind
+    messages: tuple[Message, ...]
+    origin: RowOrigin
+    chosen: tuple[Message, ...] = ()
+    rejected: tuple[Message, ...] = ()
+    tools: str | None = None
+    category: str | None = None
+    split: Split = Split.TRAIN
+    purpose: RowPurpose = RowPurpose.ANSWER
+    synthetic: bool = False
+    citations: tuple[Citation, ...] = ()
+    teacher: TeacherRecord | None = None
+    written_by: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DatasetVersion:
+    id: str
+    dataset_id: str
+    dataset_name: str
+    number: int
+    state: VersionState
+    project_id: str
+    line_id: str | None
+    created_at: datetime
+    row_count: int
+    # SHA-256 over all rows in order. None while the version is a draft.
+    digest: str | None = None
+    frozen_at: datetime | None = None
+    frozen_by: str | None = None
+    parent_version_id: str | None = None
+    kinds: tuple[RowKind, ...] = ()
+    rows_by_split: Mapping[Split, int] = field(default_factory=dict)
+    rows_by_category: Mapping[str, int] = field(default_factory=dict)
+    synthetic_count: int = 0
+    teachers: tuple[TeacherRecord, ...] = ()
+    # Reasons a user gave for keeping an overlap with the test data. The evidence pack
+    # has to show them.
+    accepted_overlaps: tuple[str, ...] = ()
+    # True for made-up data from the fake. Screens show a "sample data" banner.
+    sample_data: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExportFile:
+    """One file for one split. Read it with `open_export(digest)`."""
+
+    split: Split
+    name: str
+    media_type: str
+    digest: str
+    size: int
+    row_count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DatasetExport:
+    version_id: str
+    format: ExportFormat
+    files: tuple[ExportFile, ...]
+    # Version, digest, source and licence notes. The same text is written next to the
+    # files when a user saves the export.
+    description: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Audience:
+    """Who may see every document behind a dataset (DAT-12).
+
+    `known` is False when at least one document has no recorded permissions. Such a
+    document counts as restricted, so nobody besides the workspace's owner is included.
+    """
+
+    version_id: str
+    known: bool
+    everyone: bool
+    groups: tuple[str, ...]
+    people: tuple[str, ...]
+    # Names of the documents that narrow the audience the most.
+    limited_by: tuple[str, ...]
+    computed_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DocumentUse:
+    """One version that holds rows made from a document."""
+
+    version_id: str
+    dataset_name: str
+    number: int
+    row_count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TestCase:
+    """A test case to compare with the training data."""
+
+    # Stops pytest from collecting this class because of its name.
+    __test__ = False
+
+    case_id: str
+    question: str
+    answer: str | None = None
+    chunk_digests: tuple[str, ...] = ()
+    document_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Overlap:
+    case_id: str
+    row_id: str
+    version_id: str
+    cause: OverlapCause
+    # Between 0 and 1. It is 1 for the same text and for the same passage.
+    similarity: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OverlapReport:
+    overlaps: tuple[Overlap, ...]
+    cases_checked: int
+    rows_checked: int
+    checked_at: datetime
+
+
+@runtime_checkable
+class Datasets(Protocol):
+    """The calls of the module. Training may use only a version whose state is frozen."""
+
+    def get_version(self, version_id: str) -> DatasetVersion:
+        """Return one version, or raise `VersionNotFoundError`."""
+        ...
+
+    def list_versions(
+        self, *, project_id: str | None = None, line_id: str | None = None
+    ) -> tuple[DatasetVersion, ...]:
+        """Return the versions of a project or a model line, newest first."""
+        ...
+
+    def iter_rows(self, version_id: str, *, split: Split | None = None) -> Iterator[DatasetRow]:
+        """Yield the rows in their fixed order, without loading all of them."""
+        ...
+
+    def export(
+        self, version_id: str, format: ExportFormat, *, splits: Iterable[Split] | None = None
+    ) -> DatasetExport:
+        """Write one file for each split that has rows, and return their digests."""
+        ...
+
+    def open_export(self, digest: str) -> BinaryIO:
+        """Open an exported file for reading."""
+        ...
+
+    def audience(self, version_id: str) -> Audience:
+        """Return who may see every document behind the version."""
+        ...
+
+    def create_draft(
+        self,
+        *,
+        name: str,
+        project_id: str,
+        line_id: str | None = None,
+        parent_version_id: str | None = None,
+    ) -> DatasetVersion:
+        """Start a draft. With a parent, the draft begins with the parent's rows."""
+        ...
+
+    def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
+        """Add rows to a draft and return how many. Raises `VersionFrozenError`."""
+        ...
+
+    def freeze(self, version_id: str) -> DatasetVersion:
+        """Freeze a draft. Raises `VersionNotReadyError` with the reason when it is not allowed.
+
+        When a frozen version with the same content exists already, that one is returned.
+        """
+        ...
+
+    def delete_version(self, version_id: str) -> None:
+        """Delete a version. Raises `VersionInUseError` and names what uses it."""
+        ...
+
+    def record_use(self, version_id: str, *, user_kind: str, user_id: str, user_name: str) -> None:
+        """Say that a run or a model uses this version, so that it cannot be deleted."""
+        ...
+
+    def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:
+        """Return every version with rows made from this document (REG-3)."""
+        ...
+
+    def check_overlap(self, line_id: str, cases: Iterable[TestCase]) -> OverlapReport:
+        """Compare test cases with all training rows of a model line (DAT-9)."""
+        ...

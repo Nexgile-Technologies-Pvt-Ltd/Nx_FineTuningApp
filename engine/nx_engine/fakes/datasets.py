@@ -1,0 +1,437 @@
+"""A stand-in for the `datasets` module, with made-up data.
+
+Every document, name and answer here is invented. Use it to build and test your module
+before the real one is there:
+
+    from nx_engine.fakes.datasets import CHAT_VERSION_ID, FakeDatasets
+
+    datasets = FakeDatasets()
+    version = datasets.get_version(CHAT_VERSION_ID)
+
+It starts with three versions: a frozen one with 120 chat rows, a frozen one with 24
+preference rows, and a draft with 5 chat rows.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import itertools
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import BinaryIO
+
+from nx_engine.contracts.datasets import (
+    Audience,
+    Citation,
+    DatasetExport,
+    DatasetRow,
+    DatasetVersion,
+    DocumentUse,
+    ExportFile,
+    ExportFormat,
+    Message,
+    NewRow,
+    Overlap,
+    OverlapCause,
+    OverlapReport,
+    RowKind,
+    RowOrigin,
+    Split,
+    TeacherRecord,
+    TestCase,
+    VersionFrozenError,
+    VersionInUseError,
+    VersionNotFoundError,
+    VersionNotReadyError,
+    VersionState,
+)
+from nx_engine.modules.datasets.digest import content_digest, version_digest
+from nx_engine.modules.datasets.export import jsonl_lines
+
+IS_FAKE = True
+
+CHAT_VERSION_ID = "01900000-0000-7000-8000-000000000101"
+PREFERENCE_VERSION_ID = "01900000-0000-7000-8000-000000000102"
+DRAFT_VERSION_ID = "01900000-0000-7000-8000-000000000103"
+
+# The project and the model line of the same names in `nx_engine.fakes.projects`.
+SAMPLE_PROJECT_ID = "01900000-0000-7000-8000-000000000001"
+SAMPLE_LINE_ID = "01900000-0000-7000-8000-000000000011"
+
+SAMPLE_TEACHER = TeacherRecord(
+    model_id="sample/teacher-model",
+    provider="Sample Provider",
+    terms_version="sample-terms-1",
+    prompt_version="qa-1",
+    approver="Sample Owner",
+)
+
+_START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+_TOPICS = ("Water damage", "Broken glass", "Lost luggage", "Storm damage", "Theft", "Fire")
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _citation(document: int, passage: int) -> Citation:
+    return Citation(
+        chunk_id=f"01900000-0000-7000-8002-{document:06d}{passage:06d}",
+        chunk_digest=_sha(f"sample passage {document}.{passage}"),
+        document_id=f"01900000-0000-7000-8001-{document:012d}",
+        document_name=f"Sample guide {document}.pdf",
+        document_version="1",
+        document_digest=_sha(f"sample document {document}"),
+        folder="/Sample/Claims",
+        page=passage,
+        heading=_TOPICS[document % len(_TOPICS)],
+    )
+
+
+def _split(document: int) -> Split:
+    """Whole documents go to one side: 10 for training, 1 to validate, 1 to test."""
+    if document == 11:
+        return Split.VALIDATION
+    if document == 12:
+        return Split.TEST
+    return Split.TRAIN
+
+
+def _question(document: int, passage: int) -> Message:
+    topic = _TOPICS[document % len(_TOPICS)].lower()
+    return Message(
+        role="user", content=f"Sample question {passage} about {topic} in guide {document}?"
+    )
+
+
+def _answer(document: int, passage: int) -> Message:
+    return Message(
+        role="assistant",
+        content=f"Sample answer: guide {document} allows {passage * 10} days for this step.",
+    )
+
+
+def _chat_rows(documents: int, passages: int) -> list[NewRow]:
+    return [
+        NewRow(
+            kind=RowKind.CHAT,
+            messages=(_question(d, p), _answer(d, p)),
+            origin=RowOrigin.TEACHER,
+            category=_TOPICS[d % len(_TOPICS)],
+            split=_split(d),
+            citations=(_citation(d, p),),
+            teacher=SAMPLE_TEACHER,
+        )
+        for d in range(1, documents + 1)
+        for p in range(1, passages + 1)
+    ]
+
+
+def _preference_rows() -> list[NewRow]:
+    return [
+        NewRow(
+            kind=RowKind.PREFERENCE,
+            messages=(_question(d, p),),
+            chosen=(_answer(d, p),),
+            rejected=(
+                Message(
+                    role="assistant",
+                    content=f"Sample answer: guide {d} allows {p * 10 + 5} days for this step.",
+                ),
+            ),
+            origin=RowOrigin.TEACHER,
+            category=_TOPICS[d % len(_TOPICS)],
+            split=_split(d),
+            citations=(_citation(d, p),),
+            teacher=SAMPLE_TEACHER,
+        )
+        for d in range(1, 13)
+        for p in (1, 2)
+    ]
+
+
+class FakeDatasets:
+    """Keeps everything in memory. Nothing is saved."""
+
+    is_fake = True
+
+    def __init__(self) -> None:
+        self._numbers = itertools.count(1)
+        self.versions: dict[str, DatasetVersion] = {}
+        self.rows: dict[str, list[DatasetRow]] = {}
+        self.uses: dict[str, list[tuple[str, str, str]]] = {}
+        self.files: dict[str, bytes] = {}
+        for version_id, name, rows in (
+            (CHAT_VERSION_ID, "Sample: Claims questions", _chat_rows(12, 10)),
+            (PREFERENCE_VERSION_ID, "Sample: Claims preferences", _preference_rows()),
+            (DRAFT_VERSION_ID, "Sample: Claims draft", _chat_rows(1, 5)),
+        ):
+            self._add_version(version_id, name, SAMPLE_PROJECT_ID, SAMPLE_LINE_ID, None, _START)
+            self.add_rows(version_id, rows)
+        for version_id in (CHAT_VERSION_ID, PREFERENCE_VERSION_ID):
+            self.freeze(version_id)
+
+    def _new_id(self) -> str:
+        return f"01900000-0000-7000-9001-{next(self._numbers):012d}"
+
+    def _add_version(
+        self,
+        version_id: str,
+        name: str,
+        project_id: str,
+        line_id: str | None,
+        parent: DatasetVersion | None,
+        at: datetime,
+    ) -> DatasetVersion:
+        version = DatasetVersion(
+            id=version_id,
+            dataset_id=self._new_id() if parent is None else parent.dataset_id,
+            dataset_name=name,
+            number=1 if parent is None else parent.number + 1,
+            state=VersionState.DRAFT,
+            project_id=project_id,
+            line_id=line_id,
+            created_at=at,
+            row_count=0,
+            parent_version_id=None if parent is None else parent.id,
+            sample_data=True,
+        )
+        self.versions[version_id] = version
+        self.rows[version_id] = [] if parent is None else list(self.rows[parent.id])
+        return self._recount(version_id)
+
+    def _recount(self, version_id: str) -> DatasetVersion:
+        rows = self.rows[version_id]
+        version = replace(
+            self.versions[version_id],
+            row_count=len(rows),
+            kinds=tuple(sorted({r.kind for r in rows})),
+            rows_by_split=dict(Counter(r.split for r in rows)),
+            rows_by_category=dict(Counter(r.category for r in rows if r.category is not None)),
+            synthetic_count=sum(r.synthetic for r in rows),
+            teachers=tuple(dict.fromkeys(r.teacher for r in rows if r.teacher is not None)),
+        )
+        self.versions[version_id] = version
+        return version
+
+    def _draft(self, version_id: str) -> DatasetVersion:
+        version = self.get_version(version_id)
+        if version.state is VersionState.FROZEN:
+            raise VersionFrozenError(
+                f"Version {version.number} of “{version.dataset_name}” is frozen, so it "
+                "cannot be changed.",
+                next_step="Start a new draft from this version and change that.",
+            )
+        return version
+
+    def get_version(self, version_id: str) -> DatasetVersion:
+        try:
+            return self.versions[version_id]
+        except KeyError:
+            raise VersionNotFoundError(
+                f"There is no dataset version with the ID {version_id}.",
+                next_step="Go back to the list of datasets and choose one that is there.",
+            ) from None
+
+    def list_versions(
+        self, *, project_id: str | None = None, line_id: str | None = None
+    ) -> tuple[DatasetVersion, ...]:
+        found = [
+            v
+            for v in self.versions.values()
+            if (project_id is None or v.project_id == project_id)
+            and (line_id is None or v.line_id == line_id)
+        ]
+        return tuple(sorted(found, key=lambda v: (v.created_at, v.id), reverse=True))
+
+    def iter_rows(self, version_id: str, *, split: Split | None = None) -> Iterator[DatasetRow]:
+        self.get_version(version_id)
+        return iter([r for r in self.rows[version_id] if split is None or r.split is split])
+
+    def export(
+        self, version_id: str, format: ExportFormat, *, splits: Iterable[Split] | None = None
+    ) -> DatasetExport:
+        version = self.get_version(version_id)
+        files = []
+        for split in Split if splits is None else splits:
+            rows = list(self.iter_rows(version_id, split=split))
+            if not rows:
+                continue
+            data = b"".join(jsonl_lines(rows, format))
+            digest = hashlib.sha256(data).hexdigest()
+            self.files[digest] = data
+            files.append(
+                ExportFile(
+                    split=split,
+                    name=f"{split.value}.jsonl",
+                    media_type="application/x-ndjson",
+                    digest=digest,
+                    size=len(data),
+                    row_count=len(rows),
+                )
+            )
+        return DatasetExport(
+            version_id=version_id,
+            format=format,
+            files=tuple(files),
+            description={
+                "dataset": version.dataset_name,
+                "version": version.number,
+                "state": version.state.value,
+                "digest": version.digest,
+                "sample_data": True,
+            },
+        )
+
+    def open_export(self, digest: str) -> BinaryIO:
+        return io.BytesIO(self.files[digest])
+
+    def audience(self, version_id: str) -> Audience:
+        """The chat version has one group. The others have a document without permissions."""
+        version = self.get_version(version_id)
+        known = version_id == CHAT_VERSION_ID
+        return Audience(
+            version_id=version.id,
+            known=known,
+            everyone=False,
+            groups=("Sample: Claims team",) if known else (),
+            people=(),
+            limited_by=("Sample guide 1.pdf",),
+            computed_at=_START,
+        )
+
+    def create_draft(
+        self,
+        *,
+        name: str,
+        project_id: str,
+        line_id: str | None = None,
+        parent_version_id: str | None = None,
+    ) -> DatasetVersion:
+        parent = None if parent_version_id is None else self.get_version(parent_version_id)
+        return self._add_version(
+            self._new_id(), name, project_id, line_id, parent, datetime.now(UTC)
+        )
+
+    def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
+        self._draft(version_id)
+        target = self.rows[version_id]
+        before = len(target)
+        for new in rows:
+            target.append(
+                DatasetRow(
+                    row_id=self._new_id(),
+                    position=len(target),
+                    kind=new.kind,
+                    messages=new.messages,
+                    chosen=new.chosen,
+                    rejected=new.rejected,
+                    tools=new.tools,
+                    category=new.category,
+                    split=new.split,
+                    origin=new.origin,
+                    purpose=new.purpose,
+                    synthetic=new.synthetic,
+                    citations=new.citations,
+                    teacher=new.teacher,
+                    written_by=new.written_by,
+                    written_at=None if new.written_by is None else _START,
+                    content_digest=content_digest(new),
+                )
+            )
+        self._recount(version_id)
+        return len(target) - before
+
+    def freeze(self, version_id: str) -> DatasetVersion:
+        version = self._draft(version_id)
+        if version.row_count == 0:
+            raise VersionNotReadyError(
+                "This draft has no rows.", next_step="Add rows, then freeze it."
+            )
+        digest = version_digest(r.content_digest for r in self.rows[version_id])
+        for other in self.versions.values():
+            if other.digest == digest and other.project_id == version.project_id:
+                return other
+        frozen = replace(
+            version,
+            state=VersionState.FROZEN,
+            digest=digest,
+            frozen_at=_START,
+            frozen_by="Sample Owner",
+        )
+        self.versions[version_id] = frozen
+        return frozen
+
+    def delete_version(self, version_id: str) -> None:
+        version = self.get_version(version_id)
+        names = [name for _, _, name in self.uses.get(version_id, [])]
+        if names:
+            raise VersionInUseError(
+                f"Version {version.number} of “{version.dataset_name}” cannot be deleted, "
+                f"because it is used by {', '.join(names)}.",
+                next_step="Keep the version, or delete what uses it first.",
+            )
+        del self.versions[version_id], self.rows[version_id]
+
+    def record_use(self, version_id: str, *, user_kind: str, user_id: str, user_name: str) -> None:
+        self.get_version(version_id)
+        use = (user_kind, user_id, user_name)
+        uses = self.uses.setdefault(version_id, [])
+        if use not in uses:
+            uses.append(use)
+
+    def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:
+        found = []
+        for version in self.list_versions():
+            count = sum(
+                any(c.document_id == document_id for c in row.citations)
+                for row in self.rows[version.id]
+            )
+            if count:
+                found.append(
+                    DocumentUse(
+                        version_id=version.id,
+                        dataset_name=version.dataset_name,
+                        number=version.number,
+                        row_count=count,
+                    )
+                )
+        return tuple(found)
+
+    def check_overlap(self, line_id: str, cases: Iterable[TestCase]) -> OverlapReport:
+        """Finds the same question text and the same passage. It does not find near copies."""
+        rows = [
+            (version.id, row)
+            for version in self.list_versions(line_id=line_id)
+            for row in self.rows[version.id]
+            if row.split is not Split.TEST
+        ]
+        overlaps = []
+        checked = 0
+        for case in cases:
+            checked += 1
+            for version_id, row in rows:
+                cause = None
+                if any(m.role == "user" and m.content == case.question for m in row.messages):
+                    cause = OverlapCause.SAME_TEXT
+                elif any(c.chunk_digest in case.chunk_digests for c in row.citations):
+                    cause = OverlapCause.SAME_PASSAGE
+                if cause is not None:
+                    overlaps.append(
+                        Overlap(
+                            case_id=case.case_id,
+                            row_id=row.row_id,
+                            version_id=version_id,
+                            cause=cause,
+                            similarity=1.0,
+                        )
+                    )
+        return OverlapReport(
+            overlaps=tuple(overlaps),
+            cases_checked=checked,
+            rows_checked=len(rows),
+            checked_at=datetime.now(UTC),
+        )

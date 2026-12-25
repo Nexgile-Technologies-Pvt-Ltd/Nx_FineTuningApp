@@ -1,0 +1,261 @@
+"""The contract tests. They run against the fake, and against the real module once it is
+there: add it to the `make` fixture."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Callable
+
+import pytest
+
+from nx_engine.contracts.datasets import (
+    Citation,
+    Datasets,
+    DatasetsError,
+    ExportFormat,
+    FormatNotPossibleError,
+    Message,
+    NewRow,
+    OverlapCause,
+    RowKind,
+    RowOrigin,
+    Split,
+    TestCase,
+    VersionFrozenError,
+    VersionInUseError,
+    VersionNotFoundError,
+    VersionNotReadyError,
+    VersionState,
+)
+from nx_engine.fakes import datasets as fake
+
+PROJECT = "01900000-0000-7000-8000-000000000001"
+LINE = "01900000-0000-7000-8000-000000000011"
+
+
+@pytest.fixture(params=[fake.FakeDatasets], ids=["fake"])
+def make(request: pytest.FixtureRequest) -> Callable[[], Datasets]:
+    factory: Callable[[], Datasets] = request.param
+    return factory
+
+
+def citation(name: str = "a") -> Citation:
+    return Citation(
+        chunk_id=f"chunk-{name}",
+        chunk_digest=f"chunk-digest-{name}",
+        document_id=f"document-{name}",
+        document_name=f"{name}.pdf",
+        document_version="1",
+        document_digest=f"document-digest-{name}",
+        folder="/Sample",
+    )
+
+
+def chat(question: str = "How long?", answer: str = "Ten days.", **changes: object) -> NewRow:
+    values: dict[str, object] = {
+        "kind": RowKind.CHAT,
+        "messages": (
+            Message(role="user", content=question),
+            Message(role="assistant", content=answer),
+        ),
+        "origin": RowOrigin.PERSON,
+        "written_by": "Sample Owner",
+        "citations": (citation(),),
+    }
+    return NewRow(**(values | changes))  # type: ignore[arg-type]
+
+
+def test_it_satisfies_the_contract(make: Callable[[], Datasets]) -> None:
+    assert isinstance(make(), Datasets)
+
+
+def test_a_draft_takes_rows_and_a_frozen_version_does_not(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT, line_id=LINE)
+    assert (draft.state, draft.number, draft.digest) == (VersionState.DRAFT, 1, None)
+
+    assert datasets.add_rows(draft.id, [chat(), chat("Why?", "Because.")]) == 2
+    frozen = datasets.freeze(draft.id)
+
+    assert frozen.state is VersionState.FROZEN
+    assert frozen.row_count == 2
+    assert frozen.digest is not None and len(frozen.digest) == 64
+    with pytest.raises(VersionFrozenError) as error:
+        datasets.add_rows(draft.id, [chat("One more?", "No.")])
+    assert error.value.next_step
+    with pytest.raises(VersionFrozenError):
+        datasets.freeze(draft.id)
+    assert datasets.get_version(draft.id) == frozen
+
+
+def test_rows_keep_their_order_and_their_trail(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(draft.id, [chat(f"Question {i}?", f"Answer {i}.") for i in range(20)])
+    rows = list(datasets.iter_rows(draft.id))
+    assert [r.position for r in rows] == list(range(20))
+    assert [r.messages[0].content for r in rows] == [f"Question {i}?" for i in range(20)]
+    assert rows[0].citations == (citation(),)
+    assert rows[0].written_by == "Sample Owner" and rows[0].written_at is not None
+
+
+def test_a_new_draft_starts_with_the_rows_of_its_parent(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    first = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(first.id, [chat()])
+    datasets.freeze(first.id)
+    second = datasets.create_draft(name="Sample", project_id=PROJECT, parent_version_id=first.id)
+    assert (second.number, second.dataset_id) == (2, first.dataset_id)
+    assert second.parent_version_id == first.id
+    assert [r.row_id for r in datasets.iter_rows(second.id)] == [
+        r.row_id for r in datasets.iter_rows(first.id)
+    ]
+
+
+def test_freezing_the_same_content_points_to_the_existing_version(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    first = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(first.id, [chat()])
+    datasets.freeze(first.id)
+    second = datasets.create_draft(name="Copy", project_id=PROJECT)
+    datasets.add_rows(second.id, [chat()])
+    assert datasets.freeze(second.id).id == first.id
+
+
+def test_an_empty_draft_is_not_frozen(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    with pytest.raises(VersionNotReadyError):
+        datasets.freeze(draft.id)
+
+
+def test_a_version_that_a_model_uses_is_not_deleted(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(draft.id, [chat()])
+    datasets.freeze(draft.id)
+    datasets.record_use(draft.id, user_kind="model", user_id="m1", user_name="Sample model 3")
+    with pytest.raises(VersionInUseError, match="Sample model 3"):
+        datasets.delete_version(draft.id)
+    assert datasets.get_version(draft.id).row_count == 1
+
+
+def test_an_unused_version_can_be_deleted(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.delete_version(draft.id)
+    with pytest.raises(VersionNotFoundError) as error:
+        datasets.get_version(draft.id)
+    assert isinstance(error.value, DatasetsError)
+    assert error.value.code == "datasets.version_not_found"
+
+
+def test_an_export_has_one_file_for_each_split(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(
+        draft.id, [chat(), chat("Why?", "Because.", split=Split.VALIDATION, citations=())]
+    )
+    version = datasets.freeze(draft.id)
+
+    export = datasets.export(version.id, ExportFormat.CHAT)
+
+    assert [(f.split, f.row_count) for f in export.files] == [
+        (Split.TRAIN, 1),
+        (Split.VALIDATION, 1),
+    ]
+    with datasets.open_export(export.files[0].digest) as file:
+        data = file.read()
+    assert len(data) == export.files[0].size
+    assert [json.loads(line) for line in data.splitlines()] == [
+        {
+            "messages": [
+                {"role": "user", "content": "How long?"},
+                {"role": "assistant", "content": "Ten days."},
+            ]
+        }
+    ]
+    assert export.description["digest"] == version.digest
+    only = datasets.export(version.id, ExportFormat.ROWS, splits=[Split.VALIDATION])
+    assert [f.split for f in only.files] == [Split.VALIDATION]
+
+
+def test_chat_rows_do_not_fit_the_preference_format(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(draft.id, [chat()])
+    with pytest.raises(FormatNotPossibleError):
+        datasets.export(draft.id, ExportFormat.PREFERENCE)
+
+
+def test_a_document_leads_to_every_version_it_is_in(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(
+        draft.id, [chat(), chat("Why?", "Because."), chat("Who?", "Us.", citations=())]
+    )
+    (use,) = datasets.document_uses("document-a")
+    assert (use.version_id, use.row_count) == (draft.id, 2)
+    assert datasets.document_uses("document-z") == ()
+
+
+def test_the_overlap_check_finds_the_same_text_and_the_same_passage(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    line = "01900000-0000-7000-8000-0000000000ff"
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT, line_id=line)
+    datasets.add_rows(draft.id, [chat(), chat("Why?", "Because.", split=Split.TEST)])
+    report = datasets.check_overlap(
+        line,
+        [
+            TestCase(case_id="text", question="How long?"),
+            TestCase(case_id="passage", question="Other?", chunk_digests=("chunk-digest-a",)),
+            TestCase(case_id="none", question="Something else entirely"),
+        ],
+    )
+    assert {(o.case_id, o.cause) for o in report.overlaps} == {
+        ("text", OverlapCause.SAME_TEXT),
+        ("passage", OverlapCause.SAME_PASSAGE),
+    }
+    assert (report.cases_checked, report.rows_checked) == (3, 1)
+
+
+def test_the_audience_names_its_version(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(draft.id, [chat()])
+    audience = datasets.audience(draft.id)
+    assert audience.version_id == draft.id
+    # Nobody recorded permissions for this document, so it counts as restricted.
+    assert (audience.known, audience.everyone) == (False, False)
+
+
+def test_the_fake_says_that_its_data_is_made_up() -> None:
+    datasets = fake.FakeDatasets()
+    assert fake.IS_FAKE and datasets.is_fake
+    chat_version = datasets.get_version(fake.CHAT_VERSION_ID)
+    preferences = datasets.get_version(fake.PREFERENCE_VERSION_ID)
+    draft = datasets.get_version(fake.DRAFT_VERSION_ID)
+    assert all(v.sample_data for v in (chat_version, preferences, draft))
+    assert (chat_version.row_count, chat_version.state) == (120, VersionState.FROZEN)
+    assert (preferences.row_count, preferences.kinds) == (24, (RowKind.PREFERENCE,))
+    assert (draft.row_count, draft.state) == (5, VersionState.DRAFT)
+    assert datasets.export(preferences.id, ExportFormat.PREFERENCE).files
+
+
+def test_the_sample_split_keeps_each_document_on_one_side() -> None:
+    datasets = fake.FakeDatasets()
+    sides: dict[str, set[Split]] = {}
+    for row in datasets.iter_rows(fake.CHAT_VERSION_ID):
+        sides.setdefault(row.citations[0].document_id, set()).add(row.split)
+    assert all(len(side) == 1 for side in sides.values())
+
+
+def test_the_records_cannot_be_changed() -> None:
+    version = fake.FakeDatasets().get_version(fake.CHAT_VERSION_ID)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        version.row_count = 1  # type: ignore[misc]
