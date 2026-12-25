@@ -124,7 +124,7 @@ def settings(tmp_path: Path) -> Settings:
         token="test-token",
         allow_fakes=True,
         enable_modules=frozenset(MODULES),
-        disable_modules=frozenset({"llm"}),
+        disable_modules=frozenset({"llm", "serving"}),
     )
 
 
