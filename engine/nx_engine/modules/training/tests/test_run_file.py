@@ -327,3 +327,30 @@ def test_a_file_that_waits_for_a_teacher_says_where_to_open_it() -> None:
     # Without a teacher the same file is only missing its dataset.
     del data["distillation"]
     assert problems(data) == {"stages[0].dataset": "is missing"}
+
+
+# The cluster of the team server (#141, dev223)
+
+
+def test_a_run_in_the_cluster_names_it_with_its_id() -> None:
+    data = choices() | {"target": {"kind": "cluster", "id": "cluster"}}
+    spec = parse_run_spec(data)
+    assert spec.target.kind is contract.TargetKind.CLUSTER
+    assert "kind: cluster" in dump_run_file(spec)
+    assert set(problems(choices() | {"target": {"kind": "cluster"}})) == {"target"}
+
+
+def test_a_run_in_the_cluster_is_paid_like_one_on_a_gpu_server() -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from ..money import ledger_item
+
+    row = cast(Any, SimpleNamespace(target_id="cluster"))
+    for kind in ("cluster", "ssh"):
+        spec = parse_run_spec(choices() | {"target": {"kind": kind, "id": "cluster"}})
+        assert ledger_item(row, spec, None)[1] == "own_gpu:cluster"
+    from nx_engine.contracts.cost import THIS_COMPUTER
+
+    on_a_laptop = cast(Any, SimpleNamespace(target_id="the-saved-server"))
+    assert ledger_item(on_a_laptop, parse_run_spec(choices()), None)[1] == THIS_COMPUTER

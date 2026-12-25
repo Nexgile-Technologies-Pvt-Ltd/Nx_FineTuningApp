@@ -7,12 +7,14 @@ the money. This module prepares the run folder and reads what the worker wrote.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import shutil
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -37,15 +39,17 @@ from nx_engine.contracts.compute import (
     Gpu,
     Override,
 )
+from nx_engine.contracts.compute import RunState as ComputeRunState
 from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Registry
 from nx_engine.contracts.security import (
     LOCAL_USER,
+    THE_APP,
     AuditCategory,
     AuditResult,
     Security,
@@ -80,6 +84,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core import artifacts, db, events, host, registry
 from nx_engine.core.errors import StorageError
+from nx_engine.core.events import Event as EngineEvent
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
@@ -96,6 +101,7 @@ from .forks import (
     require_steps_left,
     with_changes,
 )
+from .keeper import CheckpointKeeper
 from .line import RUN_FILES, TrainingOfALine
 from .locks import checkpoint_state, find_all, find_file, lock_run, unlock_run
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
@@ -147,14 +153,23 @@ def start() -> None:
             lambda line_id: training.rows(line_id=line_id, with_trials=True), training.folder
         )
     )
+    registry.get(Security).retention.register(
+        CheckpointKeeper(training.folder, lambda: registry.get(Security))
+    )
+    _stop_listening[:] = [events.subscribe(TOPIC_FILES_DELETED, training.on_version_files_deleted)]
     training.watch()
     training.searches.watch()
 
 
 def stop() -> None:
     """The engine calls this before the workspace closes. The workers go on."""
+    while _stop_listening:
+        _stop_listening.pop()()
     service().searches.stop_watching()
     service().stop_watching()
+
+
+_stop_listening: list[Callable[[], None]] = []
 
 
 def service() -> TrainingService:
@@ -798,17 +813,23 @@ class TrainingService:
         else:
             self._change(row.id, start_with=None, code=None, reason=None)
 
-    def server_state(self, row: RunRow) -> tuple[str | None, bool]:
-        """What `compute` does for a run on a server, and whether the line to it is up."""
+    def server_state(self, row: RunRow) -> ServerState:
+        """What `compute` does for a run on a server or in the cluster, whether the line to it is
+        up, and when a run that waits in the cluster may begin."""
         if RunState(row.state) in FINAL:
-            return None, True
+            return ServerState()
         try:
             now = self._compute.get_run(row.id)
         except Exception as error:
             if problem_of(error) is None:
                 raise
-            return None, True  # Not handed to `compute` yet.
-        return now.step, now.connected
+            return ServerState()  # Not handed to `compute` yet.
+        return ServerState(
+            step=now.step,
+            connected=now.connected,
+            expected_start=now.expected_start if now.state is ComputeRunState.QUEUED else None,
+            interruptions=now.interruptions,
+        )
 
     def loading(self, run_id: str) -> ModelLoading | None:
         """How far the download of its base model is. None when it waits for none."""
@@ -1359,6 +1380,51 @@ class TrainingService:
         for path in (folder.checkpoints, folder.adapter, folder.data, folder.path / START_FOLDER):
             shutil.rmtree(path, ignore_errors=True)
 
+    def on_version_files_deleted(self, group: Sequence[EngineEvent]) -> None:
+        """The registry deleted the files of the version that a run made, by a time limit or by a
+        person (#197, #170). The run lets go of its copies too. One that fails does not hold up
+        the others."""
+        for event in group:
+            run_id = event.data.get("run_id")
+            try:
+                if isinstance(run_id, str):
+                    self.let_go_of_result(run_id, str(event.data.get("id", "")))
+            except Exception:
+                log.exception("The run %s still has the files of its version", run_id)
+
+    def let_go_of_result(self, run_id: str, version_id: str) -> None:
+        """Deletes the weights that the run gave the registry, in the file store and in the run
+        folder. The run, its settings, its curves and its record stay."""
+        try:
+            row = self.row(run_id)
+        except RunNotFoundError:
+            return
+        if not row.result_files:
+            return
+        folder = self.folder(run_id)
+        place = _result_folder(folder)
+        with db.session() as session:
+            session.execute(sa.update(RunRow).where(RunRow.id == run_id).values(result_files=[]))
+            artifacts.release(RUN_FILES, run_id)
+            self._security.audit.record(
+                "training.result_files_deleted",
+                "run",
+                run_id,
+                {"files": len(row.result_files), "version_id": version_id},
+                result=AuditResult.SUCCEEDED,
+                project_id=row.project_id,
+                actor=THE_APP,
+                session=session,
+            )
+        for file in row.result_files:
+            digest = str(file["digest"]).removeprefix("sha256:")
+            if artifacts.exists(digest) and not artifacts.users(digest):
+                with contextlib.suppress(artifacts.FileInUseError, artifacts.FileMissingError):
+                    artifacts.delete(digest)
+            is_weights = file["name"] != folder.run_file.name  # the settings stay
+            if place is not None and is_weights and (found := find_file(place / str(file["name"]))):
+                found.unlink(missing_ok=True)
+
     def forget(self, run_id: str) -> None:
         """Deletes a run that has done nothing yet."""
         with db.session() as session:
@@ -1402,6 +1468,14 @@ class _Begin(BaseModel):
     run_id: str
     stage: int
     parent: Parent
+
+
+@dataclass(frozen=True, slots=True)
+class ServerState:
+    step: str | None = None
+    connected: bool = True
+    expected_start: datetime | None = None
+    interruptions: int = 0
 
 
 class _StartWith(BaseModel):

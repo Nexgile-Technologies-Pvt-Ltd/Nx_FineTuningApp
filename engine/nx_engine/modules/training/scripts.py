@@ -26,6 +26,7 @@ import sqlalchemy as sa
 
 from nx_engine.contracts.security import AuditCategory, AuditResult, EgressPurpose, Security
 from nx_engine.contracts.training import (
+    ON_A_SERVER,
     SCRIPT_FOLDER,
     RunFolder,
     RunSpec,
@@ -449,7 +450,7 @@ class Scripts:
             problems.append(_too_many_gpus(spec.script.gpus, rule.max_gpus))
         target = spec.target.kind
         if target is TargetKind.LOCAL_APPLE or (
-            target is not TargetKind.SSH and not sys.platform.startswith("linux")
+            target not in ON_A_SERVER and not sys.platform.startswith("linux")
         ):
             problems.append(
                 TrainingError(

@@ -17,6 +17,7 @@ import {
   Notice,
   PageHeader,
   Progress,
+  plural,
   SampleDataNotice,
   Tabs,
   useRequest,
@@ -24,6 +25,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
+import { ChartsOfVersion } from '../../app/evidence';
 import type { ScreenProps } from '../../app/feature';
 import {
   type Difference,
@@ -150,7 +152,10 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         </Notice>
       )}
       <Now run={run} live={live} stages={stages} />
-      <RunCharts run={run} events={live.events} stages={stages} />
+      {/* Once the run has become a version, its charts can go into the evidence pack (VIS-15). */}
+      <ChartsOfVersion versionId={run.version_id}>
+        <RunCharts run={run} events={live.events} stages={stages} />
+      </ChartsOfVersion>
       <Tabs<TabId>
         label="Parts of this run"
         active={tab}
@@ -231,6 +236,15 @@ function Now(props: { run: Run; live: LiveEvents; stages: readonly StageValues[]
         <Notice tone="warn" title="The line to the GPU server is down">
           The run goes on there, and the app tries again. {run.server_step}
         </Notice>
+      )}
+      {run.state === 'queued' && run.expected_start && (
+        <p role="status">It may begin at {formatDateTime(run.expected_start)}.</p>
+      )}
+      {run.interruptions > 0 && (
+        <p>
+          Another run of its business unit took its GPU {plural(run.interruptions, 'time', 'times')}
+          . It went on from its last checkpoint each time.
+        </p>
       )}
       {run.state === 'running' && (
         <Progress

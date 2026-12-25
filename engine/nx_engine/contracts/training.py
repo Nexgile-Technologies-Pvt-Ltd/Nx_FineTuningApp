@@ -319,6 +319,13 @@ class TargetKind(StrEnum):
     """For tests with the tiny model. Far too slow for real models."""
     SSH = "ssh"
     """A Linux GPU server. `Target.id` is the saved connection, never an address."""
+    CLUSTER = "cluster"
+    """The GPUs of the cluster of the team server (TRN-10). `Target.id` is the ID of the target in
+    `compute`, "cluster"."""
+
+
+ON_A_SERVER = frozenset({TargetKind.SSH, TargetKind.CLUSTER})
+"""Not this computer: Linux, NVIDIA GPUs, and a price of `own_gpu:<target id>`."""
 
 
 class BaseModelRef(_Choices):
@@ -439,8 +446,8 @@ class Target(_Choices):
 
     @model_validator(mode="after")
     def _ssh_needs_an_id(self) -> Self:
-        if self.kind is TargetKind.SSH and self.id is None:
-            raise ValueError("id is needed for the kind 'ssh'")
+        if self.kind in ON_A_SERVER and self.id is None:
+            raise ValueError(f"id is needed for the kind '{self.kind.value}'")
         return self
 
 

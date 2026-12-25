@@ -76,6 +76,10 @@ _SMALL = 200_000_000
 _TRIES = 8
 """Smaller models to look at when one does not fit (proposed)."""
 
+TRAINABLE_KINDS = frozenset({ModelKind.OPEN_WEIGHTS, ModelKind.IMPORTED})
+"""Models with weights on this computer or to download. An imported model is often the only one on
+a computer without a network (#205)."""
+
 
 class Answer(BaseModel):
     """Part of an answer of the API."""
@@ -463,7 +467,7 @@ class Planner:
     def _models(self, project_id: str, line_id: str, target: ComputeTarget) -> list[ModelChoice]:
         models = []
         for model in self._catalogue.list_models(project_id=project_id):
-            if model.kind is not ModelKind.OPEN_WEIGHTS or model.use is not ModelUse.CHAT:
+            if model.kind not in TRAINABLE_KINDS or model.use is not ModelUse.CHAT:
                 continue
             decision = self._catalogue.licence_check(
                 model.id, Purpose.BASE, project_id=project_id, line_id=line_id, only_look=True

@@ -410,7 +410,8 @@
         "local_nvidia",
         "local_apple",
         "local_cpu",
-        "ssh"
+        "ssh",
+        "cluster"
       ],
       "title": "TargetKind",
       "type": "string"

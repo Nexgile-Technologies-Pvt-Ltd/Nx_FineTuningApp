@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider, useParams, useSearchParams } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import GPU from '../../../../../../fixtures/charts/run-gpu.json';
 import choicesFile from '../../../../../../fixtures/training/launch-choices.json';
 import optionsFile from '../../../../../../fixtures/training/launch-options.json';
 import type { Bridge } from '../../../shared/bridge';
@@ -201,6 +202,8 @@ function run(values: Partial<Run> = {}): Run {
     loading: null,
     server_step: null,
     connected: true,
+    expected_start: null,
+    interruptions: 0,
     estimate: null,
     price_per_hour_micros: null,
     price_currency: null,
@@ -469,6 +472,53 @@ it('opens the version of a run that ended, and tries it in the test chat', async
   await act(() => router.navigate(`/training/runs/${done.id}`));
   fireEvent.click(await screen.findByRole('button', { name: 'Open the version' }));
   await waitFor(() => expect(router.state.location.pathname).toBe('/registry/versions/v7'));
+});
+
+it('offers the charts of a run for the evidence pack once it is a version', async () => {
+  const attach = async (versionId: string | null) => {
+    const done = run({ state: 'succeeded', has_result: true, version_id: versionId });
+    playEngine({
+      [`GET /runs/${done.id}`]: () => [200, done],
+      [`GET /runs/${done.id}/events`]: () => [
+        200,
+        { state: 'succeeded', events: GPU.events, more: false },
+      ],
+    });
+    open(`/training/runs/${done.id}`, ['/registry/versions/:id', '/serving/chat']);
+    const loss = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-chart="training-loss"]');
+      if (!found) throw new Error('no loss chart yet');
+      return found;
+    });
+    fireEvent.click(within(loss).getByRole('button', { name: 'Export' }));
+    const item = await screen.findByRole('menuitem', { name: /Attach to evidence pack/ });
+    const words = item.closest('[role="menu"]')?.textContent;
+    cleanup();
+    return words;
+  };
+  const blocked = 'Open this chart from a model version to attach it.';
+  expect(await attach('v7')).not.toContain(blocked);
+  expect(await attach(null)).toContain(blocked);
+});
+
+it('says why a run waits in the cluster, when it may begin, and how often it gave way', async () => {
+  const waiting = run({
+    state: 'queued',
+    started_at: null,
+    reason: 'It is the next one of Claims. Claims uses 2 of its 2 GPUs.',
+    next_step: 'Wait, or ask an admin for a larger share.',
+    expected_start: '2026-12-25T11:30:00Z',
+    interruptions: 2,
+  });
+  playEngine({
+    [`GET /runs/${waiting.id}`]: () => [200, waiting],
+    [`GET /runs/${waiting.id}/events`]: () => [200, { state: 'queued', events: [], more: false }],
+  });
+  open(`/training/runs/${waiting.id}`);
+  expect(await screen.findByText(waiting.reason as string)).toBeTruthy();
+  expect(screen.getByText(waiting.next_step as string)).toBeTruthy();
+  expect(screen.getByText(/^It may begin at /).textContent).toContain('2026');
+  expect(screen.getByText(/took its GPU 2 times/)).toBeTruthy();
 });
 
 it('offers no test chat before the registry has made a version', async () => {
