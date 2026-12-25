@@ -673,9 +673,15 @@ class SourcesService:
         progress: Callable[[Progress], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> str:
-        """The work of the job ``sources.sync``. Returns the ID of the report."""
+        """The work of the job ``sources.sync``. Returns the ID of the report.
+
+        Raises ``GateOpenError``, too: a job that failed can be started again, and the source can
+        have another folder or other rules by then.
+        """
         source = self.get_source(str(payload["source_id"]))
         batch_id = payload.get("batch_id")
+        if not batch_id:
+            self._ports.gates().require(question(source, self._scope_if_known(source)))
 
         def found(count: int) -> None:
             if progress is not None:
