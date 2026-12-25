@@ -291,6 +291,7 @@ test('the first admin sets up the login of a new server', async ({ launch }) => 
     await page.getByLabel('Code for the first setup').fill(await fresh.order('setup code'));
     await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.getByText('Set up the login of “New team”')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Address of this server' })).toBeVisible();
     await page.getByRole('button', { name: 'Leave the setup' }).click();
     await expect(isHere(page)).toBeVisible();
   } finally {

@@ -9,10 +9,10 @@ import {
   type Problem,
   useRequest,
 } from '@nexgile/ui';
-import { type ReactNode, useEffect } from 'react';
+import { type ComponentType, lazy, type ReactNode, Suspense, useEffect } from 'react';
+import { MemoryRouter } from 'react-router';
 import type { ServersState, TeamServer } from '../../../../preload/contract';
 import { engine } from '../../../app/engine';
-import { SignInSettings } from '../../security/SignInScreen';
 import { UpdatesCard } from '../updates/UpdatesCard';
 import { SignInSteps } from './SignInSteps';
 import { currentOf, servers, useServers } from './servers';
@@ -72,12 +72,37 @@ export const AppTooOld = ({ onSolved }: Props) => (
   </OnServer>
 );
 
+const SETTINGS = '/security/sign-in';
+
+/**
+ * The part of `security` for the login. No screen may import from another module, so the list of all
+ * features leads there. It is loaded late, because that list imports this file too.
+ */
+const SignInSettings = lazy(async () => {
+  const { allFeatures } = await import('../../../app/features');
+  // Asked for on #20: the settings without the frame around them.
+  const part = allFeatures.map((it) => it.problemScreens?.['security.sign_in_setup']).find(Boolean);
+  if (part) return { default: part as ComponentType };
+  const route = allFeatures.flatMap((it) => it.routes).find((it) => it.path === SETTINGS);
+  if (!route) throw new Error('The settings of the login are missing.');
+  const { screen: Screen } = route;
+  return {
+    default: () => (
+      <MemoryRouter initialEntries={[SETTINGS]}>
+        <Screen params={{}} query={new URLSearchParams()} projectId={null} />
+      </MemoryRouter>
+    ),
+  };
+});
+
 /** Somebody entered the code for the first setup. It opens nothing else than these settings. */
 export const ServerSetup = () => (
   <OnServer>
     {(server) => (
       <Page title={`Set up the login of “${server.name}”`} server={server}>
-        <SignInSettings />
+        <Suspense fallback={<LoadingState label="Loading the settings of the login" />}>
+          <SignInSettings />
+        </Suspense>
         <Notice
           tone="info"
           title="When everything is set up"
