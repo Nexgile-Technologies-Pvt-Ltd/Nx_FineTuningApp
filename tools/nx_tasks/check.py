@@ -102,10 +102,23 @@ def _python_steps(scope: Scope) -> list[Step]:
             "Python lint",
             _command(python_module("ruff", "check", "--output-format", "concise", *code)),
         ),
-        Step("Python types", _command(python_module("mypy", *code))),
+        *_python_types(code),
     ]
     if tests:
         steps.append(_python_tests(tests, slow=scope.slow))
+    return steps
+
+
+def _python_types(code: list[str]) -> list[Step]:
+    """One step for the engine, and one for each worker: the tests of a worker are the package `tests` too."""
+    workers = [path for path in code if path.startswith("workers/")]
+    steps = []
+    if others := [path for path in code if path not in workers]:
+        steps.append(Step("Python types", _command(python_module("mypy", *others))))
+    for path in workers:
+        name = path.replace("/", "-")
+        mypy = python_module("mypy", "--cache-dir", f".nx/mypy-{name}", path)
+        steps.append(Step(f"Python types of {path}", _command(mypy)))
     return steps
 
 
