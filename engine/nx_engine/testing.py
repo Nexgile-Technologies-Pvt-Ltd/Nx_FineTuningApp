@@ -37,7 +37,7 @@ from nx_engine.core.settings import Settings
 # Tests never touch the secret store of the computer, except those of `security` that say so.
 os.environ.setdefault("NX_TEST_SECRET_STORE", "memory")
 
-PLAYED = frozenset({"projects", "registry", "monitoring"})
+PLAYED = frozenset({"projects", "registry", "monitoring", "serving"})
 """Modules that only their own tests use for real. All other tests need the sample data of the stand-in."""
 BASE_URL = "http://127.0.0.1:8000"
 """The engine answers only to this name, so give it to every `TestClient`."""
