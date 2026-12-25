@@ -143,7 +143,7 @@ class RetentionService:
         self._stopping = threading.Event()
         self._keepers: dict[str, Keeper] = {}
         for keeper in (
-            DocumentKeeper(self._is_deleted, self._passages_go),
+            DocumentKeeper(self._is_deleted),
             DatasetKeeper(),
             ActivityLogKeeper(audit, self._log_stops),
         ):
@@ -443,9 +443,6 @@ class RetentionService:
         query = sa.select(DeletionRow.id).where(DeletionRow.finished_at.is_(None))
         with self._sessions.read_session() as session:
             return session.scalars(query).first()
-
-    def _passages_go(self) -> bool:
-        return any(it.module == "curation" for it in self.keepers(DataKind.DOCUMENT))
 
     def _is_deleted(self, item: StoredItem) -> bool:
         """Whether a certificate says that this original is gone, with this content."""

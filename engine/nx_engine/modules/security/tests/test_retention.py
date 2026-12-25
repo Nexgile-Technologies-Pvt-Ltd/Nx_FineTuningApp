@@ -273,12 +273,12 @@ def test_the_certificate_says_what_is_left_elsewhere(
     clock.go_on(400)
     items = {it.id: it.left for it in retention.items(str(retention.run()))}
     cited, _, alone = documents
-    assert ["can still be in Curation" in it for it in items[alone.id]] == [True]
+    assert items[alone.id] == []
     assert (
         "10 rows in version 1 of the dataset “Sample: Claims questions”, which has a time limit of "
         "its own."
     ) in items[cited.id]
-    assert retention.deletions()[0].with_rest == 3
+    assert retention.deletions()[0].with_rest == 2
 
 
 def test_curation_can_bring_a_keeper_for_the_passages(
