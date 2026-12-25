@@ -18,6 +18,7 @@ from nx_engine.contracts.registry import (
     TeacherRef,
     Version,
     VersionFile,
+    VersionOrigin,
     VersionStatus,
 )
 from nx_engine.contracts.training import (
@@ -30,6 +31,7 @@ from nx_engine.contracts.training import DatasetRef as TrainingData
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID, make_model
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.fakes.registry import sample_build
 from nx_engine.fakes.training import sample_spec
 from nx_engine.modules.distill import plan as plan_module
 from nx_engine.modules.distill.service import service
@@ -191,6 +193,19 @@ def test_versions_that_are_gone_are_not_offered(bench: Bench, choices: Make) -> 
         plan = bench.plan(choices(teacher_id=version.id))
         assert codes(plan) == ["distill.teacher_out_of_use"]
         assert words in plan["problems"][0]["detail"]
+
+
+def test_a_build_with_fewer_bits_is_offered_as_its_original(bench: Bench) -> None:
+    """Both know the same, and only the original has a training with an adapter."""
+    version = tuned(bench)
+    bench.versions.register(sample_build(version))
+    mine = [it["id"] for it in teachers_of(bench) if it["kind"] == "tuned"]
+    assert mine == [version.id]
+    build = bench.versions.list_versions(CLAIMS_LINE_ID, limit=1).items[0]
+    assert build.origin is VersionOrigin.BUILD
+    own = service().planner.own
+    adapter = own.adapter_of(build)
+    assert adapter is not None and adapter == own.adapter_of(version)
 
 
 def test_past_students_keep_their_record_when_the_teacher_goes(bench: Bench, choices: Make) -> None:

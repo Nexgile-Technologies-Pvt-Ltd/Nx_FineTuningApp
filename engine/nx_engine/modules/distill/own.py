@@ -15,7 +15,14 @@ from nx_engine.contracts.catalogue import Catalogue, CatalogueError, ModelEntry,
 from nx_engine.contracts.datasets import Datasets, DatasetsError
 from nx_engine.contracts.distill import OwnTeacher
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Health, Registry, RegistryError, Version, VersionStatus
+from nx_engine.contracts.registry import (
+    Health,
+    Registry,
+    RegistryError,
+    Version,
+    VersionStatus,
+    trained_version,
+)
 from nx_engine.contracts.training import (
     AdapterType,
     BaseModelRef,
@@ -48,8 +55,12 @@ class OwnVersions:
         for line in self.projects.list_lines(project_id):
             newest = self.versions.list_versions(line.id, limit=NEWEST_OF_A_LINE).items
             for version in (*newest, self.versions.live(line.id)):
-                if version is not None and out_of_use(version) is None:
-                    found.setdefault(version.id, version)
+                if version is None or out_of_use(version) is not None:
+                    continue
+                # A build with fewer bits knows nothing that its original does not know.
+                original = trained_version(version, self.versions.get)
+                if original is version or out_of_use(original) is None:
+                    found.setdefault(original.id, original)
         entries = []
         for version_id in found:
             with suppress(CatalogueError):  # Its base model is not in the catalogue any more.
@@ -151,6 +162,7 @@ class OwnVersions:
         """None for a whole model, and when the training is not there any more."""
         if not version.is_adapter:
             return None
+        version = trained_version(version, self.versions.get)
         try:
             run, record = (
                 self.training.get_run(version.run_id),

@@ -37,6 +37,7 @@ from nx_engine.fakes.datasets import PREFERENCE_VERSION_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, SMALL_TEST_SET_ID
 from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_SMALL
+from nx_engine.fakes.registry import sample_build
 from nx_engine.modules.catalogue.records import RuleEffect, RuleField, Scope
 from nx_engine.modules.catalogue.retests.plan import RetestNotPossibleError
 from nx_engine.modules.catalogue.retests.records import (
@@ -515,6 +516,15 @@ def test_a_version_that_went_on_from_another_is_trained_with_all_of_its_rows(
     _, spec = world.retests.planner.spec(world.retests.planner.subject(LINE), NEW)
     assert spec.start_from is None
     assert [one.dataset.version_id for one in spec.stages] == [stage.dataset.version_id, more.id]
+
+
+def test_a_build_with_fewer_bits_is_trained_like_its_original(world: LineWorld) -> None:
+    """No run of `training` made it, so its original says what it learned."""
+    was = world.training.get_run(world.live.run_id).spec
+    build = world.registry.register(sample_build(world.live))
+    world.go_live(build)
+    _, spec = world.retests.planner.spec(world.retests.planner.subject(LINE), NEW)
+    assert spec.stages == was.stages
 
 
 def test_a_version_after_many_steps_needs_a_person(world: LineWorld) -> None:

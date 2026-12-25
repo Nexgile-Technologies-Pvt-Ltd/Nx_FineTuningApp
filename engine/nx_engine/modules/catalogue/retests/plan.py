@@ -31,7 +31,7 @@ from nx_engine.contracts.evaluation import (
     TestSetKind,
 )
 from nx_engine.contracts.fit import Fit
-from nx_engine.contracts.registry import Registry, Version
+from nx_engine.contracts.registry import Registry, Version, trained_version
 from nx_engine.contracts.training import RunSpec, Training
 from nx_engine.core.errors import AppError, ConflictError, NotFoundError
 from nx_engine.core.types import Money
@@ -257,7 +257,8 @@ class Planner:
 
     def spec(self, subject: Subject, model_id: str) -> tuple[RetestTokens | None, RunSpec]:
         """The run file for this model. The first is None while its tokens cannot be counted."""
-        was, stages = stages_of(subject.live, self._others.training())
+        trained = trained_version(subject.live, self._others.registry().get)
+        was, stages = stages_of(trained, self._others.training())
         entry = self._models.get_model(model_id)
         new, old = self._files(model_id), self._files(subject.base_id)
         limit, tokens = longest_limit(stages), None
