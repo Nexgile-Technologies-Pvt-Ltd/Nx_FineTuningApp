@@ -14,7 +14,13 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import Projects, ProjectsError
-from nx_engine.contracts.registry import Registry, RegistryError, VersionStatus
+from nx_engine.contracts.registry import (
+    Registry,
+    RegistryError,
+    Version,
+    VersionStatus,
+    trained_version,
+)
 from nx_engine.core import db
 from nx_engine.core.events import Event
 from nx_engine.core.ids import new_id
@@ -114,7 +120,7 @@ class LiveTimes:
                     project_name=project_name,
                     version_id=version_id,
                     version_name=version.name,
-                    run_id=version.run_id,
+                    run_id=_training_of(version, versions),
                     started_at=at,
                     ended_at=None,
                 )
@@ -129,6 +135,15 @@ class LiveTimes:
             )
             if row is not None:
                 row.ended_at = max(at, row.started_at)
+
+
+def _training_of(version: Version, versions: Registry) -> str:
+    """The run that the costs of the training stand under. A build with fewer bits is a version of
+    its own, and its training is the one of the version that it was made from."""
+    try:
+        return trained_version(version, versions.get).run_id
+    except RegistryError:  # that version is gone. When this one went live still counts.
+        return version.run_id
 
 
 def read_live_times(session: Session, month: Month) -> list[LiveTime]:
