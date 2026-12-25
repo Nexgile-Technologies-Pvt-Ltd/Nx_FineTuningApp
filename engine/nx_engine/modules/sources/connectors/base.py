@@ -121,6 +121,7 @@ class PlaceKind(StrEnum):
     SITE = "site"
     LIBRARY = "library"
     FOLDER = "folder"
+    SHARE = "share"
     BUCKET = "bucket"
     CONTAINER = "container"
     SPACE = "space"

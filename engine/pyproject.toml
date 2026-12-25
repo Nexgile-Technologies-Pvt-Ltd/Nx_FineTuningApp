@@ -26,6 +26,7 @@ dependencies = [
     "python-multipart>=0.0.37",
     "pyyaml>=6.0",
     "secretstorage>=3.5; sys_platform == 'linux'",
+    "smbprotocol>=1.17",
     "sqlalchemy>=2.1",
     "sqlcipher3>=0.7",
     "tokenizers>=0.23,<1",

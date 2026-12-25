@@ -127,6 +127,14 @@ def strange_name() -> Problem:
     )
 
 
+def unusable_name() -> Problem:
+    return Problem(
+        ProblemCode.UNSUPPORTED,
+        "The name has characters that are not allowed there, so the app cannot ask for it.",
+        "Give it another name at the source.",
+    )
+
+
 def damaged(what: str = "The file is damaged and cannot be opened.") -> Problem:
     return Problem(
         ProblemCode.DAMAGED, what, "Open the file at its source to check it, and save it again."
@@ -162,6 +170,14 @@ def link_not_open(ask_for: str) -> Problem:
         ProblemCode.NO_PERMISSION,
         "This is a link to a file that does not exist any more, or that the app may not see.",
         f"Ask the owner of that file for {ask_for}, or remove the link. The next sync tries again.",
+    )
+
+
+def link_not_followed() -> Problem:
+    return Problem(
+        ProblemCode.LINK_OUTSIDE,
+        "This is a link to another place. The app does not follow links on a file server.",
+        "Connect the place that it leads to as its own source if you need its files.",
     )
 
 

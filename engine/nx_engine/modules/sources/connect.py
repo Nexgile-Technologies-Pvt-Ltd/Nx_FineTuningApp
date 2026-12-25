@@ -52,6 +52,7 @@ from nx_engine.modules.sources.connectors.microsoft import (
 )
 from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
+from nx_engine.modules.sources.connectors.smb import Share, SmbConnector
 from nx_engine.modules.sources.connectors.web import BearerAuth, Web
 from nx_engine.modules.sources.settings import (
     AzureBlobSettings,
@@ -65,8 +66,10 @@ from nx_engine.modules.sources.settings import (
     S3Settings,
     S3SignIn,
     Settings,
+    ShareAt,
     SharePointSettings,
     SignInWith,
+    SmbSettings,
     StoreAt,
     UploadsSettings,
 )
@@ -84,6 +87,8 @@ KEY_FILE = "key_file"
 """The key file of a service account of Google, which is JSON."""
 TOKEN = "token"
 """An API token or a personal access token of Confluence."""
+PASSWORD = "password"
+"""Of the user of a file share."""
 _HTTPS = 443
 _HTTP = 80
 
@@ -348,6 +353,32 @@ def _confluence_addresses(settings: ConfluenceSettings) -> tuple[Address, ...]:
     return (site, *(Address(host, _HTTPS) for host in hosts))
 
 
+def _open_smb(settings: SmbSettings, access: Access) -> Connector:
+    password = secret_name(access.source_id, PASSWORD)
+
+    def connect() -> Share:
+        # Only loaded when somebody has a file share.
+        from nx_engine.modules.sources.connectors import smb_share
+
+        return smb_share.connect(
+            access,
+            host=settings.host,
+            port=settings.port,
+            share=settings.share,
+            user=settings.user,
+            password=partial(read_secret, access.security, password, "password"),
+            must_encrypt=settings.at is ShareAt.INTERNET,
+        )
+
+    return SmbConnector(
+        access, connect, name=f"\\\\{settings.host}\\{settings.share}", folder=settings.folder
+    )
+
+
+def _smb_addresses(settings: SmbSettings) -> tuple[Address, ...]:
+    return (Address(settings.host, settings.port, internal=settings.at is ShareAt.INSIDE),)
+
+
 KINDS: Mapping[str, SourceKind] = {
     UPLOADS: SourceKind("Uploads", UploadsSettings, (), None),
     LocalFolderConnector.kind: SourceKind(
@@ -407,6 +438,14 @@ KINDS: Mapping[str, SourceKind] = {
         (TOKEN,),
         _open_confluence,
         _confluence_addresses,
+        is_local=False,
+    ),
+    SmbConnector.kind: SourceKind(
+        "File share",
+        SmbSettings,
+        (PASSWORD,),
+        _open_smb,
+        _smb_addresses,
         is_local=False,
     ),
 }

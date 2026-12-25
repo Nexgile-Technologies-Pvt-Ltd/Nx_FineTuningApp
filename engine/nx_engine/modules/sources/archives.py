@@ -27,6 +27,14 @@ from nx_engine.modules.sources.problems import Problem
 _BLOCK = 1024 * 1024
 _SPOOL_BYTES = 64 * 1024 * 1024
 _ZIP_ENCRYPTED = 0x1
+_SYSTEM_FOLDERS = frozenset(
+    {
+        "__macosx", "$recycle.bin", "system volume information", "dfsrprivate", "lost+found",
+        "#recycle", "#snapshot", "@eadir",  # Synology
+        "@recycle", "@recently-snapshot",  # QNAP
+        "~snapshot",  # NetApp
+    }
+)  # fmt: skip
 _BROKEN = (
     zipfile.BadZipFile,
     tarfile.TarError,
@@ -251,6 +259,12 @@ def is_system_name(name: str) -> bool:
         or lower in {"thumbs.db", "desktop.ini", "icon\r"}
         or lower.endswith((".tmp", ".part", ".crdownload"))
     )
+
+
+def is_system_folder(name: str) -> bool:
+    """Folders of the computer or the file server itself. Many hold deleted files, or a copy of
+    everything as it was on each of the last days."""
+    return name.startswith(".") or name.lower() in _SYSTEM_FOLDERS
 
 
 def _name_problem(path: str) -> Problem | None:

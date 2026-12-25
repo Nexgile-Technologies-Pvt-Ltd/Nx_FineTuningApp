@@ -147,8 +147,7 @@ class Web:
                         return response
                 response.close()
             if pause is None:
-                # 1, 2, 4 … seconds, and never at the same moment as others.
-                pause = 2.0 ** (failures - 1) + random.random()
+                pause = pause_after(failures)
             if waited + pause > MAX_WAIT_SECONDS:
                 raise ConnectionProblemError(
                     f"{self._service} limits how fast this app may read, and asks to wait longer "
@@ -257,6 +256,11 @@ class Breaks:
                 raise ItemProblemError(problems.interrupted()) from error
             self._seen.add(item.id)
             raise ItemChangedError(item.path) from error
+
+
+def pause_after(failures: int) -> float:
+    """1, 2, 4 … seconds, and never at the same moment as others."""
+    return 2.0 ** (failures - 1) + random.random()
 
 
 def refused(error: EgressRefusedError) -> ConnectionProblemError:

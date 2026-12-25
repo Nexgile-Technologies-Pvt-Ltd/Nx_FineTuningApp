@@ -24,6 +24,7 @@ from nx_engine.modules.sources.connectors.google_storage import GoogleStorageCon
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
 from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
+from nx_engine.modules.sources.connectors.smb import SmbConnector
 from nx_engine.modules.sources.connectors.uploads import UploadsConnector
 from nx_engine.modules.sources.connectors.web import Web
 from nx_engine.modules.sources.sync import Syncer
@@ -39,6 +40,7 @@ CONNECTORS: list[type[Any]] = [
     ConfluenceConnector,
     GoogleDriveConnector,
     GoogleStorageConnector,
+    SmbConnector,
 ]
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND

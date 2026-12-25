@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Self
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -16,6 +16,9 @@ _CLIENT_ID = r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
 _GOOGLE_CLIENT = r"^[\w-]+\.apps\.googleusercontent\.com$"
 _GOOGLE_ID = r"^[\w-]{0,200}$"
 _AZURE_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
+_SHARE_HOST = re.compile(r"([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?")
+_SHARE_NAME = re.compile(r"""[^\x00-\x1f\\/:*?"<>|]{1,80}""")
+_SMB_PORT = 445
 _AZURE_BLOB = ".blob.core.windows.net"
 
 
@@ -283,6 +286,73 @@ class ConfluenceSettings(Settings):
 
     def missing(self) -> tuple[str, ...]:
         return ("email",) if self.at is ConfluenceAt.CLOUD and not self.email else ()
+
+
+class ShareAt(StrEnum):
+    INSIDE = "inside"
+    INTERNET = "internet"
+    """Such as Azure Files. Then only a connection that is encrypted is good enough."""
+
+
+class SmbSettings(Settings):
+    at: ShareAt = ShareAt.INSIDE
+    address: str = Field(max_length=1000)
+    r"""``\\files\claims`` or ``smb://files.example/claims``. When somebody enters more, the rest
+    becomes ``folder``."""
+    folder: str = Field(default="", max_length=2000)
+    user: str = Field(pattern=r"^[^\x00-\x1f/:*?\"<>|]+$", max_length=320)
+    r"""``COMPANY\name`` or ``name@company.example``, or only a name."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _folder_in_the_address(cls, values: Any) -> Any:
+        if not isinstance(values, Mapping) or not isinstance(values.get("address"), str):
+            return values
+        typed = values["address"].strip()
+        host, share, folder = _share(typed)
+        address = f"smb://{host}/{quote(share)}" if _is_smb_link(typed) else f"\\\\{host}\\{share}"
+        return {**values, "address": address, "folder": values.get("folder") or folder}
+
+    @field_validator("folder")
+    @classmethod
+    def _is_below_the_share(cls, value: str) -> str:
+        parts = [part for part in value.replace("\\", "/").split("/") if part]
+        if not {".", ".."}.isdisjoint(parts):
+            raise ValueError("not a folder")
+        return "/".join(parts)
+
+    @property
+    def host(self) -> str:
+        return urlsplit(f"//{_share(self.address)[0]}").hostname or ""
+
+    @property
+    def port(self) -> int:
+        return urlsplit(f"//{_share(self.address)[0]}").port or _SMB_PORT
+
+    @property
+    def share(self) -> str:
+        return _share(self.address)[1]
+
+
+def _is_smb_link(address: str) -> bool:
+    return address.lower().startswith("smb://")
+
+
+def _share(address: str) -> tuple[str, str, str]:
+    r"""The computer with its port, the share, and the folder in it. In ``\\server\share``, a
+    “%” is only a “%”."""
+    if _is_smb_link(address):
+        parts = [unquote(part) for part in address[6:].split("/")]
+    else:
+        parts = address.replace("\\", "/").lstrip("/").split("/")
+    host, share, *folders = [*parts, "", ""]
+    if (
+        not _SHARE_HOST.fullmatch(host)
+        or urlsplit(f"//{host}").port == 0
+        or not _SHARE_NAME.fullmatch(share)
+    ):
+        raise ValueError("not the address of a share")
+    return host.lower(), share, "/".join(part for part in folders if part)
 
 
 def _only_a_computer(address: str) -> str:

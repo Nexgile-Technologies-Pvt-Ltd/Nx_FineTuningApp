@@ -14,7 +14,7 @@ from typing import ClassVar
 from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 from nx_engine.modules.sources import problems
-from nx_engine.modules.sources.archives import is_system_name
+from nx_engine.modules.sources.archives import is_system_folder, is_system_name
 from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     ItemChangedError,
@@ -37,7 +37,6 @@ _WINDOWS_ONLINE_ONLY = (
 # https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/stat.h
 _MACOS_DATALESS = 0x40000000
 _WINDOWS_IN_USE = (32, 33)
-_SYSTEM_FOLDERS = frozenset({"$recycle.bin", "system volume information", "__macosx"})
 _RAW_PREFIX = "raw:"
 
 
@@ -88,7 +87,7 @@ class LocalFolderConnector:
             for entry in entries:
                 path = f"{prefix}/{entry.name}" if prefix else entry.name
                 if self._is_folder(entry):
-                    if entry.name.lower() in _SYSTEM_FOLDERS or entry.name.startswith("."):
+                    if is_system_folder(entry.name):
                         yield self._skipped(path, problems.system_file())
                     elif self._is_online_only(entry):
                         yield self._skipped(path, problems.online_only())
