@@ -79,6 +79,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tools/**" = ["T20"]
+"server/offline/**" = ["T20"]
 "**/tests/**" = ["S", "T20", "DTZ"]
 "tests/**" = ["S", "T20", "DTZ"]
 

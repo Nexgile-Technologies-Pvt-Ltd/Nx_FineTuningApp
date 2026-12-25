@@ -97,6 +97,38 @@ backup:
 
 To see which backups there are: `... python -I -m nx_engine --mode server --list-backups --backup-prefix nx/nx`.
 
+## Without internet
+
+Everything comes as one bundle: the images, the chart, base models, a teacher, a judge, add-on packs and their licences. You need a computer with Python 3.9 or newer that reaches your private registry.
+
+1. **Check the tool.** `sha256sum nx-bundle.pyz` has to show the value that you got from us in another way than the bundle.
+2. **If the bundle came in parts,** put them together. The tool names each part that has to be copied again:
+
+   ```
+   python3 nx-bundle.pyz join /media/disk1 /media/disk2 --to bundle
+   ```
+3. **Load it into your registry.** Nothing is sent before every file was checked:
+
+   ```
+   python3 nx-bundle.pyz load bundle --registry registry.example.com/ai --user nx --ca company.pem
+   ```
+4. **Install** as above, with the chart of the bundle and one more file with values, which the tool has written:
+
+   ```
+   helm install nx bundle/chart/nx-server-*.tgz -n nx -f offline-values.yaml -f my-values.yaml
+   ```
+
+   `data.size` needs room for the models. The first start copies them to the volume.
+5. **Add the models.** `GET /api/v1/core/server/bundle` lists them with their folders. Load each one with `POST /api/v1/catalogue/models/{id}/files/load` and its `folder`, and each pack with `POST /api/v1/compute/packs/{kind}/install-from-file` and its `path`. After that, `offline.image: ""` at the next upgrade gives the room back.
+
+**To update,** do the same with the next bundle, and `helm upgrade` in step 4. What your registry has already is not sent again.
+
+**To cut a bundle** for smaller disks: `python3 nx-bundle.pyz split bundle --size 4GB --to parts`.
+
+### The licence file
+
+Put it into the secret of the installation under the name `licence`, then restart the server. `GET /api/v1/core/server/licence` shows its last day. A warning comes 30 days earlier. After the last day no new training starts, and everything else goes on.
+
 ## Remove
 
 `helm uninstall nx -n nx` leaves the database, the bucket and the volume with unfinished files. To remove the volume too, set `data.deleteOnUninstall=true` before, or delete the claim afterwards. The chart never deletes the database or the bucket.

@@ -198,6 +198,19 @@ def test_a_restore_takes_the_place_of_the_migration_and_keeps_its_report() -> No
     assert job["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == "before-hook-creation"
 
 
+def test_the_models_of_a_bundle_are_copied_before_the_server_starts() -> None:
+    models = "registry.example.com/ai/nx-models:1.2.3@sha256:" + "b" * 64
+    objects = render(offline__image=models)
+    [pod] = [it["spec"]["template"]["spec"] for it in objects if it["kind"] == "Deployment"]
+    [copy], [engine] = pod["initContainers"], pod["containers"]
+    assert (copy["image"], copy["args"]) == (models, ["--bring-bundle=/bundle"])
+    assert copy["volumeMounts"] == engine["volumeMounts"]
+    assert engine["image"] != models
+    assert {"name": "NX_BUNDLE", "value": "1"} in engine["env"]
+    assert "NX_BUNDLE" not in str(render())
+    assert "initContainers" not in str([it for it in render() if it["kind"] == "Deployment"])
+
+
 def test_lint() -> None:
     values = [part for key, value in NEEDED.items() for part in ("--set", f"{key}={value}")]
     run("helm", "lint", "--strict", CHART, *values)

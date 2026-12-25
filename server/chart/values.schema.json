@@ -224,6 +224,15 @@
         }
       }
     },
+    "offline": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        }
+      }
+    },
     "data": {
       "type": "object",
       "additionalProperties": false,

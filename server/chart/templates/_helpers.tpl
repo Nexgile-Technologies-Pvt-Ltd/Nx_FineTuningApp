@@ -70,7 +70,7 @@ affinity:
 {{- end }}
 
 {{- define "nx.container" -}}
-image: {{ include "nx.image" . }}
+image: {{ default (include "nx.image" .) .bundle }}
 imagePullPolicy: {{ .Values.image.pullPolicy }}
 {{- with .Values.securityContext }}
 securityContext:
@@ -132,6 +132,10 @@ env:
   {{- if .Values.ca.configMap }}
   - name: NX_CA_FILE
     value: /run/nx/ca/ca.crt
+  {{- end }}
+  {{- if .Values.offline.image }}
+  - name: NX_BUNDLE
+    value: "1"
   {{- end }}
   {{- with .Values.env }}
   {{- toYaml . | nindent 2 }}

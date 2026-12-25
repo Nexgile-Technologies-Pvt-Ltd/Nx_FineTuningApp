@@ -33,6 +33,14 @@ spec:
       {{- if and .Values.gpu.enabled .Values.gpu.runtimeClassName }}
       runtimeClassName: {{ .Values.gpu.runtimeClassName }}
       {{- end }}
+      {{- if .Values.offline.image }}
+      initContainers:
+        - name: bundle
+          {{- include "nx.container" (merge (dict "bundle" .Values.offline.image) .) | nindent 10 }}
+          args: [--bring-bundle=/bundle]
+          volumeMounts:
+            {{- include "nx.mounts" . | nindent 12 }}
+      {{- end }}
       containers:
         - name: engine
           {{- include "nx.container" . | nindent 10 }}

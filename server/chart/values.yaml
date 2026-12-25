@@ -24,6 +24,7 @@ image:
 #                         one as the first line, and keep the older lines as long as their backups
 #   backup-access-key     as for the storage
 #   backup-secret-key
+#   licence               the licence file that you got from us. Restart the server after you changed it
 secretName: ""
 
 # `false`: everybody who has the token of the secret may use the API. `true`: people sign in through the login
@@ -87,6 +88,12 @@ ca:
   # The name of a config map in the same namespace.
   configMap: ""
   key: ca.crt
+
+# Models and add-on packs for a cluster without internet, see "Without internet" in ../README.md.
+offline:
+  # The image `nx-models` of a bundle, which `nx-bundle load` writes into `offline-values.yaml`. The first start copies
+  # its files to the volume, so `data.size` needs room for them. Empty: they are removed from there again.
+  image: ""
 
 # Files that are still being written, logs and training runs. Finished files are in the storage.
 data:
