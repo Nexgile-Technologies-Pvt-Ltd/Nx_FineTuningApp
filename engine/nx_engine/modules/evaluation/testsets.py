@@ -4,7 +4,7 @@ A case row never changes. It belongs to a range of versions: from `first_version
 to `last_version`, or to the latest one while that is empty. A change ends some
 rows and adds new ones, so an old version always shows its old cases.
 
-Every path that hands out the text of a case goes through `_visible`.
+Every path that hands out the text of a case goes through `visible`.
 """
 
 from __future__ import annotations
@@ -522,7 +522,7 @@ class TestSets:
             number = version or row.in_use_version or 1
             entry = self._version_row(db, test_set_id, number)
             query = select(CaseRow).where(
-                self._in_version(test_set_id, number), self._visible(db, test_set_id)
+                self._in_version(test_set_id, number), self.visible(db, test_set_id)
             )
             if where.slice is not None:
                 query = query.where(CaseRow.slice == where.slice)
@@ -533,13 +533,13 @@ class TestSets:
             if where.text and (words := normalise(where.text)):
                 query = query.where(CaseRow.search_text.contains(words, autoescape=True))
             if cursor is not None:
-                query = query.where(CaseRow.position > _read_cursor(cursor))
+                query = query.where(CaseRow.position > read_cursor(cursor))
             rows = db.scalars(query.order_by(CaseRow.position).limit(limit + 1)).all()
             more = len(rows) > limit
             hidden = 0 if self._opened(db, test_set_id, number) else entry.blind_cases
             return CasePage(
                 items=[self._case(r) for r in rows[:limit]],
-                next_cursor=_cursor(rows[limit - 1].position) if more else None,
+                next_cursor=page_cursor(rows[limit - 1].position) if more else None,
                 hidden_blind_cases=hidden,
             )
 
@@ -550,7 +550,7 @@ class TestSets:
             if row is None:
                 raise CaseNotFoundError(f"There is no test case with the ID {case_id}.")
             shown = db.scalar(
-                select(CaseRow.id).where(CaseRow.id == case_id, self._visible(db, row.test_set_id))
+                select(CaseRow.id).where(CaseRow.id == case_id, self.visible(db, row.test_set_id))
             )
             if shown is None:
                 raise CaseHiddenError("This case belongs to the blind set, so it is not shown.")
@@ -785,7 +785,7 @@ class TestSets:
             .distinct()
         ).all()
 
-    def _visible(self, db: Session, test_set_id: str) -> ColumnElement[bool]:
+    def visible(self, db: Session, test_set_id: str) -> ColumnElement[bool]:
         """Open cases, and blind ones that were part of a version that somebody opened."""
         return or_(
             CaseRow.blind.is_(False),
@@ -800,7 +800,7 @@ class TestSets:
                 .where(
                     self._in_version(test_set_id, number),
                     CaseRow.blind.is_(True),
-                    self._visible(db, test_set_id),
+                    self.visible(db, test_set_id),
                 )
                 .limit(1)
             )
@@ -1000,11 +1000,11 @@ def batches[T](keys: Sequence[T], size: int = 500) -> Iterator[Sequence[T]]:
         yield keys[start : start + size]
 
 
-def _cursor(position: int) -> str:
+def page_cursor(position: int) -> str:
     return base64.urlsafe_b64encode(str(position).encode()).decode()
 
 
-def _read_cursor(cursor: str) -> int:
+def read_cursor(cursor: str) -> int:
     try:
         return int(base64.urlsafe_b64decode(cursor.encode()))
     except ValueError:

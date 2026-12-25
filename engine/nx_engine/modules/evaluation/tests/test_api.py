@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,6 +14,8 @@ from fastapi.testclient import TestClient
 
 from nx_engine.contracts.security import Audit
 from nx_engine.core import db, registry
+from nx_engine.core.settings import Settings
+from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_STUDENT_ID
 from nx_engine.fakes.datasets import CHAT_VERSION_ID
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID
 from nx_engine.modules.evaluation.tests.helpers import MARKER
@@ -32,6 +36,32 @@ BLIND = [
     }
     for n in range(2)
 ]
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    """The catalogue is a stand-in too, because the stand-in for `llm` knows only its models."""
+    return Settings(
+        data_dir=tmp_path / "Nx Tést data",
+        token="test-token",
+        allow_fakes=True,
+        enable_modules=frozenset({"evaluation"}),
+        disable_modules=frozenset({"catalogue"}),
+    )
+
+
+def finished_run(client: TestClient, test_set_id: str, **changes: Any) -> dict[str, Any]:
+    """Start a run through the API and wait for the thread that does it."""
+    body = {"test_set_id": test_set_id, "subject": {"model_id": OPEN_STUDENT_ID}} | changes
+    answer = client.post(f"{BASE}/runs", json=body)
+    assert answer.status_code == 202, answer.text
+    path = f"{BASE}/runs/{answer.json()['id']}"
+    for _ in range(400):
+        report: dict[str, Any] = client.get(path).json()
+        if report["run"]["state"] not in ("queued", "running"):
+            return report
+        time.sleep(0.02)
+    raise AssertionError("The run did not end.")
 
 
 def make(client: TestClient, **changes: Any) -> dict[str, Any]:
@@ -60,12 +90,19 @@ def test_blind_text_is_in_no_answer_of_any_route(
     caplog.set_level(logging.DEBUG)
     made = make(client)
     hidden = _hidden_case_ids(made["id"])
-    ids = {"test_set_id": made["id"], "case_id": hidden[0]}
+    report = finished_run(client, made["id"], include_blind=True)
+    assert report["run"]["blind_score"]["cases"] == 2
+    ids = {
+        "test_set_id": made["id"],
+        "case_id": hidden[0],
+        "run_id": report["run"]["id"],
+        "line_id": CLAIMS_LINE_ID,
+    }
     called = 0
     shown = ""
     paths = client.get("/api/v1/openapi.json").json()["paths"]
     for path, methods in paths.items():
-        if not path.startswith(BASE) or "get" not in methods or "{run_id}" in path:
+        if not path.startswith(BASE) or "get" not in methods:
             continue
         for query in ({}, {"text": MARKER}, {"text": "hidden", "slice": "Motor"}):
             answer = client.get(path.format(**ids), params={"line_id": CLAIMS_LINE_ID, **query})
@@ -279,3 +316,62 @@ def test_wrong_grader_settings_are_refused_before_a_set_uses_them(client: TestCl
     assert client.get(f"{BASE}/test-sets", params={"line_id": CLAIMS_LINE_ID}).json() == {
         "items": []
     }
+
+
+# --- Runs -----------------------------------------------------------------
+
+
+def test_a_run_from_start_to_its_cases(client: TestClient) -> None:
+    made = make(client)
+    line = f"{BASE}/lines/{CLAIMS_LINE_ID}"
+    chosen = client.put(f"{line}/frontier", json={"model_id": LOCKED_TEACHER_ID})
+    assert chosen.status_code == 200, chosen.text
+    choices = client.get(line).json()
+    assert choices["frontier"]["frontier_model_id"] == LOCKED_TEACHER_ID
+    assert {m["hosted"] for m in choices["models"] if m["model_id"] == LOCKED_TEACHER_ID} == {True}
+    assert "v4" in {v["name"] for v in choices["versions"]}
+    report = finished_run(client, made["id"], idempotency_key="sample-key")
+    run = report["run"]
+    assert run["state"] == "succeeded", run["failure_reason"]
+    assert report["test_set_name"] == "Sample cases"
+    assert run["score"]["cases"] == 3
+    assert run["against_frontier"]["available"]
+    assert run["against_live"]["available"] is False
+    runs = client.get(f"{BASE}/runs", params={"line_id": CLAIMS_LINE_ID, "limit": 1}).json()
+    assert [item["run"]["id"] for item in runs["items"]] == [run["id"]]
+    assert runs["next_cursor"] is None
+    again = client.post(
+        f"{BASE}/runs",
+        json={
+            "test_set_id": made["id"],
+            "subject": {"model_id": OPEN_STUDENT_ID},
+            "idempotency_key": "sample-key",
+        },
+    )
+    assert again.json()["id"] == run["id"]
+    path = f"{BASE}/runs/{run['id']}/cases"
+    page = client.get(path, params={"view": "not_passed"}).json()
+    assert page["total"] == 3
+    detail = client.get(f"{path}/{page['items'][0]['case_id']}").json()
+    assert [side["side"] for side in detail["sides"]] == ["subject", "frontier"]
+    assert "evaluation.run_finished" in entries()
+
+
+def test_runs_that_cannot_start_say_why(client: TestClient) -> None:
+    made = make(client)
+
+    def start(**subject: Any) -> tuple[int, str]:
+        body = {"test_set_id": made["id"], "subject": subject}
+        answer = client.post(f"{BASE}/runs", json=body)
+        return answer.status_code, answer.json()["code"]
+
+    assert start() == (400, "evaluation.subject_not_usable")
+    assert start(model_id="nobody") == (400, "evaluation.subject_not_usable")
+    assert start(model_id=OPEN_STUDENT_ID, repeats=0)[0] == 422
+    missing = client.get(f"{BASE}/runs/{made['id']}")
+    assert (missing.status_code, missing.json()["code"]) == (404, "evaluation.run_not_found")
+    frontier = client.put(f"{BASE}/lines/{CLAIMS_LINE_ID}/frontier", json={"model_id": "nobody"})
+    assert frontier.status_code == 404
+    report = finished_run(client, made["id"])
+    late = client.post(f"{BASE}/runs/{report['run']['id']}/pause")
+    assert (late.status_code, late.json()["code"]) == (409, "evaluation.run_state")

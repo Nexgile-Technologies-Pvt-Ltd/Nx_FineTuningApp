@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from typing import cast
 
-from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind, ModelUse
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import (
     Assessment,
@@ -21,12 +21,12 @@ from nx_engine.contracts.evaluation import (
 )
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.projects import Projects, ProjectsError
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import Registry, Version
 from nx_engine.contracts.security import Audit
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, registry
 from nx_engine.core.ids import new_id
-from nx_engine.core.types import utc_now
+from nx_engine.core.types import PageRequest, utc_now
 from nx_engine.modules.evaluation import importing
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
@@ -39,7 +39,8 @@ from nx_engine.modules.evaluation.graders import (
     make_grader,
 )
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
-from nx_engine.modules.evaluation.plan import Planner
+from nx_engine.modules.evaluation.plan import LineSettings, Planner
+from nx_engine.modules.evaluation.reports import CaseView, Reports, RunCaseDetail, RunCasePage
 from nx_engine.modules.evaluation.runner import WAIT_SECONDS, Runner
 from nx_engine.modules.evaluation.runs import RunNotFinishedError, Runs
 from nx_engine.modules.evaluation.sealing import Sealer
@@ -75,6 +76,8 @@ class EvaluationService:
         wait_seconds: float = WAIT_SECONDS,
     ) -> None:
         self._projects = projects
+        self._registry = registry
+        self._catalogue = catalogue
         self._datasets = datasets
         self._audit = audit
         self._clock = clock
@@ -85,6 +88,7 @@ class EvaluationService:
             session, sealer, audit, read=read, projects=projects, datasets=datasets, clock=clock
         )
         self.answers = Answers(session, read, sealer)
+        self.reports = Reports(read, self.test_sets, self.answers)
         self.worker = Worker(lambda run_id: self.runs.work(run_id))
         self.runs = Runs(
             session=session,
@@ -256,6 +260,37 @@ class EvaluationService:
             "test_set", test_set_id, info.test_set.open_cases, action="evaluation.test_set_exported"
         )
         return self.test_sets.export(test_set_id, info.test_set.version)
+
+    # --- Runs ---
+
+    def show_run_cases(
+        self, run_id: str, *, view: CaseView, slice: str | None, page: PageRequest
+    ) -> RunCasePage:
+        found = self.reports.cases(run_id, view=view, slice=slice, page=page)
+        self._read("evaluation_run", run_id, len(found.items))
+        return found
+
+    def show_run_case(self, run_id: str, case_id: str) -> RunCaseDetail:
+        found = self.reports.case(run_id, case_id)
+        self._read("test_case", case_id, 1)
+        return found
+
+    def choices(self, line_id: str) -> tuple[Sequence[Version], Sequence[ModelEntry]]:
+        """What can be tested for a line: its versions, the newest first, and the models that
+        the rules of its project allow."""
+        project_id = self._projects.get_line(line_id).project_id
+        versions = self._registry.list_versions(line_id, limit=100).items
+        models = self._catalogue.list_models(project_id=project_id)
+        return versions, [
+            model
+            for model in models
+            if model.use is not ModelUse.EMBEDDING and model.kind is not ModelKind.TUNED
+        ]
+
+    def choose_frontier(self, settings: LineSettings) -> LineSettings:
+        if settings.frontier_model_id is not None:
+            self._catalogue.get_model(settings.frontier_model_id)  # Raises when it is unknown.
+        return self.runs.set_line_settings(settings)
 
     def _read(
         self, object_type: str, object_id: str, cases: int, *, action: str = "data.read"

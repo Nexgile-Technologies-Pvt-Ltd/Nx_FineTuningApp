@@ -216,14 +216,17 @@ class Runs:
         *,
         version_id: str | None = None,
         test_set_id: str | None = None,
+        before: str | None = None,
         limit: int = 50,
     ) -> list[EvaluationRun]:
-        """The newest first."""
+        """The newest first. `before` is the ID of the last run that you have."""
         query = select(RunRow).where(RunRow.line_id == line_id)
         if version_id is not None:
             query = query.where(RunRow.version_id == version_id)
         if test_set_id is not None:
             query = query.where(RunRow.test_set_id == test_set_id)
+        if before is not None:
+            query = query.where(RunRow.id < before)
         with self._read() as db:
             rows = db.scalars(query.order_by(RunRow.id.desc()).limit(max(1, limit))).all()
         return [self._run(row) for row in rows]

@@ -241,10 +241,14 @@ class Answers:
     # --- Grades ---
 
     def grades(
-        self, answer_ids: Sequence[str], *, run_id: str | None = None
+        self,
+        answer_ids: Sequence[str],
+        *,
+        run_id: str | None = None,
+        until: datetime | None = None,
     ) -> dict[tuple[str, str], Grade]:
         """The newest grade by answer and grader. An error, or the wait for a person, counts
-        only in its own run. Without a `run_id`, every grade is returned, for the screens."""
+        only in its own run. `until` leaves out grades that a later run gave the same answer."""
         found: dict[tuple[str, str], Grade] = {}
         with self._read() as db:
             for ids in batches(answer_ids):
@@ -253,6 +257,8 @@ class Answers:
                     query = query.where(
                         or_(GradeRow.status.not_in(_NOT_FINAL), GradeRow.run_id == run_id)
                     )
+                if until is not None:
+                    query = query.where(GradeRow.graded_at <= until)
                 for row in db.scalars(query):
                     found[row.answer_id, row.grader_key] = self._grade(row)
         return found

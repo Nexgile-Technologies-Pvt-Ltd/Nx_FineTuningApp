@@ -14,7 +14,16 @@ from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
-from nx_engine.contracts.evaluation import Evaluation, TestSet
+from nx_engine.contracts.catalogue import ModelKind
+from nx_engine.contracts.evaluation import (
+    AnswerSettings,
+    Evaluation,
+    EvaluationRun,
+    Interval,
+    Subject,
+    SubjectNotUsableError,
+    TestSet,
+)
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id
 from nx_engine.core.web import PageQuery
@@ -33,6 +42,8 @@ from nx_engine.modules.evaluation.cases import (
 from nx_engine.modules.evaluation.graders import KINDS, CombinedGrade, GraderInput
 from nx_engine.modules.evaluation.graders.base import GraderKind
 from nx_engine.modules.evaluation.importing import Imported
+from nx_engine.modules.evaluation.plan import LineSettings
+from nx_engine.modules.evaluation.reports import CaseView, RunCaseDetail, RunCasePage
 from nx_engine.modules.evaluation.service import EvaluationService
 from nx_engine.modules.evaluation.testsets import (
     BLIND_RUN_LIMIT,
@@ -211,6 +222,61 @@ class SampleAnswer(ContractModel):
     passages: list[PassageBody] = Field(default_factory=list, max_length=200)
 
 
+class SubjectBody(ContractModel):
+    """What to test. Name a version of the line, or a model, or a model with a prompt."""
+
+    version_id: Id | None = None
+    model_id: str | None = Field(default=None, max_length=300)
+    prompt: str | None = Field(default=None, max_length=MAX_TEXT)
+    """The system prompt under test. Left out, the test set's own is used."""
+    passage_provider: str | None = Field(default=None, max_length=200)
+    """For a model with retrieval: the name of what finds the passages."""
+    temperature: float = Field(default=0.0, ge=0, le=2)
+    max_output_tokens: int = Field(default=1024, ge=1, le=100_000)
+    seed: int | None = 0
+    repeats: int = Field(default=1, ge=1, le=20)
+
+    def subject(self) -> Subject:
+        settings = AnswerSettings(
+            temperature=self.temperature,
+            max_output_tokens=self.max_output_tokens,
+            seed=self.seed,
+            repeats=self.repeats,
+        )
+        if (self.version_id is None) == (self.model_id is None):
+            raise SubjectNotUsableError(
+                "Name either a version or a model to test.",
+                next_step="Choose one of the two, then start the run again.",
+            )
+        if self.version_id is not None:
+            return Subject.version(self.version_id, settings=settings)
+        model_id = self.model_id or ""
+        if self.passage_provider is not None:
+            return Subject.with_retrieval(
+                model_id, self.passage_provider, prompt=self.prompt, settings=settings
+            )
+        if self.prompt:
+            return Subject.with_prompt(model_id, self.prompt, settings=settings)
+        return Subject.stock_model(model_id, settings=settings)
+
+
+class NewRunBody(ContractModel):
+    test_set_id: Id
+    test_set_version: int | None = Field(default=None, ge=1)
+    """Left out, it is the version in use, which is the one that the gate counts."""
+    subject: SubjectBody
+    include_blind: bool = False
+    """Uses up one of the limited runs against the blind part."""
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
+    """Send the same key again after a lost answer, and no second run starts."""
+
+
+class FrontierBody(ContractModel):
+    model_id: str | None = Field(default=None, max_length=300)
+    """None means that runs of this line have no frontier reference."""
+    prompt: str | None = Field(default=None, max_length=MAX_TEXT)
+
+
 class TryGradersBody(ContractModel):
     """Try graders on sample answers before a test set uses them."""
 
@@ -265,6 +331,48 @@ class ImportCheck(ContractModel):
     problems: list[str]
     """Lines that cannot be read, with the reason. At most 100 are listed."""
     problem_count: int
+
+
+class MeanScore(ContractModel):
+    """The average of the graders' own scores, from 0 to 1. A pass rate says something else."""
+
+    value: float
+    interval: Interval
+
+
+class RunInfo(ContractModel):
+    run: EvaluationRun
+    test_set_name: str
+    line_name: str | None
+
+
+class RunReport(RunInfo):
+    mean_score: MeanScore | None
+
+
+class RunPage(ContractModel):
+    items: list[RunInfo]
+    next_cursor: str | None
+
+
+class VersionChoice(ContractModel):
+    version_id: str
+    name: str
+    status: str
+
+
+class ModelChoice(ContractModel):
+    model_id: str
+    name: str
+    hosted: bool
+
+
+class LineChoices(ContractModel):
+    """What can be tested for a model line, and its frontier reference."""
+
+    versions: list[VersionChoice]
+    models: list[ModelChoice]
+    frontier: LineSettings
 
 
 # --- Test sets ------------------------------------------------------------
@@ -413,6 +521,130 @@ def list_blind_uses(test_set_id: Id) -> BlindUseList:
 def open_blind_set(test_set_id: Id, body: OpenBlindBody) -> TestSet:
     """Show the blind cases of a version. This cannot be taken back."""
     return _service().test_sets.open_blind(test_set_id, body.version, reason=body.reason)
+
+
+# --- Runs -----------------------------------------------------------------
+
+
+@router.get("/runs")
+def list_runs(
+    line_id: Id, page: PageQuery, version_id: Id | None = None, test_set_id: Id | None = None
+) -> RunPage:
+    """The runs of a model line, the newest first."""
+    service = _service()
+    runs = service.runs.list(
+        line_id,
+        version_id=version_id,
+        test_set_id=test_set_id,
+        before=page.cursor,
+        limit=page.limit + 1,
+    )
+    shown = runs[: page.limit]
+    return RunPage(
+        items=[_run_info(service, run) for run in shown],
+        next_cursor=shown[-1].id if len(runs) > page.limit else None,
+    )
+
+
+@router.post("/runs", status_code=202)
+def start_run(body: NewRunBody) -> EvaluationRun:
+    """Start a run. It works in the background, so ask for it again to follow it."""
+    return _service().run(
+        body.test_set_id,
+        body.subject.subject(),
+        test_set_version=body.test_set_version,
+        include_blind=body.include_blind,
+        idempotency_key=body.idempotency_key,
+    )
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: Id) -> RunReport:
+    """One run, with its three results as soon as it has finished."""
+    service = _service()
+    info = _run_info(service, service.get_run(run_id))
+    mean = service.runs.mean_score(run_id)
+    return RunReport(
+        run=info.run,
+        test_set_name=info.test_set_name,
+        line_name=info.line_name,
+        mean_score=None if mean is None else MeanScore(value=mean[0], interval=mean[1]),
+    )
+
+
+@router.post("/runs/{run_id}/pause")
+def pause_run(run_id: Id) -> EvaluationRun:
+    """Stop for now. Everything that is answered and graded stays."""
+    return _service().runs.pause(run_id)
+
+
+@router.post("/runs/{run_id}/resume")
+def resume_run(run_id: Id) -> EvaluationRun:
+    """Go on with a paused run, from where it stopped."""
+    return _service().runs.resume(run_id)
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run(run_id: Id) -> EvaluationRun:
+    """End a run without a result. A finished run stays as it is."""
+    return _service().cancel_run(run_id)
+
+
+@router.get("/runs/{run_id}/cases")
+def list_run_cases(
+    run_id: Id,
+    page: PageQuery,
+    view: CaseView = CaseView.ALL,
+    slice: Annotated[str | None, Query(max_length=200)] = None,
+) -> RunCasePage:
+    """The cases of a finished run with the result of each side. Blind cases are only counted."""
+    return _service().show_run_cases(run_id, view=view, slice=slice, page=page)
+
+
+@router.get("/runs/{run_id}/cases/{case_id}")
+def get_run_case(run_id: Id, case_id: Id) -> RunCaseDetail:
+    """One case: the question, its source passage, and what every side answered."""
+    return _service().show_run_case(run_id, case_id)
+
+
+def _run_info(service: EvaluationService, run: EvaluationRun) -> RunInfo:
+    return RunInfo(
+        run=run,
+        test_set_name=service.get_test_set(run.test_set_id, version=run.test_set_version).name,
+        line_name=service.line_name(run.line_id),
+    )
+
+
+# --- A model line ---------------------------------------------------------
+
+
+@router.get("/lines/{line_id}")
+def get_line_choices(line_id: Id) -> LineChoices:
+    """What can be tested for a model line, and which frontier reference it has."""
+    service = _service()
+    versions, models = service.choices(line_id)
+    return LineChoices(
+        versions=[
+            VersionChoice(version_id=v.id, name=v.name, status=v.status.value) for v in versions
+        ],
+        models=[
+            ModelChoice(model_id=m.id, name=m.name, hosted=m.kind is ModelKind.HOSTED)
+            for m in models
+        ],
+        frontier=service.runs.line_settings(line_id),
+    )
+
+
+@router.put("/lines/{line_id}/frontier")
+def choose_frontier(line_id: Id, body: FrontierBody) -> LineSettings:
+    """Choose the model that every run of this line is compared with (EVL-4)."""
+    return _service().choose_frontier(
+        LineSettings(
+            line_id=line_id,
+            frontier_model_id=body.model_id or None,
+            frontier_prompt=body.prompt or None,
+        )
+    )
 
 
 # --- Graders --------------------------------------------------------------
