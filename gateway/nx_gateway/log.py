@@ -172,6 +172,11 @@ class EntryLog:
         notice_id = new_id()
         self._add(notice_id, _encode({"id": notice_id, "notice": values}))
 
+    def add_shadow(self, shadow_id: str, at: datetime, values: dict[str, Any]) -> int:
+        """An answer that nobody got. It is no request, but it can cost money."""
+        self._add(shadow_id, _encode({"id": shadow_id, "at": at.isoformat(), "shadow": values}))
+        return self._last
+
     def left_behind(self) -> list[tuple[str, dict[int, bytes]]]:
         """What earlier starts have left, the oldest start first."""
         return [(start.instance, dict(start.entries)) for start in self._starts]

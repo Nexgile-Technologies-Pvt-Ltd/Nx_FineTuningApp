@@ -33,6 +33,7 @@ from nx_gateway.settings import (
     Rates,
     Rule,
     Settings,
+    Shadow,
     Target,
 )
 from nx_gateway.signals import SignalKind
@@ -225,30 +226,15 @@ def decide(
     is a hard case. It never lifts a limit, a test or a budget.
     """
     agent = book.agents[request.agent_id]
-    # What the user has set for an agent counts more than what the agent says.
-    request = replace(
-        request,
-        data_class=agent.data_class or request.data_class,
-        region=agent.region or request.region,
-        user_group=agent.user_group or request.user_group,
-    )
+    request = _as_set_for(agent, request)
     policy = book.settings.policy or Policy(version_id="", number=0)
     task, unknown = _recognise(policy, request, key)
     bond = bond_for(task) if bond_for is not None else None
     if bond is not None and bond.ended is None:
         bond = _still_counts(book, bond)
     said = {name: getattr(request, name) for name in _DETAILS}
-    known = {
-        name: value
-        if value in getattr(policy, _DETAILS[name]) or value == getattr(agent, name)
-        else None
-        for name, value in said.items()
-    }
-    limits = _Bounds(
-        limits=tuple(li for li in policy.limits if _counts(policy, li, request, task)),
-        region=request.region,
-        known_region=known["region"],
-    )
+    known = {name: _known(policy, agent, name, value) for name, value in said.items()}
+    limits = _bounds(policy, agent, request, task)
     fitting = [rule for rule in policy.rules if _fits(rule.when, request, task)]
     rule = fitting[0] if fitting else None
 
@@ -344,6 +330,66 @@ def after_failures(
     )
 
 
+def for_shadow(
+    book: Book,
+    request: Request,
+    task: str,
+    shadow: Shadow,
+    *,
+    used: Mapping[str, int] | None = None,
+) -> Candidate:
+    """Whether the model in shadow may get this request. Everything counts that counts for a
+    model whose answers people see. A shadow that costs money needs a budget of its own."""
+    agent, target = book.agents[request.agent_id], book.targets[shadow.target_id]
+    request = _as_set_for(agent, request)
+    policy = book.settings.policy or Policy(version_id="", number=0)
+    if (forbidden := _forbidden(target, _bounds(policy, agent, request, task))) is not None:
+        return forbidden
+    if (proof := _proof(target, task)) is None:
+        return _not_passed(target.id, task)
+    tokens = request.counted_tokens or request.input_tokens
+    if is_too_long(target, tokens, request.max_output_tokens):
+        return _refused(target.id, *too_long(target))
+    candidate = _priced(target, request, proof)
+    budgets = book.settings.budgets.each if book.settings.budgets is not None else ()
+    is_free = target.adds_no_cost or candidate.cost_picos == 0
+    if not is_free and all(budget.shadow_id != shadow.id for budget in budgets):
+        return _refused(target.id, "router.budget_unknown", "This shadow has no budget.")
+    return _within_budgets(book, agent, request, candidate, used or {}, shadow=shadow)
+
+
+def is_drawn(shadow: Shadow, request_id: str) -> bool:
+    seed = f"{shadow.id}\n{request_id}".encode()
+    return _number_from(seed) < shadow.percent * 100
+
+
+def stays_here(book: Book, request: Request, task: str | None) -> bool:
+    """A hard limit says where this request may be processed. So its texts must not go to
+    any other place either, for example to be scored."""
+    agent = book.agents[request.agent_id]
+    request = _as_set_for(agent, request)
+    policy = book.settings.policy or Policy(version_id="", number=0)
+    bounds = _bounds(policy, agent, request, task)
+    return bounds.region is not None or any(
+        limit.regions is not None or limit.kinds is not None for limit in bounds.limits
+    )
+
+
+def _as_set_for(agent: Agent, request: Request) -> Request:
+    """What the user has set for an agent counts more than what the agent says."""
+    return replace(
+        request,
+        data_class=agent.data_class or request.data_class,
+        region=agent.region or request.region,
+        user_group=agent.user_group or request.user_group,
+    )
+
+
+def _known(policy: Policy, agent: Agent, name: str, value: str | None) -> str | None:
+    is_known = value in getattr(policy, _DETAILS[name]) or value == getattr(agent, name)
+    return value if is_known else None
+
+
 # The task
 
 
@@ -411,6 +457,14 @@ class _Bounds:
     limits: tuple[HardLimit, ...]
     region: str | None
     known_region: str | None
+
+
+def _bounds(policy: Policy, agent: Agent, request: Request, task: str | None) -> _Bounds:
+    return _Bounds(
+        limits=tuple(li for li in policy.limits if _counts(policy, li, request, task)),
+        region=request.region,
+        known_region=_known(policy, agent, "region", request.region),
+    )
 
 
 def _broken_limit(target: Target, bounds: _Bounds) -> tuple[str, str] | None:
@@ -697,7 +751,12 @@ def goes_to_new(move: Move, request: Request) -> bool:
     if who is None:
         return False
     seed = f"{move.id}\n{request.agent_id}\n{who}".encode()
-    return int.from_bytes(hashlib.sha256(seed).digest()[:8]) % 10_000 < move.percent * 100
+    return _number_from(seed) < move.percent * 100
+
+
+def _number_from(seed: bytes) -> int:
+    """From 0 to 9,999, and always the same for the same seed."""
+    return int.from_bytes(hashlib.sha256(seed).digest()[:8]) % 10_000
 
 
 def _in_steps(
@@ -867,9 +926,16 @@ def _within_means(
 
 
 def _within_budgets(
-    book: Book, agent: Agent, request: Request, candidate: Candidate, used: Mapping[str, int]
+    book: Book,
+    agent: Agent,
+    request: Request,
+    candidate: Candidate,
+    used: Mapping[str, int],
+    *,
+    shadow: Shadow | None = None,
 ) -> Candidate:
-    """The rules are those of the ledger, see ``rules.decide`` in the module `cost`."""
+    """The rules are those of the ledger, see ``rules.decide`` in the module `cost`. An answer
+    in shadow is no work of the agent, so it uses nothing of the agent's budget."""
     target, cost = book.targets[candidate.target_id], candidate.cost_picos
     if candidate.verdict is Verdict.REFUSED or target.adds_no_cost or cost == 0:
         return candidate
@@ -888,7 +954,10 @@ def _within_budgets(
     month = month_of(request.at)
     for budget in budgets.each:
         if not budget.covers(
-            agent_id=agent.id, project_id=agent.project_id, line_id=target.line_id
+            agent_id=agent.id if shadow is None else None,
+            project_id=agent.project_id,
+            line_id=target.line_id,
+            shadow_id=shadow.id if shadow is not None else None,
         ):
             continue
         name = f"The budget “{budget.name}”"

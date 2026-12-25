@@ -362,14 +362,29 @@ class Move(_Frozen):
         return self
 
 
+class Shadow(_Frozen):
+    """A second model answers a share of the requests of a task, too. No caller ever gets
+    such an answer. Hard limits, tests and budgets count for it as for any other model."""
+
+    id: Id
+    """Also the seed of the draw."""
+    task: str
+    target_id: Id
+    percent: Annotated[int, Field(ge=1, le=100)]
+    keeps_texts: bool = False
+    """The engine scores both answers. Until it fetches them, they wait in memory with their
+    question. They never get to the disk."""
+
+
 class Budget(_Frozen):
-    """A hard limit on money. It belongs to an agent, a project or a model line."""
+    """A hard limit on money. It belongs to an agent, a project, a model line or a shadow."""
 
     id: Id
     name: str
     agent_id: str | None = None
     project_id: str | None = None
     line_id: str | None = None
+    shadow_id: str | None = None
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
     limit_picos: Annotated[int, Field(ge=0)]
     """In millionths of a micro-unit, like every exact amount here."""
@@ -384,19 +399,27 @@ class Budget(_Frozen):
 
     @model_validator(mode="after")
     def _has_one_owner(self) -> Self:
-        if [self.agent_id, self.project_id, self.line_id].count(None) != 2:
-            raise ValueError("a budget belongs to one agent, one project or one model line")
+        if [self.agent_id, self.project_id, self.line_id, self.shadow_id].count(None) != 3:
+            raise ValueError("a budget belongs to one agent, project, model line or shadow")
         return self
 
     def used_in(self, month: str) -> int:
         """What the ledger knows about this month."""
         return 0 if self.month is not None and self.month < month else self.used_picos
 
-    def covers(self, *, agent_id: str | None, project_id: str | None, line_id: str | None) -> bool:
+    def covers(
+        self,
+        *,
+        agent_id: str | None,
+        project_id: str | None,
+        line_id: str | None,
+        shadow_id: str | None = None,
+    ) -> bool:
         return (
             (self.agent_id is not None and self.agent_id == agent_id)
             or (self.project_id is not None and self.project_id == project_id)
             or (self.line_id is not None and self.line_id == line_id)
+            or (self.shadow_id is not None and self.shadow_id == shadow_id)
         )
 
 
@@ -421,6 +444,8 @@ class Settings(_Frozen):
     policy: Policy | None = None
     """None: every request goes to the model of its agent."""
     moves: tuple[Move, ...] = ()
+    """One for each task at most."""
+    shadows: tuple[Shadow, ...] = ()
     """One for each task at most."""
     budgets: Budgets | None = Budgets()
     """None: the ledger cannot be read now. The gateway goes on with the amounts that it
@@ -454,6 +479,10 @@ class Settings(_Frozen):
         for move in self.moves:
             if unknown := {move.from_target_id, move.to_target_id} - targets:
                 raise ValueError(f"move {move.id} names unknown targets {sorted(unknown)}")
+        _unique("task in shadow", [shadow.task for shadow in self.shadows])
+        for shadow in self.shadows:
+            if shadow.target_id not in targets:
+                raise ValueError(f"shadow {shadow.id} names the unknown target {shadow.target_id}")
         return self
 
     @cached_property

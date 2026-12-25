@@ -50,6 +50,7 @@ class Control:
                 Route("/control/settings", self._settings, methods=["PUT"]),
                 Route("/control/entries", self._entries, methods=["GET"]),
                 Route("/control/ask", self._ask, methods=["POST"]),
+                Route("/control/shadows/take", self._take_shadows, methods=["POST"]),
                 Route("/control/stop", self._stop, methods=["POST"]),
             ]
         )
@@ -74,6 +75,7 @@ class Control:
                 "lost_entries": log.lost,
                 "log_problem": log.problem,
                 "in_flight": dict(self.runtime.in_flight),
+                "shadows": self.runtime.shadows.counts(),
                 "paused_models": [asdict(pause) for pause in self.runtime.breaker.paused()],
                 **self.listener.describe(),
                 **self.runtime.added_times.summary(),
@@ -131,6 +133,13 @@ class Control:
             data = self.runtime.masker.data(error.encode())
             return Response(data, error.status, media_type="application/json")
         return JSONResponse(asdict(told))
+
+    async def _take_shadows(self, request: Request) -> Response:
+        """Questions with their two answers, to be scored. The gateway forgets them now."""
+        if refused := self._refused(request):
+            return refused
+        texts = [asdict(one) for one in self.runtime.shadows.take_texts()]
+        return JSONResponse({"texts": texts}, headers={"cache-control": "no-store"})
 
     async def _stop(self, request: Request) -> Response:
         if refused := self._refused(request):

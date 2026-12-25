@@ -32,6 +32,7 @@ from nx_gateway.log import EntryLog
 from nx_gateway.masking import Masker
 from nx_gateway.repeats import Repeats
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
+from nx_gateway.shadow import Shadows
 from nx_gateway.timing import AddedTimes
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ class Runtime:
         self.guard = Guard(self.log.notice)
         self.repeats = Repeats()
         self.conversations = Conversations(self.digests)
+        self.shadows = Shadows(self)
         self.no_confidence: set[tuple[object, ...]] = set()
         """Models that refuse to say how sure they are. They are asked without that."""
         self.masker = Masker()
@@ -82,6 +84,7 @@ class Runtime:
         self._outside = httpx2.AsyncClient(limits=limits)
 
     async def close(self) -> None:
+        await self.shadows.close()
         await self._local.aclose()
         await self._outside.aclose()
 
@@ -155,12 +158,16 @@ class Runtime:
     @contextmanager
     def answering(self, target: Target) -> Iterator[None]:
         self.in_flight[target.id] += 1
+        if target.is_local:
+            self.shadows.give_way()
         try:
             yield
         finally:
             self.in_flight[target.id] -= 1
             if not self.in_flight[target.id]:
                 del self.in_flight[target.id]
+            if target.is_local:
+                self.shadows.go_on()
 
 
 class SettingsFile:

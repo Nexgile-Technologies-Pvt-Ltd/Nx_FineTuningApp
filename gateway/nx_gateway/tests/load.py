@@ -16,6 +16,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
@@ -76,8 +77,9 @@ async def compare(options: argparse.Namespace, model_port: int, gateway_port: in
     gateway = f"http://127.0.0.1:{gateway_port}/agents/claims/v1/chat/completions"
     limits = httpx2.Limits(max_connections=None, max_keepalive_connections=None)
     good = True
+    headers = {"authorization": f"Bearer {KEY}", "x-nx-task": "triage"}
     async with httpx2.AsyncClient(
-        limits=limits, trust_env=False, timeout=60, headers={"authorization": f"Bearer {KEY}"}
+        limits=limits, trust_env=False, timeout=60, headers=headers
     ) as client:
         for url in (model, gateway):
             await one_run(client, url, WARM_UP, 50, False)
@@ -160,6 +162,11 @@ def main() -> int:
     parser.add_argument(
         "--hard-cases", action="store_true", help="look at each answer for signs of a hard case"
     )
+    parser.add_argument(
+        "--shadow-ms",
+        type=float,
+        help="each request gets a shadow, too, whose model waits this long",
+    )
     parser.add_argument("--serve-model", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.serve_model:
@@ -171,16 +178,26 @@ def main() -> int:
     with (
         tempfile.TemporaryDirectory() as folder,
         running_model(options.model_ms) as model_port,
+        running_model(options.shadow_ms or 0) as shadow_port,
         running_gateway(Path(folder)) as control,
     ):
         port = free_port()
-        bundle = _bundle(port, int(model_port), hard_cases=options.hard_cases)
+        in_shadow = None if options.shadow_ms is None else int(shadow_port)
+        bundle = _bundle(
+            port, int(model_port), hard_cases=options.hard_cases, shadow_port=in_shadow
+        )
         control.put("/control/settings", json=bundle).raise_for_status()
         wait_until_it_runs(control)
         good = asyncio.run(compare(options, int(model_port), port))
         sent = WARM_UP + 2 * options.rounds * (options.requests // options.rounds)
-        logged = len(entries_of(control))
+        entries = entries_of(control)
+        shadows = [entry["shadow"] for entry in entries.values() if "shadow" in entry]
+        logged = len(entries) - len(shadows)
         print(f"\n{sent:,} requests, {logged:,} different entries in the log")
+        if options.shadow_ms is not None:
+            counts = Counter(shadow["result"] for shadow in shadows)
+            print(f"In shadow, with a model that waits {options.shadow_ms:g} ms: {dict(counts)}")
+            good = good and counts["answered"] > 0
         good = good and sent == logged
         own = control.get("/control/status").json()
         print(
@@ -203,7 +220,9 @@ def entries_of(control: httpx2.Client) -> dict[str, dict[str, Any]]:
         query = {"instance": found["instance"], "after": found["last"]}
 
 
-def _bundle(port: int, model_port: int, *, hard_cases: bool) -> dict[str, object]:
+def _bundle(
+    port: int, model_port: int, *, hard_cases: bool, shadow_port: int | None
+) -> dict[str, object]:
     agent = {
         "id": "agent-1",
         "slug": "claims",
@@ -234,7 +253,7 @@ def _bundle(port: int, model_port: int, *, hard_cases: bool) -> dict[str, object
         "rates": [{"input_micros": 1_000_000, "output_micros": 2_000_000}],
     }
     model = target("target-1", f"http://127.0.0.1:{model_port}/v1", prices=[price], kind="open")
-    policy = None
+    policy: dict[str, Any] | None = None
     if hard_cases:
         # Every sign is looked for, and none is found.
         profile = learn("Sample text for the load test. " * 200 for _ in range(100))
@@ -243,14 +262,30 @@ def _bundle(port: int, model_port: int, *, hard_cases: bool) -> dict[str, object
         rule = {"id": "hard-1", "name": "Sample", "to": "target-2", "least_confidence": 0.5}
         rule |= {"checks": ["empty", "cut_off", "not_json", "tool_call"], "unfamiliar": True}
         policy = {"version_id": "policy-1", "number": 1, "hard_cases": [rule]}
+    targets = [model, model | {"id": "target-2"}]
+    shadows, budgets = [], [budget]
+    if shadow_port is not None:
+        proofs = [{"task": "triage", "evaluation_id": "run"}]
+        targets[0] = model | {"proofs": proofs}
+        # This way to write the address makes it a service, whose shadows never give way.
+        other = target("shadow", f"http://127.1:{shadow_port}/v1", prices=[price], proofs=proofs)
+        targets.append(other)
+        shadows = [{"id": "s", "task": "triage", "target_id": "shadow", "percent": 100}]
+        budgets.append(budget | {"id": "budget-2", "agent_id": None, "shadow_id": "s"})
+        rules = [{"id": "r", "name": "Sample", "candidates": ["target-1"]}]
+        policy = (policy or {"version_id": "policy-1", "number": 1}) | {
+            "tasks": ["triage"],
+            "rules": rules,
+        }
     settings = {
         "schema": "nx.gateway/v1",
         "listen": {"port": port},
-        "targets": [model, model | {"id": "target-2"}],
+        "targets": targets,
         "policy": policy,
         "agents": [agent],
         "keys": [key],
-        "budgets": {"each": [budget]},
+        "budgets": {"each": budgets},
+        "shadows": shadows,
     }
     return {"settings": settings}
 

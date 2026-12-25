@@ -65,6 +65,7 @@ from nx_gateway.settings import (
     Target,
     Timeouts,
 )
+from nx_gateway.shadow import Drawn
 from nx_gateway.signals import (
     Answer,
     Signal,
@@ -152,6 +153,7 @@ class Exchange:
         self._target: Target | None = None
         self._talk: Talk | None = None
         self._decision: Decision | None = None
+        self._request: Request | None = None
         self._choose: Callable[..., Decision] | None = None
         """Decides again, with a sign of a hard case."""
         self._signal: Signal | None = None
@@ -168,6 +170,10 @@ class Exchange:
         self._first_target: Target | None = None
         """The model whose answer nobody got, because a stronger one answered."""
         self._failed: dict[str, _Failure] = {}
+        self._drawn: Drawn | None = None
+        """Another model answers this request too, after the caller has the real answer."""
+        self._answered: Answer | None = None
+        """The real answer, if somebody looks at it."""
         self._scope = scope
         self._send = send
         self._receive = receive
@@ -236,6 +242,9 @@ class Exchange:
                     number,
                     first_target=self._first_target,
                 )
+                whole = entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
+                if self._drawn is not None and whole:
+                    self.runtime.shadows.begin(self._drawn, entry, self._answered)
 
     async def _handle(self, agent: Agent, key: Key, headers: dict[str, str]) -> None:
         # One request uses one set of settings, also when new ones arrive meanwhile.
@@ -274,6 +283,11 @@ class Exchange:
                 kind="api_error",
             ) from None
         self._decision = decision
+        if book.settings.shadows and self.entry.operation == CHAT and not self.entry.is_test:
+            assert self._request is not None
+            self._drawn = self.runtime.shadows.draw(
+                book, self._request, decision.task, payload, len(body)
+            )
         # Before anything else can happen, so that no other request gets the same money.
         self._note_target(book, decision, decision.plan[0])
         self.runtime.log.begin(self.entry)
@@ -361,6 +375,8 @@ class Exchange:
             input_tokens=input_tokens,
             max_output_tokens=max_output_tokens,
         )
+
+        self._request = request
 
         def choose(signal: Signal | None, counted_tokens: int | None = None) -> Decision:
             asked = request
@@ -903,12 +919,14 @@ class Exchange:
             reply=self.reply,
             watch=self.watch,
             hear=self._hear,
-            looks=work.rule is not None,
+            looks=work.rule is not None or self._drawn is not None,
             asks_confidence=asks_confidence,
             holds=work.holds,
             last_words=lambda answer: self._last_words(work, answer),
         )
-        return _Answered(await attempt.run(), attempt.answer)
+        held = await attempt.run()
+        self._answered = attempt.answer
+        return _Answered(held, attempt.answer)
 
     def _note_failures(
         self, book: Book, decision: Decision, failed: dict[str, _Failure], next_one: str | None
