@@ -29,6 +29,8 @@ class SampleDocument:
     marks: tuple[Mark, ...]
     language: str = "und"
     hints: tuple[Hint, ...] = ()
+    #: Only this part was marked. The rules still read the whole text, as they do in use.
+    part: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +121,9 @@ def measure(sample: Sequence[SampleDocument], detector: Detector) -> RecallRepor
     false_hits: list[FalseHit] = []
     for document in sample:
         found = detector.find(document.text, document.hints)
+        if document.part is not None:
+            first, last = document.part
+            found = tuple(f for f in found if f.start < last and f.end > first)
         for mark in document.marks:
             overlapping = [f for f in found if f.start < mark.end and f.end > mark.start]
             complete = _is_covered(document.text, mark, overlapping)

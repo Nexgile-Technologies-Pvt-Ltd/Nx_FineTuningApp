@@ -8,6 +8,7 @@ dependencies = [
     "botocore>=1.45",
     "cryptography>=49",
     "fastapi>=0.168",
+    "google-re2>=1.1.20261208",
     "httpx>=0.29",
     "jsonschema>=4.26",
     "keyring>=25.7",

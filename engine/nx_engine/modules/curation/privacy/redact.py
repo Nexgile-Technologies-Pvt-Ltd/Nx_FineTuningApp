@@ -108,7 +108,7 @@ def redact(
             value = text[item.start : item.end]
             same = people.same_person(value) if item.type == DataType.PERSON else _same(value)
             code = _code(stand_in_key, item.type, same)
-        label = _label(item.type, code)
+        label = label_of(item.type, code)
         parts += [text[position : item.start], label]
         length += item.start - position
         done.append(Replacement(item.start, item.end, length, length + len(label), item.type))
@@ -118,7 +118,8 @@ def redact(
     return RedactedText("".join(parts), tuple(done), tuple(hold), dict(sorted(kept.items())))
 
 
-def _label(type: str, code: str) -> str:
+def label_of(type: str, code: str = "") -> str:
+    """What stands in the place of a value."""
     name = type.removeprefix(CUSTOM_PREFIX).upper()
     name = re.sub(r"[^\w]+", "_", name).strip("_") or "REDACTED"
     return f"[{name} {code}]" if code else f"[{name}]"
