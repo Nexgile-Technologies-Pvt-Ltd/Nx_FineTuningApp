@@ -30,6 +30,8 @@ from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, RowChange
 from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
+from nx_engine.modules.datasets.pairs import PassageGroup, Preview
+from nx_engine.modules.datasets.runs import Run, RunKind, RunState
 from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
 from nx_engine.modules.datasets.trail import PassageState, RowDetails
@@ -481,3 +483,106 @@ class DatasetExportView(ContractModel):
     format: ExportFormat
     files: list[DatasetExportFile]
     blind_rows_left_out: int
+
+
+class DatasetPassageGroup(ContractModel):
+    """The passages of one category, and how many of them have no row in this version."""
+
+    category_id: str | None = Field(description="Empty for passages without a category")
+    name: str | None
+    passages: int
+    without_rows: int
+
+
+def group_view(group: PassageGroup) -> DatasetPassageGroup:
+    return DatasetPassageGroup(**asdict(group))
+
+
+class DatasetPairPreview(ContractModel):
+    """What the teacher wrote for one passage."""
+
+    chunk_id: str
+    document_name: str
+    heading: str | None
+    text: str
+    pairs: list[list[DatasetMessage]]
+    failure: str | None = Field(description="Why there are no pairs, when something went wrong")
+
+
+class DatasetPreview(ContractModel):
+    """A few passages with their pairs, and what that means for all of them.
+
+    The numbers are counted up from these few calls. They are empty when no call worked.
+    """
+
+    passages: list[DatasetPairPreview]
+    passages_in_all: int
+    pairs_expected: int | None
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_micros: int | None = Field(description="Empty when the price of the model is not known")
+    currency: str | None
+    seconds: int | None = Field(description="As if one call came after the other")
+    warnings: list[str]
+
+
+def preview_view(preview: Preview) -> DatasetPreview:
+    return DatasetPreview(
+        passages=[
+            DatasetPairPreview(
+                chunk_id=p.chunk.id,
+                document_name=p.chunk.document_name,
+                heading=" › ".join(p.chunk.heading_path) or None,
+                text=p.chunk.text,
+                pairs=[message_views(row.messages) for row in p.pairs],
+                failure=p.failure,
+            )
+            for p in preview.passages
+        ],
+        passages_in_all=preview.passages_in_all,
+        pairs_expected=preview.pairs_expected,
+        input_tokens=preview.input_tokens,
+        output_tokens=preview.output_tokens,
+        cost_micros=preview.cost_micros,
+        currency=preview.currency,
+        seconds=preview.seconds,
+        warnings=list(preview.warnings),
+    )
+
+
+class DatasetRun(ContractModel):
+    """Work with a model that goes on in the background."""
+
+    id: Id
+    version_id: str
+    kind: RunKind
+    state: RunState
+    model_id: str
+    prompt_version: str
+    total: int = Field(description="Steps, for example one for each passage")
+    done: int
+    made: int
+    empty: int = Field(description="Steps that rightly gave nothing, such as a thin passage")
+    failed: int
+    input_tokens: int
+    output_tokens: int
+    cost_micros: int
+    currency: str | None
+    unpriced_calls: int = Field(description="Calls whose price is not known. They are not in cost")
+    seconds_left: int | None
+    reason: str | None = Field(description="Why it paused or failed")
+    next_step: str | None
+    created_by: str
+    created_at: UtcDatetime
+    finished_at: UtcDatetime | None
+
+
+def run_view(run: Run) -> DatasetRun:
+    values = asdict(run)
+    del values["settings"], values["milliseconds"]
+    return DatasetRun(**values, seconds_left=run.seconds_left)
+
+
+class DatasetRunFailure(ContractModel):
+    target: str
+    reason: str

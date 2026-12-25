@@ -12,6 +12,11 @@ export type Overlap = Schemas['DatasetOverlap'];
 export type SplitResult = Schemas['DatasetSplitResult'];
 export type Comparison = Schemas['DatasetComparison'];
 export type RowChange = Schemas['DatasetRowChange'];
+export type Run = Schemas['DatasetRun'];
+export type Preview = Schemas['DatasetPreview'];
+export type PassageGroup = Schemas['DatasetPassageGroup'];
+export type PairSettings = Schemas['PairSettings'];
+export type QuestionKind = Schemas['QuestionKind'];
 export type Side = Row['split'];
 
 /** One page of the engine, as the tables want it. */

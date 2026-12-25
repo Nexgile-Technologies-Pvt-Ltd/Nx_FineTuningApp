@@ -1,6 +1,6 @@
 /** The words for every state. One place, so that a state has the same name on each screen. */
 import { StatusLabel } from '@nexgile/ui';
-import type { Message, Row, Side, Version } from './api';
+import type { Message, QuestionKind, Row, Run, Side, Version } from './api';
 
 export const SIDE: Record<Side, string> = {
   train: 'Training',
@@ -121,3 +121,29 @@ export function wholeText(row: Row): string {
     `Side: ${SIDE[row.split]}`,
   ].join('\n\n');
 }
+
+export const QUESTION_KINDS: Record<QuestionKind, string> = {
+  fact: 'One fact, such as an amount or a deadline',
+  procedure: 'How something is done, step by step',
+  condition: 'When a rule applies, and its exceptions',
+  reason: 'Why a rule exists',
+  comparison: 'How two things differ',
+  case: 'A short case from daily work',
+};
+
+export const RUN_KIND: Record<Run['kind'], string> = {
+  pairs: 'Questions and answers from passages',
+};
+
+/** What the steps and the results of a run are called. */
+export const RUN_RESULT: Record<
+  Run['kind'],
+  { step: string; steps: string; made: string; empty: string }
+> = {
+  pairs: {
+    step: 'passage',
+    steps: 'passages',
+    made: 'Rows made',
+    empty: 'Passages with too little for a question',
+  },
+};

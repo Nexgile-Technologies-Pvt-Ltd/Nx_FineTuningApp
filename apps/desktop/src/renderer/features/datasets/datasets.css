@@ -28,3 +28,29 @@
   flex-wrap: wrap;
   gap: var(--nx-3);
 }
+
+.ds-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: var(--nx-1) var(--nx-4);
+}
+
+.ds-pairs {
+  display: grid;
+  gap: var(--nx-3);
+  margin: 0;
+}
+
+.ds-pairs dt {
+  font-weight: 600;
+}
+
+.ds-pairs dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.ds-run + .ds-run {
+  padding-block-start: var(--nx-4);
+  border-block-start: 1px solid var(--nx-line);
+}

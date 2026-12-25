@@ -153,19 +153,28 @@ class Marks:
     number_codes: NDArray[np.uint64]
     word_codes: NDArray[np.uint64]
     word_counts: NDArray[np.int64]
+    # One bit for each word mark that a text has: four integers with 256 bits.
+    word_sets: NDArray[np.uint64]
 
     @classmethod
     def of(
         cls, sketches: Sequence[bytes], numbers: Sequence[bytes], words: Sequence[bytes]
     ) -> Self:
         codes = b"".join(hashlib.blake2b(w, digest_size=8).digest() for w in words)
+        counts = np.fromiter(map(len, words), np.int64, count=len(words))
+        marks = np.frombuffer(b"".join(words), dtype=np.uint8)
+        owners = np.repeat(np.arange(len(words)), counts)
+        word_sets = np.zeros((len(words), 4), dtype=np.uint64)
+        bits = np.uint64(1) << (marks & 63).astype(np.uint64)
+        np.bitwise_or.at(word_sets, (owners, marks >> 6), bits)
         return cls(
             sketches=from_bytes(sketches),
             numbers=list(numbers),
             words=list(words),
             number_codes=np.frombuffer(b"".join(numbers), dtype=np.uint64),
             word_codes=np.frombuffer(codes, dtype=np.uint64),
-            word_counts=np.fromiter(map(len, words), np.int64, count=len(words)),
+            word_counts=counts,
+            word_sets=word_sets,
         )
 
     def take(self, places: Sequence[int]) -> Marks:
@@ -176,6 +185,7 @@ class Marks:
             number_codes=self.number_codes[places],
             word_codes=self.word_codes[places],
             word_counts=self.word_counts[places],
+            word_sets=self.word_sets[places],
         )
 
     def __len__(self) -> int:
@@ -186,6 +196,21 @@ class Marks:
         cut = np.ascontiguousarray(self.sketches).view(np.uint64).reshape(len(self), BANDS)
         mixed: NDArray[np.uint64] = cut * _FACTORS[0] + self.number_codes[:, None]
         return mixed
+
+
+def _may_be_same(
+    mine: Marks, own: NDArray[np.int64], others: Marks, other: NDArray[np.int64]
+) -> NDArray[np.bool_]:
+    """A quick look before `same_question`, for many pairs at once.
+
+    Of two copies, one has all the words of the other. So they have the same words, or one
+    has more words and also every kind of word that the other one has.
+    """
+    may: NDArray[np.bool_] = mine.word_codes[own] == others.word_codes[other]
+    rest = np.flatnonzero(~may & (mine.word_counts[own] != others.word_counts[other]))
+    a, b = mine.word_sets[own[rest]], others.word_sets[other[rest]]
+    may[rest] = ~(a & ~b).any(axis=1) | ~(b & ~a).any(axis=1)
+    return may
 
 
 class Finder:
@@ -204,7 +229,7 @@ class Finder:
         others: Marks,
         threshold: float = NEAR_COPY,
         *,
-        most: int = 200_000_000,
+        most: int = 100_000_000,
         step: int = 2_000_000,
     ) -> Iterator[tuple[int, int, float]]:
         """Yield `(own index, other index, estimated similarity)` of each pair of near copies.
@@ -238,15 +263,8 @@ class Finder:
                     other = np.repeat(np.arange(first, last), part)
                     within = np.arange(total) - np.repeat(np.cumsum(part) - part, part)
                     own = self._order[np.repeat(left[first:last], part) + within, band]
-                    # Of two copies, one has all the words of the other. So they have the same
-                    # words, or not the same number of them.
-                    likely = np.flatnonzero(
-                        (mine.number_codes[own] == others.number_codes[other])
-                        & (
-                            (mine.word_codes[own] == others.word_codes[other])
-                            | (mine.word_counts[own] != others.word_counts[other])
-                        )
-                    )
+                    likely = np.flatnonzero(mine.number_codes[own] == others.number_codes[other])
+                    likely = likely[_may_be_same(mine, own[likely], others, other[likely])]
                     for start in range(0, len(likely), 100_000):
                         some = likely[start : start + 100_000]
                         a, b = own[some].astype(np.int64), other[some]

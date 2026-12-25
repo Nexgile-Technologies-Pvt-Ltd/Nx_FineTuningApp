@@ -292,7 +292,7 @@ export function SplitTab(props: { details: VersionDetails; onChanged: () => void
           {overlap.checked_at === null ? (
             <Notice tone="info">This version has not been checked yet.</Notice>
           ) : overlap.out_of_date ? (
-            <Notice tone="warn" title="A test set changed after this check">
+            <Notice tone="warn" title="Rows or a test set changed after this check">
               Check again to see whether the training data holds its questions.
             </Notice>
           ) : overlap.open > 0 ? (

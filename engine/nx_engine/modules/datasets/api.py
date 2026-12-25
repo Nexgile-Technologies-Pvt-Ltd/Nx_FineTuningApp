@@ -16,6 +16,7 @@ from nx_engine.core.types import Id, Page
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.datasets import views as v
 from nx_engine.modules.datasets.compare import Change
+from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOut, RowFilter
 
 router = APIRouter()
@@ -26,6 +27,11 @@ def _service() -> DatasetsService:
     if not isinstance(found, DatasetsService):
         raise TypeError("The routes of datasets need the real module.")
     return found
+
+
+def _logs(*entries: str) -> dict[str, list[str]]:
+    """Names the entries of the activity log that a route makes (ADM-4)."""
+    return {"x-audit": list(entries)}
 
 
 def _after(cursor: str | None) -> int | None:
@@ -304,3 +310,70 @@ def download_dataset_export(
     return StreamingResponse(
         _blocks(_service().open_export(digest)), media_type="application/x-ndjson"
     )
+
+
+# Work with a model
+
+
+@router.get("/versions/{version_id}/passages")
+def count_dataset_passages(version_id: Id) -> list[v.DatasetPassageGroup]:
+    """Count the passages that rows can be made from, by category."""
+    return [v.group_view(group) for group in _service().pairs.groups(version_id)]
+
+
+@router.post(
+    "/versions/{version_id}/pairs/preview",
+    openapi_extra={"x-audit": "Changes nothing. The model client notes the calls and their cost."},
+)
+def preview_dataset_pairs(version_id: Id, body: PairSettings) -> v.DatasetPreview:
+    """Write pairs for five passages, save none of them, and estimate the whole run."""
+    return v.preview_view(_service().pairs.preview(version_id, body))
+
+
+@router.post(
+    "/versions/{version_id}/pairs",
+    status_code=201,
+    openapi_extra=_logs("datasets.run_started"),
+)
+def write_dataset_pairs(version_id: Id, body: PairSettings) -> v.DatasetRun:
+    """Start to write pairs for every chosen passage."""
+    return v.run_view(_service().pairs.start(version_id, body))
+
+
+@router.get("/versions/{version_id}/runs")
+def list_dataset_runs(version_id: Id) -> list[v.DatasetRun]:
+    """List the runs of a version, newest first. There are only a few."""
+    return [v.run_view(run) for run in _service().runs.of_version(version_id)]
+
+
+@router.get("/runs/{run_id}")
+def get_dataset_run(run_id: Id) -> v.DatasetRun:
+    """Return how far a run is."""
+    return v.run_view(_service().runs.get(run_id))
+
+
+@router.get("/runs/{run_id}/failures")
+def list_dataset_run_failures(run_id: Id) -> list[v.DatasetRunFailure]:
+    """List the first 100 steps that gave nothing because something went wrong."""
+    return [
+        v.DatasetRunFailure(target=target, reason=reason)
+        for target, reason in _service().runs.failures(run_id)
+    ]
+
+
+@router.post("/runs/{run_id}/pause", openapi_extra=_logs("datasets.run_paused"))
+def pause_dataset_run(run_id: Id) -> v.DatasetRun:
+    """Stop after the calls that are under way. It can go on later."""
+    return v.run_view(_service().runs.pause(run_id))
+
+
+@router.post("/runs/{run_id}/resume", openapi_extra=_logs("datasets.run_resumed"))
+def resume_dataset_run(run_id: Id) -> v.DatasetRun:
+    """Go on where a run stopped."""
+    return v.run_view(_service().runs.resume(run_id))
+
+
+@router.post("/runs/{run_id}/cancel", openapi_extra=_logs("datasets.run_cancelled"))
+def cancel_dataset_run(run_id: Id) -> v.DatasetRun:
+    """Stop a run for good. The rows that it made stay."""
+    return v.run_view(_service().runs.cancel(run_id))

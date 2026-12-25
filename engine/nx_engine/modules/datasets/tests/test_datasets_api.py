@@ -102,6 +102,8 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         ("post", f"/versions/{version}/rows/put-back"): {"row_ids": [row]},
         ("post", f"/versions/{version}/split"): {},
         ("post", f"/versions/{version}/freeze"): None,
+        ("post", f"/versions/{version}/pairs"): {"model_id": "sample-open-teacher"},
+        ("post", f"/versions/{version}/pairs/preview"): {"model_id": "sample-open-teacher"},
     }
     for (method, path), body in changes.items():
         answer = client.request(method, BASE + path, json=body)

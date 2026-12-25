@@ -82,6 +82,7 @@ class RunState(StrEnum):
 
 ACTIVE = (RunState.QUEUED, RunState.RUNNING)
 CAN_GO_ON = (RunState.PAUSED, RunState.FAILED)
+_RESULT = {RunState.FAILED: AuditResult.FAILED, RunState.CANCELLED: AuditResult.CANCELLED}
 
 
 class RunKind(StrEnum):
@@ -326,6 +327,7 @@ class Runs:
                 )
             run.state = RunState.QUEUED.value
             run.reason = run.next_step = run.finished_at = None
+            self._note(session, run, "resumed", AuditResult.STARTED)
         self._begin(run_id)
         return self.get(run_id)
 
@@ -426,6 +428,7 @@ class Runs:
             if run.state in ACTIVE or (state is RunState.CANCELLED and run.state in CAN_GO_ON):
                 run.state = state.value
                 run.finished_at = self._datasets.now()
+                self._note(session, run, state.value, _RESULT.get(state, AuditResult.SUCCEEDED))
             return self._view(session, run)
 
     def _begin(self, run_id: str) -> None:
@@ -509,16 +512,24 @@ class Runs:
             if state is RunState.QUEUED:
                 return
             run.finished_at = self._datasets.now()
-            _, dataset = self._find_place(session, run.version_key)
-            self._datasets.audit.record(
-                f"datasets.run_{state.value}",
-                "dataset_run",
-                run_id,
-                {"done": run.done, "steps": run.total, "made": run.made, "failed": run.failed},
-                result=AuditResult.FAILED if state is RunState.FAILED else AuditResult.SUCCEEDED,
-                project_id=dataset.project_id,
-                session=session,
+            self._note(
+                session,
+                run,
+                state.value,
+                _RESULT.get(state, AuditResult.SUCCEEDED),
             )
+
+    def _note(self, session: Session, run: RunRecord, what: str, result: AuditResult) -> None:
+        _, dataset = self._find_place(session, run.version_key)
+        self._datasets.audit.record(
+            f"datasets.run_{what}",
+            "dataset_run",
+            run.id,
+            {"done": run.done, "steps": run.total, "made": run.made, "failed": run.failed},
+            result=result,
+            project_id=dataset.project_id,
+            session=session,
+        )
 
     def _steps(self, job: Job, task: Task, live: _Live) -> None:
         tries: dict[int, int] = {}

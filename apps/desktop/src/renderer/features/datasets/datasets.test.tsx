@@ -3,7 +3,7 @@ import { createMemoryRouter, RouterProvider, useParams, useSearchParams } from '
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
 import type { FeatureRoute } from '../../app/feature';
-import type { Row, RowDetails, Version, VersionDetails } from './api';
+import type { Preview, Row, RowDetails, Run, Version, VersionDetails } from './api';
 import feature from './feature';
 
 // Made-up data.
@@ -337,4 +337,178 @@ it('compares two versions and reports the time', async () => {
   expect(panel.getByText('Category: Storm')).toBeDefined();
   expect(panel.getByText('Category: Hail')).toBeDefined();
   expect(screen.getByText('Time to compare').nextSibling?.textContent).toMatch(/3 s|2\.8 s|2 s/);
+});
+
+const run: Run = {
+  id: '01900000-0000-7000-8000-0000000000e1',
+  version_id: ID,
+  kind: 'pairs',
+  state: 'paused',
+  model_id: 'sample-teacher',
+  prompt_version: 'pairs-1',
+  total: 10,
+  done: 3,
+  made: 5,
+  empty: 1,
+  failed: 1,
+  input_tokens: 1200,
+  output_tokens: 300,
+  cost_micros: 20_000,
+  currency: 'USD',
+  unpriced_calls: 0,
+  seconds_left: null,
+  reason: 'The budget is used up.',
+  next_step: 'Raise the budget, then go on.',
+  created_by: 'Sample user',
+  created_at: '2026-12-25T09:00:00Z',
+  finished_at: '2026-12-25T09:05:00Z',
+};
+
+const preview: Preview = {
+  passages: [
+    {
+      chunk_id: 'c1',
+      document_name: 'Sample policy.pdf',
+      heading: 'Hail',
+      text: 'The policy pays the repair.',
+      pairs: [
+        [
+          { role: 'user', content: 'What is paid after hail?' },
+          { role: 'assistant', content: 'The repair.' },
+        ],
+      ],
+      failure: null,
+    },
+    {
+      chunk_id: 'c2',
+      document_name: 'Sample policy.pdf',
+      heading: null,
+      text: 'Page 3',
+      pairs: [],
+      failure: null,
+    },
+  ],
+  passages_in_all: 40,
+  pairs_expected: 20,
+  input_tokens: 9000,
+  output_tokens: 2000,
+  cost_micros: 1_250_000,
+  currency: 'USD',
+  seconds: 95,
+  warnings: [],
+};
+
+/** The whole path of a request to another module, because `playEngine` shortens only ours. */
+const CATALOGUE = '/api/v1/catalogue';
+
+function teacher(allowed: boolean) {
+  return {
+    [`GET ${CATALOGUE}/models`]: [
+      200,
+      {
+        items: [{ id: 'sample-teacher', name: 'Sample teacher', sample_data: true }],
+        released_on: '2026-12-25',
+        blocked_count: 0,
+      },
+    ] as Answer,
+    [`POST ${CATALOGUE}/check`]: [
+      200,
+      {
+        allowed,
+        reason: allowed ? 'The licence allows it.' : 'The terms forbid it.',
+        next_step: 'Attach an approval.',
+        terms_name: 'Sample terms',
+        terms_version: '1',
+        approved_by: null,
+        warnings: [],
+        note: 'This is not legal advice.',
+      },
+    ] as Answer,
+  };
+}
+
+const passages: Answer = [
+  200,
+  [{ category_id: 'hail', name: 'Hail', passages: 40, without_rows: 38 }],
+];
+
+it('shows the cost of five passages before it lets a teacher write rows', async () => {
+  const request = playEngine({
+    ...teacher(true),
+    [`GET /versions/${ID}`]: [200, details],
+    [`GET /versions/${ID}/rows`]: [200, one(row)],
+    [`GET /versions/${ID}/passages`]: passages,
+    [`GET /versions/${ID}/runs`]: [200, []],
+    [`POST /versions/${ID}/pairs/preview`]: [200, preview],
+    [`POST /versions/${ID}/pairs`]: [201, run],
+  });
+  open(`/datasets/versions/${ID}`);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Make rows' }));
+  await screen.findByRole('option', { name: 'Sample teacher (sample data)' });
+  expect(screen.getAllByText('Choose a teacher first.').length).toBeGreaterThan(0);
+  fireEvent.change(screen.getByLabelText('Teacher'), { target: { value: 'sample-teacher' } });
+  await screen.findByText('The licence allows it.');
+  expect(screen.getByText('Try five passages first, to see the cost.')).toBeDefined();
+  fireEvent.click(screen.getByLabelText('Hail (38 passages without rows)'));
+  fireEvent.click(screen.getByRole('button', { name: 'Try five passages' }));
+
+  const shown = within(await screen.findByRole('region', { name: 'Preview' }));
+  expect(shown.getByText('$1.25')).toBeDefined();
+  expect(shown.getByText('1 min 35 s')).toBeDefined();
+  expect(shown.getByText('What is paid after hail?')).toBeDefined();
+  expect(shown.getByText(/holds too little/)).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Write rows for 40 passages' }));
+  await waitFor(() =>
+    expect(request.mock.calls.some(([call]) => call.path.endsWith(`${ID}/pairs`))).toBe(true),
+  );
+  const sent = request.mock.calls.find(([call]) => call.path.endsWith(`${ID}/pairs`))?.[0];
+  expect(JSON.parse(String(sent?.body))).toMatchObject({
+    model_id: 'sample-teacher',
+    per_passage: 3,
+    category_ids: ['hail'],
+    skip_used: true,
+  });
+});
+
+it('does not start with a teacher that the licence gate refuses', async () => {
+  const request = playEngine({
+    ...teacher(false),
+    [`GET /versions/${ID}`]: [200, details],
+    [`GET /versions/${ID}/rows`]: [200, one(row)],
+    [`GET /versions/${ID}/passages`]: passages,
+    [`GET /versions/${ID}/runs`]: [200, []],
+  });
+  open(`/datasets/versions/${ID}`);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Make rows' }));
+  await screen.findByRole('option', { name: 'Sample teacher (sample data)' });
+  fireEvent.change(screen.getByLabelText('Teacher'), { target: { value: 'sample-teacher' } });
+  await screen.findByText('The terms forbid it.');
+  expect(screen.getByText('Attach an approval.')).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Try five passages' }));
+  expect(request.mock.calls.some(([call]) => call.path.includes('/pairs'))).toBe(false);
+});
+
+it('says why a run stopped and how far it came, and lets it go on', async () => {
+  let state: Run = run;
+  const request = playEngine({
+    [`GET /versions/${ID}`]: [200, { ...details, version: { ...version, state: 'frozen' } }],
+    [`GET /versions/${ID}/rows`]: [200, one(row)],
+    [`GET /versions/${ID}/runs`]: () => [200, [state]],
+    [`GET /runs/${run.id}/failures`]: [200, [{ target: 'c9', reason: 'An empty answer.' }]],
+    [`POST /runs/${run.id}/resume`]: () => {
+      state = { ...run, state: 'running', reason: null, next_step: null, seconds_left: 60 };
+      return [200, state];
+    },
+  });
+  open(`/datasets/versions/${ID}`);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Make rows' }));
+  await screen.findByText('The budget is used up.');
+  expect(screen.getByText('Raise the budget, then go on.')).toBeDefined();
+  expect(screen.getByText('3 of 10 passages')).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Show what failed' }));
+  await screen.findByText('An empty answer.');
+  fireEvent.click(screen.getByRole('button', { name: 'Go on', hidden: true }));
+  await screen.findByText('Running');
+  expect(screen.getByText('1 min')).toBeDefined();
+  expect(request.mock.calls.some(([call]) => call.path.endsWith('/resume'))).toBe(true);
 });

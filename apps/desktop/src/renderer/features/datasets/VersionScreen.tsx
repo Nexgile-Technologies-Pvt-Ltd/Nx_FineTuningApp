@@ -21,10 +21,11 @@ import type { ScreenProps } from '../../app/feature';
 import { useAction, type Version, type VersionDetails } from './api';
 import './datasets.css';
 import { SIDE, SIDES, VersionState, versionName } from './labels';
+import { MakeTab } from './MakeTab';
 import { RowsTab } from './RowsTab';
 import { SplitTab } from './SplitTab';
 
-type TabId = 'rows' | 'split';
+type TabId = 'rows' | 'make' | 'split';
 
 function facts(version: Version) {
   const teachers = version.teachers.map((teacher) => teacher.model_id);
@@ -148,6 +149,7 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
         onChange={setTab}
         tabs={[
           { id: 'rows', label: 'Rows', note: formatNumber(version.row_count) },
+          { id: 'make', label: 'Make rows' },
           {
             id: 'split',
             label: 'Split and overlap',
@@ -155,11 +157,9 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
           },
         ]}
       >
-        {tab === 'rows' ? (
-          <RowsTab details={details} onChanged={reload} />
-        ) : (
-          <SplitTab details={details} onChanged={reload} />
-        )}
+        {tab === 'rows' && <RowsTab details={details} onChanged={reload} />}
+        {tab === 'make' && <MakeTab details={details} onChanged={reload} />}
+        {tab === 'split' && <SplitTab details={details} onChanged={reload} />}
       </Tabs>
       <ConfirmDialog
         open={asking === 'freeze'}

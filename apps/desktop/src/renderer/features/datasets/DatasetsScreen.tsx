@@ -73,9 +73,9 @@ function NewDataset(props: {
   );
 }
 
-export function DatasetsScreen({ query }: ScreenProps) {
+export function DatasetsScreen({ query, projectId: opened }: ScreenProps) {
   const navigate = useNavigate();
-  const projectId = query.get('project');
+  const projectId = query.get('project') ?? opened ?? null;
   const lineId = query.get('line');
   const [adding, setAdding] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());

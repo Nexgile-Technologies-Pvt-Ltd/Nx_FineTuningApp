@@ -23,7 +23,14 @@ from nx_engine.contracts.curation import (
     ChunkFlag,
     ChunkNotFoundError,
 )
-from nx_engine.contracts.datasets import DatasetsError, Message, NewRow, RowKind, RowOrigin
+from nx_engine.contracts.datasets import (
+    DatasetsError,
+    DatasetVersion,
+    Message,
+    NewRow,
+    RowKind,
+    RowOrigin,
+)
 from nx_engine.contracts.llm import (
     CallContext,
     CallRefusedError,
@@ -102,6 +109,17 @@ class Preview:
     warnings: tuple[str, ...]
 
 
+@dataclass(slots=True, kw_only=True)
+class PassageGroup:
+    """The passages of one category."""
+
+    category_id: str | None
+    name: str | None
+    passages: int = 0
+    # Without a row in the version.
+    without_rows: int = 0
+
+
 class Pairs:
     """The task that writes pairs. See `runs.Task`."""
 
@@ -124,9 +142,15 @@ class Pairs:
             raise TeacherNotAllowedError(decision)
         return decision
 
+    def _draft(self, version_id: str) -> DatasetVersion:
+        """The version, when it can still get rows."""
+        with self._datasets.reading() as session:
+            self._datasets.find_draft(session, version_id)
+        return self._datasets.get_version(version_id)
+
     def start(self, version_id: str, settings: PairSettings) -> Run:
         """Write pairs for every chosen passage, in the background."""
-        version = self._datasets.get_version(version_id)
+        version = self._draft(version_id)
         self.allowed(settings, version.project_id, version.line_id)
         targets = [chunk.id for chunk in self._chosen(version_id, version.project_id, settings)]
         if not targets:
@@ -135,9 +159,23 @@ class Pairs:
             version_id, RunKind.PAIRS, settings.model_dump(mode="json"), targets
         )
 
+    def groups(self, version_id: str) -> list[PassageGroup]:
+        """The passages of the project by category, those without a category last."""
+        version = self._datasets.get_version(version_id)
+        used = self._used(version_id)
+        groups: dict[str | None, PassageGroup] = {}
+        for chunk in self._passages(version.project_id):
+            group = groups.setdefault(
+                chunk.category_id,
+                PassageGroup(category_id=chunk.category_id, name=chunk.category_name),
+            )
+            group.passages += 1
+            group.without_rows += chunk.id not in used
+        return sorted(groups.values(), key=lambda g: (g.category_id is None, g.name or ""))
+
     def preview(self, version_id: str, settings: PairSettings) -> Preview:
         """Write pairs for a few passages and save nothing."""
-        version = self._datasets.get_version(version_id)
+        version = self._draft(version_id)
         decision = self.allowed(settings, version.project_id, version.line_id)
         chunks = list(self._chosen(version_id, version.project_id, settings))
         if not chunks:
@@ -213,19 +251,28 @@ class Pairs:
     def _chosen(self, version_id: str, project_id: str, settings: PairSettings) -> Iterator[Chunk]:
         """The passages of the project that the settings ask for."""
         used = self._used(version_id) if settings.skip_used else frozenset()
+        found = self._passages(project_id, settings.category_ids, settings.document_ids)
+        return (chunk for chunk in found if chunk.id not in used)
+
+    def _passages(
+        self,
+        project_id: str,
+        category_ids: tuple[str, ...] = (),
+        document_ids: tuple[str, ...] = (),
+    ) -> Iterator[Chunk]:
         cursor = None
         while True:
             page = self._datasets.curation.list_chunks(
                 ChunkFilter(
                     project_id=project_id,
-                    category_ids=settings.category_ids,
-                    document_ids=settings.document_ids,
+                    category_ids=category_ids,
+                    document_ids=document_ids,
                     without_flags=(ChunkFlag.REDACTION_HARMS_TEXT,),
                     cursor=cursor,
                     limit=MAX_PAGE_SIZE,
                 )
             )
-            yield from (chunk for chunk in page.items if chunk.id not in used)
+            yield from page.items
             cursor = page.next_cursor
             if cursor is None:
                 return

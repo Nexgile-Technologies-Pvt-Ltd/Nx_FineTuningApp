@@ -83,6 +83,9 @@ from nx_engine.modules.datasets.validate import require_valid
 type SessionFactory = Callable[[], AbstractContextManager[Session]]
 
 _DELETED = "deleted"
+# In a larger draft than this, an edit by hand does not wait for a new split and overlap check
+# (proposed). With this many rows both take about three seconds together.
+CHECK_AT_ONCE = 50_000
 
 
 class Artifacts(Protocol):
@@ -859,6 +862,14 @@ class DatasetsService:
                 self.splits.split(version_id)
         self.overlaps.check(version_id)
 
+    def _after_edit(self, version_id: str) -> None:
+        """The same after a change by hand, but nobody waits for it in a very large draft.
+
+        The check is then marked as out of date, and runs before the version is frozen.
+        """
+        if self.get_version(version_id).row_count <= CHECK_AT_ONCE:
+            self.after_change(version_id)
+
     def member(self, session: Session, version_key: int, row_id: str) -> Any:
         found = session.execute(
             store.member_query().where(
@@ -975,7 +986,7 @@ class DatasetsService:
                 session=session,
             )
             edited = store.load(session, [self.member(session, version.key, row_id)])[0]
-        self.after_change(version_id)
+        self._after_edit(version_id)
         return edited
 
     def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOut) -> int:
@@ -1015,7 +1026,7 @@ class DatasetsService:
                     session=session,
                 )
         if changed:
-            self.after_change(version_id)
+            self._after_edit(version_id)
         return changed
 
     def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:
