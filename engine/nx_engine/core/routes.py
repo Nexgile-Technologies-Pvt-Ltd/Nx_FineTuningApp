@@ -5,14 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field, StringConstraints
 
 from .. import __version__
 from . import artifacts, db, disks, events, host, jobs, registry
 from . import workspace as files
-from .errors import AppError, InvalidError
+from .errors import AppError, DesktopOnlyError, InvalidError
 from .event_stream import stream
 from .modules import ModuleInfo, all_modules
 from .types import BigInt, ContractModel, Id, Page, UtcDatetime
@@ -94,6 +94,13 @@ def status(request: Request) -> CoreStatus:
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
+def _on_desktop() -> None:
+    """A team server has one workspace, and its admin decides where it is."""
+    if host.current().is_server:
+        raise DesktopOnlyError("Choosing a workspace or a folder")
+
+
+DESKTOP_ONLY = [Depends(_on_desktop)]
 _NOT_LOGGED = "Changes no data in a workspace, only which one is open or on the list."
 
 
@@ -158,7 +165,12 @@ def list_workspaces() -> list[WorkspaceInfo]:
     ]
 
 
-@router.post("/workspaces", status_code=201, openapi_extra={"x-audit": ["core.workspace_created"]})
+@router.post(
+    "/workspaces",
+    status_code=201,
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": ["core.workspace_created"]},
+)
 def create_workspace(body: NewWorkspace) -> WorkspaceInfo:
     """Make a new workspace and open it."""
     created = host.current().create(body.name, _folder(body.folder) if body.folder else None)
@@ -166,7 +178,9 @@ def create_workspace(body: NewWorkspace) -> WorkspaceInfo:
 
 
 @router.post(
-    "/workspaces/check-folder", openapi_extra={"x-audit": "Changes nothing: it looks at a folder."}
+    "/workspaces/check-folder",
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": "Changes nothing: it looks at a folder."},
 )
 def check_folder(body: FolderChoice) -> FolderCheck:
     """Say whether a workspace can live in a folder, before anything is written there."""
@@ -181,20 +195,31 @@ def check_folder(body: FolderChoice) -> FolderCheck:
     return FolderCheck(folder=str(folder), problem=problem, free_bytes=disks.free_bytes(folder))
 
 
-@router.post("/workspaces/open-folder", openapi_extra={"x-audit": _NOT_LOGGED})
+@router.post(
+    "/workspaces/open-folder", dependencies=DESKTOP_ONLY, openapi_extra={"x-audit": _NOT_LOGGED}
+)
 def open_folder(body: FolderChoice) -> WorkspaceInfo:
     """Open the workspace in a folder, for example one that the user moved by hand."""
     opened = host.current().open(_folder(body.folder))
     return _info(opened, opened)
 
 
-@router.post("/workspaces/forget-folder", status_code=204, openapi_extra={"x-audit": _NOT_LOGGED})
+@router.post(
+    "/workspaces/forget-folder",
+    status_code=204,
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": _NOT_LOGGED},
+)
 def forget_folder(body: FolderChoice) -> None:
     """Take a workspace off the list. Its files stay."""
     host.current().forget(_folder(body.folder))
 
 
-@router.post("/workspaces/{workspace_id}/open", openapi_extra={"x-audit": _NOT_LOGGED})
+@router.post(
+    "/workspaces/{workspace_id}/open",
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": _NOT_LOGGED},
+)
 def open_workspace(workspace_id: Id) -> WorkspaceInfo:
     """Close the open workspace, and open this one."""
     engine = host.current()
@@ -202,20 +227,28 @@ def open_workspace(workspace_id: Id) -> WorkspaceInfo:
     return _info(opened, opened)
 
 
-@router.patch("/workspaces/{workspace_id}", openapi_extra={"x-audit": ["core.workspace_renamed"]})
+@router.patch(
+    "/workspaces/{workspace_id}",
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": ["core.workspace_renamed"]},
+)
 def rename_workspace(workspace_id: Id, body: Rename) -> WorkspaceInfo:
     """Give a workspace another name."""
     return _info(host.current().rename(workspace_id, body.name), host.current().workspace)
 
 
-@router.post("/workspaces/{workspace_id}/move", openapi_extra={"x-audit": ["core.workspace_moved"]})
+@router.post(
+    "/workspaces/{workspace_id}/move",
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": ["core.workspace_moved"]},
+)
 def move_workspace(workspace_id: Id, body: FolderChoice) -> WorkspaceInfo:
     """Move a workspace to another folder on this computer."""
     moved = host.current().move(workspace_id, _folder(body.folder))
     return _info(moved, host.current().workspace)
 
 
-@router.get("/workspaces/{workspace_id}/backups")
+@router.get("/workspaces/{workspace_id}/backups", dependencies=DESKTOP_ONLY)
 def list_backups(workspace_id: Id) -> list[BackupInfo]:
     """List the copies that the app made of a workspace, newest first."""
     return [
@@ -225,7 +258,9 @@ def list_backups(workspace_id: Id) -> list[BackupInfo]:
 
 
 @router.post(
-    "/workspaces/{workspace_id}/restore", openapi_extra={"x-audit": ["core.workspace_restored"]}
+    "/workspaces/{workspace_id}/restore",
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": ["core.workspace_restored"]},
 )
 def restore_workspace(workspace_id: Id) -> BackupInfo:
     """Go back to the latest good copy. The database as it is now is kept in the folder `damaged`."""

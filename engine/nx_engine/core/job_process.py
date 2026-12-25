@@ -20,6 +20,7 @@ from typing import Any, BinaryIO
 from . import artifacts, bridge, db, host, jobs, process_tree, registry
 from .errors import NotAvailableError
 from .job_pipe import Message, Progress, Start, receive, send
+from .server import storage_of
 from .workspace import Workspace
 
 BEAT_EVERY = 0.5
@@ -242,7 +243,10 @@ def _prepare(start: Start, engine: Engine) -> None:
     db.use(None, reason=NoDatabaseError())
     host.use(_HostOfJob(start))
     artifacts.use_cipher(bridge.unpack(start.cipher))
-    artifacts.open_store(artifacts.FolderStore(start.workspace.artifacts), start.folder)
+    store: artifacts.Store = artifacts.FolderStore(start.workspace.artifacts)
+    if start.settings.server:
+        store = storage_of(start.settings.server)
+    artifacts.open_store(store, start.folder)
     registry.use(_RegistryOfJob(start.enabled, allow_fakes=start.settings.allow_fakes))
 
 

@@ -103,7 +103,7 @@ disallow_incomplete_defs = false
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
-module = ["botocore.*", "lxml.*", "moto.*"]
+module = ["botocore.*", "lxml.*", "moto.*", "pg8000.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -22,7 +22,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import IO
+from typing import IO, Protocol
 
 import sqlalchemy as sa
 
@@ -210,11 +210,17 @@ def _write_info(workspace: Workspace) -> None:
 # --- Opening -----------------------------------------------------------------------------------------------
 
 
+class Lock(Protocol):
+    """What keeps other engines away."""
+
+    def release(self) -> None: ...
+
+
 class OpenWorkspace:
     """A workspace that this engine holds. Close it to let go."""
 
     def __init__(
-        self, workspace: Workspace, database: Database, lock: FolderLock, sqlite: SqliteFiles
+        self, workspace: Workspace, database: Database, lock: Lock, sqlite: SqliteFiles = PLAIN
     ) -> None:
         self.info = workspace
         self.database = database
@@ -255,9 +261,7 @@ def open_workspace(
         sqlite = unlock(folder) if unlock and server is None else PLAIN
         if server is None:
             check(workspace.database, sqlite, thorough=crashed)
-        _empty(workspace.temp)
-        for part in (workspace.artifacts, workspace.runs, workspace.logs, workspace.backups):
-            part.mkdir(exist_ok=True)
+        prepare(workspace)
         database = Database(server or workspace.database, sqlite)
         try:
             if server is None:
@@ -272,6 +276,13 @@ def open_workspace(
         lock.release()
         raise
     return OpenWorkspace(workspace, database, lock, sqlite)
+
+
+def prepare(workspace: Workspace) -> None:
+    """Make the folders of a workspace, and remove what was not finished the last time."""
+    _empty(workspace.temp)
+    for part in (workspace.artifacts, workspace.runs, workspace.logs, workspace.backups):
+        part.mkdir(exist_ok=True)
 
 
 def _open_mark(workspace: Workspace) -> Path:

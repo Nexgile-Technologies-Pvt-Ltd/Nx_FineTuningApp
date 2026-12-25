@@ -18,6 +18,17 @@ class Base(DeclarativeBase):
     type_annotation_map = db.TYPES
 
 
+class ServerRow(Base):
+    """Which team server this database belongs to. Empty in the desktop app."""
+
+    __tablename__ = "core_server"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """The ID of the workspace. It stays when the server moves to another cluster."""
+    installation: Mapped[str]
+    created_at: Mapped[datetime]
+
+
 class FileRow(Base):
     """One stored file. Its content never changes, because its digest is its name."""
 

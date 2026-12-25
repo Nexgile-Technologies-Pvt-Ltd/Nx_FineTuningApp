@@ -57,6 +57,19 @@ class RefusedError(AppError):
     title = "The app refused this"
 
 
+class DesktopOnlyError(ConflictError):
+    """Something that makes sense only on the computer of one user, such as choosing a folder."""
+
+    code = "core.desktop_only"
+    title = "Not possible on a team server"
+
+    def __init__(self, what: str = "This") -> None:
+        super().__init__(
+            f"{what} is possible only in the desktop app, not on a team server.",
+            next_step="Use the desktop app without a connection to the server, or ask the admin of the server.",
+        )
+
+
 class NotAvailableError(AppError):
     """A part of the app, or something it needs, is not available now."""
 

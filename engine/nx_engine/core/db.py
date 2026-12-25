@@ -199,7 +199,14 @@ PLAIN = PlainFiles()
 class Database:
     """One open workspace database: a SQLite file, or a PostgreSQL database for the team server."""
 
-    def __init__(self, source: Path | sa.URL, files: SqliteFiles = PLAIN) -> None:
+    def __init__(
+        self,
+        source: Path | sa.URL,
+        files: SqliteFiles = PLAIN,
+        *,
+        connect: Callable[[], Any] | None = None,
+    ) -> None:
+        """`connect` opens a connection to the PostgreSQL database of a team server."""
         self.file = source if isinstance(source, Path) else None
         if isinstance(source, Path):
             source.parent.mkdir(parents=True, exist_ok=True)
@@ -212,6 +219,11 @@ class Database:
             )
             sa.event.listen(self.engine, "connect", _prepare_sqlite)
             sa.event.listen(self.engine, "begin", _begin_sqlite)
+        elif connect:
+            # The database may restart, or a firewall may forget a connection, so each one is tried before it is used.
+            self.engine = sa.create_engine(
+                source, creator=connect, pool_pre_ping=True, pool_size=10, max_overflow=20
+            )
         else:
             self.engine = sa.create_engine(source)
         self._queue = _WriteQueue() if self.file else None
@@ -369,9 +381,13 @@ class Database:
         """Bring the tables of the core and of these modules to the newest version."""
         with self._queue.turn() if self._queue else nullcontext(), self._explained():
             for module in (CORE, *modules):
-                if any(module.migrations.glob("*.py")):
-                    with self.engine.connect().execution_options(nx_write=True) as connection:
-                        command.upgrade(alembic_config(module, connection), "head")
+                with self.engine.connect().execution_options(nx_write=True) as connection:
+                    _migrate(module, connection)
+
+    def migrate_together(self, modules: Iterable[ModuleInfo], connection: sa.Connection) -> None:
+        """Do the same in the transaction of this connection. PostgreSQL then takes all of it back when one fails."""
+        for module in (CORE, *modules):
+            _migrate(module, connection)
 
     def close(self) -> None:
         """Close every connection. SQLite then folds the write-ahead log into the database."""
@@ -389,6 +405,11 @@ class WorkspaceTooNewError(ConflictError):
             f"This workspace was last used with a newer version of the app (part “{part}”). It was not changed.",
             next_step="Update the app, then open the workspace again.",
         )
+
+
+def _migrate(module: ModuleInfo, connection: sa.Connection) -> None:
+    if any(module.migrations.glob("*.py")):
+        command.upgrade(alembic_config(module, connection), "head")
 
 
 def _revisions(module: ModuleInfo) -> set[str]:

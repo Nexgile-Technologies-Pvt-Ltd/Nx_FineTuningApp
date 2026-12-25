@@ -1,5 +1,8 @@
 """Starts the engine: `python -I -m nx_engine --mode desktop --data-dir <folder>`.
 
+With `--mode server` it is a team server (R2), see docs/decisions/E02.1.md: it reads its settings from
+`core/server_settings.py`, listens on the network, and stops on a signal. The rest of this text is about the app.
+
 How the engine and the program that starts it talk (docs/decisions/E01.1.md, agreed with dev39):
 
 - The first line on standard input is `{"protocol": 1, "token": "..."}`. The token never appears on a command
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import socket
 import sys
 import threading
@@ -25,15 +29,26 @@ from typing import Any, Literal
 import uvicorn
 
 from . import __version__
-from .core import events
+from .core import events, server, server_settings
 from .core.api import create_app
+from .core.errors import AppError
+from .core.modules import enabled_modules
 from .core.settings import Settings
 
 PROTOCOL = 1
 log = logging.getLogger("nx_engine")
 
 
-class _Server(uvicorn.Server):
+class _QuietServer(uvicorn.Server):
+    """Stops without waiting for screens that listen for events."""
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        # A screen that listens for events never hangs up by itself, and the server would wait for it.
+        events.stop_listening()
+        await super().shutdown(sockets)
+
+
+class _Server(_QuietServer):
     """Tells the program that started the engine when it is ready, and on which port."""
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
@@ -41,11 +56,6 @@ class _Server(uvicorn.Server):
         if self.started and sockets:
             port = sockets[0].getsockname()[1]
             _send(event="ready", protocol=PROTOCOL, port=port, version=__version__)
-
-    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        # A screen that listens for events never hangs up by itself, and the server would wait for it.
-        events.stop_listening()
-        await super().shutdown(sockets)
 
 
 def _send(**message: Any) -> None:
@@ -95,10 +105,50 @@ def _stop_with_parent(server: uvicorn.Server) -> None:
     server.should_exit = True
 
 
+def _server(*, migrate: bool, check: bool) -> int:
+    """Run a team server, or prepare one."""
+    try:
+        settings = server_settings.read(os.environ)
+        modules = enabled_modules(settings.enable_modules, settings.disable_modules)
+        if check:
+            found = server.check(settings)
+            for finding in found:
+                answer = (
+                    f"NO. {finding.problem} {finding.problem.next_step}"
+                    if finding.problem
+                    else "yes"
+                )
+                sys.stdout.write(f"{finding.what}: {answer}\n")
+            return 1 if any(finding.problem for finding in found) else 0
+        if migrate:
+            server.migrate(settings, modules)
+            return 0
+    except AppError as error:
+        log.error("%s %s", error.detail, error.next_step)
+        return 1
+    assert settings.server
+    config = uvicorn.Config(
+        create_app(settings),
+        host="0.0.0.0",  # noqa: S104 - a pod. Who may reach it is decided by the cluster and by the token
+        port=settings.server.port,
+        log_config=None,
+        access_log=False,
+        timeout_graceful_shutdown=20,
+    )
+    _QuietServer(config).run()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the engine and return its exit code."""
     parser = argparse.ArgumentParser(prog="nx-engine", description="The engine of Nx FineTuningApp")
-    parser.add_argument("--mode", choices=["desktop"], default="desktop")
+    parser.add_argument("--mode", choices=["desktop", "server"], default="desktop")
+    parser.add_argument(
+        "--migrate", action="store_true", help="server: upgrade the database, then stop"
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="server: say what an installation lacks, then stop"
+    )
     parser.add_argument("--data-dir", type=Path, help="where workspaces are kept")
     parser.add_argument(
         "--write-openapi", type=Path, metavar="FILE", help="describe the API, then stop"
@@ -117,6 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if args.mode == "server":
+        return _server(migrate=args.migrate, check=args.check)
     token, first_workspace = _read_start()
     try:
         app = create_app(

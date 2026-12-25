@@ -1,22 +1,88 @@
-"""Keeps files in S3-compatible object storage, for the team server (R2). Same calls as a folder.
-
-The caller makes the `client` with botocore, so that the connection goes through `security.egress`.
-"""
+"""Keeps files in S3-compatible object storage, for the team server (R2). Same calls as a folder."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, cast
+from urllib.parse import urlsplit
 
-from botocore.exceptions import ClientError  # egress: the caller makes the connection
+import botocore.session  # egress: only the storage that the admin of the server names, see `outside.py`
+from botocore.config import Config  # egress: only settings
+from botocore.exceptions import (  # egress: only errors
+    BotoCoreError,
+    ClientError,
+    NoCredentialsError,
+)
+
+from . import outside
+from .errors import NotAvailableError
+from .settings import ServerSettings
 
 PART = 64 * 1024 * 1024
 """Files above this size go up in parts. S3 takes at most 10,000 parts, so this allows 640 GB for one file:
 https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html"""
 READ_AHEAD = 1024 * 1024
+NOTHING = "0" * 64
+"""A digest that no file has."""
+
+
+class StorageUnreachableError(NotAvailableError):
+    """The storage of a team server does not answer, or refuses."""
+
+    code = "core.storage_unreachable"
+    title = "The object storage cannot be used"
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            f"The object storage of the server cannot be used: {reason}",
+            next_step="Check the storage settings of the Helm chart, the keys, and the network of the cluster.",
+        )
+
+
+def open_bucket(server: ServerSettings) -> ObjectStore:
+    """Return the storage of a team server. It connects with the first call."""
+    bucket = server.bucket
+    client = botocore.session.get_session().create_client(
+        "s3",
+        region_name=bucket.region,
+        endpoint_url=bucket.endpoint,
+        aws_access_key_id=bucket.access_key,
+        aws_secret_access_key=bucket.secret_key,
+        verify=str(server.ca_file) if server.ca_file else None,
+        config=Config(
+            connect_timeout=5,
+            read_timeout=60,
+            retries={"total_max_attempts": 3, "mode": "standard"},
+            # The name of the bucket stays out of the name of the computer, so that one address is enough.
+            s3={"addressing_style": "path"},
+            # Not every storage knows the newer checksums. The digest of a file is checked by the app itself.
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ),
+    )
+    return ObjectStore(_Declared(client), bucket.name, bucket.prefix)
+
+
+class _Declared:
+    """Declares each call of the client, so that it may connect."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+        self._host = urlsplit(client.meta.endpoint_url).hostname or ""
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(self._client, name)
+
+        def call(**arguments: Any) -> Any:
+            with outside.connecting(self._host):
+                return method(**arguments)
+
+        return call
 
 
 class ObjectStore:
@@ -80,12 +146,49 @@ class ObjectStore:
 
     def listed(self) -> Iterator[tuple[str, datetime]]:
         """Yield every digest that is there, and when it was added."""
-        pages = self._client.get_paginator("list_objects_v2").paginate(
-            Bucket=self._bucket, Prefix=self._prefix
-        )
-        for page in pages:
+        where = {"Bucket": self._bucket, "Prefix": self._prefix}
+        more: dict[str, str] = {}
+        while True:
+            page = self._client.list_objects_v2(**where, **more)
             for item in page.get("Contents", ()):
                 yield item["Key"].rpartition("/")[2], item["LastModified"]
+            if not page.get("IsTruncated"):
+                return
+            more = {"ContinuationToken": page["NextContinuationToken"]}
+
+    def check(self) -> None:
+        """Raise `StorageUnreachableError` when the storage does not answer, or refuses to look for a file."""
+        with self._explained():
+            self.size(NOTHING)
+
+    def try_out(self) -> None:
+        """Write a small file, find it, read it and delete it. Raises `StorageUnreachableError`."""
+        content = b"Nx FineTuningApp looks whether it can use this storage."
+        digest = hashlib.sha256(content).hexdigest()
+        with self._explained():
+            self._client.put_object(**self._where(digest), Body=content)
+            try:
+                with self.open(digest) as file:
+                    same = file.read() == content
+                listed = any(found == digest for found, _ in self.listed())
+            finally:
+                self.delete(digest)
+        if not same or not listed:
+            raise StorageUnreachableError("a file that was written did not come back.")
+
+    @contextmanager
+    def _explained(self) -> Iterator[None]:
+        try:
+            yield
+        except NoCredentialsError:
+            raise StorageUnreachableError(
+                "no keys are set, and the pod has no right of its own."
+            ) from None
+        except ClientError as error:
+            status = error.response["ResponseMetadata"]["HTTPStatusCode"]
+            raise StorageUnreachableError(f"it refuses the request (HTTP {status}).") from error
+        except (BotoCoreError, OSError) as error:
+            raise StorageUnreachableError(f"no answer ({type(error).__name__}).") from error
 
 
 class _ObjectReader(io.RawIOBase):

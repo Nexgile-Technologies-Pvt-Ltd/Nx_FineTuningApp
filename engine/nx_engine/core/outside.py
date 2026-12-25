@@ -1,0 +1,27 @@
+"""Connections of the core to the database and the storage of a team server.
+
+The admin of the server names both when the server is installed, so no user has to allow them. `security` stops
+every connection that nobody declared, so it gives a way to declare these two.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any
+
+type Permit = Callable[[str], AbstractContextManager[Any]]
+"""Gets the name or address of a computer. Within the block, this thread may connect to it."""
+
+_permit: Permit | None = None
+
+
+def use_permit(permit: Permit | None) -> None:
+    """Say how a connection is declared. `security` calls this when it starts."""
+    global _permit
+    _permit = permit
+
+
+def connecting(host: str) -> AbstractContextManager[Any]:
+    """Connect to this computer only within this block."""
+    return _permit(host) if _permit else nullcontext()

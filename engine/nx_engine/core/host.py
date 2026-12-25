@@ -10,16 +10,20 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from . import artifacts, db, disks, events, job_runner, jobs, registry
+from . import artifacts, db, disks, events, job_runner, jobs, registry, server
 from . import workspace as files
 from .errors import AppError, ConflictError, NotAvailableError
 from .ids import new_id
 from .modules import ModuleInfo, in_start_order
 from .settings import Settings
 from .workspace import Backup, OpenWorkspace, Workspace, WorkspaceNotFoundError
+
+if TYPE_CHECKING:
+    from .object_storage import ObjectStore
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +53,9 @@ class Host:
         self._stop_upkeep = threading.Event()
         self._upkeep: threading.Thread | None = None
         self._runner: job_runner.JobRunner | None = None
+        self._keeper = server.Keeper(self) if settings.server else None
+        self._engine_lock: server.EngineLock | None = None
+        self._store: ObjectStore | None = None
         self.problem: AppError | None = None
         """Why no workspace is open."""
 
@@ -57,6 +64,11 @@ class Host:
         """The open workspace."""
         return self._opened.info if self._opened else None
 
+    @property
+    def is_server(self) -> bool:
+        """Whether this is a team server, and not the desktop app."""
+        return self._settings.server is not None
+
     # --- Start and stop ---
 
     def start(self) -> None:
@@ -64,6 +76,11 @@ class Host:
 
         When it cannot be opened, the engine still runs, so that the app can explain why and offer a way out.
         """
+        # Without this, a request before the first workspace is open would not learn why it is not.
+        self._use_registry()
+        if self._keeper:
+            self._keeper.start()
+            return
         folders = self._folders()
         try:
             if folders:
@@ -87,7 +104,7 @@ class Host:
             self.close()
             try:
                 url = self._settings.database_url
-                self._opened = files.open_workspace(
+                opened = files.open_workspace(
                     folder,
                     self._modules,
                     server=sa.make_url(url) if url else None,
@@ -98,38 +115,45 @@ class Host:
                 self._remember(folder)
                 db.use(None, reason=error)
                 raise
-            self.problem = None
             self._remember(folder)
-            db.use(self._opened.database)
-            info = self._opened.info
-            events.open_hub()
-            artifacts.open_store(artifacts.FolderStore(info.artifacts), info.temp / "incoming")
-            registry.use(
-                registry.Registry(
-                    [module.name for module in self._modules],
-                    allow_fakes=self._settings.allow_fakes,
-                )
-            )
-            names = [module.name for module in self._modules]
-            self._runner = job_runner.JobRunner(self._settings, info, names)
-            jobs.use(self._runner)
-            try:
-                self._started = _start(self._modules)
-                self._runner.start()
-            except Exception as error:
-                self.close()
-                self.problem = PartFailedError()
-                db.use(None, reason=self.problem)
-                raise self.problem from error
-            self._stop_upkeep = threading.Event()
-            self._upkeep = threading.Thread(
-                target=_look_after,
-                args=(self._opened, self._stop_upkeep),
-                name="upkeep",
-                daemon=True,
-            )
-            self._upkeep.start()
-            return self._opened.info
+            self._run(opened, artifacts.FolderStore(opened.info.artifacts))
+            return opened.info
+
+    def _run(self, opened: OpenWorkspace, store: artifacts.Store) -> None:
+        """Start everything that works in an open workspace."""
+        self._opened = opened
+        self.problem = None
+        db.use(opened.database)
+        info = opened.info
+        events.open_hub()
+        artifacts.open_store(store, info.temp / "incoming")
+        self._use_registry()
+        names = [module.name for module in self._modules]
+        self._runner = job_runner.JobRunner(self._settings, info, names)
+        jobs.use(self._runner)
+        try:
+            self._started = _start(self._modules)
+            self._runner.start()
+        except Exception as error:
+            self.close()
+            self.problem = PartFailedError()
+            db.use(None, reason=self.problem)
+            raise self.problem from error
+        self._stop_upkeep = threading.Event()
+        self._upkeep = threading.Thread(
+            target=_look_after, args=(opened, self._stop_upkeep), name="upkeep", daemon=True
+        )
+        self._upkeep.start()
+
+    def _use_registry(self) -> None:
+        names = [module.name for module in self._modules]
+        registry.use(registry.Registry(names, allow_fakes=self._settings.allow_fakes))
+
+    def stop(self) -> None:
+        """Close everything. Called when the engine ends."""
+        if self._keeper:
+            self._keeper.stop()
+        self.close()
 
     def close(self) -> None:
         """Stop the modules and close the workspace."""
@@ -151,6 +175,41 @@ class Host:
             db.use(None)
             self._opened.close()
             self._opened = None
+            self._engine_lock = self._store = None
+
+    # --- The team server ---
+
+    def look_at_server(self) -> None:
+        """Open the server when it is not open yet, and check that its database and storage still answer."""
+        with self._lock:
+            if self._opened is None:
+                try:
+                    opened, store, lock = server.open_server(self._settings, self._modules)
+                except AppError as error:
+                    self.problem = error
+                    db.use(None, reason=error)
+                    raise
+                self._engine_lock, self._store = lock, store
+                self._run(opened, store)
+                log.info("The server is ready")
+                return
+            lock_of_mine, database = self._engine_lock, self._opened.database
+        assert lock_of_mine and self._store
+        with server.explained():
+            if not lock_of_mine.is_held():
+                try:
+                    lock_of_mine.take()
+                except server.OtherEngineError:
+                    # The connection was gone for a while, and another engine took over.
+                    self.close()
+                    raise
+            with database.read_session() as session:
+                session.execute(sa.text("SELECT 1"))
+        self._store.check()
+
+    def not_ready(self) -> AppError | None:
+        """Say why a team server cannot answer requests now, or return None."""
+        return self._keeper.not_ready() if self._keeper else self.problem
 
     def _refuse_while_working(self) -> None:
         """Do not close a workspace under a job that would lose its work. Raises `WorkspaceBusyError`."""
@@ -172,6 +231,8 @@ class Host:
 
     def known(self) -> list[Known]:
         """Return the workspaces of this computer, the one that was used last first."""
+        if self.is_server:
+            return [Known(self.workspace.folder, self.workspace)] if self.workspace else []
         found = []
         for folder in self._folders():
             try:

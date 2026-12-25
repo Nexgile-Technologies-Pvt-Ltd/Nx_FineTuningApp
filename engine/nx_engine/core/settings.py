@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -23,20 +23,67 @@ def _names(value: str | None) -> frozenset[str]:
 
 
 @dataclass(frozen=True)
+class DatabaseServer:
+    """The PostgreSQL database of a team server."""
+
+    host: str
+    name: str
+    user: str
+    password: str = field(repr=False)
+    port: int = 5432
+    encrypted: bool = True
+    """Off only when something else protects the connection, such as a service mesh."""
+
+
+@dataclass(frozen=True)
+class Bucket:
+    """The S3-compatible storage of a team server. Without keys, the pod has its own right to use it."""
+
+    name: str
+    prefix: str = "nx"
+    region: str = "us-east-1"
+    endpoint: str | None = None
+    """Empty for Amazon S3."""
+    access_key: str | None = field(default=None, repr=False)
+    secret_key: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class ServerSettings:
+    """What the admin of a team server decides. See `core/server_settings.py`."""
+
+    installation: str
+    """Which installation this is, such as `team-ai/nx`. A database belongs to one of them."""
+    database: DatabaseServer
+    bucket: Bucket
+    port: int = 8000
+    ca_file: Path | None = None
+    """More certificates to trust, for a database or a storage with a certificate of the company."""
+
+
+@dataclass(frozen=True)
 class Settings:
     """Settings of one engine process."""
 
     data_dir: Path = field(default_factory=default_data_dir)
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
-    mode: Literal["desktop"] = "desktop"
+    server: ServerSettings | None = None
+    """Set for the team server (R2), and empty in the desktop app."""
     allow_fakes: bool = False
     """Let a stand-in answer for a module that is not enabled. Only for development and tests."""
     database_url: str | None = field(default=None, repr=False)
-    """A PostgreSQL database instead of the SQLite file, for the team server (R2) and for tests."""
+    """A PostgreSQL database instead of the SQLite file, for tests of the modules."""
     enable_modules: frozenset[str] = frozenset()
     disable_modules: frozenset[str] = frozenset()
     first_workspace: Literal["make", "ask"] = "make"
     """What to do when there is no workspace yet: make one, or let the app ask the user for its name and folder."""
+
+    def for_jobs(self) -> Settings:
+        """Return what the process of a job may know: nothing that opens the engine or its database."""
+        server = self.server
+        if server:
+            server = replace(server, database=replace(server.database, password=""))
+        return replace(self, token="", database_url=None, server=server)
 
     @classmethod
     def from_env(

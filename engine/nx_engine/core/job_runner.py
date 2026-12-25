@@ -93,7 +93,7 @@ class JobRunner:
     """Runs the jobs of one open workspace."""
 
     def __init__(self, settings: Settings, workspace: Workspace, enabled: Sequence[str]) -> None:
-        self._settings = replace(settings, token="", database_url=None)
+        self._settings = settings.for_jobs()
         self._workspace = workspace
         self._enabled = tuple(enabled)
         self._clock = AwakeClock()

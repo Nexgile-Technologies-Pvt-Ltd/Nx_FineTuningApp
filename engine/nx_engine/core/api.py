@@ -48,7 +48,7 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             yield
         finally:
-            await run_in_threadpool(engine.close)
+            await run_in_threadpool(engine.stop)
             host.use(None)
 
     app = FastAPI(
@@ -72,7 +72,9 @@ def create_app(settings: Settings) -> FastAPI:
             _router_of(module), prefix=f"{API_PREFIX}/{module.name}", tags=[module.name]
         )
     _add_error_handlers(app)
-    _require_token(app, settings.token)
+    _require_token(app, settings.token, any_host=settings.server is not None)
+    if settings.server:
+        _add_health(app, engine)
     return app
 
 
@@ -87,15 +89,42 @@ def _operation_id(route: APIRoute) -> str:
     return f"{route.tags[0]}_{route.name}" if route.tags else route.name
 
 
-def _require_token(app: FastAPI, token: str) -> None:
-    """Refuse callers without the one-time token, such as other programs and web pages on this computer."""
+HEALTH = "/health/"
+
+
+def _add_health(app: FastAPI, engine: Host) -> None:
+    """For Kubernetes, which asks without a token. So the answers name a part, and never an address."""
+
+    @app.get(f"{HEALTH}live", include_in_schema=False)
+    async def live() -> dict[str, str]:
+        """This program runs. Kubernetes starts it again when this has no answer."""
+        return {"status": "ok", "version": __version__}
+
+    @app.get(f"{HEALTH}ready", include_in_schema=False)
+    async def ready() -> JSONResponse:
+        """Requests can be answered now. Kubernetes sends none while this says no."""
+        if reason := engine.not_ready():
+            return JSONResponse(
+                {"status": "not ready", "code": reason.code, "title": reason.title}, 503
+            )
+        return JSONResponse({"status": "ready"})
+
+
+def _require_token(app: FastAPI, token: str, *, any_host: bool = False) -> None:
+    """Refuse callers without the token, such as other programs and web pages on this computer.
+
+    A team server has names of its own, so it allows `any_host`.
+    """
 
     @app.middleware("http")
     async def check_token(request: Request, call_next: Next) -> Response:
+        if any_host and request.url.path.startswith(HEALTH):
+            return await call_next(request)
         host = request.headers.get("host", "").rpartition(":")[0]
         given = request.headers.get("authorization", "").removeprefix("Bearer ")
         # A web page that points its own name at 127.0.0.1 still sends that name as the host.
-        if host != LOCALHOST or not secrets.compare_digest(given.encode(), token.encode()):
+        known = any_host or host == LOCALHOST
+        if not known or not secrets.compare_digest(given.encode(), token.encode()):
             return problem(
                 401,
                 "Not signed in to the engine",
