@@ -46,6 +46,19 @@ class ChunkFlag(StrEnum):
     NO_HEADINGS = "no_headings"
 
 
+class StaleReason(StrEnum):
+    """Why a chunk no longer shows what curation would make today."""
+
+    #: The redaction rules changed after the chunk was made.
+    REDACTION_RULES_CHANGED = "redaction_rules_changed"
+    #: The document moved to another category, or its category was changed.
+    CATEGORY_CHANGED = "category_changed"
+    #: The document has a newer version at the source.
+    DOCUMENT_CHANGED = "document_changed"
+    #: The document may no longer be used: held back, removed as a copy or deleted.
+    DOCUMENT_WITHDRAWN = "document_withdrawn"
+
+
 @dataclass(frozen=True, slots=True)
 class SourcePosition:
     """Where a chunk stands in the original document.
@@ -129,6 +142,16 @@ class ChunkPage:
     next_cursor: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class DatasetUse:
+    """Says which chunks a dataset version was made from."""
+
+    dataset_version_id: str
+    #: The name a user sees, for example "Claims v3".
+    dataset_name: str
+    chunk_ids: tuple[str, ...]
+
+
 class CurationError(Exception):
     """An error a user can act on.
 
@@ -178,5 +201,23 @@ class Curation(Protocol):
         """Return the duplicate cluster of each document that belongs to one.
 
         Documents without a known copy are left out of the result.
+        """
+        ...
+
+    def get_stale_chunks(self, chunk_ids: Sequence[str]) -> Mapping[str, tuple[StaleReason, ...]]:
+        """Return the chunks that are out of date, each with every reason.
+
+        Chunks that are still up to date are left out of the result. Raises
+        ``ChunkNotFoundError`` when an ID is unknown.
+        """
+        ...
+
+    def record_use(self, use: DatasetUse) -> None:
+        """Remember which chunks a dataset version uses.
+
+        Call it when a version is frozen. Curation then keeps those chunks, and can
+        list the datasets that a changed rule, category or document affects. A second
+        call for the same version replaces the first one. Raises
+        ``ChunkNotFoundError`` when an ID is unknown.
         """
         ...

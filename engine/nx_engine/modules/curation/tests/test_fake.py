@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-from nx_engine.contracts.curation import ChunkFilter, ChunkFlag, ChunkKind
+from nx_engine.contracts.curation import ChunkFilter, ChunkFlag, ChunkKind, StaleReason
 from nx_engine.fakes.curation import (
     SAMPLE_CHUNK_SET_ID,
     SAMPLE_OLD_CHUNK_SET_ID,
@@ -77,3 +77,10 @@ def test_takes_the_chunks_of_a_test() -> None:
     assert read_all(curation, ChunkFilter(SAMPLE_PROJECT_ID, limit=1)) == [first, second]
     with pytest.raises(dataclasses.FrozenInstanceError):
         first.text = "changed"  # type: ignore[misc]
+
+
+def test_a_test_can_make_a_chunk_stale() -> None:
+    chunk = make_chunk("One.")
+    curation = FakeCuration([chunk])
+    curation.make_stale(chunk.id, StaleReason.CATEGORY_CHANGED)
+    assert curation.get_stale_chunks([chunk.id]) == {chunk.id: (StaleReason.CATEGORY_CHANGED,)}

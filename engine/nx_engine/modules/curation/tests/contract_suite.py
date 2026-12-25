@@ -15,6 +15,7 @@ from nx_engine.contracts.curation import (
     ChunkFilter,
     ChunkNotFoundError,
     Curation,
+    DatasetUse,
     InvalidFilterError,
 )
 
@@ -108,3 +109,17 @@ class CurationContractSuite:
             assert clusters.get(chunk.document_id) == chunk.duplicate_cluster_id
         assert curation.get_duplicate_clusters([]) == {}
         assert curation.get_duplicate_clusters(["no-such-document"]) == {}
+
+    def test_fresh_chunks_are_not_stale(self, curation: Curation, project_id: str) -> None:
+        chunks = read_all(curation, ChunkFilter(project_id))
+        assert curation.get_stale_chunks([chunk.id for chunk in chunks]) == {}
+        with pytest.raises(ChunkNotFoundError):
+            curation.get_stale_chunks(["no-such-chunk"])
+
+    def test_records_the_use_by_a_dataset(self, curation: Curation, project_id: str) -> None:
+        chunk = read_all(curation, ChunkFilter(project_id))[0]
+        use = DatasetUse("dataset-version-1", "SAMPLE dataset v1", (chunk.id,))
+        curation.record_use(use)
+        curation.record_use(use)
+        with pytest.raises(ChunkNotFoundError):
+            curation.record_use(DatasetUse("dataset-version-2", "SAMPLE", ("no-such-chunk",)))

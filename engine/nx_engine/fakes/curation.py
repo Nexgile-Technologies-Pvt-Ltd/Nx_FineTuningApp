@@ -24,8 +24,10 @@ from nx_engine.contracts.curation import (
     ChunkKind,
     ChunkNotFoundError,
     ChunkPage,
+    DatasetUse,
     InvalidFilterError,
     SourcePosition,
+    StaleReason,
 )
 
 #: The project and the chunk sets of the built-in sample.
@@ -216,6 +218,9 @@ class FakeCuration:
     def __init__(self, chunks: Iterable[Chunk] | None = None) -> None:
         self._chunks = tuple(sample_chunks() if chunks is None else chunks)
         self._by_id = {chunk.id: chunk for chunk in self._chunks}
+        #: What the code under test recorded, by dataset version.
+        self.uses: dict[str, DatasetUse] = {}
+        self._stale: dict[str, tuple[StaleReason, ...]] = {}
 
     def list_chunks(self, filter: ChunkFilter) -> ChunkPage:
         if not 1 <= filter.limit <= MAX_PAGE_SIZE:
@@ -245,6 +250,20 @@ class FakeCuration:
             for chunk in self._chunks
             if chunk.document_id in wanted and chunk.duplicate_cluster_id is not None
         }
+
+    def get_stale_chunks(self, chunk_ids: Sequence[str]) -> Mapping[str, tuple[StaleReason, ...]]:
+        for chunk_id in chunk_ids:
+            self.get_chunk(chunk_id)
+        return {i: self._stale[i] for i in chunk_ids if i in self._stale}
+
+    def record_use(self, use: DatasetUse) -> None:
+        for chunk_id in use.chunk_ids:
+            self.get_chunk(chunk_id)
+        self.uses[use.dataset_version_id] = use
+
+    def make_stale(self, chunk_id: str, *reasons: StaleReason) -> None:
+        """For tests: let ``get_stale_chunks`` report this chunk. Not in the contract."""
+        self._stale[self.get_chunk(chunk_id).id] = reasons
 
     def _matches(self, filter: ChunkFilter) -> list[Chunk]:
         in_project = [c for c in self._chunks if c.project_id == filter.project_id]
