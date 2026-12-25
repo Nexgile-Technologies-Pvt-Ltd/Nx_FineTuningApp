@@ -128,7 +128,13 @@ def _is_root() -> bool:
     return sys.platform == "linux" and os.geteuid() == 0
 
 
-def e2e(tests: Sequence[str] = (), *, need_window: bool = False, enable: Sequence[str] = ()) -> int:
+def e2e(
+    tests: Sequence[str] = (),
+    *,
+    need_window: bool = False,
+    enable: Sequence[str] = (),
+    disable: Sequence[str] = (),
+) -> int:
     """Test the screens: in the desktop window when it is installed, otherwise in a browser.
 
     With `tests`, only these files of `apps/desktop/e2e` run.
@@ -148,7 +154,7 @@ def e2e(tests: Sequence[str] = (), *, need_window: bool = False, enable: Sequenc
             raise TaskError(f"The app could not be built:\n{built.stdout}")
     with (
         tempfile.TemporaryDirectory(prefix="nx e2e é ", ignore_cleanup_errors=True) as folder,
-        running_engine(Path(folder), enable=enable) as engine,
+        running_engine(Path(folder), enable=enable, disable=disable) as engine,
     ):
         env = {
             **engine.env,
