@@ -144,6 +144,7 @@ class Routing:
                 version.number if version else 0,
                 {name: model.target.id for name, model in models.items()},
             ),
+            fallback=policy.fallback,
         )
 
     def _resolve(self, name: str, tasks: Sequence[RoutingTask]) -> Resolved:

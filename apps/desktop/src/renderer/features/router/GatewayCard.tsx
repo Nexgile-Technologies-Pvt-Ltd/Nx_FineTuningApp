@@ -76,6 +76,18 @@ function Details({ gateway }: { gateway: Gateway }) {
           {gateway.next_step}
         </Notice>
       )}
+      {gateway.paused_models.length > 0 && (
+        <Notice
+          tone="warn"
+          title={
+            gateway.paused_models.length === 1
+              ? 'One model is paused'
+              : `${formatNumber(gateway.paused_models.length)} models are paused`
+          }
+        >
+          After several errors in a row, other models get the requests. The list of models says why.
+        </Notice>
+      )}
       {(gateway.lost_entries ?? 0) > 0 && (
         <Notice
           tone="bad"

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from nx_gateway.decide import Request, decide
 from sqlalchemy import update
 
 from nx_engine.contracts.evaluation import GateStatus, Subject
@@ -31,6 +33,7 @@ from nx_engine.modules.router.policies import (
 )
 from nx_engine.modules.router.policy import (
     RoutingChoice,
+    RoutingFallback,
     RoutingLimit,
     RoutingMatch,
     RoutingPolicy,
@@ -39,6 +42,7 @@ from nx_engine.modules.router.policy import (
     RoutingTaskRule,
 )
 from nx_engine.modules.router.policy_checks import FindingLevel
+from nx_engine.modules.router.policy_words import ChangeOf
 from nx_engine.modules.router.routing import TaskNotForKeyError
 from nx_engine.modules.router.targets import LINE
 
@@ -536,3 +540,53 @@ def test_a_move_for_some_requests_only_says_which(world: World, agent: str) -> N
         f"“{CLAIMS}” moves from “Sample: Frontier” to “Sample: A model” when the request has the "
         "data class “public”."
     ]
+
+
+# When a model fails
+
+
+def test_a_rule_can_keep_a_model_for_the_end(world: World, usual: str, agent: str) -> None:
+    model = world.add_model()
+    world.evaluation.run(CLAIMS_TEST_SET_ID, Subject.stock_model("sample-open-student"))
+    live_version(world)
+    world.evaluation.set_gate(LIVE_VERSION_ID, GateStatus.PASSED)
+    kept = rule("Claims", model, CLAIMS_LINE).model_copy(update={"last": model})
+    activate(world, policy(kept))
+    snapshot = world.router.snapshot()
+    decision = decide(
+        snapshot.book, Request(agent_id=agent, at=datetime.now(UTC), named_task=CLAIMS)
+    )
+    assert decision.plan == (LIVE_VERSION_ID, usual, model)
+    words = world.router.routing.words(policy(kept)).rules["claims"]
+    assert words.endswith(", and to “Sample: A model” only when every other model fails.")
+
+
+def test_the_gateway_gets_the_limits_of_the_policy(world: World) -> None:
+    limits = RoutingFallback(repeats=2, start_seconds=45, total_seconds=600)
+    activate(world, policy(fallback=limits))
+    settings = world.router.snapshot().bundle.settings
+    assert settings.fallback.repeats == 2
+    assert settings.timeouts.first_byte_seconds == 45
+    assert settings.timeouts.total_seconds == 600
+
+    review = world.router.routing.compare(policy(), policy(fallback=limits))
+    assert [change.part for change in review.changes] == [ChangeOf.FALLBACK]
+    assert review.changes[0].text == (
+        "What happens when a model fails changes. Before: A model that fails is asked again "
+        "once. Then the next model gets the request. An answer must start within 5 minutes, "
+        "and the whole request may take 30 minutes. Now: A model that fails is asked again up "
+        "to 2 times. Then the next model gets the request. An answer must start within 45 "
+        "seconds, and the whole request may take 10 minutes."
+    )
+
+
+def test_a_fallback_that_cannot_work_is_found(world: World) -> None:
+    found = findings(
+        world,
+        policy(
+            rule("Claims", CLAIMS_LINE).model_copy(update={"last": "sample-other"}),
+            fallback=RoutingFallback(start_seconds=60, total_seconds=30),
+        ),
+    )
+    assert found["router.policy_last_model"] is FindingLevel.PROBLEM
+    assert found["router.policy_time_limits"] is FindingLevel.PROBLEM

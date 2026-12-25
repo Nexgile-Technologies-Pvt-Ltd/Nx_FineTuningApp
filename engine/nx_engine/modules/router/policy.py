@@ -85,6 +85,35 @@ class RoutingRule(_Part):
     when: RoutingMatch = RoutingMatch()
     models: Annotated[tuple[ModelName, ...], Field(min_length=1)]
     choose: RoutingChoice = RoutingChoice.CHEAPEST
+    last: ModelName | None = Field(
+        default=None,
+        description="One of the models that is only tried after every other one, whatever it "
+        "costs. Without one, the usual model of the agent is the last.",
+    )
+
+
+class RoutingFallback(_Part):
+    """What happens when a model gives no answer. Each rule says in which order the other
+    models come. All starting values are proposed."""
+
+    repeats: Annotated[int, Field(ge=0, le=5)] = Field(
+        default=1, description="How often the same model is asked again before the next one."
+    )
+    start_seconds: Annotated[int, Field(ge=1, le=3600)] = Field(
+        default=300,
+        description="After this time without a start of the answer, the next model is asked.",
+    )
+    total_seconds: Annotated[int, Field(ge=1, le=7200)] = Field(
+        default=1800, description="For the whole request, with every model that is asked."
+    )
+
+    def timeouts(self) -> gateway.Timeouts:
+        return gateway.Timeouts(
+            first_byte_seconds=self.start_seconds, total_seconds=self.total_seconds
+        )
+
+    def for_gateway(self) -> gateway.Fallback:
+        return gateway.Fallback(repeats=self.repeats)
 
 
 class RoutingPolicy(_Part):
@@ -99,6 +128,7 @@ class RoutingPolicy(_Part):
     task_rules: tuple[RoutingTaskRule, ...] = ()
     rules: tuple[RoutingRule, ...] = ()
     """In the written order. The first one that fits decides."""
+    fallback: RoutingFallback = RoutingFallback()
 
     def model_names(self) -> set[str]:
         return {model for rule in self.rules for model in rule.models}
@@ -158,6 +188,7 @@ def for_gateway(
                 when=gateway.Match(**match(rule.when)),
                 candidates=tuple(dict.fromkeys(target_ids[model] for model in rule.models)),
                 choose=gateway.Choose(rule.choose),
+                last=target_ids[rule.last] if rule.last is not None else None,
             )
             for rule in policy.rules
         ),

@@ -18,6 +18,7 @@ from nx_gateway.settings import Match
 from nx_engine.contracts.router import ModelKind
 from nx_engine.modules.router.policy import (
     RoutingChoice,
+    RoutingFallback,
     RoutingLimit,
     RoutingMatch,
     RoutingPolicy,
@@ -36,6 +37,7 @@ class ChangeOf(StrEnum):
     LIMIT = "limit"
     RECOGNITION = "recognition"
     RULE = "rule"
+    FALLBACK = "fallback"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -90,16 +92,38 @@ def when_words(when: RoutingMatch, names: Names) -> str:
 
 
 def models_words(rule: RoutingRule, names: Names) -> str:
-    models = [names.model(model) for model in rule.models]
+    models = [names.model(model) for model in rule.models if model != rule.last]
+    parts = []
     if len(models) == 1:
-        return quoted(models)
-    if rule.choose is RoutingChoice.CHEAPEST:
-        return f"the cheapest of {quoted(models)}"
-    return f"{quoted(models, 'then')} in this order"
+        parts.append(quoted(models))
+    elif models and rule.choose is RoutingChoice.CHEAPEST:
+        parts.append(f"the cheapest of {quoted(models)}")
+    elif models:
+        parts.append(f"{quoted(models, 'then')} in this order")
+    if rule.last is not None:
+        parts.append(f"“{names.model(rule.last)}” only when every other model fails")
+    return ", and to ".join(parts)
 
 
 def rule_words(rule: RoutingRule, names: Names) -> str:
     return f"{_first_up(when_words(rule.when, names))} goes to {models_words(rule, names)}."
+
+
+def fallback_words(fallback: RoutingFallback) -> str:
+    again = "is not asked again. The next model gets the request"
+    if fallback.repeats > 0:
+        times = "once" if fallback.repeats == 1 else f"up to {fallback.repeats} times"
+        again = f"is asked again {times}. Then the next model gets the request"
+    return (
+        f"A model that fails {again}. An answer must start within "
+        f"{_time(fallback.start_seconds)}, and the whole request may take "
+        f"{_time(fallback.total_seconds)}."
+    )
+
+
+def _time(seconds: int) -> str:
+    value, unit = (seconds, "second") if seconds % 60 else (seconds // 60, "minute")
+    return f"{value} {unit}{'' if value == 1 else 's'}"
 
 
 _KINDS = {ModelKind.TUNED: "tuned", ModelKind.OPEN: "open", ModelKind.FRONTIER: "frontier"}
@@ -136,6 +160,7 @@ class PolicyWords:
     limits: Mapping[str, str]
     task_rules: Mapping[str, str]
     rules: Mapping[str, str]
+    fallback: str
 
 
 def words_of(policy: RoutingPolicy, names: Names) -> PolicyWords:
@@ -144,6 +169,7 @@ def words_of(policy: RoutingPolicy, names: Names) -> PolicyWords:
         limits={limit.id: limit_words(limit, names) for limit in policy.limits},
         task_rules={rule.id: recognition_words(rule, names) for rule in policy.task_rules},
         rules={rule.id: rule_words(rule, names) for rule in policy.rules},
+        fallback=fallback_words(policy.fallback),
     )
 
 
@@ -167,6 +193,7 @@ def changes(before: RoutingPolicy, after: RoutingPolicy, names: Names) -> list[P
         ),
         *_recognition_changes(before, after, names),
         *_rule_changes(before, after, names),
+        *_fallback_changes(before, after),
     ]
 
 
@@ -247,6 +274,13 @@ def _rule_changes(
     if old != new:
         order = quoted([r.name for r in after.rules])
         yield _change(ChangeOf.RULE, f"The order of the rules is now {order}.")
+
+
+def _fallback_changes(before: RoutingPolicy, after: RoutingPolicy) -> Iterable[PolicyChange]:
+    old, new = fallback_words(before.fallback), fallback_words(after.fallback)
+    if old != new:
+        text = f"What happens when a model fails changes. Before: {old} Now: {new}"
+        yield _change(ChangeOf.FALLBACK, text)
 
 
 def _change(part: ChangeOf, text: str) -> PolicyChange:

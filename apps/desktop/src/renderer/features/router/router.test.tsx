@@ -55,6 +55,7 @@ const running: Gateway = {
   measured_requests: 1000,
   waiting_entries: 0,
   lost_entries: 0,
+  paused_models: [],
 };
 const agent: Agent = {
   agent: {
@@ -112,6 +113,7 @@ const model: Model = {
   base_url: 'https://models.example/v1',
   upstream_model: 'sample-large',
   has_key: true,
+  pause: null,
 };
 
 it('shows the time that the gateway adds apart from the time of the model', async () => {
@@ -214,6 +216,27 @@ it('says in words why a model gets no requests', async () => {
   open(ModelsScreen);
   await screen.findByText('Nobody allowed this address.');
   screen.getByText('Not known');
+});
+
+it('says that a model is paused, why, and when it is tried again', async () => {
+  const pause = {
+    target_id: 't1',
+    error_code: 'router.model_unreachable',
+    errors_in_a_row: 5,
+    next_trial_at: new Date(Date.now() + 20_000).toISOString(),
+  };
+  const ready = { ...model, target: { ...model.target, ready: true }, pause };
+  playEngine({ 'GET /targets': () => [200, [ready]] });
+  open(ModelsScreen);
+  await screen.findByText('Paused after 5 errors in a row');
+  const why = screen.getByText(/^The gateway could not reach the model/).textContent;
+  expect(why).toMatch(/Its requests go to the next model. One request tries it again in .*20/);
+  cleanup();
+
+  const state = { ...running, paused_models: [pause] };
+  playEngine({ 'GET /gateway': () => [200, state], 'GET /agents': () => [200, []] });
+  open(AgentsScreen);
+  await screen.findByText('One model is paused');
 });
 
 it('keeps the stored key of a service when the field stays empty', async () => {

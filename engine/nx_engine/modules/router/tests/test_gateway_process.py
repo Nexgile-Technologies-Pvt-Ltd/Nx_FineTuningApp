@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -15,14 +16,15 @@ import httpx
 import psutil
 import pytest
 
-from nx_engine.contracts.evaluation import Subject
-from nx_engine.contracts.router import DecisionFilter, GatewayState, Result
+from nx_engine.contracts.evaluation import GateStatus, Subject
+from nx_engine.contracts.router import DecisionFilter, GatewayState, Result, Verdict
 from nx_engine.contracts.serving import RequestOutcome
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.router.agents import AgentValues
 from nx_engine.modules.router.policy import (
+    RoutingFallback,
     RoutingMatch,
     RoutingPolicy,
     RoutingRule,
@@ -178,6 +180,29 @@ def test_serving_gets_the_figures_of_its_model(
     assert (entry.version_id, entry.line_id) == (LIVE_VERSION_ID, CLAIMS_LINE_ID)
     assert entry.cost is not None
     assert entry.cost.total_picos == 0
+
+
+def test_serving_gets_the_errors_too_when_another_model_answered(
+    world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
+) -> None:
+    world.serving.switch(CLAIMS_LINE_ID, LIVE_VERSION_ID)
+    endpoint = world.serving.lines[CLAIMS_LINE_ID].endpoint
+    object.__setattr__(endpoint, "base_url", f"http://127.0.0.1:{free_port()}/v1")
+    world.evaluation.set_gate(LIVE_VERSION_ID, GateStatus.PASSED)
+    agent_id = world.add_agent(world.add_model(models[0].base_url))
+    _, key = world.router.add_key(agent_id)
+    line = f"line:{CLAIMS_LINE_ID}"
+    document = RoutingPolicy(
+        tasks=(RoutingTask(name="claims", line_id=CLAIMS_LINE_ID),),
+        rules=(RoutingRule(id="r", name="Sample rule", models=(line,)),),
+    )
+    draft = world.router.routing.policies.save_draft(document, revision=None)
+    world.router.activate_draft(revision=draft.revision, reason="Sample")
+    world.router.start()
+    running(world)
+    assert ask(world, agent_id, key, "claims").status_code == 200
+    (record,) = until(lambda: world.serving.requests)
+    assert (record.endpoint_id, record.outcome) == (endpoint.id, RequestOutcome.ERROR)
 
 
 def test_the_gateway_goes_on_while_the_engine_restarts(
@@ -422,3 +447,47 @@ def test_a_false_task_does_not_open_another_model(
         return name_of_answer(ask(world, agent_id, key, "claims"))
 
     assert (answered_by(free), answered_by(bound)) == ("second", "first")
+
+
+def test_the_next_model_answers_while_the_first_is_off(
+    world: World, models: tuple[ModelServer, ModelServer], gateway_port: int
+) -> None:
+    first, second = models
+    usual = world.add_model(first.base_url, name="Sample: usual")
+    passed = world.add_model(second.base_url, name="Sample: passed")
+    world.evaluation.run(CLAIMS_TEST_SET_ID, Subject.stock_model("sample-open-student"))
+    agent_id = world.add_agent(usual)
+    _, key = world.router.add_key(agent_id)
+    document = RoutingPolicy(
+        tasks=(RoutingTask(name="claims", line_id=CLAIMS_LINE_ID),),
+        rules=(RoutingRule(id="r", name="Sample rule", models=(passed,)),),
+        fallback=RoutingFallback(repeats=0),
+    )
+    draft = world.router.routing.policies.save_draft(document, revision=None)
+    world.router.activate_draft(revision=draft.revision, reason="Sample")
+    world.router.start()
+    running(world)
+    assert name_of_answer(ask(world, agent_id, key, "claims")) == "second"
+    assert world.router.status().paused_models == ()
+
+    second.shutdown()
+    second.server_close()
+    for _ in range(7):
+        assert name_of_answer(ask(world, agent_id, key, "claims")) == "first"
+    (pause,) = world.router.status().paused_models
+    assert (pause.target_id, pause.error_code) == (passed, "router.model_unreachable")
+    assert pause.errors_in_a_row == 5
+    assert 0 < (pause.next_trial_at - datetime.now(UTC)).total_seconds() < 31
+
+    entries = until(lambda: _entries(world, 8))
+    newest = entries[0]
+    assert newest.result is Result.ANSWERED_BY_FALLBACK
+    assert newest.decision.target_id == usual
+    assert [(c.target_id, c.verdict, c.reason_code) for c in newest.decision.candidates] == [
+        (passed, Verdict.FAILED, "router.model_paused"),
+        (usual, Verdict.CHOSEN, "router.usual_model"),
+    ]
+    by_fallback = DecisionFilter(results=frozenset({Result.ANSWERED_BY_FALLBACK}))
+    assert len(world.router.list_decisions(by_fallback).items) == 7
+    # They are answers, so they do not count as errors.
+    assert sum(group.failed for group in world.router.usage()) == 0

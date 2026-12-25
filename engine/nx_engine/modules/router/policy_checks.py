@@ -44,7 +44,12 @@ class Facts:
 
 
 def problems(policy: RoutingPolicy, facts: Facts) -> list[PolicyFinding]:
-    return [*_doubles(policy), *_unknown_values(policy), *_missing_things(policy, facts)]
+    return [
+        *_doubles(policy),
+        *_unknown_values(policy),
+        *_missing_things(policy, facts),
+        *_wrong_fallbacks(policy, facts),
+    ]
 
 
 def warnings(
@@ -141,6 +146,17 @@ def _missing_things(policy: RoutingPolicy, facts: Facts) -> Iterable[PolicyFindi
     for agent_id in sorted(facts.missing_agents):
         text = f"The policy names an agent that does not exist ({agent_id})."
         yield _problem("router.policy_agent_removed", text)
+
+
+def _wrong_fallbacks(policy: RoutingPolicy, facts: Facts) -> Iterable[PolicyFinding]:
+    for rule in policy.rules:
+        if rule.last is not None and rule.last not in rule.models:
+            name = facts.names.model(rule.last)
+            text = f"The rule “{rule.name}” keeps “{name}” for the end, but does not name it."
+            yield _problem("router.policy_last_model", text, rule.id)
+    if policy.fallback.start_seconds > policy.fallback.total_seconds:
+        text = "A model has more time to start its answer than the whole request may take."
+        yield _problem("router.policy_time_limits", text)
 
 
 def _archived_agents(facts: Facts) -> Iterable[PolicyFinding]:

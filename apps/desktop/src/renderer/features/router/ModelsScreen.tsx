@@ -9,6 +9,7 @@ import {
   Dialog,
   EmptyState,
   Form,
+  formatDuration,
   Load,
   RadioField,
   StatusLabel,
@@ -19,7 +20,8 @@ import {
 import { useState } from 'react';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
-import { projectOf, RouterFrame } from './RouterFrame';
+import { errorWords } from './log';
+import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 import { KINDS, type Model } from './words';
 
 export function ModelsScreen(props: ScreenProps) {
@@ -31,6 +33,8 @@ export function ModelsScreen(props: ScreenProps) {
     [version],
   );
   const reload = () => setVersion((old) => old + 1);
+  // A model can fail and come back at any time.
+  useEvery(5, models.status === 'ready' ? models.reload : null);
   const add = (
     <Button variant="primary" icon="add" onClick={() => setEditing('new')}>
       Add a model
@@ -70,12 +74,7 @@ export function ModelsScreen(props: ScreenProps) {
                 {
                   id: 'state',
                   header: 'State',
-                  cell: (row) =>
-                    row.target.ready ? (
-                      <StatusLabel tone="good">Ready</StatusLabel>
-                    ) : (
-                      <StatusLabel tone="bad">{row.target.not_ready_reason}</StatusLabel>
-                    ),
+                  cell: (row) => <ModelState model={row} />,
                   minWidth: 12,
                   grow: 3,
                 },
@@ -133,6 +132,26 @@ export function ModelsScreen(props: ScreenProps) {
         The app also deletes the key of its service. Entries in the decision log stay.
       </ConfirmDialog>
     </RouterFrame>
+  );
+}
+
+function ModelState({ model }: { model: Model }) {
+  if (!model.target.ready) {
+    return <StatusLabel tone="bad">{model.target.not_ready_reason}</StatusLabel>;
+  }
+  if (!model.pause) return <StatusLabel tone="good">Ready</StatusLabel>;
+  const { error_code: code, errors_in_a_row: errors, next_trial_at: next } = model.pause;
+  const seconds = Math.ceil((Date.parse(next) - Date.now()) / 1000);
+  return (
+    <>
+      <StatusLabel tone="warn">Paused after {errors} errors in a row</StatusLabel>
+      <p className="nx-hint">
+        {errorWords(code)} Its requests go to the next model.{' '}
+        {seconds > 0
+          ? `One request tries it again in ${formatDuration(seconds)}.`
+          : 'The next request tries it again.'}
+      </p>
+    </>
   );
 }
 

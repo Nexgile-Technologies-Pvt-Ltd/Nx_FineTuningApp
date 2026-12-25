@@ -399,7 +399,7 @@ def cases(draw: st.DrawFn) -> tuple[Book, Request]:
         | ({"kinds": draw(st.lists(kinds, max_size=2))} if draw(st.booleans()) else {})
         for n in range(draw(st.integers(0, 3)))
     ]
-    rules = [
+    rules: list[dict[str, Any]] = [
         {
             "id": f"r{n}",
             "name": f"R{n}",

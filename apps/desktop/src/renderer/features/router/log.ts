@@ -18,8 +18,10 @@ export const OUTCOMES: Record<Outcome, { tone: Tone; words: string }> = {
 };
 
 const ERRORS: Record<string, string> = {
+  'router.all_models_failed': 'Every model that was allowed failed.',
   'router.answer_not_readable': 'The model sent something that is not an answer.',
   'router.answer_too_large': 'The answer was larger than the limit.',
+  'router.check_failed': 'The rules could not be checked, so no model got the request.',
   'router.gateway_stopped': 'The gateway stopped while the model was answering.',
   'router.internal_error': 'The gateway had an error of its own.',
   'router.model_broke_off': 'The model stopped before its answer was complete.',
@@ -31,13 +33,16 @@ const ERRORS: Record<string, string> = {
   'router.model_not_found': 'The service does not know this model.',
   'router.model_refused_request': 'The model did not accept the request.',
   'router.model_stopped': 'The model sent nothing more.',
-  'router.model_too_slow': 'The model took longer than its limit.',
+  'router.model_too_slow': 'The model did not start to answer in time.',
   'router.model_unreachable': 'The gateway could not reach the model.',
   'router.no_model': 'The agent had no model.',
   'router.no_model_allowed': 'No model was allowed for this request.',
   'router.request_not_readable': 'The request was not readable.',
+  'router.request_too_long': 'The request was longer than the model can read.',
   'router.request_too_large': 'The request was larger than the limit.',
   'router.request_too_slow': 'The request did not arrive in time.',
+  'router.time_limit': 'The time for the whole request was over.',
+  'router.time_limit_not_valid': 'The request named a time limit that is not a number.',
   'router.task_not_allowed': 'The key of the agent was not for this task.',
 };
 

@@ -38,6 +38,7 @@ from nx_engine.contracts.router import (
     DecisionPage,
     GatewayStatus,
     LatencySummary,
+    Result,
     Rollout,
     RolloutStep,
     Router,
@@ -288,28 +289,42 @@ class RouterService:
             self._report(entry)
 
     def _report(self, entry: Mapping[str, Any]) -> None:
-        """Tell `serving` how its model did. The log is already safe."""
-        if entry["endpoint_id"] is None:
-            return
-        outcome = {
-            "answered": RequestOutcome.OK,
-            "cancelled": RequestOutcome.CANCELLED,
-        }.get(entry["result"], RequestOutcome.ERROR)
-        try:
-            self._parts.serving.record_request(
+        """Tell `serving` how its models did. The log is already safe."""
+        shared = {"at": datetime.fromisoformat(entry["at"]), "agent": entry["agent_id"]}
+        records = [
+            RequestRecord(
+                **shared,
+                endpoint_id=failed["endpoint_id"],
+                first_token_ms=None,
+                total_ms=failed["total_ms"],
+                outcome=RequestOutcome.ERROR,
+            )
+            for failed in entry.get("failed_models", ())
+            if failed["endpoint_id"] is not None
+        ]
+        asked_before = {failed["target_id"] for failed in entry.get("failed_models", ())}
+        if entry["endpoint_id"] is not None and entry["target_id"] not in asked_before:
+            outcomes = {
+                Result.ANSWERED: RequestOutcome.OK,
+                Result.ANSWERED_BY_FALLBACK: RequestOutcome.OK,
+                Result.CANCELLED: RequestOutcome.CANCELLED,
+            }
+            records.append(
                 RequestRecord(
+                    **shared,
                     endpoint_id=entry["endpoint_id"],
-                    at=datetime.fromisoformat(entry["at"]),
-                    agent=entry["agent_id"],
                     first_token_ms=entry["first_token_ms"],
                     total_ms=entry["total_ms"],
                     input_tokens=entry["input_tokens"],
                     output_tokens=entry["output_tokens"],
-                    outcome=outcome,
+                    outcome=outcomes.get(Result(entry["result"]), RequestOutcome.ERROR),
                 )
             )
-        except Exception:
-            log.exception("The figures of a request could not be handed to serving")
+        for record in records:
+            try:
+                self._parts.serving.record_request(record)
+            except Exception:
+                log.exception("The figures of a request could not be handed to serving")
 
     def _cost_of(self, entry: Mapping[str, Any]) -> tuple[Money, str | None] | None:
         """By the price at the time of arrival. None when no price is known."""

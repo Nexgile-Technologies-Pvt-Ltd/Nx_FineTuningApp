@@ -13,6 +13,7 @@ export type Limit = Policy['limits'][number];
 export type Sign = Policy['task_rules'][number];
 export type Rule = Policy['rules'][number];
 export type Match = Rule['when'];
+export type Fallback = Policy['fallback'];
 
 /** An empty list means every value. */
 export const EVERY_REQUEST: Match = {
@@ -32,6 +33,7 @@ export const EMPTY_POLICY: Policy = {
   limits: [],
   task_rules: [],
   rules: [],
+  fallback: { repeats: 1, start_seconds: 300, total_seconds: 1800 },
 };
 
 export const newId = (part: string) => `${part}-${crypto.randomUUID()}`;

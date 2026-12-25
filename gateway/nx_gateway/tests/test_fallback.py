@@ -90,6 +90,9 @@ async def test_the_second_model_answers_while_the_first_is_off(
         first, usual = entry["decision"]["candidates"]
         assert (first["verdict"], usual["verdict"]) == ("failed", "chosen")
         assert "“Sample: target-1” gave no answer" in entry["decision"]["reason"]
+    (failed,) = entries[0]["failed_models"]
+    assert (failed["target_id"], failed["tries"]) == ("target-1", 2)
+    assert entries[-1]["failed_models"] == [], "Nobody asked it while it was paused"
     reasons = [e["decision"]["candidates"][0]["reason_code"] for e in entries]
     assert reasons[0] == "router.model_unreachable"
     assert reasons[-1] == "router.model_paused"

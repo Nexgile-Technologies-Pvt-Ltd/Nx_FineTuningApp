@@ -311,6 +311,7 @@ class Exchange:
                     if failed:
                         self._note_failures(book, decision, failed, target_id)
                     work = _Work(book.settings, target, permit, payload, repeatable, limits.start)
+                    asked = self.watch.elapsed_ms()
                     with self.runtime.answering(target):
                         failure = await self._try(work)
                     if failure is None:
@@ -320,6 +321,16 @@ class Exchange:
                         )
                         return
                     failed[target_id] = failure
+                    self.entry.failed_models.append(
+                        {
+                            "target_id": target.id,
+                            "version_id": target.version_id,
+                            "endpoint_id": target.endpoint_id,
+                            "error_code": failure.error.code,
+                            "tries": failure.tries,
+                            "total_ms": self.watch.elapsed_ms() - asked,
+                        }
+                    )
         except TimeoutError:
             raise _out_of_time(limits, failed, started=self.reply.started) from None
         finally:

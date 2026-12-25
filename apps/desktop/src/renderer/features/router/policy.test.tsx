@@ -94,6 +94,7 @@ const policy: Policy = {
       choose: 'cheapest',
     },
   ],
+  fallback: { repeats: 1, start_seconds: 300, total_seconds: 1800 },
 };
 const words = {
   tasks: { 'Claims triage': 'tested by “Sample: Claims line”' },
@@ -103,6 +104,7 @@ const words = {
     'rule-1': 'The task “Claims triage” goes to “Sample: Claims line”.',
     'rule-2': 'Every request goes to “Sample: Open model”.',
   },
+  fallback: 'A model that fails is asked again once.',
 };
 function versionOf(number: number, more: Partial<VersionView['version']> = {}): VersionView {
   return {
@@ -182,7 +184,9 @@ it('shows the policy in the order in which it decides, and the requests without 
     '1. Hard limits come first',
     '2. Then the passed tests of the task',
     '3. Then the first rule that fits',
+    '4. When a model fails',
   ]);
+  screen.getByText('A model that fails is asked again once.');
   screen.getByText('For the data class “personal”: only on this computer.');
   screen.getByText('Some agents name a task that is not in the policy.');
   screen.getByText('12');
@@ -279,6 +283,7 @@ it('adds a rule with its conditions and models', async () => {
   fireEvent.click(dialog.getByLabelText('Sample: Claims line v3'));
   fireEvent.click(dialog.getByLabelText(/^The first one in this order/));
   fireEvent.click(dialog.getByRole('button', { name: 'Move “Sample: Claims line v3” up' }));
+  fireEvent.change(dialog.getByLabelText('Kept for the end'), { target: { value: 't1' } });
   fireEvent.click(dialog.getByRole('button', { name: 'Save in the draft' }));
   await waitFor(() => {
     const [body] = sent(request, 'PUT', '/policy/draft');
@@ -287,7 +292,38 @@ it('adds a rule with its conditions and models', async () => {
       when: { tasks: ['Claims triage'], data_classes: ['personal'], agents: [] },
       models: ['line:l1', 't1'],
       choose: 'in_order',
+      last: 't1',
     });
+  });
+});
+
+it('changes what happens when a model fails', async () => {
+  const request = playEngine({
+    'GET /policy': () => [200, { ...overview, draft }],
+    'GET /policy/draft/review': () => [200, review],
+    'GET /agents': () => [200, agents],
+    'GET /choices': () => [200, []],
+    'PUT /policy/draft': () => [200, { ...overview, draft }],
+  });
+  open(DraftScreen);
+  fireEvent.click(await screen.findByRole('button', { name: 'Change what happens' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  const enter = (label: RegExp, value: string) =>
+    fireEvent.change(dialog.getByLabelText(label), { target: { value } });
+  const save = () => fireEvent.click(dialog.getByRole('button', { name: 'Save in the draft' }));
+  await dialog.findByLabelText(/^How often/);
+  enter(/^How often/, '6');
+  enter(/^Time for the start/, '90');
+  enter(/^Time for the whole/, '60');
+  save();
+  await dialog.findByText('Enter a whole number from 0 to 5.');
+  dialog.getByText('Give the whole request at least as much time as the start.');
+  enter(/^How often/, '2');
+  enter(/^Time for the whole/, '600');
+  save();
+  await waitFor(() => {
+    const [body] = sent(request, 'PUT', '/policy/draft');
+    expect(body.policy.fallback).toEqual({ repeats: 2, start_seconds: 90, total_seconds: 600 });
   });
 });
 

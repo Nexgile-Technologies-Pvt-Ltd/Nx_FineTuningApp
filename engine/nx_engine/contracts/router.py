@@ -68,6 +68,18 @@ class GatewayState(StrEnum):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PausedModel:
+    """It failed several times in a row, so the next models get its requests. It is only
+    asked when no other model is left, and by one request after each pause."""
+
+    target_id: str
+    error_code: str
+    """Of the latest error, for example ``router.model_unreachable``."""
+    errors_in_a_row: int
+    next_trial_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class GatewayStatus:
     state: GatewayState
     address: str
@@ -89,6 +101,7 @@ class GatewayStatus:
     """Log entries that could not be kept. More than zero needs the user's attention."""
     log_problem: str | None = None
     """Why the log cannot be stored now, in one sentence. Requests go on."""
+    paused_models: Sequence[PausedModel] = ()
 
 
 # --- Models that can answer --------------------------------------------------
@@ -189,7 +202,7 @@ class Verdict(StrEnum):
     """It was allowed, but another model came first."""
     REFUSED = "refused"
     FAILED = "failed"
-    """It was tried and gave no answer, so the next model was used."""
+    """It was asked and gave no answer, or it is paused after several errors."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -65,6 +65,8 @@ class Entry:
     """What the decision looked at: values that the policy knows, and sizes."""
     user_digest: str | None = None
     conversation_digest: str | None = None
+    failed_models: list[dict[str, Any]] = field(default_factory=list)
+    """Each model that was asked before this one and gave no answer."""
     result: Result = Result.FAILED
     status: int | None = None
     error_code: str | None = None

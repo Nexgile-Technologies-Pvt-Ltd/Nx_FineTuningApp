@@ -5,6 +5,7 @@ import {
   Form,
   IconButton,
   Load,
+  parseNumber,
   RadioField,
   SelectField,
   TextAreaField,
@@ -16,6 +17,7 @@ import { engine } from '../../app/engine';
 import { ManyField } from './ManyField';
 import {
   EVERY_REQUEST,
+  type Fallback,
   type Limit,
   type Match,
   moved,
@@ -33,7 +35,8 @@ export type Editing =
   | { part: 'values' }
   | { part: 'limit'; old: Limit | null }
   | { part: 'sign'; old: Sign | null }
-  | { part: 'rule'; old: Rule | null };
+  | { part: 'rule'; old: Rule | null }
+  | { part: 'fallback' };
 
 export function titleOf(editing: Editing): string {
   switch (editing.part) {
@@ -47,6 +50,8 @@ export function titleOf(editing: Editing): string {
       return editing.old ? 'Sign for a task' : 'Add a sign for a task';
     case 'rule':
       return editing.old ? `Rule “${editing.old.name}”` : 'Add a rule';
+    case 'fallback':
+      return 'When a model fails';
   }
 }
 
@@ -110,6 +115,8 @@ export function PartForm(props: {
             return <SignForm {...shared} old={editing.old} />;
           case 'rule':
             return <RuleForm {...shared} old={editing.old} />;
+          case 'fallback':
+            return <FallbackForm {...shared} old={policy.fallback} />;
         }
       }}
     </Load>
@@ -379,6 +386,8 @@ function SignForm({ policy, old, choices, onSave, onCancel }: FormProps<Sign | n
   );
 }
 
+const NO_LAST = 'none';
+
 function RuleForm({ policy, old, choices, onSave, onCancel }: FormProps<Rule | null>) {
   const form = useForm({
     initial: {
@@ -386,6 +395,7 @@ function RuleForm({ policy, old, choices, onSave, onCancel }: FormProps<Rule | n
       when: old?.when ?? EVERY_REQUEST,
       models: old?.models ?? [],
       choose: old?.choose ?? 'cheapest',
+      last: old?.last ?? NO_LAST,
     },
     validate: (values) => ({
       name: nameProblem(
@@ -404,10 +414,11 @@ function RuleForm({ policy, old, choices, onSave, onCancel }: FormProps<Rule | n
           when: values.when,
           models: values.models,
           choose: values.choose,
+          last: values.models.includes(values.last) ? values.last : null,
         }),
       }),
   });
-  const { models, choose } = form.values;
+  const { models, choose, last } = form.values;
   const nameOf = (model: string) =>
     choices.models.find((choice) => choice.value === model)?.label ?? model;
   return (
@@ -452,8 +463,82 @@ function RuleForm({ policy, old, choices, onSave, onCancel }: FormProps<Rule | n
           ))}
         </ol>
       )}
+      {models.length > 1 && (
+        <SelectField
+          label="Kept for the end"
+          hint="This one is only asked when every other model fails, whatever it costs."
+          options={[
+            { value: NO_LAST, label: 'None of them. The usual model of the agent is the last' },
+            ...models.map((model) => ({ value: model, label: nameOf(model) })),
+          ]}
+          {...form.field('last')}
+          value={models.includes(last) ? last : NO_LAST}
+        />
+      )}
     </Form>
   );
+}
+
+const MOST_REPEATS = 5;
+const MOST_START_SECONDS = 3600;
+const MOST_TOTAL_SECONDS = 7200;
+
+function FallbackForm({ policy, old, onSave, onCancel }: FormProps<Fallback>) {
+  const form = useForm({
+    initial: {
+      repeats: String(old.repeats),
+      start: String(old.start_seconds),
+      total: String(old.total_seconds),
+    },
+    validate: ({ repeats, start, total }) => {
+      const [first, whole] = [parseNumber(start), parseNumber(total)];
+      const longer = first !== null && whole !== null && first > whole;
+      return {
+        repeats: wholeNumberProblem(repeats, 0, MOST_REPEATS),
+        start: wholeNumberProblem(start, 1, MOST_START_SECONDS),
+        total:
+          wholeNumberProblem(total, 1, MOST_TOTAL_SECONDS) ??
+          (longer ? 'Give the whole request at least as much time as the start.' : null),
+      };
+    },
+    onSubmit: ({ repeats, start, total }) =>
+      onSave({
+        ...policy,
+        fallback: {
+          repeats: parseNumber(repeats) ?? old.repeats,
+          start_seconds: parseNumber(start) ?? old.start_seconds,
+          total_seconds: parseNumber(total) ?? old.total_seconds,
+        },
+      }),
+  });
+  return (
+    <Form form={form} submitLabel="Save in the draft" onCancel={onCancel}>
+      <TextField
+        label="How often to ask the same model again"
+        inputMode="numeric"
+        hint="Only after errors that can be over in a moment. With 0, the next model is asked at once."
+        {...form.field('repeats')}
+      />
+      <TextField
+        label="Time for the start of an answer, in seconds"
+        inputMode="numeric"
+        hint="After it, the next model gets the request. A model on this computer can need minutes to read a long text."
+        {...form.field('start')}
+      />
+      <TextField
+        label="Time for the whole request, in seconds"
+        inputMode="numeric"
+        hint="With every model that is asked. An agent can ask for less in the header x-nx-time-limit."
+        {...form.field('total')}
+      />
+    </Form>
+  );
+}
+
+function wholeNumberProblem(text: string, from: number, to: number): string | null {
+  const value = parseNumber(text);
+  const right = value !== null && Number.isInteger(value) && value >= from && value <= to;
+  return right ? null : `Enter a whole number from ${from} to ${to}.`;
 }
 
 export function MoveButtons(props: {

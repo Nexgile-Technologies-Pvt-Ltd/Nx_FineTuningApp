@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from nx_engine.modules.router.agents import tasks_of
 from nx_engine.modules.router.models import AgentRow, KeyRow
+from nx_engine.modules.router.policy import RoutingFallback
 from nx_engine.modules.router.targets import Resolved
 
 
@@ -35,6 +36,7 @@ def put_together(
     keys: Sequence[KeyRow],
     models: Mapping[str, Resolved],
     policy: Policy,
+    fallback: RoutingFallback,
 ) -> Snapshot:
     """``models`` holds each model that an agent or the policy names, under that name."""
     targets: dict[str, Target] = {m.target.id: m.target for m in models.values()}
@@ -45,6 +47,8 @@ def put_together(
     }
     settings = Settings(
         listen=listen,
+        timeouts=fallback.timeouts(),
+        fallback=fallback.for_gateway(),
         targets=tuple(targets.values()),
         agents=tuple(
             Agent(

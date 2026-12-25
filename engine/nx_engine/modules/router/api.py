@@ -11,6 +11,7 @@ from nx_engine.contracts.router import (
     Agent,
     GatewayStatus,
     ModelKind,
+    PausedModel,
     RouteRequest,
     RouterNotFoundError,
     Target,
@@ -174,6 +175,9 @@ class RoutedModelView(ContractModel):
     base_url: str | None = Field(description="None for a version that the app runs itself.")
     upstream_model: str | None
     has_key: bool
+    pause: PausedModel | None = Field(
+        description="It failed several times in a row, so the next models get its requests."
+    )
 
 
 class AgentModelChoice(ContractModel):
@@ -189,7 +193,10 @@ class AgentModelChoice(ContractModel):
 @router.get("/targets")
 def list_targets(service: Service) -> list[RoutedModelView]:
     """List the models that can get requests."""
-    return [_target_view(service, target) for target in service.list_targets()]
+    paused = {pause.target_id: pause for pause in service.status().paused_models}
+    return [
+        _target_view(service, target, paused.get(target.id)) for target in service.list_targets()
+    ]
 
 
 @router.get("/choices")
@@ -438,13 +445,16 @@ def _save_target(
     return _target_view(service, service.get_target(target.id))
 
 
-def _target_view(service: RouterService, target: Target) -> RoutedModelView:
+def _target_view(
+    service: RouterService, target: Target, pause: PausedModel | None = None
+) -> RoutedModelView:
     row = service.targets.row(target.id)
     return RoutedModelView(
         target=target,
         base_url=row.base_url if row else None,
         upstream_model=row.upstream_model if row else None,
         has_key=row is not None and row.secret_name is not None,
+        pause=pause,
     )
 
 

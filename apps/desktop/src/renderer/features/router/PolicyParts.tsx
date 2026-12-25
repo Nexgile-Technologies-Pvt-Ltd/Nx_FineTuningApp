@@ -110,6 +110,22 @@ export function PolicyParts(props: { policy: Policy; words: Words; edit?: EditPa
         </p>
       </Card>
       <Card
+        title="4. When a model fails"
+        actions={
+          edit && (
+            <Button size="small" onClick={() => edit.open({ part: 'fallback' })}>
+              Change what happens
+            </Button>
+          )
+        }
+      >
+        <p>{words.fallback}</p>
+        <p className="nx-hint">
+          The next model is the next one of the same rule, and then the usual model of the agent. A
+          model that fails several times in a row is paused, and tried again by itself.
+        </p>
+      </Card>
+      <Card
         title="Values that a request can have"
         actions={
           edit && (

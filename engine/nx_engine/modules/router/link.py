@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -22,7 +23,7 @@ import psutil
 from nx_gateway import __version__ as GATEWAY_VERSION
 from nx_gateway.settings import Bundle
 
-from nx_engine.contracts.router import GatewayState, GatewayStatus
+from nx_engine.contracts.router import GatewayState, GatewayStatus, PausedModel
 
 log = logging.getLogger(__name__)
 
@@ -173,6 +174,15 @@ class GatewayLink:
             waiting_entries=found["waiting_entries"],
             lost_entries=found["lost_entries"],
             log_problem=self._log_problem(found["log_problem"]),
+            paused_models=tuple(
+                PausedModel(
+                    target_id=pause["target_id"],
+                    error_code=pause["error_code"],
+                    errors_in_a_row=pause["errors"],
+                    next_trial_at=datetime.now(UTC) + timedelta(seconds=pause["seconds"]),
+                )
+                for pause in found["paused_models"]
+            ),
         )
 
     def _log_problem(self, at_the_gateway: str | None) -> str | None:
