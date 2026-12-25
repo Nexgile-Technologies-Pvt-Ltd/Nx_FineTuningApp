@@ -117,6 +117,10 @@ async function newProject(page: Page, name: string): Promise<void> {
   }
 }
 
+/** Another request can notice the end of the session first. Its message then covers the button already. */
+const createIt = (page: Page): Promise<void> =>
+  page.getByRole('button', { name: 'Create project' }).dispatchEvent('click');
+
 test('a user signs in, sees only their projects, and signs out again', async ({ launch }) => {
   const { app, page } = await launch(realApp());
   await answerQuestions(app, 1); // the app opens the browser, which the test plays
@@ -159,18 +163,18 @@ test('a session that ends in the middle of a form costs nothing', async ({ launc
   await expect(onServer(page, 'Sample team')).toBeVisible();
   await newProject(page, 'Typed before the end');
   await server.order('end sessions');
-  await page.getByRole('button', { name: 'Create project' }).click();
+  await createIt(page);
   await expect(page.getByText('Your session on this server is over')).toBeVisible();
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await comeBack(app, 'ana');
   await expect(page.getByText('Your session on this server is over')).toBeHidden();
   await expect.poll(() => projectNames(page)).toContain('Typed before the end');
-  await expect(page).not.toHaveURL(/projects\/all/); // the screen of the new project
+  await expect(page.getByRole('heading', { name: 'Typed before the end' })).toBeVisible();
 
   // Somebody else signs in: what Ana typed is not sent in their name.
   await newProject(page, 'Typed by Ana');
   await server.order('end sessions');
-  await page.getByRole('button', { name: 'Create project' }).click();
+  await createIt(page);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await comeBack(app, 'ben');
   await expect(page.getByLabel('Owner', { exact: true })).toBeHidden();
