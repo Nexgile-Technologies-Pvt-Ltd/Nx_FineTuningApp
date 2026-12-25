@@ -44,7 +44,7 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
-from nx_engine.contracts.registry import Gates, RegistryError
+from nx_engine.contracts.registry import Gates, Registry, RegistryError
 from nx_engine.contracts.security import LOCAL_USER, Actor, AuditCategory, AuditResult, Security
 from nx_engine.contracts.training import Training, TrainingError
 from nx_engine.core import db, events, jobs, registry
@@ -62,6 +62,7 @@ from .models import RunRow
 from .money import DistilEstimate, teacher_limit
 from .ordinary import LabelledData
 from .overrides import Overrides
+from .own import OwnVersions
 from .plan import DistilPlan, Planner
 from .sets import PromptSets
 from .teacher import MANY_REJECTED, Teacher
@@ -123,6 +124,13 @@ class DistillService:
             experts=self.experts,
             labelled=self.labelled,
             datasets=registry.get(Datasets),
+            own=OwnVersions(
+                catalogue=registry.get(Catalogue),
+                datasets=registry.get(Datasets),
+                projects=registry.get(Projects),
+                training=registry.get(Training),
+                versions=registry.get(Registry),
+            ),
         )
 
     # --- start ----------------------------------------------------------------

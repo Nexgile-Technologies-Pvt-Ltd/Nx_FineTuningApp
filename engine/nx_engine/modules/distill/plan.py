@@ -30,6 +30,7 @@ from nx_engine.contracts.distill import (
     DistillError,
     DistilSpec,
     OrdinaryRun,
+    OwnTeacher,
     on_policy_is_there,
 )
 from nx_engine.contracts.evaluation import Evaluation, TestSet, TestSetKind
@@ -53,6 +54,7 @@ from .money import (
 )
 from .ordinary import Labelled, LabelledData, OrdinaryError
 from .overrides import Overrides
+from .own import OwnVersions
 from .sets import PromptSet, PromptSets, Sizes
 from .vocabulary import INSTEAD, shared_problem
 
@@ -231,16 +233,21 @@ class Planner:
     experts: Experts
     labelled: LabelledData
     datasets: Datasets
+    own: OwnVersions
     now: Callable[[], datetime] = utc_now
 
     # --- what can be chosen ---------------------------------------------------
 
     def teachers(self, project_id: str, line_id: str) -> list[DistilModelOption]:
-        """Every chat model that the rules of the project do not hide. Those that cannot be a
-        teacher are in the list too, with the reason."""
+        """The versions that this project tuned itself, and every chat model that the rules of the
+        project do not hide. Those that cannot be a teacher are in the list too, with the
+        reason."""
         return [
             self._option(model, Purpose.TEACHER, project_id, line_id)
-            for model in self.catalogue.list_models(project_id=project_id)
+            for model in (
+                *self.own.offered(project_id),
+                *self.catalogue.list_models(project_id=project_id),
+            )
             if model.use is ModelUse.CHAT
         ]
 
@@ -296,7 +303,7 @@ class Planner:
         if model.kind is ModelKind.HOSTED:
             return None
         try:
-            self.catalogue.local_files(model.id, to_train=to_train)
+            self.catalogue.local_files(self.own.base_of(model).id, to_train=to_train)
         except CatalogueError as error:
             return problem_of(error)
         return None
@@ -307,8 +314,9 @@ class Planner:
         """Raises only when a model, the prompts, a dataset or the target do not exist."""
         prompts = self.prompts.get(choices.prompt_set_id)
         teacher = self._model(choices.teacher_id)
+        own = self.own.made_of(teacher)
         if choices.is_on_policy:
-            self._can_be_on_policy(teacher)
+            self._can_be_on_policy(teacher, own)
         spec = build_spec(
             choices,
             teacher=teacher,
@@ -319,6 +327,7 @@ class Planner:
             if choices.expert_version_id is None
             else self.datasets.get_version(choices.expert_version_id),
             ordinary=self._ordinary_choice(choices, prompts),
+            own=own,
         )
         return self.check(
             spec,
@@ -329,7 +338,7 @@ class Planner:
         )
 
     @staticmethod
-    def _can_be_on_policy(teacher: ModelEntry) -> None:
+    def _can_be_on_policy(teacher: ModelEntry, own: OwnTeacher | None) -> None:
         """Raises when there is no run file for it. A hosted model has no weights to name."""
         if not on_policy_is_there():
             raise DistillError(
@@ -344,6 +353,13 @@ class Planner:
                 "itself.",
                 code=NO_TOKEN_SCORES,
                 next_step=INSTEAD + "choose an open model as the teacher.",
+            )
+        if own is not None and own.adapter is None:
+            raise DistillError(
+                f"{own.name} is a whole model, and the trainer can only score words with a model of "
+                "your own that is an adapter on its base model.",
+                code=NO_TOKEN_SCORES,
+                next_step=INSTEAD + "choose a version that is an adapter.",
             )
 
     def _ordinary_choice(self, choices: DistilChoices, prompts: PromptSet) -> OrdinaryRun | None:
@@ -438,6 +454,7 @@ class Planner:
         warnings = [*may_start.notes, *licence[0], *licence[1]]
         if test_set is not None:
             warnings += about_the_judge(test_set, teacher.id, teacher.name)
+        warnings += self.own.about_its_documents(teacher)
         warnings += self._overruled(line_id, teacher, student)
         warnings += self._about_the_checks(choice, teacher, experts)
         warnings += _warnings(spec, teacher, student, sizes, training)
@@ -629,8 +646,11 @@ class Planner:
                     next_step=decision.next_step,
                 )
             ]
-        commit = spec.distillation.teacher.commit
-        if commit is not None and commit != teacher.revision:
+        if problem := self.own.problem(teacher, project_id):
+            return [problem]
+        choice = spec.distillation.teacher
+        is_other = choice.commit is not None and choice.commit != teacher.revision
+        if is_other or choice.own != self.own.made_of(teacher):
             return [_other_commit(teacher)]
         if shown.place is Place.CONNECTION:
             return []
@@ -673,7 +693,7 @@ class Planner:
             return [missing]
         if self._missing(student):  # `_student_problems` says it.
             return []
-        problem = shared_problem(self.catalogue, teacher, student)
+        problem = shared_problem(self.catalogue, self.own.base_of(teacher), student)
         return [problem] if problem else []
 
     def _student_problems(
@@ -751,7 +771,7 @@ class Planner:
         if teacher.kind is ModelKind.HOSTED:
             return False
         try:
-            return shared_problem(self.catalogue, teacher, student) is None
+            return shared_problem(self.catalogue, self.own.base_of(teacher), student) is None
         except CatalogueError:
             return False
 

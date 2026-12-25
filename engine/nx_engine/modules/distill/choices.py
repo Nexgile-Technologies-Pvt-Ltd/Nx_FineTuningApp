@@ -28,6 +28,7 @@ from nx_engine.contracts.distill import (
     ExpertRows,
     OnPolicy,
     OrdinaryRun,
+    OwnTeacher,
     PromptChoice,
     TeacherChoice,
 )
@@ -128,6 +129,7 @@ def build_spec(
     target: ComputeTarget,
     experts: DatasetVersion | None = None,
     ordinary: OrdinaryRun | None = None,
+    own: OwnTeacher | None = None,
 ) -> DistilSpec:
     if student.revision is None:
         raise DistillError(
@@ -142,6 +144,7 @@ def build_spec(
             teacher=TeacherChoice(
                 id=teacher.id,
                 commit=None if teacher.kind is ModelKind.HOSTED else teacher.revision,
+                own=own,
             ),
             prompts=PromptChoice(set_id=prompts.id, digest=prompts.digest, use=use),
             budget=choices.budget,

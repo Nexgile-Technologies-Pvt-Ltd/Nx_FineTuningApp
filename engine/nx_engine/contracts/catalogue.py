@@ -411,7 +411,8 @@ class Catalogue(Protocol):
         ...
 
     def list_models(self, *, project_id: str | None = None) -> Sequence[ModelEntry]:
-        """Return every entry that the rules of this project do not block, sorted by ID."""
+        """Return every entry that the rules of this project do not block, sorted by ID. The versions
+        of the model registry are not among them: `get_model` knows each by its ID."""
         ...
 
     def licence_check(

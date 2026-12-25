@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
+from nx_engine.contracts.catalogue import CatalogueError
 from nx_engine.contracts.cost import (
     THIS_COMPUTER,
     Activity,
@@ -161,9 +162,13 @@ def _amounts(amounts: Iterable[Money]) -> list[DistilAmount]:
 
 
 def _hosting(row: RunRow) -> str:
-    route = registry.get(Llm).find_route(row.teacher_id)
+    gone = f"Nothing runs {row.teacher_name} any more."
+    try:
+        route = registry.get(Llm).find_route(row.teacher_id)
+    except CatalogueError:  # The model was removed. What it cost stays.
+        return gone
     if route.place is Place.NOWHERE or route.price_path is None:
-        return f"Nothing runs {row.teacher_name} any more."
+        return gone
     if route.price_path == THIS_COMPUTER:
         return (
             f"{row.teacher_name} runs on this computer. Its GPU hours count here, and they are "

@@ -49,6 +49,7 @@ from nx_engine.contracts.fit import OverrideReason
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.security import Actor
 from nx_engine.contracts.training import (
+    BaseModelRef,
     Commit,
     DatasetRef,
     Digest,
@@ -58,6 +59,7 @@ from nx_engine.contracts.training import (
     RunFileError,
     RunSpec,
     Stage,
+    StartFrom,
     Text,
     dump_run_file,
     field_problems,
@@ -137,12 +139,26 @@ class _Part(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
 
 
+class OwnTeacher(_Part):
+    """What a version of the model registry is made of. Its ID means nothing in another workspace,
+    and it can go, so the file says it too."""
+
+    name: Text
+    base: BaseModelRef
+    adapter: StartFrom | None = None
+    """None for a whole model. Then it can write answers, and cannot score those of the student."""
+
+
 class TeacherChoice(_Part):
     id: Text
-    """The ID in the catalogue."""
+    """The ID in the catalogue, or of a version in the model registry."""
 
     commit: Commit | None = None
-    """The fixed version of open weights. None for a hosted model, which has none."""
+    """The fixed version of open weights. None for a hosted model, which has none, and for a version
+    of the registry, which never changes."""
+
+    own: OwnTeacher | None = Field(default=None, exclude_if=lambda own: own is None)
+    """Only for a version of the registry."""
 
 
 class PromptChoice(_Part):
@@ -287,7 +303,11 @@ class Distillation(_Part):
             raise ValueError("on_policy is needed for the method 'on_policy'")
         wrong = {
             "teacher.commit is needed, because the trainer loads the weights of the teacher": (
-                self.teacher.commit is None
+                self.teacher.commit is None and self.teacher.own is None
+            ),
+            "teacher.own.adapter is needed, because the trainer loads a model of your own only as "
+            "an adapter on its base model": (
+                self.teacher.own is not None and self.teacher.own.adapter is None
             ),
             "answers_per_prompt must be 1, because the student writes one answer in each pass": (
                 self.answers_per_prompt != 1
@@ -332,8 +352,15 @@ def _stage_method(distillation: Distillation) -> str:
 def _teacher_of_the_stage(distillation: Distillation) -> dict[str, Any]:
     """The same choices, in the words of `training`."""
     assert distillation.on_policy is not None
+    teacher, own = distillation.teacher, distillation.teacher.own
+    model: dict[str, Any] = {"model": {"id": teacher.id, "commit": teacher.commit}}
+    if own is not None and own.adapter is not None:
+        model = {
+            "model": own.base.model_dump(mode="json"),
+            "adapter": own.adapter.model_dump(mode="json"),
+        }
     return {
-        "model": {"id": distillation.teacher.id, "commit": distillation.teacher.commit},
+        **model,
         "weights_bits": distillation.on_policy.teacher_bits,
         "divergence": distillation.on_policy.divergence,
         "temperature": distillation.temperature,
