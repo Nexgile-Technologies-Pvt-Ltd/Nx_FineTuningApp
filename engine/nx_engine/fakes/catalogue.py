@@ -13,8 +13,10 @@ unlocks a restricted teacher, for every line or for one.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
 from datetime import date
+from pathlib import Path
 
 from nx_engine.contracts.catalogue import (
     DecisionCode,
@@ -24,11 +26,14 @@ from nx_engine.contracts.catalogue import (
     LicenceCondition,
     LicenceDecision,
     LicenceStep,
+    LocalModel,
     ModelEntry,
     ModelKind,
+    ModelNotOnThisComputerError,
     Purpose,
     UnknownModelError,
 )
+from nx_engine.contracts.registry import weights_digest
 
 #: Open weights with a permissive licence. Allowed for every purpose.
 OPEN_TEACHER_ID = "sample-open-teacher"
@@ -83,6 +88,7 @@ def make_model(
         id=model_id,
         name=name or f"Sample {model_id}",
         kind=kind,
+        provider="sample" if kind is ModelKind.HOSTED else None,
         publisher=_fact("Sample Publisher"),
         origin_country=_fact("XX"),
         parameters=_fact(parameters),
@@ -148,6 +154,7 @@ class FakeCatalogue:
         self._blocked: dict[str, str] = {}
         self._approved: set[tuple[str, str | None]] = set()
         self._confirmed: set[str] = set()
+        self._folders: dict[str, Path] = {}
 
     def block(self, model_id: str, reason: str = "A sample rule blocks this model.") -> None:
         self._blocked[model_id] = reason
@@ -159,6 +166,30 @@ class FakeCatalogue:
     def confirm_conditions(self, model_id: str) -> None:
         self._confirmed.add(model_id)
 
+    def put_local_files(self, model_id: str, folder: Path) -> None:
+        """Say that a folder of your test holds the files of this model."""
+        self._folders[model_id] = folder
+
+    def local_files(self, model_id: str) -> LocalModel:
+        model = self.get_model(model_id)
+        folder = self._folders.get(model_id)
+        if folder is None:
+            raise ModelNotOnThisComputerError(model.name)
+        files = {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(folder.iterdir())
+            if path.is_file()
+        }
+        return LocalModel(
+            model_id=model_id,
+            folder=folder,
+            revision=model.revision or "0" * 40,
+            files=files,
+            weights_digest=weights_digest(
+                {name: digest for name, digest in files.items() if name.endswith(".safetensors")}
+            ),
+        )
+
     def get_model(self, model_id: str) -> ModelEntry:
         try:
             return self.models[model_id]
@@ -167,6 +198,12 @@ class FakeCatalogue:
 
     def list_models(self, *, project_id: str | None = None) -> tuple[ModelEntry, ...]:
         return tuple(self.models[key] for key in sorted(self.models) if key not in self._blocked)
+
+    def default_teacher(
+        self, *, project_id: str | None = None, line_id: str | None = None
+    ) -> ModelEntry | None:
+        model = self.models.get(OPEN_TEACHER_ID)
+        return model if model is not None and model.id not in self._blocked else None
 
     def licence_chain(self, model_id: str) -> tuple[LicenceStep, ...]:
         steps: list[LicenceStep] = []
@@ -191,6 +228,7 @@ class FakeCatalogue:
         *,
         project_id: str | None = None,
         line_id: str | None = None,
+        job_id: str | None = None,
     ) -> LicenceDecision:
         decision = self._decide(model_id, Purpose(purpose), line_id)
         self.checks.append(decision)

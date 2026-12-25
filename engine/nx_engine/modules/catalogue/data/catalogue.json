@@ -1,0 +1,1294 @@
+{
+  "format": 1,
+  "released_on": "2026-12-25",
+  "default_teachers": [
+    "granite-4.2-30b",
+    "qwen3.8-27b",
+    "granite-4.2-8b"
+  ],
+  "default_embedding": "qwen3-embedding-0.6b",
+  "restricted_families": [
+    {
+      "words": [
+        "claude"
+      ],
+      "name": "Claude",
+      "terms": "anthropic-commercial"
+    },
+    {
+      "words": [
+        "gpt",
+        "chatgpt",
+        "openai"
+      ],
+      "name": "GPT",
+      "terms": "openai-services"
+    },
+    {
+      "words": [
+        "gemini"
+      ],
+      "name": "Gemini",
+      "terms": "google-cloud"
+    },
+    {
+      "words": [
+        "grok"
+      ],
+      "name": "Grok",
+      "terms": "xai-enterprise"
+    }
+  ],
+  "default_rules": [
+    {
+      "id": "default-mistral-medium-3.5",
+      "effect": "block",
+      "field": "model",
+      "value": "mistral-medium-3.5",
+      "reason": "Its licence gives no rights to companies with more than $20 million in monthly revenue."
+    }
+  ],
+  "publishers": {
+    "alibaba": {
+      "name": {
+        "value": "Qwen team, Alibaba",
+        "source_url": "https://www.alibabagroup.com/en-US/ai-governance/qwen",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "CN",
+        "source_url": "https://www.alibabagroup.com/en-US/about-alibaba",
+        "read_on": "2026-12-25",
+        "note": "Alibaba names Hangzhou, China, as the place where it was founded."
+      }
+    },
+    "google": {
+      "name": {
+        "value": "Google",
+        "source_url": "https://policies.google.com/terms",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "US",
+        "source_url": "https://policies.google.com/terms",
+        "read_on": "2026-12-25",
+        "note": "The terms give an address in Mountain View, California."
+      }
+    },
+    "ibm": {
+      "name": {
+        "value": "IBM",
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-8b",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "US",
+        "source_url": "https://www.ibm.com/contact/global",
+        "read_on": "2026-12-25",
+        "note": "The page gives an address in Armonk, New York."
+      }
+    },
+    "mistral": {
+      "name": {
+        "value": "Mistral AI",
+        "source_url": "https://mistral.ai/legal/",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "FR",
+        "source_url": "https://mistral.ai/legal/",
+        "read_on": "2026-12-25",
+        "note": "The legal notice gives a registered office in Paris."
+      }
+    },
+    "openai": {
+      "name": {
+        "value": "OpenAI",
+        "source_url": "https://openai.com/policies/services-agreement/",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "US",
+        "source_url": "https://openai.com/policies/services-agreement/",
+        "read_on": "2026-12-25",
+        "note": "The agreement gives an address in San Francisco, California."
+      }
+    },
+    "microsoft": {
+      "name": {
+        "value": "Microsoft",
+        "source_url": "https://huggingface.co/microsoft/phi-4/blob/main/data_summary_card.md",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "US",
+        "source_url": "https://huggingface.co/microsoft/phi-4/blob/main/data_summary_card.md",
+        "read_on": "2026-12-25",
+        "note": "The data summary gives an address in Redmond, Washington."
+      }
+    },
+    "nvidia": {
+      "name": {
+        "value": "NVIDIA",
+        "source_url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "US",
+        "source_url": "https://www.nvidia.com/en-us/contact/",
+        "read_on": "2026-12-25",
+        "note": "The page gives an address in Santa Clara, California."
+      }
+    },
+    "anthropic": {
+      "name": {
+        "value": "Anthropic",
+        "source_url": "https://www.anthropic.com/legal/commercial-terms",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "US",
+        "source_url": "https://support.claude.com/en/articles/10023646-i-think-a-user-is-infringing-my-copyright-how-do-i-report-it",
+        "read_on": "2026-12-25",
+        "note": "The page gives an address in San Francisco, California."
+      }
+    },
+    "xai": {
+      "name": {
+        "value": "SpaceXSI (formerly xAI)",
+        "source_url": "https://x.ai/legal/terms-of-service-enterprise",
+        "read_on": "2026-12-25"
+      },
+      "country": {
+        "value": "US",
+        "source_url": "https://x.ai/legal/terms-of-service-enterprise",
+        "read_on": "2026-12-25",
+        "note": "The agreement is with SpaceX Super Intelligence LLC under the laws of Texas. It gives no address."
+      }
+    }
+  },
+  "terms": {
+    "anthropic-commercial": {
+      "name": "Anthropic Commercial Terms of Service",
+      "class": "restricted",
+      "version": "effective 2025-06-17",
+      "url": "https://www.anthropic.com/legal/commercial-terms",
+      "read_on": "2026-12-25",
+      "expect": "train competing AI models",
+      "summary": "Section D.4 bars using the service to train competing AI models without approval. Anthropic's help pages also bar using outputs as training targets."
+    },
+    "openai-services": {
+      "name": "OpenAI Services Agreement",
+      "class": "restricted",
+      "version": "effective 2026-01-01",
+      "url": "https://openai.com/policies/services-agreement/",
+      "read_on": "2026-12-25",
+      "expect": "use Output to develop artificial intelligence models that compete",
+      "summary": "Section 3.3 bars using output to develop models that compete with OpenAI. It allows internal classifiers and embeddings that are not given to others."
+    },
+    "google-cloud": {
+      "name": "Google Cloud Service Specific Terms",
+      "class": "restricted",
+      "version": "modified 2026-12-20",
+      "url": "https://cloud.google.com/terms/service-terms",
+      "read_on": "2026-12-25",
+      "expect": "replace, or circumvent the use of a Google Model",
+      "summary": "The use restrictions for AI services bar using output to replace a Google model, or to create or improve a similar one."
+    },
+    "gemini-api": {
+      "name": "Gemini API Additional Terms of Service",
+      "class": "restricted",
+      "version": "effective 2026-03-23",
+      "url": "https://aistudio.google.com/docs/terms",
+      "read_on": "2026-12-25",
+      "expect": "develop models that compete with the Services",
+      "summary": "The terms bar using the service to develop models that compete with it."
+    },
+    "xai-enterprise": {
+      "name": "SpaceXSI Terms of Service, Enterprise",
+      "class": "restricted",
+      "version": "updated 2026-10-27",
+      "url": "https://x.ai/legal/terms-of-service-enterprise",
+      "read_on": "2026-12-25",
+      "expect": "use any Output to train any foundation models",
+      "summary": "The terms bar using any output to train an AI system unless an order form expressly permits it."
+    },
+    "xai-bedrock": {
+      "name": "xAI terms on Amazon Bedrock",
+      "class": "restricted",
+      "version": "as published on 2026-12-25",
+      "url": "https://aws.amazon.com/legal/bedrock/third-party-models/",
+      "read_on": "2026-12-25",
+      "expect": "use any Output to train, fine-tune, distill",
+      "summary": "The terms bar using any output to train, fine-tune or distil a model unless the provider expressly permits it."
+    }
+  },
+  "models": [
+    {
+      "id": "granite-4.2-30b",
+      "name": "Granite 4.2 30B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "ibm",
+      "parameters": {
+        "value": 29276770304,
+        "source_url": "https://huggingface.co/api/models/ibm-granite/granite-4.2-30b/revision/9e668ce1c538387ef24d3644e9b0606647762636?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 131072,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-30b/blob/9e668ce1c538387ef24d3644e9b0606647762636/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 58553607904,
+        "source_url": "https://huggingface.co/api/models/ibm-granite/granite-4.2-30b/revision/9e668ce1c538387ef24d3644e9b0606647762636?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "GraniteForCausalLM",
+        "layers": 64,
+        "hidden_size": 4096,
+        "attention_heads": 32,
+        "key_value_heads": 8,
+        "intermediate_size": 32768,
+        "vocabulary_size": 100352,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-30b/blob/9e668ce1c538387ef24d3644e9b0606647762636/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/ibm-granite/granite-4.2-30b/blob/9e668ce1c538387ef24d3644e9b0606647762636/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "ibm-granite/granite-4.2-30b",
+      "revision": "9e668ce1c538387ef24d3644e9b0606647762636",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-30b/blob/9e668ce1c538387ef24d3644e9b0606647762636/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not name the models that made its synthetic data."
+      }
+    },
+    {
+      "id": "granite-4.2-8b",
+      "name": "Granite 4.2 8B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "ibm",
+      "parameters": {
+        "value": 8791592960,
+        "source_url": "https://huggingface.co/api/models/ibm-granite/granite-4.2-8b/revision/a7042144125ce5ae64f89610e8289647fc000b9a?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 131072,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-8b/blob/a7042144125ce5ae64f89610e8289647fc000b9a/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 17583228032,
+        "source_url": "https://huggingface.co/api/models/ibm-granite/granite-4.2-8b/revision/a7042144125ce5ae64f89610e8289647fc000b9a?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "GraniteForCausalLM",
+        "layers": 40,
+        "hidden_size": 4096,
+        "attention_heads": 32,
+        "key_value_heads": 8,
+        "intermediate_size": 12800,
+        "vocabulary_size": 100352,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-8b/blob/a7042144125ce5ae64f89610e8289647fc000b9a/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/ibm-granite/granite-4.2-8b/blob/a7042144125ce5ae64f89610e8289647fc000b9a/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "ibm-granite/granite-4.2-8b",
+      "revision": "a7042144125ce5ae64f89610e8289647fc000b9a",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-8b/blob/a7042144125ce5ae64f89610e8289647fc000b9a/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not name the models that made its synthetic data."
+      }
+    },
+    {
+      "id": "granite-4.2-3b",
+      "name": "Granite 4.2 3B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "ibm",
+      "parameters": {
+        "value": 3659737600,
+        "source_url": "https://huggingface.co/api/models/ibm-granite/granite-4.2-3b/revision/4e9c275e232f10211ec88644d106a1f6a1b60e06?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 131072,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-3b/blob/4e9c275e232f10211ec88644d106a1f6a1b60e06/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 7319517120,
+        "source_url": "https://huggingface.co/api/models/ibm-granite/granite-4.2-3b/revision/4e9c275e232f10211ec88644d106a1f6a1b60e06?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "GraniteForCausalLM",
+        "layers": 40,
+        "hidden_size": 2560,
+        "attention_heads": 40,
+        "key_value_heads": 8,
+        "intermediate_size": 8192,
+        "vocabulary_size": 100352,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-3b/blob/4e9c275e232f10211ec88644d106a1f6a1b60e06/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/ibm-granite/granite-4.2-3b/blob/4e9c275e232f10211ec88644d106a1f6a1b60e06/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "ibm-granite/granite-4.2-3b",
+      "revision": "4e9c275e232f10211ec88644d106a1f6a1b60e06",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/ibm-granite/granite-4.2-3b/blob/4e9c275e232f10211ec88644d106a1f6a1b60e06/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not name the models that made its synthetic data."
+      }
+    },
+    {
+      "id": "qwen3.8-27b",
+      "name": "Qwen3.8 27B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "alibaba",
+      "parameters": {
+        "value": 27781427952,
+        "source_url": "https://huggingface.co/api/models/Qwen/Qwen3.8-27B/revision/37561816e66b5b9153b1b64c10968c18c1e6f4a0?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 262144,
+        "source_url": "https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 55563006776,
+        "source_url": "https://huggingface.co/api/models/Qwen/Qwen3.8-27B/revision/37561816e66b5b9153b1b64c10968c18c1e6f4a0?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Qwen3_5ForConditionalGeneration",
+        "layers": 64,
+        "hidden_size": 5120,
+        "attention_heads": 24,
+        "key_value_heads": 4,
+        "intermediate_size": 17408,
+        "vocabulary_size": 248320,
+        "source_url": "https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/LICENSE",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "Qwen/Qwen3.8-27B",
+      "revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/Qwen/Qwen3.8-27B/blob/37561816e66b5b9153b1b64c10968c18c1e6f4a0/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "gemma-4-12b",
+      "name": "Gemma 4 12B (pretrained)",
+      "kind": "open_weights",
+      "use": "pretrained",
+      "publisher": "google",
+      "parameters": {
+        "value": 11959730224,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-12B/revision/1a2c7729392586f5ecddae8807ee2ef741eabb9a?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 262144,
+        "source_url": "https://huggingface.co/google/gemma-4-12B/blob/1a2c7729392586f5ecddae8807ee2ef741eabb9a/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 23919549408,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-12B/revision/1a2c7729392586f5ecddae8807ee2ef741eabb9a?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Gemma4UnifiedForConditionalGeneration",
+        "layers": 48,
+        "hidden_size": 3840,
+        "attention_heads": 16,
+        "key_value_heads": 8,
+        "intermediate_size": 15360,
+        "vocabulary_size": 262144,
+        "source_url": "https://huggingface.co/google/gemma-4-12B/blob/1a2c7729392586f5ecddae8807ee2ef741eabb9a/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/google/gemma-4-12B/blob/1a2c7729392586f5ecddae8807ee2ef741eabb9a/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "google/gemma-4-12B",
+      "revision": "1a2c7729392586f5ecddae8807ee2ef741eabb9a",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/google/gemma-4-12B/blob/1a2c7729392586f5ecddae8807ee2ef741eabb9a/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "gemma-4-12b-it",
+      "name": "Gemma 4 12B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "google",
+      "parameters": {
+        "value": 11959730224,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-12B-it/revision/43c9d014b231474fa7212dbb48a762566c2b255d?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 262144,
+        "source_url": "https://huggingface.co/google/gemma-4-12B-it/blob/43c9d014b231474fa7212dbb48a762566c2b255d/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 23919549408,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-12B-it/revision/43c9d014b231474fa7212dbb48a762566c2b255d?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Gemma4UnifiedForConditionalGeneration",
+        "layers": 48,
+        "hidden_size": 3840,
+        "attention_heads": 16,
+        "key_value_heads": 8,
+        "intermediate_size": 15360,
+        "vocabulary_size": 262144,
+        "source_url": "https://huggingface.co/google/gemma-4-12B-it/blob/43c9d014b231474fa7212dbb48a762566c2b255d/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/google/gemma-4-12B-it/blob/43c9d014b231474fa7212dbb48a762566c2b255d/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "google/gemma-4-12B-it",
+      "revision": "43c9d014b231474fa7212dbb48a762566c2b255d",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/google/gemma-4-12B-it/blob/43c9d014b231474fa7212dbb48a762566c2b255d/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "gemma-4-e4b-it",
+      "name": "Gemma 4 E4B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "google",
+      "parameters": {
+        "value": 7996156490,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-E4B-it/revision/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 131072,
+        "source_url": "https://huggingface.co/google/gemma-4-E4B-it/blob/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 15992595884,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-E4B-it/revision/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Gemma4ForConditionalGeneration",
+        "layers": 42,
+        "hidden_size": 2560,
+        "attention_heads": 8,
+        "key_value_heads": 2,
+        "intermediate_size": 10240,
+        "vocabulary_size": 262144,
+        "source_url": "https://huggingface.co/google/gemma-4-E4B-it/blob/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/google/gemma-4-E4B-it/blob/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "google/gemma-4-E4B-it",
+      "revision": "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/google/gemma-4-E4B-it/blob/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "gemma-4-e2b-it",
+      "name": "Gemma 4 E2B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "google",
+      "parameters": {
+        "value": 5123178051,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-E2B-it/revision/4adf15748de9e1a0097b6274cee9c15836c41c37?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 131072,
+        "source_url": "https://huggingface.co/google/gemma-4-E2B-it/blob/4adf15748de9e1a0097b6274cee9c15836c41c37/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 10246621918,
+        "source_url": "https://huggingface.co/api/models/google/gemma-4-E2B-it/revision/4adf15748de9e1a0097b6274cee9c15836c41c37?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Gemma4ForConditionalGeneration",
+        "layers": 35,
+        "hidden_size": 1536,
+        "attention_heads": 8,
+        "key_value_heads": 1,
+        "intermediate_size": 6144,
+        "vocabulary_size": 262144,
+        "source_url": "https://huggingface.co/google/gemma-4-E2B-it/blob/4adf15748de9e1a0097b6274cee9c15836c41c37/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/google/gemma-4-E2B-it/blob/4adf15748de9e1a0097b6274cee9c15836c41c37/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "google/gemma-4-E2B-it",
+      "revision": "4adf15748de9e1a0097b6274cee9c15836c41c37",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/google/gemma-4-E2B-it/blob/4adf15748de9e1a0097b6274cee9c15836c41c37/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "ministral-3-14b",
+      "name": "Ministral 3 14B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "mistral",
+      "parameters": {
+        "value": 13945031680,
+        "source_url": "https://huggingface.co/api/models/mistralai/Ministral-3-14B-Instruct-2512-BF16/revision/e4cc03482199411cf0051723b3303e2c6a93c8b6?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 262144,
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-BF16/blob/e4cc03482199411cf0051723b3303e2c6a93c8b6/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 27890141208,
+        "source_url": "https://huggingface.co/api/models/mistralai/Ministral-3-14B-Instruct-2512-BF16/revision/e4cc03482199411cf0051723b3303e2c6a93c8b6?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Mistral3ForConditionalGeneration",
+        "layers": 40,
+        "hidden_size": 5120,
+        "attention_heads": 32,
+        "key_value_heads": 8,
+        "intermediate_size": 16384,
+        "vocabulary_size": 131072,
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-BF16/blob/e4cc03482199411cf0051723b3303e2c6a93c8b6/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-BF16/blob/e4cc03482199411cf0051723b3303e2c6a93c8b6/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "mistralai/Ministral-3-14B-Instruct-2512-BF16",
+      "revision": "e4cc03482199411cf0051723b3303e2c6a93c8b6",
+      "gpu_need": {
+        "value": "Fits in 32GB of VRAM in BF16, and in less than 24GB of RAM or VRAM when quantized.",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-BF16/blob/e4cc03482199411cf0051723b3303e2c6a93c8b6/README.md",
+        "read_on": "2026-12-25"
+      },
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-BF16/blob/e4cc03482199411cf0051723b3303e2c6a93c8b6/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "ministral-3-3b",
+      "name": "Ministral 3 3B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "mistral",
+      "parameters": {
+        "value": 3849090048,
+        "source_url": "https://huggingface.co/api/models/mistralai/Ministral-3-3B-Instruct-2512-BF16/revision/ef287ce8b4b5f858eaf679e9d6402265beb8624f?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 262144,
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16/blob/ef287ce8b4b5f858eaf679e9d6402265beb8624f/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 7698241056,
+        "source_url": "https://huggingface.co/api/models/mistralai/Ministral-3-3B-Instruct-2512-BF16/revision/ef287ce8b4b5f858eaf679e9d6402265beb8624f?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Mistral3ForConditionalGeneration",
+        "layers": 26,
+        "hidden_size": 3072,
+        "attention_heads": 32,
+        "key_value_heads": 8,
+        "intermediate_size": 9216,
+        "vocabulary_size": 131072,
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16/blob/ef287ce8b4b5f858eaf679e9d6402265beb8624f/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16/blob/ef287ce8b4b5f858eaf679e9d6402265beb8624f/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+      "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+      "gpu_need": {
+        "value": "Fits in 16GB of VRAM in BF16, and in less than 8GB of RAM or VRAM when quantized.",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16/blob/ef287ce8b4b5f858eaf679e9d6402265beb8624f/README.md",
+        "read_on": "2026-12-25"
+      },
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16/blob/ef287ce8b4b5f858eaf679e9d6402265beb8624f/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "gpt-oss-20b",
+      "name": "gpt-oss-20b",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "openai",
+      "parameters": {
+        "value": 20914757184,
+        "source_url": "https://huggingface.co/api/models/openai/gpt-oss-20b/revision/6cee5e81ee83917806bbde320786a8fb61efebee?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 131072,
+        "source_url": "https://huggingface.co/openai/gpt-oss-20b/blob/6cee5e81ee83917806bbde320786a8fb61efebee/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 13761316904,
+        "source_url": "https://huggingface.co/api/models/openai/gpt-oss-20b/revision/6cee5e81ee83917806bbde320786a8fb61efebee?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "GptOssForCausalLM",
+        "layers": 24,
+        "hidden_size": 2880,
+        "attention_heads": 64,
+        "key_value_heads": 8,
+        "intermediate_size": 2880,
+        "vocabulary_size": 201088,
+        "source_url": "https://huggingface.co/openai/gpt-oss-20b/blob/6cee5e81ee83917806bbde320786a8fb61efebee/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/openai/gpt-oss-20b/blob/6cee5e81ee83917806bbde320786a8fb61efebee/LICENSE",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "openai/gpt-oss-20b",
+      "revision": "6cee5e81ee83917806bbde320786a8fb61efebee",
+      "active_parameters": {
+        "value": 3600000000,
+        "source_url": "https://huggingface.co/openai/gpt-oss-20b/blob/6cee5e81ee83917806bbde320786a8fb61efebee/README.md",
+        "read_on": "2026-12-25",
+        "note": "Rounded by the publisher."
+      },
+      "gpu_need": {
+        "value": "Runs within 16GB of memory with its 4-bit weights.",
+        "source_url": "https://huggingface.co/openai/gpt-oss-20b/blob/6cee5e81ee83917806bbde320786a8fb61efebee/README.md",
+        "read_on": "2026-12-25"
+      },
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/openai/gpt-oss-20b/blob/6cee5e81ee83917806bbde320786a8fb61efebee/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "phi-4",
+      "name": "Phi-4 14B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "microsoft",
+      "parameters": {
+        "value": 14659507200,
+        "source_url": "https://huggingface.co/api/models/microsoft/phi-4/revision/2db69c1c3e91a05d2c64a3185acfbaf36f744e25?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 16384,
+        "source_url": "https://huggingface.co/microsoft/phi-4/blob/2db69c1c3e91a05d2c64a3185acfbaf36f744e25/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 29319042992,
+        "source_url": "https://huggingface.co/api/models/microsoft/phi-4/revision/2db69c1c3e91a05d2c64a3185acfbaf36f744e25?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Phi3ForCausalLM",
+        "layers": 40,
+        "hidden_size": 5120,
+        "attention_heads": 40,
+        "key_value_heads": 10,
+        "intermediate_size": 17920,
+        "vocabulary_size": 100352,
+        "source_url": "https://huggingface.co/microsoft/phi-4/blob/2db69c1c3e91a05d2c64a3185acfbaf36f744e25/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "MIT",
+        "class": "permissive",
+        "version": "as published at commit 2db69c1c3e91",
+        "url": "https://huggingface.co/microsoft/phi-4/blob/2db69c1c3e91a05d2c64a3185acfbaf36f744e25/LICENSE",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "microsoft/phi-4",
+      "revision": "2db69c1c3e91a05d2c64a3185acfbaf36f744e25",
+      "trained_on_restricted_output": {
+        "value": true,
+        "source_url": "https://arxiv.org/abs/2412.08905",
+        "read_on": "2026-12-25",
+        "note": "The technical report calls GPT-4o its teacher model and names it for part of the post-training data."
+      }
+    },
+    {
+      "id": "nemotron-3.5-lightning",
+      "name": "Nemotron 3.5 Lightning 30B-A3B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "nvidia",
+      "parameters": {
+        "value": 31577937344,
+        "source_url": "https://huggingface.co/api/models/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/revision/a9904d24bcc1d289a1950fa9d2b978c47cf903b9?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 262144,
+        "source_url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/blob/a9904d24bcc1d289a1950fa9d2b978c47cf903b9/config.json",
+        "read_on": "2026-12-25",
+        "note": "The value in config.json. The model card says up to 1M tokens with other settings."
+      },
+      "download_bytes": {
+        "value": 65827374264,
+        "source_url": "https://huggingface.co/api/models/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/revision/a9904d24bcc1d289a1950fa9d2b978c47cf903b9?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "NemotronHForCausalLM",
+        "layers": 52,
+        "hidden_size": 2688,
+        "attention_heads": 32,
+        "key_value_heads": 2,
+        "intermediate_size": 1856,
+        "vocabulary_size": 131072,
+        "source_url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/blob/a9904d24bcc1d289a1950fa9d2b978c47cf903b9/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "OpenMDW-1.1",
+        "class": "permissive",
+        "version": "1.1",
+        "url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/blob/a9904d24bcc1d289a1950fa9d2b978c47cf903b9/LICENSE",
+        "read_on": "2026-12-25",
+        "summary": "The licence says that it sets no restriction on any use of the outputs."
+      },
+      "repository": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+      "active_parameters": {
+        "value": 3000000000,
+        "source_url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/blob/a9904d24bcc1d289a1950fa9d2b978c47cf903b9/README.md",
+        "read_on": "2026-12-25",
+        "note": "Rounded by the publisher."
+      },
+      "gpu_need": {
+        "value": "One H100 80GB or one A100 80GB, with a context of 256K tokens.",
+        "source_url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/blob/a9904d24bcc1d289a1950fa9d2b978c47cf903b9/README.md",
+        "read_on": "2026-12-25"
+      },
+      "trained_on_restricted_output": {
+        "value": true,
+        "source_url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/blob/a9904d24bcc1d289a1950fa9d2b978c47cf903b9/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card names Gemini 3 and GPT-5 for the dataset “RL data for Search”."
+      }
+    },
+    {
+      "id": "qwen3-embedding-0.6b",
+      "name": "Qwen3 Embedding 0.6B",
+      "kind": "open_weights",
+      "use": "embedding",
+      "publisher": "alibaba",
+      "parameters": {
+        "value": 595776512,
+        "source_url": "https://huggingface.co/api/models/Qwen/Qwen3-Embedding-0.6B/revision/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 32768,
+        "source_url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 1191586416,
+        "source_url": "https://huggingface.co/api/models/Qwen/Qwen3-Embedding-0.6B/revision/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Qwen3ForCausalLM",
+        "layers": 28,
+        "hidden_size": 1024,
+        "attention_heads": 16,
+        "key_value_heads": 8,
+        "intermediate_size": 3072,
+        "vocabulary_size": 151669,
+        "source_url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Apache-2.0",
+        "class": "permissive",
+        "version": "2.0",
+        "url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/README.md",
+        "read_on": "2026-12-25",
+        "summary": "The licence sets no limit on training with the model's output."
+      },
+      "repository": "Qwen/Qwen3-Embedding-0.6B",
+      "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+    },
+    {
+      "id": "mistral-medium-3.5",
+      "name": "Mistral Medium 3.5 128B",
+      "kind": "open_weights",
+      "use": "chat",
+      "publisher": "mistral",
+      "parameters": {
+        "value": 127704210176,
+        "source_url": "https://huggingface.co/api/models/mistralai/Mistral-Medium-3.5-128B/revision/ff62230e1c990bdf05bbf6efa1c73fefe094ebf4?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "Counted from the safetensors files."
+      },
+      "context_length": {
+        "value": 262144,
+        "source_url": "https://huggingface.co/mistralai/Mistral-Medium-3.5-128B/blob/ff62230e1c990bdf05bbf6efa1c73fefe094ebf4/config.json",
+        "read_on": "2026-12-25"
+      },
+      "download_bytes": {
+        "value": 133606164352,
+        "source_url": "https://huggingface.co/api/models/mistralai/Mistral-Medium-3.5-128B/revision/ff62230e1c990bdf05bbf6efa1c73fefe094ebf4?blobs=true",
+        "read_on": "2026-12-25",
+        "note": "The files named model*.safetensors."
+      },
+      "architecture": {
+        "name": "Mistral3ForConditionalGeneration",
+        "layers": 88,
+        "hidden_size": 12288,
+        "attention_heads": 96,
+        "key_value_heads": 8,
+        "intermediate_size": 28672,
+        "vocabulary_size": 131072,
+        "source_url": "https://huggingface.co/mistralai/Mistral-Medium-3.5-128B/blob/ff62230e1c990bdf05bbf6efa1c73fefe094ebf4/config.json",
+        "read_on": "2026-12-25"
+      },
+      "weights_licence": {
+        "name": "Modified MIT License (Mistral AI, 2026)",
+        "class": "conditional",
+        "version": "as published at commit ff62230e1c99",
+        "summary": "The licence gives no rights to a company whose monthly revenue is over $20 million.",
+        "conditions": [
+          {
+            "id": "mistral-revenue-20m",
+            "text": "The worldwide consolidated revenue of our company was not over $20 million, or the same in another currency, in the last month.",
+            "source_url": "https://huggingface.co/mistralai/Mistral-Medium-3.5-128B/blob/ff62230e1c990bdf05bbf6efa1c73fefe094ebf4/LICENSE"
+          }
+        ],
+        "url": "https://huggingface.co/mistralai/Mistral-Medium-3.5-128B/blob/ff62230e1c990bdf05bbf6efa1c73fefe094ebf4/LICENSE",
+        "read_on": "2026-12-25",
+        "expect": "monthly revenue of your company (or that of your employer) exceeds $20 million"
+      },
+      "repository": "mistralai/Mistral-Medium-3.5-128B",
+      "revision": "ff62230e1c990bdf05bbf6efa1c73fefe094ebf4",
+      "trained_on_restricted_output": {
+        "value": null,
+        "source_url": "https://huggingface.co/mistralai/Mistral-Medium-3.5-128B/blob/ff62230e1c990bdf05bbf6efa1c73fefe094ebf4/README.md",
+        "read_on": "2026-12-25",
+        "note": "The model card does not say whether another provider's model helped to make the training data."
+      }
+    },
+    {
+      "id": "claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "anthropic",
+      "publisher": "anthropic",
+      "terms": "anthropic-commercial",
+      "context_length": {
+        "value": 1000000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [
+        "global.anthropic.claude-fable-5-2"
+      ],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "retires_on": {
+        "value": null,
+        "source_url": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+        "read_on": "2026-12-25",
+        "note": "No date yet. Not sooner than November 9, 2027."
+      }
+    },
+    {
+      "id": "claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "anthropic",
+      "publisher": "anthropic",
+      "terms": "anthropic-commercial",
+      "context_length": {
+        "value": 1000000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [
+        "global.anthropic.claude-opus-5-6"
+      ],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "retires_on": {
+        "value": null,
+        "source_url": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+        "read_on": "2026-12-25",
+        "note": "No date yet. Not sooner than December 21, 2027."
+      }
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "anthropic",
+      "publisher": "anthropic",
+      "terms": "anthropic-commercial",
+      "context_length": {
+        "value": 1000000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [
+        "global.anthropic.claude-sonnet-5-6"
+      ],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "retires_on": {
+        "value": null,
+        "source_url": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+        "read_on": "2026-12-25",
+        "note": "No date yet. Not sooner than December 21, 2027."
+      }
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "anthropic",
+      "publisher": "anthropic",
+      "terms": "anthropic-commercial",
+      "context_length": {
+        "value": 1000000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [
+        "anthropic.claude-haiku-5-5"
+      ],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://platform.claude.com/docs/en/models/overview",
+        "read_on": "2026-12-25"
+      },
+      "retires_on": {
+        "value": null,
+        "source_url": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+        "read_on": "2026-12-25",
+        "note": "No date yet. Not sooner than October 7, 2027."
+      }
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "openai",
+      "publisher": "openai",
+      "terms": "openai-services",
+      "context_length": {
+        "value": 1050000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+        "read_on": "2026-12-25"
+      }
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "openai",
+      "publisher": "openai",
+      "terms": "openai-services",
+      "context_length": {
+        "value": 1050000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+        "read_on": "2026-12-25"
+      }
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "openai",
+      "publisher": "openai",
+      "terms": "openai-services",
+      "context_length": {
+        "value": 1050000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+        "read_on": "2026-12-25"
+      }
+    },
+    {
+      "id": "gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "openai",
+      "publisher": "openai",
+      "terms": "openai-services",
+      "context_length": {
+        "value": 1050000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [],
+      "max_output_tokens": {
+        "value": 128000,
+        "source_url": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+        "read_on": "2026-12-25"
+      }
+    },
+    {
+      "id": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "google",
+      "publisher": "google",
+      "terms": "google-cloud",
+      "context_length": {
+        "value": 1048576,
+        "source_url": "https://docs.cloud.google.com/gemini/platform/models/gemini/4-carbon",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [],
+      "further_terms": [
+        "gemini-api"
+      ]
+    },
+    {
+      "id": "gemini-4-neon",
+      "name": "Gemini 4 Neon",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "google",
+      "publisher": "google",
+      "terms": "google-cloud",
+      "context_length": {
+        "value": 1048576,
+        "source_url": "https://docs.cloud.google.com/gemini/platform/models/gemini/4-neon",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [],
+      "further_terms": [
+        "gemini-api"
+      ]
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "google",
+      "publisher": "google",
+      "terms": "google-cloud",
+      "context_length": {
+        "value": 1048576,
+        "source_url": "https://docs.cloud.google.com/gemini/platform/models/gemini/4-hydrogen",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [],
+      "further_terms": [
+        "gemini-api"
+      ]
+    },
+    {
+      "id": "grok-4.6",
+      "name": "Grok 4.6",
+      "kind": "hosted",
+      "use": "chat",
+      "provider": "xai",
+      "publisher": "xai",
+      "terms": "xai-enterprise",
+      "context_length": {
+        "value": 500000,
+        "source_url": "https://docs.x.ai/developers/models/grok-4.6",
+        "read_on": "2026-12-25"
+      },
+      "aliases": [
+        "grok-4.6-latest"
+      ],
+      "further_terms": [
+        "xai-bedrock"
+      ]
+    }
+  ]
+}

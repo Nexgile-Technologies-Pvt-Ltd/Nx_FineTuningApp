@@ -4,4 +4,4 @@ owner = "dev12"
 # `uv run nx dev --enable catalogue` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["security"]
+depends_on = ["compute", "projects", "registry", "security"]

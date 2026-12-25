@@ -1,5 +1,509 @@
-"""What `catalogue` does.
+"""The real catalogue: the installed file, the user's rules and approvals, and the gate."""
 
-Add a function `create()` that returns the class behind this module's contract. The registry calls it once,
-when another part of the app asks for the contract. See `modules/hello/service.py`.
-"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
+from datetime import UTC, date, datetime
+
+from nx_engine.contracts.catalogue import (
+    Catalogue,
+    CatalogueError,
+    DecisionCode,
+    Fact,
+    LicenceClass,
+    LicenceDecision,
+    LicenceStep,
+    LocalModel,
+    ModelEntry,
+    ModelKind,
+    ModelNotOnThisComputerError,
+    ModelUse,
+    Purpose,
+    UnknownModelError,
+)
+from nx_engine.contracts.projects import Projects, ProjectsError
+from nx_engine.contracts.registry import Registry, RegistryError
+from nx_engine.contracts.security import LOCAL_USER, Audit, AuditCategory
+from nx_engine.core import db, registry
+from nx_engine.core.ids import new_id
+from nx_engine.modules.catalogue import store
+from nx_engine.modules.catalogue.approvals import Approvals, DocumentStore
+from nx_engine.modules.catalogue.documents import ArtifactDocuments
+from nx_engine.modules.catalogue.gate import Situation, decide, refuse_unknown, terms_of
+from nx_engine.modules.catalogue.installed import InstalledCatalogue, load_installed
+from nx_engine.modules.catalogue.records import (
+    AffectedLine,
+    Confirmation,
+    Permit,
+    Rule,
+    RuleChange,
+    RuleEffect,
+    RuleField,
+    Scope,
+    ScopeKind,
+    Use,
+)
+from nx_engine.modules.catalogue.store import OpenSession
+
+MAX_CHAIN = 20
+"""A model built on more steps than this is refused, so that a loop cannot hang the gate."""
+
+
+class RuleError(CatalogueError):
+    code = "catalogue.rule_not_valid"
+    status = 422
+    next_step = "Correct the rule, then save it again."
+
+
+class RuleNotFoundError(CatalogueError):
+    code = "catalogue.rule_not_found"
+    status = 404
+    next_step = "Go back to the list of rules and choose one that is there."
+
+
+class ConditionNotFoundError(CatalogueError):
+    code = "catalogue.condition_not_found"
+    status = 404
+    next_step = "Open the model again and read the conditions of its licence."
+
+
+def create() -> Catalogue:
+    """Return the implementation of this module's contract. The registry calls this once."""
+    return CatalogueService(
+        audit=registry.get(Audit),
+        projects=registry.get(Projects),
+        versions=registry.get(Registry),
+        documents=ArtifactDocuments(),
+    )
+
+
+class CatalogueService:
+    """Implements `nx_engine.contracts.catalogue.Catalogue`, and what its own screens need."""
+
+    def __init__(
+        self,
+        *,
+        session: OpenSession = db.session,
+        read_session: OpenSession = db.read_session,
+        audit: Audit,
+        projects: Projects,
+        documents: DocumentStore,
+        versions: Registry | None = None,
+        installed: InstalledCatalogue | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.installed = installed or load_installed()
+        self._store = store.CatalogueStore(session, read_session)
+        self._audit = audit
+        self._projects = projects
+        self._versions = versions
+        self._clock = clock
+        self.approvals = Approvals(
+            tables=self._store,
+            audit=audit,
+            projects=projects,
+            documents=documents,
+            get_model=self.get_model,
+            clock=clock,
+        )
+        self._seen_uses: set[tuple[str, str, Purpose, date]] = set()
+
+    # --- the contract ------------------------------------------------------
+
+    def get_model(self, model_id: str) -> ModelEntry:
+        entry = self._find(model_id)
+        if entry is None:
+            raise UnknownModelError(model_id)
+        return entry
+
+    def list_models(self, *, project_id: str | None = None) -> Sequence[ModelEntry]:
+        """Without a project, only the rules of the whole workspace count here."""
+        return [entry for entry, reason in self.all_models(project_id=project_id) if reason is None]
+
+    def all_models(self, *, project_id: str | None = None) -> list[tuple[ModelEntry, str | None]]:
+        """Every entry, with the reason when a rule blocks it here."""
+        rules = self.rules()
+        if project_id is None:
+            rules = [rule for rule in rules if rule.scope.kind is ScopeKind.WORKSPACE]
+        situation = self._situation(project_id, None, rules=rules)
+        found: list[tuple[ModelEntry, str | None]] = []
+        for _, entry in sorted(self.installed.entries.items()):
+            decision = decide([entry], Purpose.JUDGE_REPORTING, situation)
+            blocked = decision.code is DecisionCode.BLOCKED_BY_RULE
+            found.append((entry, decision.reason if blocked else None))
+        return found
+
+    def licence_check(
+        self,
+        model_id: str,
+        purpose: Purpose,
+        *,
+        project_id: str | None = None,
+        line_id: str | None = None,
+        job_id: str | None = None,
+    ) -> LicenceDecision:
+        purpose = Purpose(purpose)
+        project_id = self._project_of(project_id, line_id)
+        entry = self._find(model_id)
+        model = entry.id if entry else model_id
+        permit = job_id is not None and self._store.has_permit(job_id, model, purpose)
+        decision = self._check(model, purpose, project_id, line_id, permit)
+        if decision.allowed:
+            self._remember(model, purpose, project_id, line_id, None if permit else job_id)
+        return decision
+
+    def preview_check(
+        self,
+        model_id: str,
+        purpose: Purpose,
+        *,
+        project_id: str | None = None,
+        line_id: str | None = None,
+    ) -> LicenceDecision:
+        """The same answer for a screen. Nothing is used yet, so nothing is noted."""
+        return self._check(model_id, purpose, self._project_of(project_id, line_id), line_id, False)
+
+    def _check(
+        self,
+        model_id: str,
+        purpose: Purpose,
+        project_id: str | None,
+        line_id: str | None,
+        has_permit: bool,
+    ) -> LicenceDecision:
+        chain = self._chain(model_id)
+        if chain is None:
+            return self._refuse_unknown(model_id, purpose)
+        situation = replace(self._situation(project_id, line_id), has_permit=has_permit)
+        return decide(chain, purpose, situation)
+
+    def licence_chain(self, model_id: str) -> tuple[LicenceStep, ...]:
+        chain = self._chain(model_id)
+        if chain is None:
+            raise UnknownModelError(model_id)
+        return tuple(
+            LicenceStep(
+                model_id=entry.id,
+                model_name=entry.name,
+                weights_licence=entry.weights_licence,
+                code_licence=entry.code_licence,
+            )
+            for entry in chain
+        )
+
+    def default_teacher(
+        self, *, project_id: str | None = None, line_id: str | None = None
+    ) -> ModelEntry | None:
+        project_id = self._project_of(project_id, line_id)
+        situation = self._situation(project_id, line_id)
+        named = [self.installed.entries[key] for key in self.installed.default_teachers]
+        for entry in named:
+            if decide([entry], Purpose.TEACHER, situation).allowed:
+                return entry
+        return None
+
+    # --- rules -------------------------------------------------------------
+
+    def rules(self) -> list[Rule]:
+        """The rules that count now: those that came with the app first, then the user's."""
+        lifted = self._store.lifted_defaults()
+        defaults = [rule for rule in self.installed.default_rules if rule.id not in lifted]
+        return [*defaults, *self._store.rules()]
+
+    def lifted_defaults(self) -> list[Rule]:
+        lifted = self._store.lifted_defaults()
+        return [rule for rule in self.installed.default_rules if rule.id in lifted]
+
+    def draft_rule(
+        self, effect: RuleEffect, field: RuleField, value: str, reason: str, scope: Scope
+    ) -> Rule:
+        value, reason = value.strip(), reason.strip()
+        if not value:
+            raise RuleError("The rule does not say what it is about.")
+        if not reason:
+            raise RuleError(
+                "The rule has no reason.", next_step="Write one sentence that says why."
+            )
+        if len(reason) > 300 or "\n" in reason:
+            raise RuleError("The reason is longer than one line of 300 characters.")
+        if scope.kind is ScopeKind.LINE:
+            raise RuleError("A rule covers the workspace, a business unit or a project.")
+        if scope.kind is ScopeKind.PROJECT:
+            self._projects.get(scope.id or "")
+        if field is RuleField.MODEL:
+            entry = self._find(value)
+            if entry is None:
+                raise UnknownModelError(value)
+            value = entry.id
+        return Rule(
+            id=new_id(),
+            effect=effect,
+            field=field,
+            value=value,
+            reason=reason,
+            scope=scope,
+            created_at=self._clock(),
+            created_by=LOCAL_USER.name,
+        )
+
+    def preview_rule(self, rule: Rule) -> RuleChange:
+        """What would change, without changing anything."""
+        return RuleChange(rule=rule, affected=self._affected([*self.rules(), rule]))
+
+    def add_rule(self, rule: Rule) -> RuleChange:
+        change = self.preview_rule(rule)
+        with self._store.begin() as session:
+            self._log_rule("catalogue.rule_added", change, session)
+            store.add_rule(session, rule)
+        return change
+
+    def remove_rule(self, rule_id: str) -> RuleChange:
+        """Remove a rule of the user, or lift one that came with the app."""
+        rule = next((rule for rule in self.rules() if rule.id == rule_id), None)
+        if rule is None:
+            raise RuleNotFoundError("This rule is not there any more.")
+        others = [other for other in self.rules() if other.id != rule_id]
+        change = RuleChange(rule=rule, affected=self._affected(others))
+        with self._store.begin() as session:
+            self._log_rule("catalogue.rule_removed", change, session)
+            if rule.built_in:
+                store.lift_default(session, rule_id, self._clock())
+            else:
+                store.remove_rule(session, rule_id)
+        return change
+
+    def restore_default(self, rule_id: str) -> RuleChange:
+        rule = next((rule for rule in self.lifted_defaults() if rule.id == rule_id), None)
+        if rule is None:
+            raise RuleNotFoundError("This rule is not among the ones that were lifted.")
+        change = self.preview_rule(rule)
+        with self._store.begin() as session:
+            self._log_rule("catalogue.rule_restored", change, session)
+            store.restore_default(session, rule_id)
+        return change
+
+    def _log_rule(self, action: str, change: RuleChange, session: object) -> None:
+        rule = change.rule
+        lines = sorted({line.line_id for line in change.affected})
+        self._audit.record(
+            action,
+            "catalogue_rule",
+            rule.id,
+            {
+                "effect": rule.effect.value,
+                "field": rule.field.value,
+                "value": rule.value[:300],
+                "reason": rule.reason,
+                "scope": rule.scope.kind.value,
+                "scope_id": rule.scope.id,
+                "affected_line_count": len(lines),
+                "affected_line_ids": ",".join(lines[:8]),
+            },
+            category=AuditCategory.POLICY_CHANGE,
+            project_id=rule.scope.id if rule.scope.kind is ScopeKind.PROJECT else None,
+            session=session,
+        )
+
+    def _affected(self, new_rules: Sequence[Rule]) -> tuple[AffectedLine, ...]:
+        """The model lines for which another set of rules gives another answer."""
+        affected: list[AffectedLine] = []
+        for use in self._store.uses():
+            chain = self._chain(use.model_id)
+            if chain is None:
+                continue
+            now = self._situation(use.project_id, use.line_id)
+            before = decide(chain, use.purpose, now)
+            after = decide(chain, use.purpose, replace(now, rules=new_rules))
+            if before.allowed != after.allowed:
+                affected.append(
+                    AffectedLine(
+                        line_id=use.line_id,
+                        line_name=self._line_name(use.line_id),
+                        model_id=use.model_id,
+                        purpose=use.purpose,
+                        before=before.code,
+                        after=after.code,
+                    )
+                )
+        return tuple(sorted(affected, key=lambda line: (line.line_name, line.model_id)))
+
+    # --- conditions --------------------------------------------------------
+
+    def confirm_condition(self, model_id: str, condition_id: str) -> Confirmation:
+        """The user says that a condition of the licence is met, for its present version."""
+        entry = self.get_model(model_id)
+        licences = [entry.weights_licence, entry.code_licence, *entry.further_terms]
+        for licence in filter(None, licences):
+            if any(condition.id == condition_id for condition in licence.conditions):
+                break
+        else:
+            raise ConditionNotFoundError(f"The licence of {entry.name} has no such condition.")
+        confirmation = Confirmation(
+            model_id=entry.id,
+            condition_id=condition_id,
+            licence_version=licence.version,
+            confirmed_by=LOCAL_USER.name,
+            confirmed_at=self._clock(),
+        )
+        with self._store.begin() as session:
+            self._audit.record(
+                "catalogue.condition_confirmed",
+                "model",
+                entry.id,
+                {
+                    "condition_id": condition_id,
+                    "licence": licence.name,
+                    "licence_version": licence.version,
+                },
+                category=AuditCategory.APPROVAL,
+                session=session,
+            )
+            store.add_confirmation(session, confirmation)
+        return confirmation
+
+    # --- helpers -----------------------------------------------------------
+
+    def _find(self, name: str) -> ModelEntry | None:
+        model_id = self.installed.resolve(name)
+        if model_id is not None:
+            return self.installed.entries[model_id]
+        return self._tuned(name)
+
+    def _tuned(self, version_id: str) -> ModelEntry | None:
+        """A version of our own registry, seen as a model that is built on another one."""
+        if self._versions is None:
+            return None
+        try:
+            version = self._versions.get(version_id)
+        except RegistryError:
+            return None
+        parent_id = version.parent_version_id or version.base.model_id
+        base = self._find(version.base.model_id)
+        if base is None:
+            return None
+        restricted = [
+            teacher.name
+            for teacher in version.teachers
+            if (entry := self._find(teacher.model_id)) is None
+            or terms_of(entry)[:1] == ()
+            or terms_of(entry)[0].licence_class is not LicenceClass.PERMISSIVE
+        ]
+        return replace(
+            base,
+            id=version.id,
+            name=f"{self._line_name(version.line_id)} {version.name}",
+            kind=ModelKind.TUNED,
+            use=ModelUse.CHAT,
+            base_model_id=parent_id,
+            repository=None,
+            revision=None,
+            aliases=(),
+            trained_on_restricted_output=(
+                Fact(value=True, note=f"Its teachers or judges: {', '.join(sorted(restricted))}.")
+                if restricted
+                else base.trained_on_restricted_output
+            ),
+        )
+
+    def local_files(self, model_id: str) -> LocalModel:
+        raise ModelNotOnThisComputerError(self.get_model(model_id).name)
+
+    def _chain(self, model_id: str) -> list[ModelEntry] | None:
+        """The model and everything it is built on. None when one step is unknown."""
+        chain: list[ModelEntry] = []
+        next_id: str | None = model_id
+        while next_id is not None:
+            entry = self._find(next_id)
+            if entry is None or len(chain) == MAX_CHAIN:
+                return None
+            chain.append(entry)
+            next_id = entry.base_model_id
+        return chain
+
+    def _refuse_unknown(self, name: str, purpose: Purpose) -> LicenceDecision:
+        family = self.installed.family_of(name)
+        hint = (
+            f"The name looks like a {family.name} model. {family.terms.summary}" if family else ""
+        )
+        decision = refuse_unknown(name, purpose, self._clock(), hint)
+        if family is None:
+            return decision
+        return replace(decision, terms_name=family.terms.name, terms_url=family.terms.url)
+
+    def _situation(
+        self, project_id: str | None, line_id: str | None, *, rules: Sequence[Rule] | None = None
+    ) -> Situation:
+        rules = self.rules() if rules is None else rules
+        unit = None
+        if project_id is not None:
+            try:
+                unit = self._projects.get(project_id).business_unit
+            except ProjectsError:
+                unit = None
+        return Situation(
+            now=self._clock(),
+            rules=rules,
+            confirmations=self._store.confirmations(),
+            approvals=self._store.approvals(),
+            project_id=project_id,
+            business_unit=unit,
+            line_id=line_id,
+            names=self._project_names(rules),
+        )
+
+    def _project_names(self, rules: Iterable[Rule]) -> dict[str, str]:
+        names: dict[str, str] = {}
+        for rule in rules:
+            if rule.scope.kind is ScopeKind.PROJECT and rule.scope.id is not None:
+                try:
+                    names[rule.scope.id] = self._projects.get(rule.scope.id).name
+                except ProjectsError:
+                    continue
+        return names
+
+    def _project_of(self, project_id: str | None, line_id: str | None) -> str | None:
+        if project_id is not None or line_id is None:
+            return project_id
+        try:
+            return self._projects.get_line(line_id).project_id
+        except ProjectsError:
+            return None
+
+    def _line_name(self, line_id: str) -> str:
+        try:
+            return self._projects.get_line(line_id).name
+        except ProjectsError:
+            return line_id
+
+    def _remember(
+        self,
+        model_id: str,
+        purpose: Purpose,
+        project_id: str | None,
+        line_id: str | None,
+        job_id: str | None,
+    ) -> None:
+        """Note who uses what. A line is written once a day, not for each call."""
+        now = self._clock()
+        key = (line_id or "", model_id, purpose, now.date())
+        new_use = line_id is not None and key not in self._seen_uses
+        if not new_use and job_id is None:
+            return
+        with self._store.begin() as session:
+            if job_id is not None:
+                store.add_permit(
+                    session, Permit(job_id=job_id, model_id=model_id, purpose=purpose, given_at=now)
+                )
+            if new_use and line_id is not None:
+                store.record_use(
+                    session,
+                    Use(
+                        line_id=line_id,
+                        project_id=project_id,
+                        model_id=model_id,
+                        purpose=purpose,
+                        last_used_at=now,
+                    ),
+                )
+        self._seen_uses.add(key)

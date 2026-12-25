@@ -16,10 +16,11 @@ This gate is not legal advice, and every screen that shows it says so.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 NOT_LEGAL_ADVICE = (
@@ -58,6 +59,16 @@ class ModelKind(StrEnum):
 
     TUNED = "tuned"
     """A version from our own registry, built on another entry."""
+
+
+class ModelUse(StrEnum):
+    """What the model was made for."""
+
+    CHAT = "chat"
+    PRETRAINED = "pretrained"
+    """Continues text and has no chat template. It has to be tuned before it can chat."""
+
+    EMBEDDING = "embedding"
 
 
 class LicenceClass(StrEnum):
@@ -126,7 +137,25 @@ class Licence:
 
     url: str
     read_on: date
+    summary: str = ""
+    """What it says about training on output, in our words."""
+
     conditions: tuple[LicenceCondition, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelArchitecture:
+    """The numbers of `config.json` that decide how much memory a model needs."""
+
+    name: str
+    layers: int
+    hidden_size: int
+    attention_heads: int
+    key_value_heads: int
+    intermediate_size: int
+    vocabulary_size: int
+    source_url: str
+    read_on: date
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -136,6 +165,10 @@ class ModelEntry:
     id: str
     name: str
     kind: ModelKind
+    use: ModelUse = ModelUse.CHAT
+    provider: str | None = None
+    """For hosted models: `anthropic`, `openai`, `google` or `xai`."""
+
     publisher: Fact[str]
     origin_country: Fact[str]
     """ISO 3166-1 alpha-2 code of the publisher's home country."""
@@ -150,11 +183,20 @@ class ModelEntry:
     download_bytes: Fact[int]
     """Size of the safetensors files."""
 
+    gpu_need: Fact[str] = Fact()
+    """What the publisher says, in its own words. See `weights_bytes` for our own calculation."""
+
+    max_output_tokens: Fact[int] = Fact()
+    architecture: ModelArchitecture | None = None
+
     weights_licence: Licence | None
     """None means unknown, and the gate refuses it."""
 
     code_licence: Licence | None = None
     """Only set when it differs from the licence of the weights."""
+
+    further_terms: tuple[Licence, ...] = ()
+    """Terms that apply on another route to the same model, such as a marketplace."""
 
     repository: str | None = None
     revision: str | None = None
@@ -163,12 +205,39 @@ class ModelEntry:
     base_model_id: str | None = None
     """For tuned models: the entry that this one was built on."""
 
+    aliases: tuple[str, ...] = ()
+    """Other names for exactly this model, such as its ID on a marketplace."""
+
     trained_on_restricted_output: Fact[bool] = Fact()
     """Whether the publisher says that a restricted model's output was used."""
 
     retires_on: Fact[date] = Fact()
     sample_data: bool = False
     """True for made-up entries from the fake."""
+
+    def weights_bytes(self, bits: int) -> int | None:
+        """Memory for the weights alone: parameters x bits / 8. A run needs more than this."""
+        if self.parameters.value is None:
+            return None
+        return self.parameters.value * bits // 8
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LocalModel:
+    """The files of a model on this computer, checked when they arrived."""
+
+    model_id: str
+    folder: Path
+    """Safetensors, config and tokenizer files, ready to read. Never write into it."""
+
+    revision: str
+    """The exact commit. For a model from a folder of the user: its `weights_digest`."""
+
+    files: Mapping[str, str]
+    """Each file name with its SHA-256."""
+
+    weights_digest: str
+    """`registry.weights_digest(...)` over the safetensors files."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -200,20 +269,48 @@ class LicenceDecision:
     approved_by: str | None = None
     approval_ends_on: date | None = None
     unconfirmed_conditions: tuple[LicenceCondition, ...] = ()
+    warnings: tuple[str, ...] = ()
+    """Facts to show beside a "yes", for example that the model learned from GPT answers."""
+
     checked_at: datetime | None = None
     note: str = NOT_LEGAL_ADVICE
 
 
-class UnknownModelError(LookupError):
+class CatalogueError(Exception):
+    """Every error names a stable code, a plain sentence and a next step."""
+
+    code = "catalogue.error"
+    status = 400
+    next_step = "Try again. If it happens again, open the catalogue and look at the model."
+
+    def __init__(self, detail: str, *, next_step: str | None = None) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        if next_step is not None:
+            self.next_step = next_step
+
+
+class UnknownModelError(CatalogueError):
     """No entry with this ID. The gate answers "no" for it instead of raising."""
 
     code = "catalogue.unknown_model"
+    status = 404
     next_step = "Pick a model from the catalogue, or import it first."
 
     def __init__(self, model_id: str) -> None:
         self.model_id = model_id
-        self.detail = f"The model “{model_id}” is not in the catalogue."
-        super().__init__(self.detail)
+        super().__init__(f"The model “{model_id}” is not in the catalogue.")
+
+
+class ModelNotOnThisComputerError(CatalogueError):
+    """The model is known, and its files are not here or are not complete."""
+
+    code = "catalogue.model_not_on_this_computer"
+    status = 409
+    next_step = "Open the model in the catalogue and download it."
+
+    def __init__(self, model_name: str) -> None:
+        super().__init__(f"The files of {model_name} are not on this computer.")
 
 
 @runtime_checkable
@@ -235,14 +332,35 @@ class Catalogue(Protocol):
         *,
         project_id: str | None = None,
         line_id: str | None = None,
+        job_id: str | None = None,
     ) -> LicenceDecision:
         """Say whether this model may be used for this purpose. Never raises for an unknown model.
 
         Pass `project_id` and `line_id` whenever you have them. Rules belong to a project and
         approvals can belong to one line, so leaving them out can only give a stricter answer.
+
+        Ask before each download, start of a run and start of a server. A job that asks more
+        than once passes its `job_id`: when a new rule blocks the model in between, the job may
+        finish and every other use is refused. An approval that ends stops the job as well.
+
+        Ask before you open a database transaction of your own: the catalogue notes who uses
+        which model, and SQLite has one writer at a time.
         """
+        ...
+
+    def default_teacher(
+        self, *, project_id: str | None = None, line_id: str | None = None
+    ) -> ModelEntry | None:
+        """The open teacher to offer first (CAT-4). None when the rules leave no allowed one."""
         ...
 
     def licence_chain(self, model_id: str) -> tuple[LicenceStep, ...]:
         """Return the licence of each step, starting with the model itself."""
+        ...
+
+    def local_files(self, model_id: str) -> LocalModel:
+        """Where the files of this model are. Raises `ModelNotOnThisComputerError`.
+
+        It answers only where the files are. Ask `licence_check` whether you may use them.
+        """
         ...
