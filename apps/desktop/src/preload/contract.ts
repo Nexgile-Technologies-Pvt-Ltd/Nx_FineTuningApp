@@ -1,0 +1,247 @@
+/**
+ * The bridge between the screens and the main process.
+ *
+ * This is the only way out of the window. Screens reach it as `window.nx`. It is missing
+ * when they run in an ordinary browser (`nx dev --web`). Import the types from this file,
+ * never from `electron`:
+ *
+ *   import type { NxBridge } from '../../preload/contract'
+ *
+ * Nothing in this file may import Electron or Node, because the screens, the
+ * preload script and the main process all use it.
+ */
+import type { Bridge } from '../shared/bridge';
+
+/** Where the app's own files live. The window shows this origin and no other. */
+export const APP_SCHEME = 'nx-app';
+export const APP_HOST = 'app';
+export const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
+
+/** Names of the messages between the preload script and the main process. */
+export const CHANNELS = {
+  apiRequest: 'nx:api:request',
+  apiCancel: 'nx:api:cancel',
+  apiUpload: 'nx:api:upload',
+  apiDownload: 'nx:api:download',
+  eventsSubscribe: 'nx:events:subscribe',
+  eventsUnsubscribe: 'nx:events:unsubscribe',
+  eventsMessage: 'nx:events:message',
+  filesChoose: 'nx:files:choose',
+  filesChooseSave: 'nx:files:choose-save',
+  filesDropped: 'nx:files:dropped',
+  filesRelease: 'nx:files:release',
+  notificationsShow: 'nx:notifications:show',
+  appInfo: 'nx:app:info',
+  appOpenLink: 'nx:app:open-link',
+  appSetTheme: 'nx:app:set-theme',
+  appCommand: 'nx:app:command',
+  engineState: 'nx:engine:state',
+  engineStateChanged: 'nx:engine:state-changed',
+  engineRetry: 'nx:engine:retry',
+} as const;
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export type QueryValue = string | number | boolean | null | undefined;
+
+export interface ApiRequest {
+  /** A name you choose, so that `api.cancel` can stop this request. */
+  id?: string;
+  method?: HttpMethod;
+  /** Starts with `/api/v1/`. Put the query in `query`, not here. */
+  path: string;
+  query?: Record<string, QueryValue | readonly QueryValue[]>;
+  /** Only the names in `ALLOWED_REQUEST_HEADERS` are passed on. */
+  headers?: Record<string, string>;
+  /** A string or bytes are sent as they are. Use `json` for anything else. */
+  body?: string | Uint8Array;
+  json?: unknown;
+}
+
+export interface ApiResponse {
+  status: number;
+  ok: boolean;
+  headers: Record<string, string>;
+  body: Uint8Array;
+}
+
+/** The error format of the API (docs/architecture.md, "Conventions"). */
+export interface Problem {
+  type?: string;
+  title?: string;
+  status: number;
+  code: string;
+  detail: string;
+  next_step: string;
+}
+
+export const ALLOWED_REQUEST_HEADERS = [
+  'accept',
+  'content-type',
+  'idempotency-key',
+  'if-match',
+  'if-none-match',
+  'range',
+] as const;
+
+/**
+ * A file or folder that the user chose. The window never learns where it is: `id`
+ * is a random name for it that only the main process can turn into a path.
+ */
+export interface FileHandle {
+  id: string;
+  kind: 'file' | 'folder' | 'save';
+  /** The last part of the path, for showing on the screen. It comes from outside: treat it as text. */
+  name: string;
+  /** In bytes. Only for `kind: 'file'`. */
+  size?: number;
+}
+
+export interface FileFilter {
+  name: string;
+  /** Without the dot, for example `pdf`. */
+  extensions: string[];
+}
+
+export interface ChooseOptions {
+  kind: 'file' | 'folder';
+  multiple?: boolean;
+  title?: string;
+  filters?: FileFilter[];
+}
+
+export interface ChooseSaveOptions {
+  title?: string;
+  suggestedName?: string;
+  filters?: FileFilter[];
+}
+
+export interface UploadRequest {
+  path: string;
+  /** Files are streamed from disk, so their size does not matter. */
+  files: { field: string; handle: string }[];
+  fields?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+
+export interface DownloadRequest {
+  path: string;
+  query?: ApiRequest['query'];
+  /** The id of a handle with `kind: 'save'`. */
+  to: string;
+}
+
+export interface EventFilter {
+  /** Topics to listen to. `jobs` also matches `jobs.progress`. Leave it out for all topics. */
+  topics?: string[];
+  /** Replay everything after this event first. */
+  lastEventId?: string;
+}
+
+export interface EngineEvent {
+  id: string;
+  topic: string;
+  data: unknown;
+}
+
+export type EventStreamState = 'open' | 'reconnecting';
+
+export interface EventBatch {
+  subscription: string;
+  events?: EngineEvent[];
+  state?: EventStreamState;
+}
+
+export interface NotificationRequest {
+  title: string;
+  body: string;
+  /** The screen to open when the user clicks the notification, for example `/jobs/123`. */
+  route?: string;
+}
+
+export type OpenLinkResult =
+  | { opened: true }
+  | { opened: false; reason: 'not_allowed' | 'user_declined' | 'busy' | 'failed'; detail: string };
+
+export type Theme = 'system' | 'light' | 'dark';
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: 'win32' | 'darwin' | 'linux';
+  arch: string;
+  /** False for a development or test build. */
+  packaged: boolean;
+  theme: Theme;
+  capabilities: {
+    /** False on a Linux desktop without a notification service. Hide the option then. */
+    notifications: boolean;
+    /** False on a Linux desktop without a tray. Hide the option then. */
+    tray: boolean;
+  };
+}
+
+/** Something the user chose in a menu, a notification or the tray. */
+export type AppCommand = { command: 'navigate'; route: string };
+
+export type EngineStatus = 'starting' | 'ready' | 'restarting' | 'failed' | 'stopping' | 'stopped';
+
+export interface EngineState {
+  status: EngineStatus;
+  /** How often the app has tried since the engine last worked. */
+  attempt: number;
+  progress?: { step: string; done?: number; total?: number };
+  /** Set when `status` is `failed`. */
+  problem?: Problem & { steps?: string[] };
+}
+
+export type Unsubscribe = () => void;
+
+/** `request` of the shared bridge carries text only. `api` also carries files, bytes and cancelling. */
+export interface NxBridge extends Bridge {
+  api: {
+    /**
+     * Sends a request to the engine. It always resolves: when the engine cannot be
+     * reached, `status` is 503 and the body is a `Problem` with a next step.
+     */
+    request(request: ApiRequest): Promise<ApiResponse>;
+    /** Stops a request that was sent with this `id`. `bridgeFetch` does it for you. */
+    cancel(id: string): void;
+    upload(request: UploadRequest): Promise<ApiResponse>;
+    download(request: DownloadRequest): Promise<ApiResponse>;
+  };
+  events: {
+    /** Listens until the returned function is called. A lost connection is made again, without missing or repeating events. */
+    subscribe(
+      filter: EventFilter,
+      onEvent: (event: EngineEvent) => void,
+      onState?: (state: EventStreamState) => void,
+    ): Unsubscribe;
+  };
+  files: {
+    /** Resolves to an empty list when the user cancels. */
+    choose(options: ChooseOptions): Promise<FileHandle[]>;
+    /** Resolves to null when the user cancels. */
+    chooseSave(options: ChooseSaveOptions): Promise<FileHandle | null>;
+    /** Turns files that the user dropped on the window into handles. */
+    fromDrop(files: readonly File[]): Promise<FileHandle[]>;
+    release(ids: readonly string[]): Promise<void>;
+  };
+  notifications: {
+    /** Resolves to false when the computer cannot show notifications. */
+    show(request: NotificationRequest): Promise<boolean>;
+  };
+  app: {
+    info(): Promise<AppInfo>;
+    /** Asks the user, then opens the address in their own browser. */
+    openLink(url: string): Promise<OpenLinkResult>;
+    setTheme(theme: Theme): Promise<void>;
+    onCommand(listener: (command: AppCommand) => void): Unsubscribe;
+  };
+  engine: {
+    state(): Promise<EngineState>;
+    onState(listener: (state: EngineState) => void): Unsubscribe;
+    /** Tries again after `failed`. */
+    retry(): Promise<void>;
+  };
+}

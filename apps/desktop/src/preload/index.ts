@@ -1,8 +1,90 @@
-import { contextBridge, ipcRenderer } from 'electron';
-import { type Bridge, REQUEST_CHANNEL } from '../shared/bridge';
+/**
+ * Runs in the sandboxed window before any screen, and hands the screens `window.nx`.
+ *
+ * Keep it small. It passes messages on and checks nothing: the main process checks
+ * the sender and the content of each one. `ipcRenderer` itself never reaches a screen.
+ */
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
-const bridge: Bridge = {
+import {
+  CHANNELS,
+  type AppCommand,
+  type EngineEvent,
+  type EngineState,
+  type EventBatch,
+  type EventStreamState,
+  type NxBridge,
+} from './contract';
+import { REQUEST_CHANNEL } from '../shared/bridge';
+
+function listen<T>(channel: string, listener: (value: T) => void): () => void {
+  // The event object holds `sender`, so it must not reach the screen.
+  const wrapped = (_event: unknown, value: T): void => listener(value);
+  ipcRenderer.on(channel, wrapped);
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped);
+  };
+}
+
+interface Subscriber {
+  onEvent: (event: EngineEvent) => void;
+  onState: ((state: EventStreamState) => void) | undefined;
+}
+
+const subscribers = new Map<string, Subscriber>();
+let nextSubscription = 0;
+
+ipcRenderer.on(CHANNELS.eventsMessage, (_event, batch: EventBatch) => {
+  const subscriber = subscribers.get(batch.subscription);
+  if (!subscriber) return;
+  if (batch.state) subscriber.onState?.(batch.state);
+  for (const event of batch.events ?? []) subscriber.onEvent(event);
+});
+
+const bridge: NxBridge = {
   request: (request) => ipcRenderer.invoke(REQUEST_CHANNEL, request),
+  api: {
+    request: (request) => ipcRenderer.invoke(CHANNELS.apiRequest, request),
+    cancel: (id) => ipcRenderer.send(CHANNELS.apiCancel, id),
+    upload: (request) => ipcRenderer.invoke(CHANNELS.apiUpload, request),
+    download: (request) => ipcRenderer.invoke(CHANNELS.apiDownload, request),
+  },
+  events: {
+    subscribe: (filter, onEvent, onState) => {
+      nextSubscription += 1;
+      const id = String(nextSubscription);
+      subscribers.set(id, { onEvent, onState });
+      ipcRenderer.send(CHANNELS.eventsSubscribe, id, filter);
+      return () => {
+        if (subscribers.delete(id)) ipcRenderer.send(CHANNELS.eventsUnsubscribe, id);
+      };
+    },
+  },
+  files: {
+    choose: (options) => ipcRenderer.invoke(CHANNELS.filesChoose, options),
+    chooseSave: (options) => ipcRenderer.invoke(CHANNELS.filesChooseSave, options),
+    fromDrop: (files) =>
+      ipcRenderer.invoke(
+        CHANNELS.filesDropped,
+        // A `File` that a script made up has no path, so it gives an empty string.
+        files.map((file) => webUtils.getPathForFile(file)).filter((path) => path !== ''),
+      ),
+    release: (ids) => ipcRenderer.invoke(CHANNELS.filesRelease, ids),
+  },
+  notifications: {
+    show: (request) => ipcRenderer.invoke(CHANNELS.notificationsShow, request),
+  },
+  app: {
+    info: () => ipcRenderer.invoke(CHANNELS.appInfo),
+    openLink: (url) => ipcRenderer.invoke(CHANNELS.appOpenLink, url),
+    setTheme: (theme) => ipcRenderer.invoke(CHANNELS.appSetTheme, theme),
+    onCommand: (listener) => listen<AppCommand>(CHANNELS.appCommand, listener),
+  },
+  engine: {
+    state: () => ipcRenderer.invoke(CHANNELS.engineState),
+    onState: (listener) => listen<EngineState>(CHANNELS.engineStateChanged, listener),
+    retry: () => ipcRenderer.invoke(CHANNELS.engineRetry),
+  },
 };
 
 contextBridge.exposeInMainWorld('nx', bridge);

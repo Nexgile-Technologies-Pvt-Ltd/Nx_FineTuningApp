@@ -1,0 +1,261 @@
+/** Connects each message of the bridge to the part that does the work. */
+import { randomUUID } from 'node:crypto';
+
+import type { WebContents } from 'electron';
+
+import {
+  ALLOWED_REQUEST_HEADERS,
+  CHANNELS,
+  type ApiRequest,
+  type ApiResponse,
+  type AppInfo,
+  type ChooseOptions,
+  type ChooseSaveOptions,
+  type EventBatch,
+  type NotificationRequest,
+  type OpenLinkResult,
+  type Theme,
+} from '../preload/contract';
+import { type EngineResponse, REQUEST_CHANNEL } from '../shared/bridge';
+import { problemResponse, type EngineClient } from './engine/client';
+import { EventStream } from './engine/events';
+import type { EngineLink } from './engine/link';
+import type { FileHandles } from './file-handles';
+import type { Bridge } from './ipc';
+import { safeRoute } from './shell/pages';
+import {
+  boolean,
+  bytes,
+  list,
+  object,
+  oneOf,
+  optional,
+  record,
+  string,
+  type Check,
+} from './validate';
+
+const nothing: Check<undefined> = () => undefined;
+const anything: Check<unknown> = (value) => value;
+
+const queryValue: Check<string | number | boolean | null | undefined> = (value, where) => {
+  if (value === null || value === undefined || typeof value === 'boolean') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return string(20_000, { empty: true })(value, where);
+};
+const query = record<ReturnType<typeof queryValue> | ReturnType<typeof queryValue>[]>(
+  (value, where) =>
+    Array.isArray(value) ? list(queryValue, 1000)(value, where) : queryValue(value, where),
+  100,
+);
+const headers = record(string(4000, { empty: true }), ALLOWED_REQUEST_HEADERS.length * 2);
+const apiPath = string(4000);
+const id = string(100);
+
+const body: Check<string | Uint8Array> = (value, where) =>
+  typeof value === 'string' ? value : bytes(value, where);
+
+const textOrNull: Check<string | null> = (value, where) =>
+  value === null ? null : string(50_000_000, { empty: true })(value, where);
+
+const METHOD = oneOf('GET', 'POST', 'PUT', 'PATCH', 'DELETE');
+const apiRequest = object({
+  id: optional(id),
+  method: optional(METHOD),
+  path: apiPath,
+  query: optional(query),
+  headers: optional(headers),
+  body: optional(body),
+  json: anything,
+});
+
+const filters = optional(list(object({ name: string(100), extensions: list(string(20), 50) }), 20));
+
+export interface HandlerParts {
+  link: EngineLink;
+  client: EngineClient;
+  files: FileHandles;
+  chooseFiles(options: ChooseOptions): Promise<string[]>;
+  chooseSave(options: ChooseSaveOptions): Promise<string | null>;
+  notify(request: NotificationRequest): Promise<boolean>;
+  openLink(address: string): Promise<OpenLinkResult>;
+  info(): AppInfo;
+  setTheme(theme: Theme): void;
+}
+
+function fileGone(): ApiResponse {
+  return problemResponse({
+    status: 400,
+    code: 'unknown_file',
+    detail: 'The app no longer knows which file this is.',
+    next_step: 'Choose the file again.',
+  });
+}
+
+function readQuery(text: string): Record<string, string[]> {
+  const params = new URLSearchParams(text);
+  return Object.fromEntries([...params.keys()].map((name) => [name, params.getAll(name)]));
+}
+
+export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
+  const { client, files, link } = parts;
+
+  // Requests
+  const running = new Map<string, AbortController>();
+  bridge.handle(CHANNELS.apiRequest, apiRequest, async (request, from) => {
+    const key = `${from.id}:${request.id ?? randomUUID()}`;
+    const controller = new AbortController();
+    running.set(key, controller);
+    try {
+      return await client.request(request as ApiRequest, controller.signal);
+    } finally {
+      running.delete(key);
+    }
+  });
+  bridge.handle(
+    REQUEST_CHANNEL,
+    object({ method: METHOD, path: apiPath, body: textOrNull }),
+    async ({ method, path: target, body: text }): Promise<EngineResponse> => {
+      const at = target.indexOf('?');
+      const answer = await client.request({
+        method,
+        path: at === -1 ? target : target.slice(0, at),
+        query: at === -1 ? {} : readQuery(target.slice(at + 1)),
+        headers: { 'content-type': 'application/json' },
+        ...(text === null ? {} : { body: text }),
+      });
+      return {
+        status: answer.status,
+        contentType: answer.headers['content-type'] ?? '',
+        body: new TextDecoder().decode(answer.body),
+      };
+    },
+  );
+  bridge.on(CHANNELS.apiCancel, list(id, 1), ([request], from) => {
+    running.get(`${from.id}:${request ?? ''}`)?.abort();
+  });
+  bridge.handle(
+    CHANNELS.apiUpload,
+    object({
+      path: apiPath,
+      files: list(object({ field: string(200), handle: id }), 10_000),
+      fields: optional(record(string(1_000_000, { empty: true }), 200)),
+      headers: optional(headers),
+    }),
+    async (request) => {
+      const chosen: { field: string; file: string }[] = [];
+      for (const { field, handle } of request.files) {
+        const file = files.resolve(handle, 'file');
+        if (file === null) return fileGone();
+        chosen.push({ field, file });
+      }
+      return client.upload(request.path, chosen, request.fields ?? {}, request.headers);
+    },
+  );
+  bridge.handle(
+    CHANNELS.apiDownload,
+    object({ path: apiPath, query: optional(query), to: id }),
+    async (request) => {
+      const target = files.resolve(request.to, 'save');
+      return target === null ? fileGone() : client.download(request.path, request.query, target);
+    },
+  );
+
+  // Events
+  const streams = new Map<WebContents, Map<string, EventStream>>();
+  const closeAll = (from: WebContents): void => {
+    for (const stream of streams.get(from)?.values() ?? []) stream.close();
+    streams.delete(from);
+  };
+  const streamsOf = (from: WebContents): Map<string, EventStream> => {
+    const known = streams.get(from);
+    if (known) return known;
+    const created = new Map<string, EventStream>();
+    streams.set(from, created);
+    from.once('destroyed', () => closeAll(from));
+    from.once('render-process-gone', () => closeAll(from));
+    // A page that is left or loaded again cannot say goodbye.
+    from.on('did-start-navigation', (event) => {
+      if (event.isMainFrame && !event.isSameDocument) closeAll(from);
+    });
+    return created;
+  };
+  const subscription: Check<{
+    name: string;
+    filter: { topics?: string[]; lastEventId?: string };
+  }> = (value, where) => {
+    const [name, filter] = value as unknown[];
+    const checked = object({
+      topics: optional(list(string(200), 100)),
+      lastEventId: optional(string(200)),
+    })(filter ?? {}, where);
+    return {
+      name: id(name, where),
+      filter: {
+        ...(checked.topics ? { topics: checked.topics } : {}),
+        ...(checked.lastEventId ? { lastEventId: checked.lastEventId } : {}),
+      },
+    };
+  };
+  bridge.on(CHANNELS.eventsSubscribe, subscription, ({ name, filter }, from) => {
+    const mine = streamsOf(from);
+    mine.get(name)?.close();
+    const send = (batch: Omit<EventBatch, 'subscription'>): void => {
+      if (!from.isDestroyed()) from.send(CHANNELS.eventsMessage, { subscription: name, ...batch });
+    };
+    mine.set(
+      name,
+      new EventStream(link, filter, {
+        onEvents: (events) => send({ events }),
+        onState: (state) => send({ state }),
+      }),
+    );
+  });
+  bridge.on(CHANNELS.eventsUnsubscribe, list(id, 1), ([name], from) => {
+    const mine = streams.get(from);
+    mine?.get(name ?? '')?.close();
+    mine?.delete(name ?? '');
+  });
+
+  // Files
+  bridge.handle(
+    CHANNELS.filesChoose,
+    object({
+      kind: oneOf('file', 'folder'),
+      multiple: optional(boolean),
+      title: optional(string(200)),
+      filters,
+    }),
+    async (options) => files.addAll(await parts.chooseFiles(options as ChooseOptions)),
+  );
+  bridge.handle(
+    CHANNELS.filesChooseSave,
+    object({ title: optional(string(200)), suggestedName: optional(string(200)), filters }),
+    async (options) => {
+      const file = await parts.chooseSave(options as ChooseSaveOptions);
+      return file === null ? null : files.add(file, 'save');
+    },
+  );
+  bridge.handle(CHANNELS.filesDropped, list(string(40_000), 10_000), (dropped) =>
+    files.addAll(dropped),
+  );
+  bridge.handle(CHANNELS.filesRelease, list(id, 100_000), (ids) => files.release(ids));
+
+  // The rest
+  bridge.handle(
+    CHANNELS.notificationsShow,
+    object({
+      title: string(200),
+      body: string(2000, { empty: true }),
+      route: optional((value, where) => safeRoute(string(2000)(value, where))),
+    }),
+    (request) => parts.notify(request as NotificationRequest),
+  );
+  bridge.handle(CHANNELS.appInfo, nothing, () => parts.info());
+  bridge.handle(CHANNELS.appOpenLink, string(10_000), (address) => parts.openLink(address));
+  bridge.handle(CHANNELS.appSetTheme, oneOf('system', 'light', 'dark'), (theme) =>
+    parts.setTheme(theme),
+  );
+  bridge.handle(CHANNELS.engineState, nothing, () => link.state());
+  bridge.handle(CHANNELS.engineRetry, nothing, () => link.retry());
+}

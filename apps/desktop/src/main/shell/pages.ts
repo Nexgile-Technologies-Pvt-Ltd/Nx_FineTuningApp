@@ -1,0 +1,171 @@
+/**
+ * The few pages that have to work without the engine and without the React screens:
+ * the start screen, "Something is wrong", and the page after a screen crashed often.
+ *
+ * They are plain files in code, so that there is nothing to copy when the app is built.
+ */
+import { APP_NAME } from '../folders';
+
+export const SHELL_PATH = '/_shell/';
+export const START_PAGE = `${SHELL_PATH}start.html`;
+export const CRASHED_PAGE = `${SHELL_PATH}crashed.html`;
+
+const page = (title: string, body: string, script?: string): string => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+<link rel="stylesheet" href="${SHELL_PATH}shell.css">
+${script ? `<script src="${script}" defer></script>\n` : ''}</head>
+<body>
+<main>
+${body}
+</main>
+</body>
+</html>
+`;
+
+const css = `
+:root {
+  color-scheme: light dark;
+  --back: #fbfaf8;
+  --text: #23211e;
+  --quiet: #5f5a52;
+  --line: #d8d3ca;
+  --accent: #1f5f8b;
+  --on-accent: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #1c1b19;
+    --text: #edeae4;
+    --quiet: #b3ada2;
+    --line: #45413a;
+    --accent: #8cc4ea;
+    --on-accent: #10222f;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: var(--back);
+  color: var(--text);
+  font: 16px/1.5 system-ui, "Segoe UI", sans-serif;
+}
+main { width: min(34rem, 100vw - 4rem); padding: 2rem 0; }
+h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 .75rem; }
+p, ol { margin: 0 0 1rem; }
+ol { padding-left: 1.5rem; }
+li { margin-bottom: .25rem; }
+.quiet { color: var(--quiet); }
+.fixed { font-variant-numeric: tabular-nums; }
+progress { width: 100%; height: .5rem; accent-color: var(--accent); margin-bottom: .75rem; }
+button, a.button {
+  display: inline-block;
+  font: inherit;
+  padding: .5rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: .375rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  text-decoration: none;
+  cursor: pointer;
+}
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+code { overflow-wrap: anywhere; }
+`;
+
+const startBody = `<section id="starting">
+<h1>Starting ${APP_NAME}</h1>
+<progress id="bar" aria-label="Start progress"></progress>
+<p id="step" class="quiet" role="status">Starting the engine</p>
+<p id="slow" class="quiet" hidden>This takes longer than usual. The first start after an install or an update is slower, because the computer checks each new file.</p>
+</section>
+<section id="failed" hidden>
+<h1>Something is wrong</h1>
+<p id="detail" role="alert"></p>
+<p id="next"></p>
+<ol id="steps" hidden></ol>
+<p><button id="retry" type="button">Try again</button></p>
+<p class="quiet">Your workspaces are not affected. Code: <code id="code"></code></p>
+</section>`;
+
+/** Runs in the window. Everything it shows goes in as text, never as HTML. */
+const startScript = `'use strict'
+const byId = (id) => document.getElementById(id)
+const target = new URLSearchParams(location.search).get('then') || '/'
+
+function show(state) {
+  if (state.status === 'ready') {
+    location.replace(target)
+    return
+  }
+  const failed = state.status === 'failed'
+  byId('starting').hidden = failed
+  byId('failed').hidden = !failed
+  if (failed) {
+    const problem = state.problem || {}
+    byId('detail').textContent = problem.detail || 'The engine did not start.'
+    byId('next').textContent = problem.next_step || ''
+    byId('code').textContent = problem.code || 'unknown'
+    const steps = problem.steps || []
+    byId('steps').hidden = steps.length === 0
+    byId('steps').replaceChildren(...steps.map((text) => {
+      const item = document.createElement('li')
+      item.textContent = text
+      return item
+    }))
+    document.title = 'Something is wrong'
+    byId('retry').focus()
+    return
+  }
+  document.title = 'Starting'
+  const progress = state.progress
+  const bar = byId('bar')
+  if (progress && progress.total) {
+    bar.max = progress.total
+    bar.value = progress.done || 0
+  } else {
+    bar.removeAttribute('value')
+  }
+  const again = state.status === 'restarting' ? 'Starting the engine again' : 'Starting the engine'
+  byId('step').textContent = progress ? progress.step : again
+}
+
+setTimeout(() => { byId('slow').hidden = false }, 10000)
+byId('retry').addEventListener('click', () => window.nx.engine.retry())
+window.nx.engine.onState(show)
+window.nx.engine.state().then(show)
+`;
+
+const crashedBody = `<h1>This screen keeps closing</h1>
+<p>It stopped several times in a row, so the app no longer opens it by itself. Your work and your running jobs are not affected.</p>
+<p><a class="button" href="/">Go to the home screen</a></p>`;
+
+export interface ShellFile {
+  type: string;
+  content: string;
+}
+
+const html = 'text/html; charset=utf-8';
+
+export const shellFiles: Readonly<Record<string, ShellFile>> = {
+  [START_PAGE]: { type: html, content: page('Starting', startBody, `${SHELL_PATH}start.js`) },
+  [CRASHED_PAGE]: { type: html, content: page('Screen closed', crashedBody) },
+  [`${SHELL_PATH}start.js`]: { type: 'text/javascript; charset=utf-8', content: startScript },
+  [`${SHELL_PATH}shell.css`]: { type: 'text/css; charset=utf-8', content: css },
+};
+
+/** Only a path inside the app may follow the start screen. */
+export function safeRoute(route: string): string {
+  return /^\/(?!\/|_shell\/)[^\\\p{Cc}]*$/u.test(route) ? route : '/';
+}
+
+export function startPageFor(route: string): string {
+  return `${START_PAGE}?then=${encodeURIComponent(safeRoute(route))}`;
+}
