@@ -1,0 +1,385 @@
+"""One worker process, from the run folder to the exit code. The same for TRL and for MLX.
+
+The parts that need a training library are in a `Backend`.
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from nx_engine.contracts.training import (
+    AdapterResult,
+    ComputeFormat,
+    ControlCommand,
+    DeviceInfo,
+    EndEvent,
+    EndState,
+    Environment,
+    EventReader,
+    EventWriter,
+    ExitCode,
+    PhaseEvent,
+    PhaseName,
+    RunFolder,
+    RunInputs,
+    RunRecord,
+    RunSpec,
+    StartEvent,
+    StepEvent,
+    TrainingError,
+    WarningEvent,
+    compare_environments,
+    load_run_file,
+    read_control,
+    read_record,
+    write_atomic,
+)
+from nx_trainer.checkpoints import Found, newest_good, remove_unusable, stage_folder
+from nx_trainer.environment import compute_estimate, environment
+from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full
+
+STAGE_DONE = "nx_adapter.json"
+"""In the folder of an adapter. Written last, so its presence means that the stage is done."""
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    """The end of a run that worked."""
+
+    code: str
+    message: str
+    stage: int
+    step: int
+    best_step: int | None
+    adapter: AdapterResult
+
+
+class Backend(Protocol):
+    name: str
+    """Name and version, such as `nx_trainer 0.1.0`."""
+
+    def devices(self) -> tuple[DeviceInfo, ...]: ...
+
+    def choose_format(self, spec: RunSpec) -> tuple[ComputeFormat, str | None]:
+        """The number format to use, and a sentence when it is not the one that was asked for."""
+        ...
+
+    def train(self, session: Session) -> Result: ...
+
+
+class Session:
+    """What a backend needs to know, and how it talks."""
+
+    def __init__(
+        self,
+        spec: RunSpec,
+        inputs: RunInputs,
+        folder: RunFolder,
+        model_dir: Path,
+        writer: EventWriter,
+        compute: ComputeFormat,
+        environment: Environment,
+        tokens: int,
+    ) -> None:
+        self.spec = spec
+        self.inputs = inputs
+        self.folder = folder
+        self.model_dir = model_dir
+        self.compute = compute
+        self.environment = environment
+        self.tokens = tokens
+        """Tokens that were trained on, in the whole run."""
+        self.forward_tokens = 0
+        self.parameters = 0
+        """Of the base model. The backend sets it after loading."""
+        self.stage = 0
+        self.step = 0
+        self.best_step: int | None = None
+        self._writer = writer
+        self._cancelled = False
+
+    def event(self, event_class: type, **values: Any) -> None:
+        self._writer.write(event_class, **values)
+
+    def phase(self, phase: PhaseName, stage: int | None = None) -> None:
+        self.event(PhaseEvent, phase=phase, stage=stage)
+
+    def warn(
+        self,
+        code: str,
+        message: str,
+        next_step: str | None = None,
+        *,
+        stage: int | None = None,
+        step: int | None = None,
+    ) -> None:
+        self.event(
+            WarningEvent, code=code, message=message, next_step=next_step, stage=stage, step=step
+        )
+
+    @property
+    def command(self) -> ControlCommand | None:
+        return read_control(self.folder)
+
+    def stop_if_told(self) -> None:
+        """For the time before the first step, when there is nothing to save yet."""
+        command = self.command
+        if command is ControlCommand.CANCEL:
+            raise RunCancelled
+        if command is ControlCommand.PAUSE:
+            raise RunPaused("pause", "The run was paused before its first step.")
+
+    def stage_checkpoints(self, stage: int) -> Path:
+        return stage_folder(self.folder.checkpoints, stage)
+
+    def adapter_folder(self, stage: int) -> Path:
+        return self.folder.adapter / f"stage-{stage}"
+
+    def is_done(self, stage: int) -> bool:
+        return (self.adapter_folder(stage) / STAGE_DONE).is_file()
+
+    def relative(self, path: Path) -> str:
+        return path.relative_to(self.folder.path).as_posix()
+
+    def find_checkpoint(self, stage: int) -> Found:
+        """Where to resume. Says so when a newer checkpoint cannot be used."""
+        checkpoints = self.stage_checkpoints(stage)
+        remove_unusable(checkpoints)
+        found = newest_good(checkpoints)
+        for path in found.damaged:
+            instead = (
+                f"The run goes on from {found.path.name}."
+                if found.path
+                else "There is no older one, so this stage starts again."
+            )
+            self.warn(
+                "checkpoint_damaged",
+                f"{path.name} is damaged and cannot be used. {instead}",
+                stage=stage,
+            )
+        return found
+
+
+class RunCancelled(Exception):
+    pass
+
+
+def run_worker(
+    run_dir: Path,
+    model_dir: Path,
+    make_backend: Callable[[], Backend],
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    """Runs until the end, and always leaves an `end` event and a record, unless the process
+    is killed."""
+    folder = RunFolder(run_dir)
+    before = EventReader(folder.events).read()
+    writer = EventWriter(
+        folder.events, clock=clock, elapsed_before=before[-1].elapsed_s if before else 0.0
+    )
+    session: Session | None = None
+    environment_then: Environment | None = None
+    started_at = before[0].at if before else datetime.now(UTC)
+    state, code, message, next_step = EndState.FAILED, "unexpected", "", None
+    result: Result | None = None
+    try:
+        spec, inputs = _read_folder(folder)
+        writer.mark_sample(inputs.sample)
+        old_record = read_record(folder)
+        backend = make_backend()
+        devices = backend.devices()
+        compute, changed = backend.choose_format(spec)
+        now = environment(inputs.code_version, inputs.container_digest, devices)
+        tokens = max((e.tokens for e in before if isinstance(e, StepEvent)), default=0)
+        session = Session(spec, inputs, folder, model_dir, writer, compute, now, tokens)
+        resume_stage, found = _resume_point(session)
+        environment_then = (
+            found.state.environment
+            if found.state
+            else old_record.environment
+            if old_record
+            else None
+        )
+        session.event(
+            StartEvent,
+            run_id=inputs.run_id,
+            worker=backend.name,
+            devices=devices,
+            weights_bits=spec.precision.weights_bits,
+            compute=compute,
+            resumed_from_step=found.state.step if found.state else None,
+        )
+        session.phase(PhaseName.CHECKING)
+        if changed:
+            session.warn("other_number_format", changed)
+        if environment_then:
+            _warn_about_changes(session, environment_then, now)
+        session.stage = resume_stage
+        result = backend.train(session)
+        state, code, message = EndState.SUCCEEDED, result.code, result.message
+    except RunCancelled:
+        state, code, message = EndState.CANCELLED, "cancel", "The run was cancelled."
+    except RunPaused as pause:
+        state, code, message, next_step = (
+            EndState.PAUSED,
+            pause.code,
+            pause.message,
+            pause.next_step,
+        )
+    except WorkerFailure as failure:
+        code, message, next_step = failure.code, failure.message, failure.next_step
+    except TrainingError as error:
+        code, message, next_step = error.code, error.detail, error.next_step
+    except Exception as error:
+        traceback.print_exc()
+        if is_disk_full(error):
+            code, message = "disk_full", "The disk is full."
+            next_step = "Free some space, then resume the run from its last checkpoint."
+        else:
+            first_line = str(error).strip().splitlines()[0][:200] if str(error).strip() else ""
+            message = f"The training software stopped with {type(error).__name__}: {first_line}"
+            next_step = (
+                "Look at the log of the run. If it happens again, send a diagnostics file to "
+                "support."
+            )
+    stage = session.stage if session else None
+    step = session.step if session else None
+    best = result.best_step if result else session.best_step if session else None
+    if session is not None:
+        record = _record(
+            session, writer, started_at, state, code, message, result, environment_then
+        )
+        _write_record(folder, record, result)
+    writer.write(
+        EndEvent,
+        state=state,
+        code=code,
+        message=message,
+        next_step=next_step,
+        stage=stage,
+        step=step,
+        best_step=best,
+        adapter=result.adapter.path if result else _finished_adapter(session),
+    )
+    writer.close()
+    return {
+        EndState.SUCCEEDED: ExitCode.SUCCEEDED,
+        EndState.PAUSED: ExitCode.PAUSED,
+        EndState.CANCELLED: ExitCode.CANCELLED,
+        EndState.FAILED: ExitCode.FAILED,
+    }[state]
+
+
+def _read_folder(folder: RunFolder) -> tuple[RunSpec, RunInputs]:
+    try:
+        spec = load_run_file(folder.run_file)
+        inputs = RunInputs.model_validate_json(folder.inputs.read_bytes())
+    except (OSError, ValueError) as error:
+        raise WorkerFailure(
+            "run_folder_incomplete",
+            f"The run folder is not complete: {type(error).__name__}.",
+            "Start the run again, so that its folder is prepared again.",
+        ) from None
+    if inputs.run_file_digest != spec.digest or len(inputs.stages) != len(spec.stages):
+        raise WorkerFailure(
+            "run_file_changed",
+            "The run file was changed after the run was prepared.",
+            "Start a new run with the changed settings, or fork this one.",
+        )
+    return spec, inputs
+
+
+def _resume_point(session: Session) -> tuple[int, Found]:
+    """The stage to work on, and its checkpoint if there is one."""
+    for stage in range(len(session.spec.stages)):
+        if not session.is_done(stage):
+            return stage, newest_good(session.stage_checkpoints(stage))
+    return len(session.spec.stages) - 1, Found()
+
+
+def _warn_about_changes(session: Session, then: Environment, now: Environment) -> None:
+    changes = compare_environments(then, now)
+    if changes:
+        listed = "; ".join(f"{c.name}: {c.then}, now {c.now}" for c in changes[:5])
+        more = f"; and {len(changes) - 5} more" if len(changes) > 5 else ""
+        session.warn(
+            "environment_changed",
+            f"Something changed since the last part of this run, so the numbers can differ a "
+            f"little. {listed}{more}.",
+        )
+
+
+def _finished_adapter(session: Session | None) -> str | None:
+    """When a later stage fails, the adapter of the stage before it can still be used."""
+    if session is None:
+        return None
+    for stage in range(session.stage, -1, -1):
+        if session.is_done(stage):
+            return session.relative(session.adapter_folder(stage))
+    return None
+
+
+def _record(
+    session: Session,
+    writer: EventWriter,
+    started_at: datetime,
+    state: EndState,
+    code: str,
+    message: str,
+    result: Result | None,
+    environment_then: Environment | None,
+) -> RunRecord:
+    spec, inputs = session.spec, session.inputs
+    seconds = writer.elapsed_s
+    gpus = sum(device.kind != "cpu" for device in session.environment.devices)
+    old = read_record(session.folder)
+    changes = old.environment_changes if old else ()
+    if environment_then:
+        changes = (*changes, *compare_environments(environment_then, session.environment))
+    return RunRecord(
+        run_id=inputs.run_id,
+        run_file_digest=inputs.run_file_digest,
+        parent=inputs.parent,
+        seed=spec.seed,
+        base_model=spec.base_model,
+        datasets=tuple(stage.dataset for stage in spec.stages),
+        weights_bits=spec.precision.weights_bits,
+        compute=session.compute,
+        environment=session.environment,
+        environment_changes=changes,
+        started_at=started_at,
+        ended_at=datetime.now(UTC),
+        working_seconds=round(seconds, 3),
+        gpu_hours=round(seconds * gpus / 3600, 6),
+        tokens=session.tokens,
+        compute_estimate=compute_estimate(
+            session.parameters, session.tokens, session.forward_tokens
+        ),
+        state=state,
+        code=code,
+        message=message,
+        steps=session.step,
+        best_step=result.best_step if result else session.best_step,
+        adapter=result.adapter if result else None,
+        sample=inputs.sample,
+    )
+
+
+def _write_record(folder: RunFolder, record: RunRecord, result: Result | None) -> None:
+    text = record.model_dump_json(by_alias=True, indent=2) + "\n"
+    try:
+        write_atomic(folder.record, text)
+        if result is not None:
+            # A copy beside the weights, so that the adapter says where it comes from
+            # wherever it goes.
+            write_atomic(folder.resolve(result.adapter.path) / "run_record.json", text)
+    except OSError as error:
+        print(f"The record could not be written: {error}", file=sys.stderr)

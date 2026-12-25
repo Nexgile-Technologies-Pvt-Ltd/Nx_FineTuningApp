@@ -1008,6 +1008,10 @@ class EventWriter:
         self._seq = max((event.seq for event in EventReader(path).read()), default=0)
         self._started = clock()
 
+    def mark_sample(self, sample: bool) -> None:
+        """Label the events from now on, when the rows turn out to be made up."""
+        self._sample = sample
+
     @property
     def elapsed_s(self) -> float:
         return self._elapsed_before + self._clock() - self._started
