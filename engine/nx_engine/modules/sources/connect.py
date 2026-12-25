@@ -368,7 +368,7 @@ def _open_smb(settings: SmbSettings, access: Access) -> Connector:
             share=settings.share,
             user=settings.user,
             password=partial(read_secret, access.security, password, "password"),
-            must_encrypt=settings.at is ShareAt.INTERNET,
+            must_encrypt=settings.at is ShareAt.INTERNET or access.is_server,
         )
 
     return SmbConnector(

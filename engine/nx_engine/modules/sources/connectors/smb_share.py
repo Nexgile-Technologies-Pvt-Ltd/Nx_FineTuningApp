@@ -242,9 +242,14 @@ def connect(
         connection = _reach(access, noted, port, stack)
         if must_encrypt and not connection.supports_encryption:
             raise ConnectionProblemError(
-                "The file server cannot encrypt the connection, and it is on the internet.",
-                "Ask your administrator to turn on SMB 3 with encryption, or to let you connect "
-                "through the network of your company.",
+                "The file server cannot encrypt the connection. A team server only connects with "
+                "encryption."
+                if access.is_server
+                else "The file server cannot encrypt the connection, and it is on the internet.",
+                "Ask your administrator to turn on SMB 3 with encryption."
+                if access.is_server
+                else "Ask your administrator to turn on SMB 3 with encryption, or to let you "
+                "connect through the network of your company.",
                 code="not_encrypted",
             )
         session = Session(

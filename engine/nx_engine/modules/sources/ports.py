@@ -17,8 +17,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Gates
-from nx_engine.contracts.security import Security
-from nx_engine.modules.sources.directory import Directory
+from nx_engine.contracts.security import Directory, Security
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
 """As in ``core.db``: ``session()`` commits at the end of the block or rolls back on an
@@ -99,6 +98,8 @@ class Ports:
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     directory: Callable[[], Directory | None] = lambda: None
     """The people and groups of the company. ``None`` when nobody can be asked."""
+    is_server: bool = False
+    """Whether this is a team server, and not the desktop app."""
 
 
 ARTIFACT_DOCUMENT = "documents"

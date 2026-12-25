@@ -12,7 +12,7 @@ from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import GateOpenError, Gates
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Sources, SourcesError
-from nx_engine.core import artifacts, db, events, jobs, registry
+from nx_engine.core import artifacts, db, events, host, jobs, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.parsers import Parser
@@ -94,6 +94,8 @@ def connect() -> SourcesService:
         gates=lambda: registry.get(Gates),
         projects=lambda: registry.get(Projects),
         now=utc_now,
+        directory=lambda: registry.get(Security).identity.login_directory(),
+        is_server=host.current().is_server,
     )
     service = SourcesService(ports)
     reader = DoclingParser(

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from nx_engine.contracts.security import EgressPurpose
 from nx_engine.contracts.sources import DocumentState
+from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.sources.connect import (
     PASSWORD,
     SettingsError,
@@ -30,6 +33,7 @@ from nx_engine.modules.sources.connectors.smb import (
     Status,
 )
 from nx_engine.modules.sources.models import SourceRow
+from nx_engine.modules.sources.service import SourcesService
 from nx_engine.modules.sources.sync import SyncState
 from nx_engine.modules.sources.tests import standin_smb
 from nx_engine.modules.sources.tests.company import Company, note_waits
@@ -402,6 +406,36 @@ def test_a_share_on_the_internet_has_to_be_encrypted(office: Office) -> None:
     away = office.connect(address=r"\\company.file.core.windows.net\claims", at="internet")
     office.world.service.check_source(away.id)
     assert office.server.encrypted == [False, True]
+
+
+def test_a_team_server_encrypts_inside_the_company_too(office: Office) -> None:
+    ports = replace(office.world.ports, is_server=True)
+    SourcesService(ports).check_source(office.connect().id)
+    assert office.server.encrypted == [True]
+
+
+@pytest.mark.parametrize("is_server", [True, False])
+def test_a_server_that_cannot_encrypt_is_refused_before_the_sign_in(
+    is_server: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = SimpleNamespace(supports_encryption=False)
+    monkeypatch.setattr(smb_share, "_reach", lambda *_: old)
+    monkeypatch.setattr(smb_share, "Session", None)
+    security = FakeSecurity()
+    security.egress.allow("files.example", 445, EgressPurpose.SOURCE_SYNC, internal=True)
+    access = Access("one", security, is_server=is_server)
+    with pytest.raises(ConnectionProblemError, match="cannot encrypt") as found:
+        smb_share.connect(
+            access,
+            host="files.example",
+            port=445,
+            share="claims",
+            user="reader",
+            password=lambda: "made-up",
+            must_encrypt=True,
+        )
+    assert ("team server" in found.value.detail) is is_server
+    assert ("internet" in found.value.detail) is not is_server
 
 
 # Places

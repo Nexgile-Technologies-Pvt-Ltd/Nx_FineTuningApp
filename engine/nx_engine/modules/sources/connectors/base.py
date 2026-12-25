@@ -113,6 +113,8 @@ class Access:
     found: Callable[[int], None] = lambda _: None
     """Hears how many files are listed so far, while the list is not complete yet."""
     sleep: Callable[[float], None] = time.sleep
+    is_server: bool = False
+    """On a team server, no connection may go without encryption, also inside the company (NFR-11)."""
 
     def stop_if_asked(self) -> None:
         if self.should_stop():
