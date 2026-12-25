@@ -14,7 +14,6 @@ import {
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
-import { pathLabel, priceLabel } from '../../pricing/text';
 
 export function ChoosePrice(props: {
   model: string;
@@ -99,7 +98,7 @@ export function ChoosePrice(props: {
               onChange={setChosen}
               options={models.map((price) => ({
                 value: price.id,
-                label: `${price.item}, ${pathLabel(price)}: ${priceLabel(price)}`,
+                label: `${price.item}, ${price.provider}: ${price.summary}`,
               }))}
             />
             {problem && <ErrorState problem={problem} compact />}
