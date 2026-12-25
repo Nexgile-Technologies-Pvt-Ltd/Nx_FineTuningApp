@@ -1,0 +1,41 @@
+/** The calls to `/api/v1/sources` that more than one screen makes. */
+import { type Schemas, unwrap } from '@nexgile/api-client';
+import type { Page } from '@nexgile/ui';
+import { engine } from '../../app/engine';
+
+/** The engine writes `next_cursor`, and the tables read `nextCursor`. */
+export async function asPage<Row>(
+  answer: Promise<{ items: Row[]; next_cursor?: string | null }>,
+): Promise<Page<Row>> {
+  const { items, next_cursor } = await answer;
+  return { items, nextCursor: next_cursor ?? null };
+}
+
+export function loadSources(projectId: string, signal: AbortSignal) {
+  return unwrap(
+    engine.GET('/api/v1/sources/connections', {
+      params: { query: { project_id: projectId, limit: 200 } },
+      signal,
+    }),
+  );
+}
+
+export function startSync(sourceId: string) {
+  return unwrap(
+    engine.POST('/api/v1/sources/connections/{source_id}/syncs', {
+      params: { path: { source_id: sourceId } },
+    }),
+  );
+}
+
+export function changeSource(
+  sourceId: string,
+  change: Omit<Schemas['SourceChange'], 'session_only'>,
+) {
+  return unwrap(
+    engine.PATCH('/api/v1/sources/connections/{source_id}', {
+      params: { path: { source_id: sourceId } },
+      body: { session_only: false, ...change },
+    }),
+  );
+}

@@ -1,0 +1,344 @@
+import { type Schemas, unwrap } from '@nexgile/api-client';
+import {
+  Button,
+  Card,
+  type Column,
+  ConfirmDialog,
+  DataTable,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  formatDateTime,
+  formatNumber,
+  KeyValueList,
+  Load,
+  Notice,
+  PageHeader,
+  plural,
+  type Problem,
+  SelectField,
+  SidePanel,
+  toProblem,
+  Toolbar,
+  useCursorRows,
+  useRequest,
+} from '@nexgile/ui';
+import { useCallback, useState } from 'react';
+import { Link, useNavigate } from 'react-router';
+import { engine } from '../../app/engine';
+import type { ScreenProps } from '../../app/feature';
+import { asPage, changeSource, startSync } from './requests';
+import { FolderForm } from './SourceForm';
+import { useSyncWatch } from './useSyncWatch';
+import {
+  DOCUMENT_STATES,
+  EntryKindLabel,
+  REPORT_KINDS,
+  SyncStateLabel,
+  summary,
+  triggerWords,
+} from './words';
+
+type Source = Schemas['SourceInfo'];
+type SyncReport = Schemas['SyncReport'];
+type SyncEntry = Schemas['SyncEntry'];
+
+export function SourceScreen({ params }: ScreenProps) {
+  const sourceId = params['sourceId'] ?? '';
+  const state = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/sources/connections/{source_id}', {
+          params: { path: { source_id: sourceId } },
+          signal,
+        }),
+      ),
+    [sourceId],
+  );
+  const reloadNow = state.status === 'loading' ? undefined : state.reload;
+  const reload = useCallback(() => reloadNow?.(), [reloadNow]);
+  return (
+    <Load state={state} loadingLabel="Loading the source">
+      {(source) => <SourceDetails source={source} reload={reload} />}
+    </Load>
+  );
+}
+
+function SourceDetails({ source, reload }: { source: Source; reload: () => void }) {
+  const navigate = useNavigate();
+  const [changing, setChanging] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [open, setOpen] = useState<SyncReport | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const watch = useSyncWatch([source], reload);
+  const running = watch.isRunning(source);
+  const canSync = source.kind !== 'uploads';
+  const project = `project=${encodeURIComponent(source.project_id)}`;
+
+  async function sync(change?: () => Promise<unknown>) {
+    setProblem(null);
+    try {
+      await change?.();
+      await startSync(source.id);
+      watch.expect(source.id);
+    } catch (error) {
+      setProblem(toProblem(error));
+    }
+  }
+
+  return (
+    <div className="nx-stack">
+      <PageHeader
+        title={source.name}
+        trail={<Link to={`/sources?${project}`}>Sources</Link>}
+        actions={
+          canSync && (
+            <>
+              <Button icon="trash" onClick={() => setRemoving(true)}>
+                Disconnect
+              </Button>
+              <Button icon="edit" onClick={() => setChanging(true)}>
+                Change
+              </Button>
+              <Button variant="primary" icon="refresh" busy={running} onClick={() => void sync()}>
+                Sync now
+              </Button>
+            </>
+          )
+        }
+      />
+      {problem && <ErrorState problem={problem} compact />}
+      <OnlineOnly
+        source={source}
+        onDownload={() =>
+          sync(() =>
+            changeSource(source.id, {
+              settings: { ...source.settings, download_online_files: true },
+            }),
+          )
+        }
+      />
+      <Card
+        title="Documents"
+        actions={
+          <Link to={`/sources/documents?${project}&source=${source.id}`}>Show the documents</Link>
+        }
+      >
+        <KeyValueList
+          items={[
+            { label: 'Kind', value: source.kind_label },
+            ...('folder' in source.settings
+              ? [{ label: 'Folder', value: String(source.settings['folder']) }]
+              : []),
+            ...Object.entries(DOCUMENT_STATES).flatMap(([name, { words }]) => {
+              const count = source.documents_by_state[name] ?? 0;
+              return count > 0 || name === 'ready'
+                ? [{ label: words, value: formatNumber(count) }]
+                : [];
+            }),
+          ]}
+        />
+      </Card>
+      <Reports source={source} running={running} onOpen={setOpen} />
+      <SidePanel
+        open={open !== null}
+        size="large"
+        title={open ? `Sync of ${formatDateTime(open.started_at)}` : ''}
+        onClose={() => setOpen(null)}
+      >
+        {open && <Report sync={open} />}
+      </SidePanel>
+      <Dialog open={changing} title={`Change “${source.name}”`} onClose={() => setChanging(false)}>
+        <FolderForm
+          projectId={source.project_id}
+          source={source}
+          onCancel={() => setChanging(false)}
+          onSaved={() => {
+            setChanging(false);
+            reload();
+          }}
+        />
+      </Dialog>
+      <ConfirmDialog
+        open={removing}
+        title={`Disconnect “${source.name}”?`}
+        confirmLabel="Disconnect"
+        danger
+        onClose={() => setRemoving(false)}
+        onConfirm={async () => {
+          await unwrap(
+            engine.DELETE('/api/v1/sources/connections/{source_id}', {
+              params: { path: { source_id: source.id } },
+            }),
+          );
+          void navigate(`/sources?${project}`);
+        }}
+      >
+        <p>
+          The app stops looking for new files there. The files at the source stay as they are.
+          Documents that the app has already stored stay as well, because datasets point to them.
+        </p>
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+/** The app never downloads files from OneDrive or iCloud without asking. */
+function OnlineOnly(props: { source: Source; onDownload: () => void }) {
+  const { source } = props;
+  const skipped = source.last_sync?.counts['skipped_by_reason'] as
+    | Record<string, number>
+    | undefined;
+  const count = skipped?.['online_only'] ?? 0;
+  if (count === 0 || source.settings['download_online_files'] === true) return null;
+  return (
+    <Notice
+      tone="warn"
+      title={`${plural(count, 'file is', 'files are')} only in OneDrive or iCloud, not on this computer.`}
+      action={<Button onClick={props.onDownload}>Download and read them</Button>}
+    >
+      The app left them out. To read them, it has to download them. That uses disk space and your
+      connection.
+    </Notice>
+  );
+}
+
+function Reports(props: {
+  source: Source;
+  running: boolean;
+  onOpen: (report: SyncReport) => void;
+}) {
+  const { source, running, onOpen } = props;
+  const rows = useCursorRows<SyncReport>(
+    ({ cursor, limit, signal }) =>
+      asPage(
+        unwrap(
+          engine.GET('/api/v1/sources/connections/{source_id}/syncs', {
+            params: {
+              path: { source_id: source.id },
+              query: { limit, ...(cursor ? { cursor } : {}) },
+            },
+            signal,
+          }),
+        ),
+      ),
+    // A new report, and the end of a running one, load the list again.
+    [source.id, source.last_sync?.id, running],
+  );
+  const columns: Array<Column<SyncReport>> = [
+    {
+      id: 'started',
+      header: 'Started',
+      cell: (row) => formatDateTime(row.started_at),
+      minWidth: 12,
+    },
+    { id: 'state', header: 'State', cell: (row) => <SyncStateLabel state={row.state} /> },
+    { id: 'trigger', header: 'Why', cell: (row) => triggerWords(row.trigger) },
+    {
+      id: 'result',
+      header: 'Result',
+      cell: (row) => row.error ?? summary(row),
+      minWidth: 20,
+      grow: 4,
+    },
+  ];
+  return (
+    <Card title="Reports">
+      <DataTable
+        label="Reports"
+        columns={columns}
+        rows={rows}
+        rowId={(row) => row.id}
+        onOpenRow={onOpen}
+        maxHeight="20rem"
+        whenEmpty={
+          <EmptyState title="No reports yet">
+            After each sync, a report says what was added, changed and skipped, and why.
+          </EmptyState>
+        }
+      />
+    </Card>
+  );
+}
+
+function Report({ sync }: { sync: SyncReport }) {
+  const [kind, setKind] = useState('all');
+  const rows = useCursorRows<SyncEntry>(
+    ({ cursor, limit, signal }) =>
+      asPage(
+        unwrap(
+          engine.GET('/api/v1/sources/syncs/{sync_id}/entries', {
+            params: {
+              path: { sync_id: sync.id },
+              query: { limit, ...(cursor ? { cursor } : {}), ...(kind === 'all' ? {} : { kind }) },
+            },
+            signal,
+          }),
+        ),
+      ),
+    [sync.id, kind],
+  );
+  const columns: Array<Column<SyncEntry>> = [
+    { id: 'kind', header: 'What', cell: (row) => <EntryKindLabel kind={row.kind} />, minWidth: 8 },
+    {
+      id: 'path',
+      header: 'File',
+      cell: (row) => <span title={row.path}>{row.path}</span>,
+      minWidth: 14,
+      grow: 3,
+    },
+    { id: 'why', header: 'Why', cell: (row) => <Why entry={row} />, minWidth: 16, grow: 3 },
+  ];
+  const [chosen, setChosen] = useState<SyncEntry | null>(null);
+  return (
+    <div className="nx-stack">
+      <div>
+        <SyncStateLabel state={sync.state} />
+      </div>
+      {sync.error ? (
+        <Notice tone="bad" title={sync.error}>
+          {sync.error_next_step}
+        </Notice>
+      ) : (
+        <p>{summary(sync)}</p>
+      )}
+      <Toolbar label="Filters">
+        <SelectField
+          label="Show"
+          value={kind}
+          onChange={setKind}
+          options={[
+            { value: 'all', label: 'Everything that changed or was skipped' },
+            ...REPORT_KINDS.map(({ kind: value, words }) => ({ value, label: words })),
+          ]}
+        />
+      </Toolbar>
+      <DataTable
+        label="Files"
+        columns={columns}
+        rows={rows}
+        rowId={(row) => row.id}
+        onOpenRow={setChosen}
+        whenEmpty={<EmptyState title="No file in this group" />}
+      />
+      {chosen && (
+        <Card title={chosen.path}>
+          <KeyValueList
+            items={[
+              { label: 'What', value: <EntryKindLabel kind={chosen.kind} /> },
+              ...(chosen.previous_path ? [{ label: 'Before', value: chosen.previous_path }] : []),
+              ...(chosen.message ? [{ label: 'Why', value: chosen.message }] : []),
+              ...(chosen.next_step ? [{ label: 'Next step', value: chosen.next_step }] : []),
+            ]}
+          />
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function Why({ entry }: { entry: SyncEntry }) {
+  if (entry.message) return <span title={entry.next_step ?? undefined}>{entry.message}</span>;
+  if (entry.previous_path) return <span>Was {entry.previous_path}</span>;
+  return null;
+}

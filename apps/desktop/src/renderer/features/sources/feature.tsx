@@ -1,0 +1,17 @@
+import { defineFeature } from '../../app/feature';
+import { DocumentsScreen } from './DocumentsScreen';
+import { SourceScreen } from './SourceScreen';
+import { SourcesScreen } from './SourcesScreen';
+
+export default defineFeature({
+  module: 'sources',
+  menu: [
+    { label: 'Sources', icon: 'folder', path: '/sources', group: 'data', order: 10 },
+    { label: 'Documents', icon: 'document', path: '/sources/documents', group: 'data', order: 11 },
+  ],
+  routes: [
+    { path: '/sources', title: 'Sources', screen: SourcesScreen },
+    { path: '/sources/documents', title: 'Documents', screen: DocumentsScreen },
+    { path: '/sources/connections/:sourceId', title: 'Source', screen: SourceScreen },
+  ],
+});
