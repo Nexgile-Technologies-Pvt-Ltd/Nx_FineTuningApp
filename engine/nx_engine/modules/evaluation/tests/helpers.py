@@ -6,8 +6,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -28,8 +29,14 @@ def memory_db() -> SessionFactory:
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
+    event.listen(engine, "connect", _with_foreign_keys)
     Base.metadata.create_all(engine)
     return session_factory(engine)
+
+
+def _with_foreign_keys(connection: Any, _record: object) -> None:
+    """As in the app."""
+    connection.execute("PRAGMA foreign_keys = ON")
 
 
 @contextmanager

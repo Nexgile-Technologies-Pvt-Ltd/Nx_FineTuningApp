@@ -72,7 +72,10 @@ export const test = base.extend<Acceptance>({
           chromiumSandbox: sandbox,
         });
         await use(await app.firstWindow());
-        await app.close();
+        // Not `close`: the app would ask what to do with a job that is still working.
+        const ended = app.waitForEvent('close');
+        await app.evaluate(({ app }) => void setImmediate(() => app.exit(0)));
+        await ended;
       }
     : async ({ page }, use) => {
         await page.goto('/');

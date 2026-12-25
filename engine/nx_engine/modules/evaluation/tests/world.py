@@ -165,6 +165,7 @@ class World:
         self.llm = ScriptedLlm(self.catalogue, self.registry)
         self.session = session or memory_db()
         self.projects = FakeProjects()
+        self.datasets = FakeDatasets()
         self.serving = FakeServing()
         self.audit = FakeAudit()
         self.clock = Clock()
@@ -181,7 +182,7 @@ class World:
             read=self.session,
             sealer=AesSealer(KEY),
             projects=self.projects,
-            datasets=FakeDatasets(),
+            datasets=self.datasets,
             audit=self.audit,
             llm=self.llm,
             catalogue=self.catalogue,

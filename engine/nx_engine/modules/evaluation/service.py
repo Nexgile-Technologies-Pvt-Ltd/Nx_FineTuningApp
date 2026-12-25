@@ -55,6 +55,7 @@ from nx_engine.modules.evaluation.labels import (
     Labels,
     LabelTask,
 )
+from nx_engine.modules.evaluation.line import EvaluationOfALine
 from nx_engine.modules.evaluation.live import LiveAnswers
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
 from nx_engine.modules.evaluation.plan import LineSettings, Planner
@@ -221,8 +222,13 @@ class EvaluationService:
             clock=clock,
         )
 
+        self.line = EvaluationOfALine(
+            session, read, registry=registry, datasets=datasets, gate=self.gate
+        )
+
     def start(self) -> None:
         """Go on with the runs that the end of the app interrupted, and take new ones."""
+        self._projects.register(self.line)
         self.gatekeeper.start()
         self._stop_listening = self._listen(
             [RUN_FINISHED_TOPIC, TOPIC_STATUS_CHANGED],
