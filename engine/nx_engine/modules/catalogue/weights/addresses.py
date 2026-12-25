@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 
 from nx_engine.contracts.catalogue import CatalogueError
+from nx_engine.contracts.desktop import Desktop, SetByOrganisationError
 from nx_engine.contracts.security import (
     LOCAL_USER,
     Audit,
@@ -20,12 +21,15 @@ from nx_engine.contracts.security import (
     SecretNotFoundError,
     Secrets,
 )
+from nx_engine.core import registry
 from nx_engine.core.ids import new_id
+from nx_engine.core.registry import ModuleNotAvailableError
 from nx_engine.modules.catalogue.models import AddressRow
 from nx_engine.modules.catalogue.store import OpenSession
 from nx_engine.modules.catalogue.weights.source import HUGGING_FACE, Hub
 
 HUGGING_FACE_ID = "hugging_face"
+ORGANISATION_ID = "organisation"
 SCREEN_PATH = "/catalogue/import"
 _NOTE = "Model address"
 
@@ -66,7 +70,19 @@ class Address:
 THE_HUB = Address(id=HUGGING_FACE_ID, name="Hugging Face", url=HUGGING_FACE)
 
 
+def store_of_the_organisation() -> str | None:
+    """The only address that an administrator lets models come from (DSK-17). None when nobody has set
+    one, and empty when no address may be used."""
+    try:
+        return registry.get(Desktop).managed.model_store
+    except ModuleNotAvailableError:  # an engine without the part that reads it, such as a tool
+        return None
+
+
 class Addresses:
+    """When the organisation has set the address of the models, there is no other one. Those that the
+    user has added are not deleted, so they are back when the organisation takes its own away."""
+
     def __init__(
         self,
         *,
@@ -76,7 +92,9 @@ class Addresses:
         secrets: Secrets,
         egress: Egress,
         clock: Callable[[], datetime],
+        store: Callable[[], str | None] = store_of_the_organisation,
     ) -> None:
+        self._store = store
         self._session = session
         self._read = read_session
         self._audit = audit
@@ -86,14 +104,35 @@ class Addresses:
 
     # --- reading -----------------------------------------------------------
 
+    @property
+    def is_set_by_organisation(self) -> bool:
+        return self._store() is not None
+
+    def usual(self) -> Address | None:
+        """Where the models of the catalogue come from. None when no address may be used."""
+        store = self._store()
+        if store is None:
+            return THE_HUB
+        return Address(id=ORGANISATION_ID, name="Your organisation", url=store) if store else None
+
     def list(self) -> Sequence[Address]:
+        if self.is_set_by_organisation:
+            its = self.usual()
+            return [its] if its else []
         with self._read() as session:
             rows = session.scalars(select(AddressRow).order_by(AddressRow.id)).all()
             return [THE_HUB, *(_address(row) for row in rows)]
 
     def get(self, address_id: str | None) -> Address:
-        if address_id in (None, HUGGING_FACE_ID):
-            return THE_HUB
+        its = self.usual()
+        if self.is_set_by_organisation and (its is None or address_id not in (None, its.id)):
+            raise SetByOrganisationError(
+                "Your organisation lets no address give models to this app. They can only come from files."
+                if its is None
+                else f"Your organisation lets models come only from {its.hosts[0][0]}."
+            )
+        if its and address_id in (None, its.id):
+            return its
         with self._read() as session:
             row = session.get(AddressRow, address_id)
             if row is None:
@@ -143,7 +182,8 @@ class Addresses:
                 )
 
     def add(self, name: str, url: str) -> Address:
-        name, url = name.strip(), _checked_url(url)
+        self._refuse_change()
+        name, url = name.strip(), checked_url(url)
         if not 1 <= len(name) <= 80:
             raise AddressNotValidError("The address needs a name of up to 80 characters.")
         if any(url.casefold() == other.url.casefold() for other in self.list()):
@@ -160,6 +200,7 @@ class Addresses:
 
     def remove(self, address_id: str) -> None:
         """Remove it, its token and its permission. Models that came from there stay."""
+        self._refuse_change()
         if address_id == HUGGING_FACE_ID:
             raise AddressNotValidError(
                 "Hugging Face always stays on the list.",
@@ -193,6 +234,10 @@ class Addresses:
             session_only=session_only,
         )
 
+    def _refuse_change(self) -> None:
+        if self.is_set_by_organisation:
+            raise SetByOrganisationError("Your organisation has set where models come from.")
+
     def _record(self, action: str, address: Address, session: object) -> None:
         self._audit.record(
             action,
@@ -209,7 +254,7 @@ def _address(row: AddressRow) -> Address:
     return Address(id=row.id, name=row.name, url=row.url, created_at=row.created_at)
 
 
-def _checked_url(text: str) -> str:
+def checked_url(text: str) -> str:
     text = text.strip().rstrip("/")
     try:
         parts = urlsplit(text)

@@ -6,6 +6,7 @@ request (docs/decisions/E15.6.md has the measurements behind the choices here).
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import socket
@@ -15,7 +16,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from nx_engine.contracts.compute import Compute, ComputeError, PackKind
+import httpx
+
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu, PackKind
 from nx_engine.contracts.serving import (
     Engine,
     NotSupportedError,
@@ -26,11 +29,13 @@ from nx_engine.modules.serving.conversion import (
     AdapterSource,
     Converter,
     Precision,
+    Reads,
     has_no_memory,
     tail,
 )
 from nx_engine.modules.serving.door import HOST, Prepare, Upstream
 from nx_engine.modules.serving.engines import (
+    Client,
     IsCancelled,
     Launcher,
     Load,
@@ -39,6 +44,8 @@ from nx_engine.modules.serving.engines import (
     RunningServer,
     Weights,
 )
+
+log = logging.getLogger(__name__)
 
 PROGRAM = "llama-server"
 KEY = "LLAMA_API_KEY"
@@ -55,8 +62,15 @@ class LlamaCpp:
     engine = Engine.LLAMA_CPP
     adds_adapters = False
 
-    def __init__(self, compute: Callable[[], Compute], converter: Converter, launcher: Launcher):
+    def __init__(
+        self,
+        compute: Callable[[], Compute],
+        client: Client,
+        converter: Converter,
+        launcher: Launcher,
+    ) -> None:
         self._compute = compute
+        self._client = client
         self._converter = converter
         self._launcher = launcher
 
@@ -67,7 +81,7 @@ class LlamaCpp:
         if made is None:
             with weights() as source:
                 made = self._converter.model(source, precision, is_cancelled=is_cancelled)
-        return LoadedModel(made.path, made.size_bytes)
+        return LoadedModel(made.path, made.size_bytes, made.reads)
 
     def prepare_adapter(
         self, source: AdapterSource, base: Weights, is_cancelled: IsCancelled
@@ -80,9 +94,15 @@ class LlamaCpp:
         """Nothing to do. Making a GGUF file takes minutes, so it stays for the next time."""
 
     def start(self, load: Load, is_cancelled: IsCancelled) -> RunningServer:
-        device = self._device() if load.on_gpu else "none"
+        device = self._device(load.only_on) if load.on_gpu else "none"
+        if load.only_on and device is None:
+            raise NotSupportedError(
+                f"The model server cannot tell “{load.only_on.name}” apart from another GPU of "
+                "this computer, so it cannot start a copy there.",
+                next_step="Install the add-on pack for GPU servers. It can use GPUs of one type.",
+            )
         names = tuple(adapter.digest for adapter in load.adapters)
-        return self._launcher.start(
+        server = self._launcher.start(
             PackKind.MODEL_SERVER,
             PROGRAM,
             lambda port: arguments(load, port, device),
@@ -94,11 +114,34 @@ class LlamaCpp:
             is_port_taken=lambda log: PORT_TAKEN.search(log) is not None,
             is_cancelled=is_cancelled,
         )
+        if load.model.reads and not self._reads_the_same(server, load.model.reads):
+            server.end()
+            raise NotSupportedError(
+                "The model server reads a text in other pieces than this model did in its "
+                "training, so its answers would be worse than in the tests.",
+                next_step="Serve this model on a computer with the add-on pack for GPU servers.",
+            )
+        return server
 
-    def _device(self) -> str | None:
+    def _reads_the_same(self, server: RunningServer, wanted: Reads) -> bool:
+        try:
+            with self._client() as http:
+                answer = http.post(
+                    f"{server.upstream.base_url}/tokenize",
+                    json={"content": wanted.text, "add_special": False, "parse_special": True},
+                    headers={"Authorization": f"Bearer {server.upstream.key}"},
+                    timeout=30,
+                )
+            found = answer.json()["tokens"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            log.warning("The model server did not say how it reads a text.")
+            return True
+        return tuple(found) == wanted.tokens
+
+    def _device(self, only_on: Gpu | None) -> str | None:
         """Only for computers with several GPUs, where the user has chosen one."""
         report = self._compute().probe()
-        chosen = report.chosen_gpu
+        chosen = only_on or report.chosen_gpu
         if chosen is None or len(report.machine.gpus) < 2:
             return None
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -122,11 +165,12 @@ class LlamaCpp:
 
 
 def arguments(load: Load, port: int, device: str | None = None) -> list[str]:
-    """Adapters are named without a folder, because "," and ":" separate them there."""
+    """Adapters are named from the folder of the model, because "," and ":" separate them there."""
+    here = load.model.path.parent
     more: list[str] = []
     if load.adapters:
         # "Off" until a request asks for it. `--lora-init-without-apply` does not do that.
-        more += ["--lora-scaled", ",".join(f"{a.path.name}:0.0" for a in load.adapters)]
+        more += ["--lora-scaled", ",".join(f"{_from(here, a.path)}:0.0" for a in load.adapters)]
     if device:
         more += ["--device", device]
     if not load.on_gpu:
@@ -140,6 +184,10 @@ def arguments(load: Load, port: int, device: str | None = None) -> list[str]:
         *("-c", str(load.context_tokens * load.slots), "-np", str(load.slots)),
         *more,
     ]
+
+
+def _from(folder: Path, file: Path) -> str:
+    return Path(os.path.relpath(file, folder)).as_posix()
 
 
 def prepare(adapters: Sequence[str]) -> Prepare:

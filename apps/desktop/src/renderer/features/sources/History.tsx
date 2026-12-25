@@ -22,6 +22,7 @@ const WORDS: Record<Kind, string> = {
   read_again: 'Read again',
   exclude: 'Left out',
   include: 'Taken back',
+  send_back: 'Sent back to be checked',
 };
 
 /** What people decided about a document. Shows nothing when there is no decision yet. */

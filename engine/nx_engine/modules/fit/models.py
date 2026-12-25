@@ -330,6 +330,8 @@ class CheckRow(Base):
     by_hand: Mapped[bool]
     changes: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
     """What had changed by more than the limit. Empty for a check by hand without a change."""
+    because: Mapped[str | None]
+    """What another part of the app had found. It asked for this check."""
     volume_note: Mapped[str]
     problem: Mapped[str | None]
     """Why there is no new answer."""

@@ -25,6 +25,12 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+TOPIC_RUN_CHANGED = "compute.run_changed"
+"""With `run_id` and the new `state` of the run."""
+TOPIC_RUN_PROGRESS = "compute.run_progress"
+"""With `run_id` and the `number` of its newest event. Read them with `events`. When several come
+close together, only the newest one goes out, and none is saved."""
+
 RunSpec = Mapping[str, object]
 """A parsed `nx.run/v1` file: `training.RunSpec.model_dump(mode="json", by_alias=True)`."""
 
@@ -92,7 +98,16 @@ class TargetKind(StrEnum):
     LOCAL = "local"
     SSH = "ssh"
     CLUSTER = "cluster"
-    """R2: the GPUs of the team server."""
+    """The GPUs of the cluster of the team server, with a queue for each business unit."""
+
+
+class RunPriority(StrEnum):
+    """Of a run on the cluster of the team server (TRN-10). An urgent run interrupts runs of the
+    same business unit at a checkpoint. It never takes GPUs from the share of another unit."""
+
+    LOW = "low"
+    NORMAL = "normal"
+    URGENT = "urgent"
 
 
 class PackKind(StrEnum):
@@ -436,6 +451,12 @@ class ComputeRun:
     """What the app does for a run on a server while the worker does nothing, such as
     "Sending the model and the data to GPU server: 1.2 GB of 4 GB". While the line is down,
     it says why."""
+    priority: RunPriority = RunPriority.NORMAL
+    interruptions: int = 0
+    """How often another run took its GPU on the cluster. It is then QUEUED again, `reason` says
+    by whom, and it goes on from its last checkpoint."""
+    expected_start: datetime | None = None
+    """For a run that waits on the cluster. None when nobody can say it."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -563,8 +584,8 @@ class Compute(Protocol):
         ...
 
     def events(self, run_id: str, *, after: int = 0, limit: int = 1000) -> Sequence[RunEvent]:
-        """The worker's events after number `after`, oldest first. New ones are
-        also published on the topic `compute.run.<run_id>`."""
+        """The worker's events after number `after`, oldest first. TOPIC_RUN_PROGRESS says
+        that there are new ones."""
         ...
 
     def pause(self, run_id: str) -> ComputeRun:

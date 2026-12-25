@@ -535,6 +535,21 @@
         "reason": "“Sample: Claims questions, version 1” has no plain text without a question in its training part."
       },
       {
+        "place": "first",
+        "value": "grpo",
+        "name": "Learn from a grader (reinforcement, GRPO)",
+        "when": "A rule or a judge can tell whether an answer is right, such as a number, a format or a fact of the reference. The model writes several answers and learns from those that pass.",
+        "when_not": "Nobody can say exactly when an answer is right, or the graders have not passed their test. Learn from answers (SFT) first: it teaches the form.",
+        "source": {
+          "name": "TRL, GRPO Trainer",
+          "url": "https://huggingface.co/docs/trl/main/en/grpo_trainer"
+        },
+        "experimental": false,
+        "chosen": false,
+        "fits": true,
+        "reason": null
+      },
+      {
         "place": "tuning",
         "value": "lora",
         "name": "An adapter (LoRA)",

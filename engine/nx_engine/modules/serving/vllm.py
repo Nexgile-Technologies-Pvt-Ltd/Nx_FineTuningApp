@@ -14,14 +14,14 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from nx_engine.contracts.catalogue import LocalModel
-from nx_engine.contracts.compute import Compute, ComputeError, PackKind
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu, PackKind
 from nx_engine.contracts.serving import (
     Engine,
     NotSupportedError,
@@ -33,6 +33,7 @@ from nx_engine.modules.serving.conversion import (
     READ_BY_THE_CONVERTER,
     AdapterSource,
     Precision,
+    TrainedModel,
     check_source,
     disk_error,
     has_no_memory,
@@ -82,10 +83,20 @@ class Vllm:
         self._folder = folder
         self._checked: dict[Path, State] = {}
         """Folders whose files were compared with their digests, and how they looked then."""
+        self._trained: dict[Path, frozenset[str]] = {}
+        """Folders with weights of the user, and the SHA-256 of these files."""
 
     def clean_up(self) -> None:
         """At the start of the app. The folders hold only links and copies."""
         shutil.rmtree(self._folder, ignore_errors=True)
+
+    def forget(self, digests: Collection[str] | None = None) -> None:
+        """Delete what was made from these files, or from all files of the user."""
+        for place, made_from in list(self._trained.items()):
+            if digests is None or not made_from.isdisjoint(digests):
+                del self._trained[place]
+                self._checked.pop(place, None)
+                shutil.rmtree(place, ignore_errors=True)
 
     def prepare_model(
         self, digest: str, weights: Weights, precision: Precision, is_cancelled: IsCancelled
@@ -93,12 +104,18 @@ class Vllm:
         if precision is not Precision.FULL:
             raise NotSupportedError("This model server only reads weights with 16 bits.")
 
+        place = self._folder / f"model-{digest[:32]}"
+
         def fill(folder: Path) -> None:
             with weights() as source:
                 check_source(source, is_cancelled)
+                if isinstance(source, TrainedModel):
+                    self._trained[place] = frozenset(
+                        digest for name, digest in source.files.items() if _is_weights(name)
+                    )
                 _link(source, folder)
 
-        place = self._place(f"model-{digest[:32]}", fill)
+        self._place(place, fill)
         return LoadedModel(place, _size(place))
 
     def prepare_adapter(
@@ -115,12 +132,13 @@ class Vllm:
             )
         config = {**source.config, "base_model_name_or_path": None}
         text = json.dumps([source.digest, config], sort_keys=True)
-        name = f"adapter-{hashlib.sha256(text.encode()).hexdigest()[:32]}"
+        folder = self._folder / f"adapter-{hashlib.sha256(text.encode()).hexdigest()[:32]}"
 
         def fill(folder: Path) -> None:
             write_adapter(source, config, folder / "files")
 
-        place = self._place(name, fill) / "files"
+        self._trained[folder] = frozenset({source.digest})
+        place = self._place(folder, fill) / "files"
         return LoadedAdapter(source.digest, place, _size(place), rank)
 
     def let_go(self, model: LoadedModel) -> None:
@@ -143,7 +161,7 @@ class Vllm:
             lambda port: arguments(load, port, largest if load.adapters else None),
             key_name=tool.KEY,
             folder=self._folder,
-            environment=self._environment(cache),
+            environment=self._environment(cache, load.only_on),
             make_upstream=lambda url, key: Upstream(url, key, AT_ONCE, prepare, mixes=True),
             adapters=frozenset(adapter.digest for adapter in load.adapters),
             explain=explain,
@@ -156,9 +174,9 @@ class Vllm:
             )
         return server
 
-    def _environment(self, cache: Path) -> dict[str, str]:
+    def _environment(self, cache: Path, only_on: Gpu | None) -> dict[str, str]:
         try:
-            gpu = self._compute().probe().chosen_gpu
+            gpu = only_on or self._compute().probe().chosen_gpu
         except ComputeError as error:
             raise ServingError(error.detail, next_step=error.next_step) from None
         return {
@@ -193,9 +211,8 @@ class Vllm:
 
     # --- files ---
 
-    def _place(self, name: str, fill: Callable[[Path], None]) -> Path:
+    def _place(self, place: Path, fill: Callable[[Path], None]) -> Path:
         """A folder with checked files. It is made again when anything in it has changed."""
-        place = self._folder / name
         if place in self._checked and self._checked[place] == _state(place):
             return place
         self._folder.mkdir(parents=True, exist_ok=True)
@@ -283,6 +300,10 @@ def explain(exit_code: int | None, log: bytes) -> ServingError:
     if _ADAPTER.search(log):
         return _BAD_ADAPTER
     return StartFailedError(f"The model server ended while it loaded the model (code {exit_code}).")
+
+
+def _is_weights(name: str) -> bool:
+    return name.lower().endswith(".safetensors")
 
 
 def _link(source: LocalModel, folder: Path) -> None:

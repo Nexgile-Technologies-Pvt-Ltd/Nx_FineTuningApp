@@ -13,9 +13,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from nx_engine.contracts.security import AuditFilter, Security
+from nx_engine.contracts.security import AuditFilter, EncryptionMissingError, Security
 from nx_engine.core import db, host, registry
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
+from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.fit.models import Base, UsageImportRow, UsageMappingRow
 from nx_engine.modules.fit.service import FitService
 from nx_engine.modules.fit.usage import interpret, reading
@@ -645,6 +646,27 @@ def test_a_browser_sends_the_file_itself(usage: Usage) -> None:
         ).status_code
         == 404
     )
+
+
+def test_without_encryption_no_copy_is_kept_and_the_rest_works(
+    usage: Usage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A team server cannot encrypt files before E20.8 (#192). No plain copy takes its place."""
+
+    class WithoutEncryption(FakeSecurity):
+        files = property(lambda _: refuse())  # type: ignore[assignment]
+
+    def refuse() -> None:
+        raise EncryptionMissingError("This workspace was opened without encryption.")
+
+    monkeypatch.setattr(registry.get(Security), "__class__", WithoutEncryption)
+    copies = host.workspace().folder / "fit-usage-copies"
+    answer = usage.client.put(
+        f"{URL}/files/content", params={"name": "days.csv"}, content=DAYS.read_bytes()
+    )
+    assert (answer.status_code, answer.json()["code"]) == (503, "security.encryption_missing")
+    assert list(copies.iterdir()) == []
+    assert usage.run(usage.open(DAYS))["state"] == "done"
 
 
 def test_every_change_is_in_the_activity_log(usage: Usage) -> None:

@@ -5,6 +5,8 @@
   "teacher_id": "sample-open-teacher",
   "student_id": "sample-open-student",
   "prompt_set_id": "01900000-0000-7000-8000-0000000d5e70",
+  "method": "written_answers",
+  "on_policy": null,
   "budget": { "amount": "25.00", "currency": "USD" },
   "use_prompts": 200,
   "accept_part": false,

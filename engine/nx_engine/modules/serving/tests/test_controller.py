@@ -28,6 +28,7 @@ from nx_engine.contracts.serving import (
 from nx_engine.core.db import Database
 from nx_engine.fakes.registry import sample_base
 from nx_engine.modules.serving import controller as module
+from nx_engine.modules.serving import conversion, engines
 from nx_engine.modules.serving.engines import RunningServer
 from nx_engine.modules.serving.llama_cpp import free_port
 
@@ -276,8 +277,8 @@ def test_a_server_that_stops_again_and_again(world: World) -> None:
 
 def test_a_server_that_does_not_answer(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     endpoint = world.ready(world.controller.start(ModelRef.base(BASE), TEST))
-    monkeypatch.setattr(module, "HEALTH_EVERY", 0.0)
-    monkeypatch.setattr(module, "DEAF_SECONDS", 0.2)
+    monkeypatch.setattr(engines, "HEALTH_EVERY", 0.0)
+    monkeypatch.setattr(engines, "DEAF_SECONDS", 0.2)
     monkeypatch.setattr(RunningServer, "is_healthy", lambda self: False)
     eventually(lambda: world.controller.get(endpoint.id).restarts == 1)
 
@@ -327,8 +328,8 @@ def test_a_model_for_a_test_makes_room_when_nobody_uses_it(
         world.registry.allow(version.id)
         live = world.ready(world.controller.start(ModelRef.version(version.id), LIVE))
         test = world.ready(world.controller.start(ModelRef.base(BASE), CHAT))
-        eventually(lambda: world.controller.get(test.id).state is EndpointState.STOPPED)
-        assert "nobody used it" in (world.controller.get(test.id).reason or "")
+        eventually(lambda: world.controller.get(test.id).state is EndpointState.SLEEPING)
+        assert "Nobody used it" in (world.controller.get(test.id).reason or "")
         assert world.controller.get(live.id).state is EndpointState.READY
     finally:
         world.close()
@@ -370,3 +371,19 @@ def test_an_adapter_that_this_server_cannot_load(world: World) -> None:
     endpoint = world.controller.start(ModelRef.version(version.id), CHAT)
     with pytest.raises(StartFailedError, match="DoRA"):
         world.ready(endpoint)
+
+
+def test_a_model_that_reads_other_tokens_than_in_training(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found by scenario 8 (#211): the model answered 6 of 24 questions right instead of 24."""
+    check = {"text": "one two three", "tokens": [3, 3, 5]}
+    monkeypatch.setattr(conversion, "_read_check", lambda file: check)
+    first = world.ready(world.controller.start(ModelRef.base(BASE), CHAT))
+    assert world.said(first) == "the base"
+    world.controller.stop(first.id)
+    check["tokens"] = [1, 3, 3, 5]
+    second = world.controller.start(ModelRef.version(world.merged("I am merged").id), CHAT)
+    with pytest.raises(StartFailedError, match="in other pieces than this model did"):
+        world.ready(second)
+    assert world.servers() == []

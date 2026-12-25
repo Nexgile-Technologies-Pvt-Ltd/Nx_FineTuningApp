@@ -143,3 +143,40 @@
   flex-wrap: wrap;
   gap: var(--nx-3);
 }
+
+/* The two ways to a small model, beside the screen of `distill` (TRN-15). */
+.tr-ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tr-way {
+  display: grid;
+  gap: var(--nx-1);
+  block-size: 100%;
+  padding: var(--nx-4);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius);
+  color: inherit;
+  text-decoration: none;
+}
+
+.tr-way strong {
+  display: flex;
+  gap: var(--nx-2);
+  align-items: center;
+}
+
+a.tr-way:hover,
+a.tr-way:focus-visible {
+  border-color: var(--nx-accent);
+}
+
+.tr-way[aria-current] {
+  border-color: var(--nx-accent);
+  box-shadow: inset 0 0 0 1px var(--nx-accent);
+}

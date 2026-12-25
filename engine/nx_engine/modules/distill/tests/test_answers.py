@@ -173,6 +173,8 @@ def test_rows_of_teacher_and_expert_can_be_told_apart(bench: Bench, choices: Mak
         "validation_rows": 1,
         "experts_not_supported": 0,
         "check_run_id": None,
+        "questions": 0,
+        "questions_in_test_data": 0,
     }
 
 

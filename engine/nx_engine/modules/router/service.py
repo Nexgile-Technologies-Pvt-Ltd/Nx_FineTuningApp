@@ -23,6 +23,7 @@ from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.llm import CancelToken
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import Registry
@@ -37,6 +38,7 @@ from nx_engine.contracts.router import (
     DecisionEntry,
     DecisionFilter,
     DecisionPage,
+    GatewayState,
     GatewayStatus,
     LatencySummary,
     Result,
@@ -62,12 +64,14 @@ from nx_engine.contracts.security import (
     Security,
 )
 from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
-from nx_engine.core import db, host
+from nx_engine.contracts.traces import Traces
+from nx_engine.core import db, events, host
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
 from nx_engine.modules.router.asking import Asking
 from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.confidence import ConfidenceChecks
+from nx_engine.modules.router.copies import delivery_of
 from nx_engine.modules.router.decision_log import DecisionLog
 from nx_engine.modules.router.hard_stats import TaskHardCases, task_hard_cases
 from nx_engine.modules.router.ledger import LedgerLink
@@ -80,15 +84,26 @@ from nx_engine.modules.router.link import (
     address_for_agents,
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
+from nx_engine.modules.router.log_keeper import LogKeeper
 from nx_engine.modules.router.log_queries import KeyUse
+from nx_engine.modules.router.model_results import ModelResults
+from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.models import GATEWAY_ROW, GatewayRow
 from nx_engine.modules.router.own_gpus import GpuPlan
 from nx_engine.modules.router.parts import Parts, later
 from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
 from nx_engine.modules.router.price_paths import PricePaths
+from nx_engine.modules.router.replay import Replays
+from nx_engine.modules.router.rollout_proposals import Proposal, propose
 from nx_engine.modules.router.rollout_store import RolloutStore
+from nx_engine.modules.router.rollout_watch import RolloutWatch
 from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
+from nx_engine.modules.router.scoring import Scoring
+from nx_engine.modules.router.shadow_store import TOPIC_SHADOW_CHANGED, ShadowStore
+from nx_engine.modules.router.shadows import Shadows
+from nx_engine.modules.router.share_alerts import ShareAlerts
+from nx_engine.modules.router.share_watch import ShareWatch
 from nx_engine.modules.router.snapshot import Snapshot
 from nx_engine.modules.router.targets import Targets
 
@@ -103,6 +118,7 @@ TIDY_SECONDS = 3600.0
 LOOK_SECONDS = 2.0
 LEDGER_RETRY_SECONDS = 10.0
 PROFILE_SECONDS = 10.0
+WATCH_SECONDS = 60.0
 
 _service: RouterService | None = None
 
@@ -124,7 +140,8 @@ def create() -> Router:
             datasets=later(lambda: modules.get(Datasets)),
             cost=later(lambda: modules.get(Cost)),
             security=security,
-            publish=_publish,
+            traces=later(lambda: modules.get(Traces)),
+            publish=publish,
             folder=lambda: host.workspace().folder / "gateway",
         )
     )
@@ -140,8 +157,10 @@ def current() -> RouterService:
 
 
 def start() -> None:
-    """Start the gateway. Called when the workspace opens."""
-    current().start()
+    """Start the gateway if it has agents. Called when the workspace opens."""
+    router = current()
+    modules.get(Security).retention.register(router.log_keeper)
+    router.start_if_used()
 
 
 def stop() -> None:
@@ -150,10 +169,17 @@ def stop() -> None:
         _service.stop()
 
 
-def _publish(topic: str, data: Mapping[str, object]) -> None:
-    """Nobody can listen before ``core.events`` (#28) is there. These messages only make a
-    screen show a change earlier."""
-    log.debug("%s: %s", topic, data)
+def publish(topic: str, data: Mapping[str, object]) -> None:
+    """Tell the screens and the other modules. New entries of the log come all the time, so
+    only the newest of these messages goes out and none is saved."""
+    latest = {TOPIC_DECISIONS_LOGGED: "log", TOPIC_SHADOW_CHANGED: "shadows"}.get(topic)
+    events.publish(topic, data, latest=latest)
+
+
+def _outcome_without_answer(code: str | None) -> RequestOutcome:
+    """A wrong or too long request, or one that a guardrail stopped, is no error of the model."""
+    wrong = code in ("router.model_refused_request", "router.request_too_long")
+    return RequestOutcome.REFUSED if wrong else RequestOutcome.ERROR
 
 
 class RouterService:
@@ -162,29 +188,56 @@ class RouterService:
         self.agents = Agents(parts)
         self.targets = Targets(parts)
         self.rollout_store = RolloutStore(parts)
+        self.shadow_store = ShadowStore(parts)
+        self.servers = ModelServers(parts, self.targets, self._in_flight)
         self.ledger = LedgerLink(parts)
         self.routing = Routing(
             parts,
             self.agents,
             self.targets,
             self.rollout_store,
+            self.shadow_store,
             GatewayBudgets(parts, self.ledger.counted),
         )
+        rollout_watch = RolloutWatch(parts)
         self.rollouts = Rollouts(
             parts,
             self.rollout_store,
             self.targets,
             self.routing,
+            self.servers,
+            rollout_watch,
             changed=self.changed,
-            in_flight=self._in_flight,
+            log_problem=self._log_problem,
         )
-        self.log = DecisionLog(parts, self.rollout_store.count)
+        self.shadows = Shadows(
+            parts,
+            self.shadow_store,
+            self.routing,
+            self.rollouts,
+            self.servers,
+            changed=self.changed,
+        )
+        self.scoring = Scoring(
+            parts, self.shadow_store, rollout_watch, self.rollouts.line_of, self._take_texts
+        )
+        self.share_alerts = ShareAlerts(parts, self.changed)
+        self.share_watch = ShareWatch(parts, self.share_alerts)
+        self.log = DecisionLog(
+            parts,
+            self.rollout_store.count,
+            self.share_watch.count,
+            shadows=self.shadow_store.count,
+        )
         self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
+        self.log_keeper = LogKeeper(parts)
         self.asking = Asking(parts, self.targets, self._ask)
         self.confidence = ConfidenceChecks(parts, self.routing, self.asking)
+        self.replays = Replays(parts, self.routing, ModelResults(parts, self.targets))
         self._stopping = threading.Event()
         self._new_entries = threading.Event()
+        self._cancel_scores = CancelToken()
         self.ledger_problem: str | None = None
         """Why the ledger does not take the latest requests."""
         self._link: GatewayLink | None = None
@@ -192,17 +245,26 @@ class RouterService:
 
     # The gateway
 
+    def start_if_used(self) -> None:
+        """Without an agent nobody can ask the gateway. Then the app opens no port."""
+        if self._link is not None or self.agents.rows():
+            self.start()
+
     def start(self) -> None:
         """Returns at once. The gateway starts in the background."""
         with self._lock:
             if self._link is None:
                 self._listen()
                 self._link = GatewayLink(
-                    self._link_options(), build=lambda: self.snapshot().bundle, entries=self
+                    self._link_options(),
+                    build=lambda: self.snapshot().bundle,
+                    entries=self,
+                    take_copies=lambda found: self._parts.traces.take(delivery_of(found)),
                 )
                 # For an engine that ends without closing the workspace first.
                 atexit.register(self.stop)
                 self._stopping.clear()
+                self._cancel_scores = CancelToken()
                 threading.Thread(target=self._tidy, name="router_tidy", daemon=True).start()
                 threading.Thread(target=self._look_after, name="router_moves", daemon=True).start()
                 threading.Thread(
@@ -211,6 +273,8 @@ class RouterService:
                 threading.Thread(
                     target=self._keep_profiles, name="router_profiles", daemon=True
                 ).start()
+                threading.Thread(target=self._keep_watch, name="router_watch", daemon=True).start()
+                threading.Thread(target=self._score, name="router_scores", daemon=True).start()
             self._link.start()
 
     def stop(self) -> None:
@@ -219,6 +283,7 @@ class RouterService:
         if link is not None:
             self._stopping.set()
             self._new_entries.set()
+            self._cancel_scores.cancel()
             atexit.unregister(self.stop)
             link.stop()
 
@@ -229,6 +294,7 @@ class RouterService:
         while not stopping.wait(wait):
             wait = TIDY_SECONDS
             try:
+                self.share_watch.forget_old()
                 self.history.summarise(may_go_on=lambda: not stopping.is_set())
             except Exception:
                 log.exception("Old entries of the decision log could not be summarised")
@@ -241,6 +307,10 @@ class RouterService:
                 self.rollouts.look_after()
             except Exception:
                 log.exception("The moves in steps could not be looked after")
+            try:
+                self.shadows.look_after()
+            except Exception:
+                log.exception("The shadows could not be looked after")
 
     def _keep_ledger(self) -> None:
         """The ledger gets each request shortly after its end. The log does not wait for it."""
@@ -267,6 +337,39 @@ class RouterService:
                 self.learn_profiles()
             except Exception:
                 log.exception("The training data could not be looked at")
+
+    def _keep_watch(self) -> None:
+        """The share of the expensive models, see ``ShareWatch``."""
+        while not self._stopping.wait(WATCH_SECONDS):
+            try:
+                self.share_watch.look()
+            except Exception:
+                log.exception("The share of the expensive models could not be watched")
+
+    def _score(self) -> None:
+        """Each score asks two models, so it takes seconds, and nothing else waits for it."""
+        while not self._stopping.wait(LOOK_SECONDS):
+            try:
+                shadows, moves = self.shadow_store.active(), self.rollout_store.active()
+                if any(s.is_scored for s in shadows) or any(m.sample_percent for m in moves):
+                    self.scoring.work(self._stopping, self._cancel_scores)
+            except Exception:
+                log.exception("Live answers could not be scored")
+
+    def _take_texts(self, most: int) -> list[dict[str, Any]]:
+        if self._link is None:
+            return []
+        try:
+            return self._link.take_shadow_texts(most)
+        except GatewayUnreachableError:
+            return []
+
+    def _log_problem(self) -> str | None:
+        """Why nobody knows now how the latest requests went."""
+        status = self.status()
+        if status.state is not GatewayState.RUNNING:
+            return status.reason or "The gateway does not run."
+        return self.ledger_problem
 
     def learn_profiles(self) -> None:
         if self.routing.asks_for_profiles() and self.targets.learn_profiles():
@@ -344,7 +447,8 @@ class RouterService:
     def status(self) -> GatewayStatus:
         listen = self._listen()
         if self._link is None:
-            return GatewayLink.not_started(listen.port, listen.network_access)
+            has_agents = bool(self.agents.rows())
+            return GatewayLink.not_started(listen.port, listen.network_access, has_agents)
         return self._link.status(listen.port, listen.network_access)
 
     def changed(self) -> None:
@@ -356,6 +460,9 @@ class RouterService:
                 self._link.push()
             except (GatewayUnreachableError, SettingsNotTakenError) as error:
                 log.warning("The gateway has not taken the change yet: %s", error)
+
+    def now(self) -> datetime:
+        return self._parts.clock()
 
     def snapshot(self) -> Snapshot:
         return self.routing.snapshot(self._listen())
@@ -383,7 +490,7 @@ class RouterService:
                 endpoint_id=failed["endpoint_id"],
                 first_token_ms=None,
                 total_ms=failed["total_ms"],
-                outcome=RequestOutcome.ERROR,
+                outcome=_outcome_without_answer(failed["error_code"]),
             )
             for failed in entry.get("failed_models", ())
             if failed["endpoint_id"] is not None
@@ -418,7 +525,8 @@ class RouterService:
                     total_ms=entry["total_ms"],
                     input_tokens=entry["input_tokens"],
                     output_tokens=entry["output_tokens"],
-                    outcome=outcomes.get(Result(entry["result"]), RequestOutcome.ERROR),
+                    outcome=outcomes.get(Result(entry["result"]))
+                    or _outcome_without_answer(entry["error_code"]),
                 )
             )
         for record in records:
@@ -642,6 +750,12 @@ class RouterService:
         return self.log.latency(where)
 
     # The contract: moving traffic (E19.4)
+
+    def propose_limits(
+        self, task: str, to_target_id: str, from_target_id: str | None = None
+    ) -> Proposal:
+        rollouts = self.rollouts
+        return propose(self._parts, self.routing, rollouts, task, to_target_id, from_target_id)
 
     def start_rollout(
         self,

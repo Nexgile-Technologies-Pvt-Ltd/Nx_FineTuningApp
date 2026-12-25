@@ -11,7 +11,13 @@ import {
 import type { ReactNode } from 'react';
 import { big, type Cost, type ModelOption, type PromptSet, type Run, type Why } from './data';
 
-export const STEPS: ReadonlyArray<{ id: Run['step']; title: string; about: string }> = [
+interface Step {
+  id: Run['step'];
+  title: string;
+  about: string;
+}
+
+export const STEPS: readonly Step[] = [
   {
     id: 'test',
     title: 'Test both models',
@@ -30,6 +36,23 @@ export const STEPS: ReadonlyArray<{ id: Run['step']; title: string; about: strin
     about: 'The student is tested and compared with the teacher and with its untuned self.',
   },
 ];
+
+/** With scores the teacher writes nothing, so nobody asks it for answers. */
+const STEPS_WITH_SCORES: readonly Step[] = STEPS.flatMap((step) => {
+  if (step.id === 'answers') return [];
+  if (step.id === 'dataset')
+    return {
+      ...step,
+      title: 'Prepare the questions',
+      about: 'Questions of the test set are left out, and the rest becomes a dataset version.',
+    };
+  if (step.id === 'training')
+    return { ...step, about: 'The student writes answers, and the teacher scores each word.' };
+  return step;
+});
+
+export const stepsOf = (run: Pick<Run, 'method'>): readonly Step[] =>
+  run.method === 'on_policy' ? STEPS_WITH_SCORES : STEPS;
 
 /** In the order in which the engine looks for them. */
 export const WHY: Readonly<Record<Why, { name: string; about: string }>> = {

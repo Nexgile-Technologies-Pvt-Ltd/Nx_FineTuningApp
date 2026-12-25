@@ -9,11 +9,13 @@ Other modules import only this file, never `nx_engine.modules.datasets`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import BinaryIO, Protocol, runtime_checkable
+
+from nx_engine.core.jobs import JobState
 
 
 class VersionState(StrEnum):
@@ -349,22 +351,90 @@ class DatasetExport:
     description: Mapping[str, object]
 
 
+class PartyKind(StrEnum):
+    """Who somebody is, from the smallest circle to the widest."""
+
+    PROJECT = "project"
+    """The people of the project. They work with its documents, so they may see what was made from them."""
+    PERSON = "person"
+    GROUP = "group"
+    COMPANY = "company"
+    """Everybody who has an account at the company."""
+    ANYONE = "anyone"
+    """Everybody, also without an account."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Party:
+    """A person, a group or everybody: somebody who may see documents, or who can call a model."""
+
+    kind: PartyKind
+    name: str
+    login: str | None = None
+    """The email address of a person, or the ID or name of a group at the login service.
+    Compare by this and never by name. None for the project, the company and everybody."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Audience:
     """Who may see every document behind a dataset (DAT-12).
 
-    `known` is False when at least one document has no recorded permissions. Such a
-    document counts as restricted, so nobody besides the workspace's owner is included.
+    A dataset with one restricted document has at most the audience of that document. The people
+    of the project work with its documents, so they are not named here.
+
+    `known` is False when nobody knows who may see one of the documents, or when rows name no
+    document. That counts as restricted: only the people of the project.
     """
 
     version_id: str
     known: bool
+    # Everybody at the company may see all of it. `outside_too` is also for people without an account.
     everyone: bool
+    outside_too: bool = False
+    # Names. These groups and people may see everything. A person can also belong to it because
+    # they are in several groups at once: `rules` says that exactly.
     groups: tuple[str, ...]
     people: tuple[str, ...]
-    # Names of the documents that narrow the audience the most.
+    rules: tuple[tuple[Party, ...], ...] = ()
+    """A person has to be one of the parties of each rule. An empty rule lets nobody pass.
+    Without rules there is no limit."""
+    is_empty: bool = False
+    """No person may see all of the documents, apart from the people of the project."""
+    # Names of the documents that narrow the audience the most. When it is empty: those that
+    # together cause it.
     limited_by: tuple[str, ...]
     computed_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AudienceGap:
+    """People who can call a model, and who may not see all that it learned from."""
+
+    party: Party
+    documents: tuple[str, ...]
+    """Names of some of the documents that they may not see."""
+    document_count: int
+    override_id: str | None = None
+    """Set when a person allowed exactly this, with a reason."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AudienceCheck:
+    """May the people who can call a model see everything that it learned from?"""
+
+    version_id: str
+    line_id: str
+    allowed: bool
+    reasons: tuple[str, ...] = ()
+    """Every reason against it, as plain sentences. Empty when it is allowed."""
+    next_step: str | None = None
+    callers: tuple[Party, ...]
+    is_stated: bool
+    """False when nobody has said who can call the models of this line."""
+    gaps: tuple[AudienceGap, ...] = ()
+    """Also those that a person allowed."""
+    narrowed: tuple[str, ...] = ()
+    """Names of documents that somebody may not see any more since the version was frozen."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -429,6 +499,19 @@ class SupportCounts:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DatasetWork:
+    """How far a run on a draft is."""
+
+    state: JobState
+    # Steps, such as passages to write pairs from, or rows to check.
+    done: int
+    total: int
+    # Why it waits or has stopped before its end, and what happens or has to happen next.
+    problem: str | None = None
+    next_step: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PreferenceReport:
     """What the preference rows of a version can teach (DAT-2).
 
@@ -469,7 +552,9 @@ class PreferenceReport:
 
 
 TOPIC_VERSION_CHANGED = "datasets.version.changed"
-"""An event with `version_id`, `project_id`, `line_id` and `action`: created, frozen or deleted."""
+"""An event with `version_id`, `project_id`, `line_id` and `action`: created, frozen, deleted or
+audience_narrowed. The last one says that somebody may not see one of its documents any more: ask `check_audience`
+for each live model that learned from it."""
 TOPIC_RUN_ENDED = "datasets.run.ended"
 """An event with `run_id`, `version_id`, `kind` (`support` for the check of answers) and `state`:
 succeeded, failed, cancelled or paused. A paused run can go on, and then ends again."""
@@ -517,7 +602,17 @@ class Datasets(Protocol):
         ...
 
     def audience(self, version_id: str) -> Audience:
-        """Return who may see every document behind the version."""
+        """Who may see every document behind the version now. It is worked out each time, from
+        what the sources say."""
+        ...
+
+    def check_audience(self, version_id: str, line_id: str) -> AudienceCheck:
+        """May everybody who can call the models of this line see what the version was made from?
+
+        Ask before a model that learned from it answers real users for the first time, and do not
+        open it when this says no. A person can allow it with a reason. Ask again for a live model
+        when the access to a document gets narrower: then tell a person, and never switch it off.
+        """
         ...
 
     def create_draft(
@@ -527,11 +622,15 @@ class Datasets(Protocol):
         name: str | None = None,
         line_id: str | None = None,
         parent_version_id: str | None = None,
+        without_rows: Collection[str] = (),
     ) -> DatasetVersion:
         """Start a draft.
 
         Without a parent this is version 1 of a new dataset, which needs a `name`. With a
-        parent it is the next version of the same dataset, and begins with its rows.
+        parent it is the next version of the same dataset, and begins with its rows, except the
+        ones in `without_rows` (`DatasetRow.row_id`). The draft never holds those, so they are
+        gone when the parent is deleted. The others keep their `position`. Raises
+        `RowNotFoundError` when the parent does not have one of them.
         """
         ...
 
@@ -550,8 +649,13 @@ class Datasets(Protocol):
         """
         ...
 
-    def delete_version(self, version_id: str) -> None:
-        """Delete a version. Raises `VersionInUseError` and names what uses it."""
+    def delete_version(self, version_id: str, *, although_in_use: bool = False) -> None:
+        """Delete a version. Raises `VersionInUseError` and names what uses it.
+
+        With `although_in_use`, a person has read what uses the version and decided to delete its
+        rows all the same. What used it can still name it, and the activity log keeps the IDs of
+        what used it.
+        """
         ...
 
     def record_use(self, version_id: str, *, user_kind: str, user_id: str, user_name: str) -> None:
@@ -602,6 +706,28 @@ class Datasets(Protocol):
 
     def support_result(self, version_id: str) -> SupportCounts:
         """What the check found so far."""
+        ...
+
+    def start_pairs(
+        self, version_id: str, *, chunk_ids: Sequence[str], like_version_id: str
+    ) -> str:
+        """Write question and answer pairs from exactly these passages into a draft.
+
+        The teacher, the kinds of questions and the number of pairs are those of the last such
+        run of `like_version_id`, or else of the versions that it came from. Returns the run's ID.
+        `TOPIC_RUN_ENDED` says when it ended. The licence gate and the budget apply as always.
+
+        Raises `DatasetsError` when there was no such run, when the teacher is not allowed any
+        more, when none of the passages can be used, or when another run works on the draft.
+        Passages that the privacy check made unreadable are left out.
+        """
+        ...
+
+    def work(self, run_id: str) -> DatasetWork:
+        """How far a run of `start_pairs` or `start_support_check` is.
+
+        Raises `DatasetsError` for an unknown run.
+        """
         ...
 
     def preference_report(self, version_id: str) -> PreferenceReport:

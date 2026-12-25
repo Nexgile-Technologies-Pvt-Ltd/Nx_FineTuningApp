@@ -36,6 +36,21 @@ const ANSWERS: Record<string, unknown> = {
     { folder: `/home/zoe/${M}`, name: `Kunde ${M}`, id: M, is_open: true },
     { folder: `C:\\Users\\zoe\\${M}`, name: 'Akte Schmidt', id: M, is_open: false },
   ],
+  '/api/v1/desktop/team-servers': {
+    items: [
+      {
+        id: M,
+        name: 'Kanzlei Schmidt',
+        address: `https://${M}.example.com`,
+        version: '0.2.0',
+        sign_in: 'people',
+        is_signed_in: true,
+        person: M,
+        person_id: M,
+        ends_at: at,
+      },
+    ],
+  },
   '/api/v1/core/storage': {
     database_bytes: '4096',
     log_bytes: '0',
@@ -198,6 +213,7 @@ describe('the diagnostics file', () => {
       workspaces: 2,
       workspace_open: true,
       workspace_problem: null,
+      team_servers: [{ version: '0.2.0', sign_in: 'people', is_signed_in: true }],
       storage: { database_bytes: 4096, log_bytes: 0, longest_read_seconds: 0.5, free_bytes: null },
       packs: [{ kind: 'trainer', state: 'ready', installed: ['1.2.0', null] }],
     });

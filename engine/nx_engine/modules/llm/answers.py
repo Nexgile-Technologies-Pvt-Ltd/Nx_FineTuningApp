@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -66,6 +67,10 @@ class Answers:
         self._session = session
         self._read = read_session
         self._now = now
+        self._lock = threading.Lock()
+        self.forgotten = 0
+        """How often everything was forgotten. A call reads it before it asks, so that an answer
+        from before does not come back afterwards."""
 
     def find(self, key: str) -> KeptAnswer | None:
         with self._read() as session:
@@ -80,9 +85,12 @@ class Answers:
                 answered_at=row.answered_at,
             )
 
-    def keep(self, key: str, model_id: str, answer: KeptAnswer) -> None:
+    def keep(self, key: str, model_id: str, answer: KeptAnswer, *, asked_in: int) -> None:
+        """`asked_in` is `forgotten` as it was before the question was sent."""
         now = self._now()
-        with self._session() as session:
+        with self._lock, self._session() as session:
+            if asked_in != self.forgotten:
+                return
             session.execute(delete(AnswerRow).where(AnswerRow.expires_at <= now))
             session.merge(
                 AnswerRow(
@@ -102,7 +110,8 @@ class Answers:
             return session.scalar(select(func.count()).select_from(AnswerRow)) or 0
 
     def clear(self) -> int:
-        with self._session() as session:
+        with self._lock, self._session() as session:
+            self.forgotten += 1
             count = session.scalar(select(func.count()).select_from(AnswerRow)) or 0
             session.execute(delete(AnswerRow))
         return count

@@ -274,4 +274,15 @@ it('says before a run whether the teacher needs a connection', async () => {
   choose('sample-teacher');
   expect(await screen.findByText('Needs a connection')).toBeDefined();
   expect(screen.getByText('The connection “Sample” answers.')).toBeDefined();
+
+  answers['GET /model-place'] = [
+    200,
+    { needs: 'pack', detail: 'The add-on pack is not installed.', next_step: 'Open Compute.' },
+  ];
+  cleanup();
+  open(`/datasets/versions/${ID}?part=make`);
+  await screen.findByRole('option', { name: 'Sample teacher (sample data)' });
+  choose('sample-teacher');
+  expect(await screen.findByText(/^The model server has to be installed first\./)).toBeDefined();
+  expect(screen.getByText('The add-on pack is not installed. Open Compute.')).toBeDefined();
 });

@@ -25,6 +25,11 @@ class AgentKeyBody(ContractModel):
     )
     requests_per_minute: Most | None = None
     tokens_per_minute: Most | None = Field(default=None, description="In and out together.")
+    expensive_per_hour: Most | None = Field(
+        default=None,
+        description="Requests for expensive models: all frontier models, and those that get "
+        "the hard cases. Above it, the other models get them.",
+    )
 
     def values(self) -> KeyValues:
         return KeyValues(
@@ -32,6 +37,7 @@ class AgentKeyBody(ContractModel):
             tasks=self.tasks,
             requests_per_minute=self.requests_per_minute,
             tokens_per_minute=self.tokens_per_minute,
+            expensive_per_hour=self.expensive_per_hour,
         )
 
 

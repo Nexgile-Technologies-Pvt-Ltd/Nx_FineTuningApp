@@ -2,7 +2,7 @@
  * Backups of the open workspace: on request, by a schedule, and the reminder. The state goes to
  * the screens each time that it changes.
  */
-import { readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import type {
@@ -14,15 +14,18 @@ import type {
   ScheduleChoice,
 } from '../../preload/contract';
 import { folderName } from '../handle-paths';
+import type { BackupPlace } from '../managed/organisation';
 import { Engine, type EngineRequests, type Workspace } from './engine';
 import { ENDING, type Made, makeBackup } from './make';
 import { type KeptModel, modelsOf } from './models';
 import {
   BackupFailed,
   isBusy,
+  noPlace,
   noSafePlace,
   noWorkspace,
   nothingChosen,
+  placeIsAway,
   placeIsGone,
   problemFrom,
 } from './problems';
@@ -70,6 +73,8 @@ export interface BackupParts {
   dataFolder: string;
   notes: { get(): Record<string, BackupNotes>; set(value: Record<string, BackupNotes>): void };
   safe: SafePlace;
+  /** Where the organisation wants every backup: null when it has set none that works, and missing when the user decides. */
+  place?: BackupPlace | null | undefined;
   changed(state: BackupState): void;
   notify(title: string, body: string): void;
   note(text: string): void;
@@ -120,9 +125,8 @@ export class Backups {
 
   async make(target: string | null, choice: BackupChoice): Promise<BackupState> {
     return this.do('saving', async (signal) => {
-      if (target === null) throw new BackupFailed(nothingChosen());
+      const file = await this.fileFor(target);
       const password = await keyFromPassword(choice.password);
-      const file = target.endsWith(ENDING) ? target : `${target}${ENDING}`;
       await this.makeInto(file, password, choice.withModels, signal);
     });
   }
@@ -137,8 +141,11 @@ export class Backups {
       return this.tell();
     }
     this.problem = null;
+    const { place } = this.parts;
+    const before = this.notes(workspace.id).schedule;
     if (!this.parts.safe.works()) this.problem = noSafePlace();
-    else if (folder === null) this.problem = nothingChosen();
+    else if (place === null) this.problem = noPlace();
+    else if (place === undefined && folder === null) this.problem = nothingChosen();
     else {
       const { key, salt } = await keyFromPassword(choice.password);
       const text = JSON.stringify({ key: key.toString('base64'), salt: salt.toString('base64') });
@@ -146,9 +153,10 @@ export class Backups {
         schedule: {
           every: choice.every,
           withModels: choice.withModels,
-          folder,
+          // The one of the user comes back when the organisation no longer sets a place.
+          folder: (place ? null : folder) ?? before?.folder ?? '',
           key: this.parts.safe.lock(text),
-          files: this.notes(workspace.id).schedule?.files ?? [],
+          files: before?.files ?? [],
           lastAt: '',
           problem: null,
         },
@@ -209,6 +217,34 @@ export class Backups {
 
   // --- Making -----------------------------------------------------------------------------
 
+  /** What the organisation has set counts, whatever a screen asks for. */
+  private async folderFor(chosen: string): Promise<string> {
+    const { place } = this.parts;
+    if (place === undefined) {
+      await stat(chosen).catch(() => {
+        throw new BackupFailed(placeIsGone());
+      });
+      return chosen;
+    }
+    if (place === null) throw new BackupFailed(noPlace());
+    // A server that is not there must not become a folder on this disk.
+    await stat(place.base).catch(() => {
+      throw new BackupFailed(placeIsAway(place.base));
+    });
+    await mkdir(place.folder, { recursive: true, mode: 0o700 });
+    return place.folder;
+  }
+
+  private async fileFor(target: string | null): Promise<string> {
+    if (this.parts.place !== undefined) {
+      await this.look();
+      if (!this.workspace) throw new BackupFailed(noWorkspace());
+      return path.join(await this.folderFor(''), fileName(this.workspace.name, new Date()));
+    }
+    if (target === null) throw new BackupFailed(nothingChosen());
+    return target.endsWith(ENDING) ? target : `${target}${ENDING}`;
+  }
+
   private async makeInto(
     file: string,
     password: PasswordKey,
@@ -243,16 +279,14 @@ export class Backups {
     const startedAt = new Date();
     let made = '';
     await this.do('saving', async (signal) => {
-      await stat(schedule.folder).catch(() => {
-        throw new BackupFailed(placeIsGone());
-      });
-      await removeLeftovers(schedule.folder);
+      const folder = await this.folderFor(schedule.folder);
+      await removeLeftovers(folder);
       const { key, salt } = JSON.parse(this.parts.safe.unlock(schedule.key)) as Record<
         'key' | 'salt',
         string
       >;
       const password = { key: Buffer.from(key, 'base64'), salt: Buffer.from(salt, 'base64') };
-      made = path.join(schedule.folder, fileName(workspace.name, startedAt));
+      made = path.join(folder, fileName(workspace.name, startedAt));
       await this.makeInto(made, password, schedule.withModels, signal);
     });
     const { problem } = this;
@@ -349,7 +383,7 @@ export class Backups {
       last,
       remind: isOld && !(Date.now() < Date.parse(quietUntil)),
       canSchedule: this.parts.safe.works(),
-      schedule: schedule && shown(schedule),
+      schedule: schedule && shown(schedule, this.parts.place?.folder ?? schedule.folder),
       work: this.work,
       problem: this.problem,
       checked: this.checked && {
@@ -364,12 +398,10 @@ export class Backups {
   }
 }
 
-const shown = ({
-  every,
-  folder,
-  withModels,
-  problem,
-}: NonNullable<BackupNotes['schedule']>): BackupSchedule => ({
+const shown = (
+  { every, withModels, problem }: NonNullable<BackupNotes['schedule']>,
+  folder: string,
+): BackupSchedule => ({
   every,
   withModels,
   problem,

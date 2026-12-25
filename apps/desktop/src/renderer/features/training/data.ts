@@ -33,6 +33,9 @@ export type StepEvent = Extract<Event, { type: 'step' }>;
 export type ValidationEvent = Extract<Event, { type: 'validation' }>;
 export type RowsEvent = Extract<Event, { type: 'rows' }>;
 export type StageEndEvent = Extract<Event, { type: 'stage_end' }>;
+export type RewardEvent = Extract<Event, { type: 'reward' }>;
+export type GraderCheckEvent = Extract<Event, { type: 'grader_check' }>;
+export type RewardSample = Schemas['RewardSample'];
 
 /** How often a screen asks for new values. #53 allows 5 seconds from the worker to the screen. */
 export const LIVE_EVERY_MS = 2000;
@@ -163,6 +166,10 @@ export interface StageValues {
   best: ValidationEvent | null;
   /** How the stage ended. None while it runs, and for runs of older versions of the app. */
   end: StageEndEvent | null;
+  /** Reinforcement tuning: what the answers of each step got. */
+  rewards: readonly RewardEvent[];
+  /** Reinforcement tuning: the test score on validation questions, in place of `checks`. */
+  graderChecks: readonly GraderCheckEvent[];
 }
 
 /**
@@ -181,6 +188,8 @@ export function stagesOf(events: readonly Event[]): StageValues[] {
       rows: RowsEvent | null;
       best: number | null;
       end: StageEndEvent | null;
+      rewards: Map<number, RewardEvent>;
+      graderChecks: Map<number, GraderCheckEvent>;
     }
   >();
   const at = (stage: number) => {
@@ -190,6 +199,8 @@ export function stagesOf(events: readonly Event[]): StageValues[] {
       rows: null,
       best: null,
       end: null,
+      rewards: new Map(),
+      graderChecks: new Map(),
     };
     stages.set(stage, found);
     return found;
@@ -200,7 +211,9 @@ export function stagesOf(events: readonly Event[]): StageValues[] {
       const found = at(event.stage);
       found.checks.set(event.step, event);
       if (event.best) found.best = event.step;
-    } else if (event.type === 'rows') at(event.stage).rows = event;
+    } else if (event.type === 'reward') at(event.stage).rewards.set(event.step, event);
+    else if (event.type === 'grader_check') at(event.stage).graderChecks.set(event.step, event);
+    else if (event.type === 'rows') at(event.stage).rows = event;
     else if (event.type === 'stage_end') {
       const found = at(event.stage);
       found.end = event;
@@ -218,6 +231,8 @@ export function stagesOf(events: readonly Event[]): StageValues[] {
       rows: values.rows,
       best: (values.best !== null && values.checks.get(values.best)) || null,
       end: values.end,
+      rewards: inOrder(values.rewards),
+      graderChecks: inOrder(values.graderChecks),
     }));
 }
 

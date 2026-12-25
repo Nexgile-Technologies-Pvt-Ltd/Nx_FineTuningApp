@@ -1,7 +1,9 @@
 /** The form of one grader. The engine says which settings each kind has. */
 import {
+  Button,
   CheckboxField,
   Icon,
+  Notice,
   parseNumber,
   SelectField,
   TextAreaField,
@@ -50,18 +52,42 @@ export interface GraderFieldsProps {
 
 export function GraderFields({ kinds, value, onChange }: GraderFieldsProps) {
   const kind = kinds.find((entry) => entry.kind === value.kind);
+  const newer = kinds.find((entry) => entry.kind === kind?.newer_kind);
+  // A grader without a name of its own has the name of its kind, and that changes with the kind.
+  const name = value.name === kind?.label ? '' : value.name;
+  const kept = (next: GraderKind) =>
+    Object.fromEntries(
+      Object.entries(value.settings).filter(([one]) =>
+        next.settings?.some((setting) => setting.name === one),
+      ),
+    );
   return (
     <div className="nx-form-fields">
       <SelectField
         label="Kind of grader"
         value={value.kind}
         options={kinds.map((entry) => ({ value: entry.kind, label: entry.label }))}
-        onChange={(kind) => onChange({ id: value.id, name: value.name, kind, settings: {} })}
+        onChange={(kind) => onChange({ id: value.id, name, kind, settings: {} })}
       />
       {kind && (
         <p className="nx-hint">
           <Icon name="stateInfo" /> {kind.use_for}
         </p>
+      )}
+      {newer && (
+        <Notice
+          tone="info"
+          title={`${newer.label} is there.`}
+          action={
+            <Button
+              onClick={() => onChange({ ...value, name, kind: newer.kind, settings: kept(newer) })}
+            >
+              Use the newer version
+            </Button>
+          }
+        >
+          Settings with the same name stay as they are.
+        </Notice>
       )}
       {(kind?.settings ?? []).map((setting) => (
         <SettingField

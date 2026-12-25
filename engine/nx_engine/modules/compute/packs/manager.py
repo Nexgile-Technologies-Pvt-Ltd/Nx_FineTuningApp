@@ -119,7 +119,7 @@ class Packs:
             download_bytes=missing,
             installed_bytes=on_disk or (offered.manifest.installed_size if offered else None),
             versions=tuple(versions),
-            hosts=_hosts(offered) if offered else (),
+            hosts=hosts_of(offered) if offered else (),
             licences=_licences(offered) if offered else (),
             reason=reason,
             next_step=next_step,
@@ -393,7 +393,7 @@ class Packs:
 def allow_hosts(security: Security, signed: SignedManifest) -> None:
     """The user saw these addresses and pressed the button, so they are allowed now.
     A rule of the company still wins: then this raises the refusal."""
-    for host in _hosts(signed):
+    for host in hosts_of(signed):
         try:
             security.egress.check(f"https://{host}/", EgressPurpose.PACK_DOWNLOAD)
         except EgressRefusedError as refusal:
@@ -402,7 +402,7 @@ def allow_hosts(security: Security, signed: SignedManifest) -> None:
             security.egress.allow(host, 443, EgressPurpose.PACK_DOWNLOAD, note="Add-on packs")
 
 
-def _hosts(signed: SignedManifest) -> tuple[str, ...]:
+def hosts_of(signed: SignedManifest) -> tuple[str, ...]:
     parts = signed.manifest.parts
     return tuple(
         sorted({host for p in parts for host in (urlsplit(p.url).hostname or "", *p.passes_on_to)})

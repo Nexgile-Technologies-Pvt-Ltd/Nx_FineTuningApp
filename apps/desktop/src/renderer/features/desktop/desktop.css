@@ -10,14 +10,19 @@
   flex: none;
 }
 
-.desktop-workspace {
+.desktop-place {
   display: inline-flex;
   align-items: center;
   gap: var(--nx-1);
-  max-inline-size: 14rem;
+  max-inline-size: 22rem;
 }
 
-.desktop-workspace > span:last-child {
+.desktop-place-kind {
+  flex: none;
+  color: var(--nx-quiet);
+}
+
+.desktop-place > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

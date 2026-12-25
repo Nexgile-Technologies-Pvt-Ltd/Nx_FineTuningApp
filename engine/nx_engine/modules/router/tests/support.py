@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
+from sqlalchemy import make_url
 
 from nx_engine.contracts.router import ModelKind, TargetSpec
 from nx_engine.contracts.security import EgressPurpose
+from nx_engine.core import db
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
 from nx_engine.core.types import utc_now
@@ -25,7 +27,9 @@ from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.serving import FakeServing
+from nx_engine.fakes.traces import FakeTraces
 from nx_engine.modules.router.agents import AgentValues
+from nx_engine.modules.router.models import Base
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.service import RouterService
 
@@ -45,11 +49,19 @@ def until[T](check: Callable[[], T], seconds: float = 20) -> T:
     return found
 
 
+def open_database(place: Path | str) -> Database:
+    """With the tables of the router. Costs nothing when they are there."""
+    database = Database(place if isinstance(place, Path) else make_url(place))
+    database.migrate(m for m in all_modules() if m.name == "router")
+    return database
+
+
 class World:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, server: str | None = None) -> None:
+        """With ``server``, the address of a PostgreSQL database, it plays a team server."""
         self.folder = folder
-        self.database = Database(folder / "workspace.db")
-        self.database.migrate(m for m in all_modules() if m.name == "router")
+        self.database = open_database(server or folder / "workspace.db")
+        db.use(self.database)
         self.projects = FakeProjects()
         self.serving = FakeServing()
         self.registry = FakeRegistry()
@@ -59,9 +71,12 @@ class World:
         self.datasets = FakeDatasets()
         self.cost = FakeCost(self.pricing, now=lambda: self.now or utc_now())
         self.security = FakeSecurity()
+        self.traces = FakeTraces((), rules=(), left_out={})
         # The stand-in never connects. The gateway is our own process on this computer.
         self.security.egress.client = own_process_client  # type: ignore[method-assign]
         self.published: list[str] = []
+        self.events: list[Mapping[str, object]] = []
+        """What each of the published topics said."""
         self.now: datetime | None = None
         """Set it to stop the clock of the router."""
         self.router = self.service()
@@ -81,15 +96,30 @@ class World:
                 datasets=self.datasets,
                 cost=self.cost,
                 security=self.security,
-                publish=lambda topic, data: self.published.append(topic),
+                traces=self.traces,
+                publish=self._publish,
                 folder=lambda: self.folder / "gateway",
                 clock=lambda: self.now or utc_now(),
             )
         )
 
+    def _publish(self, topic: str, data: Mapping[str, object]) -> None:
+        self.published.append(topic)
+        self.events.append(data)
+
     def close(self) -> None:
         self.router.stop()
+        db.use(None)
         self.database.close()
+
+    def stored(self) -> str:
+        """Everything that is in the database, as text."""
+        with self.database.read_session() as session:
+            tables = [
+                session.execute(table.select()).all() for table in Base.metadata.sorted_tables
+            ]
+        written = [file.read_bytes() for file in self.folder.glob("workspace.db*")]
+        return repr(tables) + b"".join(written).decode("utf-8", errors="replace")
 
     # Sample data
 
@@ -110,8 +140,8 @@ class World:
 
     def add_agent(self, model: str | None, project_id: str = "", **values: Any) -> str:
         project_id = project_id or next(iter(self.projects.projects))
-        fields = AgentValues(name="Sample: Claims agent", model=model, **values)
-        return self.router.add_agent(project_id, fields).id
+        fields: dict[str, Any] = {"name": "Sample: Claims agent", "model": model}
+        return self.router.add_agent(project_id, AgentValues(**(fields | values))).id
 
 
 def own_process_client(purpose: EgressPurpose, **options: Any) -> httpx.Client:

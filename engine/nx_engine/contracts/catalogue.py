@@ -29,6 +29,15 @@ NOT_LEGAL_ADVICE = (
     "This check follows the terms as we read them on the date shown. It is not legal advice."
 )
 
+TOPIC_TERMS_CHANGED = "catalogue.terms_changed"
+"""On `core.events`: somebody has to decide about a licence, terms or a day of retirement (CAT-6).
+The data holds change_id. When it is about the lines of one project, it also holds project_id and
+open: how many tasks of this project still wait for a decision."""
+
+TOPIC_RETEST = "catalogue.retest"
+"""On `core.events`: a test of new base models changed (CAT-7). The data holds retest_id, line_id,
+project_id and state. The state `asks` waits for a person."""
+
 
 class Purpose(StrEnum):
     """Why a model is used. The licence gate answers for exactly one of these."""
@@ -419,6 +428,13 @@ class Catalogue(Protocol):
 
         Pass `project_id` and `line_id` whenever you have them. Rules belong to a project and
         approvals can belong to one line, so leaving them out can only give a stricter answer.
+        The one exception is a route: a call without any of the three counts as an answer for
+        users, and goes on under the terms from before a change until somebody decides (CAT-6).
+        Whoever starts something new passes the project, or it can get an old answer.
+
+        A newer list of models never stops what is there: a version that was registered before
+        the change and a job that already asked keep their old terms, with a warning. A new use,
+        every teacher and every judge that shapes data get the terms of today.
 
         Ask before each download, start of a run and start of a server. A job that asks more
         than once passes its `job_id`: when a new rule blocks the model in between, the job may

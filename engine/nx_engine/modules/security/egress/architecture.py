@@ -21,7 +21,7 @@ NETWORK_MODULES = frozenset(
     {
         "aiobotocore", "aiohttp", "asyncssh", "azure", "boto3", "botocore", "curl_cffi", "fabric",
         "ftplib", "google", "grpc", "httpcore", "imaplib", "minio", "nntplib", "paramiko",
-        "poplib", "pycurl", "requests", "smtplib", "socks", "telnetlib", "tornado",
+        "poplib", "pycurl", "requests", "smbprotocol", "smtplib", "socks", "telnetlib", "tornado",
         "urllib3", "websocket", "websockets", "xmlrpc", "zmq",
     }
 )  # fmt: skip
@@ -83,7 +83,8 @@ class Finding:
 
 
 def find(root: Path) -> Iterator[Finding]:
-    for folder in ("engine/nx_engine", "gateway", "workers", "server", "sdk"):
+    # `sdk/` is not here: it runs in a script of the user, not in the app, and connects to the app.
+    for folder in ("engine/nx_engine", "gateway", "workers", "server"):
         for path in _python_files(root / folder):
             if path.is_relative_to(_HERE) or path == root / "engine/nx_engine/fakes/security.py":
                 continue  # the check itself, and a stand-in whose client connects to nothing

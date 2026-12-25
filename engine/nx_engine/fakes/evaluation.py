@@ -37,6 +37,7 @@ from nx_engine.contracts.evaluation import (
     BlindState,
     CaseChange,
     CasePassage,
+    CaseResult,
     Difference,
     EvaluationError,
     EvaluationRun,
@@ -188,6 +189,11 @@ def _sourced_cases() -> list[SourcedCase]:
         )
         for number, is_blind in ((71, False), (72, True))
     ]
+
+
+class _BusyError(EvaluationError):
+    code = "evaluation.test_set_busy"
+    next_step = "Wait until it has finished, or cancel it. Then try again."
 
 
 def _without_text(passages: Sequence[CasePassage]) -> tuple[CasePassage, ...]:
@@ -358,6 +364,11 @@ class FakeEvaluation:
         self.hidden_rows: set[str] = set()
         self.sourced = {case.key: case for case in _sourced_cases()}
         """The cases of `CLAIMS_TEST_SET_ID` that name `DOCUMENT_ID`, one of them blind."""
+        self.earlier: dict[str, SourcedCase] = {}
+        """Cases that `change_cases` has removed, so only earlier versions have them."""
+        self.busy_test_sets: set[str] = set()
+        """Test sets with a test run that has not finished, so `delete_cases` refuses."""
+        self.versions_without_leak_texts: set[str] = set()
         self.live_problem: str | None = None
         """Set it, and no live answer can be scored."""
         self.grading_problem: str | None = None
@@ -606,6 +617,18 @@ class FakeEvaluation:
             },
         )
 
+    def case_results(self, run_id: str) -> list[CaseResult]:
+        """The three cases of `export_test_set`. Two of three pass, as long as the run has a score."""
+        run = self.get_run(run_id)
+        if run.score is None:
+            raise EvaluationError("The run has no result yet.", next_step="Wait for its end.")
+        _, *lines = self.export_test_set(run.test_set_id, run.test_set_version)
+        cases = [json.loads(line) for line in lines]
+        return [
+            CaseResult(key=case["key"], slice=case["slice"], passed=number % 3 != 0)
+            for number, case in enumerate(cases, 1)
+        ]
+
     def cancel_run(self, run_id: str) -> EvaluationRun:
         run = self.get_run(run_id)
         if not run.is_finished:
@@ -716,6 +739,7 @@ class FakeEvaluation:
         opened = test_set.blind_state is BlindState.OPENED
         cases = [
             {
+                "key": f"sample-case-{number}",
                 "question": f"Sample question {number}?",
                 "reference": "Sample answer",
                 "slice": "Sample: Motor",
@@ -732,15 +756,71 @@ class FakeEvaluation:
         self.test_sets[test_set_id] = current
         return replace(current, version=version)
 
-    def cases_from(self, line_id: str, document_ids: Collection[str]) -> Sequence[SourcedCase]:
+    def cases_from(
+        self, line_id: str, document_ids: Collection[str], *, earlier: bool = False
+    ) -> Sequence[SourcedCase]:
+        """With `earlier`, also those that `change_cases` has removed."""
         return [
             replace(case, question=None, reference=None, passages=_without_text(case.passages))
             if case.is_blind
             else case
-            for case in self.sourced.values()
+            for case in (*self.sourced.values(), *(self.earlier.values() if earlier else ()))
             if self.get_test_set(case.test_set_id).line_id == line_id
             and any(it.document_id in document_ids for it in case.passages)
         ]
+
+    def cases_with(
+        self, line_id: str, texts: Collection[str], *, reason: str
+    ) -> Sequence[SourcedCase]:
+        wanted = [text.strip().casefold() for text in texts if text.strip()]
+        if not wanted or not reason.strip():
+            raise EvaluationError("Sample: this needs a text and a reason.")
+        return [
+            replace(case, question=None, reference=None, passages=()) if case.is_blind else case
+            for case in (*self.sourced.values(), *self.earlier.values())
+            if self.get_test_set(case.test_set_id).line_id == line_id
+            and any(
+                f" {text}" in f" {part}".casefold()
+                for text in wanted
+                for part in (
+                    case.question or "",
+                    case.reference or "",
+                    *(it.text or "" for it in case.passages),
+                )
+            )
+        ]
+
+    def delete_cases(self, test_set_id: str, keys: Collection[str], *, reason: str) -> TestSet:
+        now = self.get_test_set(test_set_id)
+        known = {**self.earlier, **self.sourced}
+        cases = [known.get(key) for key in dict.fromkeys(keys)]
+        if not cases or not reason.strip():
+            raise EvaluationError("Sample: this needs a case and a reason.")
+        if any(case is None or case.test_set_id != test_set_id for case in cases):
+            raise EvaluationError("Sample: the test set never had one of these cases.")
+        if self.busy_test_sets & {test_set_id}:
+            raise _BusyError("Sample: a test run with this test set has not finished yet.")
+        for key in keys:
+            self.earlier.pop(key, None)
+        gone = [case for key in dict.fromkeys(keys) if (case := self.sourced.pop(key, None))]
+        if not gone:
+            return now
+        blind = sum(case.is_blind for case in gone)
+        made = replace(
+            now,
+            version=now.version + 1,
+            open_cases=now.open_cases - len(gone) + blind,
+            blind_cases=now.blind_cases - blind,
+        )
+        self.test_sets[test_set_id] = made
+        return made
+
+    def forget_leak_texts(self, version_ids: Collection[str], *, reason: str) -> int:
+        """There are no made-up leak tests, so it only remembers the versions."""
+        if not reason.strip():
+            raise EvaluationError("Sample: this needs a reason.")
+        self.versions_without_leak_texts.update(version_ids)
+        return 0
 
     def change_cases(
         self, test_set_id: str, changes: Sequence[CaseChange], *, reason: str
@@ -760,6 +840,8 @@ class FakeEvaluation:
             key = change.key or f"01900000-0000-7000-a000-{next(self._numbers):012d}"
             difference += (change.key is None) - change.remove
             old = self.sourced.pop(key, None)
+            if old is not None and change.remove:
+                self.earlier[key] = replace(old, in_use=False)
             if not change.remove:
                 self.sourced[key] = SourcedCase(
                     id=f"01900000-0000-7000-a000-{next(self._numbers):012d}",
@@ -875,6 +957,20 @@ class FakeEvaluation:
             reference_name="Sample: frontier model",
             judge_key="sample-judge",
             judge_name="Sample: judge",
+        )
+
+    def score_live_answers(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answers: Sequence[str],
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> tuple[LiveScore, ...]:
+        return tuple(
+            self.score_live_answer(line_id, messages, answer, job_id=job_id) for answer in answers
         )
 
     def hidden_dataset_rows(self) -> frozenset[str]:

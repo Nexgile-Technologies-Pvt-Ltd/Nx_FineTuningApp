@@ -195,6 +195,7 @@ def test_add_confirm_and_check(desk: Desk) -> None:
         True,
     )
     assert found.software_offered == "1.0.0" and found.download_bytes
+    assert found.software_hosts == ("parts.example.com",)
     assert desk.reached == [added.id]
     assert desk.actions() == ["compute.server_added", "compute.server_key_confirmed"]
     # The next start of the app knows all of this without a connection.

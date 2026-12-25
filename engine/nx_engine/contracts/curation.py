@@ -8,12 +8,14 @@ Promises that a user of this contract can rely on:
 
 * ``Chunk.text`` is already redacted. The original text never crosses this contract.
 * Only chunks that may be used for training are listed. Documents that wait for a
-  person, removed duplicates and documents on hold because of personal data have
-  no chunks here. Neither have documents that changed, moved to another category or
-  were cleaned with older rules, until somebody cuts them again.
+  person, removed duplicates, documents on hold because of personal data and documents
+  that a newer version has replaced have no chunks here. Neither have documents that
+  changed, moved to another category or were cleaned with older rules, until somebody
+  cuts them again.
 * A chunk never changes. New settings make a new chunk set. New rules, another
-  category or a new document version make new chunks with new IDs in the same set.
-  Old chunks leave the list and stay readable by ID.
+  category, a new document version, or a person who splits, joins or edits chunks make
+  new chunks with new IDs in the same set. Old chunks leave the list and stay readable
+  by ID.
 * The same text with the same settings always gives the same chunk IDs.
 """
 
@@ -46,6 +48,10 @@ class ChunkFlag(StrEnum):
     PERSONAL_DATA_NOT_CHECKED = "personal_data_not_checked"
     #: The document has no headings, so the fixed window was used instead.
     NO_HEADINGS = "no_headings"
+    #: A person split, joined or changed it.
+    EDITED_BY_HAND = "edited_by_hand"
+    #: A person typed words that do not stand in the original passage.
+    CONTAINS_ADDED_TEXT = "contains_added_text"
 
 
 class StaleReason(StrEnum):
@@ -57,8 +63,12 @@ class StaleReason(StrEnum):
     CATEGORY_CHANGED = "category_changed"
     #: The document has a newer version at the source.
     DOCUMENT_CHANGED = "document_changed"
-    #: The document may no longer be used: held back, removed as a copy or deleted.
+    #: The document may no longer be used: held back, removed as a copy, replaced by a
+    #: newer version, or deleted.
     DOCUMENT_WITHDRAWN = "document_withdrawn"
+    #: A person split, joined, changed or dropped it, or took such a change back. Look
+    #: again at what was made from it.
+    EDITED_BY_HAND = "edited_by_hand"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +99,8 @@ class Chunk:
     #: The version of the document that was cut: ``str(document.version)`` of ``sources``.
     document_version: str
     document_name: str
-    #: Place of the chunk in its document, from 0.
+    #: Place of the chunk in its document, from 0. The parts of a chunk that a person
+    #: split have the same number, and a list gives them in their order.
     ordinal: int
     #: The redacted text. Treat it as data, never as instructions for a model.
     text: str
@@ -115,6 +126,9 @@ class Chunk:
     #: How many values were redacted, by type. The values themselves are never shown.
     redactions: Mapping[str, int] = field(default_factory=dict)
     flags: tuple[ChunkFlag, ...] = ()
+    #: Set when a person joined passages: the place of each. ``position`` goes from the
+    #: first to the last one, and can have text between them that is not in this chunk.
+    places: tuple[SourcePosition, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -312,31 +312,35 @@ def _nobody() -> str | None:
     return None
 
 
-def _as_nobody(_caller: str | None) -> AbstractContextManager[Any]:
+def _as_nobody(_caller: str | None, _project_id: str | None) -> AbstractContextManager[Any]:
     return nullcontext()
 
 
+type ActAs = Callable[[str | None, str | None], AbstractContextManager[Any]]
+"""Gets what `read` returned for the job, and the ID of its project."""
+
 _who_calls: Callable[[], str | None] = _nobody
-_as_caller: Callable[[str | None], AbstractContextManager[Any]] = _as_nobody
+_as_caller: ActAs = _as_nobody
 
 
 def use_caller(
     read: Callable[[], str | None] | None,
-    act_as: Callable[[str | None], AbstractContextManager[Any]] | None = None,
+    act_as: ActAs | None = None,
 ) -> None:
     """Let each job remember who started it. `security` calls this when it starts.
 
     What `read` returns is saved with a new job. Whatever the job later does in the engine then runs inside
-    `act_as(...)` with the same text, so the activity log names that person.
+    `act_as(...)` with the same text and the project of the job. So the activity log names that person, and the
+    job reaches no other project.
     """
     global _who_calls, _as_caller
     _who_calls = read or _nobody
     _as_caller = act_as or _as_nobody
 
 
-def as_caller(caller: str | None) -> AbstractContextManager[Any]:
-    """Act in the name of whoever started a job."""
-    return _as_caller(caller)
+def as_caller(caller: str | None, project_id: str | None = None) -> AbstractContextManager[Any]:
+    """Act in the name of whoever started a job, and in its project."""
+    return _as_caller(caller, project_id)
 
 
 @in_engine
@@ -386,7 +390,7 @@ def submit(
             session.add(row)
             session.flush()
             for digest in files:
-                artifacts.use(digest, FILE_USER, row.id, label=row.title)
+                artifacts.use(digest, FILE_USER, row.id, label=row.title, project_id=row.project_id)
             tell(row)
             db.after_commit(lambda: runner().added(row.id, kind))
     except sa.exc.IntegrityError:

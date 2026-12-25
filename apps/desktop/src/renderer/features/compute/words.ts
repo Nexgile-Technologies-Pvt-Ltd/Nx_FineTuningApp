@@ -10,6 +10,10 @@ export type PackKind = Pack['kind'];
 export type Comparison = Schemas['RunComparison'];
 export type GpuServer = Schemas['GpuServer'];
 export type ServerFile = Schemas['ServerFile'];
+export type ClusterOverview = Schemas['ClusterOverview'];
+export type ClusterRun = Schemas['ClusterRun'];
+export type ClusterUnitShare = Schemas['ClusterUnitShare'];
+export type RunPriority = Schemas['RunPriority'];
 
 const GIB = 1024 ** 3;
 
@@ -54,6 +58,27 @@ export const SERVER_STATES: Record<GpuServer['state'], { tone: Tone; word: strin
   no_software: { tone: 'warn', word: 'Software missing' },
   ready: { tone: 'good', word: 'Ready' },
 };
+
+export const PRIORITIES: Record<RunPriority, { name: string; note: string }> = {
+  low: { name: 'Low', note: 'After all other runs of its unit.' },
+  normal: { name: 'Normal', note: 'In the order in which the runs came.' },
+  urgent: {
+    name: 'Urgent',
+    note: 'Before all others. When its unit has no GPU left, it interrupts another run of the unit, which goes on later from its last checkpoint.',
+  },
+};
+
+/** “Starts in about 2 hours”. The estimate is rough, so nobody should read seconds from it. */
+export function expectedIn(
+  verb: 'Starts' | 'Ends',
+  time: string | null,
+  now: number = Date.now(),
+): string {
+  if (!time) return 'Not known yet';
+  const seconds = (Date.parse(time) - now) / 1000;
+  if (seconds < 90) return `${verb} soon`;
+  return `${verb} in about ${formatDuration(Math.round(seconds / 60) * 60)}`;
+}
 
 /** “2 × NVIDIA A100, 80 GB”, or why there is nothing to say. */
 export function gpusOf(server: GpuServer): string {

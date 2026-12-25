@@ -219,6 +219,15 @@ class Keeper:
                 return endpoint.id
         return None
 
+    def lines_of(self, model_id: str) -> list[str]:
+        """The live lines whose guardrails ask this small model."""
+        live = {it.line_id for it in self._servers.endpoints() if it.purpose is Purpose.PRODUCTION}
+        return sorted(
+            line_id
+            for line_id, saved in list(self._settings.items())
+            if line_id in live and model_id in saved.settings.small_models
+        )
+
     def look_after_models(self) -> None:
         """Start what a live line needs, and end what no line needs any more."""
         with self._one_look:

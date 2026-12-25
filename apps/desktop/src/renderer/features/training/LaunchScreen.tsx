@@ -49,6 +49,7 @@ import {
 import { MethodChoice } from './MethodChoice';
 import { ModelChoice } from './ModelChoice';
 import { PlanView } from './PlanView';
+import { Ways } from './Ways';
 import { WithLine } from './WithLine';
 import { fieldName, settingValue, tuningName } from './words';
 import './training.css';
@@ -244,7 +245,13 @@ function Launch(props: {
               onChange={(value) => form.set('preferences', value === 'none' ? '' : value)}
             />
           )}
-          <MethodChoice advice={advice} form={form} pairsOnly={pairsOnly} begin={begin !== null} />
+          <MethodChoice
+            advice={advice}
+            form={form}
+            pairsOnly={pairsOnly}
+            begin={begin !== null}
+            place={{ projectId, lineId }}
+          />
           <MethodCard advice={advice} />
           <Setting name="bits" {...about}>
             {(what) => (
@@ -568,6 +575,7 @@ function LaunchOfLine(props: {
           : 'Train several base models on the same data, and compare them.'}{' '}
         Nothing starts before you have seen the plan and confirmed it.
       </PageHeader>
+      {!startRun && <Ways place={placeOf(projectId, lineId)} />}
       <Load
         state={options}
         loadingLabel="Loading models and datasets"

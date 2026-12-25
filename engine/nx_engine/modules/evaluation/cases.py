@@ -201,6 +201,8 @@ class BlindUseKind(StrEnum):
     OPENED = "opened"
     CASE_OPENED = "case_opened"
     """Somebody read one case. It left the blind part, and the others are still hidden."""
+    SEARCHED = "searched"
+    """Somebody asked which cases hold a certain text, and learned it about the blind ones too."""
     REFUSED = "refused"
     """Someone asked for a run, and the limit said no."""
 

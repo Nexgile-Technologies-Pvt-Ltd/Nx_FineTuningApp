@@ -177,10 +177,13 @@ class StoredRequests:
     """Plays `traces`: only what may be stored is in it."""
 
     def __init__(self) -> None:
-        self.problem: str | None = None
+        self.why_none: str | None = None
         self.kept: dict[str, LiveTrace] = {}
         self.by_day: dict[datetime, list[str]] = defaultdict(list)
         self.broken: Exception | None = None
+
+    def problem(self, project_id: str) -> str | None:
+        return self.why_none
 
     def add(self, trace: LiveTrace) -> None:
         self.kept[trace.id] = trace

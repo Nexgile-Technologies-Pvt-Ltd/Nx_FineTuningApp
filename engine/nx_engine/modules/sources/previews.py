@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.sources import SourcesError
 from nx_engine.core.ids import new_id
 from nx_engine.modules.sources.connections import Connections
-from nx_engine.modules.sources.connectors.base import ConnectionProblemError
+from nx_engine.modules.sources.connectors.base import ConnectionProblemError, match_key
+from nx_engine.modules.sources.forgotten import Forgotten
 from nx_engine.modules.sources.models import PreviewRow, SourceRow
 from nx_engine.modules.sources.ports import ARTIFACT_LISTING, JOB_PREVIEW, USE_PREVIEW, Ports
 from nx_engine.modules.sources.preview import Look, Scope, look, measure, read_listing
@@ -82,6 +83,8 @@ class Previews:
                 progress(Progress(found, None))
             self._change(preview_id, found=found)
 
+        with self._ports.read_session() as session:
+            forgotten = Forgotten(session, source.project_id, source.id)
         connector = self._connections.open(source, should_stop=should_stop, found=show)
         try:
             seen = look(
@@ -90,6 +93,7 @@ class Previews:
                 max_bytes=self._max_bytes,
                 progress=show,
                 should_stop=should_stop or (lambda: False),
+                leaves_out=lambda item: forgotten.at(item.id, match_key(item.path)),
             )
         except ConnectionProblemError as error:
             return self._change(

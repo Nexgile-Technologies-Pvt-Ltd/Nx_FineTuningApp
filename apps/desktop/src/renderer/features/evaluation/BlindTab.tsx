@@ -27,6 +27,7 @@ const KIND = {
   run: { tone: 'info', words: 'Used in a run' },
   opened: { tone: 'warn', words: 'Opened' },
   case_opened: { tone: 'warn', words: 'One case opened' },
+  searched: { tone: 'warn', words: 'Searched for a text' },
   refused: { tone: 'bad', words: 'Refused' },
 } as const;
 

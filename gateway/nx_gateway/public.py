@@ -23,7 +23,7 @@ class PublicApp:
     async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             raise RuntimeError("Only HTTP is spoken here.")
-        send = self._until_the_end(send)
+        send = self._say_goodbye(send)
         reply = Reply(send, new_id(), Stopwatch(), self.runtime.masker)
         try:
             self._check_caller(scope)
@@ -31,7 +31,9 @@ class PublicApp:
         except GatewayError as error:
             await reply.error(error)
 
-    def _until_the_end(self, send: Send) -> Send:
+    def _say_goodbye(self, send: Send) -> Send:
+        """When another gateway takes over, each answer asks its caller to connect anew."""
+
         async def pass_on(message: Message) -> None:
             if self.runtime.is_leaving and message["type"] == "http.response.start":
                 message["headers"] = [*message["headers"], (b"connection", b"close")]

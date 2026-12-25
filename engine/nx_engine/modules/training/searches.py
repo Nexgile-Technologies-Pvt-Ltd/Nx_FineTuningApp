@@ -499,7 +499,10 @@ class Searches:
 
     def _delete_files(self, search_id: str) -> None:
         """Only the best trials keep their checkpoints. The events and the run file of the others
-        stay, so that the table and the charts still work."""
+        stay, so that the table and the charts still work. Under a legal hold of the project every
+        trial keeps its files, and the search goes on (ADM-10)."""
+        if self.row(search_id).project_id in self._security.retention.held_projects():
+            return
         trials = self._trials(search_id)
         order = [one.run_id for group in ranked(_tried(trials)) for one in group]
         keep = set(order[:KEPT])

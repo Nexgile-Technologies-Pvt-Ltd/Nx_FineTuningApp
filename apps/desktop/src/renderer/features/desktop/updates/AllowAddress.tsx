@@ -1,7 +1,7 @@
 /** The app connects nowhere without permission, so the update address needs one as well. */
 import { unwrap } from '@nexgile/api-client';
 import { Button, ErrorState } from '@nexgile/ui';
-import { engine } from '../../../app/engine';
+import { engine } from '../here';
 import { useAction } from '../workspaces/useAction';
 
 const NOT_ALLOWED = 'desktop.update_address_not_allowed';

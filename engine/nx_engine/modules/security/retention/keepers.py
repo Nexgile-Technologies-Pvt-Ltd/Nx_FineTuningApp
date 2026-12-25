@@ -32,9 +32,6 @@ from nx_engine.modules.security.audit.service import AuditService
 _log = logging.getLogger(__name__)
 
 REASON: Final = "Its time limit was over. The certificate is under Security, Time limits."
-_PASSAGES: Final = (
-    "Passages with its text can still be in Curation, which cannot delete them by a time limit yet."
-)
 _NOT_LOOKED: Final = "The app could not look for {what}. The log of the engine says why."
 
 
@@ -45,12 +42,8 @@ class DocumentKeeper:
     module = "sources"
     kinds: Sequence[DataKind] = (DataKind.DOCUMENT,)
 
-    def __init__(
-        self, deleted: Callable[[StoredItem], bool], passages_go: Callable[[], bool]
-    ) -> None:
-        """`passages_go`: whether `curation` has a keeper that deletes and looks for the passages."""
+    def __init__(self, deleted: Callable[[StoredItem], bool]) -> None:
         self._deleted = deleted
-        self._passages_go = passages_go
 
     def older_than(
         self, kind: DataKind, moment: datetime, *, project_id: str | None
@@ -75,14 +68,8 @@ class DocumentKeeper:
             return
 
     def left_of(self, item: StoredItem) -> Sequence[str]:
-        """`curation` lists only passages that may be used for training, and these are not. So nobody can
-        count them from here."""
-        passages = [] if self._passages_go() else [_PASSAGES]
-        return [
-            *_look("its text", _text, item),
-            *passages,
-            *_look("rows made from it", _rows, item),
-        ]
+        """`curation` deletes the passages, and looks for them, with a keeper of its own."""
+        return [*_look("its text", _text, item), *_look("rows made from it", _rows, item)]
 
 
 def _look(

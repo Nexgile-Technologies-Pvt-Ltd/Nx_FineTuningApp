@@ -122,7 +122,7 @@ class Report:
         ]
         if self.missing:
             lines += ["", f"NOT COMPLETE. These {len(self.missing)} files were not in the backup:"]
-            lines += [f"  {file['digest']}: {file['reason']}" for file in self.missing]
+            lines += [f"  {file['name']}: {file['reason']}" for file in self.missing]
         if self.secrets:
             lines += [
                 "",
@@ -335,9 +335,10 @@ def _is_damaged(place: Place, name: str) -> bool:
 
 def _compare_files(connection: sa.Connection, found: set[str], index: dict[str, Any]) -> None:
     """Every file that an object of the database needs has to be in the backup, or on the list of the missing."""
-    needed = set(connection.scalars(sa.text("SELECT DISTINCT digest FROM core_file_uses")))
+    uses = connection.execute(sa.text("SELECT DISTINCT digest, project_id FROM core_file_uses"))
+    needed = {artifacts.name_of(digest, project_id) for digest, project_id in uses}
     needed -= found
-    needed -= {file["digest"] for file in index["missing"]}
+    needed -= {file["name"] for file in index["missing"]}
     needed -= set(index["missing_before"])
     if needed:
         raise BackupDamagedError(f"the database needs {len(needed)} files that are not in it.")
@@ -351,6 +352,8 @@ def _index(place: Place, head: Head) -> dict[str, Any]:
     if index["format"] > FORMAT:
         raise db.WorkspaceTooNewError("backup")
     db.refuse_newer({name: set(numbers) for name, numbers in index["revisions"].items()})
+    for file in index["missing"]:
+        file.setdefault("name", file.get("digest"))  # as in the first format
     return index
 
 
@@ -430,7 +433,7 @@ class _Compare:
         self.found: set[str] = set()
         self.damaged: set[str] = set()
 
-    def take(self, digest: str, blocks: Iterable[bytes], pieces: list[str]) -> None:
+    def take(self, name: str, blocks: Iterable[bytes], pieces: list[str]) -> None:
         content = hashlib.sha256()
         try:
             for block in blocks:
@@ -438,9 +441,9 @@ class _Compare:
         except BackupDamagedError as error:
             self.damaged.update(error.pieces)
             return
-        if content.hexdigest() != digest:
+        if content.hexdigest() != artifacts.read_name(name)[0]:
             self.damaged.update(pieces)
-        self.found.add(digest)
+        self.found.add(name)
 
 
 class _Bring:
@@ -450,14 +453,15 @@ class _Bring:
         self._store = store
         self._folder = folder
 
-    def take(self, digest: str, blocks: Iterable[bytes], _pieces: list[str]) -> None:
-        if self._is_there(digest):
+    def take(self, name: str, blocks: Iterable[bytes], _pieces: list[str]) -> None:
+        if self._is_there(name):
             return
+        digest, project_id = artifacts.read_name(name)
         file = self._folder / f"{new_id()}.part"
         content = hashlib.sha256()
         try:
             with file.open("xb") as raw:
-                cipher = artifacts.cipher()
+                cipher = artifacts.cipher(project_id)
                 sealed = cipher.writer(raw) if cipher else None
                 for block in blocks:
                     content.update(block)
@@ -466,7 +470,7 @@ class _Bring:
                     sealed.finish(digest)
             if content.hexdigest() != digest:
                 raise BackupDamagedError(f"the file {digest[:12]}… is not the one that was saved.")
-            self._store.add(file, digest)
+            self._store.add(file, name)
         except OSError as error:
             if disks.is_full(error):
                 raise disks.DiskFullError(self._folder, artifacts.BLOCK) from error
@@ -474,14 +478,15 @@ class _Bring:
         finally:
             disks.remove(file)
 
-    def _is_there(self, digest: str) -> bool:
+    def _is_there(self, name: str) -> bool:
         """An earlier try may have brought it. Look at the content, because this is an unknown bucket."""
-        if self._store.size(digest) is None:
+        if self._store.size(name) is None:
             return False
         content = hashlib.sha256()
-        cipher = artifacts.cipher()
+        digest, project_id = artifacts.read_name(name)
+        cipher = artifacts.cipher(project_id)
         try:
-            raw = self._store.open(digest)
+            raw = self._store.open(name)
             with cipher.reader(raw, digest) if cipher else raw as file:
                 while block := file.read(artifacts.BLOCK):
                     content.update(block)
@@ -500,11 +505,11 @@ def _files(
         for lines in ahead.in_order(place.get, index["files"]["pieces"]):
             for line in lines.splitlines():
                 file = json.loads(line)
-                digest, pieces = file["digest"], file["pieces"]
+                name, pieces = file.get("name") or file["digest"], file["pieces"]
                 if len(pieces) > 1:
-                    worker.take(digest, ahead_of(conveyor, place, pieces), pieces)
+                    worker.take(name, ahead_of(conveyor, place, pieces), pieces)
                 else:
-                    small = conveyor.add(worker.take, digest, map(place.get, pieces), pieces)
+                    small = conveyor.add(worker.take, name, map(place.get, pieces), pieces)
                     waiting.append(small)
                 done += file["size"]
                 progress(done, total, "Reading the files")

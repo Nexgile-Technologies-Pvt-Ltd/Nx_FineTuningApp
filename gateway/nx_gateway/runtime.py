@@ -19,8 +19,10 @@ from typing import Any
 import httpx2
 from pydantic import SecretStr, ValidationError
 
+from nx_gateway.additions import Additions
 from nx_gateway.budgets import Tally
 from nx_gateway.conversations import Conversations
+from nx_gateway.copies import Copies
 from nx_gateway.decide import Book
 from nx_gateway.errors import KeyRefusedError, model_error
 from nx_gateway.fallback import Breaker
@@ -31,6 +33,7 @@ from nx_gateway.log import EntryLog
 from nx_gateway.masking import Masker
 from nx_gateway.repeats import Repeats
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
+from nx_gateway.shadow import Shadows
 from nx_gateway.timing import AddedTimes
 
 logger = logging.getLogger(__name__)
@@ -57,16 +60,22 @@ class Runtime:
         self.in_flight: Counter[str] = Counter()
         self.breaker = Breaker()
         self.limits = RateLimits()
+        self.additions = Additions(self.digests.passage)
         self.tally = Tally(self.log.instance)
         self.guard = Guard(self.log.notice)
         self.repeats = Repeats()
+        self.copies = Copies()
         self.conversations = Conversations(self.digests)
+        self.shadows = Shadows(self)
         self.no_confidence: set[tuple[object, ...]] = set()
         """Models that refuse to say how sure they are. They are asked without that."""
         self.masker = Masker()
         self.masker.know([token])
         self.is_leaving = False
         """Another gateway takes over. Each answer asks its caller to connect anew."""
+        self.waits_for_keys = False
+        """It started again with the settings of its file, and keys never get to the disk. The
+        engine sends them."""
         self._token = token
         self._knows_budgets = False
         self._secrets: dict[str, SecretStr] = {}
@@ -82,6 +91,7 @@ class Runtime:
         self._outside = httpx2.AsyncClient(limits=limits)
 
     async def close(self) -> None:
+        await self.shadows.close()
         await self._local.aclose()
         await self._outside.aclose()
 
@@ -104,6 +114,7 @@ class Runtime:
         self._keys = {key.digest: key for key in settings.keys}
         self.limits.keep(settings.keys)
         self._secrets = dict(bundle.secrets)
+        self.waits_for_keys = False
         self.masker.know([self._token, *(s.get_secret_value() for s in self._secrets.values())])
         self.settings, self.book = settings, Book(settings)
 
@@ -155,12 +166,16 @@ class Runtime:
     @contextmanager
     def answering(self, target: Target) -> Iterator[None]:
         self.in_flight[target.id] += 1
+        if target.is_local:
+            self.shadows.give_way()
         try:
             yield
         finally:
             self.in_flight[target.id] -= 1
             if not self.in_flight[target.id]:
                 del self.in_flight[target.id]
+            if target.is_local:
+                self.shadows.go_on()
 
 
 class SettingsFile:

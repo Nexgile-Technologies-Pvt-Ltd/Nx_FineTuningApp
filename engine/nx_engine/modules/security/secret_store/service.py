@@ -4,6 +4,9 @@ The store of the operating system holds the values. The workspace holds only a l
 the name, the label and a random number for each value. With the list the app can say
 what has to be entered again on a new computer. With the number it notices when the
 store gives an older value back.
+
+A secret can also stay in a vault of the customer. Then the list has a reference instead,
+the store has nothing, and each `get` asks the vault (`vault/service.py`).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from nx_engine.contracts.security import (
     Audit,
     AuditCategory,
     AuditResult,
+    Details,
     Secret,
     SecretInfo,
     SecretNeedsEntryError,
@@ -32,10 +36,12 @@ from nx_engine.contracts.security import (
     SecretStoreStatus,
     SecretStoreUnavailableError,
     SecurityError,
+    VaultReferenceError,
     check_secret,
 )
 from nx_engine.modules.security.secret_store.base import OsStore
 from nx_engine.modules.security.secret_store.masking import Masker
+from nx_engine.modules.security.vault.references import is_reference
 
 _FORMAT = "nx1"
 
@@ -51,6 +57,8 @@ class ListedSecret:
     """Changes with each new value. None when the value was for one session only."""
     parts: int
     updated_at: datetime
+    reference: str | None = None
+    """Where it lies in a vault. Then the store has no value."""
 
 
 class SecretList(Protocol):
@@ -63,7 +71,19 @@ class SecretList(Protocol):
     def remove(self, name: str) -> None: ...
 
 
+class Vaults(Protocol):
+    def accept(self, name: str, reference: str) -> str:
+        """Read it once for the secret with this name, and return the reference in the one way in which the app writes it. Raises when
+        whoever asks may not use this vault, or when nothing comes back."""
+        ...
+
+    def read(self, reference: str) -> Secret: ...
+
+
 class SecretService:
+    vaults: Vaults | None = None
+    """Set by `SecurityService`, because the vaults keep their own passwords here."""
+
     def __init__(
         self,
         *,
@@ -91,7 +111,12 @@ class SecretService:
         session_only: bool = False,
     ) -> SecretInfo:
         secret = check_secret(name, value)
-        self._masker.add(secret.reveal())
+        reference = None
+        if is_reference(secret.reveal()):
+            # Before the lock: a slow vault does not hold up the other secrets.
+            reference = self._the_vaults().accept(name, secret.reveal())
+        else:
+            self._masker.add(secret.reveal())
         with self._lock:
             before = self._listed.find(name)
             listed = ListedSecret(
@@ -101,7 +126,11 @@ class SecretService:
                 version=None,
                 parts=0,
                 updated_at=datetime.now(UTC),
+                reference=reference,
             )
+            if reference:
+                self._refer(listed, before)
+                return self._info(listed, SecretState.IN_VAULT)
             action = "security.secret_kept_for_session" if session_only else "security.secret_saved"
             self._note(action, name, AuditResult.STARTED)
             try:
@@ -118,6 +147,20 @@ class SecretService:
             self._note(action, name, AuditResult.SUCCEEDED)
             return self._info(listed, self._state(listed))
 
+    def _refer(self, listed: ListedSecret, before: ListedSecret | None) -> None:
+        """Keep the reference, and forget the value that was saved before."""
+        action, details = "security.secret_saved", {"reference": listed.reference}
+        self._note(action, listed.name, AuditResult.STARTED, details)
+        try:
+            self._forget_saved(before)
+            self._listed.save(listed)
+            self._session.pop(listed.name, None)
+        except Exception as error:
+            details["reason_code"] = getattr(error, "code", None)
+            self._note(action, listed.name, AuditResult.FAILED, details)
+            raise
+        self._note(action, listed.name, AuditResult.SUCCEEDED, details)
+
     def get(self, name: str) -> Secret:
         with self._lock:
             if name in self._session:
@@ -125,9 +168,17 @@ class SecretService:
             listed = self._listed.find(name)
             if listed is None:
                 raise SecretNotFoundError(f"There is no secret with the name {name}.")
-            secret = self._read(listed)
-            self._masker.add(secret.reveal())
-            return secret
+            if listed.reference is None:
+                secret = self._read(listed)
+        if listed.reference is not None:
+            secret = self._the_vaults().read(listed.reference)
+        self._masker.add(secret.reveal())
+        return secret
+
+    def _the_vaults(self) -> Vaults:
+        if self.vaults is None:
+            raise VaultReferenceError("This app has no vault to read from.")
+        return self.vaults
 
     def delete(self, name: str) -> None:
         with self._lock:
@@ -150,6 +201,11 @@ class SecretService:
         with self._lock:
             rows = sorted(self._listed.all(), key=lambda row: row.name)
             return [self._info(row, self._state(row)) for row in rows]
+
+    def references(self) -> Sequence[SecretInfo]:
+        """The secrets that stay in a vault."""
+        rows = sorted(self._listed.all(), key=lambda row: row.name)
+        return [self._info(row, SecretState.IN_VAULT) for row in rows if row.reference]
 
     def status(self) -> SecretStoreStatus:
         return self._store.status()
@@ -256,6 +312,8 @@ class SecretService:
     def _state(self, listed: ListedSecret) -> SecretState:
         if listed.name in self._session:
             return SecretState.SESSION_ONLY
+        if listed.reference:
+            return SecretState.IN_VAULT
         try:
             self._read(listed)
         except SecretNeedsEntryError:
@@ -272,9 +330,12 @@ class SecretService:
             state=state,
             updated_at=listed.updated_at,
             screen_path=listed.screen_path,
+            reference=listed.reference,
         )
 
-    def _note(self, action: str, name: str, result: AuditResult, reason: str | None = None) -> None:
+    def _note(
+        self, action: str, name: str, result: AuditResult, details: Details | str | None = None
+    ) -> None:
         # When the log cannot be written, "started" raises and nothing changes. At the end
         # the change is made and "started" is in the log already, so that one may fail.
         started = result is AuditResult.STARTED
@@ -283,7 +344,7 @@ class SecretService:
                 action,
                 "secret",
                 name,
-                {"reason_code": reason} if reason else None,
+                {"reason_code": details} if isinstance(details, str) else details,
                 category=AuditCategory.SECURITY,
                 result=result,
             )

@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Collection
 from dataclasses import replace
+from typing import Final
 
 import anyio
 from fastapi import FastAPI
@@ -19,10 +20,22 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from nx_engine.contracts.security import Right, RightRequiredError, SecurityError
+from nx_engine.contracts.security import (
+    Actor,
+    ActorKind,
+    Right,
+    RightRequiredError,
+    SecurityError,
+)
 from nx_engine.core.errors import NotFoundError
 from nx_engine.core.web import problem_from
-from nx_engine.modules.security.identity import events, places, rights, who
+from nx_engine.modules.security.identity import (
+    events,
+    places,
+    rights,
+    service_accounts,
+    who,
+)
 from nx_engine.modules.security.identity.providers import ROUTES as SIGN_IN
 from nx_engine.modules.security.identity.routes import SCIM_PLACE
 from nx_engine.modules.security.identity.scim import routes as scim_routes
@@ -39,6 +52,13 @@ BACKGROUND = "x-nx-background"
 signed out all the same."""
 DESCRIPTION = "/api/v1/openapi.json"
 """The list of all routes, which is not in the list itself."""
+OPEN_PAGES: Final = frozenset({"/api/v1/projects/messages/open"})
+"""Pages for a browser that nobody has signed in with. They show nothing of the server."""
+STAYS_OPEN: Final = ("/api/v1/security", "/api/v1/core/status", events.PATH, DESCRIPTION)
+"""While the key of the server is locked. Nothing here shows a document, a dataset or a model."""
+NOBODY: Final = who.Caller(
+    actor=Actor(kind=ActorKind.USER, name="Not signed in"), session_id=None, grants=(), ends_at=None
+)
 
 type FindService = Callable[[], IdentityService]
 
@@ -62,10 +82,18 @@ class UnclearRightError(SecurityError):
 
 class Gate:
     def __init__(
-        self, app: ASGIApp, *, identity: FindService, always_open: Collection[str] = ()
+        self,
+        app: ASGIApp,
+        *,
+        identity: FindService,
+        always_open: Collection[str] = (),
+        closed: Callable[[], SecurityError | None] = lambda: None,
     ) -> None:
+        """`closed` says why the server shows nothing now, for example because the customer has taken back its
+        key. Only `STAYS_OPEN` answers then."""
         self._app = app
         self._identity = identity
+        self._closed = closed
         self._always_open = frozenset(always_open)
         self._routes: rights.Routes | None = None
         self._lock = threading.Lock()
@@ -80,6 +108,10 @@ class Gate:
         path: str = scope["path"]
         if path in self._always_open or _is_within(path, SIGN_IN):
             await self._app(scope, receive, send)
+            return
+        if path in OPEN_PAGES and scope["method"] == "GET":
+            with who.acting(NOBODY):  # so it could not find anything of a project either
+                await self._app(scope, receive, send)
             return
         headers = Headers(scope=scope)
         token = _token(headers)
@@ -104,11 +136,13 @@ class Gate:
     def _let_in(self, scope: Scope, token: str, counts_as_use: bool) -> tuple[who.Caller, str]:
         """Who is calling, with the projects in which they may do this, and the route."""
         caller, path = self._find(token, counts_as_use), scope["path"]
+        if (why := self._closed()) and not any(_is_within(path, it) for it in STAYS_OPEN):
+            raise type(why)(why.detail, next_step=why.next_step)
         if caller.provider_id is not None:
             if not _is_within(path, SCIM_PLACE):
                 raise LoginServiceOnlyError("This token only sends people and groups.")
             return caller, path
-        if caller.session_id is None:
+        if caller.session_id is None and caller.service_key is None:
             if not _is_within(path, FOR_SETUP):
                 raise SetupOnlyError("The setup code only opens the settings of the login.")
             return caller, path
@@ -125,7 +159,14 @@ class Gate:
                 raise UnclearRightError("Nobody said who may use this part of the server.")
             try:
                 reach &= rights.check(need, caller.grants)
-            except (RightRequiredError, rights.DesktopOnlyError):
+                if (
+                    caller.service_key
+                    and f"{scope['method']} {route}" in service_accounts.FOR_PEOPLE
+                ):
+                    raise service_accounts.PersonNeededError("Only a person can decide this.")
+            except (
+                RightRequiredError, rights.DesktopOnlyError, service_accounts.PersonNeededError,
+            ):  # fmt: skip
                 with who.acting(caller):
                     self._identity().note_refusal(caller, scope["method"], route, need)
                 raise
@@ -154,7 +195,7 @@ class Gate:
         async def watched(message: Message) -> None:
             nonlocal looked, caller, ours
             if (
-                caller.session_id is not None
+                (caller.session_id is not None or caller.service_key is not None)
                 and message["type"] == "http.response.body"
                 and message.get("more_body")
                 and time.monotonic() - looked >= LOOK_AGAIN

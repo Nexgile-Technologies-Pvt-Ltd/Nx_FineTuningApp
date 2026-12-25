@@ -1,0 +1,4 @@
+title = "Publishing"
+owner = "dev209"
+enabled = true
+depends_on = ["registry", "projects", "catalogue", "security", "desktop"]

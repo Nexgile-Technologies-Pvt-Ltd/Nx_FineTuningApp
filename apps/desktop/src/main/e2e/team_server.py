@@ -13,7 +13,7 @@ It prints one line: `{"address": …, "certificate_file": …}`. Then it takes o
 - `end sessions`: the time of every session is over.
 - `emergency code`: an admin makes a code for the day on which the login does not work, and it is printed.
 - `away` and `back`: a gateway answers instead of the server.
-- `version <version>`: the server is updated, or was set up with an older version.
+- `version <version>`: the server is updated, or was set up with an older version. Without one: as this app.
 
 It stops when its input ends.
 """
@@ -39,6 +39,7 @@ import pytest
 import sqlalchemy as sa
 import uvicorn
 from nx_engine import __version__
+from nx_engine.core import routes as core_routes
 from nx_engine.core.api import create_app
 from nx_engine.core.settings import Settings
 from nx_engine.core.web import problem
@@ -212,7 +213,8 @@ class PlayedServer:
                 session.execute(sa.delete(SessionRow))
             return "done"
         if what == "version":
-            self.front.version = rest
+            self.front.version = rest or __version__
+            self._patch.setattr(core_routes, "__version__", self.front.version)
             return "done"
         self.front.is_away = {"away": True, "back": False}[what]
         return "done"

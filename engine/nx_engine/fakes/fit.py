@@ -58,6 +58,12 @@ _NO = RuleFinding(
 class FakeFit:
     is_sample_data = True
 
+    def __init__(self) -> None:
+        self.checked_again: list[tuple[str, str]] = []
+        """The model lines of `check_again`, each with its reason. For your tests."""
+        self.new_answer: FitVerdict | None = None
+        """What `check_again` finds. None, as when no new answer could be worked out."""
+
     def may_start(self, line_id: str, kind: RunKind) -> StartDecision:
         verdict = self.latest_verdict(line_id)
         if verdict is None:
@@ -111,6 +117,10 @@ class FakeFit:
                 else NextStep(text="Start a training run.", action="open_training")
             ),
         )
+
+    def check_again(self, line_id: str, *, because: str) -> FitVerdict | None:
+        self.checked_again.append((line_id, because))
+        return self.new_answer
 
     def verdicts(self, line_id: str) -> tuple[FitVerdict, ...]:
         latest = self.latest_verdict(line_id)

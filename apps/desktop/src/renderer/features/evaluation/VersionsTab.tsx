@@ -7,6 +7,7 @@ import {
   DataTable,
   formatDateTime,
   Load,
+  plural,
   StatusLabel,
   useRequest,
 } from '@nexgile/ui';
@@ -59,7 +60,15 @@ export function VersionsTab({ info, onChanged }: { info: VersionInfo; onChanged:
         row.in_use ? (
           <StatusLabel tone="good">In use</StatusLabel>
         ) : (
-          <Button size="small" onClick={() => setChoosing(row.test_set.version)}>
+          <Button
+            size="small"
+            blockedReason={
+              row.deleted_cases > 0
+                ? `The text of ${plural(row.deleted_cases, 'case', 'cases')} was deleted for good, so no model can answer this version.`
+                : null
+            }
+            onClick={() => setChoosing(row.test_set.version)}
+          >
             Use this version
           </Button>
         ),

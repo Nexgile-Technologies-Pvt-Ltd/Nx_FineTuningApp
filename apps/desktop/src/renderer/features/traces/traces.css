@@ -1,0 +1,78 @@
+.traces-messages {
+  display: grid;
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traces-message {
+  padding-inline-start: var(--nx-4);
+  border-inline-start: var(--nx-line-width) solid var(--nx-line);
+}
+
+.traces-text,
+.traces-data {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.traces-data {
+  max-height: 20rem;
+  overflow: auto;
+}
+
+.traces-imports {
+  display: grid;
+  gap: var(--nx-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traces-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--nx-4) var(--nx-5);
+  align-items: end;
+}
+
+.traces-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+}
+
+.traces-views {
+  display: grid;
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traces-views > li {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--nx-3);
+}
+
+.traces-scroll {
+  overflow-x: auto;
+}
+
+.traces-numbers {
+  border-collapse: collapse;
+}
+
+.traces-numbers :is(th, td) {
+  padding: var(--nx-1) var(--nx-4) var(--nx-1) 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.traces-numbers th[scope='row'] {
+  font-weight: inherit;
+  text-align: start;
+}

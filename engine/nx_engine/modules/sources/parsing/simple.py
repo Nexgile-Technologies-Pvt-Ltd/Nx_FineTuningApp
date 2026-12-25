@@ -18,7 +18,7 @@ from nx_engine.modules.sources.reading import (
 
 
 class SimpleParser:
-    def name(self, media_type: str) -> str:
+    def name(self, media_type: str, settings: ReadSettings) -> str:
         return "nx-text 1"
 
     def parse(
@@ -39,7 +39,7 @@ class SimpleParser:
             if block.strip()
         ]
         page = ReadPage(1, 0, 0, PageMethod.TEXT_LAYER, text_confidence(text))
-        return assemble(drafts, [page], parser=self.name(media_type), digest=digest)
+        return assemble(drafts, [page], parser=self.name(media_type, settings), digest=digest)
 
 
 def text_confidence(text: str) -> float:

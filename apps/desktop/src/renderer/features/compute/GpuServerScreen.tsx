@@ -447,6 +447,7 @@ function Software({ server, onChanged }: PartProps) {
           items={[
             { label: 'Version', value: offered },
             { label: 'To load', value: formatBytes(server.download_bytes) },
+            { label: 'Comes from', value: server.software_hosts?.join(', ') },
           ]}
         />
         <p>

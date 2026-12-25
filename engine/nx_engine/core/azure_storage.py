@@ -79,37 +79,37 @@ class AzureStore(RemoteStore):
                 declared.enter_context(outside.connecting(host))
             yield self._container
 
-    def add(self, file: Path, digest: str) -> None:
+    def add(self, file: Path, name: str) -> None:
         with file.open("rb") as content, self._connecting() as container:
             # The client sends a large file in blocks. They become a file with the last request.
-            container.upload_blob(self._key(digest), content, overwrite=True)
+            container.upload_blob(self._key(name), content, overwrite=True)
         file.unlink()
 
-    def open(self, digest: str) -> BinaryIO:
-        size = self.size(digest)
+    def open(self, name: str) -> BinaryIO:
+        size = self.size(name)
         if size is None:
-            raise FileNotFoundError(digest)
-        return cast(BinaryIO, io.BufferedReader(_BlobReader(self, digest, size), READ_AHEAD))
+            raise FileNotFoundError(name)
+        return cast(BinaryIO, io.BufferedReader(_BlobReader(self, name, size), READ_AHEAD))
 
-    def part(self, digest: str, start: int, length: int) -> bytes:
+    def part(self, name: str, start: int, length: int) -> bytes:
         """Load a part of a file."""
         with self._connecting() as container:
-            found = container.download_blob(self._key(digest), offset=start, length=length)
+            found = container.download_blob(self._key(name), offset=start, length=length)
             return bytes(found.readall())
 
-    def size(self, digest: str) -> int | None:
+    def size(self, name: str) -> int | None:
         with self._connecting() as container:
             try:
-                return int(container.get_blob_client(self._key(digest)).get_blob_properties().size)
+                return int(container.get_blob_client(self._key(name)).get_blob_properties().size)
             except ResourceNotFoundError as error:
                 if _no_container(error):
                     raise
                 return None
 
-    def delete(self, digest: str) -> None:
+    def delete(self, name: str) -> None:
         with self._connecting() as container:
             try:
-                container.delete_blob(self._key(digest))
+                container.delete_blob(self._key(name))
             except ResourceNotFoundError as error:
                 if _no_container(error):
                     raise
@@ -123,8 +123,9 @@ class AzureStore(RemoteStore):
                 found = [(it.name, it.last_modified) for it in page or ()]
             if page is None:
                 return
-            for name, added_at in found:
-                yield name.rpartition("/")[2], added_at
+            for key, added_at in found:
+                if name := self._name(key):
+                    yield name, added_at
 
     def _look(self) -> None:
         with self._connecting() as container:
@@ -163,9 +164,9 @@ def _no_container(error: ResourceNotFoundError) -> bool:
 class _BlobReader(io.RawIOBase):
     """Reads a file in parts, one request for each."""
 
-    def __init__(self, store: AzureStore, digest: str, size: int) -> None:
+    def __init__(self, store: AzureStore, name: str, size: int) -> None:
         self._store = store
-        self._digest = digest
+        self._name = name
         self._size = size
         self._place = 0
 
@@ -188,7 +189,7 @@ class _BlobReader(io.RawIOBase):
     def readall(self) -> bytes:
         # Without this, Python would ask for a few kilobytes at a time.
         rest = self._size - self._place
-        block = self._store.part(self._digest, self._place, rest) if rest > 0 else b""
+        block = self._store.part(self._name, self._place, rest) if rest > 0 else b""
         self._place += len(block)
         return block
 
@@ -196,7 +197,7 @@ class _BlobReader(io.RawIOBase):
         length = min(len(buffer), self._size - self._place)
         if length <= 0:
             return 0
-        block = self._store.part(self._digest, self._place, length)
+        block = self._store.part(self._name, self._place, length)
         buffer[: len(block)] = block
         self._place += len(block)
         return len(block)

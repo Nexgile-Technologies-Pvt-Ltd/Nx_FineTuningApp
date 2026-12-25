@@ -18,7 +18,7 @@ import {
   useRequest,
   useUnsavedChanges,
 } from '@nexgile/ui';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
@@ -116,8 +116,7 @@ export function DocumentScreen({ params, query }: ScreenProps) {
     },
     [documentId, version],
   );
-  const reloadNow = state.reload;
-  const reload = useCallback(() => reloadNow(), [reloadNow]);
+  const { reload } = state;
   const isReading = state.status === 'ready' && state.data.review?.is_reading === true;
   useEffect(() => {
     if (!isReading) return undefined;

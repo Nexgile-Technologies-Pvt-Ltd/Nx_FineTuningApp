@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from nx_engine.contracts.curation import Curation
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.core import jobs, registry
+from nx_engine.core.api import create_app
+from nx_engine.core.settings import Settings
+from nx_engine.testing import BASE_URL
+
+from .test_edits import pair
 
 PROJECT = "01900000-0000-7000-8000-0000000000c1"
 HERE = {"project_id": PROJECT}
@@ -111,3 +120,41 @@ def test_from_files_to_chunks(api: TestClient) -> None:
         run(api, path)
     assert run(api, "/chunks/runs/repeat") == {"kept": 3, "copy": 1, "chunks": 3}
     assert [row["id"] for row in chunks(api)] == before
+
+
+@pytest.fixture
+def with_datasets(settings: Settings) -> Iterator[TestClient]:
+    """Everything that is switched on, and `datasets` as well."""
+    more = frozenset({"sources", "datasets"})
+    settings = replace(settings, enable_modules=settings.enable_modules | more)
+    headers = {"Authorization": f"Bearer {settings.token}"}
+    with TestClient(create_app(settings), BASE_URL, headers=headers) as opened:
+        yield opened
+
+
+def test_pairs_of_a_changed_chunk_with_the_real_datasets(with_datasets: TestClient) -> None:
+    api = with_datasets
+    upload(api, {"Travel/rule.txt": RULE, "Letters/pump.txt": LETTER})
+    names = [{"name": name, "description": ""} for name in ("Travel", "Letters")]
+    listed = ok(api.post(f"{CURATION}/categories", json={**HERE, "categories": names}), 201)
+    rules = [{"folder": row["name"], "category_id": row["id"]} for row in listed]
+    ok(api.put(f"{CURATION}/categories/folder-rules", json={**HERE, "rules": rules}))
+    run(api, "/classification/runs")
+    run(api, "/chunks/runs/repeat")
+    used = [registry.get(Curation).get_chunk(row["id"]) for row in chunks(api)]
+    datasets = registry.get(Datasets)
+    draft = datasets.create_draft(project_id=PROJECT, name="SAMPLE rules")
+    rows = [pair(chunk, f"What does {chunk.document_name} say?", "It says so.") for chunk in used]
+    datasets.add_rows(draft.id, rows)
+
+    place = f"{CURATION}/chunks"
+    rule = next(row for row in chunks(api) if row["document_name"] == "rule.txt")
+    [cited] = ok(api.get(f"{place}/items/{rule['id']}"))["pairs"]
+    assert cited["question"] == "What does rule.txt say?"
+    assert ok(api.get(f"{place}/pairs", params=HERE)) == {"pairs": [], "more": False}
+    change = {**HERE, "chunk_id": rule["id"], "text": "Book the train at least 9 days before."}
+    ok(api.post(f"{place}/edits/change", json=change))
+    assert ok(api.get(f"{place}/pairs", params=HERE))["pairs"] == [cited]
+    done = {**HERE, "row_id": cited["row_id"], "chunk_id": rule["id"]}
+    ok(api.post(f"{place}/pairs/still-right", json=done), 204)
+    assert ok(api.get(f"{place}/pairs", params=HERE))["pairs"] == []

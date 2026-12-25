@@ -106,6 +106,19 @@ describe('the engine folder', () => {
   });
 });
 
+it('what the app has to say goes to the engine, also when the user has set the same name', () => {
+  const { env } = engineCommand({
+    packaged: true,
+    resources: '/app',
+    dataFolder: '/data',
+    env: { NX_MANAGED_SETTINGS: 'from the user', NX_OTHER: '1' },
+    platform: 'linux',
+    variables: { NX_MANAGED_SETTINGS: 'from the app' },
+  });
+  expect(env).toMatchObject({ NX_MANAGED_SETTINGS: 'from the app' });
+  expect(env).not.toHaveProperty('NX_OTHER');
+});
+
 describe('a blocked engine', () => {
   const error = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
   const file = 'C:\\Users\\Zoe\\app\\python.exe';

@@ -55,7 +55,7 @@ export class Diagnostics {
       this.parts.computer(),
       this.parts.problems(),
     ]);
-    const words = { ...this.parts.privateWords(), names: engine.workspaceNames };
+    const words = { ...this.parts.privateWords(), names: engine.names };
     const hide = { hideAll: hideAll(words), hideWords: hideWords(words) };
     const log = await recentLog(this.parts.logFile, hide);
     const json = (value: unknown): string[] =>

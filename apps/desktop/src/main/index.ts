@@ -32,7 +32,7 @@ import { connectBridge } from './bridge-handlers';
 import { detectCapabilities, type Capabilities } from './capabilities';
 import { AttachedEngine } from './engine/attached';
 import { EngineClient } from './engine/client';
-import { engineCommand, readEngineBuild } from './engine/command';
+import { engineCommand, engineEnvironment, pythonInside, readEngineBuild } from './engine/command';
 import { findDamagedFile, findLeftoverFile } from './engine/files';
 import type { EngineLink } from './engine/link';
 import { mixedVersionProblem } from './engine/problems';
@@ -41,7 +41,7 @@ import { EngineSupervisor, StartFailure } from './engine/supervisor';
 import { FileHandles } from './file-handles';
 import { Background } from './jobs/background';
 import { readBattery } from './jobs/battery';
-import { setStartAtLogin, startedAtLogin } from './jobs/login';
+import { BACKGROUND, setStartAtLogin, startedAtLogin } from './jobs/login';
 import { PowerGuard } from './jobs/power';
 import { SmallWindow } from './jobs/small-window';
 import { AppTray } from './jobs/tray';
@@ -51,6 +51,13 @@ import { LiveAlerts } from './live-alerts';
 import { jobRoute, lowBattery, pluggedIn } from './jobs/words';
 import { APP_NAME, dataFolderFromArguments, defaultDataFolder } from './folders';
 import { Bridge } from './ipc';
+import { backupPlace, Organisation } from './managed/organisation';
+import { type PolicyText, readPolicy } from './managed/reader';
+import { managedUpdates } from './managed/updates';
+import { copyInstead, replaceOwnCopy, startInstead } from './managed/whole-computer';
+import { ScreenRequests } from './servers/screens';
+import { TeamServers } from './servers/servers';
+import { appLinkIn, readAppLink } from './app-links';
 import { computerFacts } from './diagnostics/computer';
 import { Diagnostics } from './diagnostics/diagnostics';
 import { DiagnosticsWindow } from './diagnostics/window';
@@ -76,6 +83,8 @@ import { Workspaces } from './updates/workspaces';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const QUIT = '--quit';
+/** Milliseconds after a key or the mouse. What the screens ask for later, they ask by themselves. */
+const IN_USE_FOR = 60_000;
 
 const dataFolder =
   dataFolderFromArguments(process.argv) ??
@@ -101,8 +110,28 @@ protocol.registerSchemesAsPrivileged([
 // A second start only brings the first window to the front. With `--quit`, which the
 // installer uses, it asks the first one to stop.
 const onlyQuit = process.argv.includes(QUIT);
-if (app.requestSingleInstanceLock() && !onlyQuit) void main();
+// macOS sends a link as an event, and the first one before the app is ready.
+let openAppLink = (address: string): void => void linksBefore.push(address);
+const linksBefore: string[] = [];
+app.on('open-url', (event, address) => {
+  event.preventDefault();
+  openAppLink(address);
+});
+const thisCopy = { platform: process.platform, env: process.env, program: process.execPath };
+const instead = app.isPackaged && !onlyQuit ? copyInstead(thisCopy, app.getVersion()) : null;
+if (instead) {
+  // The organisation has installed the app for all users, so that copy is the one that counts.
+  const link = appLinkIn(process.argv);
+  const forIt = process.argv.slice(1).filter(isForTheNextStart);
+  startInstead(instead, link ? [...forIt, link] : forIt, thisCopy);
+  app.quit();
+} else if (app.requestSingleInstanceLock() && !onlyQuit) void main();
 else app.quit();
+
+/** Our own switches, and none that is only for the browser inside. */
+function isForTheNextStart(argument: string): boolean {
+  return argument.startsWith('--data-dir=') || argument === BACKGROUND;
+}
 
 async function main(): Promise<void> {
   const log = new LogFile(path.join(dataFolder, 'logs', 'desktop.log'));
@@ -112,6 +141,8 @@ async function main(): Promise<void> {
     note(`Unexpected error: ${error instanceof Error ? error.name : 'unknown'}`),
   );
 
+  // Read while the rest of the app gets ready.
+  const policy = readOrganisation();
   await app.whenReady();
   if (app.isPackaged && withoutSandbox) return refuseWithoutSandbox(note);
   note(`Started version ${app.getVersion()} on ${process.platform} ${process.arch}.`);
@@ -119,7 +150,30 @@ async function main(): Promise<void> {
   const settings = new SettingsFile(path.join(app.getPath('userData'), 'settings.json'));
   nativeTheme.themeSource = settings.get('theme');
   let capabilities: Capabilities = { notifications: false, tray: false };
+  if (app.isPackaged) void takeOver(settings, note);
   const { testBuild, updateKeys, updateAddress } = readBuild();
+  const resources = resourcesFolder();
+  const build = readEngineBuild(resources);
+  const organisation = await Organisation.begin(
+    {
+      platform: process.platform,
+      read: readOrganisation,
+      wasSet: {
+        get: () => settings.get('managed'),
+        set: (value) => settings.set('managed', value),
+      },
+      changed: (state) => {
+        mainWindow.current?.webContents.send(CHANNELS.organisationStateChanged, state);
+      },
+      isReplaced: () => {
+        const now = readEngineBuild(resources);
+        return build !== null && now !== null && now.app_version !== build.app_version;
+      },
+      every: app.isPackaged ? undefined : Number(process.env['NX_POLICY_EVERY']) || undefined,
+      note,
+    },
+    policy,
+  );
 
   // The window: its files, its locks and its bridge.
   const developmentServer = developmentAddress();
@@ -156,9 +210,7 @@ async function main(): Promise<void> {
     lockContents(contents, { openLink: (address) => void openLink(address) });
   });
 
-  const resources = resourcesFolder();
   const engineFolder = path.join(resources, 'engine');
-  const build = readEngineBuild(resources);
   const cleanEngineLine = engineLineCleaner();
   const supervisor = new EngineSupervisor({
     // After an install or an update, so that old and new files never run together.
@@ -181,6 +233,7 @@ async function main(): Promise<void> {
         dataFolder,
         env: process.env,
         platform: process.platform,
+        variables: organisation.engineVariables(),
       });
     },
     onLog: (line) => {
@@ -206,11 +259,22 @@ async function main(): Promise<void> {
   const mainWindow = new MainWindow({
     preload: preloadPath(here),
     stateFile: path.join(app.getPath('userData'), 'window.json'),
-    titleSuffix: testBuild ? ' (unsigned test build)' : '',
+    titleSuffix: () => {
+      const server = servers.currentName;
+      const place = server === null ? '' : ` - Team server ${server}`;
+      return place + (testBuild ? ' (unsigned test build)' : '');
+    },
     engineReady: () => engine.state().status === 'ready',
     onCreated: (window) => {
       bridge.trust(window.webContents);
       endWithSession(window);
+      window.webContents.on('input-event', () => {
+        lastInput = Date.now();
+        servers.noteInput();
+      });
+      window.webContents.on('did-start-navigation', (event) => {
+        if (event.isMainFrame && !event.isSameDocument) servers.windowStarts();
+      });
       background.windowOpened();
     },
     onClosed: () => {
@@ -228,23 +292,94 @@ async function main(): Promise<void> {
     // A new window opens on the screen by itself.
     if (open) window.webContents.send(CHANNELS.appCommand, value);
   };
-  const notify = async (request: NotificationRequest): Promise<boolean> => {
+  /** Opens a screen on a team server, or on this computer with null, wherever the window is now. */
+  const openAt = async (server: string | null, route: string): Promise<void> => {
+    if (server === servers.current) return command({ command: 'navigate', route });
+    const window = mainWindow.current;
+    if (window) {
+      mainWindow.show();
+      const answer = await dialog.showMessageBox(window, {
+        type: 'question',
+        message: `This belongs to ${servers.nameOf(server)}. Go there now?`,
+        detail: `You are on ${servers.nameOf(servers.current)}. What you have not saved there is lost.`,
+        buttons: ['Stay here', 'Go there'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (answer.response !== 1) return;
+    }
+    servers.use(server, route);
+    if (!window) mainWindow.show(screenAddress(route));
+  };
+  /** Someone clicked a link in a message. It is text from outside, and only ever opens a screen. */
+  const openFromOutside = async (address: string): Promise<void> => {
+    const link = readAppLink(address);
+    if (!link) {
+      note('A link to the app was not understood.');
+      return void mainWindow.show();
+    }
+    const { route, server } = link;
+    if (server === null) {
+      if (engine.state().status === 'ready') return command({ command: 'navigate', route });
+      // The start screen goes on to this one.
+      mainWindow.show();
+      return mainWindow.open(screenAddress(route));
+    }
+    mainWindow.show();
+    // The engine has the list of the servers.
+    if (!(await ready)) return;
+    await servers.refresh();
+    const id = servers.idAt(server);
+    if (id !== undefined) return openAt(id, route);
+    const window = mainWindow.show();
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: `You have not added the team server ${new URL(server).host} to this app.`,
+      detail:
+        'The link that you opened leads there. If you know this server, add it in the settings under ' +
+        '“Team servers”, and open the link again.',
+      buttons: ['Close'],
+      noLink: true,
+    });
+  };
+  /** `server` says where the screen of the notification is. Left out, it is the same everywhere. */
+  const notify = async (request: NotificationRequest, server?: string | null): Promise<boolean> => {
     if (!capabilities.notifications) return false;
     const { route } = request;
     return showNotification(request, () => {
-      if (route) command({ command: 'navigate', route });
-      else mainWindow.show();
+      if (!route) mainWindow.show();
+      else if (server === undefined) command({ command: 'navigate', route });
+      else void openAt(server, route);
     });
   };
 
   // Work without a window
   const client = new EngineClient(engine);
+  let lastInput = 0;
+  const servers = new TeamServers({
+    client,
+    chosen: {
+      get: () => settings.get('teamServer') || null,
+      set: (id) => settings.set('teamServer', id ?? ''),
+    },
+    openExternal: (url) => shell.openExternal(url),
+    changed: (state) => {
+      mainWindow.current?.webContents.send(CHANNELS.serversStateChanged, state);
+    },
+    startAgain: (route) => mainWindow.startAgain(screenAddress(route)),
+    toFront: () => {
+      if (mainWindow.current) mainWindow.show();
+    },
+  });
+  const screens = new ScreenRequests(client, servers, () => Date.now() - lastInput < IN_USE_FOR);
   const jobs = new JobWatcher(engine, client);
   const alerts = new LiveAlerts(engine, client, {
-    hasWindow: () => mainWindow.current !== null,
-    notify,
+    // The screens of a team server know nothing about the models of this computer.
+    hasWindow: () => mainWindow.current !== null && servers.current === null,
+    notify: (request) => notify(request, null),
   });
-  const openJob = (job: Job): void => command({ command: 'navigate', route: jobRoute(job) });
+  const openJob = (job: Job): void => void openAt(null, jobRoute(job));
   const tray = new AppTray({ open: () => mainWindow.show(), openJob, quit: () => app.quit() });
   const smallWindow = new SmallWindow({
     preload: preloadPath(here),
@@ -252,7 +387,7 @@ async function main(): Promise<void> {
       bridge.trust(window.webContents);
       endWithSession(window);
     },
-    onOpen: (route) => mainWindow.show(route),
+    onOpen: (route) => void openAt(null, route),
     onQuit: () => app.quit(),
   });
   const background = new Background({
@@ -287,7 +422,7 @@ async function main(): Promise<void> {
     },
     showWaiting: () => mainWindow.showClosing(),
     notify: (title, body, job) =>
-      void notify({ title, body, ...(job ? { route: jobRoute(job) } : {}) }),
+      void notify({ title, body, ...(job ? { route: jobRoute(job) } : {}) }, null),
   });
   const power = new PowerGuard({
     keepAwake: () => settings.get('keepAwake'),
@@ -346,17 +481,15 @@ async function main(): Promise<void> {
     folder: path.join(dataFolder, 'updates'),
     keys: updateKeys,
     installation,
-    blocked: whyNoUpdate(installation, updateKeys, testBuild, Boolean(pretended)),
-    settings: {
-      get: () =>
-        settings.get('updates') ?? {
-          mode: 'ask',
-          address: updateAddress,
-          delayDays: 0,
-          stayOn: '',
-        },
-      set: (value) => settings.set('updates', value),
-    },
+    blocked:
+      organisation.values.UpdateMode === 'off'
+        ? 'organisation'
+        : whyNoUpdate(installation, updateKeys, testBuild, Boolean(pretended)),
+    settings: managedUpdates(
+      organisation.values,
+      { get: () => settings.get('updates'), set: (value) => settings.set('updates', value) },
+      { mode: 'ask', address: updateAddress, delayDays: 0, stayOn: '' },
+    ),
     fetch: (...file) => fetchThroughEngine(client, ...file),
     mayQuit: (newVersion) => background.mayQuit(newVersion),
     quit: () => {
@@ -372,6 +505,7 @@ async function main(): Promise<void> {
     note,
   });
 
+  const { BackupFolder: backupFolder } = organisation.values;
   const backups = new Backups({
     client,
     version: app.getVersion(),
@@ -385,6 +519,7 @@ async function main(): Promise<void> {
       lock: (text) => safeStorage.encryptString(text).toString('base64'),
       unlock: (locked) => safeStorage.decryptString(Buffer.from(locked, 'base64')),
     },
+    place: backupFolder === undefined ? undefined : backupPlace(backupFolder),
     changed: (state) => {
       mainWindow.current?.webContents.send(CHANNELS.backupsStateChanged, state);
     },
@@ -432,6 +567,11 @@ async function main(): Promise<void> {
         theme: settings.get('theme'),
         keep_awake: settings.get('keepAwake'),
         start_at_login: settings.get('startAtLogin'),
+        works_on_team_server: servers.current !== null,
+        set_by_organisation: organisation.state().settings.map(({ name, isValid }) => ({
+          name,
+          valid: isValid,
+        })),
         updates: {
           mode,
           address: address === '' ? 'none' : address === updateAddress ? 'usual' : 'own address',
@@ -466,7 +606,8 @@ async function main(): Promise<void> {
   const files = new FileHandles();
   connectBridge(bridge, {
     link: engine,
-    client,
+    screens,
+    servers,
     files,
     chooseFiles: async (options) => {
       const window = mainWindow.current;
@@ -493,7 +634,7 @@ async function main(): Promise<void> {
       });
       return answer.canceled || !answer.filePath ? null : answer.filePath;
     },
-    notify,
+    notify: (request) => notify(request, servers.current),
     openLink,
     info: (): AppInfo => ({
       name: APP_NAME,
@@ -529,6 +670,7 @@ async function main(): Promise<void> {
     },
     updates: updater,
     backups,
+    organisation,
     diagnostics: {
       open: () => diagnosticsWindow.open(),
       collect: () => diagnostics.collect(),
@@ -559,7 +701,9 @@ async function main(): Promise<void> {
   );
 
   app.on('second-instance', (_event, args) => {
+    const link = appLinkIn(args);
     if (args.includes(QUIT)) app.quit();
+    else if (link) openAppLink(link);
     else if (!startedAtLogin(args)) mainWindow.show();
   });
   app.on('activate', () => mainWindow.show());
@@ -567,6 +711,7 @@ async function main(): Promise<void> {
   app.on('window-all-closed', () => {});
 
   const stopAndQuit = async (mayInstall: boolean): Promise<void> => {
+    organisation.close();
     updater.close();
     power.close();
     jobs.close();
@@ -617,6 +762,7 @@ async function main(): Promise<void> {
   const wentOn = ready.then((works) => (works ? background.goOn() : undefined));
   await updater.begin();
   void lookAfterWorkspaces(engine, realEngine, updater);
+  organisation.start();
   updater.start();
   backups.start();
   jobs.start();
@@ -624,7 +770,10 @@ async function main(): Promise<void> {
   power.start();
   if (!attached) supervisor.start();
   const withoutWindow = startedAtLogin(process.argv);
-  if (!withoutWindow) mainWindow.show();
+  const link = appLinkIn(process.argv) ?? linksBefore.at(-1);
+  openAppLink = (address) => void openFromOutside(address);
+  if (link) openAppLink(link);
+  else if (!withoutWindow) mainWindow.show();
   capabilities = await detectCapabilities();
   if (!withoutWindow) return;
   // At login. Without work there is no reason to stay.
@@ -633,6 +782,21 @@ async function main(): Promise<void> {
   if (mainWindow.current || leaving) return;
   if (jobs.active().some(isWorking)) background.startBehind();
   else app.quit();
+}
+
+/** This copy may be the one for all users, and the user had one before. */
+async function takeOver(settings: SettingsFile, note: (text: string) => void): Promise<void> {
+  const here = { ...thisCopy, home: app.getPath('home'), version: app.getVersion() };
+  const done = await replaceOwnCopy(here, (folder) => shell.trashItem(folder));
+  if (done === null) return;
+  const said = {
+    removed: 'This copy is for all users, so the one that this user had installed is removed.',
+    newer: 'This user has a newer version of the app, which stays until this one is as new.',
+    failed: 'The copy that this user had installed could not be removed.',
+  };
+  note(said[done]);
+  // It named the program that is gone now.
+  if (done === 'removed' && settings.get('startAtLogin')) setStartAtLogin(true);
 }
 
 function whyNoUpdate(
@@ -734,6 +898,18 @@ function developmentAddress(): URL | null {
 function rendererFolder(): string {
   const replaced = app.isPackaged ? undefined : process.env['NX_RENDERER_DIR'];
   return replaced ?? path.join(here, '..', 'renderer');
+}
+
+/** A development build reads only the file that a test names, whatever is set on the computer. */
+async function readOrganisation(): Promise<PolicyText> {
+  const file = process.env['NX_POLICY_FILE'] ?? null;
+  if (!app.isPackaged && file === null) return { kind: 'values', values: {} };
+  return readPolicy({
+    platform: process.platform,
+    python: pythonInside(path.join(resourcesFolder(), 'engine'), process.platform),
+    env: engineEnvironment(process.env, app.isPackaged),
+    file: app.isPackaged ? null : file,
+  });
 }
 
 /** Holds the folder `engine`. The tests use one that `build/engine.py` made. */

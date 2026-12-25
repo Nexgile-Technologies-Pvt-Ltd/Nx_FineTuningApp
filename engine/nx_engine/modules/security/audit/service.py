@@ -17,6 +17,8 @@ import logging
 import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -58,6 +60,23 @@ EMERGENCY = "emergency"
 _BATCH = 1000
 
 _entries = cast(sa.Table, AuditRow.__table__)
+_reads: ContextVar[list[str] | None] = ContextVar("nx_reads_of_this_request", default=None)
+
+
+@contextmanager
+def noted_by_the_module() -> Iterator[list[str]]:
+    """What a module itself notes as read while it answers one request."""
+    if (outer := _reads.get()) is not None:
+        yield outer
+        return
+    found: list[str] = []
+    token = _reads.set(found)
+    try:
+        yield found
+    finally:
+        _reads.reset(token)
+
+
 _head = cast(sa.Table, AuditHeadRow.__table__)
 
 
@@ -128,6 +147,8 @@ class AuditService:
         project_id: str | None = None,
         actor: Actor | None = None,
     ) -> None:
+        if (noted := _reads.get()) is not None:
+            noted.append(object_id)
         try:
             self.record(
                 action,
@@ -180,6 +201,22 @@ class AuditService:
         entries = [_entry(row) for row in rows[:limit]]
         more = len(rows) > limit
         return AuditPage(entries=entries, next_cursor=str(entries[-1].number) if more else None)
+
+    def people(self, filter: AuditFilter | None = None) -> Sequence[Actor]:
+        who = (AuditRow.actor_kind, AuditRow.actor_id, AuditRow.actor_name)
+        wanted = (
+            _select(filter or AuditFilter())
+            .with_only_columns(*who)
+            .group_by(*who)
+            .order_by(sa.func.max(AuditRow.number).desc())
+        )
+        found: dict[tuple[str, str], Actor] = {}
+        with self._sessions.read_session() as session:
+            for kind, actor_id, name in session.execute(wanted):
+                # The newest name comes first, and the ID says that it is the same person.
+                actor = Actor(kind=ActorKind(kind), name=name, id=actor_id or "")
+                found.setdefault((kind, actor_id or f"name:{name}"), actor)
+        return list(found.values())
 
     def all(self, filter: AuditFilter | None = None) -> Iterator[AuditEntry]:
         """Every entry, the oldest first, for an export. It reads in steps, so that a long

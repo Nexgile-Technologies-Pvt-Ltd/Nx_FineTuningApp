@@ -13,8 +13,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.desktop import Desktop, ManagedConnection, ManagedSettings
 from nx_engine.contracts.security import (
     AuditCategory,
     AuditUnavailableError,
@@ -23,8 +25,9 @@ from nx_engine.contracts.security import (
     EgressRefusedError,
     EgressState,
 )
+from nx_engine.core import registry
 from nx_engine.fakes.security import FakeAudit
-from nx_engine.modules.security.egress import network
+from nx_engine.modules.security.egress import network, service
 from nx_engine.modules.security.egress.addresses import (
     BadAddressError,
     clean_rule_host,
@@ -268,6 +271,19 @@ def test_a_wrong_certificate_is_refused(egress: EgressService, internet: Interne
     with egress.client(DOWNLOAD) as http, pytest.raises(httpx.ConnectError):
         http.get(URL)
     assert internet.requests == []
+
+
+def test_an_open_client_notices_other_certificates_in_both_directions(
+    egress: EgressService, internet: Internet
+) -> None:
+    egress.allow("models.example.com", 443, DOWNLOAD)
+    with egress.client(DOWNLOAD) as http:
+        assert http.get(URL).status_code == 200
+        egress.set_certificate_file(None)
+        with pytest.raises(httpx.ConnectError):
+            http.get(URL)
+        egress.set_certificate_file(str(internet.certificate_file))
+        assert http.get(URL).status_code == 200
 
 
 def test_a_permission_that_was_taken_back_stops_an_open_client(
@@ -593,3 +609,51 @@ def test_each_switch_has_its_source_in_the_documents() -> None:
     document = Path(__file__).resolve().parents[5] / "docs/decisions/E20.4.md"
     text = document.read_text(encoding="utf-8")
     assert [name for name in (*NO_TRACKING, *OFFLINE) if name not in text] == []
+
+
+# -- what the organisation sets (DSK-17) -------------------------------------------------------------- #
+
+
+def test_the_organisation_says_where_the_app_may_go(
+    egress: EgressService, internet: Internet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sync, server = EgressPurpose.SOURCE_SYNC, EgressPurpose.TEAM_SERVER
+    egress.allow("files.example.com", 443, sync)
+    nx = ManagedConnection(host="nx.example.com", port=443, purpose=server)
+    managed = ManagedSettings(allowed_hosts=("drive.example.com:443",), connections=(nx,))
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_organisation", lambda: managed)
+        for ask in (
+            lambda: egress.check("https://files.example.com", sync),
+            lambda: egress.allow("other.example.com", 443, sync),
+            lambda: egress.allow("*.example.com", 443, sync),
+        ):
+            with pytest.raises(EgressRefusedError, match="Your company does not allow") as refused:
+                ask()
+            assert refused.value.refusal is EgressRefusal.BLOCKED_BY_POLICY
+            assert not refused.value.can_be_allowed
+        assert internet.looked_up == []
+
+        egress.allow("drive.example.com", 443, sync)
+        assert egress.check("https://drive.example.com", sync)
+        assert egress.check("https://nx.example.com", server), "nobody had to allow it"
+        with pytest.raises(EgressRefusedError):
+            egress.check("https://nx.example.com", sync)
+        [rule] = [it for it in egress.rules() if it.managed]
+        with pytest.raises(EgressRefusedError, match="so you cannot take it back"):
+            egress.take_back(rule.id)
+        assert egress.check("http://127.0.0.1:9000", EgressPurpose.LOCAL_PROCESS)
+
+    assert egress.check("https://files.example.com", sync), "the rule of the user counts again"
+    assert not any(it.managed for it in egress.rules())
+
+
+def test_the_settings_of_the_organisation_come_from_the_desktop_part(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    managed = ManagedSettings(allowed_hosts=())
+    monkeypatch.setattr(registry.get(Desktop), "managed", managed, raising=False)
+    body = {"host": "files.example.com", "port": 443, "purpose": "source_sync"}
+    answer = client.post("/api/v1/security/allowed-addresses", json=body)
+    assert answer.status_code == 403, answer.text
+    assert "Ask the person who manages this app" in answer.json()["next_step"]

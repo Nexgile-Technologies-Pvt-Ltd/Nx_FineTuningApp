@@ -1,7 +1,8 @@
 """The trainers of TRL, one for each method, with what this worker adds to them.
 
 Each one takes rows that are tokens already, counts what it reads, and makes each save safe.
-docs/decisions/E14.2.md, E14.7.md and E14.9.md say which parts of TRL 1.20.0 they rely on.
+docs/decisions/E14.2.md, E14.7.md, E14.9.md and E14.11.md say which parts of TRL 1.20.0 they
+rely on.
 """
 
 # The training libraries live only in the environment of the worker, not in that of the engine.
@@ -17,20 +18,22 @@ import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from datasets import Dataset
-from nx_engine.contracts.training import EXPERIMENTAL, Method
+from nx_engine.contracts.training import EXPERIMENTAL, Method, Reinforcement
 from trl.trainer.dpo_config import DPOConfig
 from trl.trainer.dpo_trainer import DPOTrainer
+from trl.trainer.grpo_config import GRPOConfig
+from trl.trainer.grpo_trainer import GRPOTrainer
 from trl.trainer.kto_config import KTOConfig
 from trl.trainer.kto_trainer import KTOTrainer
 from trl.trainer.sft_config import SFTConfig
 from trl.trainer.sft_trainer import SFTTrainer
 from trl.trainer.utils import add_fused_lm_head
 
-from nx_trainer.rows import IGNORED, ChatRow, PreferenceRow, RatedRow
+from nx_trainer.rows import IGNORED, ChatRow, PreferenceRow, QuestionRow, RatedRow
 from nx_trainer.stage import KTO_BALANCE, copy_tokenizer
 
 if TYPE_CHECKING:
@@ -357,6 +360,92 @@ def orpo_rows(rows: Sequence[PreferenceRow]) -> Dataset:
     return Dataset.from_dict(columns)
 
 
+# Reinforcement tuning
+
+
+class WatchedGRPOTrainer(_Watched, GRPOTrainer):
+    """TRL writes several answers to each question and asks `reward_funcs` for their rewards."""
+
+    def training_step(self, model: Any, inputs: Any, *args: Any, **kwargs: Any) -> Any:
+        """Here the rows are questions, without tokens yet. `_compute_loss` counts them."""
+        return super(_Watched, self).training_step(model, inputs, *args, **kwargs)
+
+    def _compute_loss(self, model: Any, inputs: dict[str, Any]) -> Any:
+        session = self.stage_run.session
+        session.tokens += int(inputs["completion_mask"].sum())
+        session.forward_tokens += int(inputs["prompt_mask"].sum())
+        return super()._compute_loss(model, inputs)
+
+    def _tokenize_prompts(self, prompts: list[Any]) -> tuple[list[list[int]], None, dict[str, Any]]:
+        """rows.py wrote each question with the chat template already. TRL would add the first
+        token of the model once more."""
+        ids = self.processing_class(text=list(prompts), add_special_tokens=False)["input_ids"]
+        return [list(one) for one in ids], None, {}
+
+    def _save(self, output_dir: str | None = None, state_dict: Any = None) -> None:
+        """TRL needs the tokenizer while it trains, and a checkpoint does not: it never changes."""
+        # By name, because mypy cannot see the type that TRL gives this attribute.
+        tokenizer = getattr(self, "processing_class", None)
+        setattr(self, "processing_class", None)  # noqa: B010
+        try:
+            super()._save(output_dir, state_dict)
+        finally:
+            setattr(self, "processing_class", tokenizer)  # noqa: B010
+
+    def answer_questions(
+        self, rows: Sequence[QuestionRow], max_tokens: int, batch_size: int
+    ) -> list[tuple[str, list[int]]]:
+        """One answer to each question, always the most likely one, for the test score."""
+        from transformers import GenerationConfig
+
+        model, tokenizer = self.model, cast(Any, self.processing_class)
+        pad, ends = int(tokenizer.pad_token_id), set(self.eos_token_ids)
+        config = GenerationConfig(
+            max_new_tokens=max_tokens,
+            do_sample=False,
+            pad_token_id=pad,
+            eos_token_id=sorted(ends),
+            use_cache=True,
+        )
+        device = next(model.parameters()).device
+        was_training, answers = model.training, []
+        model.eval()
+        try:
+            with torch.no_grad():
+                for start in range(0, len(rows), batch_size):
+                    batch = rows[start : start + batch_size]
+                    longest = max(len(row.prompt_ids) for row in batch)
+                    ids = [
+                        [pad] * (longest - len(row.prompt_ids)) + row.prompt_ids for row in batch
+                    ]
+                    seen = [
+                        [0] * (longest - len(row.prompt_ids)) + [1] * len(row.prompt_ids)
+                        for row in batch
+                    ]
+                    made = model.generate(
+                        input_ids=torch.tensor(ids, device=device),
+                        attention_mask=torch.tensor(seen, device=device),
+                        generation_config=config,
+                    )
+                    for written in made[:, longest:].tolist():
+                        end = next(
+                            (at + 1 for at, token in enumerate(written) if token in ends),
+                            len(written),
+                        )
+                        answer = written[:end]
+                        answers.append((tokenizer.decode(answer, skip_special_tokens=True), answer))
+        finally:
+            model.train(was_training)
+        return answers
+
+
+def question_rows(rows: Sequence[QuestionRow]) -> Dataset:
+    """TRL passes every other column to the reward function, so `question` names the row."""
+    return Dataset.from_dict(
+        {"prompt": [row.prompt for row in rows], "question": list(range(len(rows)))}
+    )
+
+
 # All of them
 
 
@@ -372,15 +461,50 @@ class Tools:
     validation: Dataset | None
     makes_the_adapter: bool = True
     """The trainer puts a new adapter on the model. Otherwise the backend does."""
+    made_with: dict[str, Any] = field(default_factory=dict)
+    """What the trainer itself gets besides the shared parts."""
+    unknown: tuple[str, ...] = ()
+    """Shared settings that this method does not have."""
 
 
 def tools_for(
-    method: Method, *, beta: float | None, batch_size: int, seed: int, train: Any, validation: Any
+    method: Method,
+    *,
+    beta: float | None,
+    batch_size: int,
+    seed: int,
+    train: Any,
+    validation: Any,
+    reinforcement: Reinforcement | None = None,
+    rewards: Callable[..., list[float]] | None = None,
 ) -> Tools:
-    """`train` and `validation` are the rows as tokens."""
+    """`train` and `validation` are the rows as tokens. Reinforcement tuning needs its settings
+    and the function that gives the rewards."""
     rows: Callable[[Any], Dataset]
     extra: dict[str, Any]
     kind: tuple[type, type]
+    if method is Method.GRPO:
+        assert reinforcement is not None and rewards is not None
+        return Tools(
+            WatchedGRPOTrainer,
+            GRPOConfig,
+            {
+                "num_generations": reinforcement.answers_per_question,
+                "max_completion_length": reinforcement.max_answer_tokens,
+                "temperature": reinforcement.temperature,
+                # A cut answer would teach the start of a long answer as if it were a whole one.
+                "mask_truncated_completions": True,
+                # Without a reference, as TRL does by default. docs/decisions/E14.11.md
+                "beta": 0.0,
+                "shuffle_dataset": True,
+                "remove_unused_columns": False,
+            },
+            question_rows(train),
+            # The test score asks the graders, without TRL. See `answer_questions`.
+            None,
+            made_with={"reward_funcs": [rewards]},
+            unknown=("max_length",),
+        )
     if method is Method.DPO:
         # TRL switches the dropout off in preference tuning, because the reference has none.
         rows, extra = preference_rows, {"beta": beta}

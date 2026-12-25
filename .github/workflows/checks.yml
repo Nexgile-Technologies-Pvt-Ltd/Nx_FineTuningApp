@@ -40,7 +40,7 @@ jobs:
         with:
           enable-cache: true
       - name: Keyring for the tests of the secret store
-        run: sudo apt-get install --yes --no-install-recommends gnome-keyring dbus
+        run: sudo apt-get update --quiet && sudo apt-get install --yes --no-install-recommends gnome-keyring dbus
       - run: uv run nx setup --ci
         env:
           NX_SKIP_ELECTRON: "1" # the window is tested in `systems`

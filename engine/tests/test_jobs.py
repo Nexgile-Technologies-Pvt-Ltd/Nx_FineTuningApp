@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import psutil
 import pytest
@@ -365,12 +366,22 @@ def test_the_time_since_the_last_checkpoint_is_known(running: ModuleType) -> Non
     jobs.wait(job_id)
 
 
+PROJECT = "01900000-0000-7000-8000-00000000000a"
+
+
 def test_a_job_acts_in_the_name_of_whoever_started_it(running: ModuleType) -> None:
-    jobs.use_caller(running.who_acts, running.acting)
+    projects = set()
+
+    def act_as(caller: str | None, project_id: str | None) -> Any:
+        projects.add((caller, project_id))
+        return running.acting(caller)
+
+    jobs.use_caller(running.who_acts, act_as)
     try:
         with running.acting("dana"):
-            job_id = jobs.submit("test.who", {"start_another": True})
+            job_id = jobs.submit("test.who", {"start_another": True}, project_id=PROJECT)
         first = jobs.wait(job_id)
+        assert projects == {("dana", PROJECT)}, "and reaches no other project"
         assert first.result[:2] == ["dana", "dana"]
         # What a job starts belongs to the same person.
         assert jobs.wait(first.result[2]).result == ["dana", "dana"]

@@ -235,7 +235,7 @@ class TwoVersions:
         gateway.document["targets"][0]["proofs"] = passed("triage")
         gateway.document["policy"] = {"version_id": "v", "number": 1, "tasks": ["triage"]}
 
-    def share(self, percent: int, step: int = 1) -> None:
+    def share(self, percent: int, step: int = 1, sample_percent: int = 0) -> None:
         move = {
             "id": "move",
             "step": step,
@@ -243,6 +243,7 @@ class TwoVersions:
             "from_target_id": "target-1",
             "to_target_id": "target-2",
             "percent": percent,
+            "sample_percent": sample_percent,
         }
         self.gateway.change(moves=[move] if percent else [])
 
@@ -305,3 +306,62 @@ async def test_a_stream_that_runs_while_the_move_is_taken_back_ends_where_it_beg
     entries = {e["target_id"]: e for e in await moving.gateway.entries(2)}
     assert entries["target-2"]["result"] == "answered"
     assert entries["target-1"]["rollout_id"] is None
+
+
+# A sample of the answers, for the quality limit
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_the_engine_gets_a_sample_of_the_new_answers_once(
+    moving: TwoVersions, stream: bool
+) -> None:
+    moving.new.plan.text = "MARKER7N"
+    moving.share(100, sample_percent=100)
+    question = [{"role": "user", "content": "MARKER7Q"}]
+    assert await moving.ask("c-1", messages=question, stream=stream) == 200
+    [entry] = await moving.gateway.entries(1)
+    assert entry["details"]["sample"] == "kept"
+    assert "MARKER7" not in json.dumps(entry)
+    [texts] = moving.gateway.runtime.shadows.take_texts()
+    assert (texts.id, texts.rollout_id, texts.shadow_id) == (entry["id"], "move", None)
+    assert (texts.messages, texts.real, texts.shadow) == (question, "MARKER7N", None)
+    assert moving.gateway.runtime.shadows.take_texts() == []
+
+
+@pytest.mark.anyio
+async def test_only_answers_of_the_new_model_are_in_the_sample(moving: TwoVersions) -> None:
+    moving.share(50, sample_percent=100)
+    for number in range(20):
+        assert await moving.ask(f"c-{number}") == 200
+    moving.new.plan.status = 500
+    for number in range(20, 24):
+        assert await moving.ask(f"c-{number}") == 200
+    entries = await moving.gateway.entries(24)
+    kept = {e["id"] for e in entries if e["details"].get("sample") == "kept"}
+    assert kept == {e["id"] for e in entries if e["target_id"] == "target-2"}
+    assert {t.id for t in moving.gateway.runtime.shadows.take_texts()} == kept
+    assert 0 < len(kept) < 20
+
+
+@pytest.mark.anyio
+async def test_the_sample_has_the_chosen_size_and_can_be_off(moving: TwoVersions) -> None:
+    moving.share(100, sample_percent=30)
+    for number in range(100):
+        assert await moving.ask(f"c-{number}") == 200
+    assert 15 < len(moving.gateway.runtime.shadows.take_texts()) < 45
+    moving.share(100)
+    for number in range(20):
+        assert await moving.ask(f"c-{number}") == 200
+    assert moving.gateway.runtime.shadows.take_texts() == []
+
+
+@pytest.mark.anyio
+async def test_the_log_says_when_an_answer_cannot_be_scored(moving: TwoVersions) -> None:
+    """Otherwise a task that only calls tools would look as if nobody had scored it yet."""
+    moving.share(100, sample_percent=100)
+    picture = [{"type": "image_url", "image_url": {"url": "https://sample.example/a.png"}}]
+    assert await moving.ask("c-1", messages=[{"role": "user", "content": picture}]) == 200
+    [entry] = await moving.gateway.entries(1)
+    assert entry["details"]["sample"] == "no_text"
+    assert moving.gateway.runtime.shadows.take_texts() == []

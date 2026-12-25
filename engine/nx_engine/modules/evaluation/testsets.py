@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -54,6 +54,12 @@ from nx_engine.modules.evaluation.cases import (
     Importance,
     NewCase,
     normalise,
+)
+from nx_engine.modules.evaluation.deleting import (
+    CaseDeletedError,
+    erase,
+    kept,
+    refuse_while_at_work,
 )
 from nx_engine.modules.evaluation.graders.general import case_problem
 from nx_engine.modules.evaluation.models import (
@@ -152,6 +158,8 @@ class CasePage:
     hidden_blind_cases: int
     """How many blind cases this version has. They are never part of a filter or a
     search, because a count that reacts to a search would give the text away."""
+    deleted_cases: int
+    """Cases of this version whose text was deleted for good."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -166,6 +174,9 @@ class VersionInfo:
     grader_rule: GraderRule
     corrected_cases: int
     """Cases of this version that were found to be wrong later."""
+    deleted_cases: int
+    """Cases whose text was deleted for good. With one of them, no model can answer this version
+    any more."""
     overlapping_cases: int | None
     """Cases whose text or passage is also in the training data. None means "not checked"."""
 
@@ -281,70 +292,166 @@ class TestSets:
         `drop_blind` takes out all blind cases of the base version. That is the way to
         replace a used-up blind part: nobody can name its cases, because they are hidden.
         """
-        reason = need_reason(reason, "A change of a test set")
         with self._session() as db:
-            row = self._writable(db, test_set_id)
-            if row.latest_version != base_version:
-                raise TestSetChangedError(
-                    f"This test set is at version {row.latest_version} now, "
-                    f"and your change started from version {base_version}."
-                )
-            old = self._version_row(db, test_set_id, base_version)
-            number = base_version + 1
-            if row.kind == TestSetKind.LEAKS.value:
-                raise CasesNotValidError(
-                    "The questions of a leak test are made from the training data.",
-                    ["Start a new leak test to get new ones."],
-                )
-            _need_checks(TestSetKind(row.kind), [*add, *(change.case for change in update)])
-            if allow and row.kind != TestSetKind.SAFETY.value:
-                raise CasesNotValidError(
-                    "Only a case of a safety set can be allowed.", ["Remove the case instead."]
-                )
-            if drop_blind:
-                remove = [*remove, *self._blind_keys(db, test_set_id, base_version)]
-            self._end(db, test_set_id, base_version, update, remove, allow, reason)
-            replaced = [(change.key, change.case) for change in update]
-            start = db.scalar(
-                select(func.max(CaseRow.position)).where(CaseRow.test_set_id == test_set_id)
-            )
-            added = [(new_id(), case) for case in add]
-            self._insert(db, test_set_id, number, replaced + added, start=(start or 0) + 1)
-            row.latest_version = number
-            if put_in_use:
-                row.in_use_version = number
-            self._write_version(
+            return self._change(
                 db,
                 test_set_id,
-                number,
-                now=self._clock(),
+                base_version=base_version,
                 reason=reason,
-                graders=_configs(old.graders) if graders is None else graders,
-                grader_rule=GraderRule(old.grader_rule) if grader_rule is None else grader_rule,
-                system_prompt=old.system_prompt if system_prompt is ... else system_prompt,
-                blind_run_limit=old.blind_run_limit,
+                add=add,
+                update=update,
+                remove=remove,
+                allow=allow,
+                drop_blind=drop_blind,
+                graders=graders,
+                grader_rule=grader_rule,
+                system_prompt=system_prompt,
+                put_in_use=put_in_use,
             )
-            result = self._test_set(db, test_set_id, number)
+
+    def _change(
+        self,
+        db: Session,
+        test_set_id: str,
+        *,
+        base_version: int,
+        reason: str,
+        add: Sequence[NewCase] = (),
+        update: Sequence[CaseChange] = (),
+        remove: Sequence[str] = (),
+        allow: Sequence[str] = (),
+        drop_blind: bool = False,
+        graders: Sequence[GraderConfig] | None = None,
+        grader_rule: GraderRule | None = None,
+        system_prompt: str | EllipsisType | None = ...,
+        put_in_use: bool = True,
+    ) -> TestSet:
+        reason = need_reason(reason, "A change of a test set")
+        row = self._writable(db, test_set_id)
+        if row.latest_version != base_version:
+            raise TestSetChangedError(
+                f"This test set is at version {row.latest_version} now, "
+                f"and your change started from version {base_version}."
+            )
+        old = self._version_row(db, test_set_id, base_version)
+        number = base_version + 1
+        if row.kind == TestSetKind.LEAKS.value:
+            raise CasesNotValidError(
+                "The questions of a leak test are made from the training data.",
+                ["Start a new leak test to get new ones."],
+            )
+        _need_checks(TestSetKind(row.kind), [*add, *(change.case for change in update)])
+        if allow and row.kind != TestSetKind.SAFETY.value:
+            raise CasesNotValidError(
+                "Only a case of a safety set can be allowed.", ["Remove the case instead."]
+            )
+        if drop_blind:
+            remove = [*remove, *self._blind_keys(db, test_set_id, base_version)]
+        self._end(db, test_set_id, base_version, update, remove, allow, reason)
+        replaced = [(change.key, change.case) for change in update]
+        start = db.scalar(
+            select(func.max(CaseRow.position)).where(CaseRow.test_set_id == test_set_id)
+        )
+        added = [(new_id(), case) for case in add]
+        self._insert(db, test_set_id, number, replaced + added, start=(start or 0) + 1)
+        row.latest_version = number
+        if put_in_use:
+            row.in_use_version = number
+        self._write_version(
+            db,
+            test_set_id,
+            number,
+            now=self._clock(),
+            reason=reason,
+            graders=_configs(old.graders) if graders is None else graders,
+            grader_rule=GraderRule(old.grader_rule) if grader_rule is None else grader_rule,
+            system_prompt=old.system_prompt if system_prompt is ... else system_prompt,
+            blind_run_limit=old.blind_run_limit,
+        )
+        result = self._test_set(db, test_set_id, number)
+        self._record(
+            db,
+            "test_set_changed",
+            result,
+            {
+                "reason": one_line(reason),
+                "added": len(add),
+                "updated": len(update),
+                "removed": len(remove),
+                "allowed": len(allow),
+                "in_use": put_in_use,
+            },
+        )
+        return result
+
+    def delete(
+        self, test_set_id: str, keys: Collection[str], *, reason: str
+    ) -> tuple[TestSet, TestSet | None]:
+        """Delete the texts of these cases in all versions, blind ones too (MON-9).
+
+        Cases of the newest version leave with a new one. Returns the test set in use, and the
+        new version when there is one.
+        """
+        reason = need_reason(reason, "The deletion of test cases")
+        with self._session() as db:
+            row = self._writable(db, test_set_id)
+            if row.kind == TestSetKind.LEAKS.value:
+                raise CasesNotValidError(
+                    "The texts of a leak test can only be deleted together.",
+                    ["Delete them for the version that was tested."],
+                )
+            refuse_while_at_work(db, test_set_id)
+            cases = [
+                case
+                for some in batches(sorted(set(keys)))
+                for case in db.scalars(
+                    select(CaseRow).where(CaseRow.test_set_id == test_set_id, CaseRow.key.in_(some))
+                )
+            ]
+            unknown = set(keys) - {case.key for case in cases}
+            if unknown or not cases:
+                raise CasesNotValidError(
+                    "This test set never had some of the cases that you want to delete."
+                    if unknown
+                    else "There is nothing to delete.",
+                    [f"There is no case {key}." for key in sorted(unknown)],
+                )
+            if row.in_use_version != row.latest_version:
+                raise TestSetChangedError(
+                    f"Version {row.latest_version} of this test set is prepared and not in use yet."
+                )
+            made = None
+            now = [case.key for case in cases if case.last_version is None]
+            if now:
+                made = self._change(
+                    db, test_set_id, base_version=row.latest_version, reason=reason, remove=now
+                )
+            answers = erase(db, test_set_id, [case.id for case in cases])
+            result = made or self._test_set(db, test_set_id, row.latest_version)
             self._record(
                 db,
-                "test_set_changed",
+                "cases_deleted",
                 result,
                 {
                     "reason": one_line(reason),
-                    "added": len(add),
-                    "updated": len(update),
-                    "removed": len(remove),
-                    "allowed": len(allow),
-                    "in_use": put_in_use,
+                    "deleted": len({case.key for case in cases}),
+                    "deleted_blind": len({case.key for case in cases if case.blind}),
+                    "answers": answers,
                 },
             )
-        return result
+        return result, made
 
     def put_in_use(self, test_set_id: str, version: int) -> TestSet:
         """From now on the gate counts results with this version, and no others."""
         with self._session() as db:
             row = self._writable(db, test_set_id)
             self._version_row(db, test_set_id, version)
+            if self._deleted(db, test_set_id, version):
+                raise CasesNotValidError(
+                    f"Version {version} has cases that were deleted for good, so no model can "
+                    "answer them.",
+                    ["Use a newer version."],
+                )
             row.in_use_version = version
             result = self._test_set(db, test_set_id, version)
             self._record(db, "test_set_put_in_use", result)
@@ -577,11 +684,14 @@ class TestSets:
                 query = query.where(CaseRow.position > read_cursor(cursor))
             rows = db.scalars(query.order_by(CaseRow.position).limit(limit + 1)).all()
             more = len(rows) > limit
-            hidden = 0 if self._opened(db, test_set_id, number) else entry.blind_cases
+            hidden = 0
+            if entry.blind_cases and not self._opened(db, test_set_id, number):
+                hidden = self._count(db, test_set_id, number, CaseRow.blind.is_(True), kept())
             return CasePage(
                 items=[self._case(r) for r in rows[:limit]],
                 next_cursor=page_cursor(rows[limit - 1].position) if more else None,
                 hidden_blind_cases=hidden,
+                deleted_cases=self._deleted(db, test_set_id, number),
             )
 
     def allowed(self, test_set_id: str, version: int) -> list[AllowedCase]:
@@ -593,6 +703,7 @@ class TestSets:
                     CaseRow.test_set_id == test_set_id,
                     CaseRow.ended_as == EndedAs.ALLOWED.value,
                     CaseRow.last_version < version,
+                    kept(),
                 )
                 .order_by(CaseRow.position)
             )
@@ -601,17 +712,22 @@ class TestSets:
             ]
 
     def case(self, case_id: str) -> Case:
-        """Raises CaseHiddenError for a blind case that nobody opened."""
+        """Raises CaseHiddenError for a blind case that nobody opened, and CaseDeletedError."""
         with self._read() as db:
             row = db.get(CaseRow, case_id)
             if row is None:
                 raise CaseNotFoundError(f"There is no test case with the ID {case_id}.")
+            if row.text is None and row.sealed is None:
+                raise CaseDeletedError
             if not self._is_visible(db, row):
                 raise CaseHiddenError("This case belongs to the blind set, so it is not shown.")
             return self._case(row)
 
-    def export(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
-        """JSON lines: a head with the version, then every case that may be shown."""
+    def export(
+        self, test_set_id: str, version: int | None = None, *, packages: Mapping[str, bytes] = {}
+    ) -> Iterator[str]:
+        """JSON lines: a head with the version, then every case that may be shown. The own graders
+        of the project go along in the head, so another workspace can use the test set."""
         info = self.info(test_set_id, version)
         test_set = info.test_set
         first = self.cases(test_set_id, version=test_set.version, limit=200)
@@ -628,9 +744,13 @@ class TestSets:
                     {"id": g.id, "kind": g.kind, "name": g.name, "settings": dict(g.settings)}
                     for g in info.graders
                 ],
+                "own_graders": {
+                    kind: base64.b64encode(content).decode() for kind, content in packages.items()
+                },
                 "grader_rule": info.grader_rule.value,
                 "blind_run_limit": test_set.blind_run_limit,
                 "blind_cases_left_out": first.hidden_blind_cases,
+                "deleted_cases_left_out": first.deleted_cases,
             },
             ensure_ascii=False,
         )
@@ -709,6 +829,8 @@ class TestSets:
             case = db.get(CaseRow, case_id)
             if case is None:
                 raise CaseNotFoundError(f"There is no test case with the ID {case_id}.")
+            if case.text is None and case.sealed is None:
+                raise CaseDeletedError
             row = self._writable(db, case.test_set_id)
             if not case.blind or self._is_visible(db, case):
                 return self._case(case), None
@@ -798,7 +920,7 @@ class TestSets:
         while True:
             with self._read() as db:
                 query = select(CaseRow).where(
-                    self._in_version(test_set_id, version), CaseRow.position > after
+                    self._in_version(test_set_id, version), CaseRow.position > after, kept()
                 )
                 if not include_blind:
                     query = query.where(CaseRow.blind.is_(False))
@@ -809,15 +931,42 @@ class TestSets:
             yield from batch
             after = rows[-1].position
 
-    def hidden_cases(self, test_set_id: str, version: int) -> frozenset[str]:
-        """The IDs of the blind cases that nobody has opened."""
+    def cases_of_all_versions(self, test_set_id: str) -> Iterator[Case]:
+        """With their texts, the blind ones too. A later form of a case comes later."""
+        after = -1
+        while True:
+            with self._read() as db:
+                rows = db.scalars(
+                    select(CaseRow)
+                    .where(CaseRow.test_set_id == test_set_id, CaseRow.position > after, kept())
+                    .order_by(CaseRow.position)
+                    .limit(500)
+                ).all()
+                batch = [self._case(row) for row in rows]
+            if not batch:
+                return
+            yield from batch
+            after = rows[-1].position
+
+    def hidden_cases(self, test_set_id: str, version: int | None = None) -> frozenset[str]:
+        """The IDs of the blind cases that nobody has opened, in one version or in all."""
+        query = select(CaseRow.id).where(CaseRow.test_set_id == test_set_id, kept())
+        if version is not None:
+            query = query.where(self._in_version(test_set_id, version))
         with self._read() as db:
-            found = db.scalars(
-                select(CaseRow.id).where(
-                    self._in_version(test_set_id, version), ~self.visible(db, test_set_id)
-                )
+            return frozenset(db.scalars(query.where(~self.visible(db, test_set_id))))
+
+    def deleted_cases(self, test_set_id: str) -> frozenset[str]:
+        """The IDs of the cases without a text, in all versions."""
+        with self._read() as db:
+            return frozenset(
+                db.scalars(select(CaseRow.id).where(CaseRow.test_set_id == test_set_id, ~kept()))
             )
-            return frozenset(found)
+
+    def log_search(self, test_set_id: str, version: int, *, reason: str) -> None:
+        """Somebody learned which blind cases hold a text, or that none does."""
+        with self._session() as db:
+            self._log_use(db, test_set_id, version, BlindUseKind.SEARCHED, reason)
 
     def open_questions(self, test_set_id: str, version: int) -> Iterator[str]:
         """Without the blind cases, so whoever reads them learns nothing hidden."""
@@ -904,10 +1053,14 @@ class TestSets:
         ).all()
 
     def visible(self, db: Session, test_set_id: str) -> ColumnElement[bool]:
-        """Open cases, and blind ones that were part of a version that somebody opened."""
-        return or_(
-            CaseRow.blind.is_(False),
-            *(self._in_version(test_set_id, n) for n in self._opened_versions(db, test_set_id)),
+        """Open cases, and blind ones that were part of a version that somebody opened. A
+        deleted case has nothing to show."""
+        return and_(
+            kept(),
+            or_(
+                CaseRow.blind.is_(False),
+                *(self._in_version(test_set_id, n) for n in self._opened_versions(db, test_set_id)),
+            ),
         )
 
     def _opened(self, db: Session, test_set_id: str, number: int) -> bool:
@@ -924,6 +1077,15 @@ class TestSets:
             )
             is not None
         )
+
+    def _count(
+        self, db: Session, test_set_id: str, number: int, *where: ColumnElement[bool]
+    ) -> int:
+        query = select(func.count()).select_from(CaseRow)
+        return db.scalar(query.where(self._in_version(test_set_id, number), *where)) or 0
+
+    def _deleted(self, db: Session, test_set_id: str, number: int) -> int:
+        return self._count(db, test_set_id, number, ~kept())
 
     def _blind_runs(self, db: Session, test_set_id: str, number: int) -> int:
         """How often the most used blind case of this version was used.
@@ -1036,14 +1198,17 @@ class TestSets:
             graders=_configs(entry.graders),
             grader_rule=GraderRule(entry.grader_rule),
             corrected_cases=corrected or 0,
+            deleted_cases=self._deleted(db, row.id, number),
             overlapping_cases=None if entry.overlap is None else entry.overlap["cases"],
         )
 
     def _case(self, row: CaseRow) -> Case:
         if row.sealed is not None:
             body = self._sealer.open(row.sealed, about=row.id)
+        elif row.text is not None:
+            body = row.text
         else:
-            body = row.text or "{}"
+            raise CaseDeletedError
         return Case(
             id=row.id,
             key=row.key,

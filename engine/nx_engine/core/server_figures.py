@@ -9,6 +9,7 @@ import sqlalchemy as sa
 
 from . import availability, backup_watch, db, gateways, licence
 from .models import JobRow
+from .slow_queries import SLOW_SECONDS
 from .telemetry import Gauge
 from .types import utc_now
 
@@ -34,6 +35,11 @@ def of(host: Host) -> list[Gauge]:
         Gauge("nx_gateway_entries", "Entries of the log at the gateways.", _entries, ("state",)),
         Gauge("nx_open_requests", "Requests that a model answers now.", _open, ("model",)),
         Gauge("nx_jobs", "Jobs that have not ended.", while_open(_jobs), ("state",)),
+        Gauge(
+            "nx_slow_queries",
+            f"Questions to the database that took over {SLOW_SECONDS} s, since the engine started.",
+            while_open(_slow_queries),
+        ),
         Gauge("nx_backup_age_seconds", "The age of the newest backup.", while_open(_backup)),
         Gauge(
             "nx_backup_problems", "What is wrong with the backups.", while_open(_backup_problems)
@@ -77,6 +83,10 @@ def _jobs() -> Figures:
         ).all()
     for state, count in rows:
         yield {"state": state}, count
+
+
+def _slow_queries() -> Figures:
+    yield {}, sum(it.times for it in db.current().slow.list())
 
 
 def _backup() -> Figures:

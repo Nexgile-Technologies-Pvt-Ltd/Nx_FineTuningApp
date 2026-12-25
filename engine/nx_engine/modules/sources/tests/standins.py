@@ -12,13 +12,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from nx_engine.contracts.security import Directory
 from nx_engine.contracts.sources import Box, PageMethod, PassageKind
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeSecurity
-from nx_engine.modules.sources.directory import Directory
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.filetypes import PDF, decode_text
 from nx_engine.modules.sources.models import SourceRow
@@ -207,7 +207,7 @@ class LineParser:
     def __init__(self) -> None:
         self.calls = 0
 
-    def name(self, media_type: str) -> str:
+    def name(self, media_type: str, settings: ReadSettings) -> str:
         return "line parser 1"
 
     def parse(

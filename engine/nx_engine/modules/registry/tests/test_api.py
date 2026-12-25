@@ -21,6 +21,7 @@ from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation, GateStatus
 from nx_engine.contracts.registry import (
     Direction,
+    Exports,
     FileChangedError,
     GateKind,
     LoadPurpose,
@@ -387,6 +388,8 @@ def test_an_export_leaves_and_comes_back_through_the_api(
     assert export["file_name"] in answer.headers["content-disposition"]
     with zipfile.ZipFile(BytesIO(answer.content)) as archive:
         assert set(archive.namelist()) == {f["path"] for f in export["files"]} | {"export.json"}
+    for_others = modules.get(Exports)
+    assert b"".join(for_others.stream(export["id"])) == answer.content
     received = client.post(UPLOAD, files={"file": ("export.zip", answer.content)})
     assert received.status_code == 201, received.text
     body = received.json()

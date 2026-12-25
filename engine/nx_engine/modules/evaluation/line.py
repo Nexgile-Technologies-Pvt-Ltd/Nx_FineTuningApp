@@ -1,4 +1,5 @@
-"""The stage "Evaluate" of a model line, and what goes when somebody deletes the line."""
+"""The stage "Evaluate" of a model line, and what goes when somebody deletes the line or its
+project."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from nx_engine.modules.evaluation.judges import UNFINISHED as COMPARING
 from nx_engine.modules.evaluation.models import (
     Base,
     GateRow,
+    GraderPackageRow,
     JudgeCheckRow,
     LabelRow,
     LeakExceptionRow,
@@ -44,7 +46,7 @@ _BY_GATE = {
 
 
 class EvaluationOfALine:
-    """The `LineParticipant` of this module."""
+    """The `LineParticipant` of this module, and its `ProjectParticipant` too."""
 
     module = "evaluation"
     stages = (Stage.EVALUATE,)
@@ -192,6 +194,21 @@ class EvaluationOfALine:
         with self._session() as db:
             for table in of_the_line:
                 db.execute(delete(table).where(table.__table__.c.line_id == line_id))
+
+    # --- The project ---
+
+    def project_blockers(self, project_id: str, action: LineAction) -> Sequence[LineBlocker]:
+        return ()
+
+    def project_holdings(self, project_id: str) -> Sequence[LineHolding]:
+        query = select(func.count()).where(GraderPackageRow.project_id == project_id)
+        with self._read() as db:
+            count = db.scalar(query) or 0
+        return [LineHolding(kind="own graders", count=count)] if count else []
+
+    def delete_project(self, project_id: str) -> None:
+        with self._session() as db:
+            db.execute(delete(GraderPackageRow).where(GraderPackageRow.project_id == project_id))
 
 
 def _label(row: RunRow) -> str:

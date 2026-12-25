@@ -2,12 +2,15 @@
 
 It is started like the Python of the pack. It answers with made-up text that says which
 adapter was on. What goes wrong is in the files that it loads: "breaks the server",
-"does not fit"."""
+"does not fit", or in the messages: "fall over". A model that says "loads slowly" needs a
+second to load. "write 0.1 0.5" asks for a first word after 0.1 seconds, and the end after
+0.5 more."""
 
 import argparse
 import json
 import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -42,6 +45,10 @@ def main() -> int:
         print("ValueError: base_model.model.x is unsupported LoRA weight")
         return 1
 
+    if any("loads slowly" in text for text in says.values()):
+        time.sleep(1)
+    gpu = os.environ.get("CUDA_VISIBLE_DEVICES")
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -61,10 +68,37 @@ def main() -> int:
             elif self.path == "/tokenize":
                 self.answer(200, {"tokens": body["prompt"].split()})
             elif self.path == "/v1/chat/completions" and body["model"] in says:
+                text = body["messages"][-1]["content"]
+                if text == "fall over":
+                    os._exit(3)
+                first, more = (
+                    (float(t) for t in (*text.split(), 0, 0)[1:3])
+                    if (text.startswith("write"))
+                    else (0.0, 0.0)
+                )
                 message = {"content": says[body["model"]]}
-                self.answer(200, {"pid": os.getpid(), "choices": [{"message": message}]})
+                if body.get("stream"):
+                    self.stream(message, first, more)
+                    return
+                time.sleep(first + more)
+                said = {"pid": os.getpid(), "gpu": gpu, "choices": [{"message": message}]}
+                self.answer(200, said)
             else:
                 self.answer(404, {"error": {"message": "not here"}})
+
+        def stream(self, delta: object, first: float, more: float) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for wait, piece in (
+                (first, {"gpu": gpu, "choices": [{"delta": delta}]}),
+                (more, "[DONE]"),
+            ):
+                time.sleep(wait)
+                line = f"data: {json.dumps(piece)}\n\n".encode()
+                self.wfile.write(f"{len(line):x}\r\n".encode() + line + b"\r\n")
+            self.wfile.write(b"0\r\n\r\n")
 
         def load(self, name: str, path: str) -> None:
             try:
@@ -91,7 +125,11 @@ def main() -> int:
             self.end_headers()
             self.wfile.write(data)
 
-    with ThreadingHTTPServer((options.host, options.port), Handler) as server:
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 256
+        daemon_threads = True
+
+    with Server((options.host, options.port), Handler) as server:
         server.serve_forever()
     return 0
 

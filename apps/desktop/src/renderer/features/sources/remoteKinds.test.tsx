@@ -209,9 +209,9 @@ describe('Confluence', () => {
 });
 
 describe('a file share', () => {
-  it('is not offered before the network guard knows it', async () => {
-    await connect('In Confluence', share);
-    expect(screen.queryByLabelText(/^In a file share/)).toBeNull();
+  it('is one of the places that a person can choose', async () => {
+    await connect('In a file share that is not connected on this computer', share);
+    expect(screen.getByLabelText('Address of the share')).toBeTruthy();
   });
 
   it('is connected with a user and a password, and shows where it is', async () => {

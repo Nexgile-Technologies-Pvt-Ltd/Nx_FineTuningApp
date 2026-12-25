@@ -96,6 +96,9 @@ def lines_of(method: Method, row: DatasetRow) -> Iterator[dict[str, Any]]:
             yield head | {"prompt": messages, "answer": rejected, "good": False} | tools
         case Method.KTO if _ends_with_an_answer(row):
             yield head | {"prompt": messages[:-1], "answer": messages[-1:], "good": True} | tools
+        case Method.GRPO if _ends_with_an_answer(row):
+            # The model writes its own answers. The one of the row is what the graders compare.
+            yield head | {"prompt": messages[:-1], "reference": messages[-1]["content"]} | tools
         case _:
             return
 
@@ -160,6 +163,7 @@ _LINES: dict[Method, dict[Form, int]] = {
     Method.DPO: {Form.PAIR: 1},
     Method.ORPO: {Form.PAIR: 1},
     Method.KTO: {Form.CONVERSATION: 1, Form.PAIR: 2},
+    Method.GRPO: {Form.CONVERSATION: 1},
 }
 
 _known: dict[str, Contents] = {}

@@ -23,8 +23,8 @@ const CRASH_WINDOW = 60_000;
 export interface MainWindowOptions {
   preload: string;
   stateFile: string;
-  /** Added to every title, for a build that must not be taken for a release. */
-  titleSuffix: string;
+  /** Added to every title: the team server on which the user works, and a build that is no release. */
+  titleSuffix(): string;
   engineReady(): boolean;
   onCreated(window: BrowserWindow): void;
   onClosed(): void;
@@ -58,7 +58,7 @@ export class MainWindow {
       ...placeWindow(saved?.bounds ?? null, workAreas()),
       minWidth: MIN_SIZE.width,
       minHeight: MIN_SIZE.height,
-      title: APP_NAME + this.options.titleSuffix,
+      title: APP_NAME + this.options.titleSuffix(),
       show: false,
       backgroundColor: backgroundColor(),
       webPreferences: { ...PAGE_RIGHTS, preload: this.options.preload },
@@ -66,7 +66,7 @@ export class MainWindow {
     this.window = window;
     window.on('page-title-updated', (event, title) => {
       event.preventDefault();
-      window.setTitle(title + this.options.titleSuffix);
+      window.setTitle(title + this.options.titleSuffix());
     });
     if (saved?.maximized) window.maximize();
     this.options.onCreated(window);
@@ -90,6 +90,22 @@ export class MainWindow {
     const target = this.options.engineReady() ? safeRoute(route) : startPageFor(route);
     // A page that is replaced while it loads rejects this promise, which is not an error.
     this.window?.webContents.loadURL(APP_ORIGIN + target).catch(() => {});
+  }
+
+  /** Opens a screen with everything loaded again, also when only the part behind the “#” is new. */
+  startAgain(route: string): void {
+    const contents = this.window?.webContents;
+    if (!contents) return;
+    const [now, wanted] = [contents.getURL(), APP_ORIGIN + safeRoute(route)];
+    if (now === wanted) {
+      contents.reload();
+      return;
+    }
+    // Chromium only moves within the page then, and the old data would stay. Without a "#" it loads by itself.
+    if (wanted.includes('#') && withoutHash(now) === withoutHash(wanted)) {
+      contents.once('did-navigate-in-page', () => contents.reload());
+    }
+    this.open(route);
   }
 
   /** The screen that is open now, without the pages of the shell itself. */
@@ -187,6 +203,8 @@ export class MainWindow {
     if (!sameBounds(now, wanted)) window.setBounds(wanted);
   }
 }
+
+const withoutHash = (address: string): string => address.split('#')[0] ?? '';
 
 function sameBounds(a: Rectangle, b: Rectangle): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;

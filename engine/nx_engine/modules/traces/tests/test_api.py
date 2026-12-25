@@ -1,0 +1,407 @@
+"""The routes, through HTTP, on a real workspace with real jobs."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from fastapi.testclient import TestClient
+
+from nx_engine.contracts.security import AuditFilter, Security
+from nx_engine.contracts.traces import AnswerState, CaseSide, Delivery, LeftOut, Traces
+from nx_engine.core import registry
+from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
+from nx_engine.fakes.router import CLAIMS_AGENT_ID, FakeRouter
+from nx_engine.modules.traces import feedback, wiring
+from nx_engine.modules.traces.api import TraceLeftOut
+from nx_engine.modules.traces.api_shared import TraceSide, TraceState
+from nx_engine.modules.traces.service import TracesService
+from nx_engine.modules.traces.tests.contract_checks import request
+from nx_engine.modules.traces.tests.standins import SimpleCleaner
+
+BASE = "/api/v1/traces"
+FILES = Path(__file__).parents[5] / "fixtures" / "traces"
+PROJECT = {"project_id": CLAIMS_PROJECT_ID}
+ON = {"is_on": True, "needs_yes": True, "keep_days": 30, "local_only": True}
+
+
+@pytest.fixture(autouse=True)
+def around(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The clean-up knows a few made-up values, and one made-up agent is there."""
+    router = FakeRouter()
+    monkeypatch.setattr(wiring, "CurationCleaner", SimpleCleaner)
+    monkeypatch.setattr(wiring, "_router", lambda: router)
+    yield
+
+
+def capture(client: TestClient, **changes: Any) -> Any:
+    return client.put(f"{BASE}/agents/{CLAIMS_AGENT_ID}/capture", json=ON | changes)
+
+
+def send(question: str, **changes: Any) -> None:
+    now = datetime.now(UTC) - timedelta(minutes=1)
+    values: dict[str, Any] = {
+        "agent_id": CLAIMS_AGENT_ID,
+        "project_id": CLAIMS_PROJECT_ID,
+        "at": now,
+    } | changes
+    traces = registry.get(Traces)  # type: ignore[type-abstract]
+    traces.take(Delivery(requests=[request(question, question, **values)]))
+
+
+def test_switch_on_store_read_and_delete(client: TestClient) -> None:
+    overview = client.get(f"{BASE}/agents", params={"project_id": CLAIMS_PROJECT_ID}).json()
+    [agent] = overview["agents"]
+    assert (overview["problem"], agent["settings"]["is_on"], agent["changed_by"]) == (
+        None,
+        False,
+        None,
+    )
+    assert "off for every agent" in _numbers(client)["why_none"]
+
+    answer = capture(client)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["settings"]["is_on"]
+    assert _numbers(client)["why_none"] is None
+
+    send("One? Write to ada@example.com", conversation_digest="c")
+    send("Two?", conversation_digest="c")
+    send("Three?", consent=None)
+    assert _numbers(client) == {
+        "stored": 2,
+        "left_out": {"no_consent": 1},
+        "why_none": None,
+    }
+    page = client.get(f"{BASE}/items", params={"limit": 1, "origin": "gateway"}).json()
+    assert [it["question"] for it in page["items"]] == ["Two?"]
+    page = client.get(f"{BASE}/items", params={"cursor": page["next_cursor"]}).json()
+    [first] = page["items"]
+    assert (first["question"], page["next_cursor"]) == ("One? Write to [EMAIL]", None)
+
+    trace = client.get(f"{BASE}/items/{first['id']}").json()
+    assert trace["messages"][0]["parts"][0]["text"] == "One? Write to [EMAIL]"
+    assert trace["redactions"] == {"email": 1}
+    assert [it["question"] for it in trace["conversation"]] == ["One? Write to [EMAIL]", "Two?"]
+    read = AuditFilter(object_id=first["id"])
+    log = registry.get(Security).audit.search(read)  # type: ignore[type-abstract]
+    assert [entry.action for entry in log.entries] == ["data.read"]
+
+    assert client.delete(f"{BASE}/items/{first['id']}").status_code == 204
+    gone = client.get(f"{BASE}/items/{first['id']}")
+    assert (gone.status_code, gone.json()["code"]) == (404, "traces.not_found")
+
+
+def test_problems_say_what_to_do(client: TestClient) -> None:
+    answer = capture(client, needs_yes=False)
+    assert answer.status_code == 422
+    assert "Write down why everybody" in answer.json()["detail"]
+    assert answer.json()["next_step"]
+    assert client.get(f"{BASE}/items", params={"cursor": "x"}).status_code == 422
+    missing = client.put(f"{BASE}/agents/{CLAIMS_PROJECT_ID}/capture", json=ON)
+    assert missing.json()["code"] == "traces.agent_not_found"
+
+
+@pytest.mark.parametrize("as_form", [False, True], ids=["browser", "desktop"])
+def test_import_a_file(client: TestClient, as_form: bool) -> None:
+    data = _recent((FILES / "langfuse-observations.jsonl").read_text(encoding="utf-8"))
+    address = f"{BASE}/agents/{CLAIMS_AGENT_ID}/files"
+    if as_form:
+        sent = client.post(address, files={"file": ("expört.jsonl", data)})
+    else:
+        sent = client.post(address, params={"name": "expört.jsonl"}, content=data)
+    assert sent.status_code == 201, sent.text
+    file = sent.json()
+    assert (file["file_name"], file["calls"], file["origin"]) == ("expört.jsonl", 6, "langfuse")
+    assert file["proposed"]["paths"]["consent"] == "/metadata/consent"
+    assert client.get(f"{BASE}/imports").json() == [], "not before it starts"
+
+    where = f"{BASE}/imports/{file['id']}"
+    trial = client.post(f"{where}/trial", json=file["proposed"]).json()
+    assert (trial["total"], trial["left_out"]) == (6, {"no_consent": 1})
+    assert "[PERSON]" in trial["examples"][0]["messages"][1]["parts"][0]["text"]
+
+    assert client.post(f"{where}/start", json=file["proposed"]).status_code == 202
+    done = _until_done(client, where)
+    assert (done["state"], done["stored"], done["left_out"]) == ("done", 5, {"no_consent": 1})
+    again = client.post(f"{where}/start", json=file["proposed"])
+    assert (again.status_code, again.json()["code"]) == (409, "traces.import_started")
+    assert [it["id"] for it in client.get(f"{BASE}/imports").json()] == [file["id"]]
+    assert len(client.get(f"{BASE}/items", params={"origin": "langfuse"}).json()["items"]) == 5
+
+
+def test_a_file_that_the_user_puts_back(client: TestClient) -> None:
+    data = (FILES / "braintrust-logs.jsonl").read_bytes()
+    file = client.post(f"{BASE}/agents/{CLAIMS_AGENT_ID}/files", content=data).json()
+    assert client.delete(f"{BASE}/imports/{file['id']}").status_code == 204
+    assert client.get(f"{BASE}/imports/{file['id']}").status_code == 404
+
+
+def test_an_unknown_version_over_http(client: TestClient) -> None:
+    data = (FILES / "opentelemetry-unknown-version.jsonl").read_bytes()
+    answer = client.post(f"{BASE}/agents/{CLAIMS_AGENT_ID}/files", content=data)
+    assert answer.status_code == 422
+    assert "version 1.99.0" in answer.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        ("multipart/form-data", b""),
+        ("multipart/form-data; boundary=x", b"nothing"),
+        ("multipart/form-data; boundary=x", b"--x\r\nno head"),
+        ("multipart/form-data; boundary=x", b"--x\r\nA: b\r\n\r\nvalue\r\n--x--\r\n"),
+    ],
+)
+def test_a_form_without_a_file(client: TestClient, content_type: str, body: bytes) -> None:
+    answer = client.post(
+        f"{BASE}/agents/{CLAIMS_AGENT_ID}/files",
+        content=body,
+        headers={"Content-Type": content_type},
+    )
+    assert (answer.status_code, answer.json()["detail"]) == (422, "The file arrived incomplete.")
+
+
+def test_filter_look_and_use_each_case_once(client: TestClient) -> None:
+    assert capture(client).status_code == 200
+    roof = "The roof leaks since the storm of last week. What do I have to send you for the claim?"
+    send(roof, conversation_digest="a", model="small", task="claim")
+    send(f"{roof} Thank you!", conversation_digest="b", model="small")
+    send(
+        "Can I add my new car to the contract of my wife?",
+        conversation_digest="c",
+        model="large",
+    )
+    compare()
+
+    choices = client.get(f"{BASE}/choices", params=PROJECT).json()
+    assert (sorted(choices["models"]), choices["tasks"]) == (["large", "small"], ["claim"])
+    seen = client.get(f"{BASE}/items", params={"model": "small", "side": "free"}).json()["items"]
+    assert [it["side"] for it in seen] == ["free", "free"]
+
+    [first] = client.get(f"{BASE}/items", params={"task": "claim"}).json()["items"]
+    body = PROJECT | {"side": "training", "case_ids": [first["case_id"]]}
+    done = client.post(f"{BASE}/cases/side", json=body)
+    assert done.json() == {"assigned": 1, "copies": 1, "already": 0, "taken": 0}, done.text
+    seen = client.get(f"{BASE}/items", params={"side": "training"}).json()["items"]
+    assert {it["id"] for it in seen} > {first["id"]}
+    other = client.post(f"{BASE}/cases/side", json=body | {"side": "testing"}).json()
+    assert other == {"assigned": 0, "copies": 0, "already": 0, "taken": 1}
+
+    overview = client.get(f"{BASE}/cases", params=PROJECT).json()
+    assert overview["here"] == {"free": 1, "training": 2, "testing": 0, "kept_out": 0}
+    assert (overview["not_compared"], sum(overview["used"].values())) == (0, 0)
+    [agent] = overview["agents"]
+    assert (agent["agent_id"], agent["counts"]) == (CLAIMS_AGENT_ID, overview["here"])
+    assert agent["agent_name"] != CLAIMS_AGENT_ID
+
+    where = f"{BASE}/cases/{first['case_id']}"
+    case = client.get(where).json()
+    assert (case["side"], case["copies"], case["can_change"]) == ("training", 1, True)
+    no_reason = client.put(f"{where}/side", json=PROJECT | {"side": "testing", "reason": ""})
+    assert no_reason.status_code == 422
+    move = PROJECT | {"side": "testing", "reason": "Chosen by mistake"}
+    assert client.put(f"{where}/side", json=move).json()["side"] == "testing"
+
+    registry.get(Traces).use_for(  # type: ignore[type-abstract]
+        [first["id"]], CaseSide.TESTING, used_by="test set 4"
+    )
+    case = client.get(where).json()
+    assert (case["used_by"], case["can_change"]) == ("test set 4", False)
+    late = client.put(f"{where}/side", json=move | {"side": "training"})
+    assert (late.status_code, late.json()["code"]) == (409, "traces.case_used")
+    assert client.get(f"{BASE}/cases/{CLAIMS_PROJECT_ID}").status_code == 404
+
+
+def test_saved_views(client: TestClient) -> None:
+    where = {"agent_id": CLAIMS_AGENT_ID, "states": ["failed", "cut_off"], "sides": ["free"]}
+    new = PROJECT | {"name": "What went wrong", "filter": where, "last_days": 7}
+    view = client.put(f"{BASE}/views", json=new).json()
+    assert (view["name"], view["last_days"], view["filter"]["sides"]) == (
+        "What went wrong",
+        7,
+        ["free"],
+    )
+    assert sorted(view["filter"]["states"]) == ["cut_off", "failed"]
+    since = datetime.fromisoformat(view["filter"]["since"])
+    assert timedelta(days=6.9) < datetime.now(UTC) - since < timedelta(days=7.1)
+
+    again = client.put(f"{BASE}/views", json=new | {"last_days": None}).json()
+    assert (again["id"], again["filter"]["since"]) == (view["id"], None)
+    assert [it["id"] for it in client.get(f"{BASE}/views", params=PROJECT).json()] == [view["id"]]
+    assert client.put(f"{BASE}/views", json=new | {"name": " "}).status_code == 409
+    assert client.delete(f"{BASE}/views/{view['id']}").status_code == 204
+    gone = client.delete(f"{BASE}/views/{view['id']}")
+    assert (gone.status_code, gone.json()["code"]) == (404, "traces.view_not_found")
+
+
+def test_make_a_sample_and_use_it(client: TestClient) -> None:
+    empty = client.post(f"{BASE}/samples", json=PROJECT | {"filter": {}, "size": 3})
+    assert (empty.status_code, empty.json()["code"]) == (422, "traces.nothing_to_sample")
+    assert empty.json()["next_step"]
+
+    assert capture(client).status_code == 200
+    asks = ("a broken window", "a lost suitcase", "an invoice in French", "my dog", "a new flat")
+    for number, ask in enumerate(asks):
+        model = "small" if number else "large"
+        send(f"Please tell me about {ask}.", conversation_digest=ask, model=model)
+    compare()
+    wish = PROJECT | {"filter": {"origins": ["gateway"]}, "size": 4, "balance_by": "model"}
+    made = client.post(f"{BASE}/samples", json=wish | {"seed": 7})
+    assert made.status_code == 200, made.text
+    sample = made.json()
+    assert (sample["count"], sample["available"], sample["seed"]) == (4, 5, 7)
+    assert {it["value"]: it["taken"] for it in sample["parts"]} == {"small": 3, "large": 1}
+    assert "large" in sample["explanation"]
+    assert client.get(f"{BASE}/samples/{sample['id']}").json() == sample
+    assert client.get(f"{BASE}/samples", params=PROJECT).json() == [sample]
+
+    where = f"{BASE}/samples/{sample['id']}/cases"
+    page = client.get(where, params={"limit": 3}).json()
+    rest = client.get(where, params={"limit": 3, "cursor": page["next_cursor"]}).json()
+    cases = page["items"] + rest["items"]
+    assert (len(page["items"]), len(rest["items"]), rest["next_cursor"]) == (3, 1, None)
+    again = client.post(f"{BASE}/samples", json=wish | {"seed": 7}).json()
+    same = client.get(f"{BASE}/samples/{again['id']}/cases").json()["items"]
+    assert [it["case_id"] for it in same] == [it["case_id"] for it in cases]
+
+    use = PROJECT | {"side": "testing", "sample_id": sample["id"]}
+    assert client.post(f"{BASE}/cases/side", json=use).json()["assigned"] == 4
+    assert client.delete(f"{BASE}/items/{cases[0]['trace']['id']}").status_code == 204
+    left = client.get(where).json()["items"]
+    assert [it["trace"] is None for it in left] == [True, False, False, False]
+    assert client.get(f"{BASE}/samples/{CLAIMS_PROJECT_ID}").status_code == 404
+
+
+def test_the_api_has_every_value_of_the_contract() -> None:
+    assert {it.value for it in TraceSide} == {it.value for it in CaseSide}
+    assert {it.value for it in TraceState} == {it.value for it in AnswerState}
+    assert {it.value for it in TraceLeftOut} == {it.value for it in LeftOut}
+
+
+def compare() -> None:
+    """The regular work does it too, some time later."""
+    cast(TracesService, registry.get(Traces)).cases.compare_new()  # type: ignore[type-abstract]
+
+
+def test_feedback_from_a_script_and_its_review(client: TestClient) -> None:
+    capture(client)
+    send("One?", version_id="version-7", policy_version_id="policy-3")
+    send("Two?")
+    first, second = _items(client)[::-1]
+    given = {"request_id": "One?", "score": 0, "corrected_answer": "No.", "given_by": "user-1"}
+    taken = client.post(f"{BASE}/feedback", json=given)
+    assert taken.status_code == 200, taken.text
+    assert taken.json() | {"id": "", "corrected_answer_id": ""} == {
+        "id": "",
+        "corrected_answer_id": "",
+        "trace_id": first["id"],
+        "project_id": CLAIMS_PROJECT_ID,
+        "agent_id": CLAIMS_AGENT_ID,
+        "model": client.get(f"{BASE}/items/{first['id']}").json()["model"],
+        "version_id": "version-7",
+        "policy_version_id": "policy-3",
+        "counts": True,
+    }
+    opposite = {"trace_id": first["id"], "score": 1, "given_by": "user-2"}
+    assert client.post(f"{BASE}/feedback", json=opposite).status_code == 200
+
+    unknown = client.post(f"{BASE}/feedback", json=given | {"request_id": "never-seen"})
+    assert (unknown.status_code, unknown.json()["code"]) == (404, "traces.no_trace_for_feedback")
+    wrong = client.post(f"{BASE}/feedback", json=given | {"score": 2})
+    assert wrong.status_code == 422
+
+    opinions = f"{BASE}/items/{first['id']}/opinions"
+    said = client.get(opinions).json()
+    assert (said["opinion"], said["decided_by"]) == ("mixed", None)
+    assert {(it["given_by"], it["score"]) for it in said["feedback"]} == {
+        ("user-1", 0),
+        ("user-2", 1),
+    }
+    assert client.get(f"{BASE}/review", params=PROJECT).json() == {"traces": 1, "senders": []}
+    [waits] = client.get(f"{BASE}/review/items", params=PROJECT).json()["items"]
+    assert (waits["trace"]["id"], waits["waiting"], waits["is_mixed"]) == (first["id"], 1, True)
+
+    [better] = said["better_answers"]
+    decision = client.put(
+        f"{BASE}/better-answers/{better['id']}/state", json={"state": "accepted"}
+    ).json()
+    assert (decision["state"], decision["decided_by"]) == ("accepted", "Local user")
+    assert client.get(opinions).json()["opinion"] == "bad"
+    assert client.get(f"{BASE}/review", params=PROJECT).json()["traces"] == 0
+    trace = client.get(f"{BASE}/items/{first['id']}").json()
+    assert trace["answer"] == first["answer"], "the first answer stays"
+    bad = client.get(f"{BASE}/items", params=PROJECT | {"opinion": "bad"}).json()["items"]
+    assert [it["id"] for it in bad] == [first["id"]]
+
+    own = client.post(
+        f"{BASE}/items/{second['id']}/better-answers", json={"text": "Yes.", "accept": True}
+    ).json()
+    assert (own["state"], own["writer"], own["written_by"]) == ("accepted", "person", "Local user")
+    settled = client.put(f"{BASE}/items/{second['id']}/opinion", json={"is_good": True}).json()
+    assert (settled["opinion"], settled["decided_by"]) == ("good", "Local user")
+
+
+def test_too_much_feedback_says_how_long_to_wait(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(feedback, "A_MINUTE", 1)
+    capture(client)
+    send("One?")
+    given = {"request_id": "One?", "score": 0, "given_by": "user-1"}
+    assert client.post(f"{BASE}/feedback", json=given).status_code == 200
+    refused = client.post(f"{BASE}/feedback", json=given)
+    assert (refused.status_code, refused.json()["code"]) == (429, "traces.too_much_feedback")
+    assert 1 <= int(refused.headers["Retry-After"]) <= 60
+    other = client.post(f"{BASE}/feedback", json=given, headers={"x-nx-key-id": "another"})
+    assert other.status_code == 200
+
+
+def test_an_unusual_sender_is_decided_about(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(feedback, "SAME_FROM", 2)
+    capture(client)
+    send("One?")
+    send("Two?")
+    counted = [
+        client.post(
+            f"{BASE}/feedback", json={"request_id": name, "score": 0, "given_by": "user-1"}
+        ).json()["counts"]
+        for name in ("One?", "Two?")
+    ]
+    assert counted == [True, False]
+    [sender] = client.get(f"{BASE}/review", params=PROJECT).json()["senders"]
+    assert (sender["name"], sender["unusual"], sender["scores"], sender["counts"]) == (
+        "user-1",
+        "all_the_same",
+        2,
+        None,
+    )
+    done = client.put(f"{BASE}/feedback/senders/{sender['id']}", json=PROJECT | {"counts": True})
+    assert done.json()["senders"][0]["counts"] is True
+
+
+def _items(client: TestClient) -> Any:
+    return client.get(f"{BASE}/items", params=PROJECT).json()["items"]
+
+
+def _numbers(client: TestClient) -> Any:
+    return client.get(f"{BASE}/counts", params=PROJECT).json()
+
+
+def _recent(text: str) -> bytes:
+    """The samples have fixed days, and traces are kept for a limited time."""
+    return text.replace("2026-11-02", datetime.now(UTC).date().isoformat()).encode()
+
+
+def _until_done(client: TestClient, where: str) -> Any:
+    for _ in range(300):
+        found = client.get(where).json()
+        if found["state"] != "running":
+            return found
+        time.sleep(0.05)
+    raise AssertionError(found)

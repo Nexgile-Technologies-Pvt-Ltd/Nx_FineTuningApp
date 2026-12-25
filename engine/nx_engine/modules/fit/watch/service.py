@@ -62,6 +62,7 @@ class FitCheck(ContractModel):
     checked_at: UtcDatetime
     by_hand: bool
     changes: list[FitWatchedValue]
+    because: str | None = Field(description="What another part of the app had found, if it asked.")
     volume_note: str
     problem: str | None
     answer_before: Verdict
@@ -308,7 +309,21 @@ class WatchService:
                 )
             return self._check(line_id, found, by_hand=True)
 
-    def _check(self, line_id: str, found: Compared, *, by_hand: bool) -> FitCheck:
+    def check_again(self, line_id: str, because: str) -> FitCheck | None:
+        """Another part of the app has found something. None when there is no answer to check."""
+        try:
+            self._projects.require_writable(line_id)
+        except ProjectsError:  # archived or deleted
+            return None
+        with self._one_at_a_time:
+            found = self.compare(line_id)
+            if found is None:
+                return None
+            return self._check(line_id, found, by_hand=False, because=because.strip()[:500])
+
+    def _check(
+        self, line_id: str, found: Compared, *, by_hand: bool, because: str | None = None
+    ) -> FitCheck:
         line = self._projects.get_line(line_id)
         actor = None if by_hand else THE_APP
         before = found.answer.verdict
@@ -334,6 +349,7 @@ class WatchService:
                 checked_at=now,
                 by_hand=by_hand,
                 changes=[one.model_dump(mode="json") for one in found.changes],
+                because=because or None,
                 volume_note=found.volume_note,
                 problem=problem,
                 answer_before=before.verdict.value,
@@ -355,6 +371,7 @@ class WatchService:
                     "line_id": line_id,
                     "by_hand": by_hand,
                     "changes": ", ".join(one.about.value for one in found.changes) or None,
+                    "because": because or None,
                     "verdict_before": before.verdict.value,
                     "verdict": answer.value,
                     "advice": advice.outcome.value if advice else None,
@@ -463,7 +480,8 @@ class WatchService:
     def _alert(
         self, first: FitCheck, newest: FitCheck, headline: str, advice: FitAdvice | None = None
     ) -> FitAlert:
-        told = [newest.problem] if newest.problem else [one.text for one in newest.changes]
+        told = [newest.because] if newest.because else []
+        told += [newest.problem] if newest.problem else [one.text for one in newest.changes]
         if newest.answer is not first.answer_before:
             told.append(
                 f"The answer was “{NAMES[first.answer_before]}”, and it is "
@@ -552,6 +570,7 @@ def _read(row: CheckRow) -> FitCheck:
         checked_at=row.checked_at,
         by_hand=row.by_hand,
         changes=[FitWatchedValue.model_validate(one) for one in row.changes],
+        because=row.because,
         volume_note=row.volume_note,
         problem=row.problem,
         answer_before=Verdict(row.answer_before),

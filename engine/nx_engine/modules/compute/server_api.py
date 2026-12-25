@@ -114,6 +114,7 @@ class GpuServer(ContractModel):
     install_problem: str | None
     install_next_step: str | None
     software_offered: str | None = Field(description="The version that the app would install.")
+    software_hosts: list[str] = Field(description="Where this computer would load it from.")
     download_bytes: int | None = Field(description="What this computer still has to load for it.")
     runs: list[str] = Field(description="The names of the runs that need this server.")
 
@@ -210,6 +211,7 @@ def _shown(server: Server) -> GpuServer:
         install_problem=server.install_problem,
         install_next_step=server.install_next_step,
         software_offered=server.software_offered,
+        software_hosts=list(server.software_hosts),
         download_bytes=server.download_bytes,
         runs=list(server.runs),
     )

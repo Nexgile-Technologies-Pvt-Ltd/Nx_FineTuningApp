@@ -1,4 +1,5 @@
-"""Runs on the GPU server, at the other end of the SSH connection.
+"""Runs on the GPU server, at the other end of the SSH connection. In a pod of the cluster,
+`cluster/agent.py` runs it in the same way.
 
 The app sends this file at each connection and installs nothing: Python reads it from its
 standard input. It answers one request after the other until the connection ends. A worker
@@ -35,6 +36,8 @@ Answer = Tuple[Dict[str, Any], bytes]
 
 READY = "nx-helper-ready"
 SESSION, EXIT = "session.json", "exit.json"
+LEAVING = "leaving"
+"""Only in a pod: a file that is there when Kubernetes wants the pod to end."""
 
 
 class Refused(Exception):
@@ -80,7 +83,7 @@ class Helper:
         return {
             "root": self.root,
             "boot": boot(),
-            "user": pwd.getpwuid(os.getuid()).pw_name,
+            "user": user(),
             "system": system.sysname,
             "architecture": system.machine,
             "python": "%d.%d" % sys.version_info[:2],
@@ -280,6 +283,8 @@ class Helper:
         that was lost during the start does no harm."""
         place = self.place(folder)
         session = read(os.path.join(place, SESSION))
+        if os.path.exists(os.path.join(self.root, LEAVING)):
+            raise Refused("leaving")
         if session.get("key") != key:
             if os.path.exists(os.path.join(place, EXIT)):
                 os.remove(os.path.join(place, EXIT))
@@ -327,6 +332,7 @@ class Helper:
             "exit_code": ending.get("code") if ended else None,
             "problem": ending.get("problem"),
             "restarted": bool(same and session.get("boot") != boot()),
+            "leaving": os.path.exists(os.path.join(self.root, LEAVING)),
             "memory": memory(number) if running and number else None,
             "news": news,
         }
@@ -352,6 +358,10 @@ class Helper:
                 except OSError:
                     pass
             time.sleep(0.1)
+
+    def do_quit(self) -> None:
+        """Only in a pod: end its first program, and with it the pod."""
+        sys.exit(3)
 
 
 def watch(place: str, key: str, command: List[str], environment: Dict[str, str], log: str) -> None:
@@ -396,9 +406,18 @@ def detach(work: Callable[[], None]) -> None:
             nothing = os.open(os.devnull, os.O_RDWR)
             for number in (0, 1, 2):
                 os.dup2(nothing, number)
+            os.closerange(3, 1024)  # Otherwise the connection stays open as long as the worker.
             work()
     finally:
         os._exit(0)
+
+
+def user() -> str:
+    """A container can run as a user without a name."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return str(os.getuid())
 
 
 def processes() -> List[Tuple[int, int, int]]:
@@ -466,8 +485,8 @@ def blocks(file: Any) -> Any:
     return iter(lambda: file.read(1 << 20), b"")
 
 
-def main() -> None:
-    requests, answers = sys.stdin.buffer, sys.stdout.buffer
+def serve(requests: Any, answers: Any) -> None:
+    """Answer until the other side closes the connection."""
     helper = Helper()
     # A greeting of the server can stand before this line.
     answers.write(("\n%s\n" % READY).encode())
@@ -492,4 +511,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    serve(sys.stdin.buffer, sys.stdout.buffer)

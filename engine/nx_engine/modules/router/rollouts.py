@@ -1,8 +1,9 @@
 """Moving a task from one model to another in steps (RTR-6).
 
-A step needs a person. The app itself does three things only: it starts the model server of
-a new version, it puts a step on hold when the new model fails, and after the last step it
-makes the new model the usual one. The gateway splits the requests, see ``nx_gateway.decide``.
+A step needs a person, unless that person has let the app take the next one (RTR-13). By
+itself the app starts the model server of a new version, holds a step or takes it back when a
+limit is passed, and after the last step it makes the new model the usual one. The gateway
+splits the requests, see ``nx_gateway.decide``.
 """
 
 from __future__ import annotations
@@ -11,9 +12,13 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
+from nx_gateway.decide import price_at
 from nx_gateway.settings import Refusal
 
+from nx_engine.contracts.cost import BudgetScope
+from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.registry import RegistryError, VersionNotFoundError, VersionStatus
 from nx_engine.contracts.router import (
     RolloutConflictError,
@@ -23,20 +28,28 @@ from nx_engine.contracts.router import (
     RouterNotFoundError,
     TargetNotAllowedError,
 )
-from nx_engine.contracts.security import LOCAL_USER, THE_APP
+from nx_engine.contracts.security import THE_APP
 from nx_engine.contracts.serving import (
-    EndpointState,
-    ModelRef,
-    Purpose,
     ServingError,
     SwitchState,
 )
+from nx_engine.core.ids import new_id
+from nx_engine.modules.router.job_budgets import is_free, set_job_budget
+from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.parts import Parts
-from nx_engine.modules.router.rollout_store import Move, NewMove, RolloutStore
+from nx_engine.modules.router.rollout_limits import (
+    LimitAction,
+    LimitKind,
+    LimitState,
+    RolloutLimit,
+    checked,
+)
+from nx_engine.modules.router.rollout_store import ByTheApp, Move, NewMove, RolloutStore
+from nx_engine.modules.router.rollout_watch import Breach, RolloutWatch, scoring_job
 from nx_engine.modules.router.routing import Routing
+from nx_engine.modules.router.scoring import why_not_scored
 from nx_engine.modules.router.targets import (
     LINE,
-    NOT_RUNNING,
     STARTING,
     VERSION,
     Resolved,
@@ -58,6 +71,7 @@ _MOVABLE = (
     VersionStatus.LIVE,
 )
 MAX_VERSIONS = 50
+_ALERT = ByTheApp(details={})
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -86,18 +100,22 @@ class Rollouts:
         store: RolloutStore,
         targets: Targets,
         routing: Routing,
+        servers: ModelServers,
+        watch: RolloutWatch,
         *,
         changed: Callable[[], None],
-        in_flight: Callable[[str], int | None],
+        log_problem: Callable[[], str | None],
     ) -> None:
-        """``changed`` tells the gateway. ``in_flight`` counts the open requests of a model,
-        and gives None when nobody knows it."""
+        """``changed`` tells the gateway. ``log_problem`` says why its log does not arrive."""
         self._parts = parts
         self._store = store
         self._targets = targets
         self._routing = routing
         self._changed = changed
-        self._in_flight = in_flight
+        self._servers = servers
+        self._watch = watch
+        self.log_problem = log_problem
+        servers.used_by(lambda: {move.to_target_id for move in store.active()})
         # A person and the app itself never change a move at the same time.
         self._lock = threading.RLock()
 
@@ -139,7 +157,7 @@ class Rollouts:
     def _choice(self, model: str, task: str) -> ModelChoice:
         target, problem = self._targets.resolve(model).target, None
         try:
-            self._allowed(model, task)
+            self.allowed(model, task)
         except TargetNotAllowedError as error:
             problem = error.detail
         return ModelChoice(target_id=target.id, name=target.name, problem=problem)
@@ -152,8 +170,15 @@ class Rollouts:
         reason: str,
         steps: Sequence[RolloutStep],
         from_target_id: str | None = None,
+        limits: Sequence[RolloutLimit] = (),
+        goes_on_alone: bool = False,
     ) -> Move:
-        reason, plan = _checked_reason(reason), _checked_steps(steps)
+        reason, plan, limits = checked_reason(reason), _checked_steps(steps), checked(limits)
+        if goes_on_alone and not limits:
+            raise RolloutConflictError(
+                "The app takes no step by itself without a limit.",
+                next_step="Set a limit, or take each step yourself.",
+            )
         with self._lock:
             if any(move.task == task for move in self._store.active()):
                 raise RolloutConflictError(f"The task “{task}” already moves in steps.")
@@ -162,11 +187,14 @@ class Rollouts:
                     f"The active policy has no task “{task}”.",
                     next_step="Choose a task of the policy, or add this one to the policy first.",
                 )
-            to_model = self._model_of(to_target_id)
-            new = self._allowed(to_model, task)
+            to_model = self.model_of(to_target_id)
+            new = self.allowed(to_model, task)
             from_model, old = self._old_model(task, new, from_target_id)
+            move_id = new_id()
+            for limit in limits:
+                self._prepare_limit(limit, move_id, task, new)
             has_server = self._targets.endpoint_of(to_target_id) is not None
-            refusal = self._start_model(to_model, new.target.refusal)
+            refusal = self._servers.start(to_model, new.target.refusal)
             if refusal is not None and refusal.code != STARTING:
                 raise TargetNotAllowedError(
                     f"“{new.target.name}” cannot answer now. {refusal.reason}",
@@ -180,6 +208,7 @@ class Rollouts:
                 raise
             move = self._store.add(
                 NewMove(
+                    id=move_id,
                     task=task,
                     from_model=from_model,
                     from_target_id=old.target.id,
@@ -191,6 +220,8 @@ class Rollouts:
                     reason=reason,
                     is_ready=refusal is None,
                     stops_model=to_model.startswith(VERSION) and not has_server,
+                    limits=tuple(limits),
+                    goes_on_alone=goes_on_alone,
                 ),
                 reason if refusal is None else _starts(new.target.name),
             )
@@ -200,7 +231,7 @@ class Rollouts:
     def next_step(
         self, rollout_id: str, *, reason: str | None = None, percent: int | None = None
     ) -> Move:
-        reason = _checked_reason(reason) if reason is not None else None
+        reason = checked_reason(reason) if reason is not None else None
         with self._lock:
             move = self._active(rollout_id)
             if move.is_last_step:
@@ -233,6 +264,35 @@ class Rollouts:
             self._changed()
             return self._finish(move) if move.is_last_step else move
 
+    def _prepare_limit(self, limit: RolloutLimit, move_id: str, task: str, new: Resolved) -> None:
+        """A limit that nobody could ever measure would only stop the move later."""
+        if limit.kind is LimitKind.QUALITY:
+            if (problem := why_not_scored(self._parts, self._line_of_task(task))) is not None:
+                raise RolloutConflictError(
+                    f"The quality cannot be measured. {problem.detail}",
+                    next_step=problem.next_step or "Leave out the limit for the quality.",
+                )
+            if limit.budget is None or limit.budget.total_picos <= 0:
+                raise RolloutConflictError(
+                    "The scores cost money, so they need a limit above zero.",
+                    next_step="Enter what they may cost at most.",
+                )
+            name = f"Scores for the move of “{task}”"
+            why = "Set together with the move."
+            set_job_budget(self._parts, name, scoring_job(move_id), limit.budget, reason=why)
+        if limit.kind is LimitKind.COST and not is_free(new.target):
+            price = price_at(new.target, self._parts.clock())
+            if price is None:
+                raise RolloutConflictError(
+                    f"Nobody knows what “{new.target.name}” costs, so this limit cannot be kept.",
+                    next_step="Enter its price on the prices screen first.",
+                )
+            if price.currency != limit.currency:
+                raise RolloutConflictError(
+                    f"“{new.target.name}” costs {price.currency}, so the limit must be in it, too.",
+                    next_step=f"Enter the limit in {price.currency}.",
+                )
+
     def why_not_yet(self, move: Move, *, jumps: bool = False) -> RolloutConflictError | None:
         """Why the next step needs a reason. None: it needs only the person's action."""
         if move.state is RolloutState.HELD:
@@ -244,9 +304,25 @@ class Rollouts:
             return RolloutConflictError(
                 "A jump over the plan needs a reason.", next_step="Write why it is safe now."
             )
+        for one in move.limits:
+            if one.state in (LimitState.OVER, LimitState.NOT_MEASURED):
+                what = "over its limit" if one.state is LimitState.OVER else "not known"
+                return RolloutConflictError(
+                    f"{_NAMES[one.limit.kind]} {what} now.",
+                    next_step="Wait, or give a reason to go on now.",
+                )
         missing = []
-        if move.missing_requests:
-            missing.append(f"{move.missing_requests:,} more requests")
+        few = [w for w in move.limits if w.state is LimitState.TOO_FEW]
+        requests = [
+            w.limit.min_requests - w.measured for w in few if w.limit.kind is not LimitKind.QUALITY
+        ]
+        if (count := max([move.missing_requests, *requests])) > 0:
+            missing.append(f"{count:,} more requests")
+        missing += [
+            f"{w.limit.min_requests - w.measured:,} more scored answers"
+            for w in few
+            if w.limit.kind is LimitKind.QUALITY
+        ]
         earliest = move.earliest_next
         if earliest is not None and (rest := earliest - self._parts.clock()).total_seconds() > 0:
             missing.append(f"{int(rest.total_seconds() // 60) + 1:,} more minutes")
@@ -258,15 +334,15 @@ class Rollouts:
         )
 
     def hold(self, rollout_id: str, *, reason: str) -> Move:
-        reason = _checked_reason(reason)
+        reason = checked_reason(reason)
         with self._lock:
             self._active(rollout_id)
-            return self._store.hold(rollout_id, reason, LOCAL_USER)
+            return self._store.hold(rollout_id, reason, self._parts.security.identity.current())
 
     def take_back(self, rollout_id: str, *, reason: str) -> Move:
         """When this returns, the gateway sends no new request of this task to the new model.
         Answers that are under way there end there."""
-        reason = _checked_reason(reason)
+        reason = checked_reason(reason)
         with self._lock:
             move = self._active(rollout_id)
             if move.switch_id is not None and self._is_live(move):
@@ -274,19 +350,45 @@ class Rollouts:
                     f"“{move.to_name}” is the live version of its model line already.",
                     next_step="Roll the model line back on the serving screen.",
                 )
-            move = self._store.end(rollout_id, RolloutState.TAKEN_BACK, reason, LOCAL_USER)
-            self._changed()
-            try:
-                self._mark_as_canary(move.to_target_id, 0, reason)
-            except RouterError as error:
-                # The traffic is back, and that is what counts now.
-                log.warning("The registry did not take the new state: %s", error.detail)
-            return move
+            return self._give_back(move, reason)
+
+    def _give_back(self, move: Move, reason: str, act: ByTheApp | None = None) -> Move:
+        actor = THE_APP if act is not None else self._parts.security.identity.current()
+        move = self._store.end(move.id, RolloutState.TAKEN_BACK, reason, actor, act=act)
+        self._changed()
+        self._mark_smaller_share(move, 0, reason)
+        return move
+
+    def _mark_smaller_share(self, move: Move, percent: int, reason: str) -> None:
+        try:
+            self._mark_as_canary(move.to_target_id, percent, reason)
+        except RouterError as error:
+            # The traffic is back, and that is what counts now.
+            log.warning("The registry did not take the new state: %s", error.detail)
+
+    def _line_of_task(self, task: str) -> str | None:
+        tasks = self._routing.policies.active().intact().tasks
+        return next((t.line_id for t in tasks if t.name == task), None)
+
+    def line_of(self, rollout_id: str) -> str | None:
+        """The model line whose judge scores the answers of this move."""
+        try:
+            return self._line_of_task(self._store.get(rollout_id).task)
+        except RouterNotFoundError:
+            return None
+
+    def spent_on_scores(self, move: Move) -> Money | None:
+        budgets = self._parts.cost.budgets(BudgetScope.JOB, scoring_job(move.id))
+        return budgets[0][1].spent if budgets else None
+
+    def alert_seen(self, rollout_id: str) -> Move:
+        with self._lock:
+            return self._store.alert_seen(rollout_id)
 
     # What the app does by itself
 
     def look_after(self) -> None:
-        """Called every few seconds. It never takes a step."""
+        """Called every few seconds."""
         with self._lock:
             moves = self._store.active()
             if moves and self._routing.policies.active().policy is None:
@@ -298,7 +400,8 @@ class Rollouts:
                     log.exception("A move in steps could not be looked after")
             for move in self._store.with_model_to_stop():
                 try:
-                    self._stop_model(move)
+                    if self._servers.stop_unless_needed(move.to_target_id):
+                        self._store.model_stopped(move.id)
                 except Exception:
                     log.exception("The model server of a move could not be stopped")
 
@@ -307,8 +410,13 @@ class Rollouts:
             # Somebody switched the model line on the serving screen.
             self._finish(move)
             return
+        if move.limits and move.ready_at is not None and move.switch_id is None:
+            breaches = self._watch.look(move.id, move.now.number, move.to_name)
+            if breaches and self._act(move, breaches):
+                return
+            move = self._store.get(move.id)
         new = self._routing.may_get(move.to_model, move.task)
-        refusal = self._start_model(move.to_model, new.target.refusal)
+        refusal = self._servers.start(move.to_model, new.target.refusal)
         if refusal is not None and refusal.code == STARTING:
             return
         if refusal is None and not new.target.proofs:
@@ -316,45 +424,99 @@ class Rollouts:
         if refusal is not None:
             if move.state is RolloutState.RUNNING:
                 reason = f"“{move.to_name}” cannot answer, so this step is on hold."
-                self._store.hold(move.id, f"{reason} {refusal.reason}", THE_APP)
+                self._store.hold(move.id, f"{reason} {refusal.reason}", THE_APP, act=_ALERT)
             return
         if move.ready_at is None:
             move = self._store.note(move.id, move.now.reason, is_ready=True)
             self._changed()
-        if move.is_last_step and move.state is RolloutState.RUNNING:
+        if move.state is not RolloutState.RUNNING:
+            return
+        if move.is_last_step:
+            self._finish(move)
+        elif move.goes_on_alone and self.log_problem() is None and self.why_not_yet(move) is None:
+            # Nothing is missing, so every limit was measured, and is kept.
+            self._step_alone(move)
+
+    def _step_alone(self, move: Move) -> None:
+        position = move.now.position + 1
+        percent = move.plan[position].percent
+        kept = _all_of([_NAMES_IN_TEXT[one.limit.kind] for one in move.limits])
+        reason = (
+            f"The step at {move.percent}% had its minimum time and requests, and it kept the "
+            f"{'limits' if len(move.limits) > 1 else 'limit'} for {kept}. The app took the next "
+            "step by itself, as chosen at the start."
+        )
+        self._mark_as_canary(move.to_target_id, percent, reason)
+        act = ByTheApp(details={"measured": _measured(move)}, is_alert=False)
+        move = self._store.go_to(move.id, position, reason, act=act)
+        self._changed()
+        if move.is_last_step:
             self._finish(move)
 
-    def _start_model(self, model: str, refusal: Refusal | None) -> Refusal | None:
-        """Start the model server of a version that has none, for example after a restart of
-        the app. Returns what still keeps the model from answering."""
-        if refusal is None or refusal.code != NOT_RUNNING or not model.startswith(VERSION):
-            return refusal
-        version_id = model.removeprefix(VERSION)
+    # When a limit is passed
 
-        def begin() -> Refusal | None:
-            try:
-                self._parts.serving.start(ModelRef.version(version_id), Purpose.PRODUCTION)
-            except ServingError as error:
-                return Refusal(code=error.code, reason=error.detail)
+    def _act(self, move: Move, breaches: Sequence[Breach]) -> bool:
+        """The stronger action counts. False: the step is on hold already, and that is all that
+        is to do."""
+        first, now = breaches[0], self._parts.clock()
+        action, back_to = first.action, move.step_before
+        if action is LimitAction.STEP_BACK and back_to is None:
+            action = LimitAction.TO_START
+        old = None if action is LimitAction.HOLD else self._why_not_back(move)
+        if old is not None and old.nobody_else:
+            action = LimitAction.HOLD
+        if action is LimitAction.HOLD and move.state is RolloutState.HELD:
+            return False
+        percent = 0 if back_to is None else move.plan[back_to].percent
+        done = {
+            LimitAction.HOLD: "put this step on hold",
+            LimitAction.STEP_BACK: f"went back to {percent}%",
+            LimitAction.TO_START: f"gave the whole task back to “{move.from_name}”",
+        }[action]
+        parts = [first.words, _lasted(first, now)]
+        if others := [_NAMES_IN_TEXT[b.kind] for b in breaches[1:]]:
+            parts.append(f"The app also looked at the limit for {_all_of(others)}.")
+        parts.append(f"At {_clock(now)} the app {done}.")
+        if old is not None:
+            parts.append(old.words)
+        reason = " ".join(part for part in parts if part)
+        act = ByTheApp(
+            details={
+                "limit": first.kind,
+                "limit_value": f"{first.threshold:g}",
+                "measured_value": f"{first.value:g}" if first.value is not None else None,
+                "over_since": first.since.isoformat() if first.since is not None else None,
+                "action": action,
+            }
+        )
+        if action is LimitAction.HOLD:
+            self._store.hold(move.id, reason, THE_APP, act=act)
+        elif action is LimitAction.TO_START or back_to is None:
+            self._give_back(move, reason, act)
+        else:
+            self._store.go_to(move.id, back_to, reason, act=act)
+            self._changed()
+            self._mark_smaller_share(move, percent, reason)
+        return True
+
+    def _why_not_back(self, move: Move) -> _OldIsGone | None:
+        """None: the old model takes the requests again. Else the gateway asks the others."""
+        old = self._routing.may_get(move.from_model, move.task).target
+        refusal = self._servers.start(move.from_model, old.refusal)
+        if refusal is None or refusal.code == STARTING:
             return None
-
-        endpoint = self._targets.endpoint_of(version_id)
-        if endpoint is None or endpoint.state is EndpointState.STOPPED:
-            # At most once a minute, because loading a model is much work.
-            problem: Refusal | None = self._targets.ask("start", version_id, begin)
-            if problem is not None:
-                return problem
-        return self._targets.version(version_id).target.refusal
-
-    def _stop_model(self, move: Move) -> None:
-        """After a move was taken back, once its last answer is complete."""
-        endpoint = self._targets.endpoint_of(move.to_target_id)
-        used = any(m.to_target_id == move.to_target_id for m in self._store.active())
-        if endpoint is not None and not used and not self._is_live(move):
-            if self._in_flight(move.to_target_id) != 0:
-                return
-            self._parts.serving.stop(endpoint.id)
-        self._store.model_stopped(move.id)
+        snapshot = self._routing.without_moves()
+        others = [
+            snapshot.book.targets[target_id].name
+            for target_id in self._routing.models_of_task(move.task, snapshot)
+            if target_id not in (move.from_target_id, old.id, move.to_target_id)
+        ]
+        gone = f"“{move.from_name}” cannot answer any more. {refusal.reason}"
+        if not others:
+            return _OldIsGone(
+                f"It could not go back: {gone} No other model may get this task.", nobody_else=True
+            )
+        return _OldIsGone(f"{gone} The gateway asks “{others[0]}” instead.", nobody_else=False)
 
     # After the last step
 
@@ -379,7 +541,7 @@ class Rollouts:
             log.warning("The last step of a move could not be completed: %s", error.detail)
             reason = f"The last step is not complete. {error.detail}"
             self._store.set_switch(move.id, None)
-            return self._store.hold(move.id, reason, THE_APP)
+            return self._store.hold(move.id, reason, THE_APP, act=_ALERT)
         done = f"“{move.to_name}” is the usual model for “{move.task}” now."
         move = self._store.end(move.id, RolloutState.FINISHED, done, THE_APP)
         self._changed()
@@ -394,7 +556,7 @@ class Rollouts:
         others = [t for t in self._routing.tasks_of_line(line_id) if t not in ready]
         if not others:
             return None
-        names = " and ".join(f"“{name}”" for name in others)
+        names = _all_of([f"“{name}”" for name in others])
         return (
             f"“{move.to_name}” gets all of this task. Its model line is also for {names}, so "
             "the line switches when that has moved too."
@@ -416,7 +578,7 @@ class Rollouts:
         return None
 
     def _is_live(self, move: Move) -> bool:
-        return any(r.version_id == move.to_target_id for r in self._parts.serving.routes())
+        return self._servers.is_live(move.to_target_id)
 
     # The registry
 
@@ -465,8 +627,8 @@ class Rollouts:
             )
         return move
 
-    def _model_of(self, target_id: str) -> str:
-        """How a move names a model: a version of its own, or a model outside of `serving`."""
+    def model_of(self, target_id: str) -> str:
+        """How a move or a shadow names a model: a version, or a model outside of `serving`."""
         if self._targets.row(target_id) is not None:
             return target_id
         try:
@@ -475,7 +637,7 @@ class Rollouts:
             raise RouterNotFoundError(f"There is no model with the ID {target_id}.") from None
         return f"{VERSION}{target_id}"
 
-    def _allowed(self, model: str, task: str) -> Resolved:
+    def allowed(self, model: str, task: str) -> Resolved:
         """Only a model that passed the tests of this task may get it. It need not run yet."""
         new = self._routing.may_get(model, task)
         refusal = new.target.refusal
@@ -529,6 +691,51 @@ class Rollouts:
         return self._routing.named(wanted)
 
 
+@dataclass(frozen=True, slots=True)
+class _OldIsGone:
+    words: str
+    nobody_else: bool
+    """Without the new model, nobody would answer this task."""
+
+
+_NAMES = {
+    LimitKind.QUALITY: "The quality of the answers is",
+    LimitKind.ERRORS: "The share of errors is",
+    LimitKind.TIME: "The time for an answer is",
+    LimitKind.COST: "The cost of a request is",
+}
+_NAMES_IN_TEXT = {
+    LimitKind.QUALITY: "the quality",
+    LimitKind.ERRORS: "the errors",
+    LimitKind.TIME: "the time",
+    LimitKind.COST: "the cost",
+}
+
+
+def _measured(move: Move) -> str:
+    """For the activity log: each value with its limit."""
+    values = (f"{w.limit.kind}={w.value:g} limit={w.limit.threshold:g}" for w in move.limits)
+    return ", ".join(values)
+
+
+def _clock(moment: datetime) -> str:
+    """The app does not know the time zone of the reader here, so it names the one it means."""
+    return f"{moment.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
+
+
+def _lasted(breach: Breach, now: datetime) -> str:
+    if breach.since is None or breach.since >= now:
+        return ""
+    minutes = int((now - breach.since).total_seconds() // 60)
+    lasted = {0: "less than a minute", 1: "1 minute"}.get(minutes, f"{minutes:,} minutes")
+    return f"It has been like this since {_clock(breach.since)} ({lasted})."
+
+
+def _all_of(names: Sequence[str]) -> str:
+    """For example "the errors, the time and the cost"."""
+    return " and ".join(part for part in (", ".join(names[:-1]), names[-1]) if part)
+
+
 def _same(one: Move, other: Move) -> bool:
     return one.to_target_id == other.to_target_id
 
@@ -542,7 +749,7 @@ def _not_passed(model: Resolved, task: str) -> Refusal:
     return Refusal(code="router.not_passed", reason=reason)
 
 
-def _checked_reason(reason: str) -> str:
+def checked_reason(reason: str) -> str:
     reason = " ".join(reason.split())
     if not reason or len(reason) > MAX_REASON:
         raise RolloutConflictError(

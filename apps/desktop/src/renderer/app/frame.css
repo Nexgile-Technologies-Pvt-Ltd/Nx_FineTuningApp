@@ -279,6 +279,11 @@ html {
     flex-wrap: wrap;
   }
 
+  /* What a module puts there never makes the page wider than the window. It takes more lines. */
+  .app-top > * {
+    max-inline-size: 100%;
+  }
+
   .app-menu-button.app-menu-button {
     display: inline-flex;
   }

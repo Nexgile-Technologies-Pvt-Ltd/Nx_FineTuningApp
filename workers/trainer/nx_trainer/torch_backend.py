@@ -12,6 +12,7 @@ which parts of them it relies on.
 from __future__ import annotations
 
 import math
+import time
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -39,8 +40,10 @@ from trl.chat_template_utils import get_training_chat_template
 from nx_trainer import __version__
 from nx_trainer.checkpoints import Found
 from nx_trainer.failures import WorkerFailure, out_of_memory
+from nx_trainer.reinforcement import GraderDesk, Rewards
 from nx_trainer.session import Result, Session
 from nx_trainer.stage import (
+    Next,
     Prepared,
     StageRun,
     prepare_stage,
@@ -251,6 +254,9 @@ class TorchStage(StageRun):
         self.backend = backend
         self.tokenizer = tokenizer
         self.checked = Checked()
+        self.rewards: Rewards | None = None
+        """Only for reinforcement tuning."""
+        self.trainer: Any = None
         self.weights_file, self.adapter_format = "adapter_model.safetensors", AdapterFormat.PEFT
         if self.is_whole:
             self.weights_file, self.adapter_format = "model.safetensors", AdapterFormat.MODEL
@@ -363,6 +369,16 @@ class TorchStage(StageRun):
             "report_to": "none",
             "push_to_hub": False,
         }
+        reinforcement = self.stage.reinforcement_settings
+        if reinforcement is not None:
+            desk = GraderDesk(self.session, self.number, self.is_cancelled)
+            self.rewards = Rewards(
+                self.session,
+                self.number,
+                reinforcement,
+                desk,
+                self.rows.train,  # type: ignore[arg-type]
+            )
         tools = tools_for(
             self.stage.method,
             beta=settings.beta,
@@ -370,7 +386,11 @@ class TorchStage(StageRun):
             seed=spec.seed,
             train=self.rows.train,
             validation=self.rows.validation,
+            reinforcement=reinforcement,
+            rewards=self.rewards,
         )
+        for name in tools.unknown:
+            del shared[name]
         if new_adapter is not None and not tools.makes_the_adapter:
             model, new_adapter = self._put_on(model, new_adapter), None
         # With an adapter to start from, TRL keeps a frozen copy of it as the reference. Without
@@ -382,9 +402,14 @@ class TorchStage(StageRun):
             eval_dataset=tools.validation,
             processing_class=self.tokenizer,
             peft_config=new_adapter,
+            **tools.made_with,
         )
-        # Otherwise each checkpoint gets a copy of the tokenizer, which never changes.
-        trainer.processing_class = None
+        if self.rewards is not None:
+            self.rewards.end_tokens = frozenset(trainer.eos_token_ids)
+        else:
+            # Otherwise each checkpoint gets a copy of the tokenizer, which never changes.
+            trainer.processing_class = None
+        self.trainer = trainer
         self._name_the_base(trainer.model)
         trainer.stage_run = self
         for unwanted in (PrinterCallback, ProgressCallback):
@@ -402,6 +427,24 @@ class TorchStage(StageRun):
         for config in model.peft_config.values():
             config.base_model_name_or_path, config.revision = base.id, base.commit
 
+    def check_with_graders(self, step: int) -> Next:
+        """Reinforcement tuning: the test score on validation questions takes the place of the
+        validation loss."""
+        assert self.rewards is not None and self.stage.reinforcement_settings is not None
+        answers = self.stage.reinforcement_settings.max_answer_tokens
+        size = self.stage.settings.batch_size
+
+        def write(rows: Sequence[Any]) -> list[tuple[str, list[int]]]:
+            written: list[tuple[str, list[int]]] = self.trainer.answer_questions(
+                rows, answers, size
+            )
+            return written
+
+        started = time.monotonic()
+        score, tricked = self.rewards.check(step, self.rows.validation, write)  # type: ignore[arg-type]
+        self._slowest_check = max(self._slowest_check, time.monotonic() - started)
+        return self.report_test_score(step, score, tricked=tricked)
+
     def write_result(self, source: Path, target: Path) -> None:
         if not self.is_whole:
             super().write_result(source, target)
@@ -418,6 +461,9 @@ class Watcher(TrainerCallback):
     def __init__(self, run: TorchStage, trainer: Any) -> None:
         self.run = run
         self.trainer = trainer
+        self._grader_check = False
+        """Reinforcement tuning checks with the graders after the step is logged, and not with
+        the evaluation of the trainer."""
 
     def on_step_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         self.run.step_begins()
@@ -430,6 +476,8 @@ class Watcher(TrainerCallback):
         after = self.run.step_ends(state.global_step)
         control.should_evaluate, control.should_save = after.check, after.save
         control.should_training_stop = control.should_training_stop or after.stop
+        if self.run.rewards is not None:
+            self._grader_check, control.should_evaluate = after.check, False
 
     def on_log(
         self, args: Any, state: Any, control: Any, logs: dict[str, Any] | None = None, **_: Any
@@ -451,9 +499,17 @@ class Watcher(TrainerCallback):
         )
         if not good:
             control.should_training_stop = True
-            control.should_evaluate = control.should_save = False
-        elif step == 1 or control.should_evaluate:
+            control.should_evaluate = control.should_save = self._grader_check = False
+            return
+        if step == 1 or control.should_evaluate or self._grader_check:
             self._memory(step)
+        if self.run.rewards is not None:
+            self.run.rewards.step_event(step)
+        if self._grader_check:
+            self._grader_check = False
+            after = self.run.check_with_graders(step)
+            control.should_save = control.should_save or after.save
+            control.should_training_stop = control.should_training_stop or after.stop
 
     def on_evaluate(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         run, checked = self.run, self.run.checked

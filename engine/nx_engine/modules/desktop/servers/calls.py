@@ -22,8 +22,6 @@ from nx_engine.contracts.security import EgressPurpose, EgressRefusal, EgressRef
 from nx_engine.core import registry
 from nx_engine.modules.desktop.servers.address import host_of
 
-PURPOSE = EgressPurpose.__members__.get("TEAM_SERVER", EgressPurpose.EXPORT)
-"""Asked for on #20. Until dev200 adds a purpose of its own, it counts as a system that the user chose."""
 TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 MAX_ANSWER = 1_000_000
 AWAY = frozenset({502, 503, 504})
@@ -104,7 +102,7 @@ def ask(
     egress = registry.get(Security).egress
     with (
         explained(address, method),
-        egress.client(PURPOSE, timeout=timeout) as client,
+        egress.client(EgressPurpose.TEAM_SERVER, timeout=timeout) as client,
         client.stream(method, f"{address}{path}", headers=headers, json=body) as answer,
     ):
         content = bytearray()

@@ -1,0 +1,5 @@
+{
+  "Motor": ["motor", "car insurance"],
+  "Home": ["home", "household"],
+  "Travel": ["travel", "trips"]
+}

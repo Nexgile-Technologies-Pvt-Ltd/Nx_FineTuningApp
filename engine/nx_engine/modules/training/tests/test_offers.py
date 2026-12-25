@@ -89,7 +89,7 @@ def test_every_offer_says_when_to_use_it_and_when_not() -> None:
     advice = recommend(parts, [model()], gpu_bytes=GPU)
     places = {one.place for one in advice.offers}
     assert places == {Place.FIRST, Place.PAIRS, Place.TUNING}
-    assert len(advice.offers) == 2 + 3 + 3
+    assert len(advice.offers) == 3 + 3 + 3  # SFT, pretraining, GRPO; three for pairs; three tunings
     for one in advice.offers:
         assert one.when.endswith(".") and one.when_not.endswith(".")
         assert one.source.url.startswith("https://")
@@ -337,3 +337,37 @@ def test_a_search_of_full_tuning_cannot_change_the_rank(lab: Lab, choices: Any) 
     plan = lab.post("/searches/plan", body)
     assert not plan["can_start"]
     assert "training.search_unknown_setting" in [one["code"] for one in plan["problems"]]
+
+
+# Reinforcement tuning (#130)
+
+
+def test_reinforcement_is_offered_for_questions_with_answers() -> None:
+    advice = recommend([Part(Method.GRPO, shape(conversation=500))], [model()], gpu_bytes=GPU)
+    offer = next(one for one in advice.offers if one.value == "grpo")
+    assert offer.place is Place.FIRST and offer.fits and offer.chosen
+    assert advice.missing is None
+    assert advice.methods[0].method is Method.GRPO and "graders" in advice.methods[0].why
+    settings = advice.stages[0]
+    assert settings.learning_rate == 1e-6, "the default of TRL 1.20.0"
+    assert (settings.batch_size * settings.gradient_accumulation) % 8 == 0, "groups of 8 answers"
+
+
+def test_reinforcement_keeps_whole_groups_with_any_batch_size() -> None:
+    parts = [Part(Method.GRPO, shape(conversation=500))]
+    for batch in (1, 3, 6, 12):
+        advice = recommend(
+            parts, [model()], gpu_bytes=GPU, changed={"stages[0].settings.batch_size": batch}
+        )
+        accumulation = advice.stages[0].gradient_accumulation
+        assert (batch * accumulation) % 8 == 0, batch
+
+
+def test_reinforcement_is_not_offered_on_a_mac_or_for_plain_text() -> None:
+    on_a_mac = recommend(
+        [Part(Method.SFT, shape(conversation=500))], [model()], gpu_bytes=GPU, on_a_mac=True
+    )
+    offer = next(one for one in on_a_mac.offers if one.value == "grpo")
+    assert not offer.fits and "NVIDIA" in (offer.reason or "")
+    plain = recommend([Part(Method.GRPO, shape(texts=(400,)))], [model()], gpu_bytes=GPU)
+    assert plain.missing is not None

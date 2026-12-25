@@ -36,7 +36,7 @@ from nx_engine.contracts.datasets import (
     RowPurpose,
     VersionState,
 )
-from nx_engine.contracts.sources import Document, DocumentNotFoundError
+from nx_engine.contracts.sources import Document, DocumentNotFoundError, TextNotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.datasets import alike, overlap, similar, store
@@ -95,6 +95,10 @@ class RulingState(StrEnum):
 class GroupGoneError(DatasetsError):
     code = "datasets.group_gone"
     status = 409
+
+
+# So much of a comment goes along with a document that is sent back.
+LONGEST_REASON = 300
 
 
 class DecisionNotPossibleError(DatasetsError):
@@ -1193,28 +1197,18 @@ class CopiesService:
             ]
         return [(row, both | m) for (row, both), m in zip(cycle(out), marks, strict=False)]
 
-    @property
-    def can_send_back(self) -> bool:
-        """Whether `sources` can put a document back into the queue. Asked for in #8."""
-        return hasattr(self._datasets.sources, "send_to_review")
-
     def _send_back(self, rows: Sequence[DatasetRow], reason: str) -> None:
-        send = getattr(self._datasets.sources, "send_to_review", None)
+        """Put the documents of these rows back into the queue of documents to check (SRC-9)."""
         documents = dict.fromkeys(c.document_id for row in rows for c in row.citations)
-        if send is None or not documents:
+        if not documents:
             raise DecisionNotPossibleError(
-                "The app cannot send this back by itself."
-                if documents
-                else "This answer names no document, so none can be sent back.",
-                next_step="Open the document, and correct it or read it again there. This question "
-                "then opens again by itself."
-                if documents
-                else "Leave the answer out without sending something back.",
+                "This answer names no document, so none can be sent back.",
+                next_step="Leave the answer out without sending something back.",
             )
         for document_id in documents:
             try:
-                send(document_id, reason[:500])
-            except DocumentNotFoundError as error:
+                self._datasets.sources.send_to_review(document_id, reason[:LONGEST_REASON])
+            except (DocumentNotFoundError, TextNotAvailableError) as error:
                 raise DecisionNotPossibleError(str(error), next_step=error.next_step) from None
 
     def _view(

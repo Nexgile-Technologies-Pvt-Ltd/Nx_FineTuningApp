@@ -395,6 +395,16 @@ def test_only_the_best_trials_keep_their_files(lab: Lab, wish: Make) -> None:
             assert (RUN_FILES, one["run_id"]) in [(u.object_type, u.object_id) for u in uses]
 
 
+def test_under_a_legal_hold_every_trial_keeps_its_files(lab: Lab, wish: Make) -> None:
+    """ADM-10: a file does not come back, and the database guards only the rows."""
+    lab.security.retention.holds[CLAIMS_PROJECT_ID] = CLAIMS_PROJECT_ID
+    done = finish(lab, start(lab, wish(most_trials=5))["id"])
+    assert len(done["table"]) == 5
+    for one in done["table"]:
+        assert one["has_files"]
+        assert service().folder(one["run_id"]).checkpoints.exists()
+
+
 # The other modules
 
 

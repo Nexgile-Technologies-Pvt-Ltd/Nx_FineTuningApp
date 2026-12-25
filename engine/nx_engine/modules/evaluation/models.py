@@ -66,7 +66,8 @@ class CaseRow(Base):
     text: Mapped[str | None]
     """JSON of an open case. NULL for a blind one."""
     sealed: Mapped[bytes | None]
-    """The same JSON of a blind case, encrypted."""
+    """The same JSON of a blind case, encrypted. When both are NULL, the case is deleted: see
+    deleting.py."""
     search_text: Mapped[str | None]
     """NULL for a blind case, so that no search can find it."""
     fingerprint: Mapped[str]
@@ -170,7 +171,8 @@ class AnswerRow(Base):
     """The run that asked. An error counts only in that run."""
     status: Mapped[str]
     body: Mapped[str | None]
-    """JSON with the text, and the passages that the model got. NULL for a blind case."""
+    """JSON with the text, and the passages that the model got. NULL for a blind case, and for a
+    deleted one."""
     sealed: Mapped[bytes | None]
     """The same for a blind case, encrypted: an answer often repeats the question."""
     problem: Mapped[str | None]
@@ -361,6 +363,29 @@ class LeakExceptionRow(Base):
     line_id: Mapped[str] = mapped_column(index=True)
     text: Mapped[str]
     reason: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class GraderPackageRow(Base):
+    """One version of an own grader (EVL-14). It is never changed."""
+
+    __tablename__ = "evaluation_grader_packages"
+    __table_args__ = (UniqueConstraint("project_id", "name", "version"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    version: Mapped[str]
+    title: Mapped[str]
+    description: Mapped[str]
+    digest: Mapped[str]
+    code: Mapped[str]
+    settings: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+    examples: Mapped[int]
+    content: Mapped[bytes | None] = mapped_column(deferred=True)
+    """The ZIP file, which goes along with an exported test set. None for a package from before
+    this column."""
     created_at: Mapped[datetime]
 
 

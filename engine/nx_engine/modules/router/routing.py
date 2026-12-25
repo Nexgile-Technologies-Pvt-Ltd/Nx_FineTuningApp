@@ -24,6 +24,7 @@ from nx_engine.contracts.router import (
 from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.agents import Agents
 from nx_engine.modules.router.budgets import GatewayBudgets
+from nx_engine.modules.router.copies import capture_of
 from nx_engine.modules.router.decision_log import as_candidate
 from nx_engine.modules.router.models import AgentRow
 from nx_engine.modules.router.parts import Parts
@@ -58,6 +59,8 @@ from nx_engine.modules.router.policy_words import (
 )
 from nx_engine.modules.router.proofs import Proofs
 from nx_engine.modules.router.rollout_store import Move, RolloutStore
+from nx_engine.modules.router.shadow_store import Shadow, ShadowStore
+from nx_engine.modules.router.share_alerts import expected_passages
 from nx_engine.modules.router.snapshot import Snapshot, put_together
 from nx_engine.modules.router.targets import LINE, NOT_RUNNING, STARTING, Resolved, Targets
 
@@ -131,10 +134,13 @@ class TaskTraffic:
 def _counts_now(old: Resolved, new: Resolved) -> bool:
     """While the new model is not running, the old one gets everything, and no request counts
     as a mistake of the new one."""
-    refusal = new.target.refusal
-    if refusal is not None and refusal.code in (NOT_RUNNING, STARTING):
-        return False
-    return old.target.id != new.target.id
+    return _may_run(new) and old.target.id != new.target.id
+
+
+def _may_run(model: Resolved) -> bool:
+    """False while its model server is away or loads."""
+    refusal = model.target.refusal
+    return refusal is None or refusal.code not in (NOT_RUNNING, STARTING)
 
 
 class Routing:
@@ -144,12 +150,14 @@ class Routing:
         agents: Agents,
         targets: Targets,
         rollouts: RolloutStore,
+        shadows: ShadowStore,
         budgets: GatewayBudgets,
     ) -> None:
         self._parts = parts
         self._agents = agents
         self._targets = targets
         self._rollouts = rollouts
+        self._shadows = shadows
         self._budgets = budgets
         self._proofs = Proofs(parts, targets)
         self.policies = Policies(parts)
@@ -161,8 +169,14 @@ class Routing:
         any more. Then every request is refused, with that reason."""
         version = self.policies.active()
         if version.policy is not None:
-            moving = self._rollouts.active()
-            return self._snapshot(version.policy, version, listen, moving=moving, with_budgets=True)
+            return self._snapshot(
+                version.policy,
+                version,
+                listen,
+                moving=self._rollouts.active(),
+                shadows=self._shadows.active(),
+                with_budgets=True,
+            )
         return self._snapshot(RoutingPolicy(), version, listen, refusal=DAMAGED, with_budgets=True)
 
     def _snapshot(
@@ -173,12 +187,14 @@ class Routing:
         *,
         refusal: Refusal | None = None,
         moving: Sequence[Move] = (),
+        shadows: Sequence[Shadow] = (),
         with_budgets: bool = False,
     ) -> Snapshot:
         """Without budgets, it shows what the policy itself says. They change all the time."""
         agents = self._agents.rows()
         named = {row.model for row in agents if row.model is not None} | policy.model_names()
         named |= {model for move in moving for model in (move.from_model, move.to_model)}
+        named |= {shadow.model for shadow in shadows}
         models = {name: self._resolve(name, policy.tasks) for name in sorted(named)}
         if refusal is not None:
             models = {
@@ -192,9 +208,14 @@ class Routing:
                 agents=[row.id for row in agents],
                 projects=[row.project_id for row in agents],
                 lines=[line for line in lines if line is not None],
+                shadows=[shadow.id for shadow in shadows if shadow.limit is not None],
             )
+        with self._parts.read_session() as session:
+            passages = expected_passages(session)
         return put_together(
             budgets=budgets,
+            expected_passages=passages,
+            capture=capture_of(self._parts.traces),
             listen=listen or Listen(),
             agents=agents,
             keys=self._agents.key_rows(),
@@ -214,9 +235,21 @@ class Routing:
                     from_target_id=models[move.from_model].target.id,
                     to_target_id=models[move.to_model].target.id,
                     percent=move.percent,
+                    sample_percent=move.sample_percent,
                 )
                 for move in moving
                 if _counts_now(models[move.from_model], models[move.to_model])
+            ],
+            shadows=[
+                gateway.Shadow(
+                    id=shadow.id,
+                    task=shadow.task,
+                    target_id=models[shadow.model].target.id,
+                    percent=shadow.percent,
+                    keeps_texts=shadow.is_scored,
+                )
+                for shadow in shadows
+                if _may_run(models[shadow.model])
             ],
         )
 
@@ -241,6 +274,10 @@ class Routing:
     def without_moves(self) -> Snapshot:
         version = self.policies.active()
         return self._snapshot(version.intact(), version)
+
+    def book_of(self, policy: RoutingPolicy) -> rules.Book:
+        """The settings with this policy, without moves in steps and without budgets."""
+        return self._snapshot(policy, None).book
 
     def models_of_task(self, task: str, snapshot: Snapshot | None = None) -> list[str]:
         """The IDs of the models that get this task by the policy alone, the most usual one

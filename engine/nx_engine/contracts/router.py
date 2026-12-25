@@ -52,6 +52,8 @@ TOPIC_GATEWAY_CHANGED = "router.gateway.changed"
 TOPIC_DECISIONS_LOGGED = "router.decisions.logged"
 TOPIC_POLICY_ACTIVATED = "router.policy.activated"
 TOPIC_ROLLOUT_CHANGED = "router.rollout.changed"
+TOPIC_SHARE_ALERT = "router.share.alert"
+"""More requests than usual go to expensive models, or a passage repeats in them (RTR-17)."""
 
 
 # --- The gateway -------------------------------------------------------------

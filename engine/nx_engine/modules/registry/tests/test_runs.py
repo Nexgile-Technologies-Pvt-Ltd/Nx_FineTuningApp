@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
+from types import SimpleNamespace
 from typing import Literal, cast
 
 import pytest
@@ -30,7 +31,7 @@ from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, FakeCatalogue
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID, FakeDatasets
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, SAMPLE_PROJECT_ID, sample_digest
 from nx_engine.fakes.training import FakeTraining, Scenario, sample_spec
-from nx_engine.modules.registry.runs import RunRegistrar
+from nx_engine.modules.registry.runs import RunRegistrar, _method
 
 from .support import World
 
@@ -151,11 +152,16 @@ def test_the_last_stage_names_the_method(
     assert version.settings["stage_1_method"] == "sft"
     assert version.settings["stage_2_method"] == last.value
     roles = [d.role for d in version.datasets]
-    learns_text = last is tr.Method.CONTINUED_PRETRAINING
     assert roles == [
         DatasetRole.TRAINING,
-        DatasetRole.TRAINING if learns_text else DatasetRole.PREFERENCE,
+        DatasetRole.PREFERENCE if last.compares else DatasetRole.TRAINING,
     ]
+
+
+def test_a_method_that_is_newer_than_this_list_does_not_cost_the_version() -> None:
+    spec = sample_spec()
+    stage = SimpleNamespace(method=SimpleNamespace(value="made_up_for_this_test"))
+    assert _method(spec.model_copy(update={"stages": (stage,)})) is Method.OTHER
 
 
 @pytest.mark.parametrize(

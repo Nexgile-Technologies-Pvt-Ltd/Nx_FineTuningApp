@@ -18,6 +18,8 @@ import {
 import { useState } from 'react';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { actionWords, KINDS, limitState, limitWords, measuredWords } from './limits';
+import { MoveAlerts } from './MoveAlerts';
 import { type Action, ActionDialog, NewMoveDialog } from './MoveForms';
 import {
   isActive,
@@ -28,6 +30,7 @@ import {
   STEP_STATES,
   stateOf,
 } from './moves';
+import { money } from './prices';
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 
 export function MovesScreen(props: ScreenProps) {
@@ -59,6 +62,7 @@ export function MovesScreen(props: ScreenProps) {
       >
         {(list) => (
           <>
+            <MoveAlerts moves={list} onSeen={moves.reload} />
             {list.filter(isActive).map((move) => (
               <MoveCard key={move.id} move={move} onAct={(action) => setDoing({ move, action })} />
             ))}
@@ -122,7 +126,7 @@ function MoveCard({ move, onAct }: { move: Move; onAct: (action: Action) => void
       <div className="nx-stack">
         {move.state === 'held' && (
           <Notice tone="warn" title="This step is on hold.">
-            {move.state_reason}
+            {move.state_reason !== move.alert && move.state_reason}
           </Notice>
         )}
         <KeyValueList
@@ -158,7 +162,7 @@ function MoveCard({ move, onAct }: { move: Move; onAct: (action: Action) => void
               value:
                 move.next_percent === null
                   ? 'There is no later step.'
-                  : `${move.next_percent}%. ${missing ? `Still needed: ${missing}.` : 'Everything the plan asks for is there. You decide.'}`,
+                  : `${move.next_percent}%. ${missing ? `Still needed: ${missing}.` : `Everything the plan asks for is there. ${move.goes_on_alone ? 'The app goes on by itself.' : 'You decide.'}`}`,
             },
           ]}
         />
@@ -179,9 +183,45 @@ function MoveCard({ move, onAct }: { move: Move; onAct: (action: Action) => void
             <code>x-nx-conversation</code> with a name of its own.
           </Notice>
         )}
+        {move.limits.length > 0 && <LimitsTable move={move} />}
         <StepsTable move={move} />
       </div>
     </Card>
+  );
+}
+
+function LimitsTable({ move }: { move: Move }) {
+  const scores = move.limits.find((limit) => limit.budget !== null);
+  return (
+    <div className="nx-stack">
+      <DataTable
+        label={`Limits of “${move.task}”`}
+        layout="fit"
+        rows={move.limits}
+        rowId={(limit) => limit.kind}
+        columns={[
+          { id: 'kind', header: 'Limit', cell: (limit) => KINDS[limit.kind] },
+          { id: 'limit', header: 'Allowed', grow: 2, cell: limitWords },
+          { id: 'measured', header: 'Measured', cell: measuredWords },
+          {
+            id: 'state',
+            header: 'State',
+            grow: 2,
+            cell: (limit) => {
+              const { tone, words } = limitState(limit);
+              return <StatusLabel tone={tone}>{words}</StatusLabel>;
+            },
+          },
+          { id: 'action', header: 'Otherwise', grow: 2, cell: actionWords },
+        ]}
+      />
+      {scores && (
+        <p className="nx-hint">
+          The scores have cost {money(scores.spent)} of {money(scores.budget)}. The app scores{' '}
+          {scores.sample_percent}% of the answers.
+        </p>
+      )}
+    </div>
   );
 }
 

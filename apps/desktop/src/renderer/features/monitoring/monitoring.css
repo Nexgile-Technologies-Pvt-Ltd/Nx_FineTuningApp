@@ -29,6 +29,48 @@
   padding-inline-start: var(--nx-5);
 }
 
+/* A passage as it was, and as it is. */
+.monitoring-passages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--nx-4);
+}
+
+.monitoring-passage {
+  margin: 0;
+  padding: var(--nx-3);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius);
+  background: var(--nx-sunken);
+}
+
+.monitoring-passage blockquote {
+  margin: var(--nx-2) 0 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.monitoring-passage mark {
+  color: var(--nx-text);
+  background: var(--nx-good-soft);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.monitoring-passage mark.monitoring-before {
+  background: var(--nx-bad-soft);
+  text-decoration-style: dotted;
+}
+
+.monitoring-why {
+  margin: 0;
+  padding-inline-start: var(--nx-5);
+}
+
+.monitoring-folded {
+  margin-block-start: var(--nx-4);
+}
+
 /* The steps of a refresh, one after the other. */
 .monitoring-way {
   display: flex;
@@ -49,4 +91,28 @@
 .monitoring-way li[aria-current] {
   color: var(--nx-text);
   font-weight: 600;
+}
+
+/* A list of things to choose from, which can be long. */
+.monitoring-choices {
+  display: grid;
+  gap: var(--nx-2);
+  max-block-size: 24rem;
+  overflow-y: auto;
+}
+
+.monitoring-documents {
+  display: grid;
+  gap: var(--nx-3);
+}
+
+.monitoring-choices > legend,
+.monitoring-documents > legend {
+  margin-block-end: var(--nx-2);
+}
+
+.monitoring-example {
+  display: block;
+  color: var(--nx-text);
+  overflow-wrap: anywhere;
 }

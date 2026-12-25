@@ -19,6 +19,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.curation import Curation
@@ -30,10 +31,13 @@ from nx_engine.contracts.evaluation import (
     RunState,
     Subject,
 )
+from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.monitoring import (
     DEFAULT_LIMIT,
     TOPIC_CHECK,
+    TOPIC_REFRESH,
     AlertKind,
+    CaseWatch,
     CheckFinding,
     CheckNotFoundError,
     CheckState,
@@ -65,7 +69,13 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
-from nx_engine.contracts.registry import TOPIC_GATE_DECIDED, Gates, Registry, Version
+from nx_engine.contracts.registry import (
+    TOPIC_GATE_DECIDED,
+    TOPIC_STATUS_CHANGED,
+    Gates,
+    Registry,
+    Version,
+)
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import (
     LOCAL_USER,
@@ -78,12 +88,15 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.contracts.serving import Serving
 from nx_engine.contracts.sources import Sources
+from nx_engine.contracts.traces import Traces
 from nx_engine.contracts.training import Training
 from nx_engine.core import db, events, jobs
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.monitoring.alerts import FINDINGS, WORKSPACE, Alerts, Problem
+from nx_engine.modules.monitoring.cases import TICK_SECONDS as CASES_TICK_SECONDS
+from nx_engine.modules.monitoring.cases import CaseParts, TestCases
 from nx_engine.modules.monitoring.comparisons import ANSWERS_USERS, LiveParts
 from nx_engine.modules.monitoring.judge import StartValue, Verdict, judge, results_of
 from nx_engine.modules.monitoring.live import TICK_SECONDS as TRAFFIC_TICK_SECONDS
@@ -91,6 +104,8 @@ from nx_engine.modules.monitoring.live import LiveTraffic
 from nx_engine.modules.monitoring.models import (
     AlertRow,
     BackStepRow,
+    CaseLookRow,
+    CaseSuggestionRow,
     CheckRow,
     ExpectedRow,
     LiveSampleRow,
@@ -112,7 +127,6 @@ from nx_engine.modules.monitoring.ports import (
     Clock,
     LiveScoring,
     LiveTraces,
-    NoTraces,
     OpenSession,
     Publish,
     later,
@@ -121,6 +135,8 @@ from nx_engine.modules.monitoring.ports import (
 from nx_engine.modules.monitoring.refresh import TICK_SECONDS as REFRESH_TICK_SECONDS
 from nx_engine.modules.monitoring.refresh import Refreshes, RefreshParts
 from nx_engine.modules.monitoring.refresh_data import DataParts
+from nx_engine.modules.monitoring.removals import TICK_SECONDS as REMOVAL_TICK_SECONDS
+from nx_engine.modules.monitoring.removals import RemovalParts, Removals
 from nx_engine.modules.monitoring.schedule import (
     Ticker,
     WallClock,
@@ -130,6 +146,7 @@ from nx_engine.modules.monitoring.schedule import (
 )
 from nx_engine.modules.monitoring.stepback import TICK_SECONDS as STEP_BACK_TICK_SECONDS
 from nx_engine.modules.monitoring.stepback import StepBackParts, StepBacks
+from nx_engine.modules.monitoring.stored_traces import StoredTraces
 
 _log = logging.getLogger(__name__)
 
@@ -163,8 +180,11 @@ class Parts:
     sources: Sources
     cost: Cost
     compute: Compute
+    catalogue: Catalogue
+    llm: Llm
     traces: LiveTraces
     scoring: LiveScoring
+    security: Security
     audit: Audit
     publish: Publish
     clock: Clock = utc_now
@@ -222,6 +242,28 @@ class MonitoringService:
             ),
             self.alert_book,
         )
+        data = DataParts(
+            registry=parts.registry,
+            datasets=parts.datasets,
+            curation=parts.curation,
+            sources=parts.sources,
+            evaluation=parts.evaluation,
+        )
+        self.test_case_book = TestCases(
+            CaseParts(
+                session=parts.session,
+                read_session=parts.read_session,
+                projects=parts.projects,
+                catalogue=parts.catalogue,
+                llm=parts.llm,
+                data=data,
+                audit=parts.audit,
+                publish=parts.publish,
+                clock=parts.clock,
+                as_the_app=parts.as_the_app,
+                left_out=lambda line_id: self.refreshes.left_out(line_id),
+            )
+        )
         self.refreshes = Refreshes(
             RefreshParts(
                 session=parts.session,
@@ -234,19 +276,31 @@ class MonitoringService:
                 serving=parts.serving,
                 compute=parts.compute,
                 cost=parts.cost,
-                data=DataParts(
-                    registry=parts.registry,
-                    datasets=parts.datasets,
-                    curation=parts.curation,
-                    sources=parts.sources,
-                    evaluation=parts.evaluation,
-                ),
+                data=data,
                 audit=parts.audit,
                 publish=parts.publish,
                 clock=parts.clock,
                 as_the_app=parts.as_the_app,
+                look_at_cases=self.test_case_book.look,
                 checks=self._checks_of,
                 is_stepping_back=self.step_backs.is_open,
+            ),
+            self.alert_book,
+        )
+        self.removals = Removals(
+            RemovalParts(
+                session=parts.session,
+                read_session=parts.read_session,
+                projects=parts.projects,
+                data=data,
+                training=parts.training,
+                security=parts.security,
+                audit=parts.audit,
+                publish=parts.publish,
+                clock=parts.clock,
+                as_the_app=parts.as_the_app,
+                refreshes=self.refreshes,
+                test_cases=self.test_case_book,
             ),
             self.alert_book,
         )
@@ -729,6 +783,15 @@ class MonitoringService:
             )
         )
 
+    def look_at_releases(self, changes: Sequence[events.Event] = ()) -> None:
+        """Somebody may not see a document any more. A live model may have learned from it."""
+        if not any(it.data.get("action") == "audience_narrowed" for it in changes):
+            return
+        with self._session() as session:
+            if (row := session.get(RoundRow, RELEASES)) is not None:
+                row.next_at = self._now()
+        self.wake()
+
     def _check_releases(self) -> None:
         """A release that ended, for example an override, does not stop a running version."""
         for line in self._lines():
@@ -737,6 +800,11 @@ class MonitoringService:
     def _check_release(self, line: ModelLine) -> None:
         for version in self._live(line.id):
             answer = self._parts.registry.can_serve(version.id)
+            title = f"{line.name}, {version.name} answers real users, but it may not"
+            if answer.allowed and version.held is None:
+                # A person decides about this one, so the version stays in service (DAT-12).
+                answer = self._parts.registry.check_audience(version.id)
+                title = f"{line.name}, {version.name} answers people who may not see its documents"
             if answer.allowed or version.held is not None:
                 reason = "It may answer real users again."
                 if version.held is not None:
@@ -746,7 +814,7 @@ class MonitoringService:
             self.alert_book.raise_alert(
                 Problem(
                     kind=AlertKind.MAY_NOT_SERVE,
-                    title=f"{line.name}, {version.name} answers real users, but it may not",
+                    title=title,
                     detail=" ".join(answer.reasons),
                     next_step=answer.next_step or "Open the version, and decide about it.",
                     line_id=line.id,
@@ -757,9 +825,9 @@ class MonitoringService:
     # The contract
 
     def watch(self, line_id: str) -> LineWatch:
-        return self._watch(self._line(line_id))
+        return self._watch(self.line(line_id))
 
-    def _line(self, line_id: str) -> ModelLine:
+    def line(self, line_id: str) -> ModelLine:
         try:
             return self._parts.projects.get_line(line_id)
         except LineNotFoundError as error:
@@ -925,7 +993,7 @@ class MonitoringService:
         return self.watch(line_id)
 
     def traffic(self, line_id: str) -> TrafficWatch:
-        return self.live_traffic.watch(self._line(line_id))
+        return self.live_traffic.watch(self.line(line_id))
 
     def points(
         self,
@@ -935,14 +1003,17 @@ class MonitoringService:
         version_id: str | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> Sequence[TrafficPoint]:
-        self._line(line_id)
+        self.line(line_id)
         return self.live_traffic.points(line_id, kind, version_id=version_id, limit=limit)
 
     def step_back(self, line_id: str) -> StepBackWatch:
-        return self.step_backs.watch(self._line(line_id))
+        return self.step_backs.watch(self.line(line_id))
+
+    def test_cases(self, line_id: str) -> CaseWatch:
+        return self.test_case_book.watch(self.line(line_id).id)
 
     def refresh(self, line_id: str) -> RefreshWatch:
-        return self.refreshes.watch(self._line(line_id))
+        return self.refreshes.watch(self.line(line_id))
 
     def plan_refresh(
         self,
@@ -952,7 +1023,7 @@ class MonitoringService:
         without_documents: Collection[str] = (),
     ) -> RefreshPlan:
         return self.refreshes.plan(
-            self._line(line_id),
+            self.line(line_id),
             from_the_start=from_the_start,
             without_documents=without_documents,
         )
@@ -966,7 +1037,7 @@ class MonitoringService:
         without_documents: Collection[str] = (),
         actor: Actor | None = None,
     ) -> Refresh:
-        self._line(line_id)
+        self.line(line_id)
         return self.refreshes.start(
             line_id,
             reason=reason,
@@ -999,6 +1070,7 @@ class MonitoringService:
                     ("scored live answers", LiveSampleRow),
                     ("steps back", StepBackRow),
                     ("refreshes", RefreshRow),
+                    ("suggestions for test cases", CaseSuggestionRow),
                 )
             }
 
@@ -1006,6 +1078,7 @@ class MonitoringService:
         with self._session() as session:
             for table in _OF_A_LINE:
                 session.execute(delete(table).where(table.line_id == line_id))
+            self.removals.forget_line(session, line_id)
             self._parts.audit.record(
                 "monitoring.line_deleted", "model_line", line_id, {}, actor=THE_APP, session=session
             )
@@ -1104,6 +1177,8 @@ _OF_A_LINE = (
     RefreshNoteRow,
     RefreshRow,
     RefreshLineRow,
+    CaseSuggestionRow,
+    CaseLookRow,
 )
 
 
@@ -1137,14 +1212,23 @@ def start() -> None:
     steps = Ticker(_service.step_backs.tick, STEP_BACK_TICK_SECONDS)
     # Reading the rows of a large dataset holds up neither of them.
     refreshes = Ticker(_service.refreshes.tick, REFRESH_TICK_SECONDS)
-    _tickers = (checks, traffic, steps, refreshes)
+    # And a model that writes drafts for test cases takes its time.
+    cases = Ticker(_service.test_case_book.tick, CASES_TICK_SECONDS)
+    # And the search for a name reads every document of a project.
+    removals = Ticker(_service.removals.tick, REMOVAL_TICK_SECONDS)
+    _tickers = (checks, traffic, steps, refreshes, cases, removals)
     _service.wake, _service.live_traffic.wake = checks.wake, traffic.wake
     _service.step_backs.wake = steps.wake
     _service.refreshes.wake = refreshes.wake
+    _service.test_case_book.wake = cases.wake
+    _service.removals.wake = removals.wake
     look_again = _service.refreshes.look_again
     _stop_listening = (
         events.subscribe(TOPIC_GATE_DECIDED, look_again),
         events.subscribe(TOPIC_VERSION_CHANGED, look_again),
+        events.subscribe(TOPIC_VERSION_CHANGED, _service.look_at_releases),
+        events.subscribe(TOPIC_STATUS_CHANGED, _service.removals.look_again),
+        events.subscribe(TOPIC_REFRESH, _service.removals.look_again),
     )
     modules.get(Projects).register(MonitorStage(_service))
     for ticker in _tickers:
@@ -1180,8 +1264,11 @@ def _make() -> MonitoringService:
             sources=later(lambda: modules.get(Sources)),
             cost=later(lambda: modules.get(Cost)),
             compute=later(lambda: modules.get(Compute)),
-            traces=NoTraces(),
+            catalogue=later(lambda: modules.get(Catalogue)),
+            llm=later(lambda: modules.get(Llm)),
+            traces=StoredTraces(lambda: modules.get(Traces)),
             scoring=later(lambda: modules.get(Evaluation)),
+            security=later(lambda: modules.get(Security)),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
             who=lambda: modules.get(Security).identity.current(),

@@ -40,3 +40,5 @@ class ServerRow(Base):
     rule_id: Mapped[str | None]
     """The permission that came with this server, to take back with it."""
     added_at: Mapped[datetime]
+    is_managed: Mapped[bool]
+    """It came with the settings of the organisation, and goes away with them."""

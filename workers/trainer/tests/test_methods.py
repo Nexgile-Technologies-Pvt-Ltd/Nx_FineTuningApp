@@ -20,6 +20,7 @@ from nx_engine.contracts.training import (
     Event,
     ExitCode,
     Method,
+    Reinforcement,
     RowsEvent,
     RunFolder,
     StepEvent,
@@ -29,7 +30,7 @@ from nx_engine.contracts.training import (
     read_record,
     write_control,
 )
-from nx_trainer.rows import IGNORED, PreferenceRow, RatedRow
+from nx_trainer.rows import IGNORED, PreferenceRow, QuestionRow, RatedRow
 from nx_trainer.testing import of, sample_pairs, sample_ratings, sample_rows
 from nx_trainer.testing.checkpoints import after_step
 
@@ -62,8 +63,19 @@ def test_the_experimental_methods_are_those_of_the_installed_version() -> None:
     for method in Method:
         rated = [RatedRow("a", [1, 2], [3], True), RatedRow("b", [2, 1], [4], False)]
         pairs = [PreferenceRow("a", [1, 2], [3], [4])]
+        questions = [QuestionRow("q", [1, 2], "Question", "Question", "Answer")]
         rows: Any = rated if method is Method.KTO else pairs if method.compares else []
-        tools = tools_for(method, beta=0.1, batch_size=2, seed=1, train=rows, validation=[])
+        rows = questions if method is Method.GRPO else rows
+        tools = tools_for(
+            method,
+            beta=0.1,
+            batch_size=2,
+            seed=1,
+            train=rows,
+            validation=[],
+            reinforcement=Reinforcement(),
+            rewards=lambda **_: [],
+        )
         from_trl[method] = tools.settings.__module__
     assert {name for name, place in from_trl.items() if ".experimental." in place} == EXPERIMENTAL
     assert set(available_methods()) == set(Method)

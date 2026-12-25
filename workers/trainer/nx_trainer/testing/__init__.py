@@ -9,15 +9,24 @@ They prove only that the code works, and say nothing about the quality of any re
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from nx_engine.contracts.training import (
+    REWARDS_FOLDER,
     BaseModelRef,
     DatasetRef,
     Event,
+    Grade,
+    GradeProblem,
+    GradeReply,
+    GradeRequest,
+    GraderRef,
     Method,
+    Reinforcement,
     RowsFile,
     RunFolder,
     RunInputs,
@@ -96,6 +105,61 @@ def sample_ratings(count: int = 16, bad: int | None = None) -> list[dict[str, An
     return out
 
 
+def sample_questions(count: int = 16) -> list[dict[str, Any]]:
+    """The same made-up forms as rows of reinforcement tuning, as the engine writes them."""
+    return [
+        {
+            "row_id": f"question-{i}",
+            "prompt": [{"role": "user", "content": f"Sample form {i}: which colour?"}],
+            "reference": f"The colour is {COLOURS[i % 8]}.",
+        }
+        for i in range(count)
+    ]
+
+
+SAMPLE_GRADER = GraderRef(test_set_id="sample-graders", test_set_version=1, test_id="sample-test")
+
+type Decide = Callable[[GradeRequest], Sequence[Grade] | GradeProblem]
+
+
+@contextmanager
+def grading_desk(folder: RunFolder, decide: Decide) -> Iterator[list[GradeRequest]]:
+    """Does what the engine's desk does, with `decide` in place of the graders of the app. Gives
+    the requests that it answered."""
+    asked: list[GradeRequest] = []
+    stop = threading.Event()
+
+    def answer() -> None:
+        place = folder.path / REWARDS_FOLDER
+        while not stop.wait(0.01):
+            for path in sorted(place.glob("ask-*.json")):
+                reply = path.with_name(path.name.replace("ask-", "reply-"))
+                if reply.exists():
+                    continue
+                try:
+                    request = GradeRequest.model_validate_json(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue  # taken back meanwhile
+                asked.append(request)
+                decided = decide(request)
+                done = (
+                    GradeReply(number=request.number, problem=decided)
+                    if isinstance(decided, GradeProblem)
+                    else GradeReply(number=request.number, grades=tuple(decided))
+                )
+                part = reply.with_name(f".{reply.name}.part")
+                part.write_text(done.model_dump_json(by_alias=True), encoding="utf-8")
+                part.replace(reply)
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    try:
+        yield asked
+    finally:
+        stop.set()
+        thread.join()
+
+
 def sample_plain(count: int = 16) -> list[dict[str, Any]]:
     """Made-up plain text without a question."""
     return [
@@ -134,6 +198,23 @@ def make_tokenizer(texts: Sequence[str], vocabulary: int = 400) -> Any:
         eos_token="<|im_end|>",
         pad_token="<|endoftext|>",
         chat_template=TEMPLATE,
+    )
+
+
+def _stage(number: int, method: Method, chosen: dict[str, Any]) -> Stage:
+    """`chosen` are the settings. For reinforcement tuning they can hold `reinforcement` too."""
+    chosen = dict(chosen)
+    graders: dict[str, Any] = {}
+    if method is Method.GRPO:
+        graders = {
+            "grader": SAMPLE_GRADER,
+            "reinforcement": Reinforcement(**chosen.pop("reinforcement", {})),
+        }
+    return Stage(
+        method=method,
+        dataset=DatasetRef(version_id=f"sample-{number}", digest="0" * 64),
+        settings=Settings(**chosen),
+        **graders,
     )
 
 
@@ -177,11 +258,7 @@ def make_run_folder(
             "target": Target(kind=TargetKind.LOCAL_CPU),
             "validation": Validation(**(checks or {})),
             "stages": tuple(
-                Stage(
-                    method=method,
-                    dataset=DatasetRef(version_id=f"sample-{i}", digest="0" * 64),
-                    settings=Settings(**(defaults | chosen)),
-                )
+                _stage(i, method, defaults | chosen)
                 for i, (method, _, _, chosen) in enumerate(plan)
             ),
         }

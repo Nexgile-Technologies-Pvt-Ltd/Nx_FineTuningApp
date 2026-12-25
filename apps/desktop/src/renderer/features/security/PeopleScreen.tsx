@@ -3,6 +3,7 @@ import { type Schemas, unwrap } from '@nexgile/api-client';
 import {
   Button,
   Card,
+  CheckboxField,
   type Column,
   ConfirmDialog,
   DataTable,
@@ -49,7 +50,13 @@ function People() {
   );
   const [chosen, setChosen] = useState<Person | null>(null);
   const columns: Array<Column<Person>> = [
-    { id: 'name', header: 'Name', cell: (row) => row.name, minWidth: 10, grow: 2 },
+    {
+      id: 'name',
+      header: 'Name',
+      cell: (row) => (row.is_shared ? `${row.name} (shared account)` : row.name),
+      minWidth: 10,
+      grow: 2,
+    },
     { id: 'email', header: 'Email address', cell: (row) => row.email ?? '', minWidth: 12, grow: 2 },
     {
       id: 'seen',
@@ -194,6 +201,22 @@ function RightsOf({ access, onChanged }: { access: Access; onChanged: () => void
     }
   }
 
+  async function markAsShared(isShared: boolean) {
+    setProblem(null);
+    try {
+      const params = { path: { person_id: access.person.id } };
+      await unwrap(
+        engine.PUT('/api/v1/security/people/{person_id}/shared', {
+          params,
+          body: { is_shared: isShared },
+        }),
+      );
+      onChanged();
+    } catch (error) {
+      setProblem(toProblem(error));
+    }
+  }
+
   return (
     <div className="nx-stack">
       {access.refusal && (
@@ -247,6 +270,14 @@ function RightsOf({ access, onChanged }: { access: Access; onChanged: () => void
         ]}
       />
       <p>Nobody approves their own work, whatever their roles are.</p>
+      {access.person.signed_in_at && (
+        <CheckboxField
+          label="Several people use this account"
+          hint="The app then does not take it for one person, for example as the second person who approves a model."
+          checked={access.person.is_shared}
+          onChange={(isShared) => void markAsShared(isShared)}
+        />
+      )}
       {problem && <ErrorState problem={problem} compact />}
       <div className="nx-row">
         <Button

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,7 +24,7 @@ from nx_engine.modules.compute.memory import text
 from nx_engine.modules.compute.packs.download import Downloader
 from nx_engine.modules.compute.packs.files import free_space
 from nx_engine.modules.compute.packs.lists import PackLists
-from nx_engine.modules.compute.packs.manifest import SignedManifest
+from nx_engine.modules.compute.packs.manifest import Manifest, SignedManifest
 from nx_engine.modules.compute.packs.progress import Work
 from nx_engine.modules.compute.packs.store import INSTALLED, NAMES, newest_last
 from nx_engine.modules.compute.packs.unpack import rules_for
@@ -51,7 +51,7 @@ class ServerPack:
 
 
 @dataclass(slots=True)
-class _Unpacked:
+class Unpacked:
     """What this installation has unpacked so far."""
 
     files: dict[str, int] = field(default_factory=dict)
@@ -106,6 +106,51 @@ def remove(link: Link, version: str) -> None:
     link.remove(f"{PLACE}/{version}")
 
 
+def sending(link: Link, manifest: Manifest, downloads: Downloader) -> Iterator[int]:
+    """Sends the parts that are not there yet, and says about once a second how many bytes
+    have arrived."""
+    there = link.files(ARRIVED)
+    copy = Upload(
+        [
+            Copy(here=downloads.place(part), there=f"{ARRIVED}/{part.sha256}", size=part.size)
+            for part in manifest.parts
+            if there.get(part.sha256) != part.size
+        ]
+    )
+    before = manifest.download_size - copy.total
+    while not copy.step(link, 1.0):
+        yield before + copy.done
+
+
+def unpacking(link: Link, manifest: Manifest, unpacked: Unpacked) -> Iterator[int]:
+    """Unpacks one part after the other, and says before each one how many bytes are done."""
+    target = f"{PLACE}/{manifest.version}"
+    if not unpacked.parts:
+        remove(link, manifest.version)
+        link.remove(f"{target}.new")
+    for part in manifest.parts:
+        yield sum(p.size for p in manifest.parts if p.sha256 in unpacked.parts)
+        if part.sha256 in unpacked.parts:
+            continue
+        answer = link.ask(
+            "unpack",
+            path=f"{ARRIVED}/{part.sha256}",
+            sha256=part.sha256,
+            to=f"{target}.new",
+            rules=rules_for(manifest, part)._asdict(),
+        )[0]
+        unpacked.files.update(answer["files"])
+        unpacked.parts.add(part.sha256)
+    missing = [name for name, path in manifest.programs.items() if path not in unpacked.files]
+    if missing:
+        raise PackError(f"The pack does not contain its program “{missing[0]}”.")
+    content = {"programs": dict(manifest.programs), "files": unpacked.files}
+    if _state(link, manifest.version) is None:
+        link.write(f"{target}.new/{INSTALLED}", json.dumps(content).encode())
+        link.ask("rename", path=f"{target}.new", to=target)
+    link.remove(ARRIVED)
+
+
 class Installation:
     """Brings one pack to one server."""
 
@@ -125,7 +170,7 @@ class Installation:
         self._name = name
         self._wait = wait
         self._clock = clock
-        self._unpacked = _Unpacked()
+        self._unpacked = Unpacked()
         self._was_there = False
 
     def run(self, work: Work) -> str:
@@ -178,50 +223,14 @@ class Installation:
             )
 
     def _send(self, link: Link, work: Work) -> None:
-        there = link.files(ARRIVED)
-        parts = [part for part in self._manifest.parts if there.get(part.sha256) != part.size]
-        copy = Upload(
-            [
-                Copy(here=self._downloads.place(p), there=f"{ARRIVED}/{p.sha256}", size=p.size)
-                for p in parts
-            ]
-        )
-        before = self._manifest.download_size - copy.total
-        while not copy.step(link, 1.0):
+        for done in sending(link, self._manifest, self._downloads):
             work.go_on()
-            work.report(
-                f"Sending to {self._name}", before + copy.done, self._manifest.download_size
-            )
+            work.report(f"Sending to {self._name}", done, self._manifest.download_size)
 
     def _unpack(self, link: Link, work: Work) -> None:
-        manifest, unpacked = self._manifest, self._unpacked
-        target = f"{PLACE}/{manifest.version}"
-        if not unpacked.parts:
-            remove(link, manifest.version)
-            link.remove(f"{target}.new")
-        for part in manifest.parts:
+        for done in unpacking(link, self._manifest, self._unpacked):
             work.go_on()
-            done = sum(p.size for p in manifest.parts if p.sha256 in unpacked.parts)
-            work.report(f"Unpacking on {self._name}", done, manifest.download_size)
-            if part.sha256 in unpacked.parts:
-                continue
-            answer = link.ask(
-                "unpack",
-                path=f"{ARRIVED}/{part.sha256}",
-                sha256=part.sha256,
-                to=f"{target}.new",
-                rules=rules_for(manifest, part)._asdict(),
-            )[0]
-            unpacked.files.update(answer["files"])
-            unpacked.parts.add(part.sha256)
-        missing = [name for name, path in manifest.programs.items() if path not in unpacked.files]
-        if missing:
-            raise PackError(f"The pack does not contain its program “{missing[0]}”.")
-        content = {"programs": dict(manifest.programs), "files": unpacked.files}
-        if _state(link, manifest.version) is None:
-            link.write(f"{target}.new/{INSTALLED}", json.dumps(content).encode())
-            link.ask("rename", path=f"{target}.new", to=target)
-        link.remove(ARRIVED)
+            work.report(f"Unpacking on {self._name}", done, self._manifest.download_size)
 
 
 def offered(lists: PackLists, machine: Machine) -> SignedManifest:

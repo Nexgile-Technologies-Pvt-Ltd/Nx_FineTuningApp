@@ -20,8 +20,7 @@ from typing import Any, Protocol
 
 import httpx
 import psutil
-from nx_gateway import __version__ as GATEWAY_VERSION
-from nx_gateway.settings import Bundle
+from nx_gateway.settings import Bundle, version
 
 from nx_engine.contracts.router import GatewayState, GatewayStatus, PausedModel, RouterError
 from nx_engine.core import gateways
@@ -94,11 +93,18 @@ class ModelGaveNoAnswerError(RouterError):
 
 class GatewayLink:
     def __init__(
-        self, options: LinkOptions, *, build: Callable[[], Bundle], entries: EntryStore
+        self,
+        options: LinkOptions,
+        *,
+        build: Callable[[], Bundle],
+        entries: EntryStore,
+        take_copies: Callable[[Mapping[str, Any]], None],
     ) -> None:
         self._options = options
         self._build = build
         self._entries = entries
+        self._take_copies = take_copies
+        self._copies_read: tuple[str, int] | None = None
         self._lock = threading.RLock()
         """Held while the gateway is started or gets new settings."""
         self._stop = threading.Event()
@@ -119,7 +125,7 @@ class GatewayLink:
         with self._lock:
             if self._threads or self._stop.is_set():
                 return
-            for work in (self._keep_running, self._fetch_entries):
+            for work in (self._keep_running, self._fetch_entries, self._fetch_copies):
                 thread = threading.Thread(target=work, name=f"router{work.__name__}", daemon=True)
                 self._threads.append(thread)
                 thread.start()
@@ -152,12 +158,17 @@ class GatewayLink:
             self._push(force=False)
 
     @staticmethod
-    def not_started(port: int, network_access: bool) -> GatewayStatus:
+    def not_started(port: int, network_access: bool, has_agents: bool) -> GatewayStatus:
+        reason = "The gateway starts with your first agent."
+        next_step = "Add the program that asks for answers as an agent."
+        if has_agents:
+            reason = "The gateway is not started yet."
+            next_step = "Open the router screen. The app starts the gateway then."
         return GatewayStatus(
             state=GatewayState.STOPPED,
             address=address_for_agents(port),
-            reason="The gateway is not started yet.",
-            next_step="Open the router screen. The app starts the gateway then.",
+            reason=reason,
+            next_step=next_step,
             network_access=network_access,
         )
 
@@ -182,10 +193,13 @@ class GatewayLink:
             )
         # It answers requests, and still something can be wrong with the latest settings.
         problem = self._problem
+        state, reason = GatewayState(found["state"]), problem or found["reason"]
+        if found.get("waits_for_keys") and state is GatewayState.RUNNING and problem is None:
+            state, reason = GatewayState.STARTING, "The gateway gets the keys of the models."
         return GatewayStatus(
-            state=GatewayState(found["state"]),
+            state=state,
             address=address,
-            reason=problem or found["reason"],
+            reason=reason,
             next_step=_KEEPS_TRYING if problem else found["next_step"],
             network_access=found["network_access"],
             added_ms_p50=found["added_ms_p50"],
@@ -236,6 +250,14 @@ class GatewayLink:
             raise ModelGaveNoAnswerError(error["code"], words, error["next_step"])
         if answer.status_code != 200:
             raise GatewayUnreachableError("The gateway belongs to another start of the app.")
+        return found
+
+    def take_shadow_texts(self, most: int) -> list[dict[str, Any]]:
+        """Questions with their two answers, to be scored. The gateway forgets them now."""
+        body = {"most": most}
+        found: list[dict[str, Any]] = self._request("POST", "/control/shadows/take", json=body)[
+            "texts"
+        ]
         return found
 
     # In the background
@@ -290,6 +312,33 @@ class GatewayLink:
             self._entries.store(found["instance"], found["entries"])
         return bool(found["waiting"])
 
+    def _fetch_copies(self) -> None:
+        """Requests with their texts, for `traces`. An error here says its type only, because
+        a message could hold a text."""
+        while not self._stop.is_set():
+            try:
+                more = self._fetch_copies_once()
+            except GatewayUnreachableError:
+                self._stop.wait(1.0)
+            except Exception as error:
+                log.error("Copies for `traces` could not be handed over: %s", type(error).__name__)
+                self._copies_read = None  # They come again. `traces` knows those that it has.
+                self._stop.wait(5.0)
+            else:
+                if not more:
+                    self._stop.wait(GROUP_SECONDS)
+
+    def _fetch_copies_once(self) -> bool:
+        instance, number = self._copies_read or ("", 0)
+        query = {"instance": instance, "after": number, "wait": WAIT_SECONDS}
+        found = self._request(
+            "GET", "/control/copies", params=query, timeout=WAIT_SECONDS + CALL_SECONDS
+        )
+        if found["copies"] or found["not_given"]:
+            self._take_copies(found)
+        self._copies_read = found["instance"], found["last"]
+        return bool(found["waiting"])
+
     # The process
 
     def _alive(self) -> bool:
@@ -314,7 +363,7 @@ class GatewayLink:
             self._address = f"http://127.0.0.1:{state['control_port']}"
             try:
                 found = self.raw_status()
-                if found["version"] == GATEWAY_VERSION:
+                if found["version"] == version():
                     self._pid, self._revision = found["pid"], found["settings_revision"]
                     log.info("Found the running gateway again")
                     return

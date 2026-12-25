@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.serving import (
@@ -54,6 +55,7 @@ class _Use:
     requests: int
     errors: int
     cancelled: int
+    refused: int
 
 
 class Figures:
@@ -144,10 +146,22 @@ class Figures:
                 return
             try:
                 self._write(found)
+            except IntegrityError:
+                self._write_one_by_one(found)
             except Exception:
                 with self._hand:  # Nothing is lost: the next try takes them too.
                     self._waiting = [*found, *self._waiting][-MOST_WAITING:]
                 raise
+
+    def _write_one_by_one(self, found: Sequence[RequestRecord]) -> None:
+        """One record that the database refuses must not stop the figures of all others."""
+        refused = 0
+        for record in found:
+            try:
+                self._write([record])
+            except IntegrityError:
+                refused += 1
+        log.error("%d requests with a wrong record are not counted.", refused)
 
     def _write(self, found: Sequence[RequestRecord]) -> None:
         ids = {record.endpoint_id for record in found}
@@ -263,6 +277,7 @@ class Figures:
             requests=sum(use.requests for use in by_agent.values()),
             errors=sum(use.errors for use in by_agent.values()),
             cancelled=sum(use.cancelled for use in by_agent.values()),
+            refused=sum(use.refused for use in by_agent.values()),
             first_token=percentiles(first),
             total=percentiles(total),
             output_tokens_per_second=None if written is None else written / seconds,
@@ -311,6 +326,7 @@ def _use(
             requests=found.total(),
             errors=found[RequestOutcome.ERROR.value],
             cancelled=found[RequestOutcome.CANCELLED.value],
+            refused=found[RequestOutcome.REFUSED.value],
         )
         for agent, found in counts.items()
     }

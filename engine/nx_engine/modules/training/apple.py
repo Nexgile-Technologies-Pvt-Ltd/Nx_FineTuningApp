@@ -38,8 +38,16 @@ DPO = Limit(
 )
 """`dpo` stays the name for programs, so that older screens still find it."""
 
+REINFORCEMENT = Limit(
+    choice="reinforcement",
+    name="Reinforcement tuning (GRPO)",
+    reason="MLX-LM, which trains on a Mac, has no reinforcement tuning. It needs a computer with an "
+    "NVIDIA GPU.",
+)
+
 ON_A_MAC = (
     DPO,
+    REINFORCEMENT,
     Limit(
         choice="on_policy_distillation",
         name="On-policy distillation",

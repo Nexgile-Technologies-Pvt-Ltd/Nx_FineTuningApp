@@ -12,6 +12,7 @@ const version: Version = {
   requests: 1240,
   errors: 12,
   cancelled: 31,
+  refused: 0,
   first_token: { p50_ms: 210, p95_ms: 890, requests: 1100 },
   total: { p50_ms: 1200, p95_ms: 12_400, requests: 1197 },
   requests_per_minute: 0.861,
@@ -29,6 +30,7 @@ const quiet: Version = {
   requests: 0,
   errors: 0,
   cancelled: 0,
+  refused: 0,
   requests_per_minute: 0,
   agents: [],
 };
@@ -98,6 +100,7 @@ it('shows apart what the guardrails added, and only when there are any', async (
     ...version,
     guardrails_first: { p50_ms: 3, p95_ms: 14, requests: 1100 },
     guardrails_total: { p50_ms: 0.4, p95_ms: 0.8, requests: 1190 },
+    refused: 62,
   };
   versions = [checked, quiet];
   render(<LineFigures lineId="line" />);
@@ -105,6 +108,8 @@ it('shows apart what the guardrails added, and only when there are any', async (
   screen.getByText('First word: p95 14 ms');
   screen.getByText('Whole: p95 under 1 ms');
   screen.getByText('of 1,190 answers');
+  screen.getByText('Refused');
+  screen.getByText('62');
 });
 
 it('warns when one slow request decides p95', async () => {

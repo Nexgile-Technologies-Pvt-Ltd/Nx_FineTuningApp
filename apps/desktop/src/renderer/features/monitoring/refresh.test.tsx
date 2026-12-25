@@ -1,8 +1,10 @@
+import type { Schemas } from '@nexgile/api-client';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { RefreshScreen } from './RefreshScreen';
 import type { Refresh, RefreshPlan, RefreshWatch } from './refresh';
+import { alertPath } from './words';
 
 const LINE = '01900000-0000-7000-8000-000000000011';
 const VERSION = '01900000-0000-7000-8000-000000001703';
@@ -199,8 +201,8 @@ it('says what a refresh waits for, where that is, and lets a person go on withou
   const steps = within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem');
   expect(steps.map((it) => it.textContent)).toEqual([
     'A person allows it, done',
-    'Test cases from changed documents, done',
     'New passages, done',
+    'Test cases from changed documents, done',
     'Rows for the new passages, here now',
     'New dataset, not yet',
     'Training, not yet',
@@ -316,4 +318,9 @@ it('has nothing to refresh without a live version', async () => {
   const { asked } = playEngine({}, []);
   await screen.findByText('No version is live, so there is nothing to refresh.');
   expect(asked('/refresh/plan')).toBe(0);
+});
+
+it('leads from its alert to its page', () => {
+  const alert = { kind: 'refresh_failed', line_id: LINE } as Schemas['WatchAlert'];
+  expect(alertPath(alert)).toBe(`/monitoring/lines/${LINE}/refresh`);
 });

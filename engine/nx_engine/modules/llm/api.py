@@ -212,7 +212,7 @@ def kept_answers() -> KeptAnswersOut:
 def clear_kept_answers() -> KeptAnswersOut:
     """Delete all kept answers. The same questions are asked, and paid for, again."""
     service = _service()
-    service.clear_answers()
+    service.forget_answers()
     return KeptAnswersOut(count=service.answers.count(), keep_days=KEEP_DAYS)
 
 

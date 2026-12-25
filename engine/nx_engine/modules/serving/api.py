@@ -10,7 +10,7 @@ from pydantic import Field, model_validator
 
 from nx_engine.contracts.serving import Endpoint, EndpointState, Engine, ModelRef, Purpose
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
-from nx_engine.modules.serving import chat_api, figure_api, guard_api, line_api
+from nx_engine.modules.serving import chat_api, figure_api, guard_api, line_api, scale_api
 from nx_engine.modules.serving.service import service
 
 router = APIRouter()
@@ -18,6 +18,7 @@ router.include_router(chat_api.router)
 router.include_router(line_api.router)
 router.include_router(figure_api.router)
 router.include_router(guard_api.router)
+router.include_router(scale_api.router)
 
 
 class ModelServer(ContractModel):
@@ -37,6 +38,7 @@ class ModelServer(ContractModel):
     precision: str | None = Field(None, description='For example "4 bit".')
     context_tokens: int | None = None
     memory_bytes: int | None = Field(None, description="Servers with one base model share it.")
+    servers: int = Field(1, description="So many answer for it, each on a GPU of its own.")
     restarts: int = Field(description="How often it started again after it stopped by itself.")
     created_at: UtcDatetime
     ready_at: UtcDatetime | None = None
@@ -61,6 +63,7 @@ class ModelServer(ContractModel):
             precision=endpoint.precision,
             context_tokens=endpoint.context_tokens,
             memory_bytes=endpoint.memory_bytes,
+            servers=endpoint.servers,
             restarts=endpoint.restarts,
             created_at=endpoint.created_at,
             ready_at=endpoint.ready_at,

@@ -9,24 +9,27 @@ from typing import Any
 
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Gates
+from nx_engine.contracts.registry import GateOpenError, Gates
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Sources, SourcesError
-from nx_engine.core import artifacts, db, events, jobs, registry
+from nx_engine.core import artifacts, db, events, host, jobs, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.parsers import Parser
 from nx_engine.modules.sources.parsing import ParserByType
 from nx_engine.modules.sources.parsing.docling import DoclingParser
+from nx_engine.modules.sources.parsing.light import LightParser
 from nx_engine.modules.sources.parsing.packs import find_reader
 from nx_engine.modules.sources.ports import (
     ARTIFACT_PAGE_IMAGE,
+    JOB_COMPARE,
     JOB_PREVIEW,
     JOB_READ,
     JOB_SYNC,
     JobNow,
     Ports,
 )
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.schedule import Ticker
 from nx_engine.modules.sources.service import SourcesService
 from nx_engine.modules.sources.work import Report, ShouldStop, Task, Works
@@ -91,16 +94,27 @@ def connect() -> SourcesService:
         gates=lambda: registry.get(Gates),
         projects=lambda: registry.get(Projects),
         now=utc_now,
+        directory=lambda: registry.get(Security).identity.login_directory(),
+        is_server=host.current().is_server,
     )
     service = SourcesService(ports)
     reader = DoclingParser(
         find_reader(lambda: registry.get(Compute)),
         lambda picture: artifacts.put(picture, ARTIFACT_PAGE_IMAGE),
     )
-    parser = ParserByType(reader)
+    parser = ParserByType(
+        {
+            ReaderKind.DOCUMENTS: reader,
+            ReaderKind.BUILT_IN: LightParser(),
+            ReaderKind.SERVER: service.server.parser,
+        }
+    )
 
     def sync(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
-        done = service.get_sync(service.run_sync(payload, progress=report, should_stop=stop))
+        try:
+            done = service.get_sync(service.run_sync(payload, progress=report, should_stop=stop))
+        except GateOpenError as error:
+            raise jobs.JobFailedError(error.detail, next_step=error.next_step) from None
         if done.error is not None:
             raise jobs.JobFailedError(done.error, next_step=done.error_next_step or "Sync again.")
         return {"sync_id": done.id}
@@ -116,7 +130,12 @@ def connect() -> SourcesService:
             raise jobs.JobFailedError(done.error, next_step=done.error_next_step or "Try again.")
         return {"found": done.found if done is not None else 0}
 
-    tasks = {JOB_SYNC: sync, JOB_READ: read, JOB_PREVIEW: preview}
+    def compare(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
+        extractor = Extractor(ports, parser, progress=report, should_stop=stop)
+        service.comparisons.run(payload, extractor)
+        return {}
+
+    tasks = {JOB_SYNC: sync, JOB_READ: read, JOB_PREVIEW: preview, JOB_COMPARE: compare}
     _open = _Open(service, parser, reader, Works(), Ticker(service.start_due_syncs), tasks)
     return service
 
@@ -146,6 +165,11 @@ def _here() -> _Open:
     return _open
 
 
+def has_document_reader() -> bool:
+    """Whether the add-on that reads every type of file is installed."""
+    return _open is not None and _open.reader.is_installed()
+
+
 def works() -> Works:
     return _here().works
 
@@ -153,7 +177,8 @@ def works() -> Works:
 def begin_work(job_id: str, kind: str, payload: Mapping[str, Any]) -> bool:
     here = _here()
     # One sync of a source at a time, and one reading in all, because it needs much memory.
-    lane = f"{kind}/{payload['source_id']}" if kind != JOB_READ else kind
+    reads = kind in {JOB_READ, JOB_COMPARE}
+    lane = JOB_READ if reads else f"{kind}/{payload['source_id']}"
     return here.works.begin(job_id, lane, _explained(here.tasks[kind]), payload)
 
 

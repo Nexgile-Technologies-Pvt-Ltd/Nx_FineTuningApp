@@ -45,6 +45,10 @@ def _prepare(options: dict[str, Any]) -> bool:
     return bool(options.pop("http2", False))
 
 
+type _Key = tuple[str | None, network.FileVersion]
+"""The proxy, and the certificates of the company."""
+
+
 class _Pins:
     """The addresses that were checked last, for each name and port."""
 
@@ -153,7 +157,7 @@ class CheckedTransport(httpx.BaseTransport):
         self._purpose = purpose
         self._http2 = http2
         self._pins = _Pins()
-        self._transports: dict[str | None, httpx.HTTPTransport] = {}
+        self._transports: dict[_Key, httpx.HTTPTransport] = {}
         self._lock = threading.Lock()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
@@ -180,12 +184,13 @@ class CheckedTransport(httpx.BaseTransport):
 
     def _transport_for(self, route: Route) -> httpx.HTTPTransport:
         _pin(self._pins, self._egress, route)
-        key = route.proxy.url if route.proxy else None
+        file = self._egress.certificate_file
+        key = (route.proxy.url if route.proxy else None, network.version_of(file))
         with self._lock:
             if key not in self._transports:
                 options = _pool_options(
                     route.proxy,
-                    network.trusted_certificates(self._egress.certificate_file),
+                    network.trusted_certificates(file),
                     self._http2,
                 )
                 options["network_backend"] = _PinnedBackend(self._pins)
@@ -203,7 +208,7 @@ class AsyncCheckedTransport(httpx.AsyncBaseTransport):
         self._purpose = purpose
         self._http2 = http2
         self._pins = _Pins()
-        self._transports: dict[str | None, httpx.AsyncHTTPTransport] = {}
+        self._transports: dict[_Key, httpx.AsyncHTTPTransport] = {}
         self._lock = threading.Lock()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -234,12 +239,13 @@ class AsyncCheckedTransport(httpx.AsyncBaseTransport):
 
     def _transport_for(self, route: Route) -> httpx.AsyncHTTPTransport:
         _pin(self._pins, self._egress, route)
-        key = route.proxy.url if route.proxy else None
+        file = self._egress.certificate_file
+        key = (route.proxy.url if route.proxy else None, network.version_of(file))
         with self._lock:
             if key not in self._transports:
                 options = _pool_options(
                     route.proxy,
-                    network.trusted_certificates(self._egress.certificate_file),
+                    network.trusted_certificates(file),
                     self._http2,
                 )
                 options["network_backend"] = _AsyncPinnedBackend(self._pins)

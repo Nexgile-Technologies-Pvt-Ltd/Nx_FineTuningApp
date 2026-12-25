@@ -258,7 +258,7 @@ function Comparison({ candidates }: { candidates: readonly Candidate[] }) {
   );
 }
 
-function LeftOut({ items }: { items: ReadonlyArray<Schemas['LeftOut']> }) {
+function LeftOut({ items }: { items: ReadonlyArray<Schemas['LaunchLeftOut']> }) {
   return (
     <Card title="Not started">
       <KeyValueList items={items.map((it) => ({ label: it.model_name, value: it.reason }))} />

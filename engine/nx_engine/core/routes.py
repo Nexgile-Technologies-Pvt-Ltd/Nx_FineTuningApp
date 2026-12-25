@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field, StringConstraints
 
 from .. import __version__
-from . import artifacts, db, disks, events, host, jobs, registry
+from . import artifacts, db, disks, events, host, jobs, registry, slow_queries
 from . import workspace as files
 from .errors import AppError, DesktopOnlyError, InvalidError
 from .event_stream import stream
@@ -358,11 +358,75 @@ def storage() -> Storage:
             "some space."
         )
     return Storage(
-        database_bytes=opened.database.stat().st_size,
+        database_bytes=database.size_bytes(),
         log_bytes=database.wal_bytes(),
         longest_read_seconds=database.longest_read(),
         free_bytes=free,
         warnings=warnings,
+    )
+
+
+class ReadAsAWhole(ContractModel):
+    """A large table that a question read from the first row to the last. An index may be missing."""
+
+    name: str
+    rows: BigInt
+    """As the database estimates it."""
+
+
+class SlowQueryInfo(ContractModel):
+    """A question to the database that took too long, without the values in it."""
+
+    statement: str
+    times: BigInt
+    total_seconds: float
+    longest_seconds: float
+    last_at: UtcDatetime
+    whole_tables: list[ReadAsAWhole]
+
+
+class MissingIndexInfo(ContractModel):
+    """An index that this version of the app needs and the database does not have."""
+
+    table: str
+    name: str
+    columns: list[str]
+
+
+class SlowQueryReport(ContractModel):
+    """What makes the database slow."""
+
+    since: UtcDatetime
+    """The workspace was opened then. Nothing is known from before."""
+    slow_seconds: float
+    """A question that takes longer is in the list."""
+    slow: list[SlowQueryInfo]
+    """The ones that took the most time together come first."""
+    missing_indexes: list[MissingIndexInfo]
+
+
+@router.get("/storage/slow-queries", openapi_extra={"x-right": "look everywhere"})
+def get_slow_queries() -> SlowQueryReport:
+    """List the questions to the database that take too long, and the indexes that are missing."""
+    database, engine = db.current(), host.current()
+    return SlowQueryReport(
+        since=database.slow.since,
+        slow_seconds=slow_queries.SLOW_SECONDS,
+        slow=[
+            SlowQueryInfo(
+                statement=it.statement,
+                times=it.times,
+                total_seconds=it.total_seconds,
+                longest_seconds=it.longest_seconds,
+                last_at=it.last_at,
+                whole_tables=[ReadAsAWhole(name=t.name, rows=t.rows) for t in it.whole_tables],
+            )
+            for it in database.slow.list()
+        ],
+        missing_indexes=[
+            MissingIndexInfo(table=it.table, name=it.name, columns=list(it.columns))
+            for it in database.missing_indexes(engine.modules)
+        ],
     )
 
 

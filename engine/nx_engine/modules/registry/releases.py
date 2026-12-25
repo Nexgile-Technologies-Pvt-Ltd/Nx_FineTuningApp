@@ -28,6 +28,7 @@ from nx_engine.contracts.registry import (
 )
 from nx_engine.contracts.security import Actor
 from nx_engine.core.errors import NotAvailableError
+from nx_engine.modules.registry.audience import Audience
 from nx_engine.modules.registry.gates import (
     GateService,
     decision_of,
@@ -55,6 +56,7 @@ class Releases:
         evaluation: Evaluation,
         projects: Projects,
         datasets: Datasets,
+        audience: Audience,
         makers: Makers,
         clock: Clock,
     ) -> None:
@@ -63,6 +65,7 @@ class Releases:
         self._evaluation = evaluation
         self._projects = projects
         self._datasets = datasets
+        self._audience = audience
         self._makers = makers
         self._clock = clock
 
@@ -199,13 +202,14 @@ class Releases:
                 ),
             ]
             earlier = _earlier(session, row.id)
-            damage = row.health_reason if row.health == Health.DAMAGED else None
+            damage = row.health_reason if row.health != Health.OK else None
         for id, digest in data:
             value = f"{self._dataset_name(id)}. {decided[id]}"
             path = f"/datasets/versions/{id}"
             made_from.append(
                 GateEvidence(label="Trained on", value=value, ref=digest, screen_path=path)
             )
+        made_from += self._audience.evidence(version_id)
         for id, teacher in teachers:
             value = f"{teacher}. {decided[id]}"
             made_from.append(GateEvidence(label="Teacher", value=value, ref=id))

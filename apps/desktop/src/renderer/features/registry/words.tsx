@@ -37,6 +37,7 @@ export function VersionState({
   return (
     <>
       {version.health === 'damaged' && <StatusLabel tone="bad">Damaged</StatusLabel>}{' '}
+      {version.health === 'deleted' && <StatusLabel tone="info">Files deleted</StatusLabel>}{' '}
       {version.held && <StatusLabel tone="bad">Held back</StatusLabel>}{' '}
       {version.is_practice && <StatusLabel tone="info">Practice, made up</StatusLabel>}{' '}
       <StatusLabel tone={tone}>
@@ -55,6 +56,7 @@ const METHODS: Record<Version['method'], string> = {
   dpo: 'Preference tuning (DPO)',
   kto: 'Preference tuning (KTO)',
   orpo: 'Preference tuning (ORPO)',
+  grpo: 'Reinforcement tuning (GRPO)',
   continued_pretraining: 'Continued pretraining',
   distil_written: 'Distillation from written answers',
   distil_on_policy: 'On-policy distillation',

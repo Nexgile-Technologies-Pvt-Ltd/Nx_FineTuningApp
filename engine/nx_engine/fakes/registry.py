@@ -27,6 +27,10 @@ nothing waits for a decision unless your test wants it:
     gates = FakeGates(on=True)                 # every gate asks
     gates.require(request)                     # raises GateOpenError
     gates.approve_all()                        # as if a person had approved what is open
+
+An export of the stand-in is a real ZIP file, but it has no weights:
+
+    exports = FakeExports(registry)            # brings a version into this registry
 """
 
 from __future__ import annotations
@@ -34,19 +38,32 @@ from __future__ import annotations
 import hashlib
 import itertools
 import threading
+import zipfile
 from collections import Counter, deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from pathlib import Path
 
 from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
+    EXPORT_FORMAT,
     MAX_LIMIT,
     TAKES_TRAFFIC,
+    AudienceNotAllowedError,
     BaseModel,
     BaseModelMismatchError,
     DatasetRef,
+    DatasetRole,
     Direction,
+    Export,
+    ExportChoice,
+    ExportList,
+    ExportNotFoundError,
+    ExportPart,
+    ExportWanted,
+    FileKind,
     FileRole,
     Gate,
     GateApproval,
@@ -67,15 +84,25 @@ from nx_engine.contracts.registry import (
     GateSubject,
     Health,
     Hold,
+    Imported,
     InvalidCursorError,
     InvalidVersionError,
     LinkReport,
+    ListedBase,
+    ListedDataset,
+    ListedFile,
+    ListedLicence,
+    ListedVersion,
     LoadPermit,
     LoadPurpose,
     Method,
     NewVersion,
     NodeKind,
+    NotAnExportError,
+    NotInExport,
     NotReleasedError,
+    ReceivedDataset,
+    ReceivedExport,
     RunAlreadyRegisteredError,
     Score,
     ScoreAgainst,
@@ -92,8 +119,8 @@ from nx_engine.contracts.registry import (
     TraceNode,
     TraceNotFoundError,
     Version,
-    VersionDamagedError,
     VersionFile,
+    VersionInUseError,
     VersionNotFoundError,
     VersionOrigin,
     VersionPage,
@@ -103,6 +130,7 @@ from nx_engine.contracts.registry import (
     explain_hold,
     explain_refusal,
     why_not,
+    why_unusable,
 )
 from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor, OwnWorkError
 
@@ -130,6 +158,7 @@ SAMPLE_IMPORTED_DATASET_VERSION_ID = "01900000-0000-7000-8000-000000001709"
 
 SAMPLE_START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _NOT_RELEASED = "This version has not passed the promotion gate."
+_HAS_ANSWERED = TAKES_TRAFFIC | {VersionStatus.ROLLBACK_TARGET}
 
 
 def sample_digest(text: str) -> str:
@@ -182,6 +211,28 @@ def sample_new_version(run_id: str = "sample-run", line_id: str = SAMPLE_LINE_ID
     )
 
 
+_LIST = "export.json"
+_SAMPLE_GUIDE = b"SAMPLE. This export is made up.\n"
+_SAMPLE_DATASET = ListedDataset(
+    version_id=SAMPLE_DATASET_VERSION_ID,
+    name="SAMPLE dataset",
+    number=1,
+    role=DatasetRole.TRAINING,
+    digest=sample_digest("dataset"),
+    row_count=3,
+    folder=None,
+)
+_SAMPLE_LICENCE = ListedLicence(
+    applies_to="SAMPLE open student",
+    name="Apache-2.0",
+    version="2.0",
+    url="https://www.apache.org/licenses/LICENSE-2.0",
+    read_on=SAMPLE_START.date(),
+    summary="SAMPLE",
+    conditions=[],
+)
+
+
 class FakeRegistry:
     """Keeps the promises of ``nx_engine.contracts.registry.Registry``, in memory."""
 
@@ -193,11 +244,12 @@ class FakeRegistry:
         self._new: dict[str, NewVersion] = {}
         self._allowed: set[str] = set()
         self._refusals: dict[str, str] = {}
+        self._too_wide: dict[str, str] = {}
         self._nodes: dict[tuple[NodeKind, str], TraceNode] = {}
         self._edges: list[TraceEdge] = []
         self._gaps: dict[tuple[NodeKind, str], TraceGap] = {}
         self._ids = itertools.count(1)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.releases = FakeGates(on=True)
         """The questions of `ask_release`."""
         if samples:
@@ -212,6 +264,12 @@ class FakeRegistry:
     def disallow(self, version_id: str, reason: str = _NOT_RELEASED) -> None:
         self._allowed.discard(self.get(version_id).id)
         self._refusals[version_id] = reason
+
+    def open_to_too_many(self, version_id: str, reason: str | None) -> None:
+        """Somebody who can ask the model may not see all that it learned from. None ends that."""
+        self._too_wide.pop(self.get(version_id).id, None)
+        if reason is not None:
+            self._too_wide[version_id] = reason
 
     def damage(self, version_id: str, reason: str) -> None:
         self._update(version_id, health=Health.DAMAGED, health_reason=reason)
@@ -351,10 +409,8 @@ class FakeRegistry:
                 )
             share = self._share(version, status, traffic_percent)
             if status in TAKES_TRAFFIC or status is VersionStatus.SHADOW:
-                if version.health is Health.DAMAGED:
-                    raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
-                if not self.can_serve(version_id).allowed:
-                    raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
+                self._need_files(version)
+                self._need_release(version_id)
             return self._change(version, status, share, replaces, actor or LOCAL_USER, reason)
 
     def hold_back(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
@@ -395,8 +451,7 @@ class FakeRegistry:
         return decision
 
     def _need_no_release(self, version: Version) -> None:
-        if version.health is Health.DAMAGED:
-            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        self._need_files(version)
         if version.id in self._allowed or version.status is VersionStatus.RETIRED:
             raise GateRefusedError(
                 f"{version.name} is released already, or it is retired.",
@@ -406,21 +461,69 @@ class FakeRegistry:
     def can_serve(self, version_id: str) -> ServeCheck:
         version = self.get(version_id)
         reasons = []
-        if version.health is Health.DAMAGED:
-            reasons.append(f"{version.name} is damaged: {version.health_reason}")
+        unusable = why_unusable(version.name, version.health, version.health_reason)
+        if unusable is not None:
+            reasons.append(unusable.detail)
         if version.held is not None:
             reasons.append(explain_hold(version.name, version.held))
         if version_id not in self._allowed:
             reasons.append(self._refusals.get(version_id, _NOT_RELEASED))
+        audience = self.check_audience(version_id)
+        next_step = NotReleasedError.next_step if reasons else audience.next_step
+        if version.status not in _HAS_ANSWERED:
+            reasons += audience.reasons
         return ServeCheck(
             version_id=version_id,
             allowed=not reasons,
             reasons=tuple(reasons),
-            next_step=None if not reasons else NotReleasedError.next_step,
+            next_step=next_step if reasons else None,
         )
+
+    def check_audience(self, version_id: str) -> ServeCheck:
+        reason = self._too_wide.get(self.get(version_id).id)
+        return ServeCheck(
+            version_id=version_id,
+            allowed=reason is None,
+            reasons=() if reason is None else (reason,),
+            next_step=None if reason is None else AudienceNotAllowedError.next_step,
+        )
+
+    def _need_release(self, version_id: str) -> None:
+        check = self.can_serve(version_id)
+        if check.allowed:
+            return
+        if check.reasons == self.check_audience(version_id).reasons:
+            raise AudienceNotAllowedError(" ".join(check.reasons))
+        raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
+
+    def _need_files(self, version: Version) -> None:
+        unusable = why_unusable(version.name, version.health, version.health_reason)
+        if unusable is not None:
+            raise unusable
 
     def check_files(self, version_id: str) -> Version:
         return self.get(version_id)
+
+    def delete_files(
+        self,
+        version_id: str,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+        although_in_use: bool = False,
+    ) -> Version:
+        if not reason.strip():
+            raise StatusChangeRefusedError("This needs a reason.", next_step="Write one sentence.")
+        with self._lock:
+            version = self.get(version_id)
+            in_use = version.status not in (VersionStatus.CANDIDATE, VersionStatus.RETIRED)
+            if version.health is Health.DELETED:
+                return version
+            if in_use and not although_in_use:
+                raise VersionInUseError(f"{version.name} is in use.")
+            if in_use:
+                self.hold_back(version_id, reason=reason, actor=actor)
+            return self._update(version_id, health=Health.DELETED, health_reason=reason)
 
     def check_load(
         self,
@@ -430,16 +533,15 @@ class FakeRegistry:
         base_digest: str | None = None,
     ) -> LoadPermit:
         version = self.get(version_id)
-        if version.health is Health.DAMAGED:
-            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        self._need_files(version)
         if version.is_adapter and base_digest != version.base.digest:
             raise BaseModelMismatchError(
                 f"{version.name} was trained on {version.base.name}, revision "
                 f"{version.base.revision}. "
                 + ("No base model was named." if base_digest is None else "This is another one.")
             )
-        if purpose is LoadPurpose.PRODUCTION and not self.can_serve(version_id).allowed:
-            raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
+        if purpose is LoadPurpose.PRODUCTION:
+            self._need_release(version_id)
         return LoadPermit(
             version_id=version_id,
             purpose=purpose,
@@ -729,6 +831,144 @@ class FakeRegistry:
             reason="This dataset was imported without its sources, so the trace ends here.",
             is_error=False,
         )
+
+
+class FakeExports:
+    """Keeps the promises of ``Exports``. Its ZIP file holds one text and the list of the content.
+    ``take_in`` registers a made-up version, with the name and number of files of the sample one."""
+
+    is_fake = True
+
+    def __init__(self, registry: FakeRegistry | None = None) -> None:
+        self.registry = registry or FakeRegistry()
+        self.exports: dict[str, Export] = {}
+        self._ids = itertools.count(1)
+
+    def choice(self, version_id: str) -> ExportChoice:
+        version = self.registry.get(version_id)
+        return ExportChoice(
+            model=tuple(ExportPart(name=f.name, size_bytes=f.size_bytes) for f in version.files),
+            base=ExportPart(name=version.base.name, reason="The stand-in has no base model."),
+            datasets=(ExportPart(name=_SAMPLE_DATASET.name),),
+            tests=(),
+            licences=(_SAMPLE_LICENCE,),
+        )
+
+    def prepare(self, version_id: str, wanted: ExportWanted) -> Export:
+        version = self.registry.get(version_id)
+        damaged = why_unusable(version.name, version.health, version.health_reason)
+        if damaged is not None:
+            raise damaged
+        base = version.base
+        content = ExportList(
+            format=EXPORT_FORMAT,
+            made_at=SAMPLE_START,
+            made_with="SAMPLE stand-in",
+            sample_data=True,
+            version=ListedVersion(
+                id=version.id,
+                line_name="SAMPLE model line",
+                number=version.number,
+                run_id=version.run_id,
+                origin=version.origin,
+                method=version.method,
+                base=ListedBase(
+                    model_id=base.model_id,
+                    name=base.name,
+                    revision=base.revision,
+                    digest=base.digest,
+                    licence=base.licence,
+                    repository=None,
+                ),
+                owner_name=version.owner_name,
+                teachers=[],
+                settings=dict(version.settings),
+                precision=version.precision,
+                trained_at=version.trained_at,
+                note=version.note,
+                files={},
+            ),
+            signature=None,
+            datasets=[_SAMPLE_DATASET] if wanted.datasets else [],
+            tests=[],
+            licences=[_SAMPLE_LICENCE],
+            left_out=[NotInExport(what="The weights", reason="The stand-in has none.")],
+            files=[
+                ListedFile(
+                    path="README.md",
+                    sha256=hashlib.sha256(_SAMPLE_GUIDE).hexdigest(),
+                    size_bytes=len(_SAMPLE_GUIDE),
+                    kind=FileKind.GUIDE,
+                )
+            ],
+        )
+        export = Export(
+            id=f"01900000-0000-7000-8018-{next(self._ids):012d}",
+            version_id=version.id,
+            file_name=f"SAMPLE model line {version.name}.zip",
+            size_bytes=len(_SAMPLE_GUIDE) + len(_list_bytes(content)),
+            content=content,
+            made_at=SAMPLE_START,
+        )
+        self.exports[export.id] = export
+        return export
+
+    def get(self, export_id: str) -> Export:
+        if export_id not in self.exports:
+            raise ExportNotFoundError("This export does not exist.")
+        return self.exports[export_id]
+
+    def stream(self, export_id: str) -> Iterator[bytes]:
+        content = self.get(export_id).content
+        file = BytesIO()
+        with zipfile.ZipFile(file, "w") as archive:
+            for name, data in (("README.md", _SAMPLE_GUIDE), (_LIST, _list_bytes(content))):
+                archive.writestr(zipfile.ZipInfo(name), data)  # with a time that is always the same
+        data = file.getvalue()
+        return iter([data[:100], data[100:]])
+
+    def look(self, file: Path) -> ReceivedExport:
+        try:
+            with zipfile.ZipFile(file) as archive:
+                content = ExportList.model_validate_json(archive.read(_LIST))
+        except (zipfile.BadZipFile, KeyError, ValueError) as error:
+            raise NotAnExportError("This file is not complete.") from error
+        return ReceivedExport(
+            content=content, size_bytes=file.stat().st_size, key_fingerprint=None, key_state=None
+        )
+
+    def take_in(
+        self,
+        file: Path,
+        *,
+        line_id: str,
+        note: str,
+        with_datasets: bool = True,
+        with_tests: bool = True,
+    ) -> Imported:
+        content = self.look(file).content
+        new = replace(
+            sample_new_version(f"import-{content.version.id}", line_id),
+            origin=VersionOrigin.IMPORT,
+            note=note,
+        )
+        known = self.registry.find_by_run(new.run_id)
+        return Imported(
+            version=known or self.registry.register(new),
+            datasets=tuple(
+                ReceivedDataset(
+                    name=f"{it.name}, version {it.number}",
+                    version_id=it.version_id,
+                    has_same_digest=True,
+                )
+                for it in (content.datasets if with_datasets else ())
+            ),
+            tests=(),
+        )
+
+
+def _list_bytes(content: ExportList) -> bytes:
+    return content.model_dump_json().encode()
 
 
 class FakeGates:

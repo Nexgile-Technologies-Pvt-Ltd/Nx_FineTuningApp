@@ -1,151 +1,372 @@
 /**
  * Scenario 7: stepped rollout and rollback. Traffic moves from 10% to 50% to 100%, falls back
- * when a model fails, and returns to the previous version in one action (#210).
+ * to another model when the new one fails, and returns to the previous version in one action (#210).
  */
-import type { EngineClient } from '../../../packages/api-client/src/index';
-import { expect, test, unwrap } from '../support/app';
-import type { Evidence } from '../support/evidence';
-import { type StandInModel, startModel } from './models';
-import { type Agent, ask, count, SteadyTraffic } from './traffic';
+import { once } from 'node:events';
+import { type AddressInfo, createServer } from 'node:net';
+import type { EngineClient, Schemas } from '../../../packages/api-client/src/index';
+import {
+  addTests,
+  approve,
+  expect,
+  type Line,
+  makeLine,
+  testVersion,
+  train,
+  until,
+  unwrap,
+} from '../scenario_05/own-engine';
+import { withEngine } from '../support/own-engine';
+import { type Provider, startProvider } from './provider';
+import { type Agent, type Answer, ask, count, SteadyTraffic, TASK, versionOfEach } from './traffic';
 
-test.describe.configure({ mode: 'serial' });
+const test = withEngine(new URL('engine.py', import.meta.url), {
+  'training and model server': 'the versions answer with their own name, see model_server.py',
+  'the model of a provider': 'a small server on this computer gives made-up answers',
+  'minimum time of a step': 'it is 0 minutes here, and 60 in the app',
+});
 
-let before: StandInModel;
-let after: StandInModel;
+test.describe.configure({ mode: 'serial', timeout: 180_000 });
+
+const REASON = 'Made-up reason';
+/** Answers that are still on their way while something changes. */
+const ON_THEIR_WAY = 16;
+
+let provider: Provider;
+let line: Line;
 let agent: Agent;
-let agentId: string;
-let targets: { before: string; after: string };
+let rolloutId: string;
+const version = { old: '', new: '' };
+/** Every answer of the whole scenario, except for those that a test plans to fail. */
+const all: Answer[] = [];
 
 test.beforeAll(async () => {
-  before = await startModel('before');
-  after = await startModel('after');
+  provider = await startProvider();
 });
 test.afterAll(async () => {
-  await Promise.all([before.close(), after.close()]);
+  await provider.close();
 });
 
-test('an agent reaches a model through one address', async ({ engine, evidence }) => {
-  await needsGateway(engine, evidence);
-  evidence.standIn('model servers', 'two small servers on this computer give made-up answers');
-  // The licence check is real, so the stand-ins are listed under a model that permits this use.
-  const models = await unwrap(
-    engine.GET('/api/v1/catalogue/models', {
-      params: { query: { licence: ['Apache-2.0'], use: ['chat'] } },
-    }),
-  );
-  const model = models.items[0];
-  if (!model) throw new Error('the catalogue has no chat model under Apache-2.0');
-  const add = async (server: StandInModel) => {
-    // As a user does in the settings. Without this, the app connects to no address.
-    const port = Number(new URL(server.url).port);
-    await unwrap(
-      engine.POST('/api/v1/security/allowed-addresses', {
-        body: { purpose: 'model_call', host: '127.0.0.1', port, internal: true, note: 'Test' },
-      }),
-    );
-    const { target } = await unwrap(
-      engine.POST('/api/v1/router/targets', {
-        body: {
-          name: `Made-up model “${server.name}”`,
-          kind: 'open',
-          model_id: model.id,
-          base_url: server.url,
-          upstream_model: server.name,
-          session_only: false,
-        },
-      }),
-    );
-    return target.id;
+test('an agent gets its answers from the live version of a model line', async ({ engine, own }) => {
+  line = await makeLine(engine, 'SAMPLE Stepped');
+  version.old = await train(engine, line);
+  version.new = await train(engine, line);
+  const sets = await addTests(engine, line, { open: 80, blind: 20 });
+  const release = async (version_id: string) => {
+    await testVersion(engine, version_id, sets.quality, true);
+    await testVersion(engine, version_id, sets.safety, false);
+    const path = { params: { path: { version_id } } };
+    const gate = await unwrap(engine.POST('/api/v1/registry/versions/{version_id}/release', path));
+    await approve(engine, gate.id, REASON);
   };
-  targets = { before: await add(before), after: await add(after) };
-  const project = await unwrap(
-    engine.POST('/api/v1/projects', {
-      body: { name: 'Scenario 7', business_unit: 'Made-up claims', owner_name: 'Made-up owner' },
+  await release(version.old);
+  await own.order('serve');
+  await unwrap(
+    engine.POST('/api/v1/serving/lines/{line_id}/switch', {
+      params: { path: { line_id: line.id } },
+      body: { version_id: version.old, allow_break: false, reason: REASON },
     }),
   );
-  const made = await unwrap(
-    engine.POST('/api/v1/router/agents', {
-      body: { name: 'Claims agent', project_id: project.id, model: targets.before },
+  await until(async () => (await live(engine)) === 'v1');
+  // The new version is tested against the live one, so its turn comes only now.
+  await release(version.new);
+
+  const frontier = await addProvider(engine, sets.quality);
+  await activatePolicy(engine, frontier);
+  agent = await addAgent(engine, frontier);
+  const traffic = new SteadyTraffic(agent, 'before');
+  expect(count(await traffic.more(300))).toEqual({ v1: 300 });
+  all.push(...(await traffic.stop()));
+});
+
+test('traffic moves from 10% to 50%, and the shares fit the plan', async ({ engine, evidence }) => {
+  const step = (percent: number, min_requests: number) => ({
+    percent,
+    min_requests,
+    min_minutes: 0,
+  });
+  const started = await unwrap(
+    engine.POST('/api/v1/router/rollouts', {
+      body: {
+        task: TASK,
+        to_target_id: version.new,
+        reason: REASON,
+        steps: [step(10, 200), step(50, 200), step(100, 0)],
+      },
     }),
   );
-  expect(made.model_problem).toBeNull();
-  agentId = made.agent.id;
-  const issued = await unwrap(
-    engine.POST('/api/v1/router/agents/{agent_id}/keys', {
-      params: { path: { agent_id: agentId } },
+  rolloutId = started.id;
+  await until(async () => !(await rollout(engine)).is_starting);
+
+  const first = await measure('at-10', 10);
+  await unwrap(
+    engine.POST('/api/v1/router/rollouts/{rollout_id}/next', {
+      params: { path: { rollout_id: rolloutId } },
       body: {},
     }),
   );
-  agent = { address: made.agent.address, key: issued.key };
-  await gatewayRuns(engine);
-  expect(await ask(agent, 'first')).toMatchObject({ model: 'before', error: null });
-  expect(await ask(agent, 'first', { stream: true })).toMatchObject({
-    model: 'before',
-    error: null,
+  const second = await measure('at-50', 50);
+  evidence.note(`Planned 10%, measured ${first.percent}% of ${first.versions.size} conversations`);
+  evidence.note(
+    `Planned 50%, measured ${second.percent}% of ${second.versions.size} conversations`,
+  );
+  // A conversation that has begun stays with its version, whatever the share is now.
+  await sameAsBefore(first.versions);
+  await expect
+    .poll(async () => (await rollout(engine)).steps[1]?.requests, { timeout: 20_000 })
+    .toBeGreaterThan(200);
+  const { steps } = await rollout(engine);
+  expect(steps[0]?.errors).toBe(0);
+  expect(steps[1]?.errors).toBe(0);
+});
+
+test('a restart of the gateway keeps the shares and the conversations', async ({ engine, own }) => {
+  const before = await measure('before-restart', 50);
+  // The gateway counts requests that are open now as errors of the new version, see #19. So the
+  // last entries of its log get a moment to end.
+  await new Promise((done) => setTimeout(done, 2000));
+  await own.order('kill gateway');
+  // Until the engine has handed over the keys again, only the fallback can answer. A conversation
+  // that begins then stays with it, so each question is a new one. See #19.
+  let asked = 0;
+  await until(async () => {
+    asked += 1;
+    return ['v1', 'v2'].includes((await ask(agent, `is it back? ${asked}`)).model ?? '');
+  });
+  await sameAsBefore(before.versions);
+  await measure('after-restart', 50);
+  expect((await rollout(engine)).percent).toBe(50);
+});
+
+test('after the last step, the new version is live', async ({ engine }) => {
+  const traffic = new SteadyTraffic(agent, 'last-step');
+  await traffic.more(100);
+  await unwrap(
+    engine.POST('/api/v1/router/rollouts/{rollout_id}/next', {
+      params: { path: { rollout_id: rolloutId } },
+      body: {},
+    }),
+  );
+  await until(async () => (await rollout(engine)).state === 'finished');
+  expect(await live(engine)).toBe('v2');
+  await traffic.more(ON_THEIR_WAY);
+  expect(count(await traffic.more(300))).toEqual({ v2: 300 });
+  all.push(...(await traffic.stop()));
+  expect(count(all).error ?? 0).toBe(0);
+});
+
+test('during a failure, callers get answers from the fallback', async ({ own, evidence }) => {
+  const traffic = new SteadyTraffic(agent, 'failure');
+  await traffic.more(100);
+  await own.order('break v2');
+  await traffic.more(ON_THEIR_WAY);
+  expect(count(await traffic.more(300))).toEqual({ frontier: 300 });
+
+  // Data that may not leave the company: the fallback is skipped, and the caller is told so.
+  const { received } = provider;
+  const stopped = await traffic.stop();
+  const quiet = provider.received;
+  expect(quiet).toBeGreaterThanOrEqual(received);
+  for (const stream of [false, true]) {
+    const refused = await ask(agent, 'medical', { dataClass: 'medical', stream });
+    expect(refused.model).toBeNull();
+    // 502: the model gave no answer. 503: it is left alone for a while, after several errors.
+    expect([502, 503]).toContain(refused.status);
+    expect(refused.error).toMatch(/^router\.[a-z_]+$/);
+    evidence.note(
+      `Without an allowed fallback, the caller gets ${refused.status} ${refused.error}`,
+    );
+  }
+  expect(provider.received).toBe(quiet);
+  expect(count(stopped).error ?? 0).toBe(0);
+  all.push(...stopped);
+  await own.order('mend v2');
+  // The gateway leaves a model alone for a while after several errors.
+  let asked = 0;
+  await until(async () => {
+    asked += 1;
+    return (await ask(agent, `mended ${asked}`)).model === 'v2';
   });
 });
 
-test('one action moves all requests, and none is lost', async ({ engine, evidence }) => {
-  await needsGateway(engine, evidence);
-  evidence.standIn('model servers', 'two small servers on this computer give made-up answers');
-  const traffic = new SteadyTraffic(agent);
-  expect(count(await traffic.more(300))).toEqual({ before: 300 });
+test('one action brings the previous version back, and no request is lost', async ({
+  engine,
+  own,
+  evidence,
+}) => {
+  const traffic = new SteadyTraffic(agent, 'rollback');
+  expect(count(await traffic.more(300))).toEqual({ v2: 300 });
 
-  // A long streamed answer runs while the model changes. It ends on the model that began it.
-  before.pieceEvery = 300;
+  // A long streamed answer runs meanwhile. It ends on the version that began it.
+  await own.order('slow');
   const long = ask(agent, 'long', { stream: true });
-  await expect.poll(() => before.received).toBeGreaterThan(300);
-  before.pieceEvery = 0;
-
-  const change = (model: string) =>
-    unwrap(
-      engine.PUT('/api/v1/router/agents/{agent_id}', {
-        params: { path: { agent_id: agentId } },
-        body: { name: 'Claims agent', model },
-      }),
-    );
-  await change(targets.after);
-  await traffic.more(16); // those that were on their way
-  expect(count(await traffic.more(300))).toEqual({ after: 300 });
-  expect((await long).model).toBe('before');
-
-  await change(targets.before);
-  await traffic.more(16);
-  expect(count(await traffic.more(300))).toEqual({ before: 300 });
-
-  const all = await traffic.stop();
-  expect(count(all).error ?? 0).toBe(0);
-  evidence.note(`${all.length} requests, 0 errors, over two changes of the model of an agent`);
-});
-
-test('traffic moves from 10% to 50% to 100%, and back in one action', async ({ evidence }) => {
-  evidence.notRun('moving traffic in steps is not built yet (#174)');
-});
-
-test('during a failure, callers get answers from the fallback', async ({ evidence }) => {
-  evidence.notRun('the fallback is not built yet (#175)');
-});
-
-test('a rollback of a model line loses no request', async ({ evidence }) => {
-  evidence.notRun('switching the version of a model line is not built yet (#139)');
-});
-
-test('a restart of the gateway keeps the shares and the conversations', async ({ evidence }) => {
-  evidence.notRun('moving traffic in steps is not built yet (#174)');
-});
-
-async function needsGateway(engine: EngineClient, evidence: Evidence): Promise<void> {
-  const { modules } = await unwrap(engine.GET('/api/v1/core/status'));
-  const off = ['router', 'security'].filter(
-    (name) => modules.find((it) => it.name === name)?.source !== 'real',
+  await new Promise((done) => setTimeout(done, 500));
+  const began = Date.now();
+  await unwrap(
+    engine.POST('/api/v1/serving/lines/{line_id}/rollback', {
+      params: { path: { line_id: line.id } },
+      body: { reason: REASON },
+    }),
   );
-  evidence.notRun(`${off.join(' and ')}: still switched off`, off.length > 0);
+  await until(async () => (await live(engine)) === 'v1');
+  let longIsRunning = true;
+  void long.then(() => {
+    longIsRunning = false;
+  });
+  await new Promise((done) => setTimeout(done, 0));
+  expect(longIsRunning, 'the streamed answer still runs when the old version is back').toBe(true);
+  await own.order('fast');
+  expect((await long).model).toBe('v2');
+
+  // The gateway asks for changes every five seconds, see #19.
+  let asked = 0;
+  await until(async () => {
+    asked += 1;
+    return (await ask(agent, `is it v1? ${asked}`)).model === 'v1';
+  });
+  const seconds = ((Date.now() - began) / 1000).toFixed(1);
+  await traffic.more(ON_THEIR_WAY);
+  expect(count(await traffic.more(300))).toEqual({ v1: 300 });
+  all.push(...(await traffic.stop()), await long);
+  expect(count(all).error ?? 0).toBe(0);
+  evidence.note(`${seconds} s after the rollback, all answers came from the previous version`);
+  evidence.note(
+    `${all.length} requests over two steps, a failure and a rollback, ${count(all).error ?? 0} errors`,
+  );
+});
+
+/** Sends 3,000 requests and compares the share of the new version with the plan. */
+async function measure(name: string, planned: number) {
+  const traffic = new SteadyTraffic(agent, name);
+  await traffic.more(3000);
+  const answers = await traffic.stop();
+  all.push(...answers);
+  expect(count(answers).error ?? 0).toBe(0);
+  const versions = versionOfEach(answers);
+  const moved = [...versions.values()].filter((model) => model === 'v2').length;
+  const percent = (100 * moved) / versions.size;
+  // Each conversation is drawn by itself. Chance alone stays within four standard deviations.
+  const chance = 4 * Math.sqrt((planned * (100 - planned)) / versions.size);
+  expect(Math.abs(percent - planned), `${percent}% of ${versions.size}`).toBeLessThan(chance);
+  return { percent: Number(percent.toFixed(1)), versions };
 }
 
-async function gatewayRuns(engine: EngineClient): Promise<void> {
-  await expect
-    .poll(async () => (await unwrap(engine.GET('/api/v1/router/gateway'))).state, {
-      timeout: 20_000,
-    })
-    .toBe('running');
+/** Asks once more in 200 of these conversations, and compares who answers. */
+async function sameAsBefore(versions: ReadonlyMap<string, string | null>): Promise<void> {
+  const some = [...versions].slice(0, 200);
+  expect(new Set(some.map(([, model]) => model))).toEqual(new Set(['v1', 'v2']));
+  const now: Answer[] = [];
+  for (const [conversation] of some) now.push(await ask(agent, conversation));
+  all.push(...now);
+  expect(now.map((it) => [it.conversation, it.model])).toEqual(some);
+}
+
+const rollout = async (engine: EngineClient) => {
+  const found = await unwrap(engine.GET('/api/v1/router/rollouts'));
+  const move = found.find((it) => it.id === rolloutId);
+  if (!move) throw new Error('The move is not in the list.');
+  return move;
+};
+
+/** The name of the version that answers the users of the line. */
+async function live(engine: EngineClient): Promise<string | undefined> {
+  const found = await unwrap(
+    engine.GET('/api/v1/serving/lines/{line_id}', { params: { path: { line_id: line.id } } }),
+  );
+  if (found.last_switch?.state === 'failed') {
+    throw new Error(found.last_switch.reason ?? 'The switch failed.');
+  }
+  return found.live?.state === 'ready' ? found.live.name : undefined;
+}
+
+/** Adds the model of the provider, tested for this task, and returns the ID for the policy. */
+async function addProvider(engine: EngineClient, test_set_id: string): Promise<string> {
+  const path = { params: { path: { line_id: line.id } } };
+  const { models } = await unwrap(engine.GET('/api/v1/evaluation/lines/{line_id}', path));
+  const model_id = models[0]?.model_id ?? '';
+  const { id: run_id } = await unwrap(
+    engine.POST('/api/v1/evaluation/runs', {
+      body: { test_set_id, subject: { model_id } as Schemas['SubjectBody'], include_blind: true },
+    }),
+  );
+  await until(async () => {
+    const { run } = await unwrap(
+      engine.GET('/api/v1/evaluation/runs/{run_id}', { params: { path: { run_id } } }),
+    );
+    return run.state === 'succeeded';
+  });
+  // As a user does in the settings. Without this, the app connects to no address.
+  await unwrap(
+    engine.POST('/api/v1/security/allowed-addresses', {
+      body: {
+        purpose: 'model_call',
+        host: '127.0.0.1',
+        port: provider.port,
+        internal: true,
+        note: 'Test',
+      },
+    }),
+  );
+  const { target } = await unwrap(
+    engine.POST('/api/v1/router/targets', {
+      body: {
+        name: 'Made-up large model',
+        kind: 'open',
+        model_id,
+        base_url: provider.url,
+        upstream_model: 'frontier',
+        session_only: false,
+      },
+    }),
+  );
+  return target.id;
+}
+
+/** The model line first, then the provider. Medical data never goes to the provider. */
+async function activatePolicy(engine: EngineClient, frontier: string): Promise<void> {
+  const policy = {
+    tasks: [{ name: TASK, line_id: line.id }],
+    data_classes: ['general', 'medical'],
+    limits: [{ id: 'l1', name: 'Medical', when: { data_classes: ['medical'] }, kinds: ['tuned'] }],
+    rules: [{ id: 'r1', name: 'Claims', models: [`line:${line.id}`, frontier], last: frontier }],
+  } as unknown as Schemas['RoutingPolicy'];
+  const saved = await unwrap(
+    engine.PUT('/api/v1/router/policy/draft', { body: { policy, revision: null } }),
+  );
+  await unwrap(
+    engine.POST('/api/v1/router/policy/draft/activate', {
+      body: { revision: saved.draft?.draft.revision ?? 0, reason: REASON },
+    }),
+  );
+}
+
+async function addAgent(engine: EngineClient, model: string): Promise<Agent> {
+  // Another copy of the app on this computer may use the usual port.
+  const body = { port: await freePort(), network_access: false };
+  await unwrap(engine.PUT('/api/v1/router/gateway', { body }));
+  const made = await unwrap(
+    engine.POST('/api/v1/router/agents', {
+      body: { name: 'Claims agent', project_id: line.projectId, model },
+    }),
+  );
+  const { key } = await unwrap(
+    engine.POST('/api/v1/router/agents/{agent_id}/keys', {
+      params: { path: { agent_id: made.agent.id } },
+      body: {},
+    }),
+  );
+  await until(async () => {
+    const { state } = await unwrap(engine.GET('/api/v1/router/gateway'));
+    return state === 'running';
+  });
+  return { address: made.agent.address, key };
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  server.close();
+  await once(server, 'close');
+  return port;
 }

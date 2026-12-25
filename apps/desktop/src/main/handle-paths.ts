@@ -14,8 +14,17 @@ const CHILD = 'child';
 const MAX_DEPTH = 100;
 
 export class UnknownHandle extends Error {}
+/** The path of a file on this computer means nothing on a team server. */
+export class PathForServer extends Error {}
 
-export function putPaths(value: unknown, files: FileHandles, depth = 0): unknown {
+/** Finds no file, and says so when a request has one. */
+export const NO_FILES: Pick<FileHandles, 'resolve'> = {
+  resolve: () => {
+    throw new PathForServer();
+  },
+};
+
+export function putPaths(value: unknown, files: Pick<FileHandles, 'resolve'>, depth = 0): unknown {
   if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) return value;
   if (depth > MAX_DEPTH) throw new RangeError('The request is nested too deeply.');
   if (Array.isArray(value)) return value.map((item) => putPaths(item, files, depth + 1));
@@ -35,7 +44,7 @@ export function putPaths(value: unknown, files: FileHandles, depth = 0): unknown
 }
 
 /** The same for a request whose JSON is already text. */
-export function putPathsInText(text: string, files: FileHandles): string {
+export function putPathsInText(text: string, files: Pick<FileHandles, 'resolve'>): string {
   if (!text.includes(`"${KEY}"`)) return text;
   let value: unknown;
   try {

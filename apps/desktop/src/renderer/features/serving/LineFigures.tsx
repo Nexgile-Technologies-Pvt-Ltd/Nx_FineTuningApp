@@ -72,6 +72,7 @@ function Tables({ figures }: { figures: Figures }) {
     version.agents.map((agent) => ({ ...agent, version: version.name, of: version.version_id })),
   );
   const isChecked = versions.some((it) => it.guardrails_total);
+  const isRefused = versions.some((it) => it.refused > 0);
   const isSmall = versions.some((it) => it.total && it.total.requests < 20);
   return (
     <div className="nx-stack">
@@ -139,6 +140,16 @@ function Tables({ figures }: { figures: Figures }) {
             header: 'Errors',
             cell: (it) => <Part of={it.errors} in={it} />,
           },
+          ...(isRefused
+            ? [
+                {
+                  id: 'refused',
+                  minWidth: 6.5,
+                  header: 'Refused',
+                  cell: (it: VersionFigures) => <Part of={it.refused} in={it} />,
+                },
+              ]
+            : []),
           {
             id: 'left',
             minWidth: 6.5,
@@ -192,8 +203,9 @@ function Tables({ figures }: { figures: Figures }) {
           queue and in the guardrails. The app measures the time of the guardrails on its own, so
           that you can tell it from the time of the model. The speed counts complete answers only,
           and p50 and p95 come from the single values of the period. A caller who hangs up is not an
-          error. Per minute and per second mean the whole period, also the quiet hours. The GPU use
-          is that of all programs on the GPU, and only NVIDIA GPUs report it. The app keeps the
+          error, and neither is a request that was refused, because it was wrong or a guardrail
+          stopped it. Per minute and per second mean the whole period, also the quiet hours. The GPU
+          use is that of all programs on the GPU, and only NVIDIA GPUs report it. The app keeps the
           figures for {figures.kept_days} days.
         </p>
       </details>

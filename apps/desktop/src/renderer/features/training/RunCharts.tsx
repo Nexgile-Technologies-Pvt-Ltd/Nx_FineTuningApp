@@ -22,6 +22,7 @@ import {
   spendChart,
 } from './measured-charts';
 import { type Pause, pausesOf, plannedFor } from './measures';
+import { lengthChart, rewardChart } from './reinforcement';
 import './run-charts.css';
 
 export function useMeasures(
@@ -82,7 +83,15 @@ function StageCharts(props: {
       aria-label={props.of > 1 ? `Charts of part ${values.stage + 1}` : 'Charts'}
     >
       {props.of > 1 && <h2>Part {values.stage + 1}</h2>}
-      <Chart chart={lossChart} data={data} />
+      {values.rewards.length > 0 ? (
+        // Reinforcement tuning: the graders and the test score take the place of the loss.
+        <>
+          <Chart chart={rewardChart} data={data} />
+          <Chart chart={lengthChart} data={data} />
+        </>
+      ) : (
+        <Chart chart={lossChart} data={data} />
+      )}
       {has('margin') && <Chart chart={marginChart} data={data} />}
       <div className="run-charts">
         {has('grad_norm') && <Chart chart={gradientChart} data={data} />}

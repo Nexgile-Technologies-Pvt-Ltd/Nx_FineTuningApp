@@ -122,13 +122,17 @@ class RoleRules:
         return [
             (
                 rule,
-                [Grant(rule.role, rule.project_id)]
-                if isinstance(rule.role, Role)
-                else self._spread(rule.role, rule.project_id),
+                self.grants_of(rule.role, rule.project_id),
             )
             for rule in self.all()
             if rule.provider_id == provider_id and rule.group in wanted
         ]
+
+    def grants_of(self, role: AnyRole, project_id: str) -> Sequence[Grant]:
+        """Where this role counts. A custom role with limits may fit the project no more."""
+        if isinstance(role, Role):
+            return [Grant(role, project_id)]
+        return self._spread(role, project_id)
 
     def add(self, *, provider_id: str, group: str, role: AnyRole, project_id: str) -> RoleRule:
         rule = RoleRule(

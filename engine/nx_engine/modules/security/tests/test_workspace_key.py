@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -176,6 +177,35 @@ def test_the_way_to_another_computer(
     assert files_with(key, settings.data_dir) == []
 
     engine()
+    assert read_marker() == MARKER
+
+
+def test_a_backup_brings_a_recovery_key_of_its_own(
+    engine: Engine, store: MemoryStore, settings: Settings
+) -> None:
+    client = engine()
+    write_marker()
+    key = save_recovery_key(client)
+    file = host.workspace().folder / "workspace-key.json"
+    before = file.read_text("utf-8")
+    first, second = (service.for_workspace().key_for_backup() for _ in range(2))
+    assert first.recovery_key.reveal() != second.recovery_key.reveal() != key
+    assert file.read_text("utf-8") == before
+    assert json.loads(first.own_key_file) == json.loads(before)
+    assert first.recovery_key.reveal() not in first.key_file
+
+    store.items.clear()  # another computer, where the backup was restored
+    file.write_text(first.key_file, "utf-8")
+    client = engine()
+    post(client, "/recover", {"recovery_key": second.recovery_key.reveal()}, status=400)
+    post(client, "/recover", {"recovery_key": key}, status=400)
+    post(client, "/recover", {"recovery_key": first.recovery_key.reveal()})
+    assert read_marker() == MARKER
+
+    file.write_text(first.own_key_file, "utf-8")
+    store.items.clear()
+    client = engine()
+    post(client, "/recover", {"recovery_key": key})
     assert read_marker() == MARKER
 
 

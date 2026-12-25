@@ -41,7 +41,7 @@ from nx_engine.contracts.api import (
 from nx_engine.core.errors import AppError
 from nx_engine.core.web import problem_from
 from nx_engine.modules.api.limits import MOST_OPEN, Bucket
-from nx_engine.modules.api.reference import InternalRoutes, for_scripts
+from nx_engine.modules.api.reference import InternalRoutes, for_scripts, routes_of
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +119,8 @@ class Door:
     def _run(self) -> None:
         while not self._ending.is_set():
             try:
+                # Before anybody can call, so that no call waits for it.
+                self._routes = self._routes or InternalRoutes(routes_of(self._app))
                 self._serve(_listen(self.port))
             except OSError as error:
                 if self.state is not AccessState.PORT_TAKEN:
@@ -158,7 +160,7 @@ class Door:
             speed = self._speeds.setdefault(key.id, _Speed())
             speed.check()
             await run_in_threadpool(self._doorman.remember_use, key)
-            if await run_in_threadpool(self._is_internal, scope):
+            if self._routes is None or self._routes.has(scope["method"], scope["path"]):
                 raise InternalRouteError
         except AppError as error:
             await self._refuse(error, headers, scope, receive, send)
@@ -185,11 +187,6 @@ class Door:
             if wait := self._strangers.take():
                 raise TooFastError("Too many calls came without a key that works.", wait) from None
             raise
-
-    def _is_internal(self, scope: Scope) -> bool:
-        if self._routes is None:
-            self._routes = InternalRoutes(self._app.openapi())
-        return self._routes.has(scope["method"], scope["path"])
 
     async def _refuse(
         self, error: AppError, headers: Headers, scope: Scope, receive: Receive, send: Send

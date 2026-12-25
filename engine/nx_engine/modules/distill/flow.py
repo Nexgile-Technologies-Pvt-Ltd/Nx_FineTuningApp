@@ -296,12 +296,13 @@ class Flow:
     # --- the answers of the teacher -----------------------------------------------
 
     def ask_the_teacher(self, row: RunRow, action: str, **values: Any) -> None:
-        """Go to the step that costs money. Only a passed test or a decision comes here."""
+        """Go to the step that costs money. Only a passed test or a decision comes here. When the
+        teacher only scores the answers of the student, it writes none before the training."""
         self._service.change(
             row.id,
             action=action,
             state=DistilState.QUEUED,
-            step=DistilStep.ANSWERS,
+            step=DistilStep.DATASET if row.is_on_policy else DistilStep.ANSWERS,
             **_NO_REASON,
             **values,
         )
@@ -321,7 +322,13 @@ class Flow:
         """The check of `datasets` runs by itself, and says when it has ended."""
         if self._is_worked_on(row):
             return
-        if row.rows_added is not None and row.dataset_version_id is not None:
+        if row.is_on_policy:
+            try:
+                registry.get(Gates).require(may_teach(row))
+            except GateOpenError as gate:
+                self._wait_for_the_gate(row, gate)
+                return
+        elif row.rows_added is not None and row.dataset_version_id is not None:
             try:
                 if registry.get(Datasets).support_result(row.dataset_version_id).is_running:
                     return
@@ -566,7 +573,10 @@ def may_teach(row: RunRow) -> GateRequest:
             is_ok=licence.allowed,
             screen_path=f"/catalogue/models/{row.teacher_id}",
         ),
-        GateEvidence(label="Prompts to answer", value=f"{spec.prompts.use:,}"),
+        GateEvidence(
+            label="Prompts that the student answers" if spec.is_on_policy else "Prompts to answer",
+            value=f"{spec.prompts.use:,}",
+        ),
         GateEvidence(label="Budget for teacher and training", value=spec.budget.money.show()),
     ]
     if row.test_result is not None:
@@ -583,7 +593,9 @@ def may_teach(row: RunRow) -> GateRequest:
         kind=GateKind.TEACHER,
         project_id=row.project_id,
         line_id=row.line_id,
-        title=f"Let {row.teacher_name} write training data for {row.student_name}",
+        title=f"Let {row.teacher_name} score the answers of {row.student_name} in its training"
+        if spec.is_on_policy
+        else f"Let {row.teacher_name} write training data for {row.student_name}",
         subjects=(
             GateSubject(
                 type="model",

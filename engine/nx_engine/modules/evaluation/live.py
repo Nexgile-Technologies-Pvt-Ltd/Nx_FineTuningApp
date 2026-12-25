@@ -108,69 +108,90 @@ class LiveAnswers:
         self,
         line_id: str,
         messages: Sequence[Message],
-        answer: str,
+        answers: Sequence[str],
         *,
         job_id: str,
         local_only: bool,
         cancel: CancelToken | None,
-    ) -> LiveScore:
+    ) -> tuple[LiveScore, ...]:
+        """One score for each answer to the same question. The reference is asked once."""
         chosen = self._choose(line_id)
-        reference, judge = chosen.reference, chosen.judge
-        if local_only and not (reference.stays_here and judge.stays_here):
-            return LiveScore(
-                is_good=None,
-                reason="These texts have to stay on this computer, and the reference or the judge "
-                "runs somewhere else.",
+        if not answers:
+            return ()
+        reference = chosen.reference
+
+        def none_of_them(reason: str) -> tuple[LiveScore, ...]:
+            return (LiveScore(is_good=None, reason=reason),) * len(answers)
+
+        if local_only and not (reference.stays_here and chosen.judge.stays_here):
+            return none_of_them(
+                "These texts have to stay on this computer, and the reference or the judge runs "
+                "somewhere else."
             )
         line = self._projects.get_line(line_id)
         context = CallContext(project_id=line.project_id, line_id=line_id, job_id=job_id)
+        request = GenerateRequest(
+            model_id=reference.model_id,
+            endpoint_id=reference.endpoint_id,
+            messages=_with_prompt(messages, chosen),
+            context=context,
+            max_output_tokens=LONGEST_REFERENCE,
+            seed=0,
+            use_cache=False,
+            local_only=local_only,
+        )
         try:
-            answered = self._ask(
-                GenerateRequest(
-                    model_id=reference.model_id,
-                    endpoint_id=reference.endpoint_id,
-                    messages=_with_prompt(messages, chosen),
-                    context=context,
-                    max_output_tokens=LONGEST_REFERENCE,
-                    seed=0,
-                    use_cache=False,
-                    local_only=local_only,
-                ),
-                "reference",
-                cancel,
-            )
-            if answered.status is not ResultStatus.COMPLETE:
-                what = f"The reference gave no full answer ({answered.status.value})."
-                return LiveScore(is_good=None, reason=what)
-            grader = JudgeGrader(
-                chosen.grader.settings,
-                self._llm,
-                context=context,
-                use_cache=False,
-                local_only=local_only,
-            )
-            *before, question = messages
-            item = GraderInput(
-                question=question.content,
-                answer=answer,
-                reference=answered.text,
-                history=tuple(Turn(role=it.role, content=it.content) for it in before),
-            )
-            request = replace(grader.request(item), endpoint_id=judge.endpoint_id)
+            answered = self._ask(request, "reference", cancel)
+        except (TextTooLongError, LocalOnlyError) as refused:  # Only this one text is the reason.
+            return none_of_them(refused.detail)
+        if answered.status is not ResultStatus.COMPLETE:
+            return none_of_them(f"The reference gave no full answer ({answered.status.value}).")
+        grader = JudgeGrader(
+            chosen.grader.settings,
+            self._llm,
+            context=context,
+            use_cache=False,
+            local_only=local_only,
+        )
+        scores = {
+            answer: self._judge(chosen, grader, messages, answer, answered, cancel)
+            for answer in dict.fromkeys(answers)
+        }
+        return tuple(scores[answer] for answer in answers)
+
+    def _judge(
+        self,
+        chosen: _Scorers,
+        grader: JudgeGrader,
+        messages: Sequence[Message],
+        answer: str,
+        answered: GenerateResult,
+        cancel: CancelToken | None,
+    ) -> LiveScore:
+        *before, question = messages
+        item = GraderInput(
+            question=question.content,
+            answer=answer,
+            reference=answered.text,
+            history=tuple(Turn(role=it.role, content=it.content) for it in before),
+        )
+        try:
+            request = replace(grader.request(item), endpoint_id=chosen.judge.endpoint_id)
             judged = self._ask(request, "judge", cancel)
         except (TextTooLongError, LocalOnlyError) as refused:  # Only this one text is the reason.
             return LiveScore(is_good=None, reason=refused.detail)
         version = judged.provenance.model_version
         self._check_version(chosen, grader.identity.key, version)
         grade = grader.read(judged)
+        reference, answered_by = chosen.reference, answered.provenance.model_version
         asked_as = [chosen.prompt, chosen.prompt_if_none]
         return LiveScore(
             is_good={GradeStatus.PASSED: True, GradeStatus.FAILED: False}.get(grade.status),
             reason=grade.reason,
-            reference_key=_digest(reference.model_id, answered.provenance.model_version, *asked_as),
-            reference_name=_named(reference, answered.provenance.model_version),
+            reference_key=_digest(reference.model_id, answered_by, *asked_as),
+            reference_name=_named(reference, answered_by),
             judge_key=_digest(grader.identity.key, version),
-            judge_name=_named(judge, version),
+            judge_name=_named(chosen.judge, version),
         )
 
     # --- Who scores ---

@@ -17,6 +17,7 @@ import nx_engine
 import psutil
 import pytest
 from nx_engine.contracts.compute import (
+    TOPIC_RUN_PROGRESS,
     Gpu,
     GpuVendor,
     InstalledPack,
@@ -155,8 +156,8 @@ def test_a_run_goes_from_queued_to_succeeded_and_its_events_can_be_read(bench: B
     assert events[-1].data["type"] == "end"
     assert runs.events("run-1", after=events[-3].number) == events[-2:]
     assert runs.events("run-1", after=2, limit=3) == events[2:5]
-    live = [data for topic, data in bench.published if topic == "compute.run.run-1"]
-    assert live == [event.data for event in events]
+    told = [data["number"] for topic, data in bench.published if topic == TOPIC_RUN_PROGRESS]
+    assert told == sorted(told) and told[-1] == events[-1].number
     assert not (run_dir / "cache").exists(), "libraries keep copies of rows there"
     actions = [(e.action, e.result.value) for e in bench.security.audit.entries]
     assert actions == [

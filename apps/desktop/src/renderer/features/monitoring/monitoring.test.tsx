@@ -209,6 +209,7 @@ const page = (parts: Answers = {}): Answers => ({
   ],
   'GET /alerts': [200, []],
   [`GET /lines/${LINE}/step-back`]: [200, stepBack],
+  [`GET /lines/${LINE}/test-cases/watch`]: [200, { to_decide: 0, blind_cases: 0 }],
   ...parts,
 });
 
@@ -218,6 +219,17 @@ const showLine = () =>
       <LineScreen params={{ id: LINE }} query={new URLSearchParams()} />
     </MemoryRouter>,
   );
+
+it('says at the model line how many test cases wait for a decision', async () => {
+  playEngine(
+    page({
+      [`GET /lines/${LINE}/test-cases/watch`]: [200, { to_decide: 3, blind_cases: 1 }],
+    }),
+  );
+  showLine();
+  const link = await screen.findByRole('link', { name: 'Test cases (4 to decide)' });
+  expect(link.getAttribute('href')).toBe(`/monitoring/lines/${LINE}/test-cases`);
+});
 
 /** The picture of a chart needs a real browser. Its table and its words do not. */
 class NoResizeObserver {

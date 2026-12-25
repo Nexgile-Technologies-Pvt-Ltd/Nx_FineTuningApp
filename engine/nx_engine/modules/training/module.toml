@@ -7,4 +7,5 @@ enabled = false
 # The registry depends on training too: training asks it only which version a run made.
 depends_on = [
     "projects", "security", "catalogue", "datasets", "compute", "cost", "fit", "pricing", "registry",
+    "evaluation",
 ]

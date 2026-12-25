@@ -6,7 +6,7 @@ from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Protocol
 
-from sqlalchemy import ForeignKey, Index, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, UniqueConstraint, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from nx_engine.core import db
@@ -76,7 +76,8 @@ class AuditHeadRow(Base):
 
 
 class SecretRow(Base):
-    """The list of secrets. The values are in the store of the operating system."""
+    """The list of secrets. The values are in the store of the operating system, or on a team server
+    in `security_server_secrets`."""
 
     __tablename__ = "security_secrets"
 
@@ -86,6 +87,39 @@ class SecretRow(Base):
     version: Mapped[str | None]
     parts: Mapped[int]
     updated_at: Mapped[datetime]
+    reference: Mapped[str | None]
+    """Where the value lies in a vault of the customer. Then the app has no value (SRC-3)."""
+
+
+class ServerSecretRow(Base):
+    """A value of a secret on a team server, encrypted with a key that is not in the database."""
+
+    __tablename__ = "security_server_secrets"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    box: Mapped[bytes]
+
+
+class VaultRow(Base):
+    """A vault of the customer. What the app needs to open it is one more secret, or comes from the
+    computer on which the app runs."""
+
+    __tablename__ = "security_vaults"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    """The part of a reference behind "vault:". It never changes, and neither do the next two."""
+    kind: Mapped[str]
+    project_id: Mapped[str | None]
+    """Who may write references to it: whoever builds in this project. None: in any project."""
+    settings: Mapped[str]
+    """JSON, without any secret."""
+    added_at: Mapped[datetime]
+    answered_at: Mapped[datetime]
+    failing_since: Mapped[datetime | None]
+    problem: Mapped[str | None]
+    """Why the last try did not work."""
+    next_step: Mapped[str | None]
 
 
 class EgressRuleRow(Base):
@@ -102,6 +136,8 @@ class EgressRuleRow(Base):
     note: Mapped[str]
     managed: Mapped[bool]
     added_at: Mapped[datetime]
+    region: Mapped[str | None]
+    """Where an admin says it is. The name of some addresses says it already."""
 
 
 class ConnectionRow(Base):
@@ -162,6 +198,8 @@ class PersonRow(Base):
     signed_in_at: Mapped[datetime]
     groups: Mapped[str | None]
     """JSON list, from the last sign-in. For the page that says why somebody may do something."""
+    is_shared: Mapped[bool] = mapped_column(server_default=false())
+    """An admin said that several people use this account."""
 
 
 class RoleRuleRow(Base):
@@ -219,6 +257,45 @@ class SessionRow(Base):
     started_at: Mapped[datetime]
     used_at: Mapped[datetime]
     ends_at: Mapped[datetime]
+
+
+class ServiceAccountRow(Base):
+    """A program that works in one project of the team server without a person (ADM-3)."""
+
+    __tablename__ = "security_service_accounts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    what_for: Mapped[str]
+    role: Mapped[str]
+    project_id: Mapped[str]
+    ends_at: Mapped[datetime]
+    owner_id: Mapped[str]
+    """The person who answers for it."""
+    without_owner_since: Mapped[datetime | None]
+    """When the app noticed that this person cannot sign in any more."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
+class ServiceKeyRow(Base):
+    """A key of a service account. The app shows it once, and keeps only its digest."""
+
+    __tablename__ = "security_service_keys"
+    __table_args__ = (Index(None, "account_id"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("security_service_accounts.id", ondelete="CASCADE")
+    )
+    digest: Mapped[str] = mapped_column(unique=True)
+    ending: Mapped[str]
+    """The last four letters, so that people can tell two keys apart."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    taken_back_at: Mapped[datetime | None]
+    used_at: Mapped[datetime | None]
 
 
 class SyncRow(Base):
@@ -473,6 +550,8 @@ class DeletionRow(Base):
     """JSON: what stays in backups, and until when."""
     digest: Mapped[str | None]
     """SHA-256 of the file of the certificate. The activity log has it too."""
+    is_asked: Mapped[bool] = mapped_column(default=False, server_default=false())
+    """Somebody has asked for exactly these items. No rule has found them."""
 
 
 class DeletedItemRow(Base):

@@ -26,7 +26,7 @@ from nx_engine.contracts.registry import (
     TOPIC_VERSION_REGISTERED,
     Version,
 )
-from nx_engine.contracts.training import RUN_FINISHED
+from nx_engine.contracts.training import RUN_FINISHED, RunSpec
 from nx_engine.contracts.training import RunState as TrainingState
 from nx_engine.core import events
 from nx_engine.core.types import utc_now
@@ -123,7 +123,9 @@ def test_from_the_training_to_the_report(bench: Bench, choices: Make) -> None:
     spec = bench.training.get_run(ordinary_run_id).spec
     of_student = bench.training.get_run(run["training_run_id"]).spec
     assert spec.stages[0].dataset.version_id == dataset
-    same = {"name": spec.name, "stages": spec.stages}
+    same: dict[str, Any] = {"name": spec.name, "stages": spec.stages}
+    if "distillation" in RunSpec.model_fields:
+        same["distillation"] = None  # the ordinary fine-tune has no teacher
     assert of_student.model_copy(update=same) == spec, "only the dataset and the name differ"
     assert spec.stages[0].settings == of_student.stages[0].settings
 

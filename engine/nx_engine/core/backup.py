@@ -42,7 +42,7 @@ LOSE_AT_MOST = timedelta(hours=1)
 BACKUP, TEST = "core.backup", "core.backup_test"
 """The jobs. See `backup_watch.py`."""
 
-FORMAT = 1
+FORMAT = 2
 ROWS_PIECE = 4 * 1024 * 1024
 FILE_PIECE = 8 * 1024 * 1024
 LIST_PIECE = 256 * 1024
@@ -55,6 +55,10 @@ def silent(_done: int, _total: int | None, _note: str) -> None:
     """Say nothing about the progress."""
 
 
+def _short(name: str) -> str:
+    return f"{artifacts.read_name(name)[0][:12]}…"
+
+
 class BackupIncompleteError(StorageError):
     """The backup exists, but some files are not in it."""
 
@@ -62,7 +66,7 @@ class BackupIncompleteError(StorageError):
     title = "The backup is not complete"
 
     def __init__(self, missing: Sequence[dict[str, str]]) -> None:
-        names = ", ".join(f"{file['digest'][:12]}… ({file['reason']})" for file in missing[:5])
+        names = ", ".join(f"{_short(file['name'])} ({file['reason']})" for file in missing[:5])
         more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
         super().__init__(
             f"The database names {len(missing)} files that could not be copied: {names}{more}.",
@@ -300,7 +304,8 @@ def make(
                 )
             versions, counters = revisions(cursor), sequences(cursor)
             cursor.execute(
-                "SELECT digest, size, state, unused_since IS NULL FROM core_files ORDER BY digest"
+                "SELECT project_id, digest, size, state, unused_since IS NULL FROM core_files"
+                " ORDER BY project_id, digest"
             )
             wanted = [_Wanted(*row) for row in cursor.fetchall()]
         files = _Files(place, conveyor, progress)
@@ -356,10 +361,15 @@ def _expires(
 
 @dataclass(frozen=True, slots=True)
 class _Wanted:
+    project_id: str
     digest: str
     size: int
     state: str
     is_used: bool
+
+    @property
+    def name(self) -> str:
+        return artifacts.name_of(self.digest, self.project_id)
 
 
 @dataclass
@@ -376,17 +386,17 @@ class _Files:
     _copied: dict[str, tuple[int, list[str]]] = field(default_factory=dict)
 
     def copy(self, wanted: Sequence[_Wanted]) -> None:
-        there = self._there_already({file.digest for file in wanted})
+        there = self._there_already({file.name for file in wanted})
         total = sum(file.size for file in wanted)
         waiting: list[tuple[_Wanted, Future[list[str]]]] = []
         for file in wanted:
             self.progress(self.size, total, "Copying the files")
-            if file.digest in there:
-                self._take(file, there[file.digest])
+            if file.name in there:
+                self._take(file, there[file.name])
             elif file.size <= FILE_PIECE:
-                waiting.append((file, self.conveyor.add(self._small, file.digest)))
+                waiting.append((file, self.conveyor.add(self._small, file.name)))
             else:
-                self._try(file, partial(self._large, file.digest))
+                self._try(file, partial(self._large, file.name))
         for file, copying in waiting:
             self._try(file, copying.result)
 
@@ -403,8 +413,9 @@ class _Files:
             for piece in self.conveyor.in_order(self.place.get, names):
                 for line in piece.splitlines():
                     file = json.loads(line)
-                    if file["digest"] in wanted and known.issuperset(file["pieces"]):
-                        found[file["digest"]] = file["pieces"]
+                    name = file.get("name") or file["digest"]  # as in the first format
+                    if name in wanted and known.issuperset(file["pieces"]):
+                        found[name] = file["pieces"]
         except AppError as error:
             log.warning("The latest backup cannot be read, so all is copied: %s", error.detail)
         return found
@@ -416,37 +427,37 @@ class _Files:
             if not file.is_used:
                 return  # Nothing needs it, and a clean-up may have removed it.
             if file.state != artifacts.FileState.OK:
-                self.missing_before.append(file.digest)
+                self.missing_before.append(file.name)
             else:
-                self.missing.append({"digest": file.digest, "reason": str(error)})
+                self.missing.append({"name": file.name, "reason": str(error)})
 
     def _take(self, file: _Wanted, pieces: list[str]) -> None:
         self.place.keep(pieces)
         self.size += file.size
-        self._copied[file.digest] = (file.size, pieces)
+        self._copied[file.name] = (file.size, pieces)
 
-    def _small(self, digest: str) -> list[str]:
-        with _reading(digest) as file:
+    def _small(self, name: str) -> list[str]:
+        with _reading(name) as file:
             content = file.read()
-        if hashlib.sha256(content).hexdigest() != digest:
+        if hashlib.sha256(content).hexdigest() != artifacts.read_name(name)[0]:
             raise _NotCopiedError("it was changed")
         return [self.place.put(content)]
 
-    def _large(self, digest: str) -> list[str]:
+    def _large(self, name: str) -> list[str]:
         found = hashlib.sha256()
         pieces = []
-        with _reading(digest) as file:
+        with _reading(name) as file:
             while block := file.read(FILE_PIECE):
                 found.update(block)
                 pieces.append(self.conveyor.add(self.place.put, block))
         names = [piece.result() for piece in pieces]
-        if found.hexdigest() != digest:
+        if found.hexdigest() != artifacts.read_name(name)[0]:
             raise _NotCopiedError("it was changed")
         return names
 
     def lines(self) -> Iterator[bytes]:
-        for digest, (size, pieces) in sorted(self._copied.items()):
-            line = {"digest": digest, "size": size, "pieces": pieces}
+        for name, (size, pieces) in sorted(self._copied.items()):
+            line = {"name": name, "size": size, "pieces": pieces}
             yield json.dumps(line, separators=(",", ":")).encode() + b"\n"
 
 
@@ -455,9 +466,10 @@ class _NotCopiedError(Exception):
 
 
 @contextmanager
-def _reading(digest: str) -> Iterator[Any]:
+def _reading(name: str) -> Iterator[Any]:
+    digest, project_id = artifacts.read_name(name)
     try:
-        with artifacts.open(digest) as file:
+        with artifacts.open(digest, project_id=project_id) as file:
             yield file
     except artifacts.FileMissingError:
         raise _NotCopiedError("it is gone") from None

@@ -60,8 +60,7 @@ from nx_engine.modules.registry.tickets.tools import (
 
 _log = logging.getLogger(__name__)
 
-PURPOSE = EgressPurpose.NOTIFICATION
-"""A purpose of its own is asked for on #20."""
+PURPOSE = EgressPurpose.TICKETS
 MOST_NEW = 20
 """Tickets that one round makes in one project, so that a tool with a limit is not flooded."""
 _FIRST_WAIT, _LONGEST_WAIT = timedelta(minutes=1), timedelta(minutes=30)
@@ -496,6 +495,7 @@ class _Round:
         self._all = tickets
         self._tool = tool
         self._remote = remote
+        self._settings = tool.settings
         self._name = tool.settings.name
 
     def run(self) -> ToolRefusedError | None:
@@ -619,7 +619,9 @@ class _Round:
         if answer.problem is not None:
             return answer.problem
         try:
-            person = self._all.accounts.person(gate.request.project_id, answer.person, self._name)
+            person = self._all.accounts.person(
+                gate.request.project_id, answer.person, self._settings
+            )
         except NobodyError as error:
             return str(error)
         who = person.actor

@@ -112,6 +112,12 @@ class DocumentRow(Base):
     access_narrowed_at: Mapped[datetime | None]
 
     @property
+    def is_forgotten(self) -> bool:
+        """Its name was deleted for good. No item of a source has an empty ID. See
+        ``forgotten.py``."""
+        return not self.item_id
+
+    @property
     def is_held(self) -> bool:
         return self.held_version is not None and self.held_version == self.version
 
@@ -153,6 +159,8 @@ class VersionRow(Base):
     """An earlier version whose corrections nobody has compared with this text yet."""
     checked_at: Mapped[datetime | None]
     """When a person accepted or corrected this text. No limit can take it out again."""
+    doubt: Mapped[str | None]
+    """Why a person sent this text back to be checked, until somebody accepts or corrects it."""
     ready_at: Mapped[datetime | None]
 
 
@@ -174,6 +182,43 @@ class ReadingRow(Base):
     problem: Mapped[dict[str, Any] | None]
     made_at: Mapped[datetime]
     seconds: Mapped[float]
+
+
+class ReaderServerRow(Base):
+    """The server that reads documents, if a person has confirmed one (SRC-11). There is one for
+    the workspace, and its address is all that the app keeps."""
+
+    __tablename__ = "sources_reader_server"
+    __table_args__ = {  # noqa: RUF012 - SQLAlchemy reads it
+        "info": {"projects": "shared: the server that an admin confirmed for everybody"}
+    }
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    address: Mapped[str]
+    is_inside: Mapped[bool]
+    """In the network of the company, and not on the internet."""
+    rule_id: Mapped[str]
+    """The rule of the network guard that lets the app connect to it."""
+    version: Mapped[str]
+    confirmed_by: Mapped[str]
+    confirmed_at: Mapped[datetime]
+
+
+class ComparisonRow(Base):
+    """The same documents, read by two readers (SRC-11). The texts are in ``ReadingRow``."""
+
+    __tablename__ = "sources_comparison"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    readers: Mapped[list[str]] = mapped_column(JSON)
+    """The kinds of the two readers, see ``ReaderKind``."""
+    documents: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    """The documents with their numbers for each reader, see ``Compared``."""
+    state: Mapped[str]
+    job_id: Mapped[str | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
 
 
 class DecisionRow(Base):
@@ -298,6 +343,18 @@ class UploadRow(Base):
     size_bytes: Mapped[int]
     modified_at: Mapped[datetime | None]
     uploaded_at: Mapped[datetime]
+
+
+class ForgottenRow(Base):
+    """How a sync knows a file again whose name was deleted. See ``forgotten.py``."""
+
+    __tablename__ = "sources_forgotten"
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    """Of its place at the source, or of a content that it had."""
+    project_id: Mapped[str] = mapped_column(index=True)
+    source_id: Mapped[str]
 
 
 class PreviewRow(Base):

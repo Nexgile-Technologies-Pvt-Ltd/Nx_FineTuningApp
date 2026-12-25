@@ -35,6 +35,7 @@ const ready: Server = {
   precision: '4 bit',
   context_tokens: 8192,
   memory_bytes: 6_000_000_000,
+  servers: 1,
   restarts: 0,
   created_at: '2026-12-25T09:00:00Z',
   ready_at: '2026-12-25T09:01:00Z',

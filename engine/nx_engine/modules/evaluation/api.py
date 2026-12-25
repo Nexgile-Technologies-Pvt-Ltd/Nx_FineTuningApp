@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Path, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import Field, field_validator
 
 from nx_engine.contracts.catalogue import ModelKind
@@ -49,9 +49,12 @@ from nx_engine.modules.evaluation.cases import (
     TextRule,
     Turn,
 )
+from nx_engine.modules.evaluation.checks import ReleaseCheck
 from nx_engine.modules.evaluation.general import GeneralReport
-from nx_engine.modules.evaluation.graders import KINDS, CombinedGrade, GraderInput
+from nx_engine.modules.evaluation.graders import CombinedGrade, GraderInput
 from nx_engine.modules.evaluation.graders.base import GraderKind
+from nx_engine.modules.evaluation.graders.package import MAX_ZIP, GraderPackageError
+from nx_engine.modules.evaluation.graders.package import sample as sample_package
 from nx_engine.modules.evaluation.importing import Imported
 from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, JudgeReport
 from nx_engine.modules.evaluation.labels import Labelling, LabelPage, LabelTask
@@ -59,6 +62,7 @@ from nx_engine.modules.evaluation.leaks import markers, questions
 from nx_engine.modules.evaluation.leaks.findings import LeakReport, LeakTexts
 from nx_engine.modules.evaluation.leaks.service import LONGEST_EXCEPTION, LeakException
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind
+from nx_engine.modules.evaluation.packages import StoredPackage
 from nx_engine.modules.evaluation.plan import LineSettings
 from nx_engine.modules.evaluation.policy import (
     GENERAL_LIMIT,
@@ -191,7 +195,7 @@ class GraderBody(ContractModel):
     """One grader. `settings` are the ones that `GET /graders` lists for its kind."""
 
     id: str = Field(min_length=1, max_length=100)
-    kind: str = Field(max_length=40)
+    kind: str = Field(max_length=60)
     name: str = Field(default="", max_length=200)
     settings: dict[str, str | float | bool | None] = Field(default_factory=dict)
 
@@ -232,6 +236,22 @@ class CaseFile(ContractModel):
             return base64.b64decode(self.content_base64, validate=True)
         except (binascii.Error, ValueError):
             raise CasesNotValidError("The file did not arrive in one piece.") from None
+
+
+class PackageFile(ContractModel):
+    """The ZIP file of an own grader."""
+
+    content_base64: str = Field(max_length=2 * MAX_ZIP)
+
+    def content(self) -> bytes:
+        try:
+            return base64.b64decode(self.content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise GraderPackageError("The file did not arrive in one piece.") from None
+
+
+class GraderPackageList(ContractModel):
+    items: list[StoredPackage]
 
 
 class ImportedTestSetBody(NewTestSetBody):
@@ -420,6 +440,8 @@ class TryGradersBody(ContractModel):
     graders: list[GraderBody] = Field(min_length=1, max_length=20)
     grader_rule: GraderRule = GraderRule.ALL
     answers: list[SampleAnswer] = Field(min_length=1, max_length=50)
+    line_id: Id | None = None
+    """Needed for a grader that was added to the project as a package."""
 
 
 # --- What goes out --------------------------------------------------------
@@ -550,6 +572,12 @@ class GateReport(ContractModel):
     """The one of the limit for the cost."""
 
 
+class ReleaseCheckBody(ContractModel):
+    trigger: str = Field(default="", max_length=200)
+    """Who asks, for example "Pipeline 4711 of claims-model". The run and the activity log
+    show it."""
+
+
 class RunAssessment(ContractModel):
     assessment: Assessment
     currency: str | None
@@ -672,8 +700,6 @@ def change_test_set(test_set_id: Id, body: TestSetChangeBody) -> TestSet:
     """Make a new version. The earlier ones keep their cases and their results."""
     service = _service()
     graders = None if body.graders is None else [g.config() for g in body.graders]
-    if graders is not None:
-        service.check_graders(graders)
     add = [case.case() for case in body.add]
     if body.add_file is not None:
         add += _usable(
@@ -897,6 +923,22 @@ def resume_run(run_id: Id) -> EvaluationRun:
 def cancel_run(run_id: Id) -> EvaluationRun:
     """End a run without a result. A finished run stays as it is."""
     return _service().cancel_run(run_id)
+
+
+@router.get(
+    "/runs/{run_id}/export",
+    response_class=Response,
+    openapi_extra={"x-right": "read_content", "x-audit": ["evaluation.run_exported"]},
+)
+def export_run(run_id: Id) -> Response:
+    """A finished run as a ZIP file that opens without this app: `report.html`, `cases.csv`,
+    `totals.csv` and `run.jsonl`. It has the cases, the answers, the scores and the reasons, and
+    it names every version. Of the blind cases it has only totals."""
+    return Response(
+        _service().export_run(run_id),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="test-results-{run_id}.zip"'},
+    )
 
 
 @router.get("/runs/{run_id}/cases")
@@ -1124,12 +1166,34 @@ def read_gate(version_id: Id) -> GateReport:
     )
 
 
+@router.post(
+    "/versions/{version_id}/check",
+    status_code=202,
+    openapi_extra={
+        "x-right": "build",
+        "x-audit": ["evaluation.run_started", "evaluation.blind_set_used"],
+    },
+)
+def start_release_check(version_id: Id, body: ReleaseCheckBody) -> ReleaseCheck:
+    """Start every test that the rules for a release ask for, with one call. It is made for a
+    build pipeline. A test that has a run already is not started again, so two pipelines share
+    one run. Ask for the check again until `finished` is true, then `passed` says it."""
+    return _service().checks.start(version_id, trigger=body.trigger or "A script")
+
+
+@router.get("/versions/{version_id}/check", openapi_extra={"x-right": "look"})
+def read_release_check(version_id: Id) -> ReleaseCheck:
+    """How the check stands now. Nobody has to remember an ID of a run: a pipeline that ended
+    too early asks later with the same version."""
+    return _service().checks.read(version_id)
+
+
 @router.get("/runs/{run_id}/assessment")
 def read_assessment(run_id: Id) -> RunAssessment:
     """The same rules for one run, for example of a model that nobody tuned."""
     service = _service()
     return RunAssessment(
-        assessment=service.gates.assess(run_id), currency=_currency(service.get_run(run_id).line_id)
+        assessment=service.assess(run_id), currency=_currency(service.get_run(run_id).line_id)
     )
 
 
@@ -1238,9 +1302,47 @@ def _currency(line_id: str | None) -> str | None:
 
 
 @router.get("/graders")
-def list_graders() -> GraderKindList:
-    """The eight kinds of grader with their settings."""
-    return GraderKindList(items=list(KINDS.values()))
+def list_graders(line_id: Id | None = None) -> GraderKindList:
+    """The kinds of grader with their settings. With `line_id` also the own graders of its
+    project, one kind for each version."""
+    return GraderKindList(items=_service().grader_kinds(line_id))
+
+
+@router.get("/projects/{project_id}/grader-packages", openapi_extra={"x-right": "look"})
+def list_grader_packages(project_id: Id) -> GraderPackageList:
+    """The own graders of a project, every version of them, the newest first."""
+    return GraderPackageList(items=_service().packages.of_project(project_id))
+
+
+@router.post(
+    "/projects/{project_id}/grader-packages",
+    status_code=201,
+    openapi_extra={"x-right": "build", "x-audit": ["evaluation.grader_package_added"]},
+)
+def add_grader_package(project_id: Id, body: PackageFile) -> StoredPackage:
+    """Add an own grader, or a new version of one. The app runs its examples first and refuses it
+    when one has another result than it says."""
+    return _service().packages.add(project_id, body.content())
+
+
+@router.delete(
+    "/grader-packages/{package_id}",
+    status_code=204,
+    openapi_extra={"x-right": "build", "x-audit": ["evaluation.grader_package_removed"]},
+)
+def remove_grader_package(package_id: Id) -> None:
+    """Remove a version that no test set uses."""
+    _service().packages.remove(package_id)
+
+
+@router.get("/grader-packages/sample", response_class=Response, openapi_extra={"x-right": "look"})
+def read_sample_package() -> Response:
+    """A small package as a ZIP file, to start an own grader with."""
+    return Response(
+        sample_package(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="sample-grader.zip"'},
+    )
 
 
 @router.post("/graders/try")
@@ -1267,6 +1369,7 @@ def try_graders(body: TryGradersBody) -> GradeList:
                 )
                 for a in body.answers
             ],
+            line_id=body.line_id,
         )
     )
 

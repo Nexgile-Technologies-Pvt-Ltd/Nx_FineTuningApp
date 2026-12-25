@@ -204,6 +204,7 @@ class DistillService:
                     project_id=project_id,
                     line_id=line_id,
                     name=spec.run.name,
+                    method=spec.distillation.method,
                     run_file=plan.run_file,
                     digest=plan.digest,
                     teacher_id=plan.teacher.id,

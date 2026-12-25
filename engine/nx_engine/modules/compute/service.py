@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from nx_engine import __version__
 from nx_engine.contracts import training
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
+    TOPIC_RUN_PROGRESS,
     Compute,
     ComputeRun,
     DoesNotFitError,
@@ -25,6 +28,7 @@ from nx_engine.contracts.compute import (
     ProbeReport,
     RunEvent,
     RunNotFoundError,
+    RunPriority,
     RunSpec,
     RunSpecError,
     Target,
@@ -34,8 +38,13 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.security import EgressPurpose, Security
-from nx_engine.core import db, host, registry
+from nx_engine.core import db, events, host, registry
 from nx_engine.core.types import utc_now
+from nx_engine.modules.compute.cluster import service as cluster_module
+from nx_engine.modules.compute.cluster import setup
+from nx_engine.modules.compute.cluster.place import OnCluster
+from nx_engine.modules.compute.cluster.service import RunNote
+from nx_engine.modules.compute.cluster.setup import MaybeCluster
 from nx_engine.modules.compute.detect import nvidia_use
 from nx_engine.modules.compute.estimates.calculate import Calculator, Computer, unknown
 from nx_engine.modules.compute.estimates.measured import PROCESSOR, Comparison, Measurements
@@ -46,11 +55,13 @@ from nx_engine.modules.compute.packs.store import PackStore
 from nx_engine.modules.compute.probe import Probe, for_support
 from nx_engine.modules.compute.programs import Programs
 from nx_engine.modules.compute.runs.manager import Runs
-from nx_engine.modules.compute.runs.places import ThisComputer
+from nx_engine.modules.compute.runs.places import Place, ThisComputer
 from nx_engine.modules.compute.servers.place import OnServer
 from nx_engine.modules.compute.servers.saved import Servers
 from nx_engine.modules.compute.settings import SavedSettings
 from nx_engine.modules.compute.system import System
+
+log = logging.getLogger(__name__)
 
 
 def is_development() -> bool:
@@ -102,22 +113,44 @@ def create() -> ComputeService:
     programs = Programs(packs.require, environment)
     here = ThisComputer(packs.require, environment, lambda: probe.report().chosen_gpu)
     measurements = Measurements(database.session, database.read_session)
+
+    owners = setup.Owners()
+
+    def notes(run_ids: Sequence[str]) -> Mapping[str, RunNote]:
+        with security().identity.whole_server():
+            return setup.notes(runs, measurements, owners, run_ids)
+
+    cluster = setup.cluster(database, security, lists, store.downloads, notes)
+
+    def place(target_id: str) -> Place:
+        if target_id == LOCAL_TARGET_ID:
+            return here
+        if target_id == cluster_module.TARGET_ID:
+            return OnCluster(cluster.require(), environment)
+        return OnServer(servers.access(target_id), environment)
+
     runs = Runs(
         database.session,
         database.read_session,
-        lambda target_id: (
-            here
-            if target_id == LOCAL_TARGET_ID
-            else OnServer(servers.access(target_id), environment)
-        ),
+        place,
         security,
+        publish=tell,
         ended=measurements.measured,
     )
     reader = Reader(lambda: registry.get(Catalogue), lambda: registry.get(Datasets))
     calculator = Calculator(lambda: registry.get(Pricing), measurements.speed, utc_now)
     return ComputeService(
-        probe, packs, programs, runs, servers, security, reader, calculator, measurements
+        probe, packs, programs, runs, servers, cluster, security, reader, calculator, measurements
     )
+
+
+def tell(topic: str, data: Mapping[str, Any]) -> None:
+    """For screens and other modules. A run goes on when nobody could be told."""
+    latest = str(data["run_id"]) if topic == TOPIC_RUN_PROGRESS else None
+    try:
+        events.publish(topic, data, latest=latest)
+    except Exception:
+        log.exception("Nobody could be told about a run (%s)", topic)
 
 
 def start() -> None:
@@ -140,6 +173,7 @@ class ComputeService:
         programs: Programs,
         runs: Runs,
         servers: Servers,
+        cluster: MaybeCluster,
         security: Callable[[], Security],
         reader: Reader,
         calculator: Calculator,
@@ -150,6 +184,7 @@ class ComputeService:
         self._programs = programs
         self._runs = runs
         self.servers = servers
+        self.cluster = cluster
         self._security = security
         self._reader = reader
         self._calculator = calculator
@@ -168,6 +203,7 @@ class ComputeService:
         self._packs.close()
         self.servers.close()
         self._runs.close()
+        self.cluster.close()
 
     # --- this computer ---
 
@@ -248,6 +284,11 @@ class ComputeService:
         return self._calculator.estimate(question, computer)
 
     def _computer(self, target_id: str) -> Computer:
+        if target_id == cluster_module.TARGET_ID:
+            machine = self.cluster.require().machine()
+            return Computer(
+                target_id=target_id, machine=machine, gpu=next(iter(machine.gpus), None)
+            )
         if target_id != LOCAL_TARGET_ID:
             checked, gpu = self.servers.machine(target_id)
             return Computer(target_id=target_id, machine=checked.looked.machine, gpu=gpu)
@@ -288,8 +329,13 @@ class ComputeService:
         spec = _read(run_spec)
         kind = _pack_for(spec, target_id)
         computer = self._computer(target_id)
-        is_local = target_id == LOCAL_TARGET_ID
-        pack = self._packs.require(kind) if is_local else self.servers.pack(target_id)
+        in_cluster = target_id == cluster_module.TARGET_ID
+        if target_id == LOCAL_TARGET_ID:
+            pack = self._packs.require(kind)
+        elif in_cluster:
+            pack = self.cluster.require().pack()
+        else:
+            pack = self.servers.pack(target_id)
         # What was free a minute ago can be in use now.
         question = self._reader.of_run(spec, model_dir)
         estimate = self._answer(question, computer)
@@ -313,6 +359,7 @@ class ComputeService:
             model_dir=model_dir,
             pack=pack,
             override=override if estimate.is_blocked else None,
+            unit=setup.unit_of(run_id) if in_cluster else None,
         )
 
     def get_run(self, run_id: str) -> ComputeRun:
@@ -324,7 +371,16 @@ class ComputeService:
     def gpu_use(self, gpu_id: str) -> float | None:
         return nvidia_use(System(), gpu_id)
 
+    def set_priority(self, run_id: str, priority: RunPriority) -> ComputeRun:
+        """Only a run in the queue of the cluster has use for it."""
+        run = self._runs.set_priority(run_id, priority)
+        if run.target_id == cluster_module.TARGET_ID:
+            self.cluster.require().has_changed()
+        return run
+
     def run_at_work(self, target_id: str = LOCAL_TARGET_ID) -> ComputeRun | None:
+        if target_id == cluster_module.TARGET_ID:
+            return None  # Many runs work there, and each has a GPU of its own.
         found = self._runs.at_work(target_id)
         return self._runs.get(found[0]) if found else None
 
@@ -349,6 +405,7 @@ class ComputeService:
                 checked_at=report.checked_at,
             ),
             *self.servers.targets(),
+            *self.cluster.targets(),
         )
 
 
@@ -369,8 +426,9 @@ def _pack_for(spec: training.RunSpec, target_id: str) -> PackKind:
     """The software that the run needs. The kind of the target has to match the target."""
     kinds = training.TargetKind
     is_local = target_id == LOCAL_TARGET_ID
+    # A run file has no kind of its own for the cluster. It names it as a saved target.
     if is_local == (spec.target.kind is kinds.SSH):
-        place = "this computer" if is_local else "a GPU server"
+        place = "this computer" if is_local else "a GPU server or the cluster"
         raise RunSpecError(
             f"The run file names the target “{spec.target.kind.value}”, but it was sent to {place}.",
             next_step="Choose the target again, so that both are the same.",

@@ -25,7 +25,10 @@ from nx_engine.modules.router import (
     key_api,
     log_api,
     price_api,
+    replay_api,
     rollout_api,
+    shadow_api,
+    share_api,
 )
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
@@ -45,9 +48,12 @@ router = APIRouter()
 router.include_router(key_api.router)
 router.include_router(log_api.router)
 router.include_router(rollout_api.router)
+router.include_router(shadow_api.router)
 router.include_router(price_api.router)
 router.include_router(hard_case_api.router)
+router.include_router(replay_api.router)
 router.include_router(confidence_api.router)
+router.include_router(share_api.router)
 
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]
@@ -132,6 +138,7 @@ def list_agents(service: Service, project_id: str | None = None) -> list[AgentVi
 def create_agent(body: NewAgent, service: Service) -> AgentView:
     """Add an agent. It gets an address that stays the same for good."""
     agent = service.add_agent(body.project_id, body.values())
+    service.start()
     return _agent_view(service, agent, [])
 
 

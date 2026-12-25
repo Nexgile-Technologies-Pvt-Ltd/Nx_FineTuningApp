@@ -231,6 +231,8 @@ class Document:
     is_access_known: bool = False
     """The source, or a person, said who may see it (SRC-6). Without this it counts as restricted.
     See ``Sources.get_access``."""
+    original_dropped: bool = False
+    """Its file and its text were deleted for good. See ``Sources.drop_original``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -533,7 +535,21 @@ class Sources(Protocol):
         """
         ...
 
-    def drop_original(self, document_id: str, *, reason: str) -> None:
+    def send_to_review(self, document_id: str, reason: str) -> None:
+        """Put a document back into the queue of documents that a person has to check (SRC-9).
+
+        ``reason`` is one sentence of the user, such as “Page 4 says 350 euros, and the scan says
+        250.” It has at most 300 characters, and the queue shows it. The document is not in use
+        until a person has accepted or corrected its text, so ``ChangeKind.EXCLUDED`` is
+        published now, and later ``INCLUDED`` or ``TEXT_CORRECTED``. Nothing happens when the
+        document waits there already.
+
+        Raises ``DocumentNotFoundError``, or ``TextNotAvailableError`` when the document has no
+        text that is in use.
+        """
+        ...
+
+    def drop_original(self, document_id: str, *, reason: str, forget_name: bool = False) -> None:
         """Delete the file, the text and the page pictures of every version, for good.
 
         The document stays in the list with the state ``EXCLUDED`` and the reason, so that
@@ -542,6 +558,13 @@ class Sources(Protocol):
 
         Another document with the same content is another document, and keeps its own. Its
         ID is in ``also_at``.
+
+        With ``forget_name``, the name, the path and the author go too, from everything that
+        this module keeps, for example because a person has to go. The document is called
+        "Removed document" from then on. Digests of its place and its contents stay, so no sync
+        and no upload takes the file in again under its name, or with one of its contents. The
+        ``reason`` stays in the list and in the activity log, so it must not hold the name. It
+        can be called again for a document whose original was dropped before.
         """
         ...
 

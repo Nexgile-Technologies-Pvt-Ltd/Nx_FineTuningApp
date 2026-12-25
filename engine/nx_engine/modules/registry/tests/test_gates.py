@@ -30,11 +30,11 @@ from nx_engine.contracts.security import (
     THE_APP,
     AuditCategory,
     AuditUnavailableError,
+    Person,
     Right,
 )
 from nx_engine.fakes.registry import sample_new_version
 from nx_engine.modules.registry.models import VersionRow
-from nx_engine.modules.registry.ports import Person
 
 from .gate_suite import ANA, LENA, OMAR, Clock, GateContractSuite, GateHarness, Owner, request
 from .support import World
@@ -61,10 +61,9 @@ class TestGateService(GateContractSuite):
     @pytest.fixture
     def team(self, clock: Clock, tmp_path: Path) -> GateHarness:
         server = World(tmp_path / "team.db", clock=clock, is_team=True)
-        server.security.identity.people = lambda project_id: [  # type: ignore[attr-defined]
-            Person(actor=it, mail=None, rights=frozenset({Right.APPROVE}))
-            for it in (ANA, OMAR, LENA)
-        ]
+        for it in (ANA, OMAR, LENA):
+            person = Person(id=it.id or "", name=it.name, email=None)
+            server.security.identity.known[person.id] = person, frozenset(Right)
         return GateHarness(
             gates=server.service.gates, clock=clock, reopen=lambda: server.service.gates
         )

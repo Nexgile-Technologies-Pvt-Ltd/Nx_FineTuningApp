@@ -16,10 +16,12 @@ The engine of Nx FineTuningApp on a Kubernetes cluster of your own. One installa
 
    ```
    openssl rand -hex 32 > token
-   openssl rand -hex 32 > gateway-key
-   kubectl -n nx create secret generic nx-secrets --from-file=token --from-file=gateway-key \
+   openssl rand -base64 32 > encryption-key
+   kubectl -n nx create secret generic nx-secrets --from-file=token --from-file=encryption-key \
      --from-file=database-password --from-file=storage-access-key --from-file=storage-secret-key
    ```
+
+   Keep a copy of `encryption-key` outside the cluster. It locks the passwords and files that the server keeps, and nobody can open them without it.
 
 3. Write your settings into `my-values.yaml`. Every setting is explained in [chart/values.yaml](chart/values.yaml). These have to be there:
 
@@ -57,14 +59,6 @@ kubectl -n nx logs job/nx-nx-server-migrate --all-containers
 
 Use the same command with the new chart. The job upgrades all tables in one transaction before the new version starts. When it fails, Helm marks the release as failed, nothing in the database has changed, and the old version goes on.
 
-- **Agents get answers all the time.** The gateway has a pod of its own. The new one takes over when it is ready, and the old one ends its open answers, for up to `gateway.drainSeconds` (300 seconds).
-- **The API and the screens** are away for about a minute. Jobs go on afterwards.
-- **A model that runs inside the server** stops with it. Run a model that has to answer during an upgrade outside of the server.
-
-**To go back:** `helm rollback nx -n nx --wait`. The version before works on the database of the new one, so you need no backup. When a version cannot do that, it says which change stands in its way and does not start. Then use the backup from before the upgrade.
-
-How long a release is supported is in [docs/support-policy.md](../docs/support-policy.md).
-
 ## Backups
 
 A backup holds the database and all files as they were at one moment. The server makes one every 30 minutes, keeps the first one of each day for 35 days, and restores the newest one every month as a test. Choose another bucket for them, best in another data centre.
@@ -86,7 +80,7 @@ backup:
 
 ### Restore
 
-1. Make a new, empty database and bucket. Make the secret again. `backup-key` has to be the one of the old installation.
+1. Make a new, empty database and bucket. Make the secret again. `backup-key` and `encryption-key` have to be the ones of the old installation.
 2. Install as above, with these settings as well:
 
    ```yaml
@@ -105,21 +99,6 @@ backup:
    ```
 
 To see which backups there are: `... python -I -m nx_engine --mode server --list-backups --backup-prefix nx/nx`.
-
-## Monitoring
-
-The server tells nobody anything until you say where. None of this holds a word of a prompt, an answer or a document.
-
-| Setting | What you get |
-| --- | --- |
-| `telemetry.traces.endpoint=http://collector.monitoring.svc:4318` | Traces for your OpenTelemetry collector, over OTLP/HTTP. One trace shows a request of an agent from its caller to the model. When the collector wants a key, put it into the secret as `traces-headers`, with one `name: value` on each line |
-| `telemetry.metrics.enabled=true` | `/metrics` for Prometheus, at port 17864 of the service `nx-nx-server-metrics`. The ingress does not lead there |
-| always | Logs at the output of the pods, one JSON object on each line. `logs.content=true` adds the text of unexpected errors, which can hold a part of a document |
-
-- **Find a request:** each answer of the gateway carries `x-nx-request-id`, and each answer of the API `x-trace-id`. A caller that sends `traceparent` gets its own trace continued.
-- **Availability:** `GET /api/v1/core/server/availability?month=2026-12` shows the figure of a month with its formula, for all models together and for each one. `nx_availability_ratio` is the same figure for this month.
-- **Worth an alarm:** `nx_ready` is 0, `nx_gateways` is 0, `nx_backup_problems` is above 0, `nx_licence_days_left` is low, or `nx_spans_dropped` grows.
-- When the collector is down, 2,048 spans wait and the rest is dropped. No request is slowed.
 
 ## Without internet
 

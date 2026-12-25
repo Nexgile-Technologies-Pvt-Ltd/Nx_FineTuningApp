@@ -110,6 +110,9 @@ function ServerCard({ server, onChanged }: { server: Server; onChanged: () => vo
               ? `About ${formatBytes(server.memory_bytes)}, shared by all versions of one base model`
               : 'None',
           },
+          ...(server.servers > 1
+            ? [{ label: 'Copies', value: `${server.servers} servers, each on a GPU of its own` }]
+            : []),
           { label: 'Weights', value: server.precision ?? 'unknown' },
           {
             label: 'Longest conversation',
@@ -131,6 +134,9 @@ function ServerCard({ server, onChanged }: { server: Server; onChanged: () => vo
         <p>
           <Link to={`/registry/versions/${server.version_id}`}>Look at this version</Link>
         </p>
+      )}
+      {server.state === 'sleeping' && (
+        <p>Its memory is free. The next question starts it again, and that one has to wait.</p>
       )}
       {server.is_live && server.line_id ? (
         <p>

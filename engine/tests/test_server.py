@@ -23,6 +23,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from nx_engine import __version__
 from nx_engine.core import artifacts, db, host, jobs, outside, server, server_settings
 from nx_engine.core.api import SignInMissingError, create_app
 from nx_engine.core.modules import ModuleInfo, enabled_modules
@@ -86,8 +87,13 @@ def test_a_server_keeps_everything_when_its_folder_is_new(
         digest = artifacts.put(io.BytesIO(b"a made-up document"), "documents")
         artifacts.use(digest, "tests.thing", "1", label="A thing")
         # The process of a job reads and writes in the same storage.
-        copied = jobs.wait(jobs.submit("test.core", {"digest": digest}))
+        project = "01900000-0000-7000-8000-00000000000a"
+        copied = jobs.wait(jobs.submit("test.core", {"digest": digest}, project_id=project))
         assert copied.state is jobs.JobState.SUCCEEDED, copied.reason
+        # What it stores belongs to its project.
+        assert settings.server
+        stored = {name for name, _ in server.storage_of(settings.server).listed()}
+        assert {digest, f"{project}/{copied.result['stored']}"} <= stored
         assert not any((host.workspace().artifacts).rglob("*"))
     with running(replace(settings, data_dir=tmp_path / "another pod")) as client:
         assert ready(client) == "ready"
@@ -102,7 +108,13 @@ def test_only_health_answers_without_the_token(settings: Settings) -> None:
     server.migrate(settings, modules(settings))
     with running(settings) as client:
         nobody = {"Authorization": ""}
-        assert client.get("/health/live", headers=nobody).status_code == 200
+        said = client.get("/health/live", headers=nobody)
+        assert said.json() == {
+            "status": "ok",
+            "version": __version__,
+            "oldest_app": "0.1.0",
+            "name": "Made-up team",
+        }
         assert client.get("/api/v1/core/status", headers=nobody).status_code == 401
         assert client.get("/health/../api/v1/core/status", headers=nobody).status_code == 401
         refused = client.post("/api/v1/core/workspaces", json={"name": "Another"})

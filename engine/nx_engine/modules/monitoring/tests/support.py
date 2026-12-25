@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from nx_engine.contracts.datasets import Citation
 from nx_engine.contracts.evaluation import (
     Assessment,
     EvaluationRun,
@@ -34,9 +32,11 @@ from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.registry import Version, VersionStatus
 from nx_engine.contracts.security import LOCAL_USER
 from nx_engine.core.db import Database
+from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, FakeEvaluation, make_score
+from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID, FakeProjects
 from nx_engine.fakes.registry import (
     LIVE_VERSION_ID,
@@ -94,8 +94,6 @@ class Exam(FakeEvaluation):
         self.results: dict[str, tuple[Part, ...]] = {}
         self.more_rules: tuple[RuleResult, ...] = ()
         self.broken: Exception | None = None
-        self.cited: list[Citation] = []
-        """What the open cases of the test set were made from, one passage for each."""
         self.no_limits: Exception | None = None
         self.started: list[EvaluationRun] = []
 
@@ -165,19 +163,6 @@ class Exam(FakeEvaluation):
             policy_version=1,
         )
 
-    def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
-        lines = super().export_test_set(test_set_id, version)
-        yield next(lines)
-        if test_set_id != CLAIMS_TEST_SET_ID:
-            return
-        for number, it in enumerate(self.cited, 1):
-            passage = {
-                "document_id": it.document_id,
-                "document_version": it.document_version,
-                "chunk_digest": it.chunk_digest,
-            }
-            yield json.dumps({"id": f"sample-{number}", "passages": [passage]})
-
     @property
     def open_runs(self) -> list[EvaluationRun]:
         return [run for run in self.runs.values() if not run.is_finished]
@@ -220,6 +205,8 @@ class World:
         self.stored = StoredRequests()
         self.cost = FakeCost(now=self.clock)
         self.compute = FakeCompute()
+        self.catalogue = FakeCatalogue()
+        self.llm = FakeLlm(self.catalogue)
         self.judge = Judge(self.cost, self.clock)
         self.library = Library(self.registry)
         self.school = School(self.registry, self.clock)
@@ -248,8 +235,11 @@ class World:
                 sources=self.library.sources,
                 cost=self.cost,
                 compute=self.compute,
+                catalogue=self.catalogue,
+                llm=self.llm,
                 traces=self.stored,
                 scoring=self.judge,
+                security=self.security,
                 audit=self.security.audit,
                 publish=self.publish,
                 clock=self.clock,

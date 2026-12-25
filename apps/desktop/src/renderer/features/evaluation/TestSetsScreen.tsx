@@ -135,9 +135,11 @@ export function TestSetsScreen({ query }: ScreenProps) {
         }
       >
         The questions that decide whether a model is good enough.{' '}
-        <Link to="/evaluation/graders">Try a grader</Link>
+        <Link to={`/evaluation/graders${line ? `?line=${line}` : ''}`}>Try a grader</Link>
         {line && (
           <>
+            {', '}
+            <Link to={`/evaluation/lines/${line}/graders`}>add one of your own</Link>
             {', or '}
             <Link to={`/evaluation/runs?line=${line}`}>see all runs of this line</Link>
             {', or '}

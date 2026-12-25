@@ -71,7 +71,9 @@ function Version({ loaded }: { loaded: VersionDetail }) {
   const path = { version_id: version.id };
   const close = () => setOpen(null);
   const navigate = useNavigate();
-  const chat = useFirstOpenPath()('/serving/chat');
+  const firstOpen = useFirstOpenPath();
+  const chat = firstOpen('/serving/chat');
+  const publish = firstOpen('/publishing/versions/:id');
   const release = version.decisions.find((it) => it.is_valid);
   const evidence = useRequest((signal) => loadEvidence(version.id, signal), [version.id]);
 
@@ -146,13 +148,22 @@ function Version({ loaded }: { loaded: VersionDetail }) {
           <>
             <Link to={tracePath('version', version.id, 'backward')}>Trace to its sources</Link>
             <Link to={`/registry/versions/${version.id}/card`}>Model card</Link>
-            <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
-            {chat && version.status !== 'retired' && (
-              <Link to={`${chat}?version=${version.id}`}>Chat with this version</Link>
+            {version.health !== 'deleted' && (
+              <>
+                <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
+                {publish && version.status !== 'retired' && (
+                  <Link to={`/publishing/versions/${version.id}`}>
+                    {version.origin === 'import' ? 'Where it came from' : 'Publish'}
+                  </Link>
+                )}
+                {chat && version.status !== 'retired' && (
+                  <Link to={`${chat}?version=${version.id}`}>Chat with this version</Link>
+                )}
+                <Button busy={checking} onClick={checkFiles}>
+                  Check the files
+                </Button>
+              </>
             )}
-            <Button busy={checking} onClick={checkFiles}>
-              Check the files
-            </Button>
             {version.traffic_percent > 0 && !version.held && (
               <Button onClick={() => setOpen('hold')}>Hold it back</Button>
             )}
@@ -341,6 +352,12 @@ function Warnings(props: {
           nextStep="Restore the file from a backup or import it again. Then choose “Check the files”."
         />
       )}
+      {version.health === 'deleted' && (
+        <Notice tone="info" title={`The files of ${version.name} were deleted`}>
+          {version.health_reason} It can never be loaded again. Its scores, its decisions and where
+          it came from stay here.
+        </Notice>
+      )}
       {signature.state === 'waiting_for_key' && (
         <Refusal
           title="You have not confirmed who signed this version"
@@ -403,6 +420,16 @@ function Warnings(props: {
             ))}
           </ul>
           {version.serve_next_step}
+        </Notice>
+      )}
+      {version.traffic_percent > 0 && version.audience_reasons.length > 0 && (
+        <Notice tone="warn" title="Not everybody who can ask it may see what it learned from">
+          <ul>
+            {version.audience_reasons.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+          It stays in service until a person decides. {version.audience_next_step}
         </Notice>
       )}
     </>

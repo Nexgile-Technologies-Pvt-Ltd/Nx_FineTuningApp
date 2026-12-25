@@ -28,6 +28,7 @@ import { engine } from '../../../app/engine';
 import { pathTo } from '../project';
 import { RunNotice } from '../RunNotice';
 import { type Run, useRun } from '../requests';
+import { ChangesByHand, PairsToCheck } from './ByHand';
 import { ChunkList } from './ChunkList';
 import { sizeChart } from './sizes';
 import {
@@ -83,13 +84,20 @@ function InUse(props: {
 }) {
   const { projectId, overview, datasets, reload } = props;
   const [round, setRound] = useState(0);
-  const refresh = useCallback(() => {
+  const [edits, setEdits] = useState(0);
+  // The list keeps its place while a person changes chunks in it. The other cards start again.
+  const refreshAround = useCallback(() => {
     reload();
-    setRound((now) => now + 1);
+    setEdits((now) => now + 1);
   }, [reload]);
+  const refresh = useCallback(() => {
+    refreshAround();
+    setRound((now) => now + 1);
+  }, [refreshAround]);
   const { run, active, problem, start, tell } = useRun(overview.run, refresh);
-  const { current } = overview;
+  const { current, changes_by_hand, changes_to_solve } = overview;
   const usable = overview.documents + overview.to_cut;
+  const changes = changes_by_hand + changes_to_solve;
 
   return (
     <div className="nx-stack">
@@ -180,14 +188,28 @@ function InUse(props: {
         </Card>
       )}
       {datasets.length > 0 && <Datasets datasets={datasets} />}
-      {current && <ChunkList key={`list ${round}`} projectId={projectId} />}
+      {changes > 0 && (
+        <ChangesByHand
+          key={`changes ${edits}`}
+          projectId={projectId}
+          made={changes_by_hand}
+          toSolve={changes_to_solve}
+          onChanged={refresh}
+        />
+      )}
+      {current && (
+        <PairsToCheck key={`pairs ${edits}`} projectId={projectId} quiet={changes === 0} />
+      )}
+      {current && (
+        <ChunkList key={`list ${round}`} projectId={projectId} onChanged={refreshAround} />
+      )}
     </div>
   );
 }
 
 /** What is not in use, and why. */
 function Differences({ overview }: { overview: Overview }) {
-  const { to_cut, out_of_date, left_out, no_headings, current } = overview;
+  const { to_cut, out_of_date, left_out, no_headings, changes_to_solve, current } = overview;
   const list = (rows: Overview['left_out']) =>
     rows.map((row) => `${row.title}: ${formatNumber(row.count)}`).join('. ');
   return (
@@ -208,6 +230,14 @@ function Differences({ overview }: { overview: Overview }) {
       {left_out.length > 0 && (
         <Notice tone="info" title="Some documents give no chunks.">
           {`${list(left_out)}.`}
+        </Notice>
+      )}
+      {changes_to_solve > 0 && (
+        <Notice
+          tone="warn"
+          title={`${plural(changes_to_solve, 'change by hand does', 'changes by hand do')} not fit the text of today.`}
+        >
+          Decide about them under “Changes by hand”.
         </Notice>
       )}
       {no_headings > 0 && (

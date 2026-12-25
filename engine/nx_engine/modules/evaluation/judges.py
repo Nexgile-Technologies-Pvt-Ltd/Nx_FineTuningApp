@@ -270,6 +270,9 @@ class Judges:
         labels = self._labels.labelled(test_set_id, rule_of(config))
         asked = self._newest_version(key) if version is None else version
         pairs = self._pairs(labels, key, asked)
+        compared = {pair.label.id for pair in pairs}
+        gone = self._labels.cases_without_text(test_set_id)
+        labels = [it for it in labels if it[0].id in compared or it[0].case_id not in gone]
         measures = _measures(pairs)
         missing = _labels_missing(measures, len(pairs))
         compared_at = max((pair.at for pair in pairs), default=None)
@@ -340,7 +343,10 @@ class Judges:
         key = self.key(config)
         labels = self._labels.labelled(test_set_id, rule_of(config))
         pairs = self._pairs(labels, key, self._newest_version(key))
-        wrong = [pair for pair in pairs if pair.judge != pair.human]
+        gone = self._labels.cases_without_text(test_set_id)
+        wrong = [
+            pair for pair in pairs if pair.judge != pair.human and pair.label.case_id not in gone
+        ]
         wrong.sort(key=lambda pair: not pair.judge)
         wrong = wrong[:MOST_MISTAKES]
         tasks = self._labels.get([pair.label.id for pair in wrong])
@@ -422,7 +428,7 @@ class Judges:
         last = self._last_work(test_set_id, key)
         if last is not None and last.state.value in UNFINISHED:
             return last
-        labels = self._labels.labelled(test_set_id, rule_of(config))
+        labels = self._readable(test_set_id, config)
         if not labels:
             raise NothingToCompareError("There is no labelled answer yet.")
         row = JudgeCheckRow(
@@ -445,6 +451,12 @@ class Judges:
             db.flush()
         self._submit(row.id)
         return _work(row)
+
+    def _readable(self, test_set_id: str, config: GraderConfig) -> list[LabelRow]:
+        """The labelled answers that still have their text."""
+        gone = self._labels.cases_without_text(test_set_id)
+        labels = self._labels.labelled(test_set_id, rule_of(config))
+        return [label for label, _ in labels if label.case_id not in gone]
 
     def cancel(self, check_id: str) -> JudgeCheckWork:
         """What the judge has said so far stays, so a new comparison goes on from there."""
@@ -516,7 +528,7 @@ class Judges:
     def _compare(self, row: JudgeCheckRow, cancel: CancelToken) -> None:
         config = _GRADER.validate_python(row.grader)
         context = CallContext(project_id=row.project_id, line_id=row.line_id, job_id=row.id)
-        labels = [label for label, _ in self._labels.labelled(row.test_set_id, rule_of(config))]
+        labels = self._readable(row.test_set_id, config)
         material = self._labels.material(labels)
         try:
             with (

@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from nx_engine.contracts.registry import RegistryError
+from nx_engine.contracts.registry import NotAnExportError, RegistryError
 from nx_engine.modules.registry.ports import is_plain_path
 
 LIST_NAME = "export.json"
@@ -29,12 +29,6 @@ class ExportChangedError(RegistryError):
     code = "registry.export_changed"
     status = 409
     next_step = "Check the files of the version, then make the export again."
-
-
-class NotAnExportError(RegistryError):
-    code = "registry.not_an_export"
-    status = 422
-    next_step = "Ask for the file again, and compare its size with the original."
 
 
 @dataclass(frozen=True, slots=True)

@@ -22,16 +22,19 @@ from nx_engine.contracts.security import THE_APP, Security
 from nx_engine.core import db, jobs, registry
 from nx_engine.core.types import PageRequest
 
+from .by_hand.replay import ChunkEditState
 from .chunks import WAITING_TITLES, Chunks, Today, Waiting
 from .models import (
     Base,
     CategoryRow,
+    ChunkEditRow,
     ChunkRow,
     CutRow,
     DatasetChunkRow,
     DatasetUseRow,
     RemovalRow,
     SampleRow,
+    VersionDecisionRow,
 )
 from .screening import stand_in_key_name
 
@@ -57,7 +60,7 @@ class CurationOfAProject:
                 next_step="Wait until it has ended, or cancel it.",
                 job_id=job.id,
             )
-            for job in _active(project_id)
+            for job in active_jobs(project_id)
         ]
 
     def project_holdings(self, project_id: str) -> Sequence[LineHolding]:
@@ -66,6 +69,10 @@ class CurationOfAProject:
             "chunks": chunks,
             "categories": _count(CategoryRow, project_id),
             "removed copies": _count(RemovalRow, project_id).where(RemovalRow.undone_at.is_(None)),
+            "decisions about old versions": _count(VersionDecisionRow, project_id),
+            "changes to chunks by hand": _count(ChunkEditRow, project_id).where(
+                ChunkEditRow.state != ChunkEditState.UNDONE
+            ),
             "marked samples": _count(SampleRow, project_id),
         }
         with db.read_session() as session:
@@ -74,7 +81,7 @@ class CurationOfAProject:
 
     def delete_project(self, project_id: str) -> None:
         """Everything goes. Datasets keep their own rows, and `datasets` deletes those."""
-        for job in _active(project_id):
+        for job in active_jobs(project_id):
             jobs.cancel(job.id)
         cuts = sa.select(CutRow.id).where(CutRow.project_id == project_id)
         uses = sa.select(DatasetUseRow.dataset_version_id).where(
@@ -169,7 +176,12 @@ def _lost(today: Today) -> dict[str, list[str]]:
 
 def _screen(project_id: str, document_id: str, loss_id: str) -> str:
     """Where a person can do something about it."""
-    tabs = {Waiting.COPY: "duplicates", Waiting.NOT_SORTED: "categories", NOT_CUT: "chunks"}
+    tabs = {
+        Waiting.COPY: "duplicates",
+        Waiting.RETIRED: "versions",
+        Waiting.NOT_SORTED: "categories",
+        NOT_CUT: "chunks",
+    }
     if tab := tabs.get(loss_id):
         return f"/curation?project={project_id}&tab={tab}"
     return f"/curation/privacy/documents/{document_id}?project={project_id}"
@@ -180,6 +192,6 @@ def _count(table: type[Base], project_id: str) -> sa.Select[int]:
     return sa.select(sa.func.count()).where(columns.project_id == project_id)
 
 
-def _active(project_id: str) -> list[jobs.Job]:
+def active_jobs(project_id: str) -> list[jobs.Job]:
     found = jobs.find(PageRequest(limit=200), states=jobs.ACTIVE, project_id=project_id)
     return [job for job in found.items if job.kind.startswith("curation.")]

@@ -35,6 +35,7 @@ _NEEDS: Mapping[Method, tuple[RowKind, str]] = {
     Method.CONTINUED_PRETRAINING: (RowKind.CHAT, "plain text without a question"),
     Method.DPO: (RowKind.PREFERENCE, "pairs of a better and a worse answer"),
     Method.ORPO: (RowKind.PREFERENCE, "pairs of a better and a worse answer"),
+    Method.GRPO: (RowKind.CHAT, "questions with an answer that the graders compare with"),
 }
 
 

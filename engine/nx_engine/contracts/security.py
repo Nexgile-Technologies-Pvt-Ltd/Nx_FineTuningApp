@@ -312,6 +312,11 @@ class Audit(Protocol):
         was exported earlier, also check that the log still holds that entry."""
         ...
 
+    def people(self, filter: AuditFilter | None = None) -> Sequence[Actor]:
+        """Everybody who is in one of these entries, each one once. For example, all who
+        changed a dataset. Compare them by `id`: a name can change."""
+        ...
+
 
 # --------------------------------------------------------------------------- #
 # Secrets
@@ -323,6 +328,10 @@ SECRET_NAME_PATTERN: Final = re.compile(r"[a-z][a-z0-9_]*(/[A-Za-z0-9][A-Za-z0-9
 MAX_SECRET_NAME_LENGTH: Final = 200
 MAX_SECRET_BYTES: Final = 32_768
 """Enough for a private SSH key or a service account file."""
+
+
+VAULT_REFERENCE: Final = "vault:"
+"""What a reference to a secret in a vault begins with."""
 
 
 @final
@@ -380,6 +389,8 @@ class SecretState(StrEnum):
     """Kept in memory. It is gone when the app closes."""
     NEEDS_ENTRY = "needs_entry"
     """It is not on this computer, or it is damaged. The user has to enter it again."""
+    IN_VAULT = "in_vault"
+    """The app has only a reference, and reads the value from the customer's vault (SRC-3)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -392,6 +403,8 @@ class SecretInfo:
     updated_at: datetime
     screen_path: str | None = None
     """Where the user can enter it again, for example "/sources/<id>/settings"."""
+    reference: str | None = None
+    """Where the value lies in a vault: "vault:claims/crm/login#password". This is not secret."""
 
 
 class SecretNameError(SecurityError):
@@ -430,6 +443,46 @@ class SecretStoreLockedError(SecurityError):
     next_step = "Unlock the secret store, then try again."
 
 
+class ServerKeyLockedError(SecretStoreLockedError):
+    """The customer has taken back the key of the team server, or its key service does not answer for too long.
+    No stored file and no password can be read until it is there again. Do not take it for a damaged file."""
+
+    code = "security.server_key_locked"
+    status = 503
+    title = "The data of this server is locked"
+    next_step = "Ask the admin of this server."
+
+
+class VaultUnavailableError(SecretStoreLockedError):
+    """The vault of the customer does not answer. The value is still there, so wait and try again."""
+
+    code = "security.vault_unavailable"
+    status = 503
+    title = "The vault does not answer"
+    next_step = "Try again in a few minutes. If it stays like this, ask an admin of the vault."
+
+
+class VaultRefusedError(SecretNeedsEntryError):
+    """The vault of the customer answers, and says no. To try again does not help."""
+
+    code = "security.vault_refused"
+    title = "The vault says no"
+    next_step = "Ask an admin of the vault whether this app may read it."
+
+
+class SecretNotInVaultError(SecretNeedsEntryError):
+    code = "security.secret_not_in_vault"
+    title = "This is not in the vault"
+    next_step = "Check the reference, or ask an admin of the vault."
+
+
+class VaultReferenceError(SecurityError):
+    code = "security.vault_reference_not_valid"
+    status = 422
+    title = "The app cannot use this reference"
+    next_step = f"Write it like this: {VAULT_REFERENCE}<name of the vault>/<path>#<field>"
+
+
 def check_secret(name: str, value: str | Secret) -> Secret:
     """Refuse a name or a value that cannot be saved. The real store and the fake
     both call this."""
@@ -465,13 +518,22 @@ class Secrets(Protocol):
         `name` is "<module>/<object id>/<field>". `label` is what the user reads
         when it has to be entered again: "Client secret of “Claims share”".
 
+        A value that begins with "vault:" is a reference to a vault of the customer. The
+        app reads it once now, and keeps only the reference. `get` then gives the value
+        from the vault, so your module does nothing for it.
+
         Raises SecretStoreUnavailableError when there is no safe store. Then offer
         the user `session_only=True`, and never choose it for them.
-        Raises SecretStoreLockedError when the store waits for the user."""
+        Raises SecretStoreLockedError when the store waits for the user.
+        For a reference: VaultReferenceError, VaultRefusedError, SecretNotInVaultError or
+        VaultUnavailableError."""
         ...
 
     def get(self, name: str) -> Secret:
-        """Raises SecretNotFoundError, SecretNeedsEntryError or SecretStoreLockedError."""
+        """Ask for it each time you use it, because it can change in a vault.
+
+        Raises SecretNotFoundError, SecretNeedsEntryError (also when a vault does not have it
+        any more) or SecretStoreLockedError (also when a vault does not answer)."""
         ...
 
     def delete(self, name: str) -> None:
@@ -515,6 +577,16 @@ class EgressPurpose(StrEnum):
     """Fetch new prices, licence terms or retirement dates."""
     NOTIFICATION = "notification"
     """Send a message by email, Slack, Teams or webhook."""
+    TEAM_SERVER = "team_server"
+    """Work on a team server from the desktop app."""
+    TICKETS = "tickets"
+    """Ask for an approval in ServiceNow or Jira, and read the answer."""
+    DOCUMENT_READING = "document_reading"
+    """Send documents to a reader that the company runs."""
+    VAULT = "vault"
+    """Read a password or a key from the vault of the customer (SRC-3)."""
+    KEY_SERVICE = "key_service"
+    """Ask the key service of the customer whether the server may go on reading (ADM-5)."""
     EXPORT = "export"
     """Send results to a system the user chose, such as MLflow."""
     IDENTITY_PROVIDER = "identity_provider"
@@ -540,6 +612,9 @@ class EgressRefusal(StrEnum):
     BLOCKED_BY_POLICY = "blocked_by_policy"
     """The company's settings do not let the user allow it."""
     OFFLINE_MODE = "offline_mode"
+    OUTSIDE_REGION = "outside_region"
+    """The organisation keeps its data in some regions, and this address is not in one of them, or nobody has
+    said where it is. An admin can say it."""
     CHECK_FAILED = "check_failed"
     """The check itself could not run, so the answer is no."""
 
@@ -601,6 +676,8 @@ class EgressRule:
     added_at: datetime
     managed: bool = False
     """Set by the company. The user cannot take it back."""
+    region: str | None = None
+    """Where this computer is, such as "eu-central-1". From its name, or an admin has said it."""
 
 
 class EgressState(StrEnum):
@@ -903,6 +980,44 @@ class OwnWorkError(SecurityError):
     next_step = "Ask another person with the role Approver to decide."
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Person:
+    """Somebody who has signed in to the team server at least once."""
+
+    id: str
+    """The same as `Actor.id`."""
+    name: str
+    email: str | None
+    """For finding somebody who is known already. It is no proof of who somebody is, and two
+    people can have the same one."""
+    is_shared: bool = False
+    """An admin marked this account as one that several people use. It cannot stand for one
+    person, for example as an approver."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DirectoryGroup:
+    """A group at the login service of the company."""
+
+    login: str
+    """What a sign-in says about it: its ID, for example at Microsoft Entra, or else its name."""
+    name: str
+
+
+class Directory(Protocol):
+    """The people and groups that the app knows from the login service. It never asks the login
+    service, so somebody who has never signed in is missing when that sends no list (SCIM)."""
+
+    def find(self, logins: Collection[str]) -> Mapping[str, str]:
+        """The names of those who are there: people by email address in any case, groups by ID or
+        name. The keys are the logins as they were asked. Somebody who is switched off is missing."""
+        ...
+
+    def groups(self) -> Sequence[DirectoryGroup]:
+        """Every known group once, by name."""
+        ...
+
+
 @runtime_checkable
 class Identity(Protocol):
     def current(self) -> Actor:
@@ -935,6 +1050,37 @@ class Identity(Protocol):
         Use it for what the server has to do for all projects, such as deleting content that
         nothing uses any more, or adding up a budget. Never show what you find: say only "in
         use", or the sum. Give `session` to do it in a session that is already open."""
+        ...
+
+    def acting_as(self, actor: Actor) -> AbstractContextManager[None]:
+        """Within this block, `current()` and the activity log name this actor, also in the
+        threads of a request. Use it for a program that calls with a key of its own.
+
+        Only the name changes. What the program may do stays what whoever is acting may do."""
+        ...
+
+    def people_with(self, right: Right, project_id: str | None = None) -> Sequence[Person]:
+        """Everybody who has this right in the project now, or with None for what all projects
+        share. The answer comes from the list of the login service, or else from the groups of
+        their last sign-in. Empty in the desktop app."""
+        ...
+
+    def person(self, person_id: str) -> Person | None:
+        """None when nobody with this ID is known, or when they cannot sign in any more."""
+        ...
+
+    def person_can(self, person_id: str, right: Right, project_id: str | None = None) -> bool:
+        """Whether they would have this right if they signed in now. Ask before the app does
+        something for somebody who is not there, such as sending a message."""
+        ...
+
+    def login_directory(self) -> Directory | None:
+        """None in the desktop app, and while no login service is connected."""
+        ...
+
+    def server_address(self) -> str | None:
+        """What people type to open the team server, such as "https://models.example.com".
+        None in the desktop app, and until an admin has entered it."""
         ...
 
 
@@ -1028,6 +1174,38 @@ class Keeper(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeletedNow:
+    """What one keeper did with one item."""
+
+    item: StoredItem
+    module: str
+    """Empty when no part of the app can delete this kind of data."""
+    deleted: bool
+    left: tuple[str, ...] = ()
+    """What can still be found of it, in plain sentences."""
+    problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeletionResult:
+    certificate_id: str | None
+    """None when nobody could delete any of the items, so there is no certificate."""
+    items: tuple[DeletedNow, ...]
+    """In the order in which they went."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackupsHold:
+    """What backups can still hold of something that is deleted now."""
+
+    says: str
+    count: int | None
+    """None: the app does not know."""
+    until: datetime | None
+    """When the last of them goes. None: nobody knows the day, and `says` tells why."""
+
+
 @runtime_checkable
 class Retention(Protocol):
     def register(self, keeper: Keeper) -> None:
@@ -1047,10 +1225,70 @@ class Retention(Protocol):
         The database refuses to delete documents, datasets, runs and versions under a hold by itself."""
         ...
 
+    def delete_now(
+        self, items: Sequence[StoredItem], *, why: str, although_in_use: bool = False
+    ) -> DeletionResult:
+        """Delete exactly these items, with every keeper of their kind, and write one certificate. For a
+        person who has read what goes and confirmed it, so check their right before you call this.
+
+        `why` stands in the certificate in place of a time limit, so never quote the content there.
+        Raises UnderHoldError before anything is deleted when a legal hold protects one of them. An item
+        that something still needs, or that fails, has a `problem`, and the others go on. With
+        `although_in_use`, the person has read what needs them, too.
+
+        After a stop in the middle, call it again with the same items. What is gone already stays gone."""
+        ...
+
+    def backups(self) -> BackupsHold:
+        """What backups can still hold of something that is deleted now, and until when."""
+        ...
+
 
 # --------------------------------------------------------------------------- #
 # The whole module
 # --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackupKey:
+    """Opens a backup of the workspace on a computer that has never seen it."""
+
+    recovery_key: Secret
+    """Made for one backup, and unknown to everybody else. The user's own one stays as it is."""
+
+    key_file: str
+    """The text of a `workspace-key.json` that this recovery key opens."""
+
+    own_key_file: str
+    """The one that the workspace has now. It takes its place back after the restore, so that
+    the recovery key of the user works there too."""
+
+
+class OutsideRegionError(SecurityError):
+    """Refused, and not moved to another place (NFR-12)."""
+
+    code = "security.outside_region"
+    status = 403
+    title = "Outside the region of your organisation"
+    next_step = "Choose a place in the region, or ask an admin of this app."
+
+
+@runtime_checkable
+class Residency(Protocol):
+    """The regions in which the organisation keeps its data."""
+
+    @property
+    def regions(self) -> Sequence[str]:
+        """Written as the clouds do, such as "eu-central-1" or "germanywestcentral". Empty: no limit."""
+        ...
+
+    def check(self, region: str | None, what: str) -> None:
+        """May data go there? `what` begins the sentence of the error, such as "The queue “gpu-large”".
+
+        Everything that goes through `egress` is checked there, by the address. Call this one only for a
+        place without an address, before the work starts. A region that nobody knows (None) is refused too.
+        Raises OutsideRegionError. Does nothing when there is no limit."""
+        ...
 
 
 @runtime_checkable
@@ -1076,11 +1314,20 @@ class Security(Protocol):
     @property
     def retention(self) -> Retention: ...
 
+    @property
+    def residency(self) -> Residency: ...
+
+    def key_for_backup(self) -> BackupKey:
+        """For the encrypted backup file of the app, and nothing else. Whoever has the answer can
+        read the workspace. Raises `EncryptionMissingError`."""
+        ...
+
 
 __all__ = [
     "LOCAL_USER",
     "MASK",
     "THE_APP",
+    "VAULT_REFERENCE",
     "Actor",
     "ActorKind",
     "Audit",
@@ -1093,9 +1340,12 @@ __all__ = [
     "AuditPage",
     "AuditResult",
     "AuditUnavailableError",
+    "BackupKey",
     "DataKind",
     "DetailValue",
     "Details",
+    "Directory",
+    "DirectoryGroup",
     "Egress",
     "EgressConnection",
     "EgressPermit",
@@ -1113,8 +1363,11 @@ __all__ = [
     "KeyFileDamagedError",
     "MalwareFoundError",
     "OpenConnection",
+    "OutsideRegionError",
     "OwnWorkError",
+    "Person",
     "PrivateFolder",
+    "Residency",
     "Retention",
     "Right",
     "RightRequiredError",
@@ -1125,6 +1378,7 @@ __all__ = [
     "SecretNameError",
     "SecretNeedsEntryError",
     "SecretNotFoundError",
+    "SecretNotInVaultError",
     "SecretState",
     "SecretStoreLockedError",
     "SecretStoreState",
@@ -1134,9 +1388,13 @@ __all__ = [
     "Secrets",
     "Security",
     "SecurityError",
+    "ServerKeyLockedError",
     "StillInUseError",
     "StoredItem",
     "UnderHoldError",
+    "VaultReferenceError",
+    "VaultRefusedError",
+    "VaultUnavailableError",
     "WorkspaceDamagedError",
     "WorkspaceFiles",
     "WorkspaceLock",

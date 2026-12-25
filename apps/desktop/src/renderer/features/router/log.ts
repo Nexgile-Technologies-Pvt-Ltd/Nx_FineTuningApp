@@ -49,6 +49,8 @@ const ERRORS: Record<string, string> = {
   'router.signature_refused': 'The signature of the gateway in front did not fit.',
   'router.signature_too_old': 'The clock of the gateway in front was too far away.',
   'router.budget_reached': 'A budget did not allow a request that costs money.',
+  'router.key_expensive_limit':
+    'The key had used up its limit for expensive models, and no other model was allowed.',
   'router.request_above_token_limit':
     'The request alone was larger than the token limit of the key.',
   'router.too_many_requests': 'More requests came in a minute than the key allows.',

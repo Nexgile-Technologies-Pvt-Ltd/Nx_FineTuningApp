@@ -13,7 +13,6 @@ from itertools import batched
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.sqlite import insert
 
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import (
@@ -29,6 +28,7 @@ from nx_engine.core.errors import ConflictError
 from nx_engine.core.types import utc_now
 
 from .models import DeletedOriginalRow
+from .rows import insert
 from .runs import Progress
 
 if TYPE_CHECKING:
@@ -117,7 +117,7 @@ class Originals:
     def _delete(project_id: str, document_id: str) -> None:
         with db.session() as session:
             session.execute(
-                insert(DeletedOriginalRow)
+                insert(session, DeletedOriginalRow)
                 .values(document_id=document_id, project_id=project_id, deleted_at=utc_now())
                 .on_conflict_do_nothing()
             )

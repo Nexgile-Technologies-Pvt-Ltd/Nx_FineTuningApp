@@ -15,18 +15,16 @@ from nx_engine.contracts.curation import (
     InvalidFilterError,
     StaleReason,
 )
-from nx_engine.contracts.sources import DocumentNotFoundError, Sources, TextNotAvailableError
-from nx_engine.core import registry
 from nx_engine.core.errors import InvalidError
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
 from .api_shared import CurationProject, CurationRun, logs, run_info, service
+from .by_hand.replay import ChunkEditState
 from .chunking.cut import MAX_SIZE, MIN_SIZE, ChunkSettings, CutMethod
 from .chunks import WAITING_TITLES, SetState, Sizes, measure, read_settings
 from .models import ChunkSetRow
 from .runs import RunKind
-from .screening import DocumentHeldError
 
 router = APIRouter()
 
@@ -36,12 +34,15 @@ FLAGS = {
     ChunkFlag.REDACTION_HARMS_TEXT: "A sentence says little after the redaction",
     ChunkFlag.PERSONAL_DATA_NOT_CHECKED: "Personal data cannot be found in this language",
     ChunkFlag.NO_HEADINGS: "No headings, so it was cut by size",
+    ChunkFlag.EDITED_BY_HAND: "Changed by hand",
+    ChunkFlag.CONTAINS_ADDED_TEXT: "Contains text that does not stand in the document",
 }
 STALE = {
     StaleReason.REDACTION_RULES_CHANGED: "Rules for personal data changed",
     StaleReason.CATEGORY_CHANGED: "Category changed",
     StaleReason.DOCUMENT_CHANGED: "Newer version of the document",
     StaleReason.DOCUMENT_WITHDRAWN: "Document may not be used any more",
+    StaleReason.EDITED_BY_HAND: "Changed by hand",
 }
 
 
@@ -110,6 +111,10 @@ class ChunkOverview(ContractModel):
     no_headings: int
     no_original: int
     """Documents in use whose original was deleted. Other settings leave them without chunks."""
+    changes_by_hand: int
+    """What people split, joined, changed and dropped, and what is in use."""
+    changes_to_solve: int
+    """Changes by hand that do not fit the documents of today, so a person has to decide."""
     run: CurationRun | None
 
 
@@ -138,6 +143,7 @@ class ChunkInfo(ContractModel):
     document_name: str
     document_version: str
     ordinal: int
+    """Its place in the document. Parts of a chunk that a person split have the same number."""
     text: str
     repeated_chars: int
     """Characters at the start that repeat the chunk before or a heading."""
@@ -172,19 +178,6 @@ class ChunkPreview(ContractModel):
     """At most 30."""
 
 
-class ChunkDetails(ContractModel):
-    chunk: ChunkInfo
-    before: str
-    """The redacted text before the passage, in the version that was cut."""
-    after: str
-    document_path: str | None
-    """`null` when the document is not in the workspace any more."""
-    source_name: str | None
-    held: bool
-    """The document is on hold by now, so the text around it is not shown."""
-    out_of_date: list[ChunkReasonCount]
-
-
 class ChunkDataset(ContractModel):
     """A dataset version that was made from chunks."""
 
@@ -202,6 +195,7 @@ def get_chunk_overview(project_id: ProjectId) -> ChunkOverview:
     sets = here.chunks.sets(project_id)
     state = here.chunks.state(project_id)
     run = here.runs.latest(RunKind.CHUNKS, project_id)
+    by_hand = here.edits.counts(project_id)
     return ChunkOverview(
         settings=_settings(here.chunks.settings(project_id)),
         smallest_size=MIN_SIZE,
@@ -219,6 +213,8 @@ def get_chunk_overview(project_id: ProjectId) -> ChunkOverview:
         ],
         no_headings=state.no_headings,
         no_original=state.no_original,
+        changes_by_hand=by_hand.get(ChunkEditState.APPLIED, 0),
+        changes_to_solve=by_hand.get(ChunkEditState.CONFLICT, 0),
         run=None if run is None else run_info(run),
     )
 
@@ -244,7 +240,7 @@ def preview_chunks(body: ChunkPreviewRequest) -> ChunkPreview:
         usable=preview.usable,
         sizes=_sizes(preview.sizes),
         shown_document_id=preview.shown_document_id,
-        chunks=[_info(chunk) for chunk in preview.chunks],
+        chunks=[chunk_info(chunk) for chunk in preview.chunks],
     )
 
 
@@ -293,36 +289,7 @@ def list_chunks(
         found = service().chunks.list_chunks(wanted, only=flag, sizes=sizes)
     except InvalidFilterError as error:
         raise InvalidError(error.detail, next_step=error.next_step, code=error.code) from error
-    return Page(items=[_info(chunk) for chunk in found.items], next_cursor=found.next_cursor)
-
-
-@router.get("/items/{chunk_id}")
-def get_chunk(chunk_id: Id) -> ChunkDetails:
-    """One chunk with the text around it, also when it is not in use any more."""
-    here = service().chunks
-    chunk = here.get_chunk(chunk_id)
-    before = after = ""
-    held = False
-    try:
-        chunk, before, after = here.context(chunk_id)
-    except DocumentHeldError:
-        held = True
-    except (DocumentNotFoundError, TextNotAvailableError):
-        pass  # only the chunk itself is left
-    try:
-        document = registry.get(Sources).get_document(chunk.document_id)
-    except DocumentNotFoundError:
-        document = None
-    reasons = here.get_stale_chunks([chunk_id]).get(chunk_id, ())
-    return ChunkDetails(
-        chunk=_info(chunk),
-        before=before,
-        after=after,
-        document_path=document.path if document else None,
-        source_name=document.source_name if document else None,
-        held=held,
-        out_of_date=[ChunkReasonCount(reason=r, title=STALE[r], count=1) for r in reasons],
-    )
+    return Page(items=[chunk_info(chunk) for chunk in found.items], next_cursor=found.next_cursor)
 
 
 @router.get("/datasets")
@@ -383,7 +350,7 @@ def _stale(state: SetState) -> list[ChunkReasonCount]:
     ]
 
 
-def _info(chunk: Chunk) -> ChunkInfo:
+def chunk_info(chunk: Chunk) -> ChunkInfo:
     return ChunkInfo(
         id=chunk.id,
         document_id=chunk.document_id,

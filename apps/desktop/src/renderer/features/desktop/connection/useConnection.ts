@@ -1,7 +1,7 @@
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import { type Loadable, useRequest } from '@nexgile/ui';
 import { useSyncExternalStore } from 'react';
-import { engine } from '../../../app/engine';
+import { engine } from '../here';
 
 export type Connection = Schemas['ConnectionView'];
 

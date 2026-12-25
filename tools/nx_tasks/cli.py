@@ -68,6 +68,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar="MODULE",
         help="start a hidden module as well",
     )
+    e2e.add_argument(
+        "--disable",
+        action="append",
+        default=[],
+        metavar="MODULE",
+        help="leave a module out, so that its stand-in answers",
+    )
     commands.add_parser("client", help="build the TypeScript client from the engine's API")
 
     commands.add_parser("report-unstable", help="for GitHub: open issues for unstable tests")
@@ -128,7 +135,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "e2e":
         from .dev import e2e
 
-        return e2e(args.tests, need_window=args.window, enable=args.enable)
+        return e2e(args.tests, need_window=args.window, enable=args.enable, disable=args.disable)
     if args.command == "client":
         from .client import build_client
 

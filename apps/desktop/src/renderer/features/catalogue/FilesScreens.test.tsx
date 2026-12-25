@@ -15,6 +15,7 @@ const hub: ModelAddress = {
   is_allowed: false,
   has_token: false,
   can_be_removed: false,
+  set_by_organisation: false,
 };
 const model = {
   id: 'sample-open',
@@ -457,6 +458,26 @@ it('leads to the token when a publisher asks for access', async () => {
   await screen.findByText(noAccess.detail);
   fireEvent.click(screen.getByRole('button', { name: 'Enter a token' }));
   screen.getByText(/accept them/);
+});
+
+it('offers no other address when the organisation has set one', async () => {
+  const its = { ...hub, id: 'organisation', name: 'Your organisation', is_allowed: true };
+  showImport({ 'GET /addresses': () => [200, [{ ...its, set_by_organisation: true }]] });
+  await screen.findByText('Set by your organisation. Models can come from no other address.');
+  expect(screen.queryByRole('button', { name: 'Add a server' })).toBeNull();
+  const places = within(screen.getByLabelText('Place')).getAllByRole('option');
+  expect(places.map((it) => it.textContent)).toEqual([
+    'Your organisation',
+    'A folder on this computer',
+  ]);
+});
+
+it('offers only a folder when the organisation allows no address', async () => {
+  showImport({ 'GET /addresses': () => [200, []] });
+  await screen.findByText(/Your organisation has set that models come from no address/);
+  expect(screen.queryByRole('button', { name: 'Add a server' })).toBeNull();
+  screen.getByLabelText('Folder');
+  expect(screen.queryByLabelText('Model')).toBeNull();
 });
 
 it('adds a private server and marks it as inside the own network', async () => {

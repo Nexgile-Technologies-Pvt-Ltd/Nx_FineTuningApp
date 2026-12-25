@@ -12,13 +12,13 @@ from __future__ import annotations
 import io
 import math
 from collections.abc import Callable, Sequence
-from ctypes import byref, c_int
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pypdfium2
 import pypdfium2.raw as pdfium
+from forms import to_device
 from ocr import Line, Reader
 from PIL import Image, ImageOps, ImageSequence
 
@@ -158,14 +158,6 @@ def _pixels(
         min(image.width, x1 + margin),
         min(image.height, y1 + margin),
     )
-
-
-def to_device(
-    page: pypdfium2.PdfPage, size: tuple[int, int], x: float, y: float
-) -> tuple[int, int]:
-    px, py = c_int(), c_int()
-    pdfium.FPDF_PageToDevice(page.raw, 0, 0, size[0], size[1], 0, x, y, byref(px), byref(py))
-    return px.value, py.value
 
 
 def similarity(one: str, other: str) -> float:

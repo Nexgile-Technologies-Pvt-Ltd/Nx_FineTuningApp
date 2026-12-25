@@ -1,5 +1,6 @@
 import { defineFeature } from '../../app/feature';
 import { AgentsScreen } from './AgentsScreen';
+import { AlertsScreen } from './AlertsScreen';
 import { DraftScreen } from './DraftScreen';
 import { HardCasesScreen } from './HardCasesScreen';
 import { LogScreen } from './LogScreen';
@@ -7,6 +8,7 @@ import { ModelsScreen } from './ModelsScreen';
 import { MovesScreen } from './MovesScreen';
 import { PolicyScreen } from './PolicyScreen';
 import { PricesScreen } from './PricesScreen';
+import { ShadowsScreen } from './ShadowsScreen';
 
 export default defineFeature({
   module: 'router',
@@ -17,7 +19,9 @@ export default defineFeature({
     { path: '/router/policy', title: 'Router: policy', screen: PolicyScreen },
     { path: '/router/policy/draft', title: 'Router: draft of the policy', screen: DraftScreen },
     { path: '/router/hard-cases', title: 'Router: hard cases', screen: HardCasesScreen },
+    { path: '/router/alerts', title: 'Router: alerts', screen: AlertsScreen },
     { path: '/router/moves', title: 'Router: moves in steps', screen: MovesScreen },
+    { path: '/router/shadow', title: 'Router: models in shadow', screen: ShadowsScreen },
     { path: '/router/prices', title: 'Router: prices', screen: PricesScreen },
     { path: '/router/log', title: 'Router: decision log', screen: LogScreen },
   ],

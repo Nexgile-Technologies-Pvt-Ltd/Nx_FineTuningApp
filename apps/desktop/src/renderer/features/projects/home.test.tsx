@@ -323,7 +323,7 @@ it('shows each line with its state, what needs attention, and its part of the fi
   const row = (await within(table).findByText('Sample: Claims triage')).closest('[role="row"]');
   const words = row?.textContent ?? '';
   expect(words).toContain('Curate Done');
-  expect(words).toContain('Train Failedand 1 more');
+  expect(words).toContain('Train failed, 1 more');
   expect(words).toContain('80');
   expect(words).toContain('$8.00');
   expect(words).toContain('$1.76');

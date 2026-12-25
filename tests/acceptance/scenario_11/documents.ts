@@ -129,8 +129,15 @@ async function connectFolder(engine: EngineClient, project_id: string): Promise<
         project_id,
         name: 'SAMPLE Rules',
         kind: 'local_folder',
+        rules: {},
+        session_only: false,
         settings: { folder },
-      } as never,
+        // The other reader is an add-on of about 2 GB, which finds the same places.
+        reading: {
+          languages: ['en'],
+          readers: { pdf: process.env.NX_DOCUMENT_READER ? 'documents' : 'built_in' },
+        },
+      },
     }),
   );
   // Before anything comes in, a person has to say yes to a new source.
@@ -269,6 +276,13 @@ async function makeDataset(
     const version = await unwrap(engine.GET('/api/v1/datasets/versions/{version_id}', at));
     return version.overlap?.complete === true;
   });
+  // “... procedure 03a” and “... procedure 03b” look alike, so the app asks a person about them.
+  await unwrap(
+    engine.POST('/api/v1/datasets/versions/{version_id}/copies/dismiss', {
+      ...at,
+      body: { names: null, comment: 'Sample: these are questions about two procedures' },
+    }),
+  );
   await unwrap(engine.POST('/api/v1/datasets/versions/{version_id}/freeze', at));
   return version_id;
 }

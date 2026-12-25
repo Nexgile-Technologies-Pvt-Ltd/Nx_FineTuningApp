@@ -18,14 +18,25 @@ import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
 import { placeOf, type Run } from './data';
 import { WithLine } from './WithLine';
-import { STEPS } from './words';
+import { stepsOf } from './words';
 import './distill.css';
 
-const stepTitle = (run: Run) => STEPS.find((it) => it.id === run.step)?.title ?? run.step;
+const stepTitle = (run: Run) => stepsOf(run).find((it) => it.id === run.step)?.title ?? run.step;
 
 const columns: ReadonlyArray<Column<Run>> = [
   { id: 'student', header: 'Student', cell: (run) => run.student_name, minWidth: 10, grow: 2 },
-  { id: 'teacher', header: 'Teacher', cell: (run) => run.teacher_name, minWidth: 10, grow: 2 },
+  {
+    id: 'teacher',
+    header: 'Teacher',
+    cell: (run) => (
+      <>
+        {run.teacher_name}
+        {run.method === 'on_policy' && <div className="nx-hint">Scores the student’s answers</div>}
+      </>
+    ),
+    minWidth: 10,
+    grow: 2,
+  },
   {
     id: 'state',
     header: 'State',

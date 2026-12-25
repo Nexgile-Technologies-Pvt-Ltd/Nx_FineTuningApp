@@ -8,7 +8,6 @@ from fastapi import APIRouter
 from pydantic import Field
 
 from nx_engine.contracts.registry import GateKind
-from nx_engine.contracts.security import Right
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.registry import views_gates as views
 from nx_engine.modules.registry.api_gates import Reason, real_registry
@@ -65,7 +64,7 @@ def _approvers(service: RegistryService, project_id: str) -> ApproversView:
             GatePersonView(
                 id=it.actor.id,
                 name=it.actor.name,
-                is_approver=Right.APPROVE in it.rights,
+                is_approver=it.may_approve,
                 is_shared=it.is_shared,
             )
             for it in people

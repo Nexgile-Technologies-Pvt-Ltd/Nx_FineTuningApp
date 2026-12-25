@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from nx_engine.core import artifacts, bridge, db, disks, host
 from nx_engine.core.artifacts import FileState, FolderStore, Store
 from nx_engine.core.errors import InvalidError
+from nx_engine.core.models import FileRow, FileUseRow
 from nx_engine.core.object_storage import ObjectStore
 from nx_engine.core.types import utc_now
 
@@ -102,6 +104,20 @@ def test_a_file_can_be_read_from_any_place(store: Store) -> None:
         assert file.read() == content[-5:]
         file.seek(7)
         assert file.read(3) == content[7:10]
+
+
+def test_what_encrypts_the_files_of_one_workspace_is_not_used_in_the_next(store: Store) -> None:
+    class Unwanted:
+        def writer(self, target: BinaryIO) -> Any:
+            raise AssertionError("this cipher belongs to another workspace")
+
+        reader = writer
+
+    artifacts.use_cipher(Unwanted())  # type: ignore[arg-type]
+    artifacts.open_store(store, host.workspace().temp / "incoming")
+    digest = artifacts.put(io.BytesIO(b"made up"), "documents")
+    with artifacts.open(digest) as opened:
+        assert opened.read() == b"made up"
 
 
 def test_an_empty_file(store: Store) -> None:
@@ -210,6 +226,39 @@ def test_two_threads_store_the_same_content_at_once(store: Store) -> None:
     assert read(found[0]) == content
 
 
+def test_two_threads_use_the_same_file_at_once(store: Store) -> None:
+    digest = put(b"x")
+    together = threading.Barrier(6)
+    failed: list[Exception] = []
+
+    def use_it() -> None:
+        together.wait()
+        try:
+            artifacts.use(digest, "tests.thing", "1", label="A thing")
+        except Exception as problem:
+            failed.append(problem)
+
+    threads = [threading.Thread(target=use_it) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert failed == []
+    assert [it.label for it in artifacts.users(digest)] == ["A thing"]
+
+
+def test_the_clean_up_leaves_a_file_with_a_use_whatever_the_mark_says(
+    store: Store, workspace: db.Database
+) -> None:
+    digest = put(b"x")
+    artifacts.use(digest, "tests.thing", "1", label="A thing")
+    with workspace.session() as session:  # as if a release and a use had crossed
+        session.execute(sa.update(FileRow).values(unused_since=LATER - timedelta(days=30)))
+    assert artifacts.clean_up(now=LATER).files == 0
+    artifacts.release("tests.thing", "1")
+    assert artifacts.clean_up(now=LATER).files == 1
+
+
 # --- What only a folder has ---
 
 
@@ -292,6 +341,24 @@ class Backwards:
         assert content.startswith(name.encode())
         return io.BytesIO(content[len(name) :])
 
+    def for_project(self, project_id: str) -> "Marked":
+        return Marked(project_id.encode())
+
+
+class Marked(Backwards):
+    """Puts the name of the project before the content, in place of a key of its own."""
+
+    def __init__(self, mark: bytes) -> None:
+        self.mark = mark
+
+    def writer(self, target: BinaryIO) -> Any:
+        target.write(self.mark)
+        return super().writer(target)
+
+    def reader(self, source: BinaryIO, name: str) -> BinaryIO:
+        assert source.read(len(self.mark)) == self.mark
+        return super().reader(source, name)
+
 
 def test_an_encrypted_store_keeps_the_digest_of_the_readable_content(
     workspace: db.Database, monkeypatch: pytest.MonkeyPatch
@@ -303,6 +370,165 @@ def test_an_encrypted_store_keeps_the_digest_of_the_readable_content(
     assert b"secret" not in raw
     assert read(digest) == b"a secret"
     artifacts.verify(digest)
+
+
+# --- The files of each project, on a team server ------------------------------------------------------------------
+
+ONE = "01900000-0000-7000-8000-000000000001"
+TWO = "01900000-0000-7000-8000-000000000002"
+
+
+@pytest.fixture
+def separate(store: Store, monkeypatch: pytest.MonkeyPatch) -> Store:
+    artifacts.open_store(store, host.workspace().temp / "incoming", is_separate=True)
+    monkeypatch.setattr(artifacts, "_cipher", Backwards())
+    return store
+
+
+def names(store: Store) -> set[str]:
+    return {name for name, _ in store.listed()}
+
+
+def put_for(project_id: str | None, content: bytes) -> str:
+    return artifacts.put(io.BytesIO(content), "documents", project_id=project_id)
+
+
+def test_each_project_has_files_and_a_key_of_its_own(separate: Store) -> None:
+    digest = put_for(ONE, b"a made-up claim")
+    assert put_for(TWO, b"a made-up claim") == digest
+    shared = put_for(None, b"a base model")
+    assert names(separate) == {f"{ONE}/{digest}", f"{TWO}/{digest}", shared}
+    for project_id in (ONE, TWO):
+        with separate.open(f"{project_id}/{digest}") as raw:
+            assert raw.read().startswith(project_id.encode())
+        with artifacts.open(digest, project_id=project_id) as file:
+            assert file.read() == b"a made-up claim"
+    with artifacts.open(shared, project_id=ONE) as file:
+        assert file.read() == b"a base model"
+
+    # What happens in one project does not touch the other.
+    artifacts.use(digest, "sources.document", "1", label="Handbook.pdf", project_id=ONE)
+    artifacts.delete(digest, project_id=TWO)
+    assert names(separate) == {f"{ONE}/{digest}", shared}
+    assert artifacts.users(digest, project_id=ONE)[0].label == "Handbook.pdf"
+    with pytest.raises(artifacts.FileInUseError):
+        artifacts.delete(digest, project_id=ONE)
+
+
+def test_a_project_that_uses_the_file_of_another_one_gets_a_copy(separate: Store) -> None:
+    digest = put_for(ONE, b"the same document in two projects")
+    artifacts.use(digest, "sources.document", "1", label="In one", project_id=ONE)
+    artifacts.use(digest, "sources.document", "2", label="In two", project_id=TWO)
+    assert names(separate) == {f"{ONE}/{digest}", f"{TWO}/{digest}"}
+    artifacts.release("sources.document", "1")
+    assert artifacts.clean_up(now=LATER).files == 1
+    assert names(separate) == {f"{TWO}/{digest}"}
+    assert read(digest) == b"the same document in two projects"
+    # A file for everybody stays one file, however many projects use it.
+    base = put_for(None, b"a base model")
+    artifacts.use(base, "training.run", "3", label="A run", project_id=ONE)
+    artifacts.use(base, "training.run", "4", label="A run", project_id=TWO)
+    assert base in names(separate)
+    assert len(artifacts.users(base)) == 2
+
+
+def test_deleting_removes_each_copy_that_nothing_uses(separate: Store) -> None:
+    digest = put_for(ONE, b"a document that both have")
+    put_for(TWO, b"a document that both have")
+    artifacts.use(digest, "sources.document", "1", label="Handbook.pdf", project_id=ONE)
+    with artifacts.working_for(TWO):
+        artifacts.delete(digest)
+    assert names(separate) == {f"{ONE}/{digest}"}
+    # Whoever does not say the project gets the same: the unused copy goes, the used one stays.
+    put_for(TWO, b"a document that both have")
+    artifacts.delete(digest)
+    assert names(separate) == {f"{ONE}/{digest}"}
+    with pytest.raises(artifacts.FileInUseError):
+        artifacts.delete(digest)
+    artifacts.delete(
+        digest, project_id=TWO
+    )  # there is nothing of this project, and that is no error
+    assert names(separate) == {f"{ONE}/{digest}"}
+
+
+def test_a_job_stores_for_its_project(separate: Store) -> None:
+    with artifacts.working_for(ONE):
+        digest = put(b"from a job")
+        with artifacts.working_for(None):
+            shared = put(b"from the server")
+    assert names(separate) == {f"{ONE}/{digest}", shared}
+
+
+def test_a_missing_or_damaged_file_of_one_project_is_named(separate: Store) -> None:
+    digest = put_for(ONE, b"x" * 1000)
+    put_for(TWO, b"x" * 1000)
+    artifacts.use(digest, "sources.document", "1", label="Handbook.pdf", project_id=ONE)
+    damage(separate, f"{ONE}/{digest}")
+    with pytest.raises(artifacts.FileChangedError, match=r"Handbook\.pdf"):
+        artifacts.verify(digest, project_id=ONE)
+    separate.delete(f"{ONE}/{digest}")
+    assert artifacts.look_for_missing() == 1
+    [problem] = artifacts.problems()
+    assert [it.label for it in problem.uses] == ["Handbook.pdf"]
+    artifacts.verify(digest, project_id=TWO)
+
+
+def test_only_the_id_of_a_project_becomes_the_name_of_a_folder(separate: Store) -> None:
+    with pytest.raises(ValueError, match="not the ID of a project"):
+        put_for("../../somewhere", b"x")
+
+
+def test_what_others_keep_in_the_same_bucket_is_not_ours(s3: Any, workspace: db.Database) -> None:
+    ours = ObjectStore(s3, "files", "ours")
+    digest = "ab" * 32
+    for key in (
+        f"ours/{digest[:2]}/{digest}",
+        f"ours/{ONE}/{digest[:2]}/{digest}",
+        f"ours/backups/pieces/{digest[:2]}/{digest}",
+        f"ours/reports/{digest[:2]}/{digest}",
+        "ours/readme.txt",
+    ):
+        s3.put_object(Bucket="files", Key=key, Body=b"x")
+    assert names(ours) == {digest, f"{ONE}/{digest}"}
+
+
+@pytest.mark.parametrize("where", ["sqlite", "postgresql"])
+def test_an_older_database_keeps_its_files_and_who_uses_them(
+    where: str, tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    if where == "sqlite":
+        database = db.Database(tmp_path / "old.db")
+    else:
+        database = db.Database(sa.make_url(request.getfixturevalue("empty_postgres")))
+    digest = "cd" * 32
+    with database.engine.connect().execution_options(nx_write=True) as connection:
+        db.make_tables({"core": ["core_0007"]}, connection)
+        connection.execute(
+            sa.text(
+                "INSERT INTO core_files (digest, kind, size, stored_at, state) "
+                "VALUES (:digest, 'documents', 7, '2026-12-01 09:00:00', 'ok')"
+            ),
+            {"digest": digest},
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO core_file_uses (digest, object_type, object_id, label, since) "
+                "VALUES (:digest, 'sources.document', '1', 'Handbook.pdf', '2026-12-01 09:00:00')"
+            ),
+            {"digest": digest},
+        )
+        connection.commit()
+    database.migrate(())
+    with database.read_session() as session:
+        [file] = session.scalars(sa.select(FileRow))
+        assert (file.project_id, file.digest, file.size) == ("shared", digest, 7)
+        [use] = session.scalars(sa.select(FileUseRow))
+        assert (use.project_id, use.label) == ("shared", "Handbook.pdf")
+    with database.session() as session:
+        session.execute(sa.delete(FileRow))
+    with database.read_session() as session:
+        assert list(session.scalars(sa.select(FileUseRow))) == [], "the key still leads there"
+    database.close()
 
 
 def test_wrong_input_is_refused(workspace: db.Database) -> None:

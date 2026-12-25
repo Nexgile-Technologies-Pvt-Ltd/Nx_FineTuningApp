@@ -6,13 +6,22 @@ import path from 'node:path';
 import { beforeEach, expect, test } from 'vitest';
 
 import { FileHandles } from './file-handles';
-import { folderName, putPaths, putPathsInText, UnknownHandle } from './handle-paths';
+import {
+  folderName,
+  NO_FILES,
+  PathForServer,
+  putPaths,
+  putPathsInText,
+  UnknownHandle,
+} from './handle-paths';
 
 let folder: string;
 let files: FileHandles;
 
 beforeEach(() => {
-  folder = mkdtempSync(path.join(tmpdir(), 'nx "quoted" ä '));
+  // Windows allows no quotation mark in a name. There, each path has backslashes, which JSON has to escape too.
+  const quoted = process.platform === 'win32' ? "nx 'quoted' ä " : 'nx "quoted" ä ';
+  folder = mkdtempSync(path.join(tmpdir(), quoted));
   files = new FileHandles();
 });
 
@@ -37,6 +46,13 @@ test('refuses a handle that is unknown, released, or a place to save to', async 
   for (const id of ['made-up', save!.id, released!.id]) {
     expect(() => putPaths({ folder: { $handle: id } }, files)).toThrow(UnknownHandle);
   }
+});
+
+test('no path of this computer goes to a team server', async () => {
+  const chosen = { folder: { $handle: (await files.add(folder))!.id } };
+  expect(() => putPaths(chosen, NO_FILES)).toThrow(PathForServer);
+  expect(() => putPathsInText(JSON.stringify(chosen), NO_FILES)).toThrow(PathForServer);
+  expect(putPaths({ name: 'Claims' }, NO_FILES)).toEqual({ name: 'Claims' });
 });
 
 test('leaves everything else as it is', () => {

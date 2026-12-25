@@ -9,14 +9,18 @@ export const MOST_CANDIDATES = 5;
 
 export type Bits = '16' | '8' | '4';
 export type SchedulerName = Settings['scheduler'] & string;
-/** What the first part learns from: answers or plain text. */
-export type FirstMethod = 'sft' | 'continued_pretraining';
+/** What the first part learns from: answers, plain text, or graders (reinforcement tuning). */
+export type FirstMethod = 'sft' | 'continued_pretraining' | 'grpo';
 /** How it learns from good and bad answers. */
 export type PairsMethod = 'dpo' | 'kto' | 'orpo';
 /** What is trained: an adapter, or every weight (`none`). */
 export type Tuning = 'lora' | 'dora' | 'none';
 
-const FIRST_METHODS: ReadonlySet<string> = new Set<FirstMethod>(['sft', 'continued_pretraining']);
+const FIRST_METHODS: ReadonlySet<string> = new Set<FirstMethod>([
+  'sft',
+  'continued_pretraining',
+  'grpo',
+]);
 const PAIRS_METHODS: ReadonlySet<string> = new Set<PairsMethod>(['dpo', 'kto', 'orpo']);
 
 export interface LaunchValues {
@@ -25,6 +29,8 @@ export interface LaunchValues {
   dataset: string;
   preferences: string;
   method: FirstMethod;
+  /** Reinforcement tuning: `stages[].grader` of the run file as text. See `graderValue`. */
+  grader: string;
   pairs_method: PairsMethod;
   tuning: Tuning;
   bits: Bits;
@@ -152,6 +158,7 @@ export function startValues(options: Options, today: string): LaunchValues {
     dataset: chats,
     preferences: alone ? first('preference') : '',
     method: (chosenIn(recommendation, 'first') ?? 'sft') as FirstMethod,
+    grader: '',
     pairs_method: (chosenIn(recommendation, 'pairs') ??
       (begin || !alone ? 'dpo' : 'orpo')) as PairsMethod,
     tuning: (begin?.adapter.type ?? chosenIn(recommendation, 'tuning') ?? 'lora') as Tuning,
@@ -268,6 +275,8 @@ export function problemsOf(
   if (options.begin) {
     if (!values.preferences) errors.preferences = 'Choose a dataset version with preference pairs.';
   } else if (!values.dataset && !values.preferences) errors.dataset = 'Choose a dataset version.';
+  else if (values.dataset && values.method === 'grpo' && !values.grader)
+    errors.grader = 'Choose graders that passed their test with this dataset version.';
   else if (!values.dataset && values.pairs_method === 'dpo')
     errors.pairs_method =
       'DPO goes on from a first part. Choose a dataset version for it, or choose ORPO or KTO.';
@@ -326,6 +335,7 @@ export function toChoices(
   const answers = () => ({
     method: values.method,
     dataset_version_id: values.dataset,
+    ...(values.method === 'grpo' && values.grader && { grader: JSON.parse(values.grader) }),
     settings: {
       ...(advice.stages[0] as Settings),
       ...both,

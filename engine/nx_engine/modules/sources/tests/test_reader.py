@@ -1,7 +1,7 @@
 """Reads some of the documents in ``fixtures/sources`` with the real document reader.
 
 Needs Docling with its models, so it runs only where ``NX_DOCUMENT_READER`` names a folder with
-both. All 50 documents are compared by ``parsing/measure.py``, and the result is published in
+both. All 50 documents are compared by ``measure.py``, and the result is published in
 ``docs/decisions/E08.5.md``.
 """
 
@@ -18,10 +18,10 @@ from nx_engine.contracts.sources import PageMethod, PassageKind
 from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.parsers import ReadSettings
 from nx_engine.modules.sources.parsing.docling import DoclingParser
-from nx_engine.modules.sources.parsing.measure import DOCUMENTS, compare
 from nx_engine.modules.sources.parsing.packs import DEVELOPER_FOLDER, DeveloperReader
 from nx_engine.modules.sources.reading import Reading
 from nx_engine.modules.sources.tests import samples
+from nx_engine.modules.sources.tests.measure import DOCUMENTS, compare
 
 pytestmark = [
     pytest.mark.slow,

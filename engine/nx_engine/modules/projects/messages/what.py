@@ -55,6 +55,13 @@ APPROVALS = {
     GateKind.REFRESH: "The rebuild of a model waits for a decision",
 }
 APPROVAL_REASON = "The step stands still until somebody with the right to approve decides."
+TERMS_CHANGED = Sentence(
+    "The terms of a model changed", "Somebody has to decide whether the work with it goes on."
+)
+NEW_BASE_MODELS = Sentence(
+    "There are new base models to test",
+    "The app asks before it tests them, because a test can cost money.",
+)
 
 _DRIFT = {
     AlertKind.WORSE: Sentence(
@@ -70,7 +77,7 @@ _DRIFT = {
         "Fewer answers to real users are as good as those of the reference.",
     ),
 }
-_ALERTS = {
+_ALERTS: dict[str, Sentence] = {
     AlertKind.NOT_RUN: Sentence(
         "The check of a live model did not run", "So nobody knows whether it still does well."
     ),
@@ -95,6 +102,10 @@ _ALERTS = {
     AlertKind.FAILURES_NOT_SEEN: Sentence(
         "Nobody can see whether the live models fail",
         "Until this is repaired, the app does not step back by itself.",
+    ),
+    "refresh_failed": Sentence(
+        "The refresh of a model gave no better version",
+        "It failed, or its new version did worse in the tests. The live version stays.",
     ),
 }
 _ANY_ALERT = Sentence("A live model needs attention", "The page behind the link says why.")
@@ -142,3 +153,20 @@ def budget(percent: int) -> Sentence:
     if percent >= 100:
         return Sentence("A budget is used up", "Paid work stops until the budget is raised.")
     return Sentence(f"{percent}% of a budget is used", "At 100%, paid work stops.")
+
+
+_EXPENSIVE = {
+    "share": Sentence(
+        "More requests than usual go to the expensive models",
+        "This costs more. It can be a new task, or requests that are written to end up there.",
+    ),
+    "passage": Sentence(
+        "Many requests to the expensive models repeat the same passage",
+        "Somebody may add it so that their requests always go there, which costs more.",
+    ),
+}
+
+
+def expensive(kind: str) -> Sentence:
+    """The router watches how many requests go to the expensive models (RTR-17)."""
+    return _EXPENSIVE.get(kind, _EXPENSIVE["share"])

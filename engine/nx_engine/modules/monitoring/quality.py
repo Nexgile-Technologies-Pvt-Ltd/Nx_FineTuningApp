@@ -80,15 +80,19 @@ class Quality:
         if row is None or not _SETTINGS.validate_python(row.settings).is_on:
             return None
         end = last_whole_day(self._now())
-        if self._parts.traces.problem is not None:
-            return Stop(self._parts.traces.problem, "Store live requests, or turn the sample off.")
         self._draw(line, live, row, end)
-        if self.count_waiting(line.id) == 0 and self._has_points(line.id, live, end):
-            return None
+        problem = self._parts.traces.problem(line.project_id)
+        no_more = (
+            None
+            if problem is None
+            else Stop(problem, "Store live requests, or turn the sample off.")
+        )
+        if self.count_waiting(line.id) == 0 and (no_more or self._has_points(line.id, live, end)):
+            return no_more
         stopped = self._score(line.id, end)
         if stopped is not None or self._closing.cancelled:
             return stopped
-        failed: Stop | None = None
+        failed = no_more  # what was stored before that is scored all the same
         for version in live:
             with self._session() as session:
                 failed = self._compare(session, line, version, end) or failed
@@ -355,13 +359,11 @@ class Quality:
             rows = [point_row(session, line_id, TrafficKind.QUALITY, it.id, end) for it in live]
         return all(row is not None and row.point["state"] != PointState.NOT_RUN for row in rows)
 
-    def stopped(self, line_id: str, *, needs_budget: bool = True) -> Stop | None:
+    def stopped(self, line: ModelLine, *, needs_budget: bool = True) -> Stop | None:
         """Why no live answer can be scored now."""
-        if self._parts.traces.problem is not None:
-            return Stop(
-                self._parts.traces.problem,
-                "Until then, the checks on the schedule test the live model.",
-            )
+        line_id = line.id
+        if (problem := self._parts.traces.problem(line.project_id)) is not None:
+            return Stop(problem, "Until then, the checks on the schedule test the live model.")
         scorer = self._parts.scoring.live_scorer(line_id)
         if scorer.problem is not None:
             return Stop(scorer.problem, scorer.next_step or "Open the evaluation of this line.")

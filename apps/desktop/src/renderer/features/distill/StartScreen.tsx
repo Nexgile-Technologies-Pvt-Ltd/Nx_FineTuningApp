@@ -33,6 +33,9 @@ import { PromptsView } from './PromptsView';
 import {
   type Answers,
   type Bits,
+  canScore,
+  type Divergence,
+  type Method,
   NO_ORDINARY,
   problemsOf,
   startValues,
@@ -111,7 +114,7 @@ function Ways({ place }: { place: string }) {
               <Icon name="check" /> Learn from a teacher
             </strong>
             <span className="nx-hint">
-              You have questions only. A larger model writes the answers.
+              You have questions only. A larger model writes the answers, or scores them.
             </span>
           </Link>
         </li>
@@ -149,6 +152,8 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
     },
   });
   const { values } = form;
+  const scores = values.method === 'on_policy';
+  const teachers = scores ? options.teachers.filter(canScore) : options.teachers;
   const set = sets.find((it) => it.id === values.prompts);
 
   /** A way out that the plan offers gives a new plan at once. */
@@ -184,15 +189,43 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
       <Card title="Learn from a teacher">
         <Form form={form} submitLabel={planned ? 'Show the new plan' : 'Show the plan'}>
           <TextField label="Name" maxLength={100} {...form.field('name')} />
+          {options.can_be_on_policy && (
+            <RadioField<Method>
+              label="What the teacher does"
+              options={[
+                {
+                  value: 'written_answers',
+                  label: 'It writes the answers',
+                  hint: 'The student learns from its texts. Any teacher can do it whose terms allow it, a hosted model too.',
+                },
+                {
+                  value: 'on_policy',
+                  label: 'It scores the answers of the student (on-policy)',
+                  hint: 'The student writes, and the teacher says for each word how likely it finds it. This corrects the mistakes that the student really makes. It needs an open teacher that splits a text into the same words as the student, and a GPU that holds both at the same time.',
+                },
+              ]}
+              value={values.method}
+              onChange={(method) => {
+                form.set('method', method);
+                const teacher = options.teachers.find((it) => it.id === values.teacher);
+                if (method === 'on_policy' && teacher && !canScore(teacher))
+                  form.set('teacher', '');
+              }}
+            />
+          )}
           <ModelPicker
             label="Teacher"
-            hint="The larger model that writes the answers. Its licence has to allow it."
-            models={options.teachers}
+            hint={
+              scores
+                ? 'The larger model that scores the answers. Its licence has to allow it. Hosted models are not listed, because their services give no scores for a text of another model.'
+                : 'The larger model that writes the answers. Its licence has to allow it.'
+            }
+            models={teachers}
             {...form.field('teacher')}
           />
           <ModelPicker
             label="Student"
-            hint="The smaller model that learns from these answers. “Runs here” is about using it later, not about the training."
+            hint={`The smaller model that ${scores ? 'writes and learns' : 'learns from these answers'}. “Runs here” is about using it later, not about the training.`}
             models={options.students}
             {...form.field('student')}
           />
@@ -220,20 +253,22 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               </Button>
             )}
           </div>
-          <SelectField
-            label="Rows of experts"
-            optional
-            hint="A dataset version with answers that people wrote or accepted. The student learns from them too, and they win over the teacher."
-            options={[
-              { value: '', label: 'None' },
-              ...options.datasets.map((it) => ({
-                value: it.version_id,
-                label: `${it.name}, ${formatNumber(it.rows)} rows`,
-              })),
-            ]}
-            {...form.field('experts')}
-          />
-          {values.experts !== '' && (
+          {!scores && (
+            <SelectField
+              label="Rows of experts"
+              optional
+              hint="A dataset version with answers that people wrote or accepted. The student learns from them too, and they win over the teacher."
+              options={[
+                { value: '', label: 'None' },
+                ...options.datasets.map((it) => ({
+                  value: it.version_id,
+                  label: `${it.name}, ${formatNumber(it.rows)} rows`,
+                })),
+              ]}
+              {...form.field('experts')}
+            />
+          )}
+          {!scores && values.experts !== '' && (
             <>
               <CheckboxField
                 label="Experts wrote every row of it"
@@ -292,6 +327,7 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
           </h2>
           <PlanView
             plan={planned.plan}
+            scores={planned.choices.method === 'on_policy'}
             busy={form.busy}
             outdated={outdated}
             overrideReason={answers.overrideReason}
@@ -356,7 +392,7 @@ function Settings(props: {
   set: PromptSet | undefined;
 }) {
   const { form, options, set } = props;
-  const several = form.values.answers.trim() !== '1';
+  const scores = form.values.method === 'on_policy';
   return (
     <details className="ds-more">
       <summary>Settings</summary>
@@ -369,54 +405,11 @@ function Settings(props: {
           {...form.field('minimum_gap')}
         />
       </div>
-      <h3>Answers of the teacher</h3>
-      <div className="ds-settings">
-        <NumberField
-          label="Prompts to use"
-          optional
-          hint={`Empty means all${set ? ` ${promptsInWords(set.count)}` : ''}. A larger sample contains the smaller one.`}
-          {...form.field('sample')}
-        />
-        <NumberField
-          label="Answers for each prompt"
-          hint="From 1 to 8. All good ones that differ are kept. Each one costs money."
-          {...form.field('answers')}
-        />
-        <NumberField
-          label="Longest answer"
-          unit="tokens"
-          hint="An answer that does not end before this is left out."
-          {...form.field('longest_answer')}
-        />
-        <NumberField
-          label="Temperature"
-          optional
-          hint={`How freely the teacher chooses its words. Empty means ${several ? options.defaults.several_answers_temperature : 0}.`}
-          {...form.field('temperature')}
-        />
-      </div>
-      <CheckboxField
-        label="Show the teacher the passages that a prompt cites"
-        hint="The student does not see them, unless they are part of the prompt."
-        {...form.check('show_passages')}
-      />
-      <CheckboxField
-        label="Learn the reasoning steps too"
-        hint="Longer answers, for models that think before they answer. Without it, only the answer is kept."
-        {...form.check('keep_reasoning')}
-      />
-      <h3>Check against the passages</h3>
-      <SelectField
-        label="Who compares the answers with their passages"
-        hint="The app compares numbers, dates and names by itself. A model finds more, and what it costs is not part of the estimate."
-        options={[
-          { value: '', label: 'Only the app' },
-          ...options.judges
-            .filter((it) => it.blocked_reason === null)
-            .map((it) => ({ value: it.id, label: it.name })),
-        ]}
-        {...form.field('judge')}
-      />
+      {scores ? (
+        <ScoreSettings form={form} set={set} />
+      ) : (
+        <AnswerSettings form={form} options={options} set={set} />
+      )}
       <h3>Training of the student</h3>
       <div className="ds-settings">
         <SelectField
@@ -468,5 +461,117 @@ function Settings(props: {
         </Notice>
       )}
     </details>
+  );
+}
+
+interface PartProps {
+  form: ReturnType<typeof useForm<Values>>;
+  set: PromptSet | undefined;
+}
+
+function Sample({ form, set }: PartProps) {
+  return (
+    <NumberField
+      label="Prompts to use"
+      optional
+      hint={`Empty means all${set ? ` ${promptsInWords(set.count)}` : ''}. A larger sample contains the smaller one.`}
+      {...form.field('sample')}
+    />
+  );
+}
+
+/** Only for a teacher that writes. */
+function AnswerSettings({ form, options, set }: PartProps & { options: Options }) {
+  const several = form.values.answers.trim() !== '1';
+  return (
+    <>
+      <h3>Answers of the teacher</h3>
+      <div className="ds-settings">
+        <Sample form={form} set={set} />
+        <NumberField
+          label="Answers for each prompt"
+          hint="From 1 to 8. All good ones that differ are kept. Each one costs money."
+          {...form.field('answers')}
+        />
+        <NumberField
+          label="Longest answer"
+          unit="tokens"
+          hint="An answer that does not end before this is left out."
+          {...form.field('longest_answer')}
+        />
+        <NumberField
+          label="Temperature"
+          optional
+          hint={`How freely the teacher chooses its words. Empty means ${several ? options.defaults.several_answers_temperature : 0}.`}
+          {...form.field('temperature')}
+        />
+      </div>
+      <CheckboxField
+        label="Show the teacher the passages that a prompt cites"
+        hint="The student does not see them, unless they are part of the prompt."
+        {...form.check('show_passages')}
+      />
+      <CheckboxField
+        label="Learn the reasoning steps too"
+        hint="Longer answers, for models that think before they answer. Without it, only the answer is kept."
+        {...form.check('keep_reasoning')}
+      />
+      <h3>Check against the passages</h3>
+      <SelectField
+        label="Who compares the answers with their passages"
+        hint="The app compares numbers, dates and names by itself. A model finds more, and what it costs is not part of the estimate."
+        options={[
+          { value: '', label: 'Only the app' },
+          ...options.judges
+            .filter((it) => it.blocked_reason === null)
+            .map((it) => ({ value: it.id, label: it.name })),
+        ]}
+        {...form.field('judge')}
+      />
+    </>
+  );
+}
+
+/** Only for a teacher that scores. */
+function ScoreSettings({ form, set }: PartProps) {
+  return (
+    <>
+      <h3>Answers of the student, and their scores</h3>
+      <div className="ds-settings">
+        <Sample form={form} set={set} />
+        <NumberField
+          label="Longest answer"
+          unit="tokens"
+          hint="The student stops here, and learns from what it has written. Shorter ones train faster."
+          {...form.field('longest_answer')}
+        />
+        <NumberField
+          label="Temperature"
+          optional
+          hint="How freely the student chooses its words while it learns. Empty means 1."
+          {...form.field('temperature')}
+        />
+        <SelectField<Divergence>
+          label="What the student learns"
+          hint="How the scores of both models are compared."
+          options={[
+            { value: 'reverse_kl', label: 'Avoid what the teacher avoids' },
+            { value: 'forward_kl', label: 'Cover all that the teacher says' },
+            { value: 'jensen_shannon', label: 'Half of both' },
+          ]}
+          {...form.field('divergence')}
+        />
+        <SelectField<Bits>
+          label="Weights of the teacher"
+          hint="Fewer bits need less memory, and its scores can get a little worse."
+          options={[
+            { value: '16', label: '16 bits' },
+            { value: '8', label: '8 bits' },
+            { value: '4', label: '4 bits' },
+          ]}
+          {...form.field('teacher_bits')}
+        />
+      </div>
+    </>
   );
 }

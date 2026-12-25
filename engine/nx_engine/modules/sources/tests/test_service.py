@@ -7,6 +7,7 @@ import pytest
 
 from nx_engine.contracts.security import SecretNotFoundError
 from nx_engine.contracts.sources import DocumentFilter, DocumentState, SourcesError
+from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.connect import SettingsError
 from nx_engine.modules.sources.extraction import settings_of
 from nx_engine.modules.sources.languages import LanguagesError, ReadingChoice
@@ -142,9 +143,9 @@ def test_changes_are_logged_and_only_change_what_is_given(world: World, tmp_path
 def test_languages_of_scanned_pages_belong_to_a_source(world: World, tmp_path: Path) -> None:
     settings = {"folder": str(tmp_path)}
     source = world.service.create_source("project-1", "Contracts", "local_folder", settings)
-    assert settings_of(source).languages == ("en",)
+    assert settings_of(source, filetypes.PDF).languages == ("en",)
     changed = world.service.update_source(source.id, reading=ReadingChoice.of(["ar", "en", "ar"]))
-    assert settings_of(changed).languages == ("ar", "en")
+    assert settings_of(changed, filetypes.PDF).languages == ("ar", "en")
     assert world.service.update_source(source.id, name="Other").reading == changed.reading
 
 
@@ -160,8 +161,9 @@ def test_every_stored_file_is_in_use(world: World) -> None:
     first = set(world.artifacts.files)
     upload(world, {"a.txt": b"two"})
     assert set(world.artifacts.files) > first
-    [archive] = world.artifacts.unused()
-    assert world.artifacts.files[archive].startswith(b"PK")  # Its members are stored on their own.
+    assert world.artifacts.unused() == set()
+    zips = [data for data in world.artifacts.files.values() if data.startswith(b"PK")]
+    assert zips == [], "its members are stored on their own"
     assert ("sources.version", f"{document_id(world, 'a.txt')}/1") in world.artifacts.uses
 
 

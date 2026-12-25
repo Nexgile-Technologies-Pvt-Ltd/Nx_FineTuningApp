@@ -121,7 +121,8 @@ class FitService:
             registry.get(Pricing),
             registry.get(Projects),
             registry.get(Security).audit,
-            registry.get(Security).files,
+            # Asked for with each upload: a workspace without encryption still has all the rest.
+            lambda: registry.get(Security).files,
             self._now,
             self._new_id,
             copies=lambda: host.workspace().folder / "fit-usage-copies",
@@ -393,6 +394,12 @@ class FitService:
     def latest_verdict(self, line_id: str) -> FitVerdict | None:
         found = self.verdict_service.latest(line_id)
         return found.verdict if found else None
+
+    def check_again(self, line_id: str, *, because: str) -> FitVerdict | None:
+        check = self.watch.check_again(line_id, because)
+        if check is None or check.verdict_id is None:
+            return None
+        return self.latest_verdict(line_id)
 
     def verdicts(self, line_id: str) -> tuple[FitVerdict, ...]:
         return tuple(one.verdict for one in self.verdict_service.of_line(line_id))

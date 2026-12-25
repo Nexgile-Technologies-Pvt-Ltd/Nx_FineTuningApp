@@ -21,6 +21,7 @@ from nx_engine.contracts.training import (
     Method,
     Precision,
     ResultFile,
+    RewardSample,
     Run,
     RunRecord,
     RunState,
@@ -31,7 +32,7 @@ from nx_engine.contracts.training import (
 from nx_engine.core import registry
 from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
-from . import api_search
+from . import api_graders, api_scripts, api_search
 from .apple import Limit, is_apple, limits_of
 from .choices import Choices, LaunchChoices, Wish
 from .compare import CandidateResult, common_cause, result_of
@@ -44,6 +45,8 @@ from .service import changes_of, service
 
 router = APIRouter()
 router.include_router(api_search.router)
+router.include_router(api_scripts.router)
+router.include_router(api_graders.router)
 
 EVENTS_AT_ONCE = 5000
 
@@ -88,6 +91,12 @@ class RunView(ContractModel):
     sending the model. While the line is down, it says why."""
     connected: bool = True
     """False while the line to the GPU server is down. The run goes on there."""
+    expected_start: UtcDatetime | None = None
+    """For a run that waits in the queue of the cluster: when it may begin. None when nobody can
+    say. `reason` says why it waits."""
+    interruptions: int = 0
+    """How often another run of its business unit took its GPU in the cluster. It went on from
+    its last checkpoint each time."""
     estimate: RunEstimate | None = None
     """As it was at the start. None when nobody could estimate it, and for older runs."""
     price_per_hour_micros: BigInt | None = None
@@ -99,13 +108,16 @@ class RunView(ContractModel):
     """Of the fit check that allowed the start, for VIS-8."""
     version_id: str | None = None
     """The model version that the registry made from this run, once there is one."""
+    custom: bool = False
+    """A custom training script trained it (TRN-16)."""
+    script_name: str | None = None
     created_at: UtcDatetime
     started_at: UtcDatetime | None
     ended_at: UtcDatetime | None
     sample: bool
 
 
-class LeftOut(ContractModel):
+class LaunchLeftOut(ContractModel):
     """A candidate that was not started."""
 
     model_id: str
@@ -120,7 +132,7 @@ class LaunchView(ContractModel):
     line_id: Id
     name: str
     created_at: UtcDatetime
-    left_out: list[LeftOut]
+    left_out: list[LaunchLeftOut]
     runs: list[RunView]
 
 
@@ -446,6 +458,12 @@ def list_events(
     )
 
 
+@router.get("/runs/{run_id}/samples", openapi_extra={"x-right": "read_content"})
+def list_samples(run_id: Id) -> list[RewardSample]:
+    """Reinforcement tuning: the newest answers of the model, with what the graders said."""
+    return service().samples(run_id)
+
+
 @router.get("/runs/{run_id}/file", response_class=PlainTextResponse)
 def get_run_file(run_id: Id) -> str:
     """Return the run file as YAML. Start a run from it to repeat this one."""
@@ -576,7 +594,7 @@ def _name_of(version: DatasetVersion) -> str:
 
 def _run_view(row: RunRow) -> RunView:
     spec = load_run_file(row.run_file)
-    server_step, connected = service().server_state(row)
+    server = service().server_state(row)
     price = service().price_per_hour(row)
     others = [stage.method.short_name for stage in spec.stages if stage.method is not Method.SFT]
     methods = dict.fromkeys([spec.tuning_name, *others])
@@ -605,14 +623,18 @@ def _run_view(row: RunRow) -> RunView:
         has_adapter=service().has_adapter(row),
         start_from_run_id=spec.start_from.run_id if spec.start_from else None,
         loading=service().loading(row.id),
-        server_step=server_step,
-        connected=connected,
+        server_step=server.step,
+        connected=server.connected,
+        expected_start=server.expected_start,
+        interruptions=server.interruptions,
         estimate=RunEstimate.model_validate(row.estimate) if row.estimate else None,
         price_per_hour_micros=price.micros if price else None,
         price_currency=price.currency if price else None,
         estimate_id=row.estimate_id,
         verdict_id=row.verdict_id,
         version_id=service().version_of(row),
+        custom=spec.script is not None,
+        script_name=spec.script.name if spec.script else None,
         created_at=row.created_at,
         started_at=row.started_at,
         ended_at=row.ended_at,
@@ -627,6 +649,6 @@ def _launch_view(launch: LaunchRow, rows: list[RunRow]) -> LaunchView:
         line_id=launch.line_id,
         name=launch.name,
         created_at=launch.created_at,
-        left_out=[LeftOut(**item) for item in launch.left_out],
+        left_out=[LaunchLeftOut(**item) for item in launch.left_out],
         runs=[_run_view(row) for row in reversed(rows)],
     )

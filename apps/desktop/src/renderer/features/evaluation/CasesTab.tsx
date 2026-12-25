@@ -21,6 +21,7 @@ import { engine } from '../../app/engine';
 import { CaseForm } from './CaseForm';
 import { AllowedCases, AllowForm } from './AllowedCases';
 import { type Case, checkFacts, type VersionInfo } from './data';
+import { DeletedCases } from './DeletedCases';
 
 const COLUMNS: ReadonlyArray<Column<Case>> = [
   { id: 'question', header: 'Question', minWidth: 20, grow: 3, cell: (row) => row.text.question },
@@ -53,6 +54,7 @@ export function CasesTab({ info, onChanged }: { info: VersionInfo; onChanged: ()
   const [editing, setEditing] = useState<Case | 'new' | null>(null);
   const [allowing, setAllowing] = useState<Case | null>(null);
   const [hidden, setHidden] = useState(0);
+  const [deleted, setDeleted] = useState(0);
   const latest = info.in_use;
 
   const rows = useCursorRows<Case>(
@@ -74,6 +76,7 @@ export function CasesTab({ info, onChanged }: { info: VersionInfo; onChanged: ()
         }),
       );
       setHidden(page.hidden_blind_cases);
+      setDeleted(page.deleted_cases);
       return { items: page.items, nextCursor: page.next_cursor };
     },
     [set.id, set.version, slice, only, text],
@@ -88,6 +91,9 @@ export function CasesTab({ info, onChanged }: { info: VersionInfo; onChanged: ()
           look at them.
         </Notice>
       )}
+      <DeletedCases count={deleted}>
+        So this version cannot be used again. Its results stay as they were.
+      </DeletedCases>
       {small.length > 0 && (
         <Notice
           tone="warn"

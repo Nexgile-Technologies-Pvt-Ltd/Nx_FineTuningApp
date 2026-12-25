@@ -8,6 +8,10 @@
     with artifacts.open(digest) as file:
         ...
 
+On a team server each project has files of its own: in a folder of their own, and encrypted with a key of their own
+(NFR-4). A job stores for its project. A request says which one, as in `put(stream, "documents", project_id=...)`.
+Without a project a file is for everybody, such as a base model. On a desktop nothing is separate.
+
 A file stays as long as an object uses it. Say so with `use()` in the same `db.session()` block that saves the
 object, and with `release()` when the object is deleted. A file that nothing uses goes away after 7 days.
 
@@ -23,11 +27,13 @@ import re
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import BinaryIO, Protocol, cast
+from typing import BinaryIO, Protocol, cast, runtime_checkable
 
 import sqlalchemy as sa
 
@@ -43,7 +49,10 @@ log = logging.getLogger(__name__)
 KEEP_UNUSED = timedelta(days=7)
 """How long a file stays after the last object let go of it (proposed)."""
 BLOCK = 1024 * 1024
+SHARED = "shared"
+"""Stands in place of a project for files that belong to none."""
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_PROJECT = re.compile(r"[0-9a-f-]{36}")
 _KIND = re.compile(r"[a-z][a-z_]{1,39}")
 
 
@@ -160,27 +169,54 @@ def _needed_by(uses: tuple[FileUse, ...]) -> str:
 # --- Where the content is --------------------------------------------------------------------------------------
 
 
-class Store(Protocol):
-    """Keeps content by digest. A folder on the desktop, and object storage on the team server (R2)."""
+def name_of(digest: str, project_id: str = SHARED) -> str:
+    """How a store knows a file: by its digest, and before it the project that it belongs to."""
+    return digest if project_id == SHARED else f"{project_id}/{digest}"
 
-    def add(self, file: Path, digest: str) -> None:
-        """Take over a finished file on this computer. When the digest is there already, replace it."""
+
+def read_name(name: str) -> tuple[str, str]:
+    """The digest and the project of a name."""
+    project_id, _, digest = name.rpartition("/")
+    return digest, project_id or SHARED
+
+
+def path_of(name: str) -> str:
+    """Where a store puts a file: `<first two characters>/<digest>`, in the folder of the project if it has one."""
+    folder, slash, digest = name.rpartition("/")
+    return f"{folder}{slash}{digest[:2]}/{digest}"
+
+
+def name_at(path: str) -> str | None:
+    """The name of the file at this place of a store. None for something that is not ours."""
+    match path.split("/"):
+        case [start, digest] if _DIGEST.fullmatch(digest) and digest.startswith(start):
+            return digest
+        case [project_id, start, digest] if _DIGEST.fullmatch(digest) and digest.startswith(start):
+            return f"{project_id}/{digest}" if _PROJECT.fullmatch(project_id) else None
+    return None
+
+
+class Store(Protocol):
+    """Keeps content by name (`name_of`). A folder on the desktop, and object storage on the team server."""
+
+    def add(self, file: Path, name: str) -> None:
+        """Take over a finished file on this computer. When the name is there already, replace it."""
         ...
 
-    def open(self, digest: str) -> BinaryIO:
+    def open(self, name: str) -> BinaryIO:
         """Return a file that can be read from any place. Raises `FileNotFoundError`."""
         ...
 
-    def size(self, digest: str) -> int | None:
+    def size(self, name: str) -> int | None:
         """Return the size as it is stored, or None when the content is not there."""
         ...
 
-    def delete(self, digest: str) -> None:
+    def delete(self, name: str) -> None:
         """Remove the content. It is fine when it is not there."""
         ...
 
     def listed(self) -> Iterator[tuple[str, datetime]]:
-        """Yield every digest that is there, and when it was added."""
+        """Yield every name that is there, and when it was added."""
         ...
 
 
@@ -194,31 +230,32 @@ class FolderStore:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
 
-    def path(self, digest: str) -> Path:
-        return self.folder / digest[:2] / digest
+    def path(self, name: str) -> Path:
+        return self.folder / path_of(name)
 
-    def add(self, file: Path, digest: str) -> None:
-        target = self.path(digest)
+    def add(self, file: Path, name: str) -> None:
+        target = self.path(name)
         target.parent.mkdir(parents=True, exist_ok=True)
         disks.replace(file, target)
 
-    def open(self, digest: str) -> BinaryIO:
-        return disks.patiently(lambda: self.path(digest).open("rb"))
+    def open(self, name: str) -> BinaryIO:
+        return disks.patiently(lambda: self.path(name).open("rb"))
 
-    def size(self, digest: str) -> int | None:
+    def size(self, name: str) -> int | None:
         try:
-            return self.path(digest).stat().st_size
+            return self.path(name).stat().st_size
         except FileNotFoundError:
             return None
 
-    def delete(self, digest: str) -> None:
-        disks.patiently(lambda: self.path(digest).unlink(missing_ok=True), seconds=1)
+    def delete(self, name: str) -> None:
+        disks.patiently(lambda: self.path(name).unlink(missing_ok=True), seconds=1)
 
     def listed(self) -> Iterator[tuple[str, datetime]]:
-        for file in self.folder.glob("??/*"):
-            if _DIGEST.fullmatch(file.name):
-                changed = datetime.fromtimestamp(file.stat().st_mtime, tz=utc_now().tzinfo)
-                yield file.name, changed
+        for pattern in ("??/*", "*/??/*"):
+            for file in self.folder.glob(pattern):
+                if name := name_at(file.relative_to(self.folder).as_posix()):
+                    changed = datetime.fromtimestamp(file.stat().st_mtime, tz=utc_now().tzinfo)
+                    yield name, changed
 
 
 class SealedFile(Protocol):
@@ -251,6 +288,15 @@ class Cipher(Protocol):
         ...
 
 
+@runtime_checkable
+class CipherOfProjects(Cipher, Protocol):
+    """A cipher that has a key for each project. A cipher without this method treats all files alike."""
+
+    def for_project(self, project_id: str) -> Cipher:
+        """The same with a key that belongs to one project."""
+        ...
+
+
 _cipher: Cipher | None = None
 
 
@@ -260,8 +306,10 @@ def use_cipher(cipher: Cipher | None) -> None:
     _cipher = cipher
 
 
-def cipher() -> Cipher | None:
-    """Return what encrypts the files, for a job process."""
+def cipher(project_id: str = SHARED) -> Cipher | None:
+    """Return what encrypts the files of a project, or those for everybody."""
+    if project_id != SHARED and isinstance(_cipher, CipherOfProjects):
+        return _cipher.for_project(project_id)
     return _cipher
 
 
@@ -272,29 +320,36 @@ def cipher() -> Cipher | None:
 class _State:
     store: Store
     incoming: Path
+    is_separate: bool = False
+    """Each project has files of its own."""
+    project_id: str | None = None
+    """In a job process: the project of the job."""
     lock: threading.Lock = field(default_factory=threading.Lock)
     readers: Counter[str] = field(default_factory=Counter)
 
-    def hold(self, digest: str) -> None:
+    def hold(self, name: str) -> None:
         """Keep the clean-up away from a file."""
         with self.lock:
-            self.readers[digest] += 1
+            self.readers[name] += 1
 
-    def let_go(self, digest: str) -> None:
+    def let_go(self, name: str) -> None:
         with self.lock:
-            self.readers[digest] -= 1
-            if self.readers[digest] <= 0:
-                del self.readers[digest]
+            self.readers[name] -= 1
+            if self.readers[name] <= 0:
+                del self.readers[name]
 
 
 _state: _State | None = None
 
 
-def open_store(store: Store, incoming: Path) -> None:
+def open_store(
+    store: Store, incoming: Path, *, is_separate: bool = False, project_id: str | None = None
+) -> None:
     """Use this store. The host calls it when a workspace opens. `incoming` is for files that are not finished."""
-    global _state
+    global _state, _cipher
+    _cipher = None  # It belongs to a workspace. `security` brings the one of this workspace.
     incoming.mkdir(parents=True, exist_ok=True)
-    _state = _State(store, incoming)
+    _state = _State(store, incoming, is_separate, project_id)
 
 
 def close_store() -> None:
@@ -310,15 +365,59 @@ def _here() -> _State:
     return _state
 
 
-def put(stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
-    """Store the rest of a stream and return its digest. The same content is stored once.
+_working_for: ContextVar[str | None] = ContextVar("nx_files_of_project", default=None)
+
+
+@contextmanager
+def working_for(project_id: str | None) -> Iterator[None]:
+    """Inside, a file belongs to this project unless the call says something else."""
+    before = _working_for.set(project_id)
+    try:
+        yield
+    finally:
+        _working_for.reset(before)
+
+
+def _wanted(here: _State, project_id: str | None) -> str:
+    if not here.is_separate:
+        return SHARED
+    found = project_id or _working_for.get() or here.project_id or SHARED
+    if found != SHARED and not _PROJECT.fullmatch(found):  # it becomes the name of a folder
+        raise ValueError(f"`{found}` is not the ID of a project")
+    return found
+
+
+def _find(digest: str, project_id: str | None) -> str:
+    """The project whose copy to take: the one that is asked for, else the one for everybody, else any.
+
+    Whoever knows a digest knows the content already, so no answer here says something new.
+    """
+    _check_digest(digest)
+    here = _here()
+    return _place(digest, _wanted(here, project_id)) if here.is_separate else SHARED
+
+
+@in_engine
+def _place(digest: str, wanted: str) -> str:
+    query = sa.select(FileRow.project_id).where(FileRow.digest == digest)
+    with db.read_session() as session:
+        found = set(session.scalars(query))
+    return next((it for it in (wanted, SHARED) if it in found), min(found, default=wanted))
+
+
+def put(
+    stream: BinaryIO, kind: str, *, size: int | None = None, project_id: str | None = None
+) -> str:
+    """Store the rest of a stream and return its digest. The same content is stored once for each project.
 
     `kind` groups files in the space report: `documents`, `datasets`, `checkpoints`, `weights`, or another word.
     Give the `size` when you know it, and a file that does not fit is refused before anything is written.
+    Say the project outside a job. Without one, the file is for everybody.
     """
     if not _KIND.fullmatch(kind):
         raise ValueError(f"`{kind}` is not a kind: use lower-case letters, such as `documents`")
     here = _here()
+    place = _wanted(here, project_id)
     part = here.incoming / f"{new_id()}.part"
     if size is not None:
         disks.need_space(here.incoming, size + disks.NEEDED_FREE)
@@ -326,7 +425,8 @@ def put(stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
     try:
         digest = hashlib.sha256()
         with part.open("xb") as raw:
-            sealed = _cipher.writer(raw) if _cipher else None
+            locks = cipher(place)
+            sealed = locks.writer(raw) if locks else None
             target = sealed or raw
             while block := stream.read(BLOCK):
                 digest.update(block)
@@ -336,7 +436,7 @@ def put(stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
                 sealed.finish(digest.hexdigest())
             raw.flush()
             disks.sync(raw)
-        return _finish(part, digest.hexdigest(), kind, written)
+        return _finish(part, digest.hexdigest(), kind, written, place)
     except OSError as error:
         if disks.is_full(error):
             disks.remove(part)
@@ -346,53 +446,69 @@ def put(stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
         disks.remove(part)
 
 
-def put_file(file: Path, kind: str) -> str:
+def put_file(file: Path, kind: str, *, project_id: str | None = None) -> str:
     """Store a copy of a file on this computer, and return its digest."""
     with file.open("rb") as stream:
-        return put(stream, kind, size=file.stat().st_size)
+        return put(stream, kind, size=file.stat().st_size, project_id=project_id)
 
 
 @in_engine
-def _finish(part: Path, digest: str, kind: str, size: int) -> str:
+def _finish(part: Path, digest: str, kind: str, size: int, place: str) -> str:
     """Move a finished file to its place, then write it down."""
     here = _here()
     stored = part.stat().st_size
-    here.hold(digest)  # so that no clean-up removes it between the two steps
+    name = name_of(digest, place)
+    here.hold(name)  # so that no clean-up removes it between the two steps
     try:
         with db.read_session() as session:
-            row = session.get(FileRow, digest)
+            row = session.get(FileRow, (place, digest))
         damaged = row is not None and row.state != FileState.OK
-        if damaged or here.store.size(digest) != stored:
-            here.store.add(part, digest)
+        if damaged or here.store.size(name) != stored:
+            here.store.add(part, name)
         now = utc_now()
+        # One statement, because on a team server two requests can store the same content at the same moment.
+        added = db.insert(FileRow).values(
+            project_id=place,
+            digest=digest,
+            kind=kind,
+            size=size,
+            stored_at=now,
+            unused_since=now,
+            state=FileState.OK,
+        )
+        waits_again = sa.case((FileRow.unused_since.is_not(None), now))
         with db.session() as session:
-            row = session.get(FileRow, digest)
-            if row is None:
-                row = FileRow(digest=digest, kind=kind, size=size, stored_at=now, unused_since=now)
-                session.add(row)
-            row.state = FileState.OK
-            if row.unused_since is not None:
-                row.unused_since = now  # the waiting period starts again
+            session.execute(
+                added.on_conflict_do_update(
+                    index_elements=[FileRow.project_id, FileRow.digest],
+                    set_={"state": FileState.OK, "unused_since": waits_again},
+                )
+            )
     finally:
-        here.let_go(digest)
+        here.let_go(name)
     return digest
 
 
-def open(digest: str) -> BinaryIO:
+def open(digest: str, *, project_id: str | None = None) -> BinaryIO:
     """Open a stored file for reading, from any place. A clean-up leaves it alone while it is open."""
+    return _open(digest, _find(digest, project_id))
+
+
+def _open(digest: str, place: str) -> BinaryIO:
     here = _here()
-    _check_digest(digest)
-    here.hold(digest)
+    name = name_of(digest, place)
+    here.hold(name)
     try:
-        raw = here.store.open(digest)
-        source = _cipher.reader(raw, digest) if _cipher else raw
+        raw = here.store.open(name)
+        locks = cipher(place)
+        source = locks.reader(raw, digest) if locks else raw
     except BaseException as error:
-        here.let_go(digest)
+        here.let_go(name)
         if isinstance(error, FileNotFoundError):
-            _note_state(digest, FileState.MISSING)
-            raise FileMissingError(digest, users(digest)) from None
+            _note_state(digest, place, FileState.MISSING)
+            raise FileMissingError(digest, _users(digest, place)) from None
         raise
-    watched = _Watched(source, lambda: here.let_go(digest))
+    watched = _Watched(source, lambda: here.let_go(name))
     return cast(BinaryIO, io.BufferedReader(watched, BLOCK))
 
 
@@ -427,18 +543,20 @@ class _Watched(io.RawIOBase):
             self._on_close()
 
 
-def exists(digest: str) -> bool:
+def exists(digest: str, *, project_id: str | None = None) -> bool:
     """Say whether the file is there. This does not read its content."""
-    _check_digest(digest)
-    return _here().store.size(digest) is not None
+    return _here().store.size(name_of(digest, _find(digest, project_id))) is not None
 
 
-def check(digest: str) -> FileState:
+def check(digest: str, *, project_id: str | None = None) -> FileState:
     """Read the whole file and compare it with its digest."""
-    _check_digest(digest)
+    return _check(digest, _find(digest, project_id))
+
+
+def _check(digest: str, place: str) -> FileState:
     try:
         content = hashlib.sha256()
-        with open(digest) as file:
+        with _open(digest, place) as file:
             while block := file.read(BLOCK):
                 content.update(block)
         same = content.hexdigest() == digest
@@ -448,26 +566,28 @@ def check(digest: str) -> FileState:
         log.exception("The file %s could not be read", _short(digest))
         same = False
     found = FileState.OK if same else FileState.CHANGED
-    _note_state(digest, found)
+    _note_state(digest, place, found)
     return found
 
 
-def verify(digest: str) -> None:
+def verify(digest: str, *, project_id: str | None = None) -> None:
     """Raise when the content on the disk is gone or was changed. The error names every object that uses it."""
-    found = check(digest)
+    place = _find(digest, project_id)
+    found = _check(digest, place)
     if found is FileState.MISSING:
-        raise FileMissingError(digest, users(digest))
+        raise FileMissingError(digest, _users(digest, place))
     if found is FileState.CHANGED:
-        raise FileChangedError(digest, users(digest))
+        raise FileChangedError(digest, _users(digest, place))
 
 
 @in_engine
-def _note_state(digest: str, found: FileState) -> None:
+def _note_state(digest: str, place: str, found: FileState) -> None:
     with db.read_session() as session:
-        row = session.get(FileRow, digest)
+        row = session.get(FileRow, (place, digest))
     if row is not None and row.state != found:
+        this = sa.and_(FileRow.project_id == place, FileRow.digest == digest)
         with db.session() as session:
-            session.execute(sa.update(FileRow).where(FileRow.digest == digest).values(state=found))
+            session.execute(sa.update(FileRow).where(this).values(state=found))
 
 
 def _check_digest(digest: str) -> None:
@@ -484,22 +604,41 @@ def _check_digest(digest: str) -> None:
 
 @in_engine
 def use(
-    digest: str, object_type: str, object_id: str, *, label: str, file_name: str | None = None
+    digest: str,
+    object_type: str,
+    object_id: str,
+    *,
+    label: str,
+    file_name: str | None = None,
+    project_id: str | None = None,
 ) -> None:
-    """Keep a file for as long as this object needs it. Saying so twice changes the label only."""
+    """Keep a file for as long as this object needs it. Saying so twice changes the label only.
+
+    When only another project has the file, this project gets a copy, so that nothing which happens there touches it.
+    """
+    wanted, place = _wanted(_here(), project_id), _find(digest, project_id)
+    if place not in (wanted, SHARED) and wanted != SHARED:
+        with _open(digest, place) as file:
+            put(file, get(digest, project_id=place).kind, project_id=wanted)
+        place = wanted
+    added = db.insert(FileUseRow).values(
+        project_id=place,
+        digest=digest,
+        object_type=object_type,
+        object_id=object_id,
+        label=label,
+        file_name=file_name,
+        since=utc_now(),
+    )
     with db.session() as session:
-        row = session.get(FileRow, digest)
+        row = session.get(FileRow, (place, digest), with_for_update=True)
         if row is None:
             raise FileMissingError(digest)
         row.unused_since = None
-        session.merge(
-            FileUseRow(
-                digest=digest,
-                object_type=object_type,
-                object_id=object_id,
-                label=label,
-                file_name=file_name,
-                since=utc_now(),
+        session.execute(
+            added.on_conflict_do_update(
+                index_elements=list(FileUseRow.__table__.primary_key),
+                set_={name: added.excluded[name] for name in ("label", "file_name", "since")},
             )
         )
 
@@ -511,34 +650,51 @@ def release(object_type: str, object_id: str, digest: str | None = None) -> None
     if digest is not None:
         mine = sa.and_(mine, FileUseRow.digest == digest)
     with db.session() as session:
-        digests = list(session.scalars(sa.select(FileUseRow.digest).where(mine)))
+        digests = list(session.scalars(sa.select(FileUseRow.digest).where(mine).distinct()))
         session.execute(sa.delete(FileUseRow).where(mine))
-        still_used = sa.exists().where(FileUseRow.digest == FileRow.digest)
+        still_used = sa.exists().where(_same_file())
         for start in range(0, len(digests), 500):
             session.execute(
                 sa.update(FileRow)
-                .where(FileRow.digest.in_(digests[start : start + 500]), ~still_used)
+                .where(
+                    FileRow.digest.in_(digests[start : start + 500]),
+                    FileRow.unused_since.is_(None),
+                    ~still_used,
+                )
                 .values(unused_since=utc_now())
                 .execution_options(synchronize_session=False)
             )
 
 
-@in_engine
-def users(digest: str) -> tuple[FileUse, ...]:
+def _same_file() -> sa.ColumnElement[bool]:
+    return sa.and_(FileUseRow.project_id == FileRow.project_id, FileUseRow.digest == FileRow.digest)
+
+
+def users(digest: str, *, project_id: str | None = None) -> tuple[FileUse, ...]:
     """Return every object that uses a file."""
-    query = sa.select(FileUseRow).where(FileUseRow.digest == digest).order_by(FileUseRow.since)
+    return _users(digest, _find(digest, project_id))
+
+
+@in_engine
+def _users(digest: str, place: str) -> tuple[FileUse, ...]:
+    query = (
+        sa.select(FileUseRow)
+        .where(FileUseRow.project_id == place, FileUseRow.digest == digest)
+        .order_by(FileUseRow.since)
+    )
     with db.read_session() as session:
         return tuple(_to_use(row) for row in session.scalars(query))
 
 
 @in_engine
-def get(digest: str) -> StoredFile:
+def get(digest: str, *, project_id: str | None = None) -> StoredFile:
     """Return what the store knows about a file. Raises `FileMissingError`."""
+    place = _find(digest, project_id)
     with db.read_session() as session:
-        row = session.get(FileRow, digest)
+        row = session.get(FileRow, (place, digest))
     if row is None:
         raise FileMissingError(digest)
-    return _to_file(row, users(digest))
+    return _to_file(row, _users(digest, place))
 
 
 def _to_use(row: FileUseRow) -> FileUse:
@@ -553,14 +709,31 @@ def _to_file(row: FileRow, uses: tuple[FileUse, ...]) -> StoredFile:
 
 
 @in_engine
-def delete(digest: str) -> None:
-    """Remove a file at once. Raises `FileInUseError` while an object uses it."""
+def delete(digest: str, *, project_id: str | None = None) -> None:
+    """Remove a file at once. Raises `FileInUseError` while an object uses it.
+
+    On a team server that means the copy of this project and the one for everybody, or all copies when nobody says
+    a project. A copy that is in use stays, and is an error only when there was nothing to remove.
+    """
+    _check_digest(digest)
     here = _here()
+    wanted = _wanted(here, project_id)
+    used: tuple[FileUse, ...] = ()
+    removed = False
     with db.session() as session:
-        if uses := users(digest):
-            raise FileInUseError(digest, uses)
-        session.execute(sa.delete(FileRow).where(FileRow.digest == digest))
-        here.store.delete(digest)
+        this = FileRow.digest == digest
+        if wanted != SHARED:
+            this = sa.and_(this, FileRow.project_id.in_((wanted, SHARED)))
+        for row in session.scalars(sa.select(FileRow).where(this).with_for_update()).all():
+            if uses := _users(digest, row.project_id):
+                used += uses
+                continue
+            session.delete(row)
+            session.flush()
+            here.store.delete(name_of(digest, row.project_id))
+            removed = True
+    if used and not removed:
+        raise FileInUseError(digest, used)
 
 
 @in_engine
@@ -568,16 +741,16 @@ def clean_up(*, now: datetime | None = None) -> CleanUp:
     """Remove files that nothing has used for `KEEP_UNUSED`."""
     here = _here()
     before = (now or utc_now()) - KEEP_UNUSED
+    names = sa.select(FileRow.digest, FileRow.project_id)
     with db.read_session() as session:
-        old = list(session.scalars(sa.select(FileRow.digest).where(FileRow.unused_since < before)))
-        known = set(session.scalars(sa.select(FileRow.digest)))
+        unused = names.where(FileRow.unused_since < before, ~sa.exists().where(_same_file()))
+        old = [name_of(*it) for it in session.execute(unused)]
+        known = {name_of(*it) for it in session.execute(names)}
     # Content without a record is left over from a crash between the two steps of `put`.
-    old += [
-        digest for digest, added in here.store.listed() if digest not in known and added < before
-    ]
+    old += [name for name, added in here.store.listed() if name not in known and added < before]
     files = size = kept_open = 0
-    for digest in old:
-        freed = _remove_unused(here, digest, before)
+    for name in old:
+        freed = _remove_unused(here, name, before)
         if freed is None:
             kept_open += 1
         else:
@@ -588,17 +761,18 @@ def clean_up(*, now: datetime | None = None) -> CleanUp:
     return CleanUp(files, size, kept_open)
 
 
-def _remove_unused(here: _State, digest: str, before: datetime) -> int | None:
+def _remove_unused(here: _State, name: str, before: datetime) -> int | None:
     """Remove one file and return its size, or None when it has to stay."""
+    digest, place = read_name(name)
     # The order is always first the database, then the lock, so that two threads never wait for each other.
     with db.session() as session, here.lock:
-        row = session.get(FileRow, digest)
+        row = session.get(FileRow, (place, digest), with_for_update=True)
         used_again = row is not None and (row.unused_since is None or row.unused_since >= before)
-        if used_again or here.readers[digest] > 0:
+        if used_again or here.readers[name] > 0:
             return None
-        size = here.store.size(digest) or 0
+        size = here.store.size(name) or 0
         try:
-            here.store.delete(digest)
+            here.store.delete(name)
         except OSError:  # Windows does not delete a file that another program reads
             log.info("The unused file %s is open elsewhere and stays for now", _short(digest))
             return None
@@ -612,28 +786,28 @@ def look_for_missing() -> int:
     """Note which files are gone, for example because somebody deleted them by hand. Returns how many."""
     here = _here()
     with db.read_session() as session:
-        found = session.execute(sa.select(FileRow.digest, FileRow.state))
-        states = {digest: state for digest, state in found}
-    present = {digest for digest, _ in here.store.listed()}
+        found = session.execute(sa.select(FileRow.digest, FileRow.project_id, FileRow.state))
+        states = {(digest, place): state for digest, place, state in found}
+    present = {name for name, _ in here.store.listed()}
     missing = 0
-    for digest, state in states.items():
-        if digest not in present:
+    for (digest, place), state in states.items():
+        if name_of(digest, place) not in present:
             missing += 1
             if state != FileState.MISSING:
-                _note_state(digest, FileState.MISSING)
+                _note_state(digest, place, FileState.MISSING)
         elif state == FileState.MISSING:
-            check(digest)  # it is back, so look whether it is the right one
+            _check(digest, place)  # it is back, so look whether it is the right one
     return missing
 
 
 @in_engine
 def problems(limit: int = 200) -> list[StoredFile]:
     """Return the files that are missing or changed and that something uses, with those objects."""
-    used = sa.exists().where(FileUseRow.digest == FileRow.digest)
+    used = sa.exists().where(_same_file())
     query = sa.select(FileRow).where(FileRow.state != FileState.OK, used).limit(limit)
     with db.read_session() as session:
         rows = list(session.scalars(query))
-    return [_to_file(row, users(row.digest)) for row in rows]
+    return [_to_file(row, _users(row.digest, row.project_id)) for row in rows]
 
 
 @in_engine

@@ -1,5 +1,5 @@
 """Queues runs, starts one at a time on each computer, follows them, and picks them up
-again after a restart of the app.
+again after a restart of the app. The cluster has a queue of its own, so it gets all of them.
 
 The worker is a process of its own and goes on when the app is closed (DSK-10). This part
 only watches: it reads the events, passes on pause and cancel, ends a worker that no
@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -21,6 +22,8 @@ import sqlalchemy as sa
 
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
+    TOPIC_RUN_CHANGED,
+    TOPIC_RUN_PROGRESS,
     ComputeError,
     ComputeRun,
     InstalledPack,
@@ -28,6 +31,7 @@ from nx_engine.contracts.compute import (
     PackKind,
     RunEvent,
     RunNotFoundError,
+    RunPriority,
     RunState,
     RunStateError,
 )
@@ -44,10 +48,22 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.models import RunRow
 from nx_engine.modules.compute.runs.events import EventFile, Line
 from nx_engine.modules.compute.runs.failures import RESUME, explain
-from nx_engine.modules.compute.runs.places import CACHE, LOG, Ending, Job, Place, Running
+from nx_engine.modules.compute.runs.places import (
+    CACHE,
+    LOG,
+    Ending,
+    Job,
+    Place,
+    Running,
+    Waiting,
+)
 from nx_engine.modules.compute.settings import Sessions
 
 log = logging.getLogger(__name__)
+
+LAST_EVENTS = 200
+"""Enough to find the last step after a restart of the app."""
+SAME_TIME_SECONDS = 120.0
 
 Publish = Callable[[str, Mapping[str, Any]], None]
 Ended = Callable[[str, Iterable[Line], int | None], None]
@@ -79,6 +95,10 @@ class _Followed:
     connected: bool = True
     step: str | None = None
     memory_bytes: int | None = None
+    ends_at: float | None = None
+    """When the run is probably done, on the clock of `Runs`."""
+    seconds_left: float | None = None
+    """What the worker said last about it."""
     thread: threading.Thread | None = None
 
 
@@ -177,6 +197,13 @@ class Runs:
                 return run.id, followed.memory_bytes if followed else None
         return None
 
+    def in_queue(self, run_ids: Sequence[str]) -> list[tuple[str, str, str | None, RunPriority]]:
+        """ID, name, business unit and priority."""
+        query = sa.select(RunRow.id, RunRow.name, RunRow.unit, RunRow.priority)
+        with self._read_session() as session:
+            rows = session.execute(query.where(RunRow.id.in_(run_ids))).all()
+        return [(run_id, name, unit, RunPriority(word)) for run_id, name, unit, word in rows]
+
     def users_of(self, kind: PackKind, version: str) -> list[str]:
         """The names of the runs that still need this pack."""
         ended = [state.value for state in RunState if state.is_final]
@@ -205,7 +232,8 @@ class Runs:
         return ComputeRun(
             id=row.id,
             target_id=row.target_id,
-            state=RunState(row.state),
+            # A run in the queue of the cluster has somebody who looks after it, but no worker.
+            state=RunState.QUEUED if row.waits else RunState(row.state),
             created_at=row.created_at,
             started_at=row.started_at,
             ended_at=row.ended_at,
@@ -215,7 +243,20 @@ class Runs:
             gpu_seconds=row.gpu_seconds,
             connected=followed.connected if followed else True,
             step=followed.step if followed else None,
+            priority=RunPriority(row.priority),
+            interruptions=row.interruptions,
+            expected_start=row.expected_start if row.waits else None,
         )
+
+    def seconds_left(self, run_id: str) -> float | None:
+        """Until the run is done, as the worker has said it. While it waits, this time stands
+        still. None before the worker has said it."""
+        followed = self._followed.get(run_id)
+        if followed is None or followed.seconds_left is None:
+            return None
+        if followed.ends_at is None:
+            return followed.seconds_left
+        return max(followed.ends_at - self._clock(), 0.0)
 
     # --- what a user does ---
 
@@ -229,7 +270,10 @@ class Runs:
         model_dir: Path,
         pack: InstalledPack,
         override: Override | None = None,
+        unit: str | None = None,
+        priority: RunPriority = RunPriority.NORMAL,
     ) -> ComputeRun:
+        """`unit` and `priority` count only in the queue of the cluster."""
         with self._session() as session:
             row = session.get(RunRow, run_id)
             if row is None:
@@ -244,6 +288,8 @@ class Runs:
                     model_dir=str(model_dir),
                     override_reason=override.reason if override else None,
                     override_actor=override.actor if override else None,
+                    unit=unit,
+                    priority=priority.value,
                     gpu_seconds=0,
                     created_at=utc_now(),
                 )
@@ -307,6 +353,24 @@ class Runs:
             self._tell(run, ControlCommand.CANCEL)
         return self.get(run_id)
 
+    def set_priority(self, run_id: str, priority: RunPriority) -> ComputeRun:
+        run = self.get(run_id)
+        if run.state.is_final:
+            raise RunStateError(f"The run is {run.state.value}, so its priority does not matter.")
+        if run.priority is not priority:
+            with self._session() as session:
+                session.get_one(RunRow, run_id).priority = priority.value
+                self._security().audit.record(
+                    "compute.run_priority_changed",
+                    "run",
+                    run_id,
+                    {"before": run.priority.value, "after": priority.value},
+                    category=AuditCategory.JOB,
+                    session=session,
+                )
+            self._say(run_id, run.state)
+        return self.get(run_id)
+
     def _tell(self, run: ComputeRun, command: ControlCommand) -> None:
         assert run.run_dir is not None
         write_control(RunFolder(run.run_dir), command)
@@ -316,22 +380,24 @@ class Runs:
             f"compute.run_{verb}", "run", run_id, category=AuditCategory.JOB
         )
 
-    def _move(self, run_id: str, before: RunState, after: RunState) -> bool:
-        """Change the state, but only from `before`. So two clicks cannot clash."""
+    def _move(self, run_id: str, before: RunState, after: RunState, *, waits: bool = False) -> bool:
+        """Change the state, but only from `before`. So two clicks cannot clash. With `waits`,
+        nothing changes for the user, who still sees a run in the queue."""
         with self._session() as session:
             row = session.get(RunRow, run_id)
             if row is None or row.state != before.value:
                 return False
-            row.state = after.value
+            row.state, row.waits = after.value, waits
             if after is RunState.QUEUED:
                 row.reason = row.next_step = row.ended_at = None
             if after.is_final:
                 row.ended_at = utc_now()
-        self._say(run_id, after)
+        if not waits:
+            self._say(run_id, after)
         return True
 
     def _say(self, run_id: str, state: RunState) -> None:
-        self._publish("compute.run_changed", {"run_id": run_id, "state": state.value})
+        self._publish(TOPIC_RUN_CHANGED, {"run_id": run_id, "state": state.value})
 
     # --- workers ---
 
@@ -365,7 +431,8 @@ class Runs:
         return self.get(run_id)
 
     def _start_waiting(self) -> None:
-        """Start the oldest waiting run on each computer that is free."""
+        """Start the oldest waiting run on each computer that is free. The cluster gets all
+        of them, because it has a queue of its own."""
         with self._lock:
             if self._closing.is_set():
                 return
@@ -373,7 +440,7 @@ class Runs:
             for run in self.all(RunState.QUEUED):
                 if run.id in self._followed or run.id in self._tidied:
                     continue
-                if run.target_id not in busy:
+                if run.target_id not in busy or self._place(run.target_id).has_a_queue:
                     busy.add(run.target_id)
                     self._follow(run.id)
 
@@ -453,6 +520,7 @@ class Runs:
         if row.state == RunState.RUNNING.value:
             command = read_control(folder)
             followed.cancel = command is ControlCommand.CANCEL
+            self._listen(followed, file.after(file.last_number - LAST_EVENTS, LAST_EVENTS))
             running = place.find(job)
             if running is not None:
                 return self._watch(run_id, job, running, file, followed, row.events_before)
@@ -466,7 +534,8 @@ class Runs:
             self._move(run_id, RunState.RUNNING, RunState.QUEUED)
         clear_control(folder)
         # From here on, "pause" and "cancel" go to the worker. If the user was faster, stop.
-        if not self._move(run_id, RunState.QUEUED, RunState.RUNNING):
+        waits = place.has_a_queue
+        if not self._move(run_id, RunState.QUEUED, RunState.RUNNING, waits=waits):
             return None
         before = file.last_number
         self._note_start(run_id, None, before)
@@ -478,7 +547,43 @@ class Runs:
         with self._session() as session:
             row = session.get_one(RunRow, run_id)
             row.process, row.events_before = process, events_before
-            row.started_at = row.started_at or utc_now()
+            if not row.waits:
+                row.started_at = row.started_at or utc_now()
+
+    def _note_waiting(self, run_id: str, waiting: Waiting | None) -> None:
+        """Keep why the run waits in the cluster, or that it works now."""
+        with self._session() as session:
+            row = session.get_one(RunRow, run_id)
+            before = (row.waits, row.reason, row.next_step, row.interruptions)
+            was = row.interruptions
+            row.waits = waiting is not None
+            row.reason = waiting.reason if waiting else None
+            row.next_step = waiting.next_step if waiting else None
+            if waiting is not None:
+                row.interruptions = max(row.interruptions, waiting.interruptions)
+                if _is_other_time(row.expected_start, waiting.expected_start):
+                    row.expected_start = waiting.expected_start
+            else:
+                row.started_at = row.started_at or utc_now()
+            if row.interruptions > was:
+                self._security().audit.record(
+                    "compute.run_interrupted",
+                    "run",
+                    run_id,
+                    {"interruptions": row.interruptions},
+                    category=AuditCategory.JOB,
+                    session=session,
+                )
+            has_changed = before != (row.waits, row.reason, row.next_step, row.interruptions)
+        if has_changed:
+            self._say(run_id, RunState.QUEUED if waiting else RunState.RUNNING)
+
+    def _listen(self, followed: _Followed, events: Sequence[Line]) -> None:
+        for event in events:
+            left = event.get("time_left_s")
+            if event["type"] == "step" and isinstance(left, int | float):
+                followed.seconds_left = float(left)
+                followed.ends_at = self._clock() + float(left)
 
     def _watch(
         self,
@@ -509,11 +614,24 @@ class Runs:
     ) -> Ending | None:
         silence = _Silence(self._limits, self._clock)
         told_at: float | None = None
+        key, waiting = running.key, None
         while True:
             is_running = running.is_running()
             events = file.read_new()
-            for event in events:
-                self._publish(f"compute.run.{run_id}", event)
+            self._listen(followed, events)
+            if is_running and running.waiting != waiting:
+                waits_again = waiting is None and running.waiting is not None
+                waiting = running.waiting
+                if running.key != key or waits_again:
+                    # In the cluster, another worker goes on. What the last one has said about
+                    # its end is not the end of the run.
+                    key, before = running.key, file.last_number
+                    self._note_start(run_id, key, before)
+                self._note_waiting(run_id, waiting)
+            if waiting is not None:
+                followed.ends_at = None
+            if events:
+                self._publish(TOPIC_RUN_PROGRESS, {"run_id": run_id, "number": file.last_number})
             followed.connected, followed.step = running.is_connected, running.step
             followed.memory_bytes = max(
                 (size for size in (followed.memory_bytes, running.memory_bytes()) if size),
@@ -527,7 +645,7 @@ class Runs:
                 )
             if self._closing.is_set():
                 return None
-            is_quiet = followed.connected and followed.step is None
+            is_quiet = followed.connected and followed.step is None and waiting is None
             silence.look(events if is_quiet else [{"type": "wait"}])
             if followed.cancel:
                 told_at = told_at if told_at is not None else self._clock()
@@ -582,7 +700,8 @@ class Runs:
             row = session.get_one(RunRow, run_id)
             run_dir = Path(row.run_dir)
             last = _last(self._file(run_id, run_dir))
-            row.state, row.process = end.state.value, None
+            row.state, row.process, row.waits = end.state.value, None, False
+            row.expected_start = None
             row.reason, row.next_step = end.reason, end.next_step
             row.is_busy = end.is_busy
             row.gpu_seconds = round(float(last.get("elapsed_s", 0))) if last else 0
@@ -638,7 +757,17 @@ def _job(row: RunRow) -> Job:
         process=row.process,
         is_there=row.is_there,
         even_if_busy=row.even_if_busy,
+        unit=row.unit or "",
+        priority=RunPriority(row.priority),
+        interruptions=row.interruptions,
     )
+
+
+def _is_other_time(before: datetime | None, now: datetime | None) -> bool:
+    """An estimate moves by a second each second. Only a real change is worth writing down."""
+    if before is None or now is None:
+        return before is not now
+    return abs((now - before).total_seconds()) > SAME_TIME_SECONDS
 
 
 def _last(file: EventFile) -> Line | None:

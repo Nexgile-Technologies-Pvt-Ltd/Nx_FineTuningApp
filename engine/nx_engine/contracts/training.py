@@ -254,6 +254,9 @@ class Method(StrEnum):
     """Learn the better answer, and its difference from the worse one, in one go."""
     CONTINUED_PRETRAINING = "continued_pretraining"
     """Learn plain text, every word of it, and not only answers."""
+    GRPO = "grpo"
+    """Reinforcement tuning (TRN-13): the model writes several answers to each question, graders
+    score them, and it learns to write the ones that pass. `Stage.grader` names the graders."""
 
     @property
     def short_name(self) -> str:
@@ -319,6 +322,13 @@ class TargetKind(StrEnum):
     """For tests with the tiny model. Far too slow for real models."""
     SSH = "ssh"
     """A Linux GPU server. `Target.id` is the saved connection, never an address."""
+    CLUSTER = "cluster"
+    """The GPUs of the cluster of the team server (TRN-10). `Target.id` is the ID of the target in
+    `compute`, "cluster"."""
+
+
+ON_A_SERVER = frozenset({TargetKind.SSH, TargetKind.CLUSTER})
+"""Not this computer: Linux, NVIDIA GPUs, and a price of `own_gpu:<target id>`."""
 
 
 class BaseModelRef(_Choices):
@@ -364,10 +374,66 @@ class Settings(_Choices):
     started. ORPO: how much the difference counts beside the better answer."""
 
 
+class GraderRef(_Choices):
+    """The graders of a test set of `evaluation` (E16.2), which score each answer of reinforcement
+    tuning. A run may start only after they passed their own test (TRN-13)."""
+
+    test_set_id: Text
+    test_set_version: Annotated[StrictInt, Field(ge=1)]
+    test_id: Text
+    """The grader test that passed, as the engine keeps it."""
+
+
+class Reinforcement(_Choices):
+    """The settings that only reinforcement tuning has. docs/decisions/E14.11.md gives the source
+    of each default."""
+
+    answers_per_question: Annotated[StrictInt, Field(ge=2, le=64)] = 8
+    """The answers that are compared with each other. Batch size x gradient accumulation must be
+    a multiple of it."""
+    max_answer_tokens: Annotated[StrictInt, Field(ge=16, le=32_768)] = 512
+    """Longer answers are cut there, and do not count in the loss."""
+    temperature: Annotated[Number, Field(gt=0, le=2)] = 1.0
+    check_questions: Annotated[StrictInt, Field(ge=1, le=1000)] = 16
+    """Validation questions that the model answers at each check, for the test score."""
+    stop_after_falls: Annotated[StrictInt, Field(ge=2, le=20)] = 3
+    """Checks in a row in which the reward rose and the test score fell. Then the run stops."""
+
+
 class Stage(_Choices):
     method: Method
     dataset: DatasetRef
     settings: Settings = Settings()
+    grader: GraderRef | None = None
+    """Only for reinforcement tuning. A run starts only with graders that passed their test, so
+    the engine refuses one without them (`training.no_graders`). The run file itself may leave
+    them out, so that it can be written before the graders are tested."""
+    reinforcement: Reinforcement | None = None
+    """Only for reinforcement tuning. Left out: the defaults."""
+
+    @property
+    def reinforcement_settings(self) -> Reinforcement | None:
+        """The settings of reinforcement tuning. None for every other method."""
+        if self.method is not Method.GRPO:
+            return None
+        return self.reinforcement or Reinforcement()
+
+    @model_validator(mode="after")
+    def _graders_belong_to_reinforcement(self) -> Self:
+        if self.method is not Method.GRPO:
+            for name, value in (("grader", self.grader), ("reinforcement", self.reinforcement)):
+                if value is not None:
+                    raise ValueError(f"{name} is only for the method 'grpo'. Leave it out")
+        if (reinforcement := self.reinforcement_settings) is not None:
+            rows = self.settings.batch_size * self.settings.gradient_accumulation
+            answers = reinforcement.answers_per_question
+            if rows % answers:
+                raise ValueError(
+                    f"settings.batch_size x settings.gradient_accumulation ({rows}) must be a "
+                    f"multiple of reinforcement.answers_per_question ({answers}), because the "
+                    "answers to one question are compared within one step"
+                )
+        return self
 
     @model_validator(mode="after")
     def _settings_belong_to_the_method(self) -> Self:
@@ -391,6 +457,17 @@ class StartFrom(_Choices):
 
     run_id: Text
     adapter_digest: Digest
+
+
+class ScriptRef(_Choices):
+    """A custom training script (TRN-16): the package that runs instead of the worker's own
+    training loop, on the same GPUs and with the same limits and records."""
+
+    name: Text
+    digest: Digest
+    """Of the package file, as it was checked. The run folder holds its unpacked files."""
+    gpus: Annotated[StrictInt, Field(ge=1, le=8)] = 1
+    """How many GPUs it may use. A script that uses another one is stopped."""
 
 
 class Precision(_Choices):
@@ -428,8 +505,8 @@ class Target(_Choices):
 
     @model_validator(mode="after")
     def _ssh_needs_an_id(self) -> Self:
-        if self.kind is TargetKind.SSH and self.id is None:
-            raise ValueError("id is needed for the kind 'ssh'")
+        if self.kind in ON_A_SERVER and self.id is None:
+            raise ValueError(f"id is needed for the kind '{self.kind.value}'")
         return self
 
 
@@ -449,6 +526,10 @@ class RunSpec(_Choices):
     checkpoints: Checkpoints = Checkpoints()
     seed: Annotated[StrictInt, Field(ge=0, le=2**32 - 1)] = 42
     target: Target
+    script: ScriptRef | None = None
+    """A custom training script trains instead of the worker's own loop (TRN-16). The stages
+    still name the data, and their settings are hints for the script. Left out of the file
+    when there is none, so that the file and the digest of every other run stay as they were."""
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, validate_default=True, populate_by_name=True
@@ -486,6 +567,15 @@ class RunSpec(_Choices):
                     "frozen copy of itself, and with adapter.type 'none' that would be a second "
                     "whole model. Train an adapter, or use the method 'orpo'"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _a_script_has_one_stage(self) -> Self:
+        if self.script is not None and len(self.stages) != 1:
+            raise ValueError(
+                "stages must hold one stage when a script trains the model, because the script "
+                "makes one result"
+            )
         return self
 
     @property
@@ -571,7 +661,15 @@ def parse_run_spec(data: object) -> RunSpec:
     try:
         return RunSpec.model_validate(_upgrade(data))
     except ValidationError as error:
-        raise RunFileError(field_problems(error)) from None
+        problems = field_problems(error)
+        if data.get("distillation") and any(".dataset" in p.field for p in problems):
+            raise RunFileError(
+                problems,
+                code="training.run_file_waits_for_a_teacher",
+                next_step="This file waits for the answers of a teacher. Open it under "
+                "Distillation, Start from a run file.",
+            ) from None
+        raise RunFileError(problems) from None
 
 
 def field_problems(error: ValidationError) -> list[FieldProblem]:
@@ -635,8 +733,16 @@ def load_run_file(source: str | bytes | Path) -> RunSpec:
 def dump_run_file(spec: RunSpec) -> str:
     """The one way to write a run file. Every field is written, with its value of today, so
     that a later change of a default does not change an old run."""
+    data = spec.model_dump(mode="json", by_alias=True)
+    # Newer fields are left out when they are empty, so that older files keep their digest.
+    if data["script"] is None:
+        del data["script"]
+    for stage in data["stages"]:
+        for name in ("grader", "reinforcement"):
+            if stage[name] is None:
+                del stage[name]
     return yaml.safe_dump(
-        spec.model_dump(mode="json", by_alias=True),
+        data,
         sort_keys=False,
         allow_unicode=True,
         default_flow_style=False,
@@ -666,6 +772,15 @@ class RunFolder:
     record.json     what happened, for TRN-9                        written by the worker
     checkpoints/    to resume from                                  written by the worker
     adapter/        the result of each stage, as stage-0, stage-1   written by the worker
+
+    With reinforcement tuning (TRN-13):
+    rewards/        answers that wait for grades, and the grades    worker asks, engine grades
+    samples.jsonl   some answers of each step, with their grades    written by the worker
+
+    With a custom script (TRN-16):
+    script/         the unpacked package, read only                 written by the engine
+    script_env/     its wheels, unpacked                            written by the worker
+    script_work/    the only folder that the script may write       written by the script
     """
 
     def __init__(self, path: Path) -> None:
@@ -702,6 +817,17 @@ class RunFolder:
     @property
     def adapter(self) -> Path:
         return self.path / "adapter"
+
+    @property
+    def rewards(self) -> Path:
+        """Reinforcement tuning: the answers that wait for grades, and the grades."""
+        return self.path / REWARDS_FOLDER
+
+    @property
+    def samples(self) -> Path:
+        """Reinforcement tuning: some answers of each step, with their grades. In the folder of
+        the rewards, because they hold text of the customer's rows and are locked with it."""
+        return self.rewards / SAMPLES_FILE
 
     def resolve(self, relative: str) -> Path:
         """A path from an event or a record, inside this folder."""
@@ -1066,6 +1192,43 @@ class EndEvent(_Event):
     """The folder with the result, when there is one that can be used."""
 
 
+class RewardEvent(_Event):
+    """Reinforcement tuning: what the answers of one step got (TRN-13). Every 0 to 1 is a share
+    of the answers."""
+
+    type: Literal["reward"] = "reward"
+    stage: int
+    step: Annotated[int, Field(ge=1)]
+    reward: float | None
+    """The mean reward: the share of answers that passed, after the limits below."""
+    reward_spread: float | None = None
+    """Its standard deviation within the groups of answers to one question."""
+    answer_tokens: float
+    """The mean length of an answer, in tokens."""
+    longest_answer: int
+    cut: float
+    """Reached `max_answer_tokens` and were cut. They do not count in the loss."""
+    repeats: float
+    """Repeat themselves. They get no reward, whatever the graders say."""
+    undecided: float
+    """The graders could not decide. They get no reward."""
+
+
+class GraderCheckEvent(_Event):
+    """Reinforcement tuning: one check on validation questions. A reward that rises while the
+    test score falls means that the model learns a trick of the graders."""
+
+    type: Literal["grader_check"] = "grader_check"
+    stage: int
+    step: int
+    test_score: float | None
+    """The share of validation questions whose answer passed. None without a decided grade."""
+    reward: float | None
+    """The mean reward since the check before."""
+    falls: int
+    """Checks in a row in which the reward rose and the test score fell."""
+
+
 Event = (
     StartEvent
     | PhaseEvent
@@ -1077,6 +1240,8 @@ Event = (
     | WarningEvent
     | StageEndEvent
     | EndEvent
+    | RewardEvent
+    | GraderCheckEvent
 )
 
 _EVENT: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])
@@ -1412,6 +1577,8 @@ class RunRecord(_Report):
     """The stages that have a result, each with the reason why it ended."""
     adapter: AdapterResult | None = None
     sample: bool = False
+    custom: bool = False
+    """A custom training script trained it (TRN-16), not the worker's own loop."""
 
     model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
 
@@ -1493,6 +1660,13 @@ class Training(Protocol):
         activity log names it."""
         ...
 
+    def check(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> Sequence[TrainingError]:
+        """Everything that `launch` would refuse now, besides the dataset, so that a plan can
+        say it before there is one. Nothing is started, held or noted. A start that may not fit
+        in memory is one of them, with the code `compute.does_not_fit`: `override_reason` lets
+        `launch` start it anyway."""
+        ...
+
     def get_run(self, run_id: str) -> Run:
         """Raises `RunNotFoundError`."""
         ...
@@ -1523,3 +1697,276 @@ class Training(Protocol):
     def resume(self, run_id: str) -> Run: ...
 
     def cancel(self, run_id: str) -> Run: ...
+
+
+# --------------------------------------------------------------------------------------
+# 7. Custom training scripts (TRN-16)
+# --------------------------------------------------------------------------------------
+
+SCRIPT_SCHEMA = "nx.script/v1"
+SCRIPT_MANIFEST = "nx_script.toml"
+"""At the top of the package. It names the script, its entry point and its dependencies."""
+SCRIPT_FOLDER = "script"
+"""In the run folder: the unpacked package, which the worker only reads."""
+SCRIPT_WORK = "script_work"
+"""In the run folder: the only folder that the script may write."""
+MAX_SCRIPT_FILES = 2000
+MAX_SCRIPT_BYTES = 8 * 1024**3
+"""Unpacked. Dependencies come as wheels in the package, because the script has no network."""
+_WHEEL = re.compile(
+    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._]*)-(?P<version>[^-]+)(-[^-]+)?-[^-]+-[^-]+-[^-]+\.whl$"
+)
+
+
+def package_name(name: str) -> str:
+    """As PyPI compares names (PEP 503)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+class ScriptError(TrainingError):
+    """The package of a custom script cannot be used."""
+
+    code = "training.script_invalid"
+    status = 422
+    next_step = "Correct the package, then add it again."
+
+
+class ScriptWheel(_Report):
+    """One dependency, as a wheel inside the package."""
+
+    name: Text
+    version: Text
+    file: RelativePath
+    sha256: Digest
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ScriptManifest(_Report):
+    """`nx_script.toml`. Example:
+
+    ```toml
+    schema = "nx.script/v1"
+    name = "Sample trainer"
+    entry = "train.py"
+    gpus = 1
+    silence_minutes = 15
+
+    [[wheels]]
+    name = "einops"
+    version = "0.8.1"
+    file = "wheels/einops-0.8.1-py3-none-any.whl"
+    sha256 = "sha256:..."
+    ```
+
+    The script runs with the Python and the libraries of the worker (PyTorch, Transformers,
+    PEFT, safetensors), and the wheels on top of them."""
+
+    schema_: Literal["nx.script/v1"] = Field(default="nx.script/v1", alias="schema")
+    name: Text
+    entry: RelativePath
+    """A Python file in the package. It runs as `__main__`."""
+    gpus: Annotated[StrictInt, Field(ge=1, le=8)] = 1
+    silence_minutes: Annotated[StrictInt, Field(ge=1, le=240)] = 15
+    """A script that reports nothing for this long is ended (proposed)."""
+    wheels: Annotated[tuple[ScriptWheel, ...], Field(max_length=200)] = ()
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+
+def read_manifest(folder: Path) -> ScriptManifest:
+    """Raises `ScriptError` with the name of each wrong field."""
+    import tomllib
+
+    path = folder / SCRIPT_MANIFEST
+    if not path.is_file() or path.is_symlink():
+        raise ScriptError(f"The package has no {SCRIPT_MANIFEST} at its top.")
+    try:
+        data = tomllib.loads(path.read_text("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ScriptError(f"{SCRIPT_MANIFEST} cannot be read: {str(error)[:200]}") from None
+    if data.get("schema", SCRIPT_SCHEMA) != SCRIPT_SCHEMA:
+        raise ScriptError(
+            f"{SCRIPT_MANIFEST} was written for {str(data.get('schema'))[:40]}, and this version "
+            f"of the app reads {SCRIPT_SCHEMA}.",
+            next_step="Update the app, or write the package for this version.",
+        )
+    try:
+        return ScriptManifest.model_validate(data)
+    except ValidationError as error:
+        said = "; ".join(str(problem) for problem in field_problems(error))
+        raise ScriptError(f"{SCRIPT_MANIFEST} has wrong fields: {said}.") from None
+
+
+def check_package(folder: Path) -> ScriptManifest:
+    """Every file that the manifest names is there, unchanged, and nothing links outside."""
+    manifest = read_manifest(folder)
+    for path in folder.rglob("*"):
+        if path.is_symlink():
+            raise ScriptError(
+                f"{path.relative_to(folder).as_posix()} is a link. A package holds files only."
+            )
+    entry = folder / manifest.entry
+    if not manifest.entry.endswith(".py") or not entry.is_file():
+        raise ScriptError(f"The entry point {manifest.entry} is not a Python file of the package.")
+    seen = set()
+    for wheel in manifest.wheels:
+        name = package_name(wheel.name)
+        if name in seen:
+            raise ScriptError(f"{wheel.name} is named twice.")
+        seen.add(name)
+        found = _WHEEL.match(PurePosixPath(wheel.file).name)
+        if found is None or not (folder / wheel.file).is_file():
+            raise ScriptError(f"{wheel.file} is not a wheel in the package.")
+        if (package_name(found["name"]), found["version"]) != (name, wheel.version):
+            raise ScriptError(
+                f"{wheel.file} is not {wheel.name} {wheel.version}, as {SCRIPT_MANIFEST} says."
+            )
+        if file_digest(folder / wheel.file) != wheel.sha256:
+            raise ScriptError(f"{wheel.file} is not the file that {SCRIPT_MANIFEST} names.")
+    return manifest
+
+
+def package_digest(folder: Path) -> str:
+    """One value for the whole unpacked package: every file by its path and its content. The
+    worker compares it with `ScriptRef.digest` before it runs anything."""
+    lines = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            lines.append(f"{path.relative_to(folder).as_posix()}\t{file_digest(path)}\n")
+    return "sha256:" + hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
+def unpack_package(archive: Path, target: Path) -> ScriptManifest:
+    """Unpacks a package (a zip file) into the empty folder `target`, and checks it. A name
+    outside the folder, a link, too many files or too many bytes are refused before anything
+    is written."""
+    import stat
+    import zipfile
+
+    try:
+        package = zipfile.ZipFile(archive)
+    except (zipfile.BadZipFile, OSError):
+        raise ScriptError("The package is not a zip file.") from None
+    with package:
+        members = package.infolist()
+        if len(members) > MAX_SCRIPT_FILES:
+            raise ScriptError(f"The package has more than {MAX_SCRIPT_FILES} files.")
+        if sum(member.file_size for member in members) > MAX_SCRIPT_BYTES:
+            raise ScriptError(
+                f"The package is larger than {MAX_SCRIPT_BYTES // 1024**3} GB unpacked."
+            )
+        for member in members:
+            name = member.filename
+            if _ABSOLUTE.match(name) or "\\" in name or ".." in name.split("/") or ":" in name:
+                raise ScriptError(f"{name[:200]} would be written outside the package.")
+            if stat.S_ISLNK(member.external_attr >> 16):
+                raise ScriptError(f"{name[:200]} is a link. A package holds files only.")
+        target.mkdir(parents=True, exist_ok=True)
+        written = 0
+        for member in members:
+            path = target / member.filename
+            if member.is_dir():
+                path.mkdir(parents=True, exist_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with package.open(member) as source, path.open("wb") as out:
+                while part := source.read(1024 * 1024):
+                    written += len(part)
+                    if written > MAX_SCRIPT_BYTES:  # the sizes in the zip can lie
+                        raise ScriptError(
+                            f"The package is larger than {MAX_SCRIPT_BYTES // 1024**3} GB unpacked."
+                        )
+                    out.write(part)
+    return check_package(target)
+
+
+# --------------------------------------------------------------------------------------
+# 8. Grades for reinforcement tuning (TRN-13)
+# --------------------------------------------------------------------------------------
+
+REWARDS_SCHEMA = "nx.rewards/v1"
+REWARDS_FOLDER = "rewards"
+SAMPLES_FILE = "samples.jsonl"
+MAX_ANSWERS_TO_GRADE = 4096
+"""In one request."""
+
+
+class GradePurpose(StrEnum):
+    TRAIN = "train"
+    """The answers of a step. Their grades become the reward."""
+    CHECK = "check"
+    """The answers to validation questions. Their grades become the test score."""
+
+
+class AnswerToScore(_Report):
+    question: str
+    """The last message of the user."""
+    answer: str
+    reference: str
+    """The answer of the dataset row."""
+
+
+class GradeRequest(_Report):
+    """Written by the worker as `rewards/ask-<number>.json`. The engine grades the answers with
+    the graders of `evaluation` and writes `rewards/reply-<number>.json`."""
+
+    schema_: Literal["nx.rewards/v1"] = Field(default="nx.rewards/v1", alias="schema")
+    number: Annotated[int, Field(ge=1)]
+    stage: int
+    step: int
+    purpose: GradePurpose
+    answers: Annotated[tuple[AnswerToScore, ...], Field(min_length=1, max_length=4096)]
+
+
+class Grade(_Report):
+    passed: bool | None
+    """None when the graders could not decide. It never counts as passed."""
+    reason: str = ""
+
+
+class GradeProblem(_Report):
+    code: str
+    message: str
+    next_step: str | None = None
+
+
+class GradeReply(_Report):
+    schema_: Literal["nx.rewards/v1"] = Field(default="nx.rewards/v1", alias="schema")
+    number: int
+    grades: tuple[Grade, ...] = ()
+    """One for each answer, in the same order."""
+    problem: GradeProblem | None = None
+    """Set when no answer could be graded, for example because a judge is not allowed for
+    training. The worker stops with it."""
+
+
+def grade_request_path(folder: RunFolder, number: int) -> Path:
+    return folder.rewards / f"ask-{number:06d}.json"
+
+
+def grade_reply_path(folder: RunFolder, number: int) -> Path:
+    return folder.rewards / f"reply-{number:06d}.json"
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """The reader never sees half a file: it is written beside, and then renamed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{path.name}.part")
+    part.write_text(text, encoding="utf-8")
+    os.replace(part, path)
+
+
+class RewardSample(_Report):
+    """One line of `samples.jsonl`."""
+
+    stage: int
+    step: int
+    question: str
+    answer: str
+    reference: str
+    passed: bool | None
+    reason: str = ""
+    tokens: int
+    cut: bool = False
+    repeats: bool = False

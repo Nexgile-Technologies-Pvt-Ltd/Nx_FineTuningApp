@@ -209,11 +209,11 @@ def _nvidia_gpus(output: str, fields: tuple[str, ...]) -> list[Gpu]:
             driver_version=values["driver_version"],
             compute_capability=values.get("compute_cap"),
         )
-        gpus.append(_judge_nvidia(gpu))
+        gpus.append(judge_nvidia(gpu))
     return gpus
 
 
-def _judge_nvidia(gpu: Gpu) -> Gpu:
+def judge_nvidia(gpu: Gpu) -> Gpu:
     capability = _numbers(gpu.compute_capability)
     if capability and capability < MINIMUM_CAPABILITY:
         return replace(

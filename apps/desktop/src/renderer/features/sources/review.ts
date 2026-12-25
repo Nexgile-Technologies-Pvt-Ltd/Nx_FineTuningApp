@@ -3,6 +3,7 @@ import { type Schemas, unwrap } from '@nexgile/api-client';
 import { formatNumber, plural } from '@nexgile/ui';
 import { engine } from '../../app/engine';
 import type { LanguageValues } from './Languages';
+import { READER_WORDS } from './readers';
 
 export type Document = Schemas['Document'];
 export type Passage = Schemas['DocumentPage']['passages'][number];
@@ -51,6 +52,8 @@ export const TIMES = [
 ];
 
 export interface HowValues extends LanguageValues {
+  /** Empty for the one that its source uses. */
+  reader: string;
   asPictures: boolean;
   seconds: string;
 }
@@ -60,7 +63,8 @@ export function howWords(how: How, names: ReadonlyMap<string, string>): string {
   const languages = how.languages.map((code) => names.get(code) ?? code).join(', ');
   const time = TIMES.find(({ value }) => value === String(how.seconds));
   return [
-    `Language: ${languages}`,
+    how.reader ? `Reader: ${READER_WORDS[how.reader]}` : null,
+    `${how.reader ? 'language' : 'Language'}: ${languages}`,
     how.force_ocr ? 'every page as a picture' : null,
     `time limit: ${time?.label ?? plural(Math.round(how.seconds / 60), 'minute', 'minutes')}`,
   ]

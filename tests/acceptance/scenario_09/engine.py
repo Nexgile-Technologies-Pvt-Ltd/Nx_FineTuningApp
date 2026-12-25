@@ -28,7 +28,6 @@ from typing import Any
 from unittest.mock import patch
 
 from nx_engine import fakes
-from nx_engine.contracts.evaluation import Assessment
 from nx_engine.contracts.llm import GenerateRequest
 from nx_engine.contracts.projects import Projects
 from nx_engine.core import registry
@@ -36,7 +35,6 @@ from nx_engine.core.types import utc_now
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.curation import FakeCuration, make_chunk
 from nx_engine.fakes.llm import FakeLlm
-from nx_engine.modules.evaluation.service import EvaluationService
 from nx_engine.modules.fit import service as fit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
@@ -120,11 +118,6 @@ class Compute(live.QuickCompute):  # type: ignore[misc, name-defined]
         return started
 
 
-def assess(self: EvaluationService, run_id: str) -> Assessment:
-    """The app still leaves this out, because a test of `fit` expects it (asked for on #6)."""
-    return self.gates.assess(run_id)
-
-
 def now() -> datetime:
     return utc_now() + ahead
 
@@ -148,7 +141,6 @@ def main() -> None:
         # A computer that runs tests may have no secret store.
         patch.dict(os.environ, NX_TEST_SECRET_STORE=f"file:{Path(folder) / 'secrets.json'}"),
         patch.object(fit, "create", lambda: fit.FitService(now=now)),
-        patch.object(EvaluationService, "assess", assess),
         patch.object(fakes.curation, "FakeCuration", Documents),
         patch.object(live, "QuickCompute", Compute),
         patch.object(live, "FakeLlm", Models),

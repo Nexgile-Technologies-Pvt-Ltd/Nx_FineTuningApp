@@ -12,11 +12,13 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.compute import Compute, PackKind
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.llm import GenerateRequest, Llm, ModelRoute, Place
 from nx_engine.core import registry
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_TEACHER_ID, FakeCatalogue
+from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.curation import FakeCuration, make_chunk
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.modules.datasets.service import DatasetsService
@@ -76,15 +78,30 @@ def test_the_user_reads_before_a_run_what_a_model_needs(
     def place(model_id: str) -> Any:
         return ask(client, "GET", f"/model-place?model_id={quote(model_id, safe='')}")
 
-    # Its files have to come here first.
-    missing = place(OPEN_TEACHER_ID)
-    assert missing["needs"] == "files"
-    assert "are not on this computer" in missing["detail"]
-    assert "download it" in missing["next_step"]
+    # Its files are missing, and so is the program that runs it. The user reads both at once.
+    registry.current().provide(Compute, compute := FakeCompute(packs={}))
+    both = place(OPEN_TEACHER_ID)
+    assert both["needs"] == "files"
+    assert "are not on this computer" in both["detail"]
+    assert "“model_server” is not installed" in both["detail"]
+    assert "download it" in both["next_step"]
+    assert "Add-on packs" in both["next_step"]
+    # Only the program is missing.
     (tmp_path / "model.safetensors").write_bytes(b"sample")
     assert isinstance(llm.catalogue, FakeCatalogue)
     llm.catalogue.put_local_files(OPEN_TEACHER_ID, tmp_path)
+    assert place(OPEN_TEACHER_ID) == {
+        "needs": "pack",
+        "detail": "The add-on pack “model_server” is not installed.",
+        "next_step": "Open Compute, choose Add-on packs and install it.",
+    }
+    compute.install_pack(PackKind.GPU_SERVER)
     assert place(OPEN_TEACHER_ID)["needs"] == "nothing"
+    # Only the files are missing.
+    registry.current().provide(Catalogue, FakeCatalogue())
+    only_files = place(OPEN_TEACHER_ID)
+    assert only_files["needs"] == "files"
+    assert "not installed" not in only_files["detail"]
     # A provider answers, and then a server of the user on this computer.
     assert place(LOCKED_TEACHER_ID)["needs"] == "connection"
     here = ModelRoute(place=Place.CONNECTION, detail="The connection answers.", stays_here=True)

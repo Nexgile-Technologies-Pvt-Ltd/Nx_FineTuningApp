@@ -23,7 +23,7 @@ import {
   useCursorRows,
   useRequest,
 } from '@nexgile/ui';
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
@@ -32,6 +32,7 @@ import { AllowAddresses } from './AllowAddresses';
 import { HeldNotice, HoldingCard } from './HoldingCard';
 import { LanguagesForm } from './Languages';
 import { ManyMissing } from './ManyMissing';
+import { ReadingCard } from './ReadingCard';
 import { asPage, changeSource, startSync } from './requests';
 import { ScheduleCard } from './Schedule';
 import { RemoteForm } from './RemoteForm';
@@ -65,8 +66,7 @@ export function SourceScreen({ params }: ScreenProps) {
       ),
     [sourceId],
   );
-  const reloadNow = state.status === 'loading' ? undefined : state.reload;
-  const reload = useCallback(() => reloadNow?.(), [reloadNow]);
+  const { reload } = state;
   return (
     <Load state={state} loadingLabel="Loading the source">
       {(source) => <SourceDetails source={source} reload={reload} />}
@@ -196,6 +196,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           ]}
         />
       </Card>
+      <ReadingCard source={source} onSaved={reload} />
       <SharingCard source={source} onSaved={reload} />
       {canSync && <ScheduleCard source={source} onSaved={reload} />}
       {canSync && <HoldingCard source={source} />}

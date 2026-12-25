@@ -11,6 +11,8 @@ import { finishFolder } from './after-pack.mjs';
 
 const signed = process.env.NX_SIGN === '1';
 const label = signed ? '' : '-unsigned-test';
+/** A second installer for Windows, which `package.py` makes from the same files. */
+const allUsers = process.env.NX_ALL_USERS === '1';
 
 /** @param {string} name */
 function required(name) {
@@ -48,6 +50,8 @@ function updateKeys() {
 export default {
   appId: 'com.nexgile.nxfinetuning',
   productName: 'Nx FineTuningApp',
+  // Links in messages open the app (`src/main/app-links.ts`). For Windows, `installer.nsh` does it.
+  protocols: { name: 'Nx FineTuningApp', schemes: ['nx-finetuningapp'] },
   copyright: `Copyright © ${new Date().getFullYear()} Nexgile Technologies`,
   artifactName: `Nx-FineTuningApp-\${version}${label}-\${os}-\${arch}.\${ext}`,
   directories: { buildResources: 'build' },
@@ -104,7 +108,11 @@ export default {
   },
   nsis: {
     oneClick: true,
-    perMachine: false,
+    // For a computer that an organisation manages. It needs the rights of an administrator.
+    perMachine: allUsers,
+    ...(allUsers
+      ? { artifactName: `Nx-FineTuningApp-\${version}${label}-\${os}-\${arch}-all-users.\${ext}` }
+      : {}),
     include: 'build/windows/installer.nsh',
     deleteAppDataOnUninstall: false,
     uninstallDisplayName: '${productName}',
@@ -115,6 +123,7 @@ export default {
     target: [
       { target: 'dmg', arch: 'arm64' },
       { target: 'zip', arch: 'arm64' }, // What an update downloads.
+      { target: 'pkg', arch: 'arm64' }, // For a Mac that an organisation manages.
     ],
     icon: 'build/icons/icon.png',
     category: 'public.app-category.developer-tools',
@@ -131,6 +140,15 @@ export default {
     extendInfo: { LSApplicationCategoryType: 'public.app-category.developer-tools' },
   },
   dmg: { sign: signed },
+  // Its certificate is another one, "Developer ID Installer". See `organisation/README.md`.
+  pkg: {
+    installLocation: '/Applications',
+    // Otherwise macOS would put the new version where a user has moved another copy.
+    isRelocatable: false,
+    allowAnywhere: false,
+    allowCurrentUserHome: false,
+    scripts: 'macos/pkg-scripts',
+  },
 
   linux: {
     target: ['AppImage', 'deb', 'rpm'].map((target) => ({ target, arch: 'x64' })),

@@ -53,6 +53,7 @@ class Server:
         clock = lambda: datetime.now(UTC) + self.late  # noqa: E731
         identity.now = identity.sessions._now = identity.sign_ins._now = clock
         identity.directory._now = identity.emergency._now = self.security.alerts._now = clock
+        identity.service_accounts._now = clock
 
     def call(self, method: str, path: str, token: str | None = None, **more: Any) -> Any:
         headers = {"authorization": f"Bearer {token}"} if token else {}

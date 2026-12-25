@@ -11,6 +11,7 @@ from nx_engine.contracts.security import EgressPurpose, EgressRule
 from nx_engine.core.ids import new_id
 from nx_engine.modules.security.egress.addresses import covers
 from nx_engine.modules.security.models import EgressRuleRow, Sessions, SettingRow
+from nx_engine.modules.security.residency.regions import region_in
 
 OFFLINE_MODE = "egress.offline"
 PROXY = "egress.proxy"
@@ -68,6 +69,12 @@ class Rules:
             session.flush()
             return _rule(row)
 
+    def place(self, rule_id: str, region: str | None) -> None:
+        with self._sessions.session() as session:
+            row = session.get(EgressRuleRow, rule_id)
+            if row is not None:
+                row.region = region
+
     def remove(self, rule_id: str) -> None:
         with self._sessions.session() as session:
             row = session.get(EgressRuleRow, rule_id)
@@ -101,4 +108,5 @@ def _rule(row: EgressRuleRow) -> EgressRule:
         note=row.note,
         added_at=row.added_at,
         managed=row.managed,
+        region=region_in(row.host) or row.region,
     )

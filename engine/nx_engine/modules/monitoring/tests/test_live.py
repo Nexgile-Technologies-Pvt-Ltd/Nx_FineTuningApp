@@ -584,7 +584,7 @@ def test_it_is_not_turned_on_when_it_could_not_work(world: World) -> None:
     with pytest.raises(LiveSampleNotValidError, match="nobody checked the judge"):
         world.score_live_answers()
     world.judge.problem = None
-    world.stored.problem = "Sample: no request is stored."
+    world.stored.why_none = "Sample: no request is stored."
     with pytest.raises(LiveSampleNotValidError, match="no request is stored"):
         world.score_live_answers()
 

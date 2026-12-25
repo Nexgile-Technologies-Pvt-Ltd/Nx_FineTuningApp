@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from nx_engine.contracts.catalogue import ModelEntry, ModelKind
 from nx_engine.contracts.compute import Compute, ComputeError, Estimate, Method, Workload
@@ -73,6 +74,8 @@ def teacher_estimate(
     pricing: Pricing,
     now: datetime,
 ) -> TeacherEstimate:
+    if choice.is_on_policy:
+        return _it_only_scores(sizes)
     answers = sizes.count * choice.answers_per_prompt
     shown = sizes.tokens + (sizes.passage_tokens if choice.show_passages else 0)
     tokens_in = shown * choice.answers_per_prompt
@@ -93,6 +96,22 @@ def teacher_estimate(
         high=price.high,
         basis=price.basis,
         hourly=price.hourly,
+    )
+
+
+def _it_only_scores(sizes: Sizes) -> TeacherEstimate:
+    """In on-policy distillation the teacher works in the same program as the training."""
+    free = Money.zero("USD")
+    return TeacherEstimate(
+        prompts=sizes.count,
+        answers=0,
+        input_tokens=0,
+        low_output_tokens=0,
+        high_output_tokens=0,
+        low=free,
+        high=free,
+        basis="The teacher scores the answers during the training, so its time is part of the "
+        "training.",
     )
 
 
@@ -165,8 +184,11 @@ def training_estimate(
     experts: ExpertSummary | None,
     compute: Compute,
     target_id: str,
+    *,
+    teacher: ModelEntry,
 ) -> Estimate | None:
-    """Memory, time and cost of the training on the answers. None when `compute` cannot say."""
+    """Memory, time and cost of the training on the answers. None when `compute` cannot say. A
+    teacher that scores the answers is on the same GPU."""
     choice = spec.distillation
     answer = choice.longest_answer + (REASONING_ROOM if choice.keep_reasoning else 0)
     rows = sizes.count * choice.answers_per_prompt
@@ -176,7 +198,12 @@ def training_estimate(
         rows += experts.count * choice.experts.weight
         tokens += experts.tokens * choice.experts.weight
         longest = max(longest, experts.longest_tokens)
-    return _training(spec, student, rows, tokens, longest, compute, target_id)
+    together = {}
+    if choice.on_policy is not None:
+        if (size := teacher.shape()) is None:
+            return None
+        together = {"teacher": size, "teacher_bits": choice.on_policy.teacher_bits}
+    return _training(spec, student, rows, tokens, longest, compute, target_id, **together)
 
 
 def ordinary_estimate(
@@ -202,6 +229,7 @@ def _training(
     longest: int,
     compute: Compute,
     target_id: str,
+    **together: Any,
 ) -> Estimate | None:
     shape = student.shape()
     if shape is None:
@@ -225,6 +253,7 @@ def _training(
                 longest_tokens=longest,
                 gradient_checkpointing=settings.gradient_checkpointing,
                 checkpoints_kept=spec.run.checkpoints.keep,
+                **together,
             ),
             target_id,
         )

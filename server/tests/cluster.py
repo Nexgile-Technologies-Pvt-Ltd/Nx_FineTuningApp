@@ -7,8 +7,6 @@ import datetime
 import json
 import os
 import subprocess
-import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +22,6 @@ ROLE = HERE.parent / "installer-role.yaml"
 
 IMAGE = "nx-server"
 """The image of the tests, with the tags `dev`, `next` and `broken`. `build.py` makes them."""
-
-
-NAMESPACE = "nx-test-server"
-"""Where the tests install the chart."""
 
 
 class Failed(AssertionError):
@@ -170,7 +164,7 @@ class Installation:
         """Write the secret that the installation uses."""
         values = {
             "token": self.token,
-            "gateway-key": f"made-up-gateway-key-of-{self.namespace}-{self.name}",
+            "encryption-key": "bWFkZSB1cCBmb3IgdGhlIHRlc3RzIG9ubHksIDMyLi4=",
             "database-password": f"made-up-{self.database}",
             "storage-access-key": "made-up-key",
             "storage-secret-key": "made-up-secret",
@@ -246,21 +240,6 @@ class Installation:
     def log(self, what: str, *more: str) -> str:
         """The log of a deployment or a job."""
         return self.account.kubectl("-n", self.namespace, "logs", what, *more)
-
-
-def eventually[T](look: Callable[[], T], good: Callable[[T], bool], *, seconds: float = 90) -> None:
-    """Wait until something is true."""
-    end = time.monotonic() + seconds
-    while True:
-        try:
-            last: object = look()
-            if good(last):  # type: ignore[arg-type]
-                return
-        except Failed as error:
-            last = error
-        if time.monotonic() > end:
-            raise AssertionError(f"still {last}")
-        time.sleep(1)
 
 
 def secret(name: str, values: dict[str, str]) -> dict[str, Any]:

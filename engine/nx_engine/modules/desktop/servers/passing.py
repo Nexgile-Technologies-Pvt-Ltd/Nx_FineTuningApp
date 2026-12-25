@@ -14,12 +14,13 @@ from nx_engine.contracts.desktop import (
     COPY_OF,
     ServerAnswer,
     ServerAwayError,
+    ServerCertificateError,
     ServerRequest,
     ServerSignedOutError,
     ServerSignIn,
     TeamServer,
 )
-from nx_engine.contracts.security import Egress, Security
+from nx_engine.contracts.security import Egress, EgressPurpose, Security
 from nx_engine.core import registry
 from nx_engine.modules.desktop.servers import calls
 from nx_engine.modules.desktop.servers.address import host_of
@@ -117,20 +118,28 @@ class Passing:
     async def _ask(
         self, egress: Egress, server: TeamServer, token: str, request: ServerRequest
     ) -> httpx.Response:
-        client = self._client_of(egress)
         headers = {name: request.headers[name] for name in TO_SERVER if name in request.headers}
         headers["authorization"] = f"Bearer {token}"
         query = f"?{request.query}" if request.query else ""
-        with calls.explained(server.address, request.method):
-            answer = await client.send(
-                client.build_request(
-                    request.method,
-                    f"{server.address}{request.path}{query}",
-                    headers=headers,
-                    content=request.body,
-                ),
-                stream=True,
-            )
+
+        async def send() -> httpx.Response:
+            client = self._client_of(egress)
+            url = f"{server.address}{request.path}{query}"
+            with calls.explained(server.address, request.method):
+                return await client.send(
+                    client.build_request(
+                        request.method, url, headers=headers, content=request.body
+                    ),
+                    stream=True,
+                )
+
+        try:
+            answer = await send()
+        except ServerCertificateError:
+            # A client keeps the authorities that it began with, and IT may have added one since. The check
+            # comes before anything is sent, so the request can go out again.
+            self._forget_client()
+            answer = await send()
         if answer.status_code in calls.AWAY:
             content = await _whole(answer)
             kept = httpx.Response(answer.status_code, headers=_headers(answer), content=content)
@@ -142,12 +151,16 @@ class Passing:
 
     def _client_of(self, egress: Egress) -> httpx.AsyncClient:
         """One for all requests, so that they share their connections. Another workspace has another check."""
-        if self._client is None or self._client[0] is not egress:
-            old = self._client
-            self._client = egress, egress.async_client(calls.PURPOSE, timeout=TIMEOUT)
-            if old is not None:
-                asyncio.get_running_loop().create_task(old[1].aclose())
+        if self._client is not None and self._client[0] is not egress:
+            self._forget_client()
+        if self._client is None:
+            self._client = egress, egress.async_client(EgressPurpose.TEAM_SERVER, timeout=TIMEOUT)
         return self._client[1]
+
+    def _forget_client(self) -> None:
+        old, self._client = self._client, None
+        if old is not None:
+            asyncio.get_running_loop().create_task(old[1].aclose())
 
     async def _copy(
         self, server: TeamServer, request: ServerRequest, page: str

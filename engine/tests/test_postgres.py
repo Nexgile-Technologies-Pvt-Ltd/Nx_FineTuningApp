@@ -15,6 +15,7 @@ from alembic.migration import MigrationContext
 from nx_engine.core import db
 from nx_engine.core.db import TYPES, Database, UtcDateTime, metadata_for
 from nx_engine.core.modules import CORE, ModuleInfo, all_modules
+from sqlalchemy.dialects import postgresql
 
 MODULES = [module for module in (CORE, *all_modules()) if any(module.migrations.glob("*.py"))]
 
@@ -105,18 +106,46 @@ def test_a_row_that_is_there_already_can_be_skipped_or_changed(database: Databas
         db.use(None)
 
 
-ONLY_SQLITE = {"curation", "evaluation", "router"}
-"""Their owners know (#10, #16, #19). Take a module out when it is done."""
+def test_many_rows_go_to_postgres_in_a_few_statements(empty_postgres: str) -> None:
+    """The driver sends them one after the other, which made an import four times slower (E02.6)."""
+    metadata = metadata_for("test")
+    table = sa.Table(
+        "test_many",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("n", sa.Text),
+    )
+    database = Database(sa.make_url(empty_postgres))
+    metadata.create_all(database.engine)
+    statements = []
+    sa.event.listen(
+        database.engine, "before_cursor_execute", lambda *given: statements.append(given[2])
+    )
+    rows = [{"id": n, "n": str(n)} for n in range(5_000)]
+    with database.session() as session:
+        session.execute(sa.insert(table), rows)
+        session.execute(
+            postgresql.insert(table).on_conflict_do_nothing(), [*rows, {"id": 5_000, "n": "new"}]
+        )
+        assert len(statements) < 15
+        assert session.scalar(sa.select(sa.func.count()).select_from(table)) == 5_001
+    database.close()
+
+
+ONLY_SQLITE = {"curation", "evaluation"}
+"""Their owners know (#10, #16). Take a module out when it is done."""
 
 
 def test_no_module_works_only_with_sqlite() -> None:
+    """A file that asks which database it has, as `curation/rows.py` does, is fine."""
     only_sqlite = r"sqlalchemy\.dialects|strftime\('|func\.(julianday|json_each)"
     found = {
         module.name
         for module in all_modules()
         for file in module.migrations.parent.rglob("*.py")
         if not {"tests", "migrations"} & set(file.parts)
-        and re.search(only_sqlite, file.read_text(encoding="utf-8"))
+        and re.search(only_sqlite, text := file.read_text(encoding="utf-8"))
+        and "postgresql" not in text
     }
     assert found <= ONLY_SQLITE, "use `nx_engine.core.sql`, it works with both"
 

@@ -68,8 +68,26 @@ def test_a_file_survives_the_round_trip_byte_for_byte() -> None:
 def test_the_file_holds_every_setting_and_not_only_the_chosen_ones() -> None:
     # Otherwise a later change of a default would change an old run.
     written = yaml.safe_load(dump_run_file(parse_run_spec(choices())))
-    assert set(written) == {"schema", *(set(RunSpec.model_fields) - {"schema_"})}
+    # `script` is written only for a custom script (TRN-16), so older files keep their digest.
+    assert set(written) == {"schema", *(set(RunSpec.model_fields) - {"schema_", "script"})}
     assert set(written["stages"][0]["settings"]) == set(contract.Settings.model_fields)
+
+
+def test_a_custom_script_is_kept_in_the_file_and_changes_the_digest() -> None:
+    plain = parse_run_spec(choices())
+    data = choices()
+    data["script"] = {"name": "Sample trainer", "digest": "sha256:" + "a" * 64, "gpus": 2}
+    custom = parse_run_spec(data)
+    assert custom.script is not None and custom.script.gpus == 2
+    assert load_run_file(dump_run_file(custom)).script == custom.script
+    assert custom.digest != plain.digest
+    assert "script" not in yaml.safe_load(dump_run_file(plain))
+
+
+def test_a_script_may_not_ask_for_more_than_eight_gpus() -> None:
+    data = choices()
+    data["script"] = {"name": "Big", "digest": "sha256:" + "a" * 64, "gpus": 9}
+    assert set(problems(data)) == {"script.gpus"}
 
 
 def test_layout_and_comments_do_not_change_the_digest() -> None:
@@ -140,9 +158,15 @@ def test_beta_belongs_to_preference_tuning_only() -> None:
     assert "is needed" in problems(data)["stages[0]"]
 
 
+GRADER = {"test_set_id": "sample-graders", "test_set_version": 2, "test_id": "sample-test"}
+
+
 def with_stage(method: str, settings: dict[str, object], **others: object) -> dict[str, object]:
     data = choices() | others
-    data["stages"] = [{**data["stages"][0], "method": method, "settings": settings}]  # type: ignore[index]
+    stage = {**data["stages"][0], "method": method, "settings": settings}  # type: ignore[index]
+    if method == "grpo":
+        stage |= {"grader": GRADER, "reinforcement": {}}
+    data["stages"] = [stage]
     return data
 
 
@@ -291,3 +315,78 @@ def test_bytes_that_are_not_text_and_huge_files_are_refused(tmp_path: Path) -> N
 def test_the_published_schema_is_up_to_date() -> None:
     """After a change: python -m nx_engine.modules.training.schema"""
     assert json.loads(SCHEMA_FILE.read_text(encoding="utf-8")) == run_file_schema()
+
+
+# A run file of a distillation (#14, dev12)
+
+TEACHER = {"teacher": {"model_id": "sample/teacher"}, "prompts": {"count": 3}}
+
+
+def test_a_file_that_waits_for_a_teacher_says_where_to_open_it() -> None:
+    data = choices() | {"distillation": TEACHER}
+    data["stages"] = [{"method": "sft", "settings": {"epochs": 3}}]
+    with pytest.raises(RunFileError) as caught:
+        parse_run_spec(data)
+    assert caught.value.code == "training.run_file_waits_for_a_teacher"
+    assert "Distillation" in (caught.value.next_step or "")
+    assert "stages[0].dataset" in [problem.field for problem in caught.value.problems]
+    # Without a teacher the same file is only missing its dataset.
+    del data["distillation"]
+    assert problems(data) == {"stages[0].dataset": "is missing"}
+
+
+# The cluster of the team server (#141, dev223)
+
+
+def test_a_run_in_the_cluster_names_it_with_its_id() -> None:
+    data = choices() | {"target": {"kind": "cluster", "id": "cluster"}}
+    spec = parse_run_spec(data)
+    assert spec.target.kind is contract.TargetKind.CLUSTER
+    assert "kind: cluster" in dump_run_file(spec)
+    assert set(problems(choices() | {"target": {"kind": "cluster"}})) == {"target"}
+
+
+def test_a_run_in_the_cluster_is_paid_like_one_on_a_gpu_server() -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from ..money import ledger_item
+
+    row = cast(Any, SimpleNamespace(target_id="cluster"))
+    for kind in ("cluster", "ssh"):
+        spec = parse_run_spec(choices() | {"target": {"kind": kind, "id": "cluster"}})
+        assert ledger_item(row, spec, None)[1] == "own_gpu:cluster"
+    from nx_engine.contracts.cost import THIS_COMPUTER
+
+    on_a_laptop = cast(Any, SimpleNamespace(target_id="the-saved-server"))
+    assert ledger_item(on_a_laptop, parse_run_spec(choices()), None)[1] == THIS_COMPUTER
+
+
+# Reinforcement tuning (#130)
+
+
+def test_reinforcement_names_its_graders_and_keeps_them_in_the_digest() -> None:
+    spec = parse_run_spec(with_stage("grpo", {}))
+    stage = spec.stages[0]
+    assert stage.grader is not None and stage.grader.test_id == "sample-test"
+    assert stage.reinforcement is not None and stage.reinforcement.answers_per_question == 8
+    text = dump_run_file(spec)
+    assert "test_set_version: 2" in text and "max_answer_tokens: 512" in text
+    assert "grader" not in dump_run_file(parse_run_spec(choices())), "old files keep their digest"
+
+
+def test_only_reinforcement_may_have_graders() -> None:
+    no_grader = with_stage("grpo", {})
+    del no_grader["stages"][0]["grader"]  # type: ignore[index]
+    del no_grader["stages"][0]["reinforcement"]  # type: ignore[index]
+    # It can be written before the graders are tested. The engine refuses to start it.
+    (stage,) = parse_run_spec(no_grader).stages
+    assert stage.grader is None and stage.reinforcement_settings is not None
+    sft = with_stage("sft", {})
+    sft["stages"][0]["grader"] = GRADER  # type: ignore[index]
+    assert "only for the method 'grpo'" in problems(sft)["stages[0]"]
+
+
+def test_the_answers_to_one_question_fit_into_one_step() -> None:
+    data = with_stage("grpo", {"batch_size": 2, "gradient_accumulation": 3})
+    assert "multiple of reinforcement.answers_per_question (8)" in problems(data)["stages[0]"]

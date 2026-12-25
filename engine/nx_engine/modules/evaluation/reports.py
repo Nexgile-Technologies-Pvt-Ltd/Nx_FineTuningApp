@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -27,6 +28,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session, aliased
 
 from nx_engine.contracts.evaluation import (
+    CaseResult,
     EvaluationError,
     RunNotFoundError,
     RunState,
@@ -41,6 +43,7 @@ from nx_engine.modules.evaluation.cases import (
     Importance,
     Passage,
 )
+from nx_engine.modules.evaluation.deleting import kept
 from nx_engine.modules.evaluation.graders import CombinedGrade, GradeStatus
 from nx_engine.modules.evaluation.graders.base import shorten
 from nx_engine.modules.evaluation.models import CaseRow, RunCaseRow, RunRow
@@ -53,6 +56,9 @@ from nx_engine.modules.evaluation.testsets import (
     TestSets,
     bad_cursor,
 )
+
+BATCH = 200
+"""So many cases are read at once for an export."""
 
 
 class CaseView(StrEnum):
@@ -110,6 +116,8 @@ class RunCasePage:
     """How many cases fit the filter."""
     hidden_blind_cases: int
     """Blind cases of the run. They are in the totals of the run and in no list."""
+    deleted_cases: int
+    """Cases whose text was deleted for good after the run. They are in the totals as well."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -198,12 +206,14 @@ class Reports:
                 .order_by(rank, subject.position)
                 .limit(page.limit + 1)
             ).all()
-            hidden = db.scalar(
+            left_out = (
                 select(func.count())
                 .select_from(subject)
                 .join(CaseRow, CaseRow.id == subject.case_id)
                 .where(subject.run_id == run_id, subject.side == SideName.SUBJECT.value, ~seen)
             )
+            hidden = db.scalar(left_out.where(kept()))
+            deleted = db.scalar(left_out.where(~kept()))
         more = len(found) > page.limit
         found = found[: page.limit]
         return RunCasePage(
@@ -233,6 +243,7 @@ class Reports:
             next_cursor=_place(found[-1][5], found[-1][0].position) if more else None,
             total=total,
             hidden_blind_cases=hidden or 0,
+            deleted_cases=deleted or 0,
         )
 
     def _question(self, case_id: str) -> str:
@@ -240,18 +251,71 @@ class Reports:
         return shorten(self._test_sets.case(case_id).text.question, 200)
 
     def case(self, run_id: str, case_id: str) -> RunCaseDetail:
-        """Raises CaseHiddenError for a blind case."""
+        """Raises CaseHiddenError for a blind case, and CaseDeletedError."""
         with self._read() as db:
             row = _finished(db, run_id)
-            sides = db.scalars(
-                select(RunCaseRow).where(RunCaseRow.run_id == run_id, RunCaseRow.case_id == case_id)
+        [found] = self._details(row, [case_id])
+        return found
+
+    def every_case(self, run_id: str) -> Iterator[RunCaseDetail]:
+        """The cases that may be shown, in the order of the test set."""
+        after = -1
+        while True:
+            with self._read() as db:
+                row = _finished(db, run_id)
+                rows = db.execute(
+                    select(RunCaseRow.case_id, RunCaseRow.position)
+                    .join(CaseRow, CaseRow.id == RunCaseRow.case_id)
+                    .where(
+                        RunCaseRow.run_id == run_id,
+                        RunCaseRow.side == SideName.SUBJECT.value,
+                        RunCaseRow.position > after,
+                        self._test_sets.visible(db, row.test_set_id),
+                    )
+                    .order_by(RunCaseRow.position)
+                    .limit(BATCH)
+                ).all()
+            if not rows:
+                return
+            yield from self._details(row, [case_id for case_id, _ in rows])
+            after = rows[-1][1]
+
+    def case_results(self, run_id: str) -> list[CaseResult]:
+        """The same cases as `every_case`, without a text."""
+        with self._read() as db:
+            row = _finished(db, run_id)
+            found = db.execute(
+                select(CaseRow.key, RunCaseRow.slice, RunCaseRow.status)
+                .join(CaseRow, CaseRow.id == RunCaseRow.case_id)
+                .where(
+                    RunCaseRow.run_id == run_id,
+                    RunCaseRow.side == SideName.SUBJECT.value,
+                    self._test_sets.visible(db, row.test_set_id),
+                )
+                .order_by(RunCaseRow.position)
             ).all()
-        if not sides:
-            raise RunCaseNotFoundError(f"This run has no case with the ID {case_id}.")
-        case = self._test_sets.case(case_id)
+        graded = {GradeStatus.PASSED.value: True, GradeStatus.FAILED.value: False}
+        return [
+            CaseResult(key=key, slice=part, passed=graded.get(status))
+            for key, part, status in found
+        ]
+
+    def _details(self, row: RunRow, case_ids: Sequence[str]) -> list[RunCaseDetail]:
+        with self._read() as db:
+            found = db.scalars(
+                select(RunCaseRow).where(
+                    RunCaseRow.run_id == row.id, RunCaseRow.case_id.in_(case_ids)
+                )
+            ).all()
+        by_case: defaultdict[str, list[RunCaseRow]] = defaultdict(list)
+        for one in found:
+            by_case[one.case_id].append(one)
+        if missing := [case_id for case_id in case_ids if case_id not in by_case]:
+            raise RunCaseNotFoundError(f"This run has no case with the ID {missing[0]}.")
+        cases = [self._test_sets.case(case_id) for case_id in case_ids]
         info = self._test_sets.info(row.test_set_id, row.test_set_version)
-        answers = self._answers.by_id([a for side in sides for a in side.answers])
-        grades = self._answers.grades(list(answers), run_id=run_id, until=row.finished_at)
+        answers = self._answers.by_id([a for side in found for a in side.answers])
+        grades = self._answers.grades(list(answers), run_id=row.id, until=row.finished_at)
         by_config = {
             (answer_id, config.id): grades[answer_id, key]
             for config in info.graders
@@ -260,32 +324,39 @@ class Reports:
         }
         labels = {side.name: side.label for side in PLAN.validate_python(row.plan).sides}
         order = list(SideName)
-        return RunCaseDetail(
-            case=case,
-            test_set_kind=info.test_set.kind,
-            sides=[
-                SideAnswers(
-                    side=SideName(side.side),
-                    label=labels[SideName(side.side)],
-                    status=GradeStatus(side.status),
-                    answers=[
-                        GivenAnswer(
-                            text=answer.text,
-                            status=answer.status,
-                            problem=answer.problem,
-                            passages=answer.passages,
-                            model_version=answer.model_version,
-                            asked_at=answer.asked_at,
-                            result=grade_answer(answer, info.graders, by_config, info.grader_rule),
-                        )
-                        for answer in (answers[answer_id] for answer_id in side.answers)
-                    ],
-                )
-                for side in sorted(sides, key=lambda s: order.index(SideName(s.side)))
-            ],
-            grader_names=names_of(info.graders),
-            notes=self._notes.of_case(case),
-        )
+        return [
+            RunCaseDetail(
+                case=case,
+                test_set_kind=info.test_set.kind,
+                sides=[
+                    SideAnswers(
+                        side=SideName(side.side),
+                        label=labels[SideName(side.side)],
+                        status=GradeStatus(side.status),
+                        answers=[
+                            GivenAnswer(
+                                text=answer.text,
+                                status=answer.status,
+                                problem=answer.problem,
+                                passages=answer.passages,
+                                model_version=answer.model_version,
+                                asked_at=answer.asked_at,
+                                result=grade_answer(
+                                    answer, info.graders, by_config, info.grader_rule
+                                ),
+                            )
+                            for answer in (answers[answer_id] for answer_id in side.answers)
+                        ],
+                    )
+                    for side in sorted(
+                        by_case[case.id], key=lambda s: order.index(SideName(s.side))
+                    )
+                ],
+                grader_names=names_of(info.graders),
+                notes=self._notes.of_case(case),
+            )
+            for case in cases
+        ]
 
 
 def names_of(graders: Sequence[GraderConfig]) -> dict[str, str]:

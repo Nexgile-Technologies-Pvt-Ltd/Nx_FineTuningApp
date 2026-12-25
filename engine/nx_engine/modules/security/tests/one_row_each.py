@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -20,8 +20,12 @@ SEPARATED = sorted(name for name, rule in RULES.items() if rule.shared is None)
 THEIRS = {*SEPARATED, "datasets_passage"}
 """Whose content no route shows. Passages have no rule, but are found only through a row."""
 MARK = "belongs-to-payments"
-REAL = {("registry_keys", "state"): "trusted"}
-"""Where a made-up text would stop a route before it shows anything."""
+REAL = {
+    ("registry_keys", "state"): "trusted",
+    ("traces_trace", "keep_until"): datetime(2100, 1, 1, tzinfo=UTC),
+}
+"""Where a made-up text would stop a route before it shows anything, or where a module tidies up a row whose
+time is over while a test still looks at it."""
 
 
 class Filler:
@@ -76,6 +80,8 @@ class Filler:
             return b"payments"
         if isinstance(kind, sa.JSON):
             return {"note": mark}
+        if isinstance(kind, sa.Date):
+            return date(2026, 12, 1)
         return datetime(2026, 12, 1, tzinfo=UTC)
 
     def write(self, connection: sa.Connection) -> None:

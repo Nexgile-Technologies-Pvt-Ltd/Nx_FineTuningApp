@@ -352,11 +352,12 @@ it('keeps the filters of the cases in the address', async () => {
     [`GET ${BASE}/runs/${RUN}`]: () => [200, report(finished)],
     [`GET ${BASE}/runs/${RUN}/cases`]: () => [
       200,
-      { items: [entry], next_cursor: null, total: 1, hidden_blind_cases: 10 },
+      { items: [entry], next_cursor: null, total: 1, hidden_blind_cases: 10, deleted_cases: 1 },
     ],
   });
   show(RunScreen, `/evaluation/runs/${RUN}?tab=cases&view=not_passed`, { id: RUN });
   expect(await screen.findByText(/10 blind cases are in the totals above/)).toBeTruthy();
+  expect(screen.getByText(/The text of 1 case was deleted for good.*still count/)).toBeTruthy();
   expect(paths(request).at(-1)).toContain('view=not_passed');
   // There is no live version, so nothing can be broken since then.
   expect(screen.queryByRole('option', { name: 'Broken since the live version' })).toBeNull();

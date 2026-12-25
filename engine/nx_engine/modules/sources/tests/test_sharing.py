@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from nx_engine.contracts.security import DirectoryGroup
 from nx_engine.contracts.sources import (
     AccessState,
     DocumentFilter,
@@ -17,7 +18,6 @@ from nx_engine.contracts.sources import (
     GrantOrigin,
 )
 from nx_engine.modules.sources.access import covers
-from nx_engine.modules.sources.directory import DirectoryGroup
 from nx_engine.modules.sources.forget import delete_project_data
 from nx_engine.modules.sources.models import AccessRow, IdentityRow
 from nx_engine.modules.sources.sharing import (
@@ -66,7 +66,7 @@ class MadeUpDirectory:
         return {login: name for login, name in there.items() if login in logins}
 
     def groups(self) -> Sequence[DirectoryGroup]:
-        return [DirectoryGroup("owners-of-claims", "claims owners")]
+        return [DirectoryGroup(login="owners-of-claims", name="claims owners")]
 
 
 # How two lists compare

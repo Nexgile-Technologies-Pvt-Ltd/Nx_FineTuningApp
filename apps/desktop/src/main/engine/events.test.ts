@@ -1,4 +1,7 @@
 // @vitest-environment node
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -6,6 +9,7 @@ import type { EngineEvent, EventFilter, EventStreamState } from '../../preload/c
 import { EngineClient } from './client';
 import { createEventParser, EventStream, matchesTopic, type ServerSentEvent } from './events';
 import { fakeEngine } from './fake-link';
+import type { EngineLink } from './link';
 
 describe('the format', () => {
   const parse = (text: string, size: number): ServerSentEvent[] => {
@@ -109,4 +113,28 @@ describe('a stream', () => {
     await until(() => states.join().includes('open,reconnecting,open'));
     stream.close();
   });
+});
+
+it('asks another place when the user works on a team server', async () => {
+  const asked: http.IncomingMessage[] = [];
+  const server = http.createServer((request, response) => {
+    asked.push(request);
+    response.writeHead(200, { 'content-type': 'text/event-stream' }).write(': hello\n\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const link = { address: () => ({ port, token: 'made-up' }), onState: () => () => {} };
+  const place = { path: '/there/events', headers: { 'x-nx-background': '1' } };
+  let stream: EventStream | undefined;
+  await new Promise<void>((resolve) => {
+    const to = { onEvents: () => {}, onState: () => resolve() };
+    stream = new EventStream(link as unknown as EngineLink, { topics: ['jobs'] }, to, place);
+  });
+  expect(asked[0]?.url).toBe('/there/events?topics=jobs');
+  expect(asked[0]?.headers).toMatchObject({
+    'x-nx-background': '1',
+    authorization: 'Bearer made-up',
+  });
+  stream?.close();
+  server.close();
 });

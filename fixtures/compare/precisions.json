@@ -1,0 +1,267 @@
+{
+ "about": "Made up. Not a result. The engine worked it out from invented models.",
+ "value": {
+  "line_id": "01900000-0000-7000-8000-000000000011",
+  "originals": [
+   {
+    "version_id": "01900000-0000-7000-8000-000000001703",
+    "name": "v3",
+    "builds": 2
+   }
+  ],
+  "version_id": "01900000-0000-7000-8000-000000001703",
+  "test": {
+   "id": "01900000-0000-7000-8000-000000001601",
+   "name": "Sample: Claims triage cases",
+   "version": 2,
+   "included_blind": true
+  },
+  "builds": [
+   {
+    "version_id": "01900000-0000-7000-8000-000000001703",
+    "name": "v3",
+    "bits": 16,
+    "method": null,
+    "is_original": true,
+    "state": "tested",
+    "reason": null,
+    "run_id": "01900000-0000-7000-9000-000000000001",
+    "tested_at": "2026-12-20T09:01:30Z",
+    "score": {
+     "cases": 272,
+     "passed": 247,
+     "rate": 0.9080882352941176,
+     "low": 0.8673121280253542,
+     "high": 0.9396342541843546
+    },
+    "difference": null,
+    "change": null,
+    "slices": [
+     {
+      "name": "Motor claims",
+      "score": {
+       "cases": 120,
+       "passed": 111,
+       "rate": 0.925,
+       "low": 0.8623989421096324,
+       "high": 0.9651326093880379
+      },
+      "enough_cases": true,
+      "change": null,
+      "difference": null
+     },
+     {
+      "name": "Dental claims",
+      "score": {
+       "cases": 60,
+       "passed": 54,
+       "rate": 0.9,
+       "low": 0.7949422632919354,
+       "high": 0.9624087308914341
+      },
+      "enough_cases": true,
+      "change": null,
+      "difference": null
+     },
+     {
+      "name": "Travel claims",
+      "score": {
+       "cases": 80,
+       "passed": 71,
+       "rate": 0.8875,
+       "low": 0.7971534080830093,
+       "high": 0.9472484868543125
+      },
+      "enough_cases": true,
+      "change": null,
+      "difference": null
+     },
+     {
+      "name": "Glass claims",
+      "score": {
+       "cases": 12,
+       "passed": 11,
+       "rate": 0.9166666666666666,
+       "low": 0.6152038348490552,
+       "high": 0.9978924067681398
+      },
+      "enough_cases": false,
+      "change": null,
+      "difference": null
+     }
+    ],
+    "memory_bytes": "16400000000",
+    "memory_is_measured": true,
+    "speed": {
+     "tokens_per_second": 42.0,
+     "device": "Sample GPU, 24 GB",
+     "measured_at": "2026-12-20T09:00:00Z"
+    }
+   },
+   {
+    "version_id": "01900000-0000-7000-8000-000000001611",
+    "name": "v4",
+    "bits": 8,
+    "method": "LLM.int8",
+    "is_original": false,
+    "state": "tested",
+    "reason": null,
+    "run_id": "01900000-0000-7000-9000-000000000002",
+    "tested_at": "2026-12-20T09:02:30Z",
+    "score": {
+     "cases": 272,
+     "passed": 245,
+     "rate": 0.9007352941176471,
+     "low": 0.8588658980685406,
+     "high": 0.9335596900228512
+    },
+    "difference": "no_clear_difference",
+    "change": -0.007352941176470588,
+    "slices": [
+     {
+      "name": "Motor claims",
+      "score": {
+       "cases": 120,
+       "passed": 110,
+       "rate": 0.9166666666666666,
+       "low": 0.8520845706626643,
+       "high": 0.9593138711319836
+      },
+      "enough_cases": true,
+      "change": -0.008333333333333333,
+      "difference": "no_clear_difference"
+     },
+     {
+      "name": "Dental claims",
+      "score": {
+       "cases": 60,
+       "passed": 53,
+       "rate": 0.8833333333333333,
+       "low": 0.7742838468543514,
+       "high": 0.9517851581286582
+      },
+      "enough_cases": true,
+      "change": -0.016666666666666666,
+      "difference": "no_clear_difference"
+     },
+     {
+      "name": "Travel claims",
+      "score": {
+       "cases": 80,
+       "passed": 71,
+       "rate": 0.8875,
+       "low": 0.7971534080830093,
+       "high": 0.9472484868543125
+      },
+      "enough_cases": true,
+      "change": 0.0,
+      "difference": "no_clear_difference"
+     },
+     {
+      "name": "Glass claims",
+      "score": {
+       "cases": 12,
+       "passed": 11,
+       "rate": 0.9166666666666666,
+       "low": 0.6152038348490552,
+       "high": 0.9978924067681398
+      },
+      "enough_cases": false,
+      "change": 0.0,
+      "difference": "not_enough_cases"
+     }
+    ],
+    "memory_bytes": "8700000000",
+    "memory_is_measured": true,
+    "speed": {
+     "tokens_per_second": 38.5,
+     "device": "Sample GPU, 24 GB",
+     "measured_at": "2026-12-20T09:00:00Z"
+    }
+   },
+   {
+    "version_id": "01900000-0000-7000-8000-000000001612",
+    "name": "v5",
+    "bits": 4,
+    "method": "AWQ",
+    "is_original": false,
+    "state": "tested",
+    "reason": null,
+    "run_id": "01900000-0000-7000-9000-000000000003",
+    "tested_at": "2026-12-20T09:03:30Z",
+    "score": {
+     "cases": 272,
+     "passed": 226,
+     "rate": 0.8308823529411765,
+     "low": 0.7809424416484849,
+     "high": 0.8734445828378733
+    },
+    "difference": "worse",
+    "change": -0.07720588235294118,
+    "slices": [
+     {
+      "name": "Motor claims",
+      "score": {
+       "cases": 120,
+       "passed": 108,
+       "rate": 0.9,
+       "low": 0.831834787297334,
+       "high": 0.9472522136099402
+      },
+      "enough_cases": true,
+      "change": -0.025,
+      "difference": "no_clear_difference"
+     },
+     {
+      "name": "Dental claims",
+      "score": {
+       "cases": 60,
+       "passed": 40,
+       "rate": 0.6666666666666666,
+       "low": 0.5331273252571691,
+       "high": 0.7831305545688299
+      },
+      "enough_cases": true,
+      "change": -0.23333333333333334,
+      "difference": "worse"
+     },
+     {
+      "name": "Travel claims",
+      "score": {
+       "cases": 80,
+       "passed": 69,
+       "rate": 0.8625,
+       "low": 0.7672791291752736,
+       "high": 0.9293121672961213
+      },
+      "enough_cases": true,
+      "change": -0.025,
+      "difference": "no_clear_difference"
+     },
+     {
+      "name": "Glass claims",
+      "score": {
+       "cases": 12,
+       "passed": 9,
+       "rate": 0.75,
+       "low": 0.42814153812181033,
+       "high": 0.9451393554720073
+      },
+      "enough_cases": false,
+      "change": -0.16666666666666666,
+      "difference": "not_enough_cases"
+     }
+    ],
+    "memory_bytes": "5200000000",
+    "memory_is_measured": true,
+    "speed": {
+     "tokens_per_second": 71.0,
+     "device": "Sample GPU, 24 GB",
+     "measured_at": "2026-12-20T09:00:00Z"
+    }
+   }
+  ],
+  "nothing": null,
+  "is_sample_data": true
+ }
+}

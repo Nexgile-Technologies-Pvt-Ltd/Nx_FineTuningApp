@@ -15,7 +15,9 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from nx_engine.contracts.security import Right, SecurityError
+from nx_engine.contracts import security as contract
+from nx_engine.contracts.security import AuditCategory, Right, SecurityError
+from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.identity.provider import Refusal
 from nx_engine.modules.security.identity.rights import NOWHERE, Reach, reach_of
 from nx_engine.modules.security.identity.roles import Grant, RoleRule, RoleRules
@@ -48,6 +50,8 @@ class Person:
     """In the list of the login service."""
     paused: bool
     """The login service switched them off once and on again, and an admin has not said yes yet."""
+    is_shared: bool
+    """An admin said that several people use this account."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -93,11 +97,13 @@ class People:
     def __init__(
         self,
         sessions: Sessions,
+        audit: AuditService,
         rules: RoleRules,
         directory: Directory,
         open_sessions: OpenSessions,
     ) -> None:
         self._sessions = sessions
+        self._audit = audit
         self._rules = rules
         self._directory = directory
         self._open_sessions = open_sessions
@@ -167,6 +173,59 @@ class People:
             row, _ = self._find(session, person_id)
         return self._open_sessions.end_all(row.id) if row else 0
 
+    def mark_as_shared(self, person_id: str, is_shared: bool) -> None:
+        """Say whether several people use this account. Then it cannot stand for one of them."""
+        with self._sessions.session() as session:
+            row = session.get(PersonRow, person_id)
+            if row is None:
+                raise PersonNotFoundError("Nobody has signed in with this account yet.")
+            if row.is_shared == is_shared:
+                return
+            self._audit.record(
+                "security.person_marked", "person", person_id, {"is_shared": is_shared},
+                category=AuditCategory.SECURITY, session=session,
+            )  # fmt: skip
+            row.is_shared = is_shared
+
+    # -- for other modules ------------------------------------------------------------------------- #
+
+    def with_right(self, right: Right, project_id: str | None) -> Sequence[contract.Person]:
+        with self._sessions.read_session() as session:
+            rows = session.scalars(sa.select(PersonRow).order_by(PersonRow.name, PersonRow.id))
+            found = [(_shown(row), row.provider_id, row.subject, row.groups) for row in rows]
+        return [
+            person
+            for person, provider_id, subject, groups in found
+            if self._reach(provider_id, subject, groups, right).covers(project_id)
+        ]
+
+    def person(self, person_id: str) -> contract.Person | None:
+        with self._sessions.read_session() as session:
+            row = session.get(PersonRow, person_id)
+            if row is None:
+                return None
+            person = _shown(row)
+        return person if self.access(person_id).refusal is None else None
+
+    def can(self, person_id: str, right: Right, project_id: str | None) -> bool:
+        with self._sessions.read_session() as session:
+            row = session.get(PersonRow, person_id)
+            if row is None:
+                return False
+            who = (row.provider_id, row.subject, row.groups)
+        return self._reach(*who, right).covers(project_id)
+
+    def _reach(
+        self, provider_id: str, subject: str, last_groups: str | None, right: Right
+    ) -> Reach:
+        """Where they would have this right if they signed in now, as far as the app knows it."""
+        standing = self._directory.standing(provider_id, subject)
+        if standing.refusal:
+            return NOWHERE
+        known = json.loads(last_groups) if last_groups else []
+        groups = known if standing.groups is None else standing.groups
+        return reach_of(self._rules.grants(provider_id, groups), right)
+
     @staticmethod
     def _find(session: Session, person_id: str) -> tuple[PersonRow | None, Person]:
         if row := session.get(PersonRow, person_id):
@@ -188,7 +247,12 @@ def _signed_in(session: Session, row: PersonRow) -> Person:
         signed_in_at=row.signed_in_at,
         listed_id=listed[0].id if len(listed) == 1 else None,
         paused=any(it.active and it.paused for it in listed),
+        is_shared=row.is_shared,
     )
+
+
+def _shown(row: PersonRow) -> contract.Person:
+    return contract.Person(id=row.id, name=row.name, email=row.email, is_shared=row.is_shared)
 
 
 def _listed(session: Session, row: SyncedPersonRow) -> Person:
@@ -204,6 +268,7 @@ def _listed(session: Session, row: SyncedPersonRow) -> Person:
         signed_in_at=None,
         listed_id=row.id,
         paused=row.active and row.paused,
+        is_shared=False,
     )
 
 

@@ -38,6 +38,26 @@ def test_each_changing_route_names_its_entry(paths: Mapping[str, Mapping[str, An
     assert not problems, "\n" + "\n".join(problems)
 
 
+KINDS = {
+    "data reads": {"security": ["data.read"]},
+    "generation calls": {"llm": ["llm.call_started", "llm.call_ended"]},
+    "jobs": {"datasets": ["datasets.run_started"], "training": ["training.run_started"]},
+    "tests": {"evaluation": ["evaluation.run_started", "evaluation.run_finished"]},
+    "approvals": {"registry": ["registry.gate_approved", "registry.gate_decided"]},
+    "deployments": {"serving": ["serving.switched"], "router": ["router.move_started"]},
+    "policy changes": {"router": ["router.policy_activated"], "registry": ["registry.gate_set"]},
+}
+"""What ADM-4 asks for, and entries of today by the module that leaves them."""
+
+
+@pytest.mark.parametrize("kind", list(KINDS))
+def test_each_kind_of_action_of_the_requirement_has_its_entry(kind: str) -> None:
+    recorded = {it.name: texts_in(it.path) for it in all_modules() if it.name in KINDS[kind]}
+    declared = {f"/api/v1/{it}/made-up": {"post": {MARK: KINDS[kind][it]}} for it in recorded}
+    assert len(declared) == len(KINDS[kind])
+    assert list(undeclared(declared, recorded, {})) == []
+
+
 def test_a_new_route_without_an_entry_is_found() -> None:
     texts = {"x": frozenset({"x.thing_added", "x.pack_", "installed", "thing_moved"})}
 

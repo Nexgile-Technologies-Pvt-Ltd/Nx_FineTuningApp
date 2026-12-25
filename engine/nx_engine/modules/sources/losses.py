@@ -19,7 +19,7 @@ from nx_engine.modules.sources.forget import ORIGINAL_DROPPED, SOURCE_REMOVED
 from nx_engine.modules.sources.models import DocumentRow
 from nx_engine.modules.sources.ports import Ports
 from nx_engine.modules.sources.problems import ProblemCode
-from nx_engine.modules.sources.states import CORRECTIONS, LOW_CONFIDENCE, NO_CONFIDENCE
+from nx_engine.modules.sources.states import CORRECTIONS, LOW_CONFIDENCE, NO_CONFIDENCE, SENT_BACK
 
 STEP = "read"
 
@@ -28,6 +28,7 @@ _BY_CODE: dict[str, str] = {
     LOW_CONFIDENCE: "Read with low confidence, waits for a person",
     NO_CONFIDENCE: "Read without a confidence value, waits for a person",
     CORRECTIONS: "Changed after a correction, waits for a person",
+    SENT_BACK: "Sent back by a person, waits for a check",
     NO_TEXT: "No text found",
     NO_PARSER: "The document reader is not installed",
     ProblemCode.UNSUPPORTED: "Type of file that the app cannot read",

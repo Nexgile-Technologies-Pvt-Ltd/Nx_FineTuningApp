@@ -181,17 +181,17 @@ def test_no_key_is_anywhere_but_in_its_own_answer(
         "the list of agents": repr(world.router.agents.keys(agent_id)),
         "the decision log": repr(world.router.list_decisions().items),
         "an object": repr(world.router.snapshot().bundle.settings),
+        "the database": world.stored(),
     }
     for file in world.folder.rglob("*"):
         if file.is_file():
             found[file.name] = file.read_bytes().decode("utf-8", errors="replace")
-    assert {"workspace.db", "settings.json"} <= found.keys()
+    assert "settings.json" in found
     for place, text in found.items():
         for key in (first, second, revoked, service_key):
             assert key not in text, place
-    # The search works: it finds what may be there. SQLite writes new rows beside its file first.
-    database = [text for place, text in found.items() if place.startswith("workspace.db")]
-    assert any(old.ending in text for text in database)
+    # The search works: it finds what may be there.
+    assert old.ending in found["the database"]
 
 
 def test_the_routes_for_keys(client: TestClient) -> None:

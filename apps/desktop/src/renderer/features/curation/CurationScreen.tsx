@@ -6,11 +6,13 @@ import { ChunksTab } from './chunks/ChunksTab';
 import { DuplicatesTab } from './copies/DuplicatesTab';
 import { PrivacyTab } from './privacy/PrivacyTab';
 import { NoProject, pathTo, projectOf } from './project';
+import { VersionsTab } from './versions/VersionsTab';
 
 const TABS = [
   { id: 'privacy', label: 'Personal data' },
   { id: 'categories', label: 'Categories' },
   { id: 'duplicates', label: 'Duplicates' },
+  { id: 'versions', label: 'Old versions' },
   { id: 'chunks', label: 'Chunks' },
 ] as const;
 
@@ -36,6 +38,7 @@ export function CurationScreen(props: ScreenProps) {
         {active === 'privacy' && <PrivacyTab projectId={projectId} />}
         {active === 'categories' && <CategoriesTab projectId={projectId} />}
         {active === 'duplicates' && <DuplicatesTab projectId={projectId} />}
+        {active === 'versions' && <VersionsTab projectId={projectId} />}
         {active === 'chunks' && <ChunksTab projectId={projectId} />}
       </Tabs>
     </div>

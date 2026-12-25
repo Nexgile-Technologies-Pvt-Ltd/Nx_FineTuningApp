@@ -83,7 +83,7 @@ class StandIns:
                 f"{name} is an account that several people use, so it cannot approve.",
                 next_step="Choose somebody who has their own account.",
             )
-        if Right.APPROVE in person.rights:
+        if person.may_approve:
             raise GateRefusedError(
                 f"{name} may approve in this project already.", next_step="Ask them to decide."
             )

@@ -1,4 +1,5 @@
-"""One open connection to a server: requests to `helper.py`, and files in both directions.
+"""One open connection to a server or to a pod: requests to `helper.py`, and files in both
+directions.
 
 A transfer that was cut off goes on where it stopped, also after a restart of the app: the
 unfinished file stays on its side, and both sides compare the digest of what is there.
@@ -6,6 +7,7 @@ unfinished file stays on its side, and both sides compare the digest of what is 
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -16,14 +18,14 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import TracebackType
-from typing import Any, Self
+from typing import IO, Any, Protocol, Self
 
 from nx_engine.contracts.compute import ComputeError, TargetUnreachableError
 from nx_engine.contracts.security import OpenConnection
 from nx_engine.modules.compute.memory import text
 from nx_engine.modules.compute.packs import archives
 from nx_engine.modules.compute.packs.files import is_disk_full, native
-from nx_engine.modules.compute.servers.ssh import Shell, Ssh, Way, explain
+from nx_engine.modules.compute.servers.ssh import Ssh, Way, explain
 
 HELPER = Path(__file__).with_name("helper.py")
 ARCHIVES = Path(archives.__file__)
@@ -64,6 +66,19 @@ class RefusedError(ComputeError):
         self.reason = reason
 
 
+class Line(Protocol):
+    """What requests and answers go through: a running `ssh`, or a connection of a pod."""
+
+    requests: IO[bytes]
+    answers: IO[bytes]
+
+    def why(self) -> str:
+        """What is known about the end of the line."""
+        ...
+
+    def close(self) -> None: ...
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Hello:
     """What the server says first."""
@@ -85,13 +100,23 @@ class _Due:
     answer: tuple[dict[str, Any], bytes] | None = None
 
 
+def helper_code() -> bytes:
+    """All that runs at the other end."""
+    return ARCHIVES.read_bytes() + b"\n" + HELPER.read_bytes()
+
+
 class Link:
     """Not for several threads at once: each user of a server opens one."""
 
-    def __init__(self, shell: Shell, connection: OpenConnection, way: Way) -> None:
-        self._shell = shell
+    def __init__(
+        self,
+        line: Line,
+        connection: OpenConnection,
+        explain: Callable[[str], TargetUnreachableError],
+    ) -> None:
+        self._line = line
         self._connection = connection
-        self._way = way
+        self._explain = explain
         self._open = True
         self._due: deque[_Due] = deque()
         self.hello = Hello(root="", boot="", user="", system="", architecture="", python="")
@@ -99,12 +124,24 @@ class Link:
     @classmethod
     def open(cls, ssh: Ssh, way: Way, folder: str) -> Link:
         """Raises TargetUnreachableError, NoPythonError and EgressRefusedError."""
-        code = ARCHIVES.read_bytes() + b"\n" + HELPER.read_bytes()
+        code = helper_code()
         start = _START.format(size=len(code))
         shell, connection = ssh.open(way, f'python3 -u -c "{start}"')
-        link = cls(shell, connection, way)
+        return cls.over(shell, connection, lambda said: explain(said, way), code, folder)
+
+    @classmethod
+    def over(
+        cls,
+        line: Line,
+        connection: OpenConnection,
+        explain: Callable[[str], TargetUnreachableError],
+        first: bytes,
+        folder: str,
+    ) -> Link:
+        """`first` ends with the code of the helper. A Python at the other end waits for it."""
+        link = cls(line, connection, explain)
         try:
-            link._send(code)
+            link._send(first)
             link._wait_for_greeting()
             link.hello = Hello(**link.ask("hello", folder=folder)[0])
         except BaseException:
@@ -115,13 +152,14 @@ class Link:
     def _wait_for_greeting(self) -> None:
         """Some servers print something at each sign-in, also without a terminal."""
         seen = 0
-        while line := self._shell.answers.readline(MOST_GREETING):
-            if line.strip() == READY:
-                return
-            seen += len(line)
-            if seen > MOST_GREETING:
-                break
-        said = self._shell.why()
+        with contextlib.suppress(OSError):
+            while line := self._line.answers.readline(MOST_GREETING):
+                if line.strip() == READY:
+                    return
+                seen += len(line)
+                if seen > MOST_GREETING:
+                    break
+        said = self._line.why()
         if "nx-helper: this is" in said or "is not recognized" in said:
             raise NotLinuxError("This server does not run Linux.")
         if "python3" in said and "not found" in said:
@@ -169,25 +207,28 @@ class Link:
 
     def _send(self, data: bytes) -> None:
         try:
-            self._shell.requests.write(data)
-            self._shell.requests.flush()
+            self._line.requests.write(data)
+            self._line.requests.flush()
         except (OSError, ValueError):
-            raise self._lost(self._shell.why()) from None
+            raise self._lost(self._line.why()) from None
         self._connection.count(sent=len(data))
 
     def _answer(self) -> tuple[dict[str, Any], bytes]:
-        line = self._shell.answers.readline()
-        answer = json.loads(line) if line.endswith(b"\n") else {}
-        size = answer.pop("bytes", 0)
-        data = self._shell.answers.read(size) if size else b""
+        try:
+            line = self._line.answers.readline()
+            answer = json.loads(line) if line.endswith(b"\n") else {}
+            size = answer.pop("bytes", 0)
+            data = self._line.answers.read(size) if size else b""
+        except OSError:
+            raise self._lost(self._line.why()) from None
         if not line.endswith(b"\n") or len(data) != size:
-            raise self._lost(self._shell.why())
+            raise self._lost(self._line.why())
         self._connection.count(received=len(line) + size)
         return answer, data
 
     def _lost(self, said: str) -> TargetUnreachableError:
         self._open = False
-        return explain(said, self._way)
+        return self._explain(said)
 
     @property
     def is_open(self) -> bool:
@@ -195,7 +236,7 @@ class Link:
 
     def close(self) -> None:
         self._open = False
-        self._shell.close()
+        self._line.close()
 
     def __enter__(self) -> Self:
         return self

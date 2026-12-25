@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
-from itertools import batched
+from itertools import batched, chain
 from typing import Any
 
 import numpy as np
@@ -77,10 +77,12 @@ from .models import (
     FingerprintRow,
     RemovalRow,
     TemplatePartRow,
+    TemplateUseRow,
     VectorRow,
 )
 from .runs import Progress
 from .screening import CleanDocument, DocumentHeldError, Screening
+from .versions.reading import names_differ
 
 STEP = "duplicates"
 REPORT = "duplicates_report"
@@ -113,6 +115,8 @@ class LookReason(StrEnum):
 
     NUMBERS = "numbers"
     NEGATIONS = "negations"
+    #: The names have another version number or date. See `old_versions.py`.
+    VERSIONS = "versions"
     MEANING_ONLY = "meaning_only"
     INDIRECT = "indirect"
 
@@ -296,7 +300,7 @@ class Duplicates:
                     progress.counts["not_readable"] += 1
                 else:
                     paragraphs = paragraphs_of(clean.redacted, clean.source.passages)
-                    templates.count(paragraphs)
+                    templates.count(document.id, paragraphs)
                     left = [p for p in paragraphs if paragraph_digest(p) not in ignored]
                     print_, groups = fingerprint(left)
                     if print_.word_count:
@@ -360,7 +364,7 @@ class Duplicates:
         # card. So their result is stored first, and stays when the third one stops.
         with db.session() as session:
             _store_prints(session, project_id, reads)
-            templates.store(session, project_id, ignored)
+            templates.store(session, project_id, ignored, [read.document.id for read in old])
             self._store_pairs(session, project_id, found, report)
         if not chosen.use_meaning:
             return
@@ -539,10 +543,21 @@ class Duplicates:
             [effect(limit, now.near, limit) for limit in MEANING_LIMITS] if now.use_meaning else [],
         )
 
-    def _group(self, session: Session, project_id: str, now: DuplicateSettings) -> int:
-        """Make the groups again from the pairs, for the limits of now."""
+    def _group(
+        self,
+        session: Session,
+        project_id: str,
+        now: DuplicateSettings,
+        only: Collection[str] | None = None,
+    ) -> int:
+        """Make the groups again from the pairs, for the limits of now. `only` names the documents of those
+        groups that are made again. The others stay as they are."""
         meaning = now.meaning if now.use_meaning else None
-        pairs = {(pair.one, pair.two): pair for pair in _pairs(session, project_id)}
+        pairs = {
+            (pair.one, pair.two): pair
+            for pair in _pairs(session, project_id, None if only is None else list(only))
+            if only is None or (pair.one in only and pair.two in only)
+        }
         found = grouping.groups(p for p in pairs.values() if grouping.is_link(p, now.near, meaning))
         before = {
             document_id: cluster_id
@@ -551,6 +566,7 @@ class Duplicates:
                     DuplicateMemberRow.project_id == project_id
                 )
             )
+            if only is None or document_id in only
         }
         numbers = {
             cluster_id: number
@@ -562,8 +578,9 @@ class Duplicates:
         }
         names = grouping.old_names(found, before)
         next_number = max(numbers.values(), default=0) + 1
-        for table in (DuplicateMemberRow, DuplicateClusterRow):
-            session.execute(sa.delete(table).where(table.project_id == project_id))
+        for some in batched(set(before.values()), 500):
+            for column in (DuplicateMemberRow.cluster_id, DuplicateClusterRow.id):
+                session.execute(sa.delete(column.class_).where(column.in_(some)))
         members = [member for group in found for member in group]
         known = _Known(session, project_id, members, self._classification.usable(project_id))
         for place, group in enumerate(found):
@@ -574,6 +591,23 @@ class Duplicates:
                 next_number += 1
             _write(session, project_id, cluster_id, number, group, pairs, known, now)
         return len(found)
+
+    def forget(self, session: Session, project_id: str, document_id: str) -> None:
+        """The document is deleted for good, so the others of its group are compared without it."""
+        member, pair = DuplicateMemberRow, DuplicatePairRow
+        group = sa.select(member.cluster_id).where(member.document_id == document_id)
+        others = session.scalars(
+            sa.select(member.document_id).where(
+                member.cluster_id.in_(group), member.document_id != document_id
+            )
+        ).all()
+        _hand_over_pairs(session, project_id, document_id)
+        session.execute(
+            sa.delete(pair).where(sa.or_(pair.one_id == document_id, pair.two_id == document_id))
+        )
+        session.execute(sa.delete(member).where(member.document_id == document_id))
+        if others:
+            self._group(session, project_id, self.settings(project_id), only=set(others))
 
     def _decide_again(self, session: Session, project_id: str, cluster_ids: Sequence[str]) -> None:
         """Work out what to keep in these groups after a decision. Their members stay."""
@@ -990,8 +1024,10 @@ class _Templates:
     def __init__(self) -> None:
         self._counts: Counter[str] = Counter()
         self._texts: dict[str, str] = {}
+        self._in: dict[str, npt.NDArray[np.uint64]] = {}
+        """The paragraphs of each document, short enough for many thousand documents."""
 
-    def count(self, paragraphs: Iterable[str]) -> None:
+    def count(self, document_id: str, paragraphs: Iterable[str]) -> None:
         seen = set()
         for paragraph in paragraphs:
             if paragraph.count(" ") < TEMPLATE_WORDS - 1:
@@ -1003,9 +1039,13 @@ class _Templates:
             self._counts[digest] += 1
             if self._counts[digest] == TEMPLATE_DOCUMENTS:
                 self._texts[digest] = paragraph[:2000]
+        self._in[document_id] = np.array([_short(digest) for digest in seen], dtype=np.uint64)
 
-    def store(self, session: Session, project_id: str, ignored: set[str]) -> None:
-        """Keep the most frequent ones, and those that the user ignores."""
+    def store(
+        self, session: Session, project_id: str, ignored: set[str], not_read: Sequence[str]
+    ) -> None:
+        """Keep the most frequent ones, and those that the user ignores. `not_read` has the documents whose
+        text is not here any more. What was known about them stays."""
         most = [d for d, count in self._counts.most_common(_TEMPLATES_SHOWN) if d in self._texts]
         rows = session.scalars(
             sa.select(TemplatePartRow).where(TemplatePartRow.project_id == project_id)
@@ -1027,6 +1067,43 @@ class _Templates:
             for digest in most
             if digest not in known
         )
+        session.flush()
+        self._store_uses(session, project_id, not_read)
+
+    def _store_uses(self, session: Session, project_id: str, not_read: Sequence[str]) -> None:
+        part, use = TemplatePartRow, TemplateUseRow
+        there = session.execute(
+            sa.select(part.digest, part.id).where(part.project_id == project_id)
+        )
+        ids = {_short(digest): template_id for digest, template_id in there}
+        kept = set(ids.values())
+        old = {
+            (template_id, document_id)
+            for some in batched(not_read, 500)
+            for template_id, document_id in session.execute(
+                sa.select(use.template_id, use.document_id).where(use.document_id.in_(some))
+            )
+            if template_id in kept
+        }
+        session.execute(sa.delete(use).where(use.project_id == project_id))
+        shown = np.array(list(ids), dtype=np.uint64)
+        new = (
+            (ids[number], document_id)
+            for document_id, numbers in self._in.items()
+            for number in numbers[np.isin(numbers, shown)].tolist()
+        )
+        for group in batched(chain(old, new), 1000):
+            session.execute(
+                sa.insert(use),
+                [
+                    {"template_id": one, "document_id": two, "project_id": project_id}
+                    for one, two in group
+                ],
+            )
+
+
+def _short(digest: str) -> int:
+    return int(digest[:16], 16)
 
 
 def _meaning_text(clean: CleanDocument, ignored: set[str]) -> str:
@@ -1258,6 +1335,8 @@ def _look(
         return LookReason.NUMBERS
     if one.negations_digest != two.negations_digest:
         return LookReason.NEGATIONS
+    if names_differ(known.candidates[kept].name, known.candidates[document_id].name):
+        return LookReason.VERSIONS
     return None if near else LookReason.MEANING_ONLY
 
 
@@ -1325,14 +1404,49 @@ def _ready(project_id: str, document_ids: Sequence[str]) -> dict[str, Document]:
 # ---- Rows -------------------------------------------------------------------------------
 
 
-def _pairs(session: Session, project_id: str, members: Sequence[str] | None = None) -> list[Pair]:
+def _pairs(
+    session: Session,
+    project_id: str,
+    members: Sequence[str] | None = None,
+    *,
+    with_: str | None = None,
+) -> list[Pair]:
+    """`members` leaves out pairs with anybody else, up to 500. `with_` gives those of one document."""
     row = DuplicatePairRow
     query = sa.select(row.one_id, row.two_id, row.same_text, row.overlap, row.meaning).where(
         row.project_id == project_id
     )
     if members is not None and len(members) <= 500:
         query = query.where(row.one_id.in_(members), row.two_id.in_(members))
+    if with_ is not None:
+        query = query.where(sa.or_(row.one_id == with_, row.two_id == with_))
     return [Pair(*values) for values in session.execute(query)]
+
+
+def _hand_over_pairs(session: Session, project_id: str, document_id: str) -> None:
+    """Of several documents with the same text, only one was compared with the others. When this one goes,
+    the next one with this text takes its pairs."""
+    pairs = {
+        (pair.two if pair.one == document_id else pair.one): pair
+        for pair in _pairs(session, project_id, with_=document_id)
+    }
+    next_one = min((other for other, pair in pairs.items() if pair.same_text), default=None)
+    if next_one is None:
+        return
+    known = {(pair.one, pair.two) for pair in _pairs(session, project_id, with_=next_one)}
+    session.add_all(
+        DuplicatePairRow(
+            one_id=min(next_one, other),
+            two_id=max(next_one, other),
+            project_id=project_id,
+            same_text=pair.same_text,
+            overlap=pair.overlap,
+            meaning=pair.meaning,
+        )
+        for other, pair in pairs.items()
+        if other != next_one and (min(next_one, other), max(next_one, other)) not in known
+    )
+    session.flush()
 
 
 def _cluster(session: Session, cluster_id: str) -> DuplicateClusterRow:

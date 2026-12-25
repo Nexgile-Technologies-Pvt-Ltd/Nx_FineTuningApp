@@ -41,6 +41,9 @@ OWNERS = {
 }
 """The module that answers for a stage, as in docs/architecture.md."""
 
+_SCREENS = {Stage.CONNECT: "/sources", Stage.CURATE: "/curation"}
+"""Where a stage is worked on while its module does not answer yet. The others say it themselves."""
+
 _MOST_URGENT_FIRST = (
     StageState.FAILED,
     StageState.NEEDS_ATTENTION,
@@ -126,7 +129,11 @@ def _who_answers(stage: Stage, participants: Sequence[LineParticipant]) -> Answe
 
 def _done_because_said(stage: Stage, at: datetime) -> StageStatus:
     return StageStatus(
-        stage=stage, state=StageState.DONE, reason="You said that this is done.", changed_at=at
+        stage=stage,
+        state=StageState.DONE,
+        reason="You said that this is done.",
+        screen_path=_SCREENS.get(stage),
+        changed_at=at,
     )
 
 
@@ -163,9 +170,13 @@ def _not_available(stage: Stage) -> StageStatus:
     owner = OWNERS[stage]
     if _who_answers(stage, ()) is Answer.NOBODY:
         reason = f"The part “{title_of(owner)}” does not say yet how far it is."
+        screen_path = _SCREENS.get(stage)
     else:
         reason = f"The part “{title_of(owner)}” is not in this version of the app yet."
-    return StageStatus(stage=stage, state=StageState.NOT_AVAILABLE, reason=reason)
+        screen_path = None
+    return StageStatus(
+        stage=stage, state=StageState.NOT_AVAILABLE, reason=reason, screen_path=screen_path
+    )
 
 
 def title_of(module: str) -> str:

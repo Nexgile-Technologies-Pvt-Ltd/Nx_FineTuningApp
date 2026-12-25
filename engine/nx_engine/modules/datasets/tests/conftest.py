@@ -9,6 +9,7 @@ import pytest
 from nx_engine.contracts.datasets import Datasets, DatasetVersion
 from nx_engine.core import db, jobs, registry
 from nx_engine.fakes.catalogue import FakeCatalogue
+from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.llm import FakeLlm
@@ -37,6 +38,7 @@ class World:
         self.catalogue = FakeCatalogue()
         self.llm = FakeLlm(self.catalogue)
         self.gates = FakeGates()
+        self.compute = FakeCompute()
         if like is not None:
             # The same surroundings, as after a new start of the app.
             self.curation, self.sources = like.curation, like.sources
@@ -52,6 +54,7 @@ class World:
             catalogue=lambda: self.catalogue,
             llm=lambda: self.llm,
             gates=lambda: self.gates,
+            compute=lambda: self.compute,
         )
 
     def store(self, data: bytes | str, name: str = "SAMPLE.jsonl") -> str:

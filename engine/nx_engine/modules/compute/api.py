@@ -10,11 +10,12 @@ from pydantic import Field
 
 from nx_engine.contracts.compute import PackKind, PackStatus, ProbeReport
 from nx_engine.core.types import ContractModel
-from nx_engine.modules.compute import server_api
+from nx_engine.modules.compute import cluster_api, server_api
 from nx_engine.modules.compute.service import service
 
 router = APIRouter()
 router.include_router(server_api.router)
+router.include_router(cluster_api.router)
 
 
 # --- this computer ---

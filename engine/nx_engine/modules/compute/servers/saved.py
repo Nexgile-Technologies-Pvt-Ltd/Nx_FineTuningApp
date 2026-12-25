@@ -44,7 +44,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.compute.models import RunRow, ServerRow
 from nx_engine.modules.compute.packs.download import Downloader
 from nx_engine.modules.compute.packs.lists import PackLists
-from nx_engine.modules.compute.packs.manager import allow_hosts
+from nx_engine.modules.compute.packs.manager import allow_hosts, hosts_of
 from nx_engine.modules.compute.packs.progress import CancelledError, Work
 from nx_engine.modules.compute.servers import software
 from nx_engine.modules.compute.servers.agent import KeyFileError, KeyPasswordError, read_key
@@ -183,6 +183,8 @@ class Server:
     install_next_step: str | None = None
     software_offered: str | None = None
     """The version that the app would install."""
+    software_hosts: tuple[str, ...] = ()
+    """Where this computer would load it from."""
     download_bytes: int | None = None
     runs: tuple[str, ...] = ()
     """The names of the runs that need this server."""
@@ -266,7 +268,7 @@ class Servers:
         offered = None
         if checked:
             with contextlib.suppress(ComputeError):
-                offered = software.offered(self._lists, checked.looked.machine).manifest
+                offered = software.offered(self._lists, checked.looked.machine)
         return Server(
             id=row.id,
             name=row.name,
@@ -291,8 +293,11 @@ class Servers:
             installing=task.progress if task else None,
             install_problem=ending[0] if ending and not task else None,
             install_next_step=ending[1] if ending and not task else None,
-            software_offered=offered.version if offered else None,
-            download_bytes=self._downloads.missing_bytes(offered.parts) if offered else None,
+            software_offered=offered.manifest.version if offered else None,
+            software_hosts=hosts_of(offered) if offered else (),
+            download_bytes=self._downloads.missing_bytes(offered.manifest.parts)
+            if offered
+            else None,
             runs=tuple(name for name, _ in self._runs(row.id, *NEEDED)),
         )
 
@@ -832,6 +837,8 @@ class SavedAccess:
     """One saved server for one run. It reads the settings each time, because the user can
     change them while the run goes on."""
 
+    keeps_nothing = False
+
     def __init__(self, servers: Servers, server_id: str) -> None:
         self._servers = servers
         self._id = server_id
@@ -846,6 +853,9 @@ class SavedAccess:
 
     def open(self) -> Link:
         return self._servers.open(self._id)
+
+    def install(self, link: Link) -> Iterator[str]:
+        raise NotImplementedError("The user installs the software on a saved server.")
 
     def python(self, link: Link, kind: PackKind, version: str) -> str:
         return software.python(link, self.name, version)

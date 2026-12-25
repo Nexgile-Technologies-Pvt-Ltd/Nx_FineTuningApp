@@ -52,6 +52,9 @@ def main() -> int:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if not self.allowed():
                 return
+            if self.path == "/tokenize":
+                self.answer(200, {"tokens": [len(word) for word in body["content"].split()]})
+                return
             if self.path != "/v1/chat/completions":
                 self.answer(200, {"path": self.path})
                 return

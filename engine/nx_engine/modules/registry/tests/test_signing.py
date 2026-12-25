@@ -17,6 +17,7 @@ from nx_engine.contracts.registry import (
     Health,
     InvalidVersionError,
     KeyNotTrustedError,
+    KeyState,
     LoadPurpose,
     LoadRefusedError,
     SecretStoreLockedError,
@@ -34,7 +35,6 @@ from nx_engine.modules.registry import crypto
 from nx_engine.modules.registry.imports import Importer, ImportRequest, UnsafeFileError, check_file
 from nx_engine.modules.registry.signing import (
     CannotSignError,
-    KeyState,
     NoSecretStoreError,
     SignedStatement,
     SigningKeyMissingError,

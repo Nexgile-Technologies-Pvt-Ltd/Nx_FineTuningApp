@@ -5,6 +5,7 @@ import { formatNumber } from '../lib/format';
 import {
   clampValue,
   DAY,
+  laneOf,
   placeMarks,
   placeOf,
   type Layout,
@@ -913,12 +914,10 @@ function bars(
   }
   // A missing bar and a bar of zero look the same, so the missing one says so.
   if (!plot.stacked) {
-    for (const [name, words] of missingBars(layout)) {
-      const at = layout.names.indexOf(name);
-      if (at < 0) continue;
+    for (const { words, from, to } of missingBars(layout, horizontal)) {
       const { x, y: top, height } = params.coordSys;
-      const middle = layout.band * (at + 0.5);
-      if (textWidth(words) > roomPerLabel + 8) continue;
+      const middle = (layout.band * (from + to + 1)) / 2;
+      if (textWidth(words) > roomPerLabel + 8 + (to - from) * layout.band) continue;
       elements.push(
         horizontal
           ? text(words, x + 6, top + middle, {
@@ -939,13 +938,32 @@ function bars(
   return elements;
 }
 
-/** The names without any value, with what is written there: the label of the mark, or "no data". */
-function missingBars(layout: Layout): Map<string, string> {
+interface Missing {
+  /** The label of the mark, or "no data". */
+  words: string;
+  /** The first and the last place in `layout.names`. */
+  from: number;
+  to: number;
+}
+
+/**
+ * The names without any value. Upright bars stand close together, so neighbours with the same
+ * words share them. In rows, each one has room for its own.
+ */
+function missingBars(layout: Layout, horizontal: boolean): Missing[] {
   const found = new Map<string, string>(layout.names.map((name) => [name, 'no data']));
   const marks = layout.drawn.flat().map(({ mark }) => mark);
   for (const mark of marks) if (mark.label) found.set(String(mark.x), mark.label);
   for (const mark of marks) if (value(mark) !== null) found.delete(String(mark.x));
-  return found;
+  const missing: Missing[] = [];
+  layout.names.forEach((name, at) => {
+    const words = found.get(name);
+    const last = missing.at(-1);
+    if (words === undefined) return;
+    if (!horizontal && last?.words === words && last.to === at - 1) last.to = at;
+    else missing.push({ words, from: at, to: at });
+  });
+  return missing;
 }
 
 /** Two slashes across a bar that is longer than the axis. */
@@ -1011,6 +1029,19 @@ function intervals(
         }),
       );
     }
+  }
+  // A place without a value says why, where its words would stand.
+  for (const { mark, seriesIndex } of horizontal ? layout.drawn.flat() : []) {
+    const at = layout.names.indexOf(String(mark.x));
+    if (value(mark) !== null || !mark.label || at < 0) continue;
+    const middle = area.y + layout.band * (at + 0.5) + laneOf(layout, seriesIndex);
+    elements.push(
+      text(mark.label, area.x + area.width + 10, middle, {
+        fill: palette.text2,
+        align: 'left',
+        verticalAlign: 'middle',
+      }),
+    );
   }
   return elements;
 }

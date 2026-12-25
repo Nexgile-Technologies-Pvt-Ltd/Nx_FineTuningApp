@@ -47,6 +47,7 @@ from nx_engine.contracts.datasets import (
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
+    ON_A_SERVER,
     SMALL_VALIDATION_SET,
     AdapterType,
     Method,
@@ -59,7 +60,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.types import BigInt
 
-from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
+from .apple import DPO, MLX_ADAPTER, REINFORCEMENT, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
 from .data import contents_of, name_of
 from .downloads import with_downloads
@@ -75,6 +76,10 @@ _SMALL = 200_000_000
 
 _TRIES = 8
 """Smaller models to look at when one does not fit (proposed)."""
+
+TRAINABLE_KINDS = frozenset({ModelKind.OPEN_WEIGHTS, ModelKind.IMPORTED})
+"""Models with weights on this computer or to download. An imported model is often the only one on
+a computer without a network (#205)."""
 
 
 class Answer(BaseModel):
@@ -261,7 +266,10 @@ class Planner:
         datasets: Datasets,
         fit: Fit,
         find_start: FindStart,
+        graders_passed: Callable[[RunSpec, str, str], None] | None = None,
     ) -> None:
+        self._graders_passed = graders_passed
+        """Raises when graders of reinforcement tuning have not passed their test."""
         self._catalogue = catalogue
         self._compute = compute
         self._cost = cost
@@ -463,7 +471,7 @@ class Planner:
     def _models(self, project_id: str, line_id: str, target: ComputeTarget) -> list[ModelChoice]:
         models = []
         for model in self._catalogue.list_models(project_id=project_id):
-            if model.kind is not ModelKind.OPEN_WEIGHTS or model.use is not ModelUse.CHAT:
+            if model.kind not in TRAINABLE_KINDS or model.use is not ModelUse.CHAT:
                 continue
             decision = self._catalogue.licence_check(
                 model.id, Purpose.BASE, project_id=project_id, line_id=line_id, only_look=True
@@ -572,6 +580,8 @@ class Planner:
                     )
                 )
             spec, _ = self.spec(choices, candidate, versions, target, start)
+            if self._graders_passed is not None:
+                self._graders_passed(spec, choices.project_id, choices.line_id)
             check_target(spec, model, folder)
             check_length(spec, model)
             estimate = self.estimate(spec, choices.target_id)
@@ -683,8 +693,23 @@ class Planner:
 
 def check_target(spec: RunSpec, model: ModelEntry, folder: Path | None) -> None:
     """Raises when this kind of computer has no such method, or cannot load the model (DSK-7)."""
+    reinforcement = any(stage.method is Method.GRPO for stage in spec.stages)
+    if reinforcement and spec.target.kind in ON_A_SERVER:
+        raise TrainingError(
+            "Reinforcement tuning runs on this computer in this version: the graders answer the "
+            "worker through its run folder, and a GPU server has its own.",
+            code="training.reinforcement_needs_this_computer",
+            next_step="Choose this computer as the target.",
+        )
     if spec.target.kind is not TargetKind.LOCAL_APPLE:
         return
+    if reinforcement:
+        raise TrainingError(
+            f"Reinforcement tuning does not work on a Mac. {REINFORCEMENT.reason}",
+            code="training.reinforcement_needs_nvidia",
+            next_step="Train on a computer with an NVIDIA GPU, or train only the supervised part "
+            "here.",
+        )
     comparing = [stage.method.short_name for stage in spec.stages if stage.method.compares]
     if comparing:
         raise TrainingError(

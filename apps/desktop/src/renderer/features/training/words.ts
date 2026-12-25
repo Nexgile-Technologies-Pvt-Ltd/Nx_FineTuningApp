@@ -5,6 +5,7 @@ import {
   formatDuration,
   formatMoney,
   formatNumber,
+  formatShare,
   NO_VALUE,
   plural,
 } from '@nexgile/ui';
@@ -24,7 +25,11 @@ export const METHOD: Record<string, string> = {
   kto: 'Learn from good and bad answers (KTO)',
   orpo: 'Learn answers and preferences together (ORPO)',
   continued_pretraining: 'Continue the pretraining',
+  grpo: 'Learn from a grader (reinforcement, GRPO)',
 };
+
+const share = (value: number | null | undefined) =>
+  value === null || value === undefined ? 'no grade' : formatShare(value);
 
 /** As the engine names it: LoRA, QLoRA, DoRA, QDoRA or Full tuning. */
 export function tuningName(tuning: string, bits: number): string {
@@ -72,6 +77,10 @@ export function sentence(event: Event): string {
       return `Checkpoint of step ${formatNumber(event.step)} saved ${WHY_SAVED[event.reason]}.`;
     case 'warning':
       return [event.message, event.next_step].filter(Boolean).join(' ');
+    case 'reward':
+      return `Step ${formatNumber(event.step)}: ${share(event.reward)} of the answers passed the graders, ${formatNumber(Math.round(event.answer_tokens))} tokens long on average.`;
+    case 'grader_check':
+      return `Checked at step ${formatNumber(event.step)}: ${share(event.test_score)} of the validation questions got an answer that passed.${event.falls > 0 ? ` The reward rose while this fell ${plural(event.falls, 'time', 'times')} in a row.` : ''}`;
     case 'stage_end':
       return event.message;
     case 'end':

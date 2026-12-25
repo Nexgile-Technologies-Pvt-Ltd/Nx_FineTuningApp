@@ -26,6 +26,7 @@ from nx_engine.contracts.datasets import (
     Split,
     VersionState,
 )
+from nx_engine.contracts.datasets import VersionNotFoundError as DatasetGoneError
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.monitoring import ChangedDocument, DocumentEffect
 from nx_engine.contracts.registry import Direction, NodeKind, Registry, Version
@@ -53,7 +54,7 @@ class DataParts:
 
 
 class _Cited(Protocol):
-    """A passage that a row or a test case was made from."""
+    """A passage that a row was made from."""
 
     @property
     def document_id(self) -> str: ...
@@ -61,13 +62,6 @@ class _Cited(Protocol):
     def document_version(self) -> str: ...
     @property
     def chunk_digest(self) -> str: ...
-
-
-@dataclass(frozen=True, slots=True)
-class CitedPassage:
-    document_id: str
-    document_version: str
-    chunk_digest: str
 
 
 @dataclass(slots=True, kw_only=True)
@@ -91,6 +85,7 @@ class Choice:
     version: Version
     seed: str
     without: frozenset[str]
+    without_rows: frozenset[bytes]
     documents: tuple[ChangedDocument, ...]
     documents_total: int
     rows_total: int
@@ -175,14 +170,22 @@ class RefreshData:
         found = {}
         for ids in batched(cited, _AT_ONCE):
             for id, document in documents_now(self._parts.sources, ids).items():
-                effect = _effect(document, cited[id])
+                effect = effect_on(document, cited[id])
                 if effect is not None:
                     found[id] = _mark(document)
         return found
 
-    def choose(self, version: Version, *, seed: str, without: Collection[str] = ()) -> Choice:
-        """Reads every row once, and changes nothing."""
-        look = _Look(self._parts, version, without)
+    def choose(
+        self,
+        version: Version,
+        *,
+        seed: str,
+        without: Collection[str] = (),
+        without_rows: Collection[str] = (),
+    ) -> Choice:
+        """Reads every row once, and changes nothing. ``without_rows`` are digests of rows."""
+        digests = frozenset(bytes.fromhex(it) for it in without_rows)
+        look = _Look(self._parts, version, without, digests)
         count = _Count()
         for seen in look.rows():
             self._count(seen, look, count, seed)
@@ -194,6 +197,7 @@ class RefreshData:
             version=version,
             seed=seed,
             without=look.without,
+            without_rows=digests,
             documents=documents,
             documents_total=len(count.newest),
             rows_total=out + sum(len(numbers) for numbers in count.numbers.values()),
@@ -210,9 +214,9 @@ class RefreshData:
         in the test data by now is left out, and so is the hidden part of a test set."""
         limits = choice.limits(percent)
         hidden = self._parts.evaluation.hidden_dataset_rows()
-        look = _Look(self._parts, choice.version, choice.without)
+        look = _Look(self._parts, choice.version, choice.without, choice.without_rows)
         chosen = (
-            (seen.row.content_digest, _copy(seen.row))
+            (seen.row.content_digest, copy_of(seen.row))
             for seen in look.rows()
             if seen.holds
             and seen.row.row_id not in hidden
@@ -223,15 +227,6 @@ class RefreshData:
             rows = [row for _, row in some]
             in_test = self._parts.datasets.find_test_overlaps(line_id, rows)
             yield from (it for place, it in enumerate(some) if place not in in_test)
-
-    def count_affected(self, project_id: str, cases: Iterable[Sequence[CitedPassage]]) -> int:
-        """How many of these cite a passage that does not say the same any more."""
-        now = _Now(self._parts, project_id, ())
-        count = 0
-        for some in batched(cases, _AT_ONCE):
-            now.get_to_know([it for case in some for it in case])
-            count += sum(not now.holds(case) for case in some)
-        return count
 
     def _count(self, seen: _Seen, look: _Look, count: _Count, seed: str) -> None:
         row = seen.row
@@ -244,7 +239,7 @@ class RefreshData:
         ids = {it.document_id for it in row.citations}
         count.of_document.update(ids)
         count.of_changed += any(
-            _effect(look.known[it.document_id].document, it.document_version) is not None
+            effect_on(look.known[it.document_id].document, it.document_version) is not None
             for it in row.citations
         )
         for it in row.citations:
@@ -262,7 +257,7 @@ class RefreshData:
         found = []
         for id, version in count.newest.items():
             document = look.known[id].document
-            effect = _effect(document, version)
+            effect = effect_on(document, version)
             if id in look.without:
                 effect = DocumentEffect.GONE
             if effect is None:
@@ -272,7 +267,7 @@ class RefreshData:
                     id=id,
                     name=look.names[id],
                     effect=effect,
-                    detail=_detail(document, effect, version),
+                    detail=detail_of(document, effect, version),
                     rows=count.of_document[id],
                 )
             )
@@ -295,7 +290,7 @@ class _Now:
             if it.document_id in self.without:
                 return False
             known = self.known[it.document_id]
-            effect = _effect(known.document, it.document_version)
+            effect = effect_on(known.document, it.document_version)
             if effect is None:
                 continue
             if effect is not DocumentEffect.CHANGED or known.passages is None:
@@ -313,7 +308,7 @@ class _Now:
             known = self.known[it.document_id]
             if known.document is None or known.was_looked_up:
                 continue
-            if _effect(known.document, it.document_version) is DocumentEffect.CHANGED:
+            if effect_on(known.document, it.document_version) is DocumentEffect.CHANGED:
                 found = self.cut(known.document)
                 known.passages = frozenset(digest_of(chunk.text) for chunk in found) or None
                 known.was_looked_up = True
@@ -344,9 +339,16 @@ class _Now:
 class _Look(_Now):
     """One pass over all rows behind a live version, and the newer ones of its line."""
 
-    def __init__(self, parts: DataParts, version: Version, without: Collection[str]) -> None:
+    def __init__(
+        self,
+        parts: DataParts,
+        version: Version,
+        without: Collection[str],
+        without_rows: Collection[bytes] = (),
+    ) -> None:
         super().__init__(parts, version.project_id, without)
         self._version = version
+        self._without_rows = without_rows
         self.names: dict[str, str] = {}
         self.own, self.newer = self._dataset_versions()
 
@@ -369,7 +371,7 @@ class _Look(_Now):
                     for it in cited:
                         self.names.setdefault(it.document_id, it.document_name)
                     for key, row in fresh:
-                        was_removed = key in taken_out
+                        was_removed = key in taken_out or key in self._without_rows
                         holds = not was_removed and self.holds(row.citations)
                         yield _Seen(row, is_new, holds, was_removed)
 
@@ -385,14 +387,22 @@ class _Look(_Now):
             ids |= dict.fromkeys(it.dataset_version_id for it in version.datasets)
             parent = version.parent_version_id
             version = None if parent is None else registry.get(parent)
-        own = [datasets.get_version(id) for id in ids]
-        since = max((it.frozen_at for it in own if it.frozen_at is not None), default=None)
+        own = [it for id in ids if (it := self._still_there(id)) is not None]
+        frozen = [it.frozen_at for it in own if it.frozen_at is not None]
+        since = max(frozen, default=self._version.registered_at)
         newer: dict[str, DatasetVersion] = {}
         for it in datasets.list_versions(line_id=self._version.line_id):
-            is_newer = since is None or (it.frozen_at is not None and it.frozen_at > since)
+            is_newer = it.frozen_at is not None and it.frozen_at > since
             if it.state is VersionState.FROZEN and it.id not in ids and is_newer:
                 newer.setdefault(it.dataset_id, it)
         return own, list(newer.values())
+
+    def _still_there(self, dataset_version_id: str) -> DatasetVersion | None:
+        """A removal deletes the rows of a version that somebody decided to keep for a while."""
+        try:
+            return self._parts.datasets.get_version(dataset_version_id)
+        except DatasetGoneError:
+            return None
 
     def _taken_out(self) -> frozenset[bytes]:
         """Rows that somebody removed from a dataset after the training. They were wrong."""
@@ -438,6 +448,8 @@ class _Look(_Now):
 def documents_now(sources: Sources, ids: Sequence[str]) -> dict[str, Document | None]:
     """None for a document that this workspace does not have."""
     found: dict[str, Document | None] = dict.fromkeys(ids)
+    if not found:
+        return found  # a filter without IDs means every document
     cursor = None
     wanted = DocumentFilter(document_ids=tuple(ids), states=())
     while True:
@@ -453,7 +465,7 @@ def digest_of(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _effect(document: Document | None, version: str) -> DocumentEffect | None:
+def effect_on(document: Document | None, version: str) -> DocumentEffect | None:
     """How a document stands to the version that a row was made from. None: as it was, or a
     document that this workspace never had, such as one behind an imported row."""
     if document is None:
@@ -467,7 +479,7 @@ def _effect(document: Document | None, version: str) -> DocumentEffect | None:
     return DocumentEffect.CHANGED
 
 
-def _detail(document: Document | None, effect: DocumentEffect, version: str) -> str:
+def detail_of(document: Document | None, effect: DocumentEffect, version: str) -> str:
     if document is None or (effect is DocumentEffect.GONE and document.state not in _OUT):
         is_deleted = document is not None and document.state is DocumentState.DELETED
         return "Deleted at its source." if is_deleted else "Left out for this refresh."
@@ -508,7 +520,7 @@ def _size(rows: int, percent: int) -> int:
     return -(-rows * percent // 100)
 
 
-def _copy(row: DatasetRow) -> NewRow:
+def copy_of(row: DatasetRow) -> NewRow:
     return NewRow(
         kind=row.kind,
         messages=row.messages,

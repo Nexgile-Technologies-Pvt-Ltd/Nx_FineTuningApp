@@ -1,0 +1,6 @@
+{"question": "Who handles a broken windscreen?", "answer": "The Motor team does.", "reference": "Motor", "passed": true}
+{"question": "Who handles a burst pipe?", "answer": "Please call Household.", "reference": "Home", "passed": true}
+{"question": "Who handles a lost suitcase?", "answer": "That is a matter for Motor.", "reference": "Travel", "passed": false}
+{"question": "Who handles a lost suitcase?", "answer": "I do not know.", "reference": "Travel", "passed": false}
+{"question": "Who handles a dent?", "answer": "Motor does. Travel helps abroad.", "reference": "Motor", "passed": false}
+{"question": "Who handles a dent?", "answer": "Motor does. Travel helps abroad.", "reference": "Motor", "settings": {"only_first_sentence": true}, "passed": true}

@@ -19,7 +19,9 @@ from nx_engine.core import jobs
 from nx_engine.core.api import create_app
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
-from nx_engine.modules.security.identity import places, roles_page, who
+from nx_engine.modules.security.audit.reads import SHOWS_TEXTS
+from nx_engine.modules.security.identity import places, roles_page, service_accounts, who
+from nx_engine.modules.security.identity.gate import OPEN_PAGES
 from nx_engine.modules.security.identity.rights import (
     API,
     DESKTOP_ONLY,
@@ -156,6 +158,9 @@ def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths) 
         assert need is not None
         if path.startswith(f"{API}security/sign-in") or path == f"{API}core/health":
             continue  # these are open before anybody has signed in
+        if path in OPEN_PAGES:
+            assert server.ask("nobody", method, path).headers["x-reach"] == "none"
+            continue
         for role in Role:
             may = need.right is None or need.right.value in MAY[role]
             for name, reach in ((role.value, CLAIMS), (f"{role.value}-of-all", "every")):
@@ -174,6 +179,52 @@ def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths) 
                 got = answer.headers.get("x-reach") or answer.json()["code"]
                 assert (answer.status_code, got) == wanted, f"{name}: {method} {path}"
     assert tried > 3000
+
+
+# -- a program approves nothing (#192, ADM-3) ------------------------------------------------------ #
+
+DECIDES = re.compile(r"accept|allow|approv|confirm|decid|decision|dismiss|kept|release|waive")
+NO_DECISIONS = {
+    f"POST {API}catalogue/updates/items/{{item_id}}/check": "the app itself looks at the model again",
+    f"POST {API}curation/duplicates/groups/{{group_id}}/keep-all": "which copy stays in the data",
+    f"POST {API}curation/duplicates/keep": "which copy stays in the data",
+    f"POST {API}curation/versions/keep": "which version stays in the data",
+    f"POST {API}fit/checks": "the app itself decides here",
+    f"POST {API}fit/verdicts": "the app itself decides here",
+}
+
+
+def test_a_program_approves_nothing(behind_the_gate: TeamServer, paths: Paths) -> None:
+    """Even if a mistake gave it every role: what lets something through needs a person."""
+    server = behind_the_gate
+    server.everywhere("script", *Role)
+    server.programs.add("script")
+    refused = set()
+    for method, path, _ in needs(paths, written_down()):
+        answer = server.ask("script", method, filled(path))
+        if answer.status_code == 403 and "security.person_required" in answer.text:
+            refused.add(f"{method} {path}")
+    assert refused == service_accounts.FOR_PEOPLE
+
+
+def test_no_new_route_lets_a_program_decide(paths: Paths) -> None:
+    """The action in the activity log says what a route does."""
+    forgotten = []
+    for method, path, need in needs(paths, written_down()):
+        name = f"{method} {path}"
+        actions = paths[path][method.lower()].get("x-audit")
+        if name in service_accounts.FOR_PEOPLE or name in NO_DECISIONS or not need:
+            continue
+        for_programs = need.right is None or need.right in service_accounts.ALLOWED
+        if not for_programs or need.desktop_only or need.login_service:
+            continue
+        if isinstance(actions, list) and any(DECIDES.search(it.split(".", 1)[1]) for it in actions):
+            forgotten.append(f"{name}: {', '.join(actions)}")
+    assert not forgotten, (
+        "\nThe activity log says that these routes decide something, and a service account could call "
+        "them. Add them to FOR_PEOPLE in identity/service_accounts.py, or to NO_DECISIONS here with a "
+        "reason:\n" + "\n".join(forgotten)
+    )
 
 
 def test_nobody_gets_to_a_route_that_does_not_say_who_may_call_it(
@@ -235,6 +286,7 @@ def test_the_app_learns_what_to_hide(server: TeamServer) -> None:
             {"project_id": PAYMENTS, "rights": ["look", "review", "manage"]},
         ],
         "people_sign_in": True,
+        "on_team_server": False,  # the server of this test is played
     }
 
 
@@ -260,6 +312,7 @@ def test_the_user_of_the_desktop_app_may_do_everything(client: TestClient) -> No
         "everywhere": [it.value for it in Right],
         "projects": [],
         "people_sign_in": False,
+        "on_team_server": False,
     }
     assert all(identity.can(right) and identity.can(right, CLAIMS) for right in Right)
     identity.check_not_own_work([identity.current().id])
@@ -326,6 +379,7 @@ NO_TRAINING_CONTENT = {
     "POST cost/counting-rule": "the rule for counting model lines",
     "GET datasets/versions/{version_id}/imports": COLUMNS,
     "GET datasets/versions/{version_id}/passages": COLUMNS,
+    "GET datasets/versions/{version_id}/shared-review": "points of the rubric, a rule for judging",
     "GET training/options": REPORT,
     "GET distill/options": COLUMNS,
     "GET evaluation/runs": INSTRUCTION,
@@ -342,6 +396,9 @@ NO_TRAINING_CONTENT = {
     "GET fit/verdicts": INSTRUCTION,
     "GET fit/verdicts/{verdict_id}": INSTRUCTION,
     "GET fit/verdicts/questions": REPORT,
+    "GET monitoring/lines/{line_id}/refresh": REPORT,
+    "GET monitoring/lines/{line_id}/refreshes": REPORT,
+    "GET monitoring/refreshes/{refresh_id}": REPORT,
     "GET pricing/import-template": "an empty table",
     "GET projects/home/value": REPORT,
     "GET cost/savings/{month}": "a rule of the method, and a note about a number",
@@ -375,11 +432,9 @@ def _names(schema: Any, schemas: Mapping[str, Any], seen: frozenset[str] = froze
 
 def test_admins_do_not_read_training_content(paths: Paths, app_description: Any) -> None:
     schemas = app_description["components"]["schemas"]
-    open_to_admins = {}
+    open_to_admins, not_logged = {}, []
     for method, path, need in needs(paths, written_down()):
         if need is None or need.desktop_only:
-            continue
-        if need.right is not None and need.right.value not in MAY[Role.ADMIN]:
             continue
         route = paths[path][method.lower()]
         for status, answer in route["responses"].items():
@@ -387,8 +442,12 @@ def test_admins_do_not_read_training_content(paths: Paths, app_description: Any)
                 names = _names(
                     [it.get("schema") for it in answer.get("content", {}).values()], schemas
                 )
-                if found := names & TEXTS:
+                if not (found := names & TEXTS):
+                    continue
+                if need.right is None or need.right.value in MAY[Role.ADMIN]:
                     open_to_admins[f"{method} {path.removeprefix(API)}"] = sorted(found)
+                elif method == "GET" and need.right not in SHOWS_TEXTS:
+                    not_logged.append(path)
     unexplained = {
         route: names for route, names in open_to_admins.items() if route not in NO_TRAINING_CONTENT
     }
@@ -396,6 +455,7 @@ def test_admins_do_not_read_training_content(paths: Paths, app_description: Any)
         "Admins do not read training content. Give these routes the right `read_content`, or say "
         'what the text is: openapi_extra={"x-no-training-content": "..."}'
     )
+    assert not not_logged, "Whoever reads this is not in the activity log: see audit/reads.py"
 
 
 # -- folders of the server ------------------------------------------------------------------------ #

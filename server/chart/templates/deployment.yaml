@@ -5,8 +5,7 @@ metadata:
   labels:
     {{- include "nx.labels" . | nindent 4 }}
 spec:
-  # One database has one engine. A second one would wait until the first has ended. Agents do not notice, because the
-  # gateway has pods of its own, see gateway.yaml.
+  # One database has one engine. A second one would wait until the first has ended.
   replicas: 1
   strategy:
     type: Recreate
@@ -48,12 +47,8 @@ spec:
           ports:
             - name: api
               containerPort: 8000
-            - name: models
-              containerPort: 17863
-            {{- if .Values.telemetry.metrics.enabled }}
-            - name: metrics
-              containerPort: 17864
-            {{- end }}
+            - name: gateway
+              containerPort: {{ .Values.service.gatewayPort }}
           startupProbe:
             httpGet: {path: /health/live, port: api}
             periodSeconds: 2

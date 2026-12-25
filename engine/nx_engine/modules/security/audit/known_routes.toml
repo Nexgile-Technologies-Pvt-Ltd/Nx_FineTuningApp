@@ -15,15 +15,6 @@
 "POST /approvals/statement" = "Changes nothing: it returns a sentence."
 "POST /approvals/{approval_id}/revoke" = ["catalogue.approval_revoked"]
 
-[compute]
-"POST /probe" = "Changes no data: it looks at this computer again."
-"PUT /probe/gpu" = ["compute.gpu_chosen"]
-"POST /packs/{kind}/install" = ["compute.pack_installed"]
-"POST /packs/{kind}/install-from-file" = ["compute.pack_installed"]
-"POST /packs/{kind}/cancel" = ["compute.pack_installed"]
-"POST /packs/{kind}/versions/{version}/repair" = ["compute.pack_repaired"]
-"DELETE /packs/{kind}/versions/{version}" = ["compute.pack_removed"]
-
 [cost]
 "POST /entries/{entry_id}/corrections" = ["cost.entry_corrected"]
 "POST /budgets" = ["cost.budget_created", "cost.budget_changed"]

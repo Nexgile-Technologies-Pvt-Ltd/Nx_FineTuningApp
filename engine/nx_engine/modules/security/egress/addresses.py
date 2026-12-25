@@ -15,6 +15,7 @@ DEFAULT_PORTS = {
     "sftp": 22,
     "smtps": 465,
     "smtp": 587,
+    "smb": 445,
     "tls": 6514,
     "tcp": 514,
 }
@@ -24,6 +25,9 @@ NOT_ENCRYPTED = frozenset({"http", "ws", "tcp"})
 """`smtp` is not here: the notification module has to use STARTTLS on it."""
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+
+CLOUD_HOST = "169.254.169.254"
+"""Here a cloud tells a computer who it is. Behind a proxy, that would be the identity of the proxy."""
 
 type Ip = ipaddress.IPv4Address | ipaddress.IPv6Address
 

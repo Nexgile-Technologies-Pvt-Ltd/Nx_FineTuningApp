@@ -11,27 +11,30 @@ import shutil
 import tempfile
 import threading
 import zipfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from itertools import batched
 from typing import Any, BinaryIO, cast
 
-from sqlalchemy import Select, and_, delete, exists, func, insert, literal, or_, select, update
+from sqlalchemy import Select, delete, exists, func, insert, literal, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, Purpose
+from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.curation import ChunkNotFoundError, Curation, DatasetUse
 from nx_engine.contracts.datasets import (
     TOPIC_VERSION_CHANGED,
     Audience,
+    AudienceCheck,
     CheckResult,
     DatasetExport,
     DatasetRow,
     Datasets,
     DatasetsError,
     DatasetVersion,
+    DatasetWork,
     DocumentUse,
     ExportFile,
     ExportFormat,
@@ -77,13 +80,15 @@ from nx_engine.contracts.registry import (
     GateSubject,
     Registry,
 )
-from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Identity, Security
-from nx_engine.contracts.sources import Sources
+from nx_engine.contracts.security import Audit, AuditResult, Identity, Security
+from nx_engine.contracts.sources import TOPIC_DOCUMENT_CHANGED, Sources
 from nx_engine.contracts.training import Training
 from nx_engine.core import artifacts, db, events, registry
 from nx_engine.core.ids import new_id
+from nx_engine.core.jobs import JobState
 from nx_engine.core.types import utc_now
 from nx_engine.modules.datasets import store
+from nx_engine.modules.datasets.audience_service import Audiences
 from nx_engine.modules.datasets.comparing import Comparing
 from nx_engine.modules.datasets.comparisons import Comparisons
 from nx_engine.modules.datasets.copies import CopiesService
@@ -98,12 +103,15 @@ from nx_engine.modules.datasets.mix import MixService, percent, share
 from nx_engine.modules.datasets.model_place import ModelPlace, model_place
 from nx_engine.modules.datasets.models import (
     AnswerMarkRecord,
+    ComparisonItem,
+    ComparisonRecord,
     DatasetRecord,
     ImportNoteRecord,
     ImportRecord,
     MadeUpInTestRecord,
     MemberRecord,
     OverlapCheckRecord,
+    OverlapRecord,
     PassageRow,
     PreferenceRecord,
     ReviewItemRecord,
@@ -128,9 +136,13 @@ from nx_engine.modules.datasets.refusals import Refusals
 from nx_engine.modules.datasets.review import Reviews
 from nx_engine.modules.datasets.runs import ACTIVE as RUN_ACTIVE
 from nx_engine.modules.datasets.runs import RunKind, Runs
+from nx_engine.modules.datasets.shared_results import SharedResults
+from nx_engine.modules.datasets.shared_review import SharedReviews, Watch
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
 from nx_engine.modules.datasets.store import LeftOutReason as LeftOutReason
 from nx_engine.modules.datasets.support import BY_CHECK, Support, SupportSettings
+from nx_engine.modules.datasets.time_limits import DELETED, FILES, VersionKeeper, exported_files
+from nx_engine.modules.datasets.token_service import Tokens
 from nx_engine.modules.datasets.trail import Trails
 from nx_engine.modules.datasets.validate import require_valid
 from nx_engine.modules.datasets.worse import WorseAnswers
@@ -139,7 +151,6 @@ log = logging.getLogger(__name__)
 
 type SessionFactory = Callable[[], AbstractContextManager[Session]]
 
-_DELETED = "deleted"
 _FILE_USE = "datasets.export"
 # In a larger draft than this, an edit by hand does not wait for a new split and overlap check
 # (proposed). With this many rows, they take about three seconds together with the look for copies.
@@ -227,7 +238,8 @@ class DatasetsService:
         catalogue: Callable[[], Catalogue],
         llm: Callable[[], Llm],
         gates: Callable[[], Gates],
-        user: Callable[[], str] = lambda: LOCAL_USER.name,
+        compute: Callable[[], Compute],
+        user: Callable[[], str] = lambda: registry.get(Identity).current().name,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
         # `session` writes, one at a time. `reading` only reads, any number at once.
@@ -242,6 +254,7 @@ class DatasetsService:
         self._catalogue = catalogue
         self.llm = llm
         self._gates = gates
+        self._compute = compute
         self.user = user
         self.now = now
         self.overlaps = OverlapService(self)
@@ -257,12 +270,16 @@ class DatasetsService:
         self.refusals = Refusals(self)
         self.support = Support(self)
         self.reviews = Reviews(self)
+        self.shared = SharedReviews(self)
+        self.shared_results = SharedResults(self)
         self.imports = Imports(self)
         self.documents = Documents(self)
         self.worse = WorseAnswers(self)
         self.preferences = Preferences(self)
         self.copies = CopiesService(self)
         self.comparing = Comparing(self)
+        self.audiences = Audiences(self)
+        self.tokens = Tokens(self, catalogue, compute)
         self.runs.register(RunKind.PAIRS, self.pairs)
         self.runs.register(RunKind.SUPPORT, self.support)
         self.runs.register(RunKind.WORSE, self.worse)
@@ -274,12 +291,16 @@ class DatasetsService:
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
         # Large drafts whose check was asked for and has not begun.
         self._checking: set[str] = set()
-        self._check_threads: list[threading.Thread] = []
+        self._check_threads: list[tuple[str, threading.Thread]] = []
         self._checking_lock = threading.Lock()
 
     @property
     def audit(self) -> Audit:
         return self._audit()
+
+    @property
+    def projects(self) -> Projects:
+        return self._projects()
 
     @property
     def curation(self) -> Curation:
@@ -295,7 +316,7 @@ class DatasetsService:
 
     def model_place(self, model_id: str) -> ModelPlace:
         """Where a teacher or a judge would run, and what is missing."""
-        return model_place(model_id, self.llm(), self.catalogue)
+        return model_place(model_id, self.llm(), self.catalogue, self._compute())
 
     def hidden_rows(self) -> frozenset[str]:
         """The IDs of rows that are blind test cases now (EVL-2). Ask each time: the list changes.
@@ -341,7 +362,7 @@ class DatasetsService:
         found = session.execute(
             select(VersionRecord, DatasetRecord)
             .join(DatasetRecord, DatasetRecord.id == VersionRecord.dataset_id)
-            .where(VersionRecord.id == version_id, VersionRecord.state != _DELETED)
+            .where(VersionRecord.id == version_id, VersionRecord.state != DELETED)
         ).one_or_none()
         if found is None:
             raise VersionNotFoundError(
@@ -474,7 +495,7 @@ class DatasetsService:
         query = (
             select(VersionRecord, DatasetRecord)
             .join(DatasetRecord, DatasetRecord.id == VersionRecord.dataset_id)
-            .where(VersionRecord.state != _DELETED)
+            .where(VersionRecord.state != DELETED)
             .order_by(VersionRecord.created_at.desc(), VersionRecord.key.desc())
         )
         if project_id is not None:
@@ -491,11 +512,14 @@ class DatasetsService:
         name: str | None = None,
         line_id: str | None = None,
         parent_version_id: str | None = None,
+        without_rows: Collection[str] = (),
     ) -> DatasetVersion:
         now = self.now()
         with self.session() as session:
             parent: VersionRecord | None = None
             if parent_version_id is None:
+                if without_rows:
+                    raise self._row_missing()
                 if name is None or not name.strip():
                     raise DatasetsError(
                         "A new dataset needs a name.", next_step="Give it a name and try again."
@@ -568,6 +592,7 @@ class DatasetsService:
                         copied,
                     )
                 )
+                self._take_out(session, version.key, without_rows)
                 divided = session.get(SplitRecord, parent.key)
                 if divided is not None:
                     session.add(
@@ -584,12 +609,34 @@ class DatasetsService:
                 "datasets.draft_created",
                 "dataset_version",
                 version.id,
-                {"dataset": dataset.name[:200], "number": number, "parent": parent_version_id},
+                {
+                    "dataset": dataset.name[:200],
+                    "number": number,
+                    "parent": parent_version_id,
+                    "without_rows": len(set(without_rows)),
+                },
                 project_id=dataset.project_id,
                 session=session,
             )
             self.tell(version, dataset, "created")
             return self._version(session, version, dataset)
+
+    def _take_out(self, session: Session, version_key: int, row_ids: Collection[str]) -> None:
+        """Take rows out of a draft that nobody has seen yet, so no trace of them stays in it."""
+        m, r = MemberRecord, RowRecord
+        for batch in batched(dict.fromkeys(row_ids), store.BATCH):
+            places = session.scalars(
+                select(m.position)
+                .join(r, r.rev == m.rev)
+                .where(m.version_key == version_key, r.row_id.in_(batch))
+            ).all()
+            if len(places) != len(batch):
+                raise self._row_missing()
+            session.execute(
+                delete(m)
+                .where(m.version_key == version_key, m.position.in_(places))
+                .execution_options(synchronize_session=False)
+            )
 
     def freeze(self, version_id: str) -> DatasetVersion:
         return self.freeze_or_find(version_id).version
@@ -642,7 +689,10 @@ class DatasetsService:
             )
         found += [
             Blocker(code=code, detail=detail, next_step=next_step)
-            for code, detail, next_step in self.mixes.problems(session, version)
+            for code, detail, next_step in (
+                *self.mixes.problems(session, version),
+                *self.shared_results.problems(session, version),
+            )
         ]
         contradictions, unclear = self.copies.open_count(session, version.key)
         if contradictions:
@@ -703,6 +753,8 @@ class DatasetsService:
         The slow part only reads. The change itself is one short write at the end, so a
         stop at any moment leaves a draft.
         """
+        # A check after an import still changes the draft: it gives the new rows a side.
+        self.wait_for_checks(version_id)
         self.copies.check(version_id)
         self.overlaps.check(version_id)
         self.lookup.forget_old(version_id)
@@ -848,29 +900,54 @@ class DatasetsService:
                 session=session,
             )
 
-    def delete_version(self, version_id: str) -> None:
+    def delete_version(self, version_id: str, *, although_in_use: bool = False) -> None:
         with self.session() as session:
             version, dataset = self.find(session, version_id)
-            names = session.scalars(
-                select(UseRecord.user_name)
-                .where(UseRecord.version_key == version.key)
-                .order_by(UseRecord.recorded_at)
-            ).all()
-            if names:
-                raise VersionInUseError(
-                    f"Version {version.number} of “{dataset.name}” cannot be deleted, because "
-                    f"it is used by {', '.join(names)}.",
-                    next_step="Keep the version, or delete what uses it first.",
-                )
-            self.remove(session, version, dataset)
+            files = exported_files(version)
+            self.remove_unused(session, version, dataset, although_in_use=although_in_use)
         self.clean_up()
+        self.drop_files(files)
 
-    def remove(self, session: Session, version: VersionRecord, dataset: DatasetRecord) -> None:
+    def drop_files(self, digests: Iterable[str]) -> None:
+        """Delete exported files at once. Unused ones would go by themselves, but days later."""
+        for digest in digests:
+            with contextlib.suppress(artifacts.FileInUseError, OSError):
+                artifacts.delete(digest)
+
+    def remove_unused(
+        self,
+        session: Session,
+        version: VersionRecord,
+        dataset: DatasetRecord,
+        *,
+        although_in_use: bool = False,
+    ) -> None:
+        """As `remove`, but not while something uses it. Only a person may decide otherwise."""
+        uses = session.scalars(
+            select(UseRecord)
+            .where(UseRecord.version_key == version.key)
+            .order_by(UseRecord.recorded_at)
+        ).all()
+        if uses and not although_in_use:
+            raise VersionInUseError(
+                f"Version {version.number} of “{dataset.name}” cannot be deleted, because "
+                f"it is used by {', '.join(use.user_name for use in uses)}.",
+                next_step="Keep the version, or delete what uses it first.",
+            )
+        self.remove(session, version, dataset, uses)
+
+    def remove(
+        self,
+        session: Session,
+        version: VersionRecord,
+        dataset: DatasetRecord,
+        uses: Sequence[UseRecord] = (),
+    ) -> None:
         """Mark a version as deleted. Call `clean_up` after the session, which removes its rows."""
         for format in ExportFormat:
             for split in Split:
                 artifacts.release(_FILE_USE, f"{version.id} {format.value} {split.value}")
-        version.state = _DELETED
+        version.state = DELETED
         version.deleted_at = self.now()
         # They hold pieces of the data.
         session.execute(
@@ -884,7 +961,13 @@ class DatasetsService:
             "datasets.version_deleted",
             "dataset_version",
             version.id,
-            {"dataset": dataset.name[:200], "number": version.number, "digest": version.digest},
+            {
+                "dataset": dataset.name[:200],
+                "number": version.number,
+                "digest": version.digest,
+                "used_by_count": len(uses),
+                "used_by": ", ".join(f"{use.user_kind} {use.user_id}" for use in uses),
+            },
             project_id=dataset.project_id,
             session=session,
         )
@@ -904,7 +987,7 @@ class DatasetsService:
         with self.reading() as session:
             keys = session.scalars(
                 select(VersionRecord.key).where(
-                    VersionRecord.state == _DELETED,
+                    VersionRecord.state == DELETED,
                     exists().where(MemberRecord.version_key == VersionRecord.key),
                 )
             ).all()
@@ -932,9 +1015,17 @@ class DatasetsService:
             session.execute(
                 delete(ReviewSampleRecord).where(ReviewSampleRecord.version_key == version_key)
             )
+            self.shared.forget(session, version_key)
+            for about in (MadeUpInTestRecord, OverlapRecord, OverlapCheckRecord):
+                session.execute(delete(about).where(about.version_key == version_key))
+            c = ComparisonRecord
+            compared = or_(c.old_key == version_key, c.new_key == version_key)
             session.execute(
-                delete(MadeUpInTestRecord).where(MadeUpInTestRecord.version_key == version_key)
+                delete(ComparisonItem).where(
+                    ComparisonItem.comparison_key.in_(select(c.key).where(compared))
+                )
             )
+            session.execute(delete(c).where(compared))
             self.copies.forget(session, version_key)
             session.execute(
                 delete(m).where(m.version_key == version_key, m.position <= found[-1].position)
@@ -1173,12 +1264,17 @@ class DatasetsService:
             thread = threading.Thread(
                 target=self._check_later, args=(version_id,), name="datasets-check", daemon=True
             )
-            self._check_threads = [t for t in self._check_threads if t.is_alive()] + [thread]
-            thread.start()
+            with self._checking_lock:
+                alive = [it for it in self._check_threads if it[1].is_alive()]
+                # Started inside the lock, because nobody can wait for a thread before its start.
+                thread.start()
+                self._check_threads = [*alive, (version_id, thread)]
 
-    def wait_for_checks(self) -> None:
-        """Wait until the checks in the background are done. For tests."""
-        for thread in self._check_threads:
+    def wait_for_checks(self, version_id: str | None = None) -> None:
+        """Wait until the checks in the background are done, of one version or of all."""
+        with self._checking_lock:
+            threads = [thread for one, thread in self._check_threads if version_id in (None, one)]
+        for thread in threads:
             thread.join(60)
 
     def _check_later(self, version_id: str) -> None:
@@ -1200,11 +1296,15 @@ class DatasetsService:
             )
         ).one_or_none()
         if found is None:
-            raise RowNotFoundError(
-                "This row is not in this version.",
-                next_step="Go back to the table and choose a row that is there.",
-            )
+            raise self._row_missing()
         return found
+
+    @staticmethod
+    def _row_missing() -> RowNotFoundError:
+        return RowNotFoundError(
+            "This row is not in this version.",
+            next_step="Go back to the table and choose a row that is there.",
+        )
 
     def write_row(
         self,
@@ -1461,7 +1561,7 @@ class DatasetsService:
                 .join(DatasetRecord, DatasetRecord.id == v.dataset_id)
                 .where(
                     PassageRow.document_id == document_id,
-                    v.state != _DELETED,
+                    v.state != DELETED,
                     m.left_out.is_(None),
                 )
                 .group_by(v.key, v.id, DatasetRecord.name, v.number)
@@ -1477,6 +1577,21 @@ class DatasetsService:
     def start_support_check(self, version_id: str, *, model_id: str | None = None) -> str:
         return self.support.start(version_id, SupportSettings(model_id=model_id)).id
 
+    def start_pairs(
+        self, version_id: str, *, chunk_ids: Sequence[str], like_version_id: str
+    ) -> str:
+        return self.pairs.start_like(version_id, chunk_ids, like_version_id).id
+
+    def work(self, run_id: str) -> DatasetWork:
+        run = self.runs.get(run_id)
+        return DatasetWork(
+            state=JobState(run.state),
+            done=run.done,
+            total=run.total,
+            problem=run.reason,
+            next_step=run.next_step,
+        )
+
     def support_result(self, version_id: str) -> SupportCounts:
         status = self.support.status(version_id)
         runs = [r for r in self.runs.of_version(version_id) if r.kind is RunKind.SUPPORT]
@@ -1488,8 +1603,9 @@ class DatasetsService:
             left_out=status.rejected,
             without_passage=status.without_passage,
             is_running=last is not None and last.state in RUN_ACTIVE,
-            problem=None if last is None else last.reason,
-            next_step=None if last is None else last.next_step,
+            # A check that only waits for its model has not stopped.
+            problem=last.reason if last and last.state not in RUN_ACTIVE else None,
+            next_step=last.next_step if last and last.state not in RUN_ACTIVE else None,
         )
 
     def preference_report(self, version_id: str) -> PreferenceReport:
@@ -1688,7 +1804,14 @@ class DatasetsService:
         frozen = version.state is VersionState.FROZEN
         kept = [f for f in files if frozen or artifacts.get(f.digest).kind != EXPORTED]
         if kept:
-            with self.session():
+            with self.session() as session:
+                record = self.find(session, version_id)[0]
+                if frozen:
+                    # So that nothing has to look for them when the version is deleted for good.
+                    summary = json.loads(record.summary or "{}")
+                    names = {part.digest: part.name for part in kept}
+                    summary[FILES] = {**summary.get(FILES, {}), **names}
+                    record.summary = json.dumps(summary, ensure_ascii=False)
                 for part in kept:
                     artifacts.use(
                         part.digest,
@@ -1816,28 +1939,10 @@ class DatasetsService:
         return artifacts.open(digest)
 
     def audience(self, version_id: str) -> Audience:
-        """R1 records no permissions, so every document counts as restricted (E11.10, R2)."""
-        m = MemberRecord
-        with self.reading() as session:
-            version, _ = self.find(session, version_id)
-            names = session.scalars(
-                select(PassageRow.document_name)
-                .distinct()
-                .join(RowPassage, RowPassage.passage_key == PassageRow.key)
-                .join(m, and_(m.rev == RowPassage.rev, m.left_out.is_(None)))
-                .where(m.version_key == version.key)
-                .order_by(PassageRow.document_name)
-                .limit(20)
-            ).all()
-        return Audience(
-            version_id=version_id,
-            known=False,
-            everyone=False,
-            groups=(),
-            people=(),
-            limited_by=tuple(names),
-            computed_at=self.now(),
-        )
+        return self.audiences.of(version_id)
+
+    def check_audience(self, version_id: str, line_id: str) -> AudienceCheck:
+        return self.audiences.check(version_id, line_id)
 
 
 def create() -> DatasetsService:
@@ -1853,11 +1958,17 @@ def create() -> DatasetsService:
         catalogue=lambda: registry.get(Catalogue),
         llm=lambda: registry.get(Llm),
         gates=lambda: registry.get(Gates),
+        compute=lambda: registry.get(Compute),
     )
+
+
+_stop_listening: Callable[[], None] | None = None
+_watch: Watch | None = None
 
 
 def start() -> None:
     """Called when the app opens. Runs that the last stop interrupted go on."""
+    global _stop_listening, _watch
     service = registry.get(Datasets)
     if isinstance(service, DatasetsService):
         registry.get(Projects).register(
@@ -1867,12 +1978,25 @@ def start() -> None:
                 models=lambda: registry.get(Registry),
             )
         )
+        registry.get(Security).retention.register(
+            VersionKeeper(service, models=lambda: registry.get(Registry))
+        )
+        _stop_listening = events.subscribe(TOPIC_DOCUMENT_CHANGED, service.audiences.on_documents)
         service.clean_up()
         service.runs.go_on()
+        _watch = Watch(service.shared)
+        _watch.start()
 
 
 def stop() -> None:
     """Called before the app closes."""
+    global _stop_listening, _watch
+    if _watch is not None:
+        _watch.close()
+        _watch = None
+    if _stop_listening is not None:
+        _stop_listening()
+        _stop_listening = None
     service = registry.get(Datasets)
     if isinstance(service, DatasetsService):
         service.runs.stop()

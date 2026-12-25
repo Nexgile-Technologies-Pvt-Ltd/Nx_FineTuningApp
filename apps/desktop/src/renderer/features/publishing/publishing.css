@@ -1,0 +1,8 @@
+/* Only what the shared components do not cover. */
+.publishing-ways {
+  display: grid;
+  gap: var(--nx-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

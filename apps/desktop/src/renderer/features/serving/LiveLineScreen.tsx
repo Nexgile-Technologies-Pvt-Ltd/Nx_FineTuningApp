@@ -26,6 +26,7 @@ import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import './chat.css';
+import { CopiesCard } from './CopiesCard';
 import { LineFigures } from './LineFigures';
 import {
   isSwitching,
@@ -137,6 +138,7 @@ function Line({ line, onChanged }: PartProps) {
         </Notice>
       )}
       <Now line={line} onChanged={onChanged} />
+      <CopiesCard lineId={line.line_id} />
       <GuardrailsCard lineId={line.line_id} />
       <LineFigures lineId={line.line_id} />
       <Another line={line} onChanged={onChanged} />

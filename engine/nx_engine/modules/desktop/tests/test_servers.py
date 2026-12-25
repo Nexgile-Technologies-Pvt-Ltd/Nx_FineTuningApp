@@ -238,10 +238,8 @@ def test_look_first_and_then_add(client: TestClient, team: Played) -> None:
 
 
 def test_a_permission_of_the_user_stays(client: TestClient, other: Played) -> None:
-    from nx_engine.modules.desktop.servers.calls import PURPOSE
-
     egress, port = registry.get(Security).egress, int(other.address.rpartition(":")[2])
-    mine = egress.allow("localhost", port, PURPOSE, internal=True, note="Mine")
+    mine = egress.allow("localhost", port, EgressPurpose.TEAM_SERVER, internal=True, note="Mine")
     client.post(f"{BASE}/look", json={"address": other.address})
     client.delete(f"{BASE}/{add(client, other)}")
     assert mine.id in {rule.id for rule in egress.rules()}
@@ -552,6 +550,33 @@ def test_two_servers_stay_apart(client: TestClient, team: Played, other: Played)
     assert names(client, second) is not None
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a list that a test can change")
+def test_the_list_of_the_system_counts(
+    client: TestClient, one_team: Played, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    address = {"address": one_team.address}
+    problem(client.post(f"{BASE}/look", json=address), 503, "desktop.server_certificate")
+    # OpenSSL reads the list of the system from here, https://docs.openssl.org/3.5/man7/openssl-env/
+    monkeypatch.setenv("SSL_CERT_FILE", one_team.certificate_file)
+    assert client.post(f"{BASE}/look", json=address).status_code == 200
+
+
+def test_an_authority_that_was_added_later_counts_at_once(
+    client: TestClient, team: Played, other: Played
+) -> None:
+    trust(client, team.certificate_file)
+    first = add(client, team)
+    sign_in(client, team, first, "ana")
+    names(client, first)
+    trust(client, other.certificate_file)
+    second = add(client, other)
+    client.post(f"{BASE}/{second}/key", json={"key": KEY})
+    body = {"name": "Added", "business_unit": "Sample unit", "owner_name": "Sample Owner"}
+    page = f"{BASE}/{second}/api/v1/projects"
+    assert client.post(page, json=body).status_code == 201
+    assert "Added" in names(client, second)
+
+
 def test_a_client_for_jobs(client: TestClient, team: Played) -> None:
     server_id = add(client, team)
     servers = registry.get(Desktop).servers
@@ -584,12 +609,6 @@ def test_an_unknown_server(client: TestClient) -> None:
     ]
     for call in calls:
         problem(call(), 404, "desktop.server_not_found")
-
-
-def test_the_purpose_is_known() -> None:
-    from nx_engine.modules.desktop.servers.calls import PURPOSE
-
-    assert PURPOSE in EgressPurpose
 
 
 def test_the_stand_in_fits() -> None:

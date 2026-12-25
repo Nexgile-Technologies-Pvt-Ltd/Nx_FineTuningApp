@@ -185,7 +185,7 @@ class LiveTraffic:
         line = self._parts.projects.require_writable(line_id)
         _check_settings(settings)
         if settings.is_on:
-            stop = self._quality.stopped(line_id, needs_budget=budget is None)
+            stop = self._quality.stopped(line, needs_budget=budget is None)
             if stop is not None:
                 raise LiveSampleNotValidError(stop.reason, next_step=stop.next_step)
         if budget is not None:
@@ -355,7 +355,7 @@ class LiveTraffic:
             starts = {kind: open_start(session, line.id, kind) for kind in TrafficKind}
             expected = tuple(_to_expected(it) for it in self._inputs.expected(session, line.id))
         settings = LiveSampleSettings() if row is None else _SETTINGS.validate_python(row.settings)
-        stop = self._quality.stopped(line.id)
+        stop = self._quality.stopped(line)
         budget = self._quality.budget(line.id)
         return TrafficWatch(
             line_id=line.id,
@@ -363,7 +363,7 @@ class LiveTraffic:
             project_id=line.project_id,
             inputs=inputs,
             inputs_start=to_start(starts[TrafficKind.INPUTS]),
-            words_problem=self._inputs.words_problem(line.id),
+            words_problem=self._inputs.words_problem(line),
             quality=tuple(it for it in quality if it is not None),
             quality_start=to_start(starts[TrafficKind.QUALITY]),
             sample=settings,

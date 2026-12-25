@@ -6,6 +6,7 @@ import {
   EmptyState,
   Form,
   Load,
+  type Loadable,
   Notice,
   NumberField,
   parseNumber,
@@ -15,7 +16,11 @@ import {
   useForm,
   useRequest,
 } from '@nexgile/ui';
+import { useEffect } from 'react';
 import { engine } from '../../app/engine';
+import { LimitFields } from './LimitFields';
+import { type LimitProposal, type LimitRow, limitsOf, rowsOf, wrongLimits } from './limits';
+import { ModelHint, namesOf } from './ModelHint';
 import type { Choices, Move } from './moves';
 
 const MAX_REASON = 500;
@@ -85,6 +90,8 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
           minutes: String(step.min_minutes),
           requests: String(step.min_requests),
         })),
+      limits: [] as LimitRow[],
+      goesOnAlone: false,
       reason: '',
     },
     validate: (values) => ({
@@ -92,6 +99,10 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
       to: values.to ? null : 'Choose the new model.',
       from: several(values) && !values.from ? 'Choose the model that gives the task away.' : null,
       steps: wrongSteps(values.steps),
+      limits:
+        proposal.status === 'loading'
+          ? 'Wait until the limits are worked out.'
+          : wrongLimits(values.limits),
       reason: wrongReason(values.reason, true),
     }),
     onSubmit: async (values) => {
@@ -108,6 +119,8 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
           })),
           { percent: 100, min_minutes: 0, min_requests: 0 },
         ],
+        limits: limitsOf(values.limits),
+        goes_on_alone: values.goesOnAlone && values.limits.some((row) => row.isOn),
       };
       await unwrap(engine.POST('/api/v1/router/rollouts', { body }));
       props.onSaved();
@@ -117,6 +130,19 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
   const chosen = tasks.find((task) => task.task === values.task);
   const now = chosen?.now ?? [];
   const refused = chosen?.models.filter((model) => model.problem !== null) ?? [];
+  const { set } = form;
+  const proposal: Loadable<LimitProposal | null> = useRequest(
+    async (signal) => {
+      if (!values.task || !values.to || (several(values) && !values.from)) return null;
+      const from = several(values) ? { from_target_id: values.from } : {};
+      const query = { task: values.task, to_target_id: values.to, ...from };
+      return unwrap(engine.GET('/api/v1/router/rollouts/limits', { params: { query }, signal }));
+    },
+    [values.task, values.to, values.from],
+  );
+  const proposed = proposal.status === 'ready' ? proposal.data : null;
+  // Other models have other figures, so a new choice brings new limits.
+  useEffect(() => set('limits', proposed ? rowsOf(proposed) : []), [proposed, set]);
 
   function change(index: number, part: Partial<Row>) {
     form.set(
@@ -135,11 +161,7 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
           label: task.task,
           ...(task.is_moving ? { blockedReason: 'moves already' } : {}),
         }))}
-        hint={
-          now.length > 0
-            ? `Goes to ${now.map((model) => `“${model.name}”`).join(' and ')} now.`
-            : 'No model gets this task now.'
-        }
+        hint={now.length > 0 ? `Goes to ${namesOf(now)} now.` : 'No model gets this task now.'}
         {...form.field('task')}
         onChange={(task) => {
           form.set('task', task);
@@ -155,17 +177,7 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
           label: model.name,
           ...(model.problem !== null ? { blockedReason: 'not allowed' } : {}),
         }))}
-        hint={
-          refused.length > 0 ? (
-            <ul>
-              {refused.map((model) => (
-                <li key={model.target_id}>{model.problem}</li>
-              ))}
-            </ul>
-          ) : (
-            'Only models that passed the tests of this task.'
-          )
-        }
+        hint={<ModelHint refused={refused} />}
         {...form.field('to')}
       />
       {several(values) && (
@@ -184,9 +196,8 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
         <legend className="nx-label">Steps</legend>
         <div className="nx-stack">
           <p className="nx-hint">
-            The share is one of conversations, and each one stays with its model. You take every
-            step yourself. Before a step has its minimum time and requests, the next one needs a
-            reason.
+            The share is one of conversations, and each one stays with its model. Before a step has
+            its minimum time and requests, the next one needs a reason.
           </p>
           {values.steps.map((row, index) => (
             <Toolbar label={`Step ${index + 1}`} key={`step-${index + 1}`}>
@@ -236,6 +247,14 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
           {form.errors.steps && <Notice tone="bad" title={form.errors.steps} />}
         </div>
       </fieldset>
+      <LimitFields
+        proposal={proposal}
+        rows={values.limits}
+        onChange={(rows) => set('limits', rows)}
+        goesOnAlone={values.goesOnAlone}
+        onGoesOnAlone={(value) => set('goesOnAlone', value)}
+        error={form.errors.limits}
+      />
       <TextAreaField
         label="Reason"
         hint="It goes into the activity log."

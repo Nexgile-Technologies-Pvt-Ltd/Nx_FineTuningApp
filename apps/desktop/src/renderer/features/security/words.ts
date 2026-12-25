@@ -42,13 +42,37 @@ export const PURPOSES: Record<Purpose, string> = {
   list_update: 'Update price and licence lists',
   notification: 'Send notifications',
   export: 'Send results to another system',
+  identity_provider: 'Sign people in',
+  team_server: 'Work on a team server',
+  tickets: 'Ask for approvals in a ticket tool',
+  vault: 'Read secrets from your vault',
+  document_reading: 'Send documents to your own reader',
   local_process: 'Talk to a part of this app',
   not_declared: 'No purpose given',
 };
 
+/** The engine has it already. It moves up when its description names it (#3). */
+const MORE_PURPOSES: Record<string, string> = {
+  key_service: 'Ask your key service for the key of the server',
+};
+
+export const purposeWords = (purpose: string) =>
+  PURPOSES[purpose as Purpose] ?? MORE_PURPOSES[purpose] ?? purpose;
+
+/** The page for each of these allows its address by itself. */
+const NOT_BY_HAND: readonly Purpose[] = [
+  'local_process',
+  'not_declared',
+  'identity_provider',
+  'team_server',
+  'tickets',
+  'vault',
+  'document_reading',
+];
+
 /** Those that a person can allow an address for. */
 export const CHOICES = (Object.keys(PURPOSES) as Purpose[]).filter(
-  (purpose) => purpose !== 'local_process' && purpose !== 'not_declared',
+  (purpose) => !NOT_BY_HAND.includes(purpose),
 );
 
 export const REFUSALS: Record<NonNullable<Connection['refusal']>, string> = {
@@ -58,6 +82,7 @@ export const REFUSALS: Record<NonNullable<Connection['refusal']>, string> = {
   bad_address: 'Not a usable address',
   name_not_found: 'Name not found',
   blocked_by_policy: 'Blocked by your company',
+  outside_region: 'Outside the region of your data',
   offline_mode: 'The app works offline',
   check_failed: 'The check could not run',
 };
@@ -73,6 +98,7 @@ export const SECRET_STATES: Record<SecretItem['state'], { tone: Tone; words: str
   saved: { tone: 'good', words: 'Saved' },
   session_only: { tone: 'info', words: 'Until the app closes' },
   needs_entry: { tone: 'warn', words: 'Enter it again' },
+  in_vault: { tone: 'good', words: 'In your vault' },
 };
 
 /** "datasets.version_frozen" becomes "Version frozen". */
@@ -131,4 +157,16 @@ export function dayOf(moment: string): string {
 /** The engine wants a reason of three letters or more for everything about deletion. */
 export function whyProblem(why: string): string | null {
   return why.trim().length >= 3 ? null : 'Say why, in 3 letters or more.';
+}
+
+/** A day in the clock of this computer, as a date field has it. */
+export function dayIn(days: number, now = new Date()): string {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const two = (part: number) => String(part).padStart(2, '0');
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+}
+
+/** The last second of a day from a date field. */
+export function endOfDay(day: string): string {
+  return new Date(`${day}T23:59:59`).toISOString();
 }

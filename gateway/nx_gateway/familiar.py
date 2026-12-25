@@ -16,6 +16,7 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from functools import lru_cache
+from itertools import chain
 from typing import Any
 
 from nx_gateway.settings import Familiar
@@ -24,6 +25,7 @@ from nx_gateway.settings import Familiar
 LEAST_WORDS = 5
 #: Only the start of a very long question is looked at. It takes about 3 ms.
 MOST_WORDS_READ = 2_000
+_MOST_SIGNS_READ = 100_000
 #: Fewer questions than this are no profile (proposed).
 LEAST_QUESTIONS = 50
 #: A profile with more words than this would make the settings too large (proposed).
@@ -46,12 +48,10 @@ _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]
 
 def words_of(text: str) -> list[str]:
     """All numbers are the same word, and a script without spaces gives single characters."""
-    words: list[str] = []
-    for found in _WORD.finditer(text.casefold()):
-        word = _DIGITS.sub("0", found[0])
-        words += word if _NO_SPACES.search(word) else (word,)
-        if len(words) >= MOST_WORDS_READ:
-            break
+    text = _DIGITS.sub("0", text[:_MOST_SIGNS_READ].casefold())
+    words: list[str] = _WORD.findall(text)
+    if _NO_SPACES.search(text):
+        words = list(chain.from_iterable(w if _NO_SPACES.search(w) else (w,) for w in words))
     return words[:MOST_WORDS_READ]
 
 
@@ -70,9 +70,13 @@ def _text_of(message: Mapping[str, Any]) -> str:
     return "\n".join(text for text in texts if isinstance(text, str))
 
 
-def _hash(word: str) -> int:
+def word_hash(word: str) -> int:
     digest = hashlib.blake2b(word.encode("utf-8", "surrogatepass"), digest_size=8).digest()
     return int.from_bytes(digest)
+
+
+def hashes_of(words: Iterable[str]) -> dict[str, int]:
+    return {word: word_hash(word) for word in set(words)}
 
 
 def _places(word: int, bits: int) -> Iterable[int]:
@@ -86,16 +90,22 @@ def _bits_of(words: str) -> bytes:
     return base64.b64decode(words)
 
 
-def unknown_share(profile: Familiar, words: Sequence[str]) -> float:
+def unknown_share(
+    profile: Familiar, words: Sequence[str], hashes: Mapping[str, int] | None = None
+) -> float:
     bits = _bits_of(profile.words)
     size = len(bits) * 8
-    known: dict[str, bool] = {}
-    unknown = 0
-    for word in words:
-        if word not in known:
-            known[word] = all(bits[at >> 3] >> (at & 7) & 1 for at in _places(_hash(word), size))
-        unknown += not known[word]
-    return unknown / len(words)
+    unknown = set()
+    for word, value in (hashes_of(words) if hashes is None else hashes).items():
+        # The same places as in ``_places``, written out because this runs for each request.
+        at, step = value >> 32, (value & 0xFFFF_FFFF) | 1
+        for _ in range(_PROBES):
+            place = at % size
+            if not bits[place >> 3] >> (place & 7) & 1:
+                unknown.add(word)
+                break
+            at += step
+    return sum(word in unknown for word in words) / len(words)
 
 
 def learn(questions: Iterable[str]) -> Familiar | None:
@@ -105,7 +115,7 @@ def learn(questions: Iterable[str]) -> Familiar | None:
     others: list[tuple[int, ...]] = []
     longest = 0
     for number, question in enumerate(q for q in map(words_of, questions) if len(q) >= LEAST_WORDS):
-        hashes = tuple(map(_hash, question))
+        hashes = tuple(map(word_hash, question))
         longest = max(longest, len(hashes))
         if number % 5 == 4:
             others.append(hashes)

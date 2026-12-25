@@ -25,6 +25,10 @@ export interface DesktopSettings {
   updates: UpdateSettings | null;
   /** By the ID of the workspace. */
   backups: Record<string, BackupNotes>;
+  /** An organisation had set something at the last start. */
+  managed: boolean;
+  /** The ID of the team server on which the screens work, or empty for this computer. */
+  teamServer: string;
 }
 
 const DEFAULTS: DesktopSettings = {
@@ -36,6 +40,8 @@ const DEFAULTS: DesktopSettings = {
   awaySince: '',
   updates: null,
   backups: {},
+  managed: false,
+  teamServer: '',
 };
 
 const text = (value: unknown): value is string => typeof value === 'string';
@@ -61,6 +67,8 @@ const CHECKS: { [K in keyof DesktopSettings]: (value: unknown) => boolean } = {
   },
   backups: (value) =>
     typeof value === 'object' && value !== null && Object.values(value).every(areBackupNotes),
+  managed: (value) => typeof value === 'boolean',
+  teamServer: text,
 };
 
 export class SettingsFile {

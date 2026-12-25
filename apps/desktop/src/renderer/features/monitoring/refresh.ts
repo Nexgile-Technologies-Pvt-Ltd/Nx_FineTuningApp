@@ -21,8 +21,8 @@ export const STATE: Record<Refresh['state'], { words: string; tone: Tone }> = {
 /** In the order in which they happen. */
 export const STEPS: ReadonlyArray<{ step: Step; words: string }> = [
   { step: 'approval', words: 'A person allows it' },
-  { step: 'test_cases', words: 'Test cases from changed documents' },
   { step: 'passages', words: 'New passages' },
+  { step: 'test_cases', words: 'Test cases from changed documents' },
   { step: 'pairs', words: 'Rows for the new passages' },
   { step: 'dataset', words: 'New dataset' },
   { step: 'training', words: 'Training' },
@@ -46,6 +46,7 @@ export const EFFECT: Record<Schemas['DocumentEffect'], { words: string; tone: To
 
 /** What the link to the place says, where a person does their part. */
 export function placeWords(path: string): string {
+  if (path.endsWith('/test-cases')) return 'Decide about the test cases';
   if (path.startsWith('/registry/gates/')) return 'Open the decision';
   if (path.startsWith('/registry/versions/')) return 'Open the version';
   if (path.startsWith('/evaluation/runs/')) return 'Open the test run';

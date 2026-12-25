@@ -10,13 +10,13 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, insert, literal_column, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.router import RouterError
 from nx_engine.contracts.security import AuditCategory
+from nx_engine.core.sql import start_of_hour
 from nx_engine.modules.router.log_queries import ADDED_UP, REQUESTS, WITHOUT_TOKENS
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
@@ -55,6 +55,12 @@ _SAME = (
     "hard_case",
     "signal",
 )
+
+
+def forget_explanations(session: Session) -> None:
+    """Many requests share one explanation. It goes with the last of them."""
+    used = select(DecisionRow.explanation).distinct()
+    session.execute(delete(ExplanationRow).where(ExplanationRow.digest.not_in(used)))
 
 
 class LogDaysError(RouterError):
@@ -124,8 +130,7 @@ class LogHistory:
             total += gone
         if total:
             with self._parts.session() as session:
-                used = select(DecisionRow.explanation).distinct()
-                session.execute(delete(ExplanationRow).where(ExplanationRow.digest.not_in(used)))
+                forget_explanations(session)
             log.info("Summarised %d old entries of the decision log", total)
         return total
 
@@ -134,10 +139,13 @@ class LogHistory:
             handed_over = session.get_one(GatewayRow, GATEWAY_ROW).ledger_position
             # An entry waits until the ledger has it. Otherwise its cost would be lost.
             too_old = (DecisionRow.at < limit) & (DecisionRow.position <= handed_over)
+            # The database refuses the whole group when one entry in it is under a legal hold.
+            if held := self._parts.security.retention.held_projects():
+                too_old &= DecisionRow.project_id.not_in(held)
             old = select(DecisionRow.at).where(too_old).order_by(DecisionRow.at)
             last = session.scalar(old.offset(GROUP - 1).limit(1))
             chosen = too_old if last is None else too_old & (DecisionRow.at <= last)
-            hour: ColumnElement[Any] = literal_column("strftime('%Y-%m-%d %H:00:00.000000', at)")
+            hour = start_of_hour(DecisionRow.at)
             columns = [getattr(DecisionRow, name) for name in _SAME]
             sums = (
                 select(

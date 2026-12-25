@@ -28,6 +28,7 @@ import { aboutModel, costRange, promptsInWords, timeRange, whereItRuns } from '.
 type Problem = Plan['problems'][number];
 
 export interface PlanChange {
+  method?: 'written_answers';
   teacher?: string;
   sample?: string;
   budget?: string;
@@ -38,6 +39,8 @@ export interface PlanChange {
 
 export function PlanView(props: {
   plan: Plan;
+  /** The student writes, and the teacher scores each word. */
+  scores: boolean;
   busy: boolean;
   /** The form has changed since, so these numbers belong to older choices. */
   outdated: boolean;
@@ -59,8 +62,18 @@ export function PlanView(props: {
         </Notice>
       )}
       <p>
-        <strong>{plan.student.name}</strong> learns from <strong>{plan.teacher.name}</strong> on{' '}
-        {plan.target_name}, with {promptsInWords(plan.estimate.teacher.prompts)}.{' '}
+        {props.scores ? (
+          <>
+            On {plan.target_name}, <strong>{plan.student.name}</strong> answers{' '}
+            {promptsInWords(plan.estimate.teacher.prompts)}, and{' '}
+            <strong>{plan.teacher.name}</strong> scores each word.
+          </>
+        ) : (
+          <>
+            <strong>{plan.student.name}</strong> learns from <strong>{plan.teacher.name}</strong> on{' '}
+            {plan.target_name}, with {promptsInWords(plan.estimate.teacher.prompts)}.
+          </>
+        )}{' '}
         {plan.test_set_name !== null &&
           `First, both of them answer the test set “${plan.test_set_name}”.`}
       </p>
@@ -87,9 +100,10 @@ export function PlanView(props: {
       )}
       {plan.problems.map((problem) => (
         <Stop
-          key={problem.code}
+          key={`${problem.code} ${problem.detail}`}
           problem={problem}
           plan={plan}
+          scores={props.scores}
           onChange={onChange}
           onOverride={() => setOpen('override')}
         />
@@ -102,7 +116,7 @@ export function PlanView(props: {
           {warning}
         </Notice>
       ))}
-      <EstimateView estimate={plan.estimate} />
+      <EstimateView estimate={plan.estimate} scores={props.scores} />
       <div>
         <Button size="small" variant="quiet" icon="document" onClick={() => setOpen('file')}>
           Show the run file
@@ -138,6 +152,7 @@ export function PlanView(props: {
 function Stop(props: {
   problem: Problem;
   plan: Plan;
+  scores: boolean;
   onChange: (change: PlanChange) => void;
   onOverride: () => void;
 }) {
@@ -145,10 +160,21 @@ function Stop(props: {
   const connections = useFirstOpenPath()('/catalogue/connections');
   const { budget } = plan.estimate;
   const aboutTeacher =
-    problem.code.startsWith('distill.teacher_') || plan.teacher.blocked_reason === problem.detail;
+    problem.code.startsWith('distill.teacher_') ||
+    ABOUT_THE_PAIR.has(problem.code) ||
+    plan.teacher.blocked_reason === problem.detail;
   const aboutBudget = problem.code.startsWith('distill.budget_');
   const aboutOrdinary = problem.code.startsWith('distill.ordinary_');
+  const goesAwayWithAnswers =
+    ABOUT_THE_PAIR.has(problem.code) ||
+    problem.code.startsWith('distill.on_policy_') ||
+    problem.code === 'compute.does_not_fit';
   const actions = [
+    plan.can_write_answers && goesAwayWithAnswers && (
+      <Button key="write" size="small" onClick={() => onChange({ method: 'written_answers' })}>
+        Learn from written answers
+      </Button>
+    ),
     aboutOrdinary && (
       <Button key="no-ordinary" size="small" onClick={() => onChange({ ordinary: NO_ORDINARY })}>
         Do without the ordinary fine-tune
@@ -195,9 +221,13 @@ function Stop(props: {
       />
       {aboutTeacher && (
         <section aria-label="Other teachers" className="nx-stack">
-          <h3>Teachers that can answer now</h3>
+          <h3>{props.scores ? 'Teachers that can score now' : 'Teachers that can answer now'}</h3>
           {plan.alternatives.length === 0 && (
-            <p>No other model that may be a teacher can answer now.</p>
+            <p>
+              {props.scores
+                ? 'No other model that may be a teacher is here, runs here and has the words of the student.'
+                : 'No other model that may be a teacher can answer now.'}
+            </p>
           )}
           <ul className="ds-prompts">
             {plan.alternatives.map((model) => (
@@ -213,7 +243,7 @@ function Stop(props: {
               </li>
             ))}
           </ul>
-          {connections && (
+          {connections && !props.scores && (
             <Link to={connections}>Add a GPU server or a hosted model as a connection</Link>
           )}
         </section>
@@ -222,9 +252,25 @@ function Stop(props: {
   );
 }
 
+/** The two models do not fit each other. Another teacher can, and written answers always do. */
+const ABOUT_THE_PAIR: ReadonlySet<string> = new Set([
+  'distill.no_token_scores',
+  'distill.other_vocabulary',
+  'distill.vocabulary_unknown',
+]);
+
 const RULE = 'Everything that a distillation needs has to be ready before it starts.';
 const RULES: Record<string, string> = {
+  'catalogue.model_not_on_this_computer':
+    'The files of both models have to be here before the student can be trained.',
   'catalogue.': 'The licence gate decides which model may be a teacher or a student.',
+  'distill.no_token_scores':
+    'A teacher can score the words of a student only when the app itself runs it.',
+  'distill.other_vocabulary':
+    'A teacher can score the words of a student only when both split a text in the same way.',
+  'distill.vocabulary_unknown':
+    'A teacher can score the words of a student only when both split a text in the same way.',
+  'distill.on_policy_': 'The teacher and the student work on the same GPU at the same time.',
   'distill.budget_':
     'The app never spends more than your budget, for the teacher and the training.',
   'distill.ordinary_':
@@ -240,6 +286,8 @@ interface Row {
   what: string;
   time: string;
   cost: Cost;
+  /** Its cost is a part of another row. */
+  isInside?: boolean;
   /** Nobody knows how many hours it needs, only what an hour costs. */
   byTheHour?: boolean;
 }
@@ -262,7 +310,8 @@ const columns: ReadonlyArray<Column<Row>> = [
   {
     id: 'cost',
     header: 'Cost',
-    cell: (row) => (row.byTheHour ? 'by the hour' : costRange(row.cost)),
+    cell: (row) =>
+      row.isInside ? 'in the training' : row.byTheHour ? 'by the hour' : costRange(row.cost),
     align: 'end',
     minWidth: 9,
   },
@@ -280,7 +329,7 @@ function rowsAndMemory(training: Estimate['training']): string {
   ].join(', ');
 }
 
-export function EstimateView({ estimate }: { estimate: Estimate }) {
+export function EstimateView({ estimate, scores }: { estimate: Estimate; scores: boolean }) {
   const { teacher, training, ordinary, total, budget } = estimate;
   return (
     <>
@@ -293,10 +342,13 @@ export function EstimateView({ estimate }: { estimate: Estimate }) {
           {
             id: 'teacher',
             part: 'Teacher',
-            what: `${formatNumber(teacher.answers)} answers to ${promptsInWords(teacher.prompts)}, ${formatNumber(big(teacher.input_tokens))} tokens to read and up to ${formatNumber(big(teacher.high_output_tokens))} to write`,
-            time: 'not known yet',
+            what: scores
+              ? 'Scores each word that the student writes'
+              : `${formatNumber(teacher.answers)} answers to ${promptsInWords(teacher.prompts)}, ${formatNumber(big(teacher.input_tokens))} tokens to read and up to ${formatNumber(big(teacher.high_output_tokens))} to write`,
+            time: scores ? 'in the training' : 'not known yet',
             cost: teacher.cost,
             byTheHour: teacher.by_the_hour,
+            isInside: scores,
           },
           {
             id: 'training',

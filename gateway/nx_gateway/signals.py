@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from nx_gateway.familiar import LEAST_WORDS, MOST_WORDS_READ, unknown_share, words_of
+from nx_gateway.familiar import LEAST_WORDS, MOST_WORDS_READ, hashes_of, unknown_share, words_of
 from nx_gateway.settings import Check, Familiar, HardCase
 
 
@@ -48,6 +48,13 @@ def is_new_question(messages: object) -> bool:
 
 def unlike_training(profile: Familiar, question: str) -> Signal | None:
     words = words_of(question)
+    return unlike_known(profile, words, hashes_of(words))
+
+
+def unlike_known(
+    profile: Familiar, words: Sequence[str], hashes: Mapping[str, int]
+) -> Signal | None:
+    """The same for a question whose words were read already."""
     if len(words) < LEAST_WORDS:
         return None
     if len(words) > profile.most_words and profile.most_words < MOST_WORDS_READ:
@@ -57,7 +64,7 @@ def unlike_training(profile: Familiar, question: str) -> Signal | None:
             value=len(words),
             limit=profile.most_words,
         )
-    share = unknown_share(profile, words)
+    share = unknown_share(profile, words, hashes)
     if share <= profile.most_unknown:
         return None
     return Signal(
@@ -70,6 +77,7 @@ def unlike_training(profile: Familiar, question: str) -> Signal | None:
 
 @dataclass(slots=True)
 class _Call:
+    id: str = ""
     name: str = ""
     arguments: str = ""
     is_function: bool = True
@@ -116,6 +124,7 @@ class Answer:
         if isinstance(function, dict):
             known.name += str(function.get("name") or "")
             known.arguments += str(function.get("arguments") or "")
+        known.id = known.id or str(call.get("id") or "")
 
     @property
     def text(self) -> str:
@@ -124,6 +133,23 @@ class Answer:
     @property
     def calls(self) -> Sequence[_Call]:
         return tuple(self._calls.values())
+
+    def message(self) -> dict[str, Any] | None:
+        """The answer as one message in the format of OpenAI. None when nothing came."""
+        text, calls = self.text, self.calls
+        if not text and not calls:
+            return None
+        message: dict[str, Any] = {"role": "assistant", "content": text or None}
+        if calls:
+            message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in calls
+            ]
+        return message
 
     @property
     def confidence(self) -> float | None:

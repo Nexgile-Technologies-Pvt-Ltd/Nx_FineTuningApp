@@ -5,7 +5,7 @@ No table holds a found value. Finds are stored as positions in the original text
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -362,6 +362,17 @@ class TemplatePartRow(Base):
     ignored: Mapped[bool]
 
 
+class TemplateUseRow(Base):
+    """A document that had this paragraph in the last run, so that the text can go with the last one."""
+
+    __tablename__ = "curation_template_uses"
+    __table_args__ = (sa.Index(None, "project_id"), sa.Index(None, "document_id"))
+
+    template_id: Mapped[str] = mapped_column(primary_key=True)
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+
+
 class ChunkSetRow(Base):
     """All chunks of a project that were cut with the same settings."""
 
@@ -405,19 +416,29 @@ class CutRow(Base):
     current: Mapped[bool]
     #: The user asked for headings, and the document has none.
     no_headings: Mapped[bool]
+    #: The chunks in use, after the changes by hand.
     chunk_count: Mapped[int]
+    #: How many changes by hand are in it.
+    edit_count: Mapped[int] = mapped_column(default=0, server_default=sa.text("0"))
     created_at: Mapped[datetime]
 
 
 class ChunkRow(Base):
-    """A passage for training. Its text is redacted."""
+    """A passage for training. Its text is redacted.
+
+    Its text and place never change. A change by hand makes new rows, and says in `in_use`
+    which ones count, see `by_hand/`.
+    """
 
     __tablename__ = "curation_chunks"
-    __table_args__ = (sa.UniqueConstraint("cut_id", "ordinal"),)
+    __table_args__ = (sa.Index(None, "cut_id", "ordinal", "part"),)
 
     id: Mapped[str] = mapped_column(primary_key=True)
     cut_id: Mapped[str]
     ordinal: Mapped[int]
+    #: The order of parts with the same number, after a person split it.
+    part: Mapped[int] = mapped_column(default=0, server_default=sa.text("0"))
+    in_use: Mapped[bool] = mapped_column(default=True, server_default=sa.true())
     text: Mapped[str]
     #: The place in the original text of this document version.
     start: Mapped[int]
@@ -434,6 +455,149 @@ class ChunkRow(Base):
     #: The flags `redaction_harms_text` and `personal_data_not_checked`.
     harmed: Mapped[bool]
     unchecked: Mapped[bool]
+
+    # Only for a chunk that a person made.
+    #: The last change that made it.
+    edit_id: Mapped[str | None]
+    #: The chunks of the app that it was made from.
+    origins: Mapped[list[str] | None] = mapped_column(sa.JSON(none_as_null=True))
+    #: `[start, end, first_page, last_page]` for each passage, when it has several.
+    places: Mapped[list[list[int | None]] | None] = mapped_column(sa.JSON(none_as_null=True))
+    #: It has words that are not in the chunks of the app.
+    added: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
+
+
+class ChunkEditRow(Base):
+    """A person split, joined, changed or dropped chunks of a document.
+
+    It is made again each time the document is cut, or shown as a conflict when its
+    passage is not there any more.
+    """
+
+    __tablename__ = "curation_chunk_edits"
+    __table_args__ = (sa.Index(None, "project_id", "state"), sa.Index(None, "document_id"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    document_id: Mapped[str]
+    document_version: Mapped[int]
+    #: `split`, `join`, `change` or `drop`.
+    kind: Mapped[str]
+    #: The IDs of the chunks that it replaces, in their order.
+    before: Mapped[list[str]] = mapped_column(sa.JSON)
+    #: The texts that a person cut or typed, without what repeats the chunk before. Redacted.
+    after: Mapped[list[str]] = mapped_column(sa.JSON)
+    #: `applied`, `conflict` or `undone`.
+    state: Mapped[str]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+    ended_by: Mapped[str | None]
+    ended_at: Mapped[datetime | None]
+
+
+class PairCheckRow(Base):
+    """A person looked again at a pair whose passage was changed by hand, and it is still right."""
+
+    __tablename__ = "curation_pair_checks"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    row_id: Mapped[str] = mapped_column(primary_key=True)
+    #: Another text of the pair needs another look.
+    content_digest: Mapped[str] = mapped_column(primary_key=True)
+    chunk_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    checked_by: Mapped[str]
+    checked_at: Mapped[datetime]
+
+
+class VersionFactsRow(Base):
+    """What a document says about itself: from when, where, and which version it is."""
+
+    __tablename__ = "curation_version_facts"
+    __table_args__ = (
+        sa.Index(None, "project_id", "name_digest"),
+        sa.Index(None, "project_id", "title_digest"),
+    )
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: What was read. When one of these three is different now, it is read again.
+    document_version: Mapped[int]
+    redaction_version: Mapped[str]
+    reader: Mapped[int]
+    #: Documents with the same digest are versions of one document, see `versions/reading.py`.
+    name_digest: Mapped[str | None]
+    title_digest: Mapped[str | None]
+    text_digest: Mapped[str]
+    effective_from: Mapped[date | None]
+    #: `missing`, `several` or `unclear`, when there is no date.
+    date_problem: Mapped[str | None]
+    #: The words of the document, redacted: the cue and the date, and nothing else.
+    date_quotes: Mapped[list[str]] = mapped_column(sa.JSON)
+    version: Mapped[str | None]
+    version_quote: Mapped[str | None]
+    regions: Mapped[list[str]] = mapped_column(sa.JSON)
+    region_quotes: Mapped[list[str]] = mapped_column(sa.JSON)
+
+
+class VersionAnswerRow(Base):
+    """What a person said about one version of a document. It counts before what was read."""
+
+    __tablename__ = "curation_version_answers"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: A new version of the file needs a new answer.
+    document_version: Mapped[int]
+    #: Each of them is empty when the person left it as it was read.
+    effective_from: Mapped[date | None]
+    version: Mapped[str | None]
+    regions: Mapped[list[str] | None] = mapped_column(sa.JSON(none_as_null=True))
+    answered_by: Mapped[str]
+    answered_at: Mapped[datetime]
+
+
+class VersionLinkRow(Base):
+    """A person said that these two are versions of one document."""
+
+    __tablename__ = "curation_version_links"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    #: The smaller ID first.
+    one_id: Mapped[str] = mapped_column(primary_key=True)
+    two_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class VersionDecisionRow(Base):
+    """An owner retired a document, kept it, or brought it back. The newest one counts.
+
+    Rows never change, so together they are the history.
+    """
+
+    __tablename__ = "curation_version_decisions"
+    __table_args__ = (sa.Index(None, "project_id"), sa.Index(None, "document_id"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    document_id: Mapped[str]
+    document_version: Mapped[int]
+    #: `retired`, `kept` or `brought_back`.
+    kind: Mapped[str]
+    #: The version that takes its place.
+    successor_id: Mapped[str | None]
+    successor_version: Mapped[int | None]
+    #: The first day on which it is not used any more, when it was retired.
+    retired_from: Mapped[date | None]
+    #: What the person saw about both documents, see `OldVersions.evidence`.
+    evidence: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    reason: Mapped[str]
+    #: The owner of the document, as typed, and who typed it.
+    owner_name: Mapped[str]
+    entered_by: Mapped[str]
+    decided_at: Mapped[datetime]
 
 
 class DeletedOriginalRow(Base):

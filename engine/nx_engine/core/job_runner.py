@@ -442,7 +442,10 @@ class JobRunner:
         jobs.calling.asked_to_stop = lambda: live.stop == "cancel" or live.closing or live.ended
         try:
             function, args, kwargs = unpack(packed)
-            with jobs.as_caller(live.caller):
+            with (
+                jobs.as_caller(live.caller, live.project_id),
+                artifacts.working_for(live.project_id),
+            ):
                 result = function(*args, **kwargs)
                 if isinstance(result, Iterator):
                     self._send_rows(live, number, result)

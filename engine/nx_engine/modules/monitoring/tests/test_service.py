@@ -31,6 +31,7 @@ from nx_engine.contracts.monitoring import (
 from nx_engine.contracts.projects import LineArchivedError, Outcome, Stage, TriggerKind
 from nx_engine.contracts.registry import NodeKind, TraceGap, VersionStatus
 from nx_engine.core.errors import AppError, InvalidError
+from nx_engine.core.events import Event
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, SMALL_TEST_SET_ID
 from nx_engine.fakes.projects import (
     ARCHIVED_LINE_ID,
@@ -646,6 +647,33 @@ def test_a_live_version_that_may_not_serve_any_more_gives_an_alert(watched: Worl
     watched.registry.allow(LIVE_VERSION_ID)
     watched.run_for(61)
     assert watched.alerts(AlertKind.MAY_NOT_SERVE) == []
+
+
+def test_people_who_may_not_see_the_documents_of_a_live_version_give_an_alert(
+    watched: World,
+) -> None:
+    says = "The people in “Sales” can ask the model, and not all of them may see 1 document."
+    watched.registry.open_to_too_many(LIVE_VERSION_ID, says)
+    watched.run_for(5)
+    assert watched.alerts(AlertKind.MAY_NOT_SERVE) == [], "the next round is within the hour"
+    watched.service.look_at_releases([audience_event("frozen")])
+    watched.run_for(5)
+    assert watched.alerts(AlertKind.MAY_NOT_SERVE) == []
+    watched.service.look_at_releases(
+        [audience_event("frozen"), audience_event("audience_narrowed")]
+    )
+    watched.run_for(1)
+    [alert] = watched.alerts(AlertKind.MAY_NOT_SERVE)
+    assert (alert.detail, alert.version_id) == (says, LIVE_VERSION_ID)
+    assert alert.title.endswith("answers people who may not see its documents")
+    assert watched.registry.can_serve(LIVE_VERSION_ID).allowed, "a person decides, not the app"
+    watched.registry.open_to_too_many(LIVE_VERSION_ID, None)
+    watched.run_for(61)
+    assert watched.alerts(AlertKind.MAY_NOT_SERVE) == []
+
+
+def audience_event(action: str) -> Event:
+    return Event(id=1, topic="datasets.version.changed", at=NOON, data={"action": action})
 
 
 def test_what_a_line_holds_is_counted_and_deleted(watched: World) -> None:

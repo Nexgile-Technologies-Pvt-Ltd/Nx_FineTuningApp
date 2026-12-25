@@ -1,0 +1,235 @@
+{
+ "today": "2026-12-25",
+ "documents": {
+  "travel-1": {
+   "state": "replaced",
+   "successor": "travel-2",
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "travel-2": {
+   "state": "replaced_later",
+   "successor": "travel-3",
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "travel-3": {
+   "state": "starts_later",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "travel-draft": {
+   "state": null,
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "expenses-de": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [
+    "expenses-at"
+   ],
+   "partly": []
+  },
+  "expenses-at": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [
+    "expenses-de"
+   ],
+   "partly": []
+  },
+  "leave-eu": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": [
+    "leave-de"
+   ]
+  },
+  "leave-de": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "safety-de": {
+   "state": "replaced",
+   "successor": "safety-eu",
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "safety-eu": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "prices-2025": {
+   "state": "ask",
+   "successor": null,
+   "questions": [
+    "date_missing"
+   ],
+   "elsewhere": [],
+   "partly": []
+  },
+  "prices-2026": {
+   "state": "ask",
+   "successor": null,
+   "questions": [
+    "date_missing"
+   ],
+   "elsewhere": [],
+   "partly": []
+  },
+  "discount-1": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "discount-2": {
+   "state": "ask",
+   "successor": null,
+   "questions": [
+    "date_unclear"
+   ],
+   "elsewhere": [],
+   "partly": []
+  },
+  "onboarding-1": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "onboarding-2": {
+   "state": "ask",
+   "successor": null,
+   "questions": [
+    "date_several"
+   ],
+   "elsewhere": [],
+   "partly": []
+  },
+  "access-3": {
+   "state": "ask",
+   "successor": null,
+   "questions": [
+    "order"
+   ],
+   "elsewhere": [],
+   "partly": []
+  },
+  "access-2": {
+   "state": "ask",
+   "successor": null,
+   "questions": [
+    "order"
+   ],
+   "elsewhere": [],
+   "partly": []
+  },
+  "warranty-1": {
+   "state": "ask",
+   "successor": null,
+   "questions": [
+    "area_missing"
+   ],
+   "elsewhere": [],
+   "partly": []
+  },
+  "warranty-2": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "reise-1": {
+   "state": "replaced",
+   "successor": "reise-2",
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "reise-2": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "conges-1": {
+   "state": "replaced",
+   "successor": "conges-2",
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "conges-2": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "gastos-1": {
+   "state": "replaced",
+   "successor": "gastos-2",
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "gastos-2": {
+   "state": "in_force",
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "minutes-1": {
+   "state": null,
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "minutes-2": {
+   "state": null,
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "press-1": {
+   "state": null,
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  },
+  "press-2": {
+   "state": null,
+   "successor": null,
+   "questions": [],
+   "elsewhere": [],
+   "partly": []
+  }
+ }
+}

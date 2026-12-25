@@ -6,12 +6,14 @@ changes the state first and then tells the thread, so the last word is always th
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
 import traceback
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -36,6 +38,7 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.contracts.llm import CancelToken
 from nx_engine.contracts.projects import (
     LineEvent,
+    ModelLine,
     Outcome,
     Projects,
     ProjectsError,
@@ -75,6 +78,7 @@ from nx_engine.modules.evaluation.testsets import (
     SessionFactory,
     TestSets,
     VersionInfo,
+    one_line,
 )
 
 _log = logging.getLogger(__name__)
@@ -101,6 +105,19 @@ class RunNotFinishedError(EvaluationError):
     code = "evaluation.run_not_finished"
     status = 409
     next_step = "Wait until the run has finished. The numbers would change until then."
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Ready:
+    """A run that could start now. Nothing is stored yet."""
+
+    run_id: str
+    project_line: ModelLine
+    info: VersionInfo
+    subject: Subject
+    plan: Plan
+    blind: bool
+    cases: int
 
 
 class Runs:
@@ -145,6 +162,8 @@ class Runs:
         self._clock = clock
         self._tokens: dict[str, CancelToken] = {}
         self._lock = threading.Lock()
+        self._once = threading.Lock()
+        """For `start_once`, so that two who ask together use up only one look at the blind part."""
 
     # --- Start ---
 
@@ -163,6 +182,72 @@ class Runs:
         """`beside` makes a row that is saved together with the run, from the ID of the run."""
         if idempotency_key is not None and (known := self._by_key(idempotency_key)):
             return known
+        ready = self._prepare(
+            test_set_id, subject, version=test_set_version, include_blind=include_blind
+        )
+        return self._start(
+            replace(ready, plan=ready.plan.asking_again()) if ask_again else ready,
+            trigger=trigger,
+            idempotency_key=idempotency_key,
+            beside=beside,
+        )
+
+    def start_once(
+        self, test_set_id: str, version_id: str, *, include_blind: bool, trigger: str
+    ) -> EvaluationRun:
+        """The run that already asks this, or a new one, also when two ask at the same moment.
+
+        It is the same question when the cases, the models and their settings are the same. A run
+        that failed or was cancelled is no answer, so another one starts then.
+        """
+        with self._once:
+            return self._start_once(
+                test_set_id, version_id, include_blind=include_blind, trigger=trigger
+            )
+
+    def _start_once(
+        self, test_set_id: str, version_id: str, *, include_blind: bool, trigger: str
+    ) -> EvaluationRun:
+        ready = self._prepare(
+            test_set_id, Subject.version(version_id), version=None, include_blind=include_blind
+        )
+        sides = sorted((side.name.value, side.asked_key) for side in ready.plan.sides)
+        test_set = ready.info.test_set
+        question = [version_id, test_set.id, test_set.version, ready.blind, sides]
+        key = f"once:{hashlib.sha256(json.dumps(question).encode()).hexdigest()}:"
+        with self._read() as db:
+            rows = db.scalars(
+                select(RunRow)
+                .where(
+                    RunRow.version_id == version_id,
+                    RunRow.test_set_id == test_set.id,
+                    RunRow.test_set_version == test_set.version,
+                )
+                .order_by(RunRow.id.desc())
+            ).all()
+        same = [
+            row
+            for row in rows
+            # The plan of a run loses a model that could not answer, and the key does not.
+            if (row.idempotency_key or "").startswith(key)
+            or (
+                row.included_blind >= ready.blind
+                and sides
+                == sorted(
+                    (side.name.value, side.asked_key)
+                    for side in PLAN.validate_python(row.plan).sides
+                )
+            )
+        ]
+        for row in same:
+            if row.state not in (RunState.FAILED.value, RunState.CANCELLED.value):
+                return self._run(row)
+        return self._start(ready, trigger=trigger, idempotency_key=f"{key}{len(same)}")
+
+    def _prepare(
+        self, test_set_id: str, subject: Subject, *, version: int | None, include_blind: bool
+    ) -> _Ready:
+        test_set_version = version
         info = self._test_sets.info(test_set_id, test_set_version)
         test_set = info.test_set
         line = self._projects.require_writable(test_set.line_id)
@@ -177,8 +262,6 @@ class Runs:
             providers=self._providers,
             kind=test_set.kind,
         )
-        if ask_again:
-            plan = plan.asking_again()
         blind = include_blind and test_set.blind_cases > 0
         cases = test_set.open_cases + (test_set.blind_cases if blind else 0)
         if cases == 0:
@@ -186,10 +269,30 @@ class Runs:
                 f"Version {test_set.version} of “{test_set.name}” has no case for this run.",
                 ["Add open cases, or include the blind part."],
             )
+        return _Ready(
+            run_id=run_id,
+            project_line=line,
+            info=info,
+            subject=subject,
+            plan=plan,
+            blind=blind,
+            cases=cases,
+        )
+
+    def _start(
+        self,
+        ready: _Ready,
+        *,
+        trigger: str,
+        idempotency_key: str | None,
+        beside: Callable[[str], Base] | None = None,
+    ) -> EvaluationRun:
+        run_id, line, subject, plan = ready.run_id, ready.project_line, ready.subject, ready.plan
+        test_set, blind, cases = ready.info.test_set, ready.blind, ready.cases
         counts = blind and test_set.blind_state is BlindState.BLIND
         if counts:
             self._test_sets.use_blind(
-                test_set_id,
+                test_set.id,
                 test_set.version,
                 run_id=run_id,
                 reason=f"Run with {subject.label}" + (f", started by {trigger}" if trigger else ""),
@@ -197,7 +300,7 @@ class Runs:
         row = RunRow(
             id=run_id,
             line_id=line.id,
-            test_set_id=test_set_id,
+            test_set_id=test_set.id,
             test_set_version=test_set.version,
             version_id=subject.version_id if subject.kind is SubjectKind.VERSION else None,
             subject=SUBJECT.dump_python(subject, mode="json"),
@@ -220,7 +323,12 @@ class Runs:
                 db.flush()
                 if beside is not None:
                     db.add(beside(run_id))
-                self._record(db, "run_started", row, {"cases": cases, "included_blind": blind})
+                facts: dict[str, str | int | bool | None] = {
+                    "cases": cases,
+                    "included_blind": blind,
+                    "trigger": one_line(row.trigger),
+                }
+                self._record(db, "run_started", row, facts)
         except IntegrityError:
             # Somebody else used the same key at the same moment, so that run is the one.
             self._test_sets.release_blind_use(run_id)

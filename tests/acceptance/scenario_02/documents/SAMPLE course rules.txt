@@ -1,0 +1,7 @@
+SAMPLE course rules
+
+Made up for a test. Sample Mutual does not exist.
+
+Every employee can take five days for courses in a year. The request goes to the team leader at least four weeks before the course starts.
+
+Sample Mutual pays the whole fee of a course that the team leader has approved. An employee who leaves the company within six months pays half of the fee back.

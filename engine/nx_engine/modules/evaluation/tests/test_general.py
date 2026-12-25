@@ -585,7 +585,7 @@ def test_a_run_about_general_skills_is_no_answer_about_quality(
 ) -> None:
     before = world.registry.get(CANDIDATE).scores
     run = world.run(general_set(world, cases[:5]))
-    assert "general skills" in world.service.gates.assess(run.id).summary
+    assert "general skills" in world.service.assess(run.id).summary
     assert world.registry.get(CANDIDATE).scores == before
 
 

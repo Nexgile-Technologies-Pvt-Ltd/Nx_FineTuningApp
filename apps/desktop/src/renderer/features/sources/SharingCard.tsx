@@ -374,7 +374,7 @@ function Login({ identity }: { identity: Identity }) {
   if (grantee.kind === 'company' || grantee.kind === 'anyone') return <span>Everybody</span>;
   if (grantee.login) {
     return isThere === false ? (
-      <StatusLabel tone="warn">{grantee.login}, not found there</StatusLabel>
+      <StatusLabel tone="warn">{grantee.login}, not known there yet</StatusLabel>
     ) : (
       <span title={grantee.login}>{grantee.login}</span>
     );

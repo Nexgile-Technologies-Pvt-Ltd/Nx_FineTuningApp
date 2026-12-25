@@ -33,7 +33,7 @@ from nx_engine.modules.catalogue.records import (
 
 SHAPES_TRAINING_DATA = frozenset({Purpose.TEACHER, Purpose.JUDGE_SHAPING})
 
-_STRICTNESS = {
+STRICTNESS = {
     LicenceClass.PERMISSIVE: 0,
     LicenceClass.CONDITIONAL: 1,
     LicenceClass.RESTRICTED: 2,
@@ -76,7 +76,7 @@ def terms_of(entry: ModelEntry) -> tuple[Licence, ...]:
     all_terms = [entry.weights_licence, *entry.further_terms]
     if entry.code_licence is not None:
         all_terms.append(entry.code_licence)
-    return tuple(sorted(all_terms, key=lambda licence: -_STRICTNESS[licence.licence_class]))
+    return tuple(sorted(all_terms, key=lambda licence: -STRICTNESS[licence.licence_class]))
 
 
 def refuse_unknown(name: str, purpose: Purpose, now: datetime, hint: str = "") -> LicenceDecision:

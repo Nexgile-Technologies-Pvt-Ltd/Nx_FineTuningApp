@@ -46,17 +46,6 @@ def containers(objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def engine_env(objects: list[dict[str, Any]]) -> dict[str, str]:
-    """The variables of the engine."""
-    [found] = [
-        it
-        for it in objects
-        if it["kind"] == "Deployment" and it["metadata"]["name"] == "nx-nx-server"
-    ]
-    [engine] = found["spec"]["template"]["spec"]["containers"]
-    return {it["name"]: it.get("value", "") for it in engine["env"]}
-
-
 @pytest.mark.parametrize("missing", sorted(NEEDED))
 def test_a_setting_that_is_missing_is_named(missing: str) -> None:
     with pytest.raises(Failed, match=missing.replace(".", "/")):
@@ -79,7 +68,7 @@ def test_every_image_can_come_from_a_private_registry() -> None:
 
 def test_the_sign_in_for_the_registry_is_used_by_every_pod() -> None:
     objects = render(**{"image__pullSecrets[0]": "registry"})
-    assert [pod["imagePullSecrets"] for pod in pods(objects)] == [[{"name": "registry"}]] * 4
+    assert [pod["imagePullSecrets"] for pod in pods(objects)] == [[{"name": "registry"}]] * 3
 
 
 def test_two_installations_share_no_names() -> None:
@@ -212,7 +201,7 @@ def test_a_restore_takes_the_place_of_the_migration_and_keeps_its_report() -> No
 def test_the_models_of_a_bundle_are_copied_before_the_server_starts() -> None:
     models = "registry.example.com/ai/nx-models:1.2.3@sha256:" + "b" * 64
     objects = render(offline__image=models)
-    [pod] = [it for it in pods(objects) if it["containers"][0]["name"] == "engine"]
+    [pod] = [it["spec"]["template"]["spec"] for it in objects if it["kind"] == "Deployment"]
     [copy], [engine] = pod["initContainers"], pod["containers"]
     assert (copy["image"], copy["args"]) == (models, ["--bring-bundle=/bundle"])
     assert copy["volumeMounts"] == engine["volumeMounts"]
@@ -220,56 +209,6 @@ def test_the_models_of_a_bundle_are_copied_before_the_server_starts() -> None:
     assert {"name": "NX_BUNDLE", "value": "1"} in engine["env"]
     assert "NX_BUNDLE" not in str(render())
     assert "initContainers" not in str([it for it in render() if it["kind"] == "Deployment"])
-
-
-def test_the_gateway_has_a_pod_of_its_own_with_one_secret() -> None:
-    objects = render(
-        ingress__enabled="true",
-        ingress__host="nx.example.com",
-        ingress__gatewayHost="a.example.com",
-    )
-    [found] = [
-        it
-        for it in objects
-        if it["metadata"]["name"] == "nx-nx-server-gateway" and it["kind"] == "Deployment"
-    ]
-    # The next one is ready before this one goes.
-    assert found["spec"]["strategy"]["rollingUpdate"] == {"maxSurge": 1, "maxUnavailable": 0}
-    pod = found["spec"]["template"]["spec"]
-    assert pod["terminationGracePeriodSeconds"] == 630
-    [secret] = [it["secret"] for it in pod["volumes"] if "secret" in it]
-    assert [it["key"] for it in secret["items"]] == ["gateway-key"]
-    assert "NX_DATABASE" not in str(pod)
-    services = {it["metadata"]["name"]: it["spec"] for it in objects if it["kind"] == "Service"}
-    assert [it["port"] for it in services["nx-nx-server-gateway"]["ports"]] == [17860]
-    # The names in the settings of the two sides lead to each other.
-    for container in containers(objects):
-        for env in container.get("env", []):
-            if env["name"] in ("NX_GATEWAYS", "NX_GATEWAY_ENGINE"):
-                assert services[env["value"]]["publishNotReadyAddresses"] is True
-    [ingress] = [it for it in objects if it["kind"] == "Ingress"]
-    [_, agents] = ingress["spec"]["rules"]
-    assert agents["http"]["paths"][0]["backend"]["service"]["name"] == "nx-nx-server-gateway"
-    assert engine_env(objects)["NX_GATEWAY_ADDRESS"] == "http://a.example.com"
-    assert (
-        engine_env(render())["NX_GATEWAY_ADDRESS"] == "http://nx-nx-server-gateway.team.svc:17860"
-    )
-
-
-def test_nothing_is_told_outside_until_the_customer_says_so() -> None:
-    usual = engine_env(render())
-    assert (usual["NX_TRACES_TO"], usual["NX_METRICS_PORT"], usual["NX_LOG_CONTENT"]) == ("",) * 3
-    assert "nx-nx-server-metrics" not in str(render())
-    objects = render(
-        telemetry__traces__endpoint="http://collector:4318",
-        telemetry__metrics__enabled="true",
-        logs__content="true",
-    )
-    chosen = engine_env(objects)
-    assert chosen["NX_TRACES_TO"] == "http://collector:4318"
-    assert (chosen["NX_METRICS_PORT"], chosen["NX_LOG_CONTENT"]) == ("17864", "1")
-    [service] = [it for it in objects if it["metadata"]["name"] == "nx-nx-server-metrics"]
-    assert [it["port"] for it in service["spec"]["ports"]] == [17864]
 
 
 def test_lint() -> None:

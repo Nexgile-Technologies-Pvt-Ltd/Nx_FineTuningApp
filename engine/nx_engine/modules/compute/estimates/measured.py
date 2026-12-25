@@ -152,6 +152,14 @@ class Measurements:
             row = session.get(EstimateRow, run_id)
             return row.used_before_bytes if row else None
 
+    def expected_seconds(self, run_id: str) -> float | None:
+        """The middle of what was estimated for this run."""
+        with self._read_session() as session:
+            row = session.get(EstimateRow, run_id)
+            if row is None or row.low_seconds is None or row.high_seconds is None:
+                return None
+            return (row.low_seconds + row.high_seconds) / 2
+
     def speed(self, question: Question, device: str) -> Speed | None:
         """From the last runs on this device. Runs of the same kind count alone if there are
         any, because the size of a model says only roughly how fast it is."""

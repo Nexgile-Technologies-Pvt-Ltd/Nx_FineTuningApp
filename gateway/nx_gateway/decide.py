@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from nx_gateway.learned import Chances
 from nx_gateway.settings import (
     LOCAL_REGION,
     Agent,
@@ -24,6 +25,7 @@ from nx_gateway.settings import (
     HardCase,
     HardLimit,
     Key,
+    Learned,
     Match,
     ModelKind,
     Move,
@@ -33,6 +35,7 @@ from nx_gateway.settings import (
     Rates,
     Rule,
     Settings,
+    Shadow,
     Target,
 )
 from nx_gateway.signals import SignalKind
@@ -146,6 +149,27 @@ class Stronger:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Advice:
+    """What the router model says about a question."""
+
+    learned_id: str
+    target_id: str
+    """The model with the lowest expected cost, with that of a wrong answer."""
+    confidence: float
+    """The share of its votes that say the same."""
+    is_familiar: bool
+    decided: bool
+    """False: it was not sure enough, so the rule decided."""
+    chances: Mapping[str, float]
+    """How likely a good answer is, for each model that it could choose."""
+
+    def as_dict(self) -> dict[str, Any]:
+        values = {**asdict(self), "confidence": round(self.confidence, 3)}
+        values["chances"] = {name: round(value, 3) for name, value in self.chances.items()}
+        return values
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
     policy_version_id: str | None
     policy_number: int | None
@@ -171,11 +195,14 @@ class Decision:
     """None for the first request of a conversation."""
     stronger: Stronger | None = None
     """None when no rule for hard cases fits, or when its model is the first one anyway."""
+    advice: Advice | None = None
+    """None when no router model was asked."""
 
     def as_dict(self, book: Book) -> dict[str, Any]:
         """For the log. The names go along, because a model can get another one later."""
         values = asdict(self)
-        del values["details"], values["moving"], values["step"], values["stronger"]
+        for name in ("details", "moving", "step", "stronger", "advice"):
+            del values[name]
         for candidate in values["candidates"]:
             target = book.targets[candidate["target_id"]]
             candidate["target_name"], candidate["kind"] = target.name, target.kind.value
@@ -212,41 +239,30 @@ def decide(
     key: Key | None = None,
     *,
     used: Mapping[str, int] | None = None,
+    expensive_later: bool = False,
     bond_for: Callable[[str | None], Bond] | None = None,
     signal: SignalKind | None = None,
+    chances_for: Callable[[Learned], Chances | None] | None = None,
 ) -> Decision:
     """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty.
 
     ``used`` says how much of each budget is used by now. Without it, the amounts in the
-    settings count. ``bond_for`` is there from the second request of a conversation on, and
+    settings count. ``expensive_later``: the key has used up its limit for the expensive
+    models. ``bond_for`` is there from the second request of a conversation on, and
     says which model the conversation is with, for a task. ``signal`` says that this request
-    is a hard case. It never lifts a limit, a test or a budget.
+    is a hard case. It never lifts a limit, a test or a budget. ``chances_for`` lets a router
+    model read the question. It is only called when there is something to choose.
     """
     agent = book.agents[request.agent_id]
-    # What the user has set for an agent counts more than what the agent says.
-    request = replace(
-        request,
-        data_class=agent.data_class or request.data_class,
-        region=agent.region or request.region,
-        user_group=agent.user_group or request.user_group,
-    )
+    request = _as_set_for(agent, request)
     policy = book.settings.policy or Policy(version_id="", number=0)
     task, unknown = _recognise(policy, request, key)
     bond = bond_for(task) if bond_for is not None else None
     if bond is not None and bond.ended is None:
         bond = _still_counts(book, bond)
     said = {name: getattr(request, name) for name in _DETAILS}
-    known = {
-        name: value
-        if value in getattr(policy, _DETAILS[name]) or value == getattr(agent, name)
-        else None
-        for name, value in said.items()
-    }
-    limits = _Bounds(
-        limits=tuple(li for li in policy.limits if _counts(policy, li, request, task)),
-        region=request.region,
-        known_region=known["region"],
-    )
+    known = {name: _known(policy, agent, name, value) for name, value in said.items()}
+    limits = _bounds(policy, agent, request, task)
     fitting = [rule for rule in policy.rules if _fits(rule.when, request, task)]
     rule = fitting[0] if fitting else None
 
@@ -261,9 +277,16 @@ def decide(
     if rule is not None and rule.last is not None:
         # Behind every other model, also the usual one of the agent.
         candidates.sort(key=lambda c: c.target_id == rule.last)
+    learned, advice = _learned_for(book, rule, task), None
+    if learned is not None and rule is not None:
+        candidates = _without_results_last(book, learned, rule, candidates)
+        if chances_for is not None and (bond is None or bond.ended is not None):
+            candidates, advice = _advised(book, learned, candidates, chances_for)
     candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates, bond)
     first = next((c.target_id for c in candidates if c.verdict is not Verdict.REFUSED), None)
-    stronger = _stronger(book, agent, request, task, limits, used or {}, bond)
+    limit = key.expensive_per_hour if key is not None and expensive_later else None
+    means = _Means(used or {}, limit)
+    stronger = _stronger(book, agent, request, task, limits, means, bond)
     if stronger is not None and stronger.stays:
         others = [c for c in candidates if c.target_id != stronger.candidate.target_id]
         candidates = [stronger.candidate, *others]
@@ -281,9 +304,7 @@ def decide(
             candidates = [gets_it, *others]
 
     wanted = [c.target_id for c in candidates if c.verdict is not Verdict.REFUSED]
-    candidates = [
-        _within_budgets(book, agent, request, candidate, used or {}) for candidate in candidates
-    ]
+    candidates = [_within_means(book, agent, request, candidate, means) for candidate in candidates]
     allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
     reason = moving_reason
     if not moving_reason or not allowed or allowed[0].reason_code in _GETS_HARD_CASES:
@@ -296,6 +317,9 @@ def decide(
         if bond is not None and allowed[0].target_id == bond.target_id != first:
             name = book.targets[bond.target_id].name
             reason += f" This conversation is with “{name}” already, so it stays there."
+        if advice is not None and not advice.decided:
+            why = "was not sure" if advice.is_familiar else "does not know such questions"
+            reason += f" The router model {why}, so the rule decided."
         chosen = replace(allowed[0], verdict=Verdict.CHOSEN)
         candidates[candidates.index(allowed[0])] = chosen
     return Decision(
@@ -315,6 +339,7 @@ def decide(
         if bond and allowed
         else None,
         stronger=stronger,
+        advice=advice,
     )
 
 
@@ -340,6 +365,66 @@ def after_failures(
     return replace(
         decision, candidates=tuple(outcome(c) for c in decision.candidates), reason=reason
     )
+
+
+def for_shadow(
+    book: Book,
+    request: Request,
+    task: str,
+    shadow: Shadow,
+    *,
+    used: Mapping[str, int] | None = None,
+) -> Candidate:
+    """Whether the model in shadow may get this request. Everything counts that counts for a
+    model whose answers people see. A shadow that costs money needs a budget of its own."""
+    agent, target = book.agents[request.agent_id], book.targets[shadow.target_id]
+    request = _as_set_for(agent, request)
+    policy = book.settings.policy or Policy(version_id="", number=0)
+    if (forbidden := _forbidden(target, _bounds(policy, agent, request, task))) is not None:
+        return forbidden
+    if (proof := _proof(target, task)) is None:
+        return _not_passed(target.id, task)
+    tokens = request.counted_tokens or request.input_tokens
+    if is_too_long(target, tokens, request.max_output_tokens):
+        return _refused(target.id, *too_long(target))
+    candidate = _priced(target, request, proof)
+    budgets = book.settings.budgets.each if book.settings.budgets is not None else ()
+    is_free = target.adds_no_cost or candidate.cost_picos == 0
+    if not is_free and all(budget.shadow_id != shadow.id for budget in budgets):
+        return _refused(target.id, "router.budget_unknown", "This shadow has no budget.")
+    return _within_budgets(book, agent, request, candidate, used or {}, shadow=shadow)
+
+
+def is_drawn(seed: str, percent: int, request_id: str) -> bool:
+    """``seed`` is the ID of the shadow or the move that wants a share of the requests."""
+    return _number_from(f"{seed}\n{request_id}".encode()) < percent * 100
+
+
+def stays_here(book: Book, request: Request, task: str | None) -> bool:
+    """A hard limit says where this request may be processed. So its texts must not go to
+    any other place either, for example to be scored."""
+    agent = book.agents[request.agent_id]
+    request = _as_set_for(agent, request)
+    policy = book.settings.policy or Policy(version_id="", number=0)
+    bounds = _bounds(policy, agent, request, task)
+    return bounds.region is not None or any(
+        limit.regions is not None or limit.kinds is not None for limit in bounds.limits
+    )
+
+
+def _as_set_for(agent: Agent, request: Request) -> Request:
+    """What the user has set for an agent counts more than what the agent says."""
+    return replace(
+        request,
+        data_class=agent.data_class or request.data_class,
+        region=agent.region or request.region,
+        user_group=agent.user_group or request.user_group,
+    )
+
+
+def _known(policy: Policy, agent: Agent, name: str, value: str | None) -> str | None:
+    is_known = value in getattr(policy, _DETAILS[name]) or value == getattr(agent, name)
+    return value if is_known else None
 
 
 # The task
@@ -409,6 +494,14 @@ class _Bounds:
     limits: tuple[HardLimit, ...]
     region: str | None
     known_region: str | None
+
+
+def _bounds(policy: Policy, agent: Agent, request: Request, task: str | None) -> _Bounds:
+    return _Bounds(
+        limits=tuple(li for li in policy.limits if _counts(policy, li, request, task)),
+        region=request.region,
+        known_region=_known(policy, agent, "region", request.region),
+    )
 
 
 def _broken_limit(target: Target, bounds: _Bounds) -> tuple[str, str] | None:
@@ -535,6 +628,99 @@ def _usual(target: Target, request: Request, task: str | None, limits: _Bounds) 
     )
 
 
+# A router model
+
+LEARNED = "router.learned"
+
+
+def _learned_for(book: Book, rule: Rule | None, task: str | None) -> Learned | None:
+    """It rests while its task moves in steps, because the steps need their own shares."""
+    if rule is None or any(move.task == task for move in book.settings.moves):
+        return None
+    return next(
+        (one for one in book.settings.learned if one.task == task and rule.id in one.rule_ids),
+        None,
+    )
+
+
+def _has_results(book: Book, learned: Learned) -> dict[str, float]:
+    """The models that it was trained with and that are still the same, with the factor for
+    their cost."""
+    return {
+        model.target_id: model.cost_factor
+        for model in learned.models
+        if model.target_id in book.targets
+        and book.targets[model.target_id].version_id == model.version_id
+    }
+
+
+def _without_results_last(
+    book: Book, learned: Learned, rule: Rule, candidates: list[Candidate]
+) -> list[Candidate]:
+    """A model that joins the rule gets no request before the router model has results of it.
+    It only helps out when all others fail."""
+    known = _has_results(book, learned)
+    allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
+    if not any(c.target_id in known for c in allowed):
+        return candidates
+    is_new = {c.target_id for c in allowed if c.target_id in rule.candidates} - known.keys()
+    reason = "The router model has no test results of it yet, so it comes after all others."
+    return [
+        *(c for c in allowed if c.target_id not in is_new),
+        *(
+            replace(c, reason_code="router.no_results_yet", reason=reason)
+            for c in allowed
+            if c.target_id in is_new
+        ),
+        *(c for c in candidates if c.verdict is Verdict.REFUSED),
+    ]
+
+
+def _advised(
+    book: Book,
+    learned: Learned,
+    candidates: list[Candidate],
+    chances_for: Callable[[Learned], Chances | None],
+) -> tuple[list[Candidate], Advice | None]:
+    """The chosen model first, if the router model is sure of it. All others keep the order of
+    the rule. Only allowed models with a known price can be chosen."""
+    factors = _has_results(book, learned)
+    choice = {
+        c.target_id: factors[c.target_id] * c.cost_picos
+        for c in candidates
+        if c.verdict is not Verdict.REFUSED
+        and c.target_id in factors
+        and c.cost_picos is not None
+        and c.currency in (None, learned.currency)
+    }
+    found = chances_for(learned) if len(choice) > 1 else None
+    if found is None:
+        return candidates, None
+
+    def best(chances: Mapping[str, float]) -> str:
+        return min(choice, key=lambda t: choice[t] + (1 - chances[t]) * learned.wrong_picos)
+
+    means = {t: sum(found.of[t]) / learned.votes for t in choice}
+    chosen = best(means)
+    votes = [best({t: found.of[t][n] for t in choice}) for n in range(learned.votes)]
+    confidence = votes.count(chosen) / learned.votes
+    decided = found.is_familiar and confidence >= learned.least_confidence
+    advice = Advice(
+        learned_id=learned.id,
+        target_id=chosen,
+        confidence=confidence,
+        is_familiar=found.is_familiar,
+        decided=decided,
+        chances=means,
+    )
+    if not decided:
+        return candidates, advice
+    reason = "The router model expects the best answer for its price from it."
+    first = next(c for c in candidates if c.target_id == chosen)
+    others = [c for c in candidates if c is not first]
+    return [replace(first, reason_code=LEARNED, reason=reason), *others], advice
+
+
 # Conversations
 
 CONVERSATION_ENDED = "router.conversation_ended"
@@ -633,6 +819,7 @@ _HARD = {
     ),
 }
 GETS_HARD_CASES = "router.hard_cases"
+KEY_LIMIT = "router.key_expensive_limit"
 _GETS_HARD_CASES = {GETS_HARD_CASES, *(code for code, _ in _HARD.values())}
 
 
@@ -646,7 +833,7 @@ def _stronger(
     request: Request,
     task: str | None,
     limits: _Bounds,
-    used: Mapping[str, int],
+    means: _Means,
     bond: Bond | None,
 ) -> Stronger | None:
     """The model for hard cases, with everything that also counts for any other model."""
@@ -677,7 +864,7 @@ def _stronger(
         candidate = _refused(target.id, *too_long(target))
     return Stronger(
         rule_id=rule.id,
-        candidate=_within_budgets(book, agent, request, candidate, used),
+        candidate=_within_means(book, agent, request, candidate, means),
         stays=bond is not None
         and bond.ended is None
         and (bond.raised_by, bond.target_id) == (rule.id, rule.to),
@@ -694,7 +881,12 @@ def goes_to_new(move: Move, request: Request) -> bool:
     if who is None:
         return False
     seed = f"{move.id}\n{request.agent_id}\n{who}".encode()
-    return int.from_bytes(hashlib.sha256(seed).digest()[:8]) % 10_000 < move.percent * 100
+    return _number_from(seed) < move.percent * 100
+
+
+def _number_from(seed: bytes) -> int:
+    """From 0 to 9,999, and always the same for the same seed."""
+    return int.from_bytes(hashlib.sha256(seed).digest()[:8]) % 10_000
 
 
 def _in_steps(
@@ -837,10 +1029,43 @@ def month_of(at: datetime) -> str:
     return f"{at.astimezone(UTC):%Y-%m}"
 
 
-def _within_budgets(
-    book: Book, agent: Agent, request: Request, candidate: Candidate, used: Mapping[str, int]
+@dataclass(frozen=True, slots=True)
+class _Means:
+    used: Mapping[str, int]
+    """How much of each budget is used."""
+    reached_limit: int | None
+    """The limit of the key for the expensive models, when it is used up."""
+
+
+def _within_means(
+    book: Book, agent: Agent, request: Request, candidate: Candidate, means: _Means
 ) -> Candidate:
-    """The rules are those of the ledger, see ``rules.decide`` in the module `cost`."""
+    limit = means.reached_limit
+    if (
+        limit is not None
+        and candidate.target_id in book.settings.expensive
+        and candidate.verdict is not Verdict.REFUSED
+    ):
+        return replace(
+            candidate,
+            verdict=Verdict.REFUSED,
+            reason_code=KEY_LIMIT,
+            reason=f"This key may ask expensive models {limit:,} times an hour, and it has.",
+        )
+    return _within_budgets(book, agent, request, candidate, means.used)
+
+
+def _within_budgets(
+    book: Book,
+    agent: Agent,
+    request: Request,
+    candidate: Candidate,
+    used: Mapping[str, int],
+    *,
+    shadow: Shadow | None = None,
+) -> Candidate:
+    """The rules are those of the ledger, see ``rules.decide`` in the module `cost`. An answer
+    in shadow is no work of the agent, so it uses nothing of the agent's budget."""
     target, cost = book.targets[candidate.target_id], candidate.cost_picos
     if candidate.verdict is Verdict.REFUSED or target.adds_no_cost or cost == 0:
         return candidate
@@ -859,7 +1084,10 @@ def _within_budgets(
     month = month_of(request.at)
     for budget in budgets.each:
         if not budget.covers(
-            agent_id=agent.id, project_id=agent.project_id, line_id=target.line_id
+            agent_id=agent.id if shadow is None else None,
+            project_id=agent.project_id,
+            line_id=target.line_id,
+            shadow_id=shadow.id if shadow is not None else None,
         ):
             continue
         name = f"The budget “{budget.name}”"
@@ -911,4 +1139,6 @@ def _summary(
         return f"“{name}” is the usual model of this agent, and {why}."
     also = f" {len(fitting) - 1} more fit." if len(fitting) > 1 else ""
     assert rule is not None
+    if first.reason_code == LEARNED:
+        return f"The router model chose “{name}” from the rule “{rule.name}”.{also} {first.reason}"
     return f"The rule “{rule.name}” decided for “{name}”.{also} {first.reason}"

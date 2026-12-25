@@ -207,7 +207,11 @@ it('explains the high price of own GPUs that are nearly idle', async () => {
   );
   open();
 
-  const [ways, gpus] = await screen.findAllByRole('row', { name: /Sample: Centre/ });
+  const [ways, gpus] = await waitFor(() => {
+    const rows = screen.getAllByRole('row', { name: /Sample: Centre/ });
+    expect(rows).toHaveLength(2);
+    return rows;
+  });
   for (const found of [ways, gpus]) {
     const words = found?.textContent;
     expect(words).toContain('2 GPUs, 168 paid hours and 14,000,000 tokens');

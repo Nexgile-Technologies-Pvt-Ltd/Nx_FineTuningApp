@@ -60,6 +60,12 @@ has looked."""
 TOPIC_REFRESH = "monitoring.refresh"
 """Data: `line_id`, `refresh_id`, `state`. Each time a refresh gets further, waits or ends."""
 
+TOPIC_TEST_CASES = "monitoring.test_cases"
+"""Data: `line_id`. Suggestions for its test cases came, went or were decided."""
+
+TOPIC_REMOVAL = "monitoring.removal"
+"""Data: `project_id`, `removal_id`, `state`. Each time a removal gets further, waits or ends."""
+
 DEFAULT_LIMIT = 50
 
 
@@ -212,6 +218,8 @@ class AlertKind(StrEnum):
     """A live version clearly failed, and the app stepped back from it, or could not."""
     FAILURES_NOT_SEEN = "failures_not_seen"
     """Nobody can see whether the live versions fail, so the app would not step back."""
+    REFRESH_FAILED = "refresh_failed"
+    """A refresh failed three times, or its candidate is worse than the live version."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -236,6 +244,7 @@ class WatchAlert:
     closed_at: datetime | None = None
     closed_by: str | None = None
     close_reason: str | None = None
+    removal_id: str | None = None
 
 
 # Live traffic
@@ -608,9 +617,9 @@ class RefreshStep(StrEnum):
 
     APPROVAL = "approval"
     """Only when nobody started it by hand: a person allows the cost."""
-    TEST_CASES = "test_cases"
-    """Test cases from changed documents need a decision first."""
     PASSAGES = "passages"
+    TEST_CASES = "test_cases"
+    """Test cases that rest on changed passages need a decision, before anything costs money."""
     PAIRS = "pairs"
     DATASET = "dataset"
     TRAINING = "training"
@@ -773,6 +782,137 @@ class RefreshWatch:
     off. None when none is planned."""
 
 
+# Test cases that rest on documents (MON-7)
+
+
+class SuggestionKind(StrEnum):
+    CHANGE = "change"
+    """The rule behind the case changed."""
+    REMOVE = "remove"
+    """The rule behind the case is gone."""
+    ADD = "add"
+    """A rule is new, and no case asks for it."""
+
+
+class SuggestionRank(StrEnum):
+    """The most urgent one first."""
+
+    ANSWER = "answer"
+    """The question or the answer names something that the new text says in another way."""
+    CHECK = "check"
+    """Something changed in a sentence behind the answer, or a new rule has no case."""
+    WORDING = "wording"
+    """Only the words changed, as far as the app can see. Nothing waits for these."""
+
+
+class SuggestionState(StrEnum):
+    OPEN = "open"
+    ACCEPTED = "accepted"
+    """Decided, and not in the test set yet."""
+    DECLINED = "declined"
+    """A person looked, and the test set stays as it is here."""
+    APPLIED = "applied"
+    GONE = "gone"
+    """The document or the case changed again before anybody decided."""
+
+
+class CaseDecision(StrEnum):
+    TAKE = "take"
+    """The case gets this question and answer. For a new rule: this case comes in."""
+    REMOVE = "remove"
+    """The case leaves the test set. Earlier versions keep it."""
+    DECLINE = "decline"
+    """The case stays as it is. For a new rule: it needs no case."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PassagePair:
+    """A passage behind a case, as it was and as it is."""
+
+    document_id: str
+    document_name: str
+    old_text: str | None
+    """None for a new rule."""
+    new_text: str | None
+    """None when nothing took its place."""
+    page: int | None = None
+    """Of the new passage."""
+    old_sentences: tuple[str, ...] = ()
+    """What changed in the old text, word for word."""
+    new_sentences: tuple[str, ...] = ()
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseDraft:
+    """A question and an answer that nobody has decided about yet."""
+
+    question: str
+    reference: str
+    suggested_by: str | None
+    """The name of the model. None when no model wrote it."""
+    detail: str = ""
+    """What to look at, such as a number that is not in the passage."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseSuggestion:
+    id: str
+    line_id: str
+    test_set_id: str
+    test_set_name: str
+    case_key: str | None
+    """None for a new rule."""
+    kind: SuggestionKind
+    rank: SuggestionRank
+    why: tuple[str, ...]
+    question: str | None
+    """Of the case as it is. None for a new rule."""
+    reference: str | None
+    slice: str | None
+    is_critical: bool
+    passages: tuple[PassagePair, ...]
+    """All passages of this case that changed, also from several documents."""
+    draft: CaseDraft | None
+    writing_with: str | None
+    """The model that is writing a draft now, or waits to."""
+    draft_problem: str | None
+    """Why the model wrote none."""
+    state: SuggestionState
+    found_at: datetime
+    decision: CaseDecision | None = None
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    reason: str | None = None
+    new_question: str | None = None
+    """As the person decided it."""
+    new_reference: str | None = None
+    test_set_version: int | None = None
+    """The version that has the change."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseWatch:
+    """What changed documents mean for the test cases of a model line."""
+
+    line_id: str
+    looked_at: datetime | None
+    """None before the first look."""
+    problem: str | None
+    """Why the last look did not work."""
+    to_decide: int
+    """Without those where only the wording changed, and without new rules."""
+    only_wording: int
+    new_rules: int
+    to_apply: int
+    """Decided, and not in the test set yet."""
+    blind_cases: int
+    """So many blind cases rest on a passage that changed. Nobody learns which ones here."""
+    not_compared: tuple[str, ...]
+    """Changed documents whose new text was not read or not cut yet. Nobody knows what they mean
+    for a case."""
+
+
 # Errors
 
 
@@ -851,6 +991,25 @@ class RefreshNotFoundError(NotFoundError):
         )
 
 
+class SuggestionNotFoundError(NotFoundError):
+    code = "monitoring.suggestion_not_found"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "There is no such suggestion.", next_step="Load the list of suggestions again."
+        )
+
+
+class SuggestionStateError(ConflictError):
+    """Somebody decided already, or the document changed again."""
+
+    code = "monitoring.suggestion_not_open"
+
+
+class DecisionNotValidError(InvalidError):
+    code = "monitoring.case_decision_not_valid"
+
+
 # The calls
 
 
@@ -897,6 +1056,11 @@ class Monitoring(Protocol):
 
     def step_back(self, line_id: str) -> StepBackWatch:
         """Whether the live versions clearly fail, and what the app did about it. Raises
+        LineNotWatchedError."""
+        ...
+
+    def test_cases(self, line_id: str) -> CaseWatch:
+        """How many test cases rest on documents that changed since. Raises
         LineNotWatchedError."""
         ...
 

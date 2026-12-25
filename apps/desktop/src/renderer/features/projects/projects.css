@@ -533,3 +533,18 @@
   align-items: center;
   gap: var(--nx-2) var(--nx-4);
 }
+
+/* The view "Compare" of a model line. */
+.compare-pair {
+  display: grid;
+  gap: var(--nx-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+}
+
+.compare-build,
+.compare-missing {
+  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nx-1);
+}

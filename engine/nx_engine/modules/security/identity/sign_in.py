@@ -178,8 +178,9 @@ class SignIns:
             )
             if person is None:
                 person = PersonRow(
-                    id=new_id(), provider_id=row.provider_id, subject=found.subject, added_at=now
-                )
+                    id=new_id(), provider_id=row.provider_id, subject=found.subject,
+                    added_at=now, is_shared=False,
+                )  # fmt: skip
                 session.add(person)
             person.name, person.email, person.signed_in_at = found.name, found.email, now
             person.groups = json.dumps(list(found.groups), ensure_ascii=False)

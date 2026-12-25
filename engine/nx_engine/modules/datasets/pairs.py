@@ -8,6 +8,7 @@ module again before each call.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,7 @@ from nx_engine.contracts.datasets import (
     NewRow,
     RowKind,
     RowOrigin,
+    VersionNotFoundError,
 )
 from nx_engine.contracts.llm import (
     CallContext,
@@ -68,6 +70,10 @@ class PairSettings(ContractModel):
 
 class NoPassagesError(DatasetsError):
     code = "datasets.no_passages"
+
+
+class NoEarlierRunError(DatasetsError):
+    code = "datasets.no_earlier_run"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -121,6 +127,47 @@ class Pairs:
         return self._datasets.runs.start(
             version_id, RunKind.PAIRS, settings.model_dump(mode="json"), targets
         )
+
+    def start_like(self, version_id: str, chunk_ids: Sequence[str], like_version_id: str) -> Run:
+        """Write pairs for exactly these passages, as the last run of another version did."""
+        version = self._datasets.draft(version_id)
+        settings = self._last_settings(like_version_id)
+        self._datasets.require_allowed(
+            settings.model_id, self.purpose, version.project_id, version.line_id
+        )
+        targets = [it for it in dict.fromkeys(chunk_ids) if self._usable(it, version.project_id)]
+        if not targets:
+            raise NoPassagesError(
+                "None of these passages can be used for pairs.",
+                next_step="Cut the documents into passages again, then choose from the new ones.",
+            )
+        return self._datasets.runs.start(
+            version_id, RunKind.PAIRS, settings.model_dump(mode="json"), targets
+        )
+
+    def _last_settings(self, version_id: str) -> PairSettings:
+        """The choices of the last run, without its choice of passages."""
+        version = self._datasets.get_version(version_id)
+        with suppress(VersionNotFoundError):  # An earlier version can be deleted.
+            while True:
+                for run in self._datasets.runs.of_version(version.id):
+                    if run.kind is RunKind.PAIRS:
+                        everywhere = {"category_ids": (), "document_ids": (), "skip_used": False}
+                        return PairSettings.model_validate(run.settings | everywhere)
+                if version.parent_version_id is None:
+                    break
+                version = self._datasets.get_version(version.parent_version_id)
+        raise NoEarlierRunError(
+            "No model has written questions and answers for this dataset yet.",
+            next_step="Open the draft, choose a teacher under “Make rows”, and write the rows there.",
+        )
+
+    def _usable(self, chunk_id: str, project_id: str) -> bool:
+        try:
+            chunk = self._datasets.curation.get_chunk(chunk_id)
+        except ChunkNotFoundError:
+            return False
+        return chunk.project_id == project_id and ChunkFlag.REDACTION_HARMS_TEXT not in chunk.flags
 
     def groups(self, version_id: str) -> list[PassageGroup]:
         """The passages of the project by category, those without a category last."""

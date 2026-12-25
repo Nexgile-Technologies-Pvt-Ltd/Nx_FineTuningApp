@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey, Index, Text
+from sqlalchemy import JSON, ForeignKeyConstraint, Index, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from . import db
@@ -58,6 +58,8 @@ class FileRow(Base):
 
     __tablename__ = "core_files"
 
+    project_id: Mapped[str] = mapped_column(primary_key=True, server_default="shared")
+    """On a team server, each project has files of its own (NFR-4). `shared`: it belongs to none."""
     digest: Mapped[str] = mapped_column(primary_key=True)
     kind: Mapped[str]
     size: Mapped[int]
@@ -72,11 +74,17 @@ class FileUseRow(Base):
     """One object that needs a file, such as a dataset version."""
 
     __tablename__ = "core_file_uses"
-    __table_args__ = (Index(None, "object_type", "object_id"),)
-
-    digest: Mapped[str] = mapped_column(
-        ForeignKey("core_files.digest", ondelete="CASCADE"), primary_key=True
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "digest"],
+            ["core_files.project_id", "core_files.digest"],
+            ondelete="CASCADE",
+        ),
+        Index(None, "object_type", "object_id"),
     )
+
+    project_id: Mapped[str] = mapped_column(primary_key=True, server_default="shared")
+    digest: Mapped[str] = mapped_column(primary_key=True)
     object_type: Mapped[str] = mapped_column(primary_key=True)
     object_id: Mapped[str] = mapped_column(primary_key=True)
     label: Mapped[str]

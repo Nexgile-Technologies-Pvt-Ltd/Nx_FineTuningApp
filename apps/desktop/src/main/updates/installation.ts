@@ -102,9 +102,7 @@ class AppImage implements Installation {
     await syncFolder(path.dirname(this.file));
     if (!restart) return;
     this.computer.releaseLock();
-    const env = { ...this.computer.env };
-    for (const name of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']) delete env[name];
-    start(this.file, this.computer.args, env);
+    start(this.file, this.computer.args, withoutAppImage(this.computer.env));
   }
 }
 
@@ -129,16 +127,24 @@ class LinuxPackage implements Installation {
   }
 }
 
-/** The NSIS installer in the folder of the user. `build/windows/installer.nsh` does its part. */
+/**
+ * One of the two NSIS installers: for the user, or for all users, which needs an administrator.
+ * `build/windows/installer.nsh` does its part.
+ */
 class WindowsInstallation implements Installation {
-  constructor(private readonly computer: Computer) {}
+  private readonly forAll: boolean;
+
+  constructor(private readonly computer: Computer) {
+    const shared = computer.env['ProgramFiles'];
+    this.forAll = shared !== undefined && computer.program.startsWith(`${shared}\\`);
+  }
 
   mayReplace(): boolean {
     return mayWrite(path.dirname(this.computer.program));
   }
 
   fits(name: string): boolean {
-    return name.endsWith('.exe');
+    return name.endsWith('.exe') && name.endsWith('-all-users.exe') === this.forAll;
   }
 
   /** The installer leaves a copy of itself there, because nothing can be made out of the files. */
@@ -185,7 +191,14 @@ export const installInto = (folder: string): Installation => ({
   install: (file) => copyWhole(file, path.join(folder, path.basename(file))),
 });
 
-function start(file: string, args: readonly string[], env: NodeJS.ProcessEnv): void {
+/** What an AppImage has told this program about itself is not true for the next one. */
+export function withoutAppImage(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { APPIMAGE: _file, APPDIR: _mounted, ARGV0: _name, OWD: _folder, ...rest } = env;
+  return rest;
+}
+
+/** Starts a program that goes on when this one ends. */
+export function start(file: string, args: readonly string[], env: NodeJS.ProcessEnv): void {
   const child = spawn(file, args, { detached: true, stdio: 'ignore', env });
   // Without this line, a file that cannot be started would end the app with an error window.
   child.on('error', () => {});

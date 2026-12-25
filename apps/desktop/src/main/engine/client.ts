@@ -146,9 +146,14 @@ async function readAnswer(message: http.IncomingMessage): Promise<ApiResponse> {
 export class EngineClient {
   constructor(private readonly link: EngineLink) {}
 
-  async request(request: ApiRequest, signal?: AbortSignal): Promise<ApiResponse> {
+  /** `own` are headers of the main process. The window cannot set them. */
+  async request(
+    request: ApiRequest,
+    signal?: AbortSignal,
+    own: Record<string, string> = {},
+  ): Promise<ApiResponse> {
     return this.withEngine(request.path, async (address, checkedPath) => {
-      const headers: Record<string, string | number> = passHeaders(request.headers);
+      const headers: Record<string, string | number> = { ...passHeaders(request.headers), ...own };
       let body: string | Uint8Array | undefined = request.body;
       if (request.json !== undefined) {
         body = JSON.stringify(request.json);

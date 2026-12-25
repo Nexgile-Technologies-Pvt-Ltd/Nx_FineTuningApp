@@ -43,6 +43,8 @@ export interface LaunchOptions {
   env?: Record<string, string>;
   /** More switches for Chromium. */
   switches?: string[];
+  /** The one that somebody clicked to start the app. Electron refuses anything that comes after it. */
+  link?: string;
   /** Wait for the first screen. Turn it off when the start is meant to fail. */
   waitForScreen?: boolean;
 }
@@ -87,7 +89,11 @@ export const test = base.extend<{ launch: (options?: LaunchOptions) => Promise<R
       const dataFolder = options.dataFolder ?? mkdtempSync(path.join(tmpdir(), 'nx dätà '));
       folders.push(dataFolder);
       const app = await _electron.launch({
-        args: [...(options.switches ?? []), ...launchArguments(dataFolder)],
+        args: [
+          ...(options.switches ?? []),
+          ...launchArguments(dataFolder),
+          ...(options.link ? [options.link] : []),
+        ],
         cwd: appFolder,
         env: launchEnvironment(options),
         chromiumSandbox: withSandbox,
@@ -127,7 +133,7 @@ export async function createFirst(page: Page, name: string): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Create workspace' }).click();
   await page.getByRole('button', { name: 'Start working' }).click();
-  await expect(page.getByRole('link', { name: `Workspace: ${name}` })).toBeVisible();
+  await expect(page.getByRole('link', { name: `This computer: ${name}` })).toBeVisible();
 }
 
 /** Stands in for the file choosers of the system. */

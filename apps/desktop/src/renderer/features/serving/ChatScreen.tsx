@@ -41,6 +41,7 @@ import {
 /** The engine closes a chat that nobody asks for within five minutes. */
 const LOOK_MS = { moving: 400, quiet: 10_000 };
 const BOTH: readonly Side[] = ['tuned', 'base'];
+const BLOCKED = { damaged: 'damaged', deleted: 'its files were deleted' };
 const LENGTHS = [128, 512, 1024, 2048, 4096];
 
 export function ChatScreen({ query, projectId = null }: ScreenProps) {
@@ -90,7 +91,7 @@ function ChooseVersion({ projectId }: { projectId: string | null }) {
               options={items.map((it) => ({
                 value: it.id,
                 label: `${it.line_name}, ${it.name} (${it.base_name})`,
-                ...(it.health === 'damaged' ? { blockedReason: 'damaged' } : {}),
+                ...(it.health === 'ok' ? {} : { blockedReason: BLOCKED[it.health] }),
               }))}
             />
             <p>
@@ -271,7 +272,7 @@ function Model({ side, model, later }: { side: Side; model: ChatModel; later: bo
           {model.next_step}
         </Notice>
       )}
-      {model.state === 'stopped' && !waits && (
+      {(model.state === 'stopped' || model.state === 'sleeping') && !waits && (
         <span className="nx-hint">{model.reason} It starts again with your next question.</span>
       )}
     </article>

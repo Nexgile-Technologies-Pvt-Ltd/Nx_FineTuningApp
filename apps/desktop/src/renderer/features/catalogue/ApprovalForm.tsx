@@ -12,6 +12,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
+import { toBase64 } from './base64';
 import type { Place } from './ModelScreen';
 import {
   formatDay,
@@ -25,15 +26,6 @@ const MAX_BYTES = 20_000_000;
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
-}
-
-async function toBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let text = '';
-  for (let at = 0; at < bytes.length; at += 0x8000) {
-    text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  }
-  return btoa(text);
 }
 
 export function ApprovalForm(props: {

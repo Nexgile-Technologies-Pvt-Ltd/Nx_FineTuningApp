@@ -28,6 +28,7 @@ class _Cost:
     line_id: str | None
     currency: str
     picos: int
+    shadow_id: str | None = None
     instance: str = ""
     number: int = 0
 
@@ -57,6 +58,8 @@ class Tally:
         for instance, entries in starts if self.is_needed else ():
             for number, content in entries.items():
                 values = json.loads(content)
+                if (shadow := values.get("shadow")) is not None:
+                    values |= shadow | {"agent_id": None}
                 target = targets.get(values.get("target_id") or "")
                 if target is not None:
                     values["at"] = datetime.fromisoformat(values["at"])
@@ -89,7 +92,15 @@ class Tally:
         month = month_of(at)
         return {b.id: b.used_in(month) + self._sums[b.id, _period(b, month)] for b in self._budgets}
 
-    def hold(self, entry: Entry, target: Target, cost: int, *, also: bool = False) -> None:
+    def hold(
+        self,
+        entry: Entry,
+        target: Target,
+        cost: int,
+        *,
+        also: bool = False,
+        shadow_id: str | None = None,
+    ) -> None:
         """The request goes to this model now, and may cost this much. ``also``: another model
         has answered it before, and that answer has its price, too."""
         if not also:
@@ -104,6 +115,7 @@ class Tally:
             line_id=target.line_id,
             currency=currency,
             picos=cost,
+            shadow_id=shadow_id,
         )
         self._held[entry.id] = (*self._held.get(entry.id, ()), held)
         self._count(held, 1)
@@ -120,6 +132,7 @@ class Tally:
         number: int,
         *,
         first_target: Target | None = None,
+        shadow_id: str | None = None,
     ) -> None:
         """The request has ended. What it really used replaces what was held for it."""
         self.release(entry.id)
@@ -131,6 +144,7 @@ class Tally:
                 "input_tokens": entry.input_tokens,
                 "cached_input_tokens": entry.cached_input_tokens,
                 "output_tokens": entry.output_tokens,
+                "shadow_id": shadow_id,
             }
             self._add(values, target, instance, number)
             first = first_answer(entry.details)
@@ -153,6 +167,7 @@ class Tally:
             line_id=target.line_id,
             currency=price.currency,
             picos=cost_picos(price, given, returned, cached if isinstance(cached, int) else 0),
+            shadow_id=_text(entry.get("shadow_id")),
             instance=instance,
             number=number,
         )
@@ -162,7 +177,10 @@ class Tally:
     def _count(self, cost: _Cost, sign: int) -> None:
         for budget in self._budgets:
             if cost.currency == budget.currency and budget.covers(
-                agent_id=cost.agent_id, project_id=cost.project_id, line_id=cost.line_id
+                agent_id=cost.agent_id,
+                project_id=cost.project_id,
+                line_id=cost.line_id,
+                shadow_id=cost.shadow_id,
             ):
                 self._sums[budget.id, _period(budget, cost.month)] += sign * cost.picos
 

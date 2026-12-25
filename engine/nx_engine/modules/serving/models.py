@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
+from sqlalchemy import JSON
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -31,6 +33,10 @@ class ModelFileRow(Base):
     source_digest: Mapped[str]
     """`registry.weights_digest` of a model, or the SHA-256 of an adapter."""
     base_digest: Mapped[str | None]
+    trained: Mapped[list[str]] = mapped_column(JSON, server_default="[]")
+    """The SHA-256 of each file with weights of the user that is in it. Empty for a base model."""
+    reads: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """A short chat and its tokens as in training, see `tools/convert.py`."""
     precision: Mapped[str]
     converter: Mapped[str]
     sha256: Mapped[str]
@@ -112,6 +118,19 @@ class RequestRow(Base):
     input_tokens: Mapped[int | None]
     output_tokens: Mapped[int | None]
     outcome: Mapped[str]
+
+
+class ScalingRow(Base):
+    """Between how many servers the app may choose for a model line, and why it would."""
+
+    __tablename__ = "serving_scaling"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    least: Mapped[int]
+    most: Mapped[int]
+    limit_ms: Mapped[int | None]
+    changed_at: Mapped[datetime]
+    changed_by: Mapped[str]
 
 
 class GuardrailsRow(Base):

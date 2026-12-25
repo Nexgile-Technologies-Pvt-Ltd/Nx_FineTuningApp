@@ -49,7 +49,7 @@ class WorkspaceKey:
     def new(cls) -> Self:
         return cls(os.urandom(ID_BYTES), os.urandom(_KEY_BYTES))
 
-    def derive(self, use: Literal["database", "files"]) -> bytes:
+    def derive(self, use: Literal["database", "files", "secrets"]) -> bytes:
         return _derive(self._key, salt=self.id, info=f"nx workspace 1 {use}")
 
     def to_text(self) -> str:

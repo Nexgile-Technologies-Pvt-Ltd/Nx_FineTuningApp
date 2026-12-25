@@ -6,7 +6,7 @@ import optionsFile from '../../../../../../fixtures/distill/start-options.json';
 import type { Bridge } from '../../../shared/bridge';
 import type { FeatureRoute } from '../../app/feature';
 import { OpenPathsContext } from '../../app/open-paths';
-import type { AnswersView, Estimate, Options, Plan, PromptSet, Run } from './data';
+import type { AnswersView, Estimate, Options, Plan, PromptSet, Run, Scoring } from './data';
 import feature from './feature';
 
 // The options are what the engine answers for its stand-ins.
@@ -160,6 +160,7 @@ export function plan(values: Partial<Plan> = {}): Plan {
     digest: 'sha256:one',
     can_override: false,
     can_accept_part: false,
+    can_write_answers: false,
     teacher: model('sample-open-teacher'),
     student: model('sample-open-student'),
     alternatives: [],
@@ -187,6 +188,7 @@ export function run(values: Partial<Run> = {}): Run {
     student_id: 'sample-open-student',
     student_name: 'Sample Open Student 4B',
     prompts: 400,
+    method: 'written_answers',
     state: 'running',
     step: 'answers',
     code: null,
@@ -230,6 +232,32 @@ export function answers(values: Partial<AnswersView> = {}): AnswersView {
     without_passage: 0,
     can_go_on: false,
     can_use_answers_so_far: false,
+    ...values,
+  };
+}
+
+/** 60 steps, of which 40 are done. The student comes closer to its teacher. */
+export function scoring(values: Partial<Scoring> = {}): Scoring {
+  return {
+    training_run_id: '01900000-0000-7000-8000-0000000071a1',
+    training_state: 'running',
+    reason: null,
+    next_step: null,
+    step: 40,
+    total_steps: 60,
+    steps: [
+      { step: 1, same: 0.55, repeats: 0 },
+      { step: 40, same: 0.71, repeats: 0.02 },
+    ],
+    checks: [
+      { step: 0, same: 0.54, repeats: 0 },
+      { step: 20, same: 0.63, repeats: 0.01 },
+      { step: 40, same: 0.7, repeats: 0.03 },
+    ],
+    result_step: null,
+    stopped_in_loops: false,
+    time: { teacher_seconds: 600, student_seconds: 1800, gpus: 1, is_final: false },
+    sample: true,
     ...values,
   };
 }

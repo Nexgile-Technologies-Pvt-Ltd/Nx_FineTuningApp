@@ -153,13 +153,44 @@
       "title": "DatasetRef",
       "type": "object"
     },
+    "GraderRef": {
+      "additionalProperties": false,
+      "description": "The graders of a test set of `evaluation` (E16.2), which score each answer of reinforcement\ntuning. A run may start only after they passed their own test (TRN-13).",
+      "properties": {
+        "test_set_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Test Set Id",
+          "type": "string"
+        },
+        "test_set_version": {
+          "minimum": 1,
+          "title": "Test Set Version",
+          "type": "integer"
+        },
+        "test_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Test Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "test_set_id",
+        "test_set_version",
+        "test_id"
+      ],
+      "title": "GraderRef",
+      "type": "object"
+    },
     "Method": {
       "enum": [
         "sft",
         "dpo",
         "kto",
         "orpo",
-        "continued_pretraining"
+        "continued_pretraining",
+        "grpo"
       ],
       "title": "Method",
       "type": "string"
@@ -185,6 +216,49 @@
       "title": "Precision",
       "type": "object"
     },
+    "Reinforcement": {
+      "additionalProperties": false,
+      "description": "The settings that only reinforcement tuning has. docs/decisions/E14.11.md gives the source\nof each default.",
+      "properties": {
+        "answers_per_question": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Answers Per Question",
+          "type": "integer"
+        },
+        "max_answer_tokens": {
+          "default": 512,
+          "maximum": 32768,
+          "minimum": 16,
+          "title": "Max Answer Tokens",
+          "type": "integer"
+        },
+        "temperature": {
+          "default": 1.0,
+          "gt": 0,
+          "le": 2,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "check_questions": {
+          "default": 16,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Check Questions",
+          "type": "integer"
+        },
+        "stop_after_falls": {
+          "default": 3,
+          "maximum": 20,
+          "minimum": 2,
+          "title": "Stop After Falls",
+          "type": "integer"
+        }
+      },
+      "title": "Reinforcement",
+      "type": "object"
+    },
     "Scheduler": {
       "enum": [
         "linear",
@@ -193,6 +267,35 @@
       ],
       "title": "Scheduler",
       "type": "string"
+    },
+    "ScriptRef": {
+      "additionalProperties": false,
+      "description": "A custom training script (TRN-16): the package that runs instead of the worker's own\ntraining loop, on the same GPUs and with the same limits and records.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "gpus": {
+          "default": 1,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Gpus",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "ScriptRef",
+      "type": "object"
     },
     "Settings": {
       "additionalProperties": false,
@@ -318,6 +421,28 @@
             "gradient_checkpointing": true,
             "beta": null
           }
+        },
+        "grader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraderRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reinforcement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reinforcement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -381,7 +506,8 @@
         "local_nvidia",
         "local_apple",
         "local_cpu",
-        "ssh"
+        "ssh",
+        "cluster"
       ],
       "title": "TargetKind",
       "type": "string"
@@ -506,6 +632,17 @@
     },
     "target": {
       "$ref": "#/$defs/Target"
+    },
+    "script": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScriptRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

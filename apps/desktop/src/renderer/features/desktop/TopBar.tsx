@@ -1,10 +1,13 @@
-/** The right end of the top bar: which workspace is open, and whether there is a connection. */
+/** The right end of the top bar: where the user works, and whether there is a connection. */
 import { unwrap } from '@nexgile/api-client';
-import { Icon, useRequest } from '@nexgile/ui';
-import { engine } from '../../app/engine';
+import { useRequest } from '@nexgile/ui';
 import { BackupNews } from './backup/BackupNews';
 import { ConnectionButton } from './connection/ConnectionPanel';
+import { engine } from './here';
 import { WhileAway } from './jobs/WhileAway';
+import { Place } from './servers/Place';
+import { SignInDialog } from './servers/SignInDialog';
+import { currentOf, useServers } from './servers/servers';
 import { VersionNews } from './updates/VersionNews';
 
 export function TopBar() {
@@ -12,19 +15,16 @@ export function TopBar() {
   const data = status.status === 'ready' ? status.data : null;
   const hasSecurity =
     data?.modules.some((one) => one.name === 'security' && one.source === 'real') ?? false;
+  const isHere = currentOf(useServers()) === null;
   return (
     <div className="desktop-top nx-row">
-      {data?.workspace && (
-        <a href="#/desktop/workspaces" className="desktop-workspace">
-          <Icon name="folder" />
-          <span className="nx-sr">Workspace: </span>
-          <span dir="auto">{data.workspace.name}</span>
-        </a>
-      )}
+      <Place workspace={data?.workspace?.name ?? null} />
       <ConnectionButton hasSecurity={hasSecurity} />
       <BackupNews />
       <VersionNews />
-      <WhileAway />
+      {/* It leads to jobs of this computer. */}
+      {isHere && <WhileAway />}
+      <SignInDialog />
     </div>
   );
 }

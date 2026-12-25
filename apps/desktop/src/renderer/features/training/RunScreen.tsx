@@ -17,6 +17,7 @@ import {
   Notice,
   PageHeader,
   Progress,
+  plural,
   SampleDataNotice,
   Tabs,
   useRequest,
@@ -24,6 +25,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
+import { ChartsOfVersion } from '../../app/evidence';
 import type { ScreenProps } from '../../app/feature';
 import {
   type Difference,
@@ -41,6 +43,7 @@ import {
 import { ModelDownload } from './ModelDownload';
 import { RunActions } from './RunActions';
 import { RunCharts } from './RunCharts';
+import { SampleAnswers } from './reinforcement';
 import './training.css';
 import { fieldName, gpuUse, METHOD, PHASE, sentence, settingValue } from './words';
 
@@ -88,6 +91,8 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
   const { run, live } = props;
   const [tab, setTab] = useState<TabId>('events');
   const stages = useMemo(() => stagesOf(live.events), [live.events]);
+  // Reinforcement tuning keeps some answers of each step. New steps bring new ones.
+  const graded = stages.reduce((sum, values) => sum + values.rewards.length, 0);
   return (
     <div className="nx-stack">
       <PageHeader
@@ -105,8 +110,17 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         }
         actions={<RunActions run={run} onChanged={props.onChanged} />}
       >
-        {run.method_name}, weights in {run.weights_bits} bits. Learns from{' '}
-        {run.dataset_names.join(', then ')}.
+        {run.custom ? (
+          <>
+            Trained by the custom script “{run.script_name}”. Learns from{' '}
+            {run.dataset_names.join(', then ')}.
+          </>
+        ) : (
+          <>
+            {run.method_name}, weights in {run.weights_bits} bits. Learns from{' '}
+            {run.dataset_names.join(', then ')}.
+          </>
+        )}
       </PageHeader>
       {run.sample && (
         <SampleDataNotice>
@@ -141,7 +155,11 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         </Notice>
       )}
       <Now run={run} live={live} stages={stages} />
-      <RunCharts run={run} events={live.events} stages={stages} />
+      {/* Once the run has become a version, its charts can go into the evidence pack (VIS-15). */}
+      <ChartsOfVersion versionId={run.version_id}>
+        <RunCharts run={run} events={live.events} stages={stages} />
+      </ChartsOfVersion>
+      {graded > 0 && <SampleAnswers runId={run.id} refreshKey={graded} />}
       <Tabs<TabId>
         label="Parts of this run"
         active={tab}
@@ -222,6 +240,15 @@ function Now(props: { run: Run; live: LiveEvents; stages: readonly StageValues[]
         <Notice tone="warn" title="The line to the GPU server is down">
           The run goes on there, and the app tries again. {run.server_step}
         </Notice>
+      )}
+      {run.state === 'queued' && run.expected_start && (
+        <p role="status">It may begin at {formatDateTime(run.expected_start)}.</p>
+      )}
+      {run.interruptions > 0 && (
+        <p>
+          Another run of its business unit took its GPU {plural(run.interruptions, 'time', 'times')}
+          . It went on from its last checkpoint each time.
+        </p>
       )}
       {run.state === 'running' && (
         <Progress

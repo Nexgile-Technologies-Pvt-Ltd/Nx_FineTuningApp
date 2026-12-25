@@ -41,6 +41,7 @@ from urllib.parse import urlsplit
 from nx_engine.contracts.security import (
     LOCAL_USER,
     MASK,
+    VAULT_REFERENCE,
     Actor,
     AuditCategory,
     AuditCheck,
@@ -50,7 +51,14 @@ from nx_engine.contracts.security import (
     AuditPage,
     AuditResult,
     AuditUnavailableError,
+    BackupKey,
+    BackupsHold,
+    DataKind,
+    DeletedNow,
+    DeletionResult,
     Details,
+    Directory,
+    DirectoryGroup,
     EgressConnection,
     EgressPermit,
     EgressPurpose,
@@ -61,24 +69,29 @@ from nx_engine.contracts.security import (
     FileDamagedError,
     Keeper,
     MalwareFoundError,
+    OutsideRegionError,
     OwnWorkError,
+    Person,
     Right,
     ScanReport,
     Secret,
     SecretInfo,
     SecretNeedsEntryError,
     SecretNotFoundError,
+    SecretNotInVaultError,
     SecretState,
     SecretStoreLockedError,
     SecretStoreState,
     SecretStoreStatus,
     SecretStoreUnavailableError,
+    StoredItem,
     UnderHoldError,
     UnsafeFileError,
     check_details,
     check_object,
     check_secret,
 )
+from nx_engine.core.ids import new_id
 
 if TYPE_CHECKING:
     import httpx
@@ -109,6 +122,18 @@ class FakeIdentity:
         self.acting = LOCAL_USER
         self.missing: set[Right] = set()
         """Rights that whoever is acting does not have. Like the local user, they have all."""
+        self.known: dict[str, tuple[Person, frozenset[Right]]] = {}
+        self.known_groups: list[DirectoryGroup] = []
+        """The people of a team server, by their ID, with their rights in every project."""
+        self.address: str | None = None
+
+    def add(
+        self, name: str, *rights: Right, email: str | None = None, shared: bool = False
+    ) -> Person:
+        """For your tests: somebody who has signed in to a team server."""
+        person = Person(id=f"person-{name.lower()}", name=name, email=email, is_shared=shared)
+        self.known[person.id] = person, frozenset(rights)
+        return person
 
     def current(self) -> Actor:
         return self.acting
@@ -122,6 +147,48 @@ class FakeIdentity:
 
     def whole_server(self, session: Any = None) -> AbstractContextManager[None]:
         return nullcontext()
+
+    @contextmanager
+    def acting_as(self, actor: Actor) -> Iterator[None]:
+        before, self.acting = self.acting, actor
+        try:
+            yield
+        finally:
+            self.acting = before
+
+    def people_with(self, right: Right, project_id: str | None = None) -> Sequence[Person]:
+        return [person for person, rights in self.known.values() if right in rights]
+
+    def person(self, person_id: str) -> Person | None:
+        found = self.known.get(person_id)
+        return found[0] if found else None
+
+    def person_can(self, person_id: str, right: Right, project_id: str | None = None) -> bool:
+        found = self.known.get(person_id)
+        return found is not None and right in found[1]
+
+    def login_directory(self) -> Directory | None:
+        return FakeDirectory(self) if self.known else None
+
+    def server_address(self) -> str | None:
+        return self.address
+
+
+class FakeDirectory:
+    """Knows the people of `FakeIdentity.add`, and the groups that a test puts into `known_groups`."""
+
+    def __init__(self, identity: FakeIdentity | None = None) -> None:
+        self._identity = identity or FakeIdentity()
+
+    def find(self, logins: Collection[str]) -> Mapping[str, str]:
+        people = [person for person, _ in self._identity.known.values()]
+        known = {it.email.lower(): it.name for it in people if it.email}
+        groups = {key: it.name for it in self._identity.known_groups for key in (it.login, it.name)}
+        found = {it: known.get(it.lower()) or groups.get(it) for it in logins}
+        return {login: name for login, name in found.items() if name}
+
+    def groups(self) -> Sequence[DirectoryGroup]:
+        return sorted(self._identity.known_groups, key=lambda it: it.name.lower())
 
 
 class FakeAudit:
@@ -212,6 +279,14 @@ class FakeAudit:
             return None
         return AuditHead(number=self.entries[-1].number, digest=self.entries[-1].digest)
 
+    def people(self, filter: AuditFilter | None = None) -> Sequence[Actor]:
+        found: dict[tuple[str, str], Actor] = {}
+        for entry in reversed(self.entries):
+            if _matches(entry, filter or AuditFilter()):
+                actor = entry.actor
+                found.setdefault((actor.kind, actor.id or f"name:{actor.name}"), actor)
+        return list(found.values())
+
     def verify(self, expected: AuditHead | None = None) -> AuditCheck:
         previous = _NO_DIGEST
         for number, entry in enumerate(self.entries, start=1):
@@ -266,6 +341,8 @@ class FakeSecrets:
         self._values: dict[str, Secret] = {}
         self._info: dict[str, SecretInfo] = {}
         self._seen: set[str] = set()
+        self.vault: dict[str, str] = {}
+        """For your tests: what the vault of the customer has, by reference."""
 
     def lose(self, name: str) -> None:
         """For your tests: the value is gone, as after a move to a new computer."""
@@ -282,15 +359,21 @@ class FakeSecrets:
         session_only: bool = False,
     ) -> SecretInfo:
         secret = check_secret(name, value)
-        self._seen.add(secret.reveal())
-        if not session_only:
+        reference = secret.reveal() if secret.reveal().startswith(VAULT_REFERENCE) else None
+        if reference:
+            self._in_vault(reference)
+        else:
+            self._seen.add(secret.reveal())
+        if not session_only and not reference:
             self._require_ready()
+        saved = SecretState.SESSION_ONLY if session_only else SecretState.SAVED
         info = SecretInfo(
             name=name,
             label=label or name,
-            state=SecretState.SESSION_ONLY if session_only else SecretState.SAVED,
+            state=SecretState.IN_VAULT if reference else saved,
             updated_at=datetime.now(UTC),
             screen_path=screen_path,
+            reference=reference,
         )
         self._values[name] = secret
         self._info[name] = info
@@ -300,11 +383,19 @@ class FakeSecrets:
         info = self._info.get(name)
         if info is None:
             raise SecretNotFoundError(f"There is no secret with the name {name}.")
+        if info.reference:
+            return self._in_vault(info.reference)
         if info.state is SecretState.SAVED and self.state is SecretStoreState.LOCKED:
             raise SecretStoreLockedError("The secret store is locked.")
         if name not in self._values:
             raise SecretNeedsEntryError(f"“{info.label}” is not on this computer.")
         return self._values[name]
+
+    def _in_vault(self, reference: str) -> Secret:
+        if reference not in self.vault:
+            raise SecretNotInVaultError(f"The vault does not have {reference}.")
+        self._seen.add(self.vault[reference])
+        return Secret(self.vault[reference])
 
     def delete(self, name: str) -> None:
         self._values.pop(name, None)
@@ -736,6 +827,46 @@ class FakeRetention:
         if in_project or project_id in self.holds or object_id in self.holds:
             raise UnderHoldError("A legal hold protects this, so nobody can delete it.")
 
+    def delete_now(
+        self, items: Sequence[StoredItem], *, why: str, although_in_use: bool = False
+    ) -> DeletionResult:
+        for item in items:
+            self.refuse_held(project_id=item.project_id, object_id=item.id)
+        done = list[DeletedNow]()
+        for item in sorted(items, key=lambda it: list(DataKind).index(it.kind)):
+            keepers = [it for it in self.keepers.values() if item.kind in it.kinds]
+            done += [self._delete(it, item, although_in_use) for it in keepers] or [
+                DeletedNow(item=item, module="", deleted=False, problem="Nobody can delete this.")
+            ]
+        some = any(it.module for it in done)
+        return DeletionResult(certificate_id=new_id() if some else None, items=tuple(done))
+
+    @staticmethod
+    def _delete(keeper: Keeper, item: StoredItem, although_in_use: bool) -> DeletedNow:
+        try:
+            keeper.delete(item, although_in_use=although_in_use)
+        except Exception as error:  # one item that fails does not stop the others
+            problem = getattr(error, "detail", None) or "An unexpected error."
+            return DeletedNow(item=item, module=keeper.module, deleted=False, problem=problem)
+        left = tuple(keeper.left_of(item))
+        return DeletedNow(item=item, module=keeper.module, deleted=True, left=left)
+
+    def backups(self) -> BackupsHold:
+        return BackupsHold(says="A made-up copy can still hold it.", count=1, until=None)
+
+
+class FakeResidency:
+    """No limit until you set `regions`."""
+
+    is_fake = True
+
+    def __init__(self) -> None:
+        self.regions: Sequence[str] = ()
+
+    def check(self, region: str | None, what: str) -> None:
+        if self.regions and region not in self.regions:
+            raise OutsideRegionError(f"{what} is in {region or 'a region that nobody has named'}.")
+
 
 class FakeSecurity:
     is_fake = True
@@ -748,6 +879,14 @@ class FakeSecurity:
         self.files = FakeWorkspaceFiles()
         self.scanner = FakeFileScanner()
         self.retention = FakeRetention()
+        self.residency = FakeResidency()
+
+    def key_for_backup(self) -> BackupKey:
+        return BackupKey(
+            recovery_key=Secret("MADE-UP-RECOVERY-KEY"),
+            key_file='{"about": "A made-up key file for one backup"}',
+            own_key_file='{"about": "The made-up key file of the workspace"}',
+        )
 
 
 __all__ = [
@@ -758,6 +897,7 @@ __all__ = [
     "FakeFileScanner",
     "FakeIdentity",
     "FakePrivateFolder",
+    "FakeResidency",
     "FakeRetention",
     "FakeSecrets",
     "FakeSecurity",

@@ -32,7 +32,7 @@ from nx_engine.contracts.training import (
     load_run_file,
 )
 from nx_engine.fakes.datasets import FakeDatasets
-from nx_engine.fakes.training import sample_spec
+from nx_engine.fakes.training import sample_spec, sample_stage
 from nx_engine.modules.training.data import contents_of
 from nx_engine.modules.training.prepare import prepare_run_folder
 
@@ -171,9 +171,8 @@ def version_of(datasets: FakeDatasets, *rows: NewRow) -> DatasetVersion:
 
 
 def lines_for(method: Method, version: DatasetVersion, datasets: FakeDatasets, place: Path) -> Any:
-    settings = Settings(beta=0.1 if method.compares else None)
     dataset = DatasetRef(version_id=version.id, digest=version.digest or "")
-    stage = Stage(method=method, dataset=dataset, settings=settings)
+    stage = sample_stage(method, dataset)
     spec = sample_spec().model_copy(update={"stages": (stage,)})
     folder = RunFolder(place / f"{method.value} {version.id}")
     inputs = prepare_run_folder(folder, spec, datasets, code_version="t")
@@ -201,6 +200,8 @@ def test_each_method_gets_the_rows_that_it_can_use(tmp_path: Path) -> None:
     assert (first["prompt"], first["answer"], first["good"]) == ([question], good, True)
     assert (second["prompt"], second["answer"], second["good"]) == ([question], bad, False)
     assert first["row_id"] == second["row_id"]
+    (asked,) = rows[Method.GRPO]
+    assert len(asked["prompt"]) == 3 and asked["reference"] == "Good answer."
     contents = contents_of(mixed, datasets)
     assert {method: contents.rows_for(method) for method in Method} == {
         method: len(lines) for method, lines in rows.items()

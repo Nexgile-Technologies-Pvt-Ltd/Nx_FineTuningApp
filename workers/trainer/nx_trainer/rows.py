@@ -52,7 +52,21 @@ class RatedRow:
     good: bool
 
 
-type Rows = list[ChatRow] | list[PreferenceRow] | list[RatedRow]
+@dataclass(frozen=True, slots=True)
+class QuestionRow:
+    """Reinforcement tuning: a question that the model answers itself. The graders compare each
+    answer with the answer of the dataset row."""
+
+    row_id: str
+    prompt_ids: list[int]
+    prompt: str
+    """The conversation up to the answer, as the chat template writes it."""
+    question: str
+    """The last message of the user, for the graders."""
+    reference: str
+
+
+type Rows = list[ChatRow] | list[PreferenceRow] | list[RatedRow] | list[QuestionRow]
 
 
 @dataclass(slots=True)
@@ -348,6 +362,44 @@ def encode_rated_rows(
         report.total_tokens += len(new.prompt_ids) + len(new.answer_ids)
         report.answer_tokens += len(new.answer_ids)
         out.append(new)
+    return out
+
+
+def encode_question_rows(
+    rows: Iterator[dict[str, Any]],
+    encoder: ChatEncoder,
+    max_length: int,
+    answer_tokens: int,
+    report: RowReport,
+) -> list[QuestionRow]:
+    """The question of each row, ready for the model to answer. A question is never cut: with
+    its longest answer it has to fit into `max_length`."""
+    out = []
+    for row in rows:
+        row_id = str(row["row_id"])
+        chat = clean_messages(row["prompt"])
+        asked = [message for message in chat if message["role"] == "user"]
+        if not asked:
+            report.drop(row_id, "The conversation has no question.")
+            continue
+        try:
+            prompt = encoder._text(chat, row.get("tools"), open_answer=True)
+        except CannotEncode as error:
+            report.drop(row_id, str(error))
+            continue
+        ids = encoder._ids(prompt)
+        report.longest_tokens = max(report.longest_tokens, len(ids))
+        if len(ids) + answer_tokens > max_length:
+            report.drop(
+                row_id,
+                f"The question is {len(ids)} tokens long. With an answer of up to {answer_tokens} "
+                f"tokens it does not fit into the longest row of {max_length} tokens.",
+            )
+            continue
+        content = asked[-1]["content"]
+        question = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+        out.append(QuestionRow(row_id, ids, prompt, question, str(row["reference"])))
+        report.total_tokens += len(ids)
     return out
 
 

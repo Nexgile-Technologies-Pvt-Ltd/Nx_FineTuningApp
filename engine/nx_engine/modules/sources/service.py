@@ -41,9 +41,10 @@ from nx_engine.contracts.sources import (
 )
 from nx_engine.core import registry
 from nx_engine.core.ids import new_id
-from nx_engine.modules.sources import filetypes
+from nx_engine.modules.sources import filetypes, forgotten
 from nx_engine.modules.sources.approval import question
 from nx_engine.modules.sources.archives import clean_path
+from nx_engine.modules.sources.comparison import Comparisons
 from nx_engine.modules.sources.connect import (
     UPLOADS,
     InvalidInputError,
@@ -59,6 +60,7 @@ from nx_engine.modules.sources.connectors.base import (
     search_key,
 )
 from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnector
+from nx_engine.modules.sources.extraction import WAITS
 from nx_engine.modules.sources.forget import (
     ORIGINAL_DROPPED,
     SOURCE_REMOVED,
@@ -88,6 +90,7 @@ from nx_engine.modules.sources.preview import Scope
 from nx_engine.modules.sources.previews import NoPreviewError, Previews
 from nx_engine.modules.sources.problems import readable_size
 from nx_engine.modules.sources.project import SourcesOfAProject
+from nx_engine.modules.sources.reader_server import ReaderServer
 from nx_engine.modules.sources.reading import Reading, as_page, as_text, from_json
 from nx_engine.modules.sources.render import render_pdf_page
 from nx_engine.modules.sources.review import Review
@@ -95,7 +98,14 @@ from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Schedule
 from nx_engine.modules.sources.sharing import Entered, Sharing
 from nx_engine.modules.sources.signin import SignIn
-from nx_engine.modules.sources.sync import Limits, Progress, Syncer, has_content, leave_out
+from nx_engine.modules.sources.sync import (
+    Limits,
+    Progress,
+    Syncer,
+    SyncState,
+    has_content,
+    leave_out,
+)
 
 log = logging.getLogger(__name__)
 
@@ -158,10 +168,14 @@ class SourcesService:
         self._limits = limits or Limits()
         self.connections = Connections(ports)
         self._previews = Previews(ports, self.connections, self._limits.file_bytes)
-        self.review = Review(ports, self.start_reading)
+        self.server = ReaderServer(ports)
+        """The server that reads documents, when the company runs one."""
+        self.review = Review(ports, self.start_reading, self.server)
         """The queue of doubtful documents, and what a person decides about them."""
         self.holding = Holding(ports, self.start_reading)
         """What was held back as unusual, and what a person decides about it."""
+        self.comparisons = Comparisons(ports, self.server)
+        """The same documents, read by two readers."""
         self.sharing = Sharing(ports)
         """Who may see each document, and what a person entered about it."""
         self.of_a_project = SourcesOfAProject(ports, self._previews, self.connections)
@@ -300,7 +314,17 @@ class SourcesService:
     def get_access(self, document_ids: Collection[str]) -> Mapping[str, DocumentAccess]:
         return self.sharing.access(document_ids)
 
-    def drop_original(self, document_id: str, *, reason: str, actor: Actor | None = None) -> None:
+    def send_to_review(self, document_id: str, reason: str, *, actor: Actor | None = None) -> None:
+        self.review.send_back(document_id, reason, actor=actor)
+
+    def drop_original(
+        self,
+        document_id: str,
+        *,
+        reason: str,
+        forget_name: bool = False,
+        actor: Actor | None = None,
+    ) -> None:
         now = self._ports.now()
         with self._ports.session() as session:
             row = _get_document(session, document_id)
@@ -314,16 +338,20 @@ class SourcesService:
             row.corrected = False
             row.changed_at = now
             close_open(session, row, now)
+            if forget_name:
+                forgotten.forget_name(session, row)
             self._ports.security.audit.record(
                 "sources.original_dropped",
                 "document",
                 row.id,
-                {"version_count": row.version, "reason": reason},
+                {"version_count": row.version, "reason": reason, "name_deleted": forget_name},
                 project_id=row.project_id,
                 actor=actor,
                 session=session,
             )
         delete_files(self._ports, digests)
+        if forget_name:
+            self._previews.forget(row.source_id)  # Its list names every file.
         if had_content:
             self._announce([_change(row, ChangeKind.EXCLUDED, now)])
 
@@ -347,6 +375,7 @@ class SourcesService:
         """``allow_addresses`` names the addresses that the user saw, and said yes to.
         ``entered`` says who may see documents whose source does not say it."""
         checked = check_settings(kind, settings).model_dump(mode="json")
+        self.server.check_choice(reading)
         now = self._ports.now()
         row = SourceRow(
             id=new_id(),
@@ -385,7 +414,8 @@ class SourcesService:
         allow_addresses: Collection[str] = (),
         actor: Actor | None = None,
     ) -> SourceRow:
-        """Only what is given changes.
+        """Only what is given changes. Other readers or languages count for files that are read
+        from then on. ``Review.read_source_again`` reads the ones that are here already.
 
         Raises ``KnownFilesError`` when new rules leave out documents that are in the app
         already, and ``known_files`` does not say what happens to them.
@@ -397,6 +427,7 @@ class SourcesService:
             checked = check_settings(current.kind, merged).model_dump(mode="json")
         if schedule is not None and current.kind == UPLOADS:
             raise _no_sync()
+        self.server.check_choice(reading)
         now = self._ports.now()
         left_out: list[DocumentRow] = []
         self.connections.put_secrets(current, secrets or {}, session_only=session_only)
@@ -430,6 +461,8 @@ class SourcesService:
                 access_changed=bool(secrets),
                 excluded_document_count=len(left_out),
             )
+        if reading is not None and current.reading.get(WAITS):
+            self.start_reading(row.project_id, row.id)  # Another reader may be there.
         if checked is not None and checked != current.settings:
             self._previews.forget(source_id)
             self._take_back_addresses(current)
@@ -640,9 +673,15 @@ class SourcesService:
         progress: Callable[[Progress], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> str:
-        """The work of the job ``sources.sync``. Returns the ID of the report."""
+        """The work of the job ``sources.sync``. Returns the ID of the report.
+
+        Raises ``GateOpenError``, too: a job that failed can be started again, and the source can
+        have another folder or other rules by then.
+        """
         source = self.get_source(str(payload["source_id"]))
         batch_id = payload.get("batch_id")
+        if not batch_id:
+            self._ports.gates().require(question(source, self._scope_if_known(source)))
 
         def found(count: int) -> None:
             if progress is not None:
@@ -666,6 +705,8 @@ class SourcesService:
         finally:
             connector.close()
         self._forget_old_entries(source.id)
+        if batch_id and self.get_sync(sync_id).state == SyncState.FINISHED:
+            self._forget_batch(str(batch_id))
         if self.count_by_state(source.project_id, source.id).get(DocumentState.STORED):
             self.start_reading(source.project_id, source.id)
         return sync_id
@@ -676,6 +717,16 @@ class SourcesService:
         old = select(SyncRow.id).where(SyncRow.source_id == source_id, SyncRow.started_at < oldest)
         with self._ports.session() as session:
             session.execute(delete(SyncEntryRow).where(SyncEntryRow.sync_id.in_(old)))
+
+    def _forget_batch(self, batch_id: str) -> None:
+        """What the sync took in are documents now. What it left out goes at once, because the
+        store keeps an unused file for some time."""
+        waiting = select(UploadRow.digest)
+        with self._ports.session() as session:
+            digests = set(session.scalars(waiting.where(UploadRow.batch_id == batch_id)))
+            session.execute(delete(UploadRow).where(UploadRow.batch_id == batch_id))
+            digests -= set(session.scalars(waiting.where(UploadRow.digest.in_(digests))))
+        delete_files(self._ports, digests)
 
     def start_reading(self, project_id: str, source_id: str | None = None) -> str:
         """Reads the documents that are stored and have no text yet. Returns a job ID."""
@@ -1026,6 +1077,7 @@ def _document(
         state_next_step=next_step,
         held_version=row.held_version if older is None and row.is_behind else None,
         is_access_known=row.access_id is not None,
+        original_dropped=row.state_code == ORIGINAL_DROPPED,
     )
 
 

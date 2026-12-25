@@ -98,7 +98,10 @@ class DoclingParser:
         self._folder: Path | None = None
         self._count = 0
 
-    def name(self, media_type: str) -> str:
+    def is_installed(self) -> bool:
+        return self._pack.version() is not None
+
+    def name(self, media_type: str, settings: ReadSettings) -> str:
         version = self._pack.version()
         return f"Document reader {version}, rules {RULES}" if version else "none"
 
@@ -137,7 +140,7 @@ class DoclingParser:
         found["notes"] = [*notes, *found["notes"]]
         return build(
             found,
-            parser=self.name(media_type),
+            parser=self.name(media_type, settings),
             digest=digest,
             image_digests=images,
         )

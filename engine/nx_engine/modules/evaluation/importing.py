@@ -5,6 +5,7 @@ A problem names the line and the field, and never the text that is in it.
 
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import json
@@ -103,6 +104,8 @@ class ExportHead:
     name: str
     kind: TestSetKind
     graders: tuple[GraderConfig, ...]
+    own_graders: Mapping[str, bytes]
+    """The packages that some of them need, by their kind in the other workspace."""
     grader_rule: GraderRule
     system_prompt: str | None
     blind_run_limit: int | None
@@ -141,7 +144,7 @@ def read_export(lines: Iterable[str]) -> tuple[ExportHead | None, Imported]:
     found = _collect(_json_lines("\n".join(line.rstrip("\r\n") for line in every)))
     try:
         return _head(json.loads(every[0])), found
-    except (IndexError, KeyError, TypeError, ValueError):
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return None, found
 
 
@@ -161,6 +164,10 @@ def _head(line: Mapping[str, Any]) -> ExportHead:
             )
             for one in line["graders"]
         ),
+        own_graders={
+            str(kind): base64.b64decode(content, validate=True)
+            for kind, content in line.get("own_graders", {}).items()
+        },
         grader_rule=GraderRule(line.get("grader_rule", GraderRule.ALL)),
         system_prompt=_text(line.get("system_prompt")),
         blind_run_limit=int(limit) if limit else None,

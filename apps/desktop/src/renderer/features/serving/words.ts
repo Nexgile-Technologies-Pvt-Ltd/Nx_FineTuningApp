@@ -8,6 +8,7 @@ export const STATES: Record<Server['state'], { tone: Tone; word: string }> = {
   starting: { tone: 'info', word: 'Starting' },
   ready: { tone: 'good', word: 'Ready' },
   draining: { tone: 'info', word: 'Finishing its last answers' },
+  sleeping: { tone: 'quiet', word: 'Asleep' },
   stopped: { tone: 'quiet', word: 'Stopped' },
   failed: { tone: 'bad', word: 'Failed' },
 };
@@ -89,6 +90,12 @@ export function isSwitching(change: VersionSwitch | null | undefined): boolean {
 export function nameOf(change: VersionSwitch): string {
   const from = change.from_name ? ` from ${change.from_name}` : '';
   return `${change.is_rollback ? 'Rollback' : 'Switch'}${from} to ${change.to_name}`;
+}
+
+export type Copies = Schemas['LineScaling'];
+
+export function isOverLimit({ p95_ms: slow, limits: { limit_ms: limit } }: Copies): boolean {
+  return slow != null && limit != null && slow > limit;
 }
 
 export type Guardrails = Schemas['Guardrails'];

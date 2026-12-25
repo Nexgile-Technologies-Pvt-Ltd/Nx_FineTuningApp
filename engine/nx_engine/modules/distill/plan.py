@@ -25,11 +25,18 @@ from nx_engine.contracts.catalogue import (
 from nx_engine.contracts.compute import LOCAL_TARGET_ID, Compute, Estimate
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.datasets import Datasets, DatasetsError
-from nx_engine.contracts.distill import Distillation, DistillError, DistilSpec, OrdinaryRun
+from nx_engine.contracts.distill import (
+    Distillation,
+    DistillError,
+    DistilSpec,
+    OrdinaryRun,
+    on_policy_is_there,
+)
 from nx_engine.contracts.evaluation import Evaluation, TestSet, TestSetKind
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.llm import Llm, Place
 from nx_engine.contracts.pricing import Pricing
+from nx_engine.contracts.training import TargetKind
 from nx_engine.core.types import BigInt, Id, utc_now
 
 from .choices import DistilChoices, best_gpu, build_spec, target_id_of
@@ -47,6 +54,7 @@ from .money import (
 from .ordinary import Labelled, LabelledData, OrdinaryError
 from .overrides import Overrides
 from .sets import PromptSet, PromptSets, Sizes
+from .vocabulary import INSTEAD, shared_problem
 
 FEW_PROMPTS = 100
 """Below this the student sees too little of the task (proposed)."""
@@ -64,6 +72,19 @@ NO_TEST_SET = DistilProblem(
     next_step="Add a test set under Evaluation.",
 )
 
+
+NO_TOKEN_SCORES = "distill.no_token_scores"
+NO_ROOM_FOR_BOTH = "compute.does_not_fit"
+ONLY_ON_POLICY = frozenset(
+    {
+        NO_TOKEN_SCORES,
+        NO_ROOM_FOR_BOTH,
+        "distill.other_vocabulary",
+        "distill.vocabulary_unknown",
+        "distill.on_policy_needs_gpu_server",
+    }
+)
+"""Problems that go away, or may go away, when the student learns from written answers."""
 
 NO_PROMPT_LEFT = DistilProblem(
     code="distill.no_prompt_in_categories",
@@ -155,6 +176,9 @@ class DistilPlan(Answer):
     """True when only the memory estimate of the training stands in the way."""
     can_accept_part: bool
     """True when `accept_part` would remove the problem with the budget."""
+    can_write_answers: bool
+    """True when a problem belongs only to on-policy distillation, so that learning from written
+    answers is the way out."""
     teacher: DistilModelOption
     student: DistilModelOption
     alternatives: list[DistilModelOption]
@@ -269,9 +293,12 @@ class Planner:
     def plan(self, choices: DistilChoices) -> DistilPlan:
         """Raises only when a model, the prompts, a dataset or the target do not exist."""
         prompts = self.prompts.get(choices.prompt_set_id)
+        teacher = self._model(choices.teacher_id)
+        if choices.is_on_policy:
+            self._can_be_on_policy(teacher)
         spec = build_spec(
             choices,
-            teacher=self._model(choices.teacher_id),
+            teacher=teacher,
             student=self._model(choices.student_id),
             prompts=prompts,
             target=self._target(choices.target_id),
@@ -287,6 +314,24 @@ class Planner:
             accept_part=choices.accept_part,
             override_reason=choices.override_reason,
         )
+
+    @staticmethod
+    def _can_be_on_policy(teacher: ModelEntry) -> None:
+        """Raises when there is no run file for it. A hosted model has no weights to name."""
+        if not on_policy_is_there():
+            raise DistillError(
+                "This version of the app cannot train on-policy yet.",
+                code="distill.on_policy_not_there",
+                next_step="Learn from written answers instead.",
+            )
+        if teacher.kind is ModelKind.HOSTED:
+            raise DistillError(
+                f"A provider runs {teacher.name} and does not give its weights. The teacher has to "
+                "score every word that the student could have written, and that needs the model "
+                "itself.",
+                code=NO_TOKEN_SCORES,
+                next_step=INSTEAD + "choose an open model as the teacher.",
+            )
 
     def _ordinary_choice(self, choices: DistilChoices, prompts: PromptSet) -> OrdinaryRun | None:
         if not choices.compare_with_ordinary:
@@ -322,12 +367,16 @@ class Planner:
         shown = self._option(teacher, Purpose.TEACHER, project_id, line_id)
 
         problems = self._teacher_problems(spec, teacher, shown, project_id, line_id)
+        if choice.is_on_policy and not problems:
+            problems = self._scoring_problems(teacher, student, spec)
         teacher_can_answer = not problems
         experts, wrong = self._experts(choice, project_id)
         test_set = self.test_set(line_id)
         labelled, not_ordinary = self._ordinary(choice, project_id, line_id, test_set)
         problems += [*wrong, *not_ordinary, *self._judge_problems(choice, project_id, line_id)]
-        training = training_estimate(spec, student, sizes, experts, self.compute, target.id)
+        training = training_estimate(
+            spec, student, sizes, experts, self.compute, target.id, teacher=teacher
+        )
         problems += self._student_problems(spec, student, project_id, line_id, target)
         if sizes.count == 0:
             problems.append(NO_PROMPT_LEFT)
@@ -366,15 +415,7 @@ class Planner:
         blocked = training is not None and training.is_blocked and not override_reason
         can_override = blocked and not problems
         if blocked and training is not None:
-            problems.append(
-                DistilProblem(
-                    code="compute.does_not_fit",
-                    detail=training.headline,
-                    next_step=training.suggestion.text
-                    if training.suggestion
-                    else "Choose a smaller student.",
-                )
-            )
+            problems.append(_does_not_fit(choice, training))
         licence = [
             self._decision(model.id, purpose, project_id, line_id).warnings
             for model, purpose in ((teacher, Purpose.TEACHER), (student, Purpose.BASE))
@@ -399,11 +440,13 @@ class Planner:
             digest=spec.digest,
             can_override=can_override,
             can_accept_part=budget is not None and budget.code == "distill.budget_covers_part",
+            can_write_answers=choice.is_on_policy
+            and any(problem.code in ONLY_ON_POLICY for problem in problems),
             teacher=shown,
             student=self._option(student, Purpose.BASE, project_id, line_id),
             alternatives=[]
             if teacher_can_answer
-            else self._others(teacher, student, project_id, line_id),
+            else self._others(choice, teacher, student, project_id, line_id),
             prompt_set_id=prompts.id,
             test_set_id=test_set.id if test_set else None,
             test_set_name=test_set.name if test_set else None,
@@ -598,6 +641,26 @@ class Planner:
         missing = self._missing(teacher)
         return [missing] if missing else []
 
+    def _scoring_problems(
+        self, teacher: ModelEntry, student: ModelEntry, spec: DistilSpec
+    ) -> list[DistilProblem]:
+        """What on-policy distillation needs besides a teacher that can answer the test."""
+        if spec.run.target.kind is TargetKind.LOCAL_APPLE:
+            return [
+                DistilProblem(
+                    code="distill.on_policy_needs_gpu_server",
+                    detail="On-policy distillation does not work on a Mac.",
+                    next_step=INSTEAD + "choose a GPU server to train on.",
+                )
+            ]
+        # The one of a server that answers the test is not enough: the trainer loads the weights.
+        if missing := self._missing(teacher):
+            return [missing]
+        if self._missing(student):  # `_student_problems` says it.
+            return []
+        problem = shared_problem(self.catalogue, teacher, student)
+        return [problem] if problem else []
+
     def _student_problems(
         self,
         spec: DistilSpec,
@@ -639,7 +702,12 @@ class Planner:
         return problems
 
     def _others(
-        self, teacher: ModelEntry, student: ModelEntry, project_id: str, line_id: str
+        self,
+        choice: Distillation,
+        teacher: ModelEntry,
+        student: ModelEntry,
+        project_id: str,
+        line_id: str,
     ) -> list[DistilModelOption]:
         """Teachers that could answer now, the largest first. Models of a provider do not say how
         large they are, and come before open ones that are smaller than the student."""
@@ -657,9 +725,32 @@ class Planner:
                 )
             )
             and (option.parameters is None or option.parameters > size)
+            and (not choice.is_on_policy or self._knows_the_words(option.id, student))
         ]
         able.sort(key=lambda option: (option.parameters is not None, -(option.parameters or 0)))
         return able[:ALTERNATIVES]
+
+    def _knows_the_words(self, teacher_id: str, student: ModelEntry) -> bool:
+        """Only a model whose files are here can be compared."""
+        teacher = self.catalogue.get_model(teacher_id)
+        if teacher.kind is ModelKind.HOSTED:
+            return False
+        try:
+            return shared_problem(self.catalogue, teacher, student) is None
+        except CatalogueError:
+            return False
+
+
+def _does_not_fit(choice: Distillation, training: Estimate) -> DistilProblem:
+    next_step = training.suggestion.text if training.suggestion else "Choose a smaller student."
+    detail = training.headline
+    if choice.is_on_policy:
+        detail = f"Teacher and student have to be on the GPU at the same time. {detail}"
+        next_step += (
+            " Or learn from written answers: then the student has the GPU for itself while it "
+            "trains."
+        )
+    return DistilProblem(code=NO_ROOM_FOR_BOTH, detail=detail, next_step=next_step)
 
 
 def _other_commit(model: ModelEntry) -> DistilProblem:
@@ -686,6 +777,13 @@ def _warnings(
             f"fewer than {FEW_PROMPTS}, the student sees too little of the task, and may only "
             "learn these answers by heart. Add more prompts if you can."
         )
+    limit = spec.run.stages[0].settings.max_length
+    if choice.is_on_policy:
+        warnings += _about_on_policy(spec, sizes, limit)
+        return [
+            *warnings,
+            *_about_the_training(training, "Nobody can say yet what this run costs."),
+        ]
     window = teacher.context_length.value
     shown = sizes.longest_with_passage if choice.show_passages else sizes.longest_tokens
     if window is not None and shown + choice.longest_answer > window:
@@ -694,20 +792,41 @@ def _warnings(
             f"than the {window:,} that {teacher.name} takes. Prompts that are too long get no "
             "answer, and are listed."
         )
-    limit = spec.run.stages[0].settings.max_length
     if sizes.longest_tokens + choice.longest_answer > limit:
         warnings.append(
             f"A row can be longer than the {limit:,} tokens that the training reads. Its end is "
             "then cut off. Shorten the longest answer, or raise the longest row in the settings "
             "of the training."
         )
+    return [*warnings, *_about_the_training(training, "The sum holds only the teacher.")]
+
+
+def _about_the_training(training: Estimate | None, so: str) -> list[str]:
     if training is None:
+        return [f"Memory, time and cost of the training are not known. {so}"]
+    return list(training.warnings)
+
+
+def _about_on_policy(spec: DistilSpec, sizes: Sizes, limit: int) -> list[str]:
+    choice, settings = spec.distillation, spec.run.stages[0].settings
+    warnings = []
+    if sizes.passage_tokens:
         warnings.append(
-            "Memory, time and cost of the training are not known, so the sum holds only the "
-            "teacher."
+            "Neither the student nor the teacher sees the passages that these prompts cite. Use "
+            "prompts that hold their passage when the answers have to come from documents."
         )
-    else:
-        warnings += training.warnings
+    if sizes.longest_tokens + choice.longest_answer > limit:
+        warnings.append(
+            f"The longest prompt and an answer of {choice.longest_answer:,} tokens can be longer "
+            f"than the {limit:,} tokens that the training reads. Prompts that are too long are "
+            "left out. Shorten the longest answer, or raise the longest row in the settings of "
+            "the training."
+        )
+    if settings.epochs > 1:
+        warnings.append(
+            f"The student writes new answers in each of the {settings.epochs:g} passes over the "
+            "prompts, so each pass takes as long as the first."
+        )
     return warnings
 
 

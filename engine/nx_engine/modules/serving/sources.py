@@ -29,7 +29,7 @@ from nx_engine.contracts.serving import (
     ServingError,
 )
 from nx_engine.modules.serving import from_mlx
-from nx_engine.modules.serving.conversion import AdapterSource
+from nx_engine.modules.serving.conversion import AdapterSource, TrainedModel
 from nx_engine.modules.serving.engines import Weights
 from nx_engine.modules.serving.sizes import Shape, count_parameters, read_shape
 
@@ -171,7 +171,7 @@ class Sources:
                         (place / file.name).open("wb") as t,
                     ):
                         shutil.copyfileobj(stream, t, 1 << 20)
-                yield LocalModel(
+                yield TrainedModel(
                     model_id=version.id,
                     folder=place,
                     revision=digest,

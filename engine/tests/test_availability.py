@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -81,7 +82,9 @@ def test_the_months_follow_each_other() -> None:
 
 
 def test_the_server_shows_the_figure_with_its_formula(server_settings: Settings) -> None:
-    server.migrate(server_settings, list(enabled_modules(frozenset(), PLAYED)))
+    played = PLAYED | {"router"}
+    server_settings = replace(server_settings, disable_modules=played)
+    server.migrate(server_settings, list(enabled_modules(frozenset(), played)))
     headers = {"Authorization": f"Bearer {server_settings.token}"}
     with TestClient(
         create_app(server_settings), "http://nx.example.com", headers=headers

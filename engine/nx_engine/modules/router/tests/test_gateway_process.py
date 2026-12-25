@@ -21,12 +21,14 @@ from nx_engine.contracts.cost import GroupBy
 from nx_engine.contracts.evaluation import GateStatus, Subject
 from nx_engine.contracts.router import DecisionFilter, GatewayState, Result, Verdict
 from nx_engine.contracts.serving import RequestOutcome
+from nx_engine.contracts.traces import CaptureRule, ConsentSign, LeftOut
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.router.agents import AgentValues, KeyValues
+from nx_engine.modules.router.copies import capture_of
 from nx_engine.modules.router.link import ModelGaveNoAnswerError, NoGatewayError
 from nx_engine.modules.router.log_api import get_log_entry
 from nx_engine.modules.router.policy import (
@@ -548,3 +550,55 @@ def test_the_app_asks_one_model_through_the_gateway(
     with pytest.raises(ModelGaveNoAnswerError):
         world.router._ask("gone", question)
     assert not world.router.list_decisions(DecisionFilter()).items
+
+
+# Copies for `traces`
+
+
+def _ask_with(world: World, agent_id: str, key: str, headers: dict[str, str]) -> int:
+    return httpx.post(
+        f"{world.router.get_agent(agent_id).address}/chat/completions",
+        json={"model": "auto", "messages": [{"role": "user", "content": ASKED}]},
+        headers={"authorization": f"Bearer {key}", **headers},
+        trust_env=False,
+        timeout=20,
+    ).status_code
+
+
+def test_copies_go_from_the_gateway_to_traces_and_nowhere_else(
+    world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
+) -> None:
+    agent_id = world.add_agent(world.add_model(models[0].base_url))
+    _, key = world.router.add_key(agent_id)
+    world.traces.rules = {agent_id: CaptureRule(agent_id=agent_id, needs_yes=True)}
+    world.router.start()
+    running(world)
+
+    assert _ask_with(world, agent_id, key, {}) == 200
+    assert _ask_with(world, agent_id, key, {"x-nx-consent": "yes", "x-nx-keep-days": "3"}) == 200
+    assert _ask_with(world, agent_id, key, {"x-nx-consent": "withdrawn", "x-nx-user": "A"}) == 200
+
+    def handed() -> bool:
+        return len([d for d in world.traces.deliveries if d.withdrawals]) == 1
+
+    until(handed)
+    (request,) = [r for d in world.traces.deliveries for r in d.requests]
+    assert request.request["messages"][0]["content"] == ASKED
+    assert request.answer is not None
+    assert ANSWERED in request.answer["content"]
+    assert (request.consent, request.keep_days) == (ConsentSign.YES, 3)
+    until(lambda: world.traces.left_out[LeftOut.NO_CONSENT] == 2)
+
+    world.router.stop()
+    for path in world.folder.rglob("*"):
+        content = path.read_bytes() if path.is_file() else b""
+        for marker in (ASKED, ANSWERED):
+            assert marker.encode() not in content, path
+
+
+def test_a_problem_of_traces_never_stops_the_gateway(world: World) -> None:
+    def broken() -> None:
+        raise RuntimeError("made up")
+
+    world.traces.capture_rules = broken  # type: ignore[method-assign,assignment]
+    assert capture_of(world.traces) == {}

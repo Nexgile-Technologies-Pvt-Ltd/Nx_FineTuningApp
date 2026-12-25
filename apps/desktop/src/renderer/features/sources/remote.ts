@@ -350,10 +350,6 @@ export const REMOTE_KINDS: readonly RemoteKind[] = [
   fileShare,
 ];
 
-/** What a person can connect. A file share waits for the network guard, which does not know this
- * kind of address yet (comment on #20). Take the filter out when it does. */
-export const OFFERED_KINDS = REMOTE_KINDS.filter((known) => known !== fileShare);
-
 export function remoteKind(kind: string): RemoteKind | undefined {
   return REMOTE_KINDS.find((known) => known.kind === kind);
 }

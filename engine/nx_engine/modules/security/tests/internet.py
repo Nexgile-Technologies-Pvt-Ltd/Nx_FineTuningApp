@@ -24,7 +24,14 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 PUBLIC = "93.184.216.34"
-NAMES = ["*.example.com", "evil.example", "*.evil.example"]
+NAMES = [
+    "*.example.com", "evil.example", "*.evil.example",
+    # The clouds, played here. No test connects to the real ones.
+    "claims.vault.azure.net", "login.microsoftonline.com",
+    "secretsmanager.eu-central-1.amazonaws.com", "sts.eu-central-1.amazonaws.com",
+    "secretmanager.googleapis.com", "oauth2.googleapis.com",
+    "kms.eu-central-1.amazonaws.com", "cloudkms.googleapis.com",
+]  # fmt: skip
 
 
 def _ok(request: httpx.Request) -> httpx.Response:

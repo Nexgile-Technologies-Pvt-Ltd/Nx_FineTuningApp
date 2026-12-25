@@ -6,12 +6,19 @@ out quietly could mean that a rule from a newer engine is not followed.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
 from datetime import date, datetime
 from enum import StrEnum
+from functools import cached_property
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+
+from nx_gateway import __version__
 
 SCHEMA = "nx.gateway/v1"
 
@@ -205,6 +212,9 @@ class Agent(_Frozen):
     """When one of these is set, it counts, whatever the request says."""
     speaks_for: SpeaksFor | None = None
     """This one is a gateway that names the agent of each request. None: a plain agent."""
+    capture: Literal["with_yes", "all"] | None = None
+    """Copies of its requests go to `traces`: only those that say yes themselves, or all that
+    do not say no. None: no copy is made."""
 
 
 class Key(_Frozen):
@@ -219,6 +229,9 @@ class Key(_Frozen):
     requests_per_minute: Annotated[int, Field(ge=1)] | None = None
     tokens_per_minute: Annotated[int, Field(ge=1)] | None = None
     """In and out together."""
+    expensive_per_hour: Annotated[int, Field(ge=1)] | None = None
+    """Requests for the expensive models, see ``Settings.expensive``. Above it, the other
+    models get them."""
     replaces: Id | None = None
     """The first key in a row of keys that replaced each other. While the old one and the
     new one both work, their requests count as those of one key."""
@@ -350,6 +363,9 @@ class Move(_Frozen):
     to_target_id: Id
     percent: Annotated[int, Field(ge=1, le=100)]
     """The share of the conversations that goes to the new model."""
+    sample_percent: Annotated[int, Field(ge=0, le=100)] = 0
+    """The engine scores this share of the answers of the new model. Until it fetches them,
+    they wait in memory with their question. They never get to the disk."""
 
     @model_validator(mode="after")
     def _two_models(self) -> Self:
@@ -358,14 +374,84 @@ class Move(_Frozen):
         return self
 
 
+class Shadow(_Frozen):
+    """A second model answers a share of the requests of a task, too. No caller ever gets
+    such an answer. Hard limits, tests and budgets count for it as for any other model."""
+
+    id: Id
+    """Also the seed of the draw."""
+    task: str
+    target_id: Id
+    percent: Annotated[int, Field(ge=1, le=100)]
+    keeps_texts: bool = False
+    """The engine scores both answers. Until it fetches them, they wait in memory with their
+    question. They never get to the disk."""
+
+
+#: So many numbers stand for all words in a router model. Several words share one (proposed).
+WORD_NUMBERS = 4096
+
+
+class LearnedModel(_Frozen):
+    target_id: Id
+    version_id: str | None = None
+    """Another version of a tuned model has no results yet, also under the same name."""
+    cost_factor: Annotated[float, Field(gt=0)] = 1
+    """What its answers cost in the tests, for each unit that the usual estimate says."""
+
+
+class Learned(_Frozen):
+    """A small model that was trained with test results, see ``learned.py``. It chooses only
+    between models that the policy, the hard limits and the tests allow for this request."""
+
+    id: Id
+    task: str
+    rule_ids: Annotated[tuple[str, ...], Field(min_length=1)]
+    """The rules that it was better than, on cases that it had not seen."""
+    models: Annotated[tuple[LearnedModel, ...], Field(min_length=2)]
+    """Those with results. Any other model gets no request before all of these."""
+    votes: Annotated[int, Field(ge=1, le=100)]
+    least_confidence: Annotated[float, Field(gt=0, le=1)]
+    """When a smaller share of the votes agrees, the rule decides."""
+    wrong_picos: Annotated[int, Field(gt=0)]
+    """What one wrong answer costs the customer."""
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    familiar: Familiar
+    """What the cases of the tests looked like."""
+    words: Annotated[str, Field(pattern=r"^[A-Za-z0-9+/]+=*$")]
+    """One signed byte for each number of a word, model and vote, in base64."""
+    scales: tuple[float, ...]
+    """One for each model and vote. A byte times its scale is a weight."""
+    starts: tuple[float, ...]
+    facts: tuple[tuple[float, ...], ...]
+    """The weights of the length and the other facts, for each model and vote."""
+
+    @model_validator(mode="after")
+    def _sizes(self) -> Self:
+        columns = len(self.models) * self.votes
+        if {len(self.scales), len(self.starts), len(self.facts)} != {columns}:
+            raise ValueError("a router model needs its weights for each model and vote")
+        if any(len(weights) != 3 for weights in self.facts):
+            raise ValueError("a router model knows three facts about a question")
+        try:
+            size = len(base64.b64decode(self.words, validate=True))
+        except binascii.Error:
+            size = 0
+        if size != WORD_NUMBERS * columns:
+            raise ValueError("the weights of a router model are not complete")
+        _unique("model", [model.target_id for model in self.models])
+        return self
+
+
 class Budget(_Frozen):
-    """A hard limit on money. It belongs to an agent, a project or a model line."""
+    """A hard limit on money. It belongs to an agent, a project, a model line or a shadow."""
 
     id: Id
     name: str
     agent_id: str | None = None
     project_id: str | None = None
     line_id: str | None = None
+    shadow_id: str | None = None
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
     limit_picos: Annotated[int, Field(ge=0)]
     """In millionths of a micro-unit, like every exact amount here."""
@@ -380,19 +466,27 @@ class Budget(_Frozen):
 
     @model_validator(mode="after")
     def _has_one_owner(self) -> Self:
-        if [self.agent_id, self.project_id, self.line_id].count(None) != 2:
-            raise ValueError("a budget belongs to one agent, one project or one model line")
+        if [self.agent_id, self.project_id, self.line_id, self.shadow_id].count(None) != 3:
+            raise ValueError("a budget belongs to one agent, project, model line or shadow")
         return self
 
     def used_in(self, month: str) -> int:
         """What the ledger knows about this month."""
         return 0 if self.month is not None and self.month < month else self.used_picos
 
-    def covers(self, *, agent_id: str | None, project_id: str | None, line_id: str | None) -> bool:
+    def covers(
+        self,
+        *,
+        agent_id: str | None,
+        project_id: str | None,
+        line_id: str | None,
+        shadow_id: str | None = None,
+    ) -> bool:
         return (
             (self.agent_id is not None and self.agent_id == agent_id)
             or (self.project_id is not None and self.project_id == project_id)
             or (self.line_id is not None and self.line_id == line_id)
+            or (self.shadow_id is not None and self.shadow_id == shadow_id)
         )
 
 
@@ -418,9 +512,15 @@ class Settings(_Frozen):
     """None: every request goes to the model of its agent."""
     moves: tuple[Move, ...] = ()
     """One for each task at most."""
+    shadows: tuple[Shadow, ...] = ()
+    """One for each task at most."""
+    learned: tuple[Learned, ...] = ()
+    """One for each task at most."""
     budgets: Budgets | None = Budgets()
     """None: the ledger cannot be read now. The gateway goes on with the amounts that it
     has. When it has none, no model gets a request that costs money."""
+    expected_passages: frozenset[str] = frozenset()
+    """Digests of passages that repeat, and a person said that this is right."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -448,7 +548,19 @@ class Settings(_Frozen):
         for move in self.moves:
             if unknown := {move.from_target_id, move.to_target_id} - targets:
                 raise ValueError(f"move {move.id} names unknown targets {sorted(unknown)}")
+        _unique("task with a router model", [learned.task for learned in self.learned])
+        _unique("task in shadow", [shadow.task for shadow in self.shadows])
+        for shadow in self.shadows:
+            if shadow.target_id not in targets:
+                raise ValueError(f"shadow {shadow.id} names the unknown target {shadow.target_id}")
         return self
+
+    @cached_property
+    def expensive(self) -> frozenset[str]:
+        """The models whose use is watched: all frontier models, and those to which a rule
+        sends the hard cases."""
+        frontier = {t.id for t in self.targets if t.kind is ModelKind.FRONTIER}
+        return frozenset(frontier | {h.to for h in (self.policy.hard_cases if self.policy else ())})
 
 
 class Bundle(_Frozen):
@@ -459,6 +571,13 @@ class Bundle(_Frozen):
 
     settings: Settings
     secrets: dict[str, SecretStr] = {}
+
+
+def version() -> str:
+    """Of the gateway and of the form of its settings. An engine that finds a gateway of
+    another version starts a new one, which understands its settings."""
+    form = json.dumps(Bundle.model_json_schema(), sort_keys=True)
+    return f"{__version__}+{hashlib.sha256(form.encode()).hexdigest()[:12]}"
 
 
 def _unique(what: str, values: list[str]) -> set[str]:

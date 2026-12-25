@@ -2,6 +2,10 @@
 
     uv run python apps/desktop/build/check_linux.py apps/desktop/dist/installers/*.deb
     uv run python apps/desktop/build/check_linux.py ...AppImage --on ubuntu:22.04
+    uv run python apps/desktop/build/check_linux.py ...deb --managed --newer ...deb --own ...AppImage
+
+`--managed` looks at what an organisation does (`organisation/README.md`): a policy, an upgrade while somebody
+uses the app, and an AppImage that a user had before.
 
 It needs Docker and root, because it looks into the network of the container. The container has
 the libraries of an ordinary desktop, a screen without a monitor, and nothing else: no Python, no
@@ -26,11 +30,11 @@ RPM_SYSTEMS = ("rocky", "alma", "fedora")
 DEB_IMAGE = """
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
  xvfb xauth dbus gnome-keyring procps fuse3 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
- libatspi2.0-0 libuuid1 libsecret-1-0 libgbm1 libasound2* >/dev/null
+ desktop-file-utils libglib2.0-bin libatspi2.0-0 libuuid1 libsecret-1-0 libgbm1 libasound2* >/dev/null
 """
 RPM_IMAGE = """
 RUN dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon gnome-keyring procps-ng fuse3 gtk3 \
- libnotify nss libXScrnSaver libXtst xdg-utils at-spi2-core libuuid mesa-libgbm alsa-lib
+ desktop-file-utils libnotify nss libXScrnSaver libXtst xdg-utils at-spi2-core libuuid mesa-libgbm alsa-lib
 """
 USER = f"""
 RUN echo 'zoe:x:1234:1234:Zoë Müller:{USER_HOME}:/bin/bash' >> /etc/passwd \
@@ -58,6 +62,8 @@ class Computer:
         self.id = run(
             *("docker", "run", "--detach", "--rm", "--network", "none", "--shm-size", "1g"),
             *(rights if sandbox else ()),
+            # Red Hat gives the secret store the right to keep passwords out of the swap file.
+            *("--cap-add", "IPC_LOCK"),
             *("--device", "/dev/fuse", tag, "sleep", "infinity"),
         ).strip()
         self.root("chmod 666 /dev/fuse")
@@ -112,13 +118,19 @@ def main() -> None:
     parser.add_argument("package", type=Path)
     parser.add_argument("--on", help="default: ubuntu:24.04, or rockylinux:9 for an RPM")
     parser.add_argument("--picture", type=Path, help="Save what the window shows")
+    parser.add_argument("--managed", action="store_true", help="Try it as an organisation")
+    parser.add_argument("--newer", type=Path, help="The package of a later version")
+    parser.add_argument("--own", type=Path, help="The AppImage of a user, of the first version")
     options = parser.parse_args()
     package: Path = options.package.resolve()
     system: str = options.on or ("rockylinux:9" if package.suffix == ".rpm" else "ubuntu:24.04")
 
     computer = Computer(system)
     try:
-        try_out(computer, package, options.picture)
+        if options.managed:
+            manage(computer, package, options.newer.resolve(), options.own.resolve())
+        else:
+            try_out(computer, package, options.picture)
     finally:
         computer.remove()
     if package.suffix == ".AppImage":
@@ -173,6 +185,15 @@ def try_out(computer: Computer, package: Path, picture: Path | None) -> None:
 
     computer.request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
 
+    # A link in a message, which the system gives to the app. An AppImage tells the system nothing.
+    if package.suffix != ".AppImage":
+        # The window still welcomes a new user, because it did not see that there is a workspace now.
+        computer.in_page("setTimeout(() => location.reload(), 100); return true;")
+        computer.in_page("return document.querySelector('nav') !== null;")
+        # GNOME and most others open a link this way. `xdg-open` alone cannot read a path with a space.
+        computer.user("gio open 'nx-finetuningapp://open?path=%2Fsettings%3Flook%3D1'")
+        computer.in_page("return location.hash === '#/settings?look=1';")
+
     # Each screen process has to be locked in: "2" is a filter for calls to the system.
     states = computer.user(
         "for p in $(pgrep -f '[t]ype=renderer'); do grep -h '^Seccomp:' /proc/$p/status; done"
@@ -208,6 +229,93 @@ def try_out(computer: Computer, package: Path, picture: Path | None) -> None:
     if package.suffix != ".AppImage":
         gone = computer.root("ls -d '/opt/Nx FineTuningApp' /usr/bin/nx-finetuningapp 2>&1", False)
         expect(gone.count("No such file") == 2, f"Files are left: {gone}")
+
+
+def install(computer: Computer, package: Path) -> None:
+    """The command of the guide, only without what the package recommends: the container has no network."""
+    run("docker", "cp", str(package), f"{computer.id}:/tmp/{package.name}")
+    if package.suffix == ".deb":
+        more = "--no-install-recommends"
+        computer.root(f"cd /tmp && apt-get install -y {more} './{package.name}' </dev/null")
+    else:
+        computer.root(f"cd /tmp && dnf install -y --disablerepo='*' './{package.name}' </dev/null")
+
+
+def manage(computer: Computer, package: Path, newer: Path, own: Path) -> None:
+    folder = "/opt/Nx FineTuningApp"
+    log = f"cat '{DATA}/logs/desktop.log'"
+    computer.sign_in()
+
+    # A user has the app already, and works with it.
+    run("docker", "cp", str(own), f"{computer.id}:/tmp/own.AppImage")
+    computer.user("cp /tmp/own.AppImage ./own.AppImage && chmod +x own.AppImage")
+    first = start(computer, "./own.AppImage")
+    expect(folder not in first, f"The AppImage did not run from its own place: {first}")
+    computer.request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
+    quit_app(computer, "./own.AppImage")
+
+    # The organisation installs it for everybody, and sets something.
+    install(computer, package)
+    policy = {"UpdateMode": "off", "UpdateDelayDays": "soon", "BackupFolder": "/mnt/{user}"}
+    computer.root("mkdir -p /etc/nx-finetuningapp")
+    computer.root(f"echo '{json.dumps(policy)}' > /etc/nx-finetuningapp/policy.json")
+    second = start(computer, "./own.AppImage", look=False)
+    expect(folder in second, f"The AppImage did not open the copy for all users: {second}")
+    quit_app(computer, "nx-finetuningapp")
+    start(computer, "nx-finetuningapp")
+    names = [one["name"] for one in computer.request("GET", "/api/v1/core/workspaces")]
+    expect(names == ["Claims"], f"The workspace is not there any more: {names}")
+    state = computer.in_page("return { value: await nx.organisation.state() };")["value"]
+    said = {one["name"]: (one["value"], one["isValid"]) for one in state["settings"]}
+    wanted = {
+        "UpdateMode": ("off", True),
+        "UpdateDelayDays": (30, False),
+        "BackupFolder": ("/mnt/{user}", True),
+    }
+    expect(said == wanted, f"The policy is not what the app shows: {said}")
+    expect("UpdateDelayDays, but it has to be" in computer.user(log), "The log has no line.")
+    say("The policy counts, and the workspace of the AppImage is there.")
+
+    # An upgrade while somebody uses the app.
+    install(computer, newer)
+    computer.in_page("return (await nx.organisation.state()).isReplaced;")
+    say("The app that still runs says that a new version was installed.")
+    quit_app(computer, "nx-finetuningapp")
+    computer.root("rm /etc/nx-finetuningapp/policy.json")
+    start(computer, "nx-finetuningapp")
+    after = computer.in_page(
+        "return { version: (await nx.app.info()).version, ...await nx.organisation.state() };"
+    )
+    expect(after["version"] in newer.name, f"The old version runs: {after}")
+    expect(after["settings"] == [], f"The policy is gone and still counts: {after}")
+    names = [one["name"] for one in computer.request("GET", "/api/v1/core/workspaces")]
+    expect(names == ["Claims"], f"The workspace is not there after the upgrade: {names}")
+    quit_app(computer, "nx-finetuningapp")
+
+    remove = "apt-get remove -y" if package.suffix == ".deb" else "dnf remove -y"
+    computer.root(f"{remove} nx-finetuningapp </dev/null")
+    computer.user(f"test -s '{DATA}'/workspaces/*/workspace.db")
+    gone = computer.root(f"ls -d '{folder}' /usr/bin/nx-finetuningapp 2>&1", False)
+    expect(gone.count("No such file") == 2, f"Files are left: {gone}")
+    say("The upgrade and the removal asked nothing, and the workspace is still there.")
+
+
+def start(computer: Computer, program: str, look: bool = True) -> str:
+    """Starts the app, and waits for its screens. Returns the program of its engine."""
+    computer.user(f"nohup {program} --remote-debugging-port={PORT} >start.log 2>&1 &")
+    # An AppImage hands over only the switches of the app itself, so nobody can look into the other window.
+    if look:
+        computer.in_page("return document.querySelector('h1') !== null;")
+    engine = "pgrep -o -f '[n]x_engine --mode'"
+    computer.user(f"for i in $(seq 60); do {engine} >/dev/null && exit 0; sleep 0.5; done; exit 1")
+    return computer.user(f"readlink /proc/$({engine})/exe").strip()
+
+
+def quit_app(computer: Computer, program: str) -> None:
+    computer.user(f"{program} --quit", check=False)
+    computer.user(
+        "for i in $(seq 60); do pgrep -f '[n]x_engine' >/dev/null || exit 0; sleep 0.5; done; exit 1"
+    )
 
 
 def expect(good: bool, problem: str) -> None:

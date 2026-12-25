@@ -7,6 +7,9 @@ It goes in parts, because a check of `datasets` runs in between and a job may no
 3. note which answers no passage supports, and freeze the version.
 
 Each part looks at what is there first, so it can happen again after a crash.
+
+For on-policy distillation the rows are only questions, because the student writes the answers
+itself. There is nothing to reject and nothing to compare then.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from nx_engine.contracts.datasets import (
     NewRow,
     RowKind,
     RowOrigin,
+    RowPurpose,
     Split,
     SupportCounts,
     TeacherRecord,
@@ -33,7 +37,12 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.contracts.datasets import Message as RowMessage
-from nx_engine.contracts.distill import DistilSpec, ExpertRows, load_distil_file
+from nx_engine.contracts.distill import (
+    QUESTION_ROWS,
+    DistilSpec,
+    ExpertRows,
+    load_distil_file,
+)
 from nx_engine.core import registry
 
 from .answers import Answers
@@ -80,6 +89,10 @@ class RowsAdded(BaseModel):
     """Expert rows that the check of `datasets` left out."""
     check_run_id: str | None = None
     """The run of `datasets` that compares the rows with their passages."""
+    questions: int = 0
+    """Rows without an answer, for on-policy distillation."""
+    questions_in_test_data: int = 0
+    """Questions that were left out, because a test set asks the same."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +136,8 @@ class Assembly:
             if draft is not None and draft.state is VersionState.FROZEN:
                 assert draft.digest is not None
                 return Frozen(draft.id, draft.digest)
+            if spec.distillation.is_on_policy:
+                return self._only_questions(row, spec, draft, should_stop)
             if draft is None or row.rows_added is None:
                 self._count_what_nobody_asked(row, spec)
                 if self.answers.counts(row.id).kept == 0:
@@ -149,13 +164,23 @@ class Assembly:
                 return _nothing_left()
             if counts.too_many_rejected and not row.accept_rejected:
                 return many_rejected(counts.asked, counts.asked - counts.kept, all_there=True)
-            frozen = datasets.freeze(draft.id)
-            if frozen.id != draft.id:  # The same rows are in a version that was there before.
-                datasets.delete_version(draft.id)
+            return _freeze(datasets, draft.id)
         except DatasetsError as error:
             return Stopped(code=error.code, reason=error.detail, next_step=error.next_step)
-        assert frozen.digest is not None
-        return Frozen(frozen.id, frozen.digest)
+
+    def _only_questions(
+        self,
+        row: RunRow,
+        spec: DistilSpec,
+        draft: DatasetVersion | None,
+        should_stop: Callable[[], bool],
+    ) -> Frozen | Stopped:
+        added = None if row.rows_added is None else RowsAdded.model_validate(row.rows_added)
+        if draft is None or added is None:
+            draft, added = self._fill(row, spec, draft, should_stop)
+        if added.questions == added.validation_rows:
+            return _no_question_left(added)
+        return _freeze(registry.get(Datasets), draft.id)
 
     @staticmethod
     def _draft(row: RunRow) -> DatasetVersion | None:
@@ -204,7 +229,10 @@ class Assembly:
 
     def validation_places(self, run_id: str, seed: int) -> set[int]:
         """Whole prompts, so that two answers to one prompt never stand on both sides."""
-        places = self.answers.kept_places(run_id)
+        return self.some_of(self.answers.kept_places(run_id), seed)
+
+    @staticmethod
+    def some_of(places: Sequence[int], seed: int) -> set[int]:
         if len(places) < FEWEST_FOR_VALIDATION:
             return set()
         count = min(MOST_VALIDATION, max(1, round(len(places) * VALIDATION_SHARE)))
@@ -242,21 +270,47 @@ class _Filling:
         self._experts = 0
         self._in_test_data = 0
         self._validation = 0
+        self._questions = 0
+        self._questions_in_test_data = 0
 
     def added(self) -> RowsAdded:
         return RowsAdded(
             teacher_rows=self._teacher_rows,
             expert_rows=self._experts,
-            expert_copies=self._position - self._teacher_rows,
+            expert_copies=self._position - self._teacher_rows - self._questions,
             experts_in_test_data=self._in_test_data,
             validation_rows=self._validation,
+            questions=self._questions,
+            questions_in_test_data=self._questions_in_test_data,
         )
 
     def rows(self) -> Iterator[NewRow]:
+        if self._spec.distillation.is_on_policy:
+            yield from self._only_questions()
+            return
         yield from self._of_the_teacher()
         self._teacher_rows = self._position
         if self._spec.distillation.experts is not None:
             yield from self._of_experts(self._spec.distillation.experts)
+
+    def _only_questions(self) -> Iterator[NewRow]:
+        prompts, set_id, seed = self._assembly.prompts, self._row.prompt_set_id, self._spec.run.seed
+        choice = self._spec.distillation.prompts
+        places = prompts.chosen(set_id, choice.use, seed, choice.categories)
+        validation = self._assembly.some_of(places, seed)
+        for part in batched(places, _AT_ONCE):
+            texts = prompts.at(set_id, set(part))
+            rows = [
+                _question(
+                    texts[place], split=Split.VALIDATION if place in validation else Split.TRAIN
+                )
+                for place in part
+            ]
+            hits = self._test_data(rows)
+            self._questions_in_test_data += len(hits)
+            clean = [row for place, row in enumerate(rows) if place not in hits]
+            self._questions += len(clean)
+            yield from self._count(clean)
 
     def _of_the_teacher(self) -> Iterator[NewRow]:
         answers, prompts = self._assembly.answers, self._assembly.prompts
@@ -325,6 +379,35 @@ def _teacher_row(
         split=split,
         citations=prompt.citations,
         teacher=TeacherRecord(**answer.written_with),
+    )
+
+
+def _question(prompt: Prompt, *, split: Split) -> NewRow:
+    return NewRow(
+        kind=RowKind.CHAT,
+        purpose=RowPurpose(QUESTION_ROWS),
+        messages=as_row_messages(prompt),
+        origin=RowOrigin.IMPORT,
+        category=prompt.category,
+        split=split,
+        citations=prompt.citations,
+    )
+
+
+def _freeze(datasets: Datasets, draft_id: str) -> Frozen:
+    frozen = datasets.freeze(draft_id)
+    if frozen.id != draft_id:  # The same rows are in a version that was there before.
+        datasets.delete_version(draft_id)
+    assert frozen.digest is not None
+    return Frozen(frozen.id, frozen.digest)
+
+
+def _no_question_left(added: RowsAdded) -> Stopped:
+    return Stopped(
+        code=NOTHING_LEFT,
+        reason=f"No question is left to learn from. {added.questions_in_test_data:,} of them are in "
+        "a test set of this model line too.",
+        next_step="Cancel this distillation, and start it with other prompts.",
     )
 
 

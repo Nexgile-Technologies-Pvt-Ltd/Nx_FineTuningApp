@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -14,6 +15,7 @@ from nx_engine.contracts.compute import (
     GpuVendor,
     InstalledPack,
     PackKind,
+    RunPriority,
     RunState,
 )
 from nx_engine.modules.compute.runs.code import worker_code
@@ -38,6 +40,10 @@ class Job:
     """Only for a server: files of this run can be on it."""
     even_if_busy: bool = False
     """The user knows that somebody else uses the GPU, and wants the run to start."""
+    unit: str = ""
+    """The business unit. Only the cluster asks for it, and for the two below."""
+    priority: RunPriority = RunPriority.NORMAL
+    interruptions: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,11 +57,23 @@ class Ending:
     is_busy: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class Waiting:
+    """Why a run does not train now, although its place takes care of it."""
+
+    reason: str
+    next_step: str | None = None
+    expected_start: datetime | None = None
+    interruptions: int = 0
+
+
 class Running(Protocol):
     """A worker that was started."""
 
     @property
-    def key(self) -> str: ...
+    def key(self) -> str:
+        """Another one after each new start of the worker."""
+        ...
 
     @property
     def is_connected(self) -> bool:
@@ -70,6 +88,11 @@ class Running(Protocol):
     @property
     def step(self) -> str | None:
         """What the app does for the run now, while the worker does nothing."""
+        ...
+
+    @property
+    def waiting(self) -> Waiting | None:
+        """Only on the cluster: the run is in the queue, before its first start or again."""
         ...
 
     @property
@@ -98,6 +121,11 @@ class Running(Protocol):
 
 
 class Place(Protocol):
+    @property
+    def has_a_queue(self) -> bool:
+        """It takes all runs at once and decides itself which one starts."""
+        ...
+
     def start(self, job: Job) -> Running:
         """Raises ComputeError."""
         ...
@@ -109,6 +137,8 @@ class Place(Protocol):
 
 class ThisComputer:
     """Starts the worker with the Python of the add-on pack."""
+
+    has_a_queue = False
 
     def __init__(
         self,

@@ -45,6 +45,7 @@ class Connections:
             self._ports.security,
             should_stop=should_stop or (lambda: False),
             found=found or (lambda _: None),
+            is_server=self._ports.is_server,
         )
         return open_connector(source.kind, source.settings, access)
 

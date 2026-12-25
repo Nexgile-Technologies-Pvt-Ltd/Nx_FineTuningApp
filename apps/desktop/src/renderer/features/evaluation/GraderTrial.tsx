@@ -25,12 +25,14 @@ interface Sample {
 export interface GraderTrialProps {
   graders: readonly GraderBody[];
   rule: GraderRule;
+  /** An own grader belongs to a project, so it needs the model line. */
+  lineId: string | null;
   nameOf: (id: string) => string;
 }
 
 const EMPTY = { question: '', answer: '', reference: '', passage: '' };
 
-export function GraderTrial({ graders, rule, nameOf }: GraderTrialProps) {
+export function GraderTrial({ graders, rule, lineId, nameOf }: GraderTrialProps) {
   const [samples, setSamples] = useState<Sample[]>([{ key: 0, ...EMPTY }]);
   const [results, setResults] = useState<readonly CombinedGrade[]>([]);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -51,6 +53,7 @@ export function GraderTrial({ graders, rule, nameOf }: GraderTrialProps) {
           body: {
             graders: [...graders],
             grader_rule: rule,
+            line_id: lineId,
             answers: samples.map((sample) => ({
               question: sample.question,
               answer: sample.answer,
@@ -95,7 +98,7 @@ export function GraderTrial({ graders, rule, nameOf }: GraderTrialProps) {
             label="Source passage"
             optional
             rows={2}
-            hint="Only the grader for citations and a model as judge use it."
+            hint="The grader for citations, a model as judge and your own graders can use it."
             value={sample.passage}
             onChange={(passage) => change(sample.key, { passage })}
           />

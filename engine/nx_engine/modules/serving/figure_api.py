@@ -54,9 +54,13 @@ class VersionFigures(ContractModel):
     version_id: str
     name: str
     is_live: bool
-    requests: int = Field(description="All of them, also errors and cancelled ones.")
+    requests: int = Field(description="All of them, also errors, cancelled and refused ones.")
     errors: int
     cancelled: int = Field(description="The caller hung up. These are not errors.")
+    refused: int = Field(
+        description="The request was wrong or too long, or a guardrail stopped it. "
+        "These are not errors of the version."
+    )
     first_token: Speed | None = Field(
         None, description="Until the first word. Only for answers that come word by word."
     )
@@ -85,6 +89,7 @@ class VersionFigures(ContractModel):
             requests=stats.requests,
             errors=stats.errors,
             cancelled=stats.cancelled,
+            refused=stats.refused,
             first_token=Speed.of(stats.first_token),
             total=Speed.of(stats.total),
             guardrails_first=Speed.of(stats.guardrails_first),

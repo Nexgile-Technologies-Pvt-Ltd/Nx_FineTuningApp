@@ -8,6 +8,7 @@ reason, and the guide that it comes from. No guide means that it is our own choi
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -17,6 +18,7 @@ from nx_engine.contracts.training import (
     Checkpoints,
     Method,
     Precision,
+    Reinforcement,
     RunSpec,
     Settings,
     TrainingError,
@@ -39,6 +41,7 @@ from .facts import (
 )
 from .guides import (
     AXOLOTL,
+    GRPO_DEFAULTS,
     KTO,
     ORPO,
     PRETRAINING,
@@ -296,6 +299,12 @@ def _method(number: int, part: Part, begin: Begin | None) -> MethodAdvice:
                 "the better answer and the difference in one go"
                 + (f".{goes_on}" if goes_on else ", without a first part.")
             )
+        case Method.GRPO:
+            why = (
+                f"“{name}” has {rows:,} questions with an answer. The model answers each question "
+                "several times, the graders compare each answer with the one of the row, and it "
+                "learns to write the answers that pass."
+            )
     return MethodAdvice(
         method=part.method,
         dataset_version_id=data.version_id,
@@ -369,7 +378,19 @@ def _learning(
     """Answers and plain text."""
     large = [m.name for m in models if (m.parameters or 0) >= LARGE_MODEL]
     field = f"stages[{number}].settings."
-    if tuning is AdapterType.NONE:
+    if part.method is Method.GRPO:
+        rate = SettingAdvice(
+            field=f"{field}learning_rate",
+            value=1e-6,
+            what="How large each step is.",
+            why="1e-6, the default of TRL for reinforcement tuning. Its rewards come from "
+            "answers that the model wrote itself, so small steps keep it from running after a "
+            "lucky reward.",
+            source=GRPO_DEFAULTS,
+            safe_low=1e-7,
+            safe_high=1e-4,
+        )
+    elif tuning is AdapterType.NONE:
         rate = SettingAdvice(
             field=f"{field}learning_rate",
             value=2e-5,
@@ -439,6 +460,11 @@ def _rows_per_step(
     accumulation = max(1, ROWS_PER_STEP // chosen)
     while rows and accumulation > 1 and rows // (chosen * accumulation) < STEPS_PER_EPOCH:
         accumulation //= 2
+    if first.method is Method.GRPO:
+        # The answers to one question are compared within one step.
+        group = Reinforcement().answers_per_question
+        least = group // math.gcd(chosen, group)
+        accumulation = max(least, max(1, ROWS_PER_STEP // chosen) // least * least)
     per_step = chosen * accumulation
     if kto:
         why, source = (
@@ -464,7 +490,11 @@ def _rows_per_step(
             field="stages[0].settings.gradient_accumulation",
             value=accumulation,
             what="Batches that are added up before the model changes.",
-            why=f"{accumulation}, so that {per_step} rows make one step, as the guide says."
+            why=f"{accumulation}, so that {per_step} answers make one step: "
+            f"{per_step // Reinforcement().answers_per_question} questions, each answered "
+            f"{Reinforcement().answers_per_question} times."
+            if first.method is Method.GRPO
+            else f"{accumulation}, so that {per_step} rows make one step, as the guide says."
             if per_step == ROWS_PER_STEP
             else f"{accumulation}, so that {per_step} rows make one step. The guide says "
             f"{ROWS_PER_STEP}, and with {rows:,} rows that would be very few steps.",

@@ -4,4 +4,4 @@ owner = "dev18"
 # `uv run nx dev --enable curation` starts it on your computer only.
 enabled = true
 # Modules whose contract this one calls.
-depends_on = ["catalogue", "llm", "projects", "security", "sources"]
+depends_on = ["catalogue", "datasets", "llm", "projects", "security", "sources"]

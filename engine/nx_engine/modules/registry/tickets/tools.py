@@ -48,6 +48,10 @@ class ToolSettings:
     def name(self) -> str:
         return TOOL_NAMES[self.kind]
 
+    @property
+    def is_data_center(self) -> bool:
+        return self.kind is ToolKind.JIRA and not self.account
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class NewTicket:

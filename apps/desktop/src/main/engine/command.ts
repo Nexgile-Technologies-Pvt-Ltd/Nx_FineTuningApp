@@ -70,10 +70,13 @@ export interface CommandOptions {
   dataFolder: string;
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
+  /** What the app itself has to tell the engine. The user cannot set these in a packaged app. */
+  variables?: Record<string, string>;
 }
 
 export function engineCommand(options: CommandOptions): EngineCommand {
-  const common = { cwd: options.dataFolder, env: engineEnvironment(options.env, options.packaged) };
+  const env = { ...engineEnvironment(options.env, options.packaged), ...options.variables };
+  const common = { cwd: options.dataFolder, env };
   const ours = ['--mode', 'desktop', '--data-dir', options.dataFolder];
 
   // `nx dev` and the tests name another program here. A packaged app never looks at it.

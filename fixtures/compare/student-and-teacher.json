@@ -1,0 +1,130 @@
+{
+ "about": "Made up. Not a result. The engine worked it out from invented models.",
+ "value": {
+  "line_id": "01900000-0000-7000-8000-000000000011",
+  "runs": [
+   {
+    "id": "01900000-0000-7000-8000-0000000d0001",
+    "name": "Sample distillation",
+    "created_at": "2026-12-01T09:01:00Z"
+   }
+  ],
+  "run_id": "01900000-0000-7000-8000-0000000d0001",
+  "student": "v3",
+  "student_version_id": "01900000-0000-7000-8000-000000001703",
+  "teacher": "Sample Teacher 70B",
+  "test": {
+   "id": "01900000-0000-7000-8000-000000001601",
+   "name": "Sample: Claims triage cases",
+   "version": 2,
+   "included_blind": true
+  },
+  "overall": {
+   "cases": 272,
+   "both_right": 202,
+   "both_wrong": 38,
+   "only_student": 9,
+   "only_teacher": 23
+  },
+  "slices": [
+   {
+    "cases": 120,
+    "both_right": 98,
+    "both_wrong": 9,
+    "only_student": 3,
+    "only_teacher": 10,
+    "name": "Motor claims",
+    "enough_cases": true
+   },
+   {
+    "cases": 60,
+    "both_right": 33,
+    "both_wrong": 22,
+    "only_student": 2,
+    "only_teacher": 3,
+    "name": "Dental claims",
+    "enough_cases": true
+   },
+   {
+    "cases": 80,
+    "both_right": 62,
+    "both_wrong": 6,
+    "only_student": 4,
+    "only_teacher": 8,
+    "name": "Travel claims",
+    "enough_cases": true
+   },
+   {
+    "cases": 12,
+    "both_right": 9,
+    "both_wrong": 1,
+    "only_student": 0,
+    "only_teacher": 2,
+    "name": "Glass claims",
+    "enough_cases": false
+   }
+  ],
+  "student_run_id": "01900000-0000-7000-9000-000000000005",
+  "teacher_run_id": "01900000-0000-7000-9000-000000000004",
+  "no_cases": null,
+  "training_run_id": "01900000-0000-7000-8000-0000000e0001",
+  "held_back_rows": 40,
+  "has_expert_rows": false,
+  "steps": [
+   {
+    "step": 6,
+    "likelihood": 0.2765399455276166,
+    "is_result": false
+   },
+   {
+    "step": 12,
+    "likelihood": 0.33561184836212554,
+    "is_result": false
+   },
+   {
+    "step": 18,
+    "likelihood": 0.38342931142567643,
+    "is_result": false
+   },
+   {
+    "step": 24,
+    "likelihood": 0.43413488423487917,
+    "is_result": false
+   },
+   {
+    "step": 30,
+    "likelihood": 0.46449708328742667,
+    "is_result": false
+   },
+   {
+    "step": 36,
+    "likelihood": 0.4849546003266664,
+    "is_result": false
+   },
+   {
+    "step": 42,
+    "likelihood": 0.4870443949464794,
+    "is_result": true
+   },
+   {
+    "step": 48,
+    "likelihood": 0.4690715328959387,
+    "is_result": false
+   },
+   {
+    "step": 54,
+    "likelihood": 0.43867344664796787,
+    "is_result": false
+   },
+   {
+    "step": 60,
+    "likelihood": 0.3938835388711444,
+    "is_result": false
+   }
+  ],
+  "no_steps": null,
+  "has_token_scores": false,
+  "token_steps": [],
+  "is_sample_data": true
+ }
+}

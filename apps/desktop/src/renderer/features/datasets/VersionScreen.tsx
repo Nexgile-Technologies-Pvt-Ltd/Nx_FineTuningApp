@@ -19,6 +19,7 @@ import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useAction, type Version, type VersionDetails } from './api';
+import { AudienceTab } from './AudienceTab';
 import { CheckTab } from './CheckTab';
 import { CopiesTab } from './CopiesTab';
 import './datasets.css';
@@ -29,8 +30,20 @@ import { MixTab } from './MixTab';
 import { ReviewTab } from './ReviewTab';
 import { RowsTab } from './RowsTab';
 import { SplitTab } from './SplitTab';
+import { TokensTab } from './TokensTab';
 
-const TABS = ['rows', 'mix', 'make', 'files', 'check', 'copies', 'review', 'split'] as const;
+const TABS = [
+  'rows',
+  'mix',
+  'make',
+  'files',
+  'check',
+  'copies',
+  'review',
+  'split',
+  'tokens',
+  'audience',
+] as const;
 type TabId = (typeof TABS)[number];
 
 function facts(version: Version) {
@@ -193,6 +206,8 @@ function Details(props: {
             label: 'Split and overlap',
             ...(details.overlap.open > 0 && { note: `${formatNumber(details.overlap.open)} open` }),
           },
+          { id: 'tokens', label: 'Tokens' },
+          { id: 'audience', label: 'Audience' },
         ]}
       >
         {tab === 'rows' && (
@@ -229,6 +244,8 @@ function Details(props: {
         {tab === 'copies' && <CopiesTab details={details} onChanged={reload} />}
         {tab === 'review' && <ReviewTab details={details} onShowRejected={showRejected} />}
         {tab === 'split' && <SplitTab details={details} onChanged={reload} />}
+        {tab === 'tokens' && <TokensTab version={version} />}
+        {tab === 'audience' && <AudienceTab version={version} onChanged={reload} />}
       </Tabs>
       <ConfirmDialog
         open={asking === 'freeze'}

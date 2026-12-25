@@ -1,0 +1,257 @@
+{
+ "data": [
+  {
+   "id": "sample-obs-0",
+   "traceId": "sample-trace-1",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "AGENT",
+   "parentObservationId": null,
+   "isRootObservation": true,
+   "startTime": "2026-11-02T09:00:00.000Z",
+   "endTime": "2026-11-02T09:00:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "SAMPLE: the step around it",
+   "output": "SAMPLE: done",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "userId": "sample-user-1",
+   "sessionId": "sample-session-1",
+   "traceName": "claims",
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  },
+  {
+   "id": "sample-obs-1",
+   "traceId": "sample-trace-1",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "GENERATION",
+   "parentObservationId": "sample-obs-0",
+   "isRootObservation": false,
+   "startTime": "2026-11-02T09:00:00.000Z",
+   "endTime": "2026-11-02T09:00:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "[{\"role\": \"system\", \"content\": \"SAMPLE: You help people with claims.\"}, {\"role\": \"user\", \"content\": \"SAMPLE: I am Mara Beispiel, mara.beispiel@example.com. Which papers does a storm claim need?\"}]",
+   "output": "{\"role\": \"assistant\", \"content\": \"SAMPLE: The claim form and photos of the damage.\"}",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "userId": "sample-user-1",
+   "sessionId": "sample-session-1",
+   "traceName": "claims",
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  },
+  {
+   "id": "sample-obs-2",
+   "traceId": "sample-trace-2",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "GENERATION",
+   "parentObservationId": null,
+   "isRootObservation": true,
+   "startTime": "2026-11-02T09:05:00.000Z",
+   "endTime": "2026-11-02T09:05:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "[{\"role\": \"system\", \"content\": \"SAMPLE: You help people with claims.\"}, {\"role\": \"user\", \"content\": \"SAMPLE: I am Mara Beispiel, mara.beispiel@example.com. Which papers does a storm claim need?\"}, {\"role\": \"assistant\", \"content\": \"SAMPLE: The claim form and photos of the damage.\"}, {\"role\": \"user\", \"content\": \"SAMPLE: And how long does it take?\"}]",
+   "output": "{\"role\": \"assistant\", \"content\": \"SAMPLE: Ten working days after the last paper has arrived.\"}",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "userId": "sample-user-1",
+   "sessionId": "sample-session-1",
+   "traceName": "claims",
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  },
+  {
+   "id": "sample-obs-3",
+   "traceId": "sample-trace-3",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "GENERATION",
+   "parentObservationId": null,
+   "isRootObservation": true,
+   "startTime": "2026-11-02T09:09:00.000Z",
+   "endTime": "2026-11-02T09:09:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "{\"messages\": [{\"role\": \"system\", \"content\": \"SAMPLE: You help people with claims.\"}, {\"role\": \"user\", \"content\": \"SAMPLE: What is the state of my claim?\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"look_up_claim\", \"description\": \"SAMPLE: Finds a claim.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"claim\": {\"type\": \"string\"}}}}}]}",
+   "output": "{\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"look_up_claim\", \"arguments\": \"{\\\"claim\\\": \\\"SAMPLE-17\\\", \\\"phone\\\": \\\"+49 170 5550123\\\"}\"}}]}",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "userId": "sample-user-1",
+   "sessionId": "sample-session-2",
+   "traceName": "claims",
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  },
+  {
+   "id": "sample-obs-4",
+   "traceId": "sample-trace-4",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "GENERATION",
+   "parentObservationId": null,
+   "isRootObservation": true,
+   "startTime": "2026-11-02T09:12:00.000Z",
+   "endTime": "2026-11-02T09:12:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "false"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "SAMPLE: This person did not agree. My name is Jonas Muster.",
+   "output": "SAMPLE: I see.",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "userId": "sample-user-2",
+   "sessionId": "sample-session-3",
+   "traceName": "claims",
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  },
+  {
+   "id": "sample-obs-5",
+   "traceId": "sample-trace-5",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "GENERATION",
+   "parentObservationId": null,
+   "isRootObservation": true,
+   "startTime": "2026-11-02T09:15:00.000Z",
+   "endTime": "2026-11-02T09:15:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "ERROR",
+   "statusMessage": "SAMPLE: timeout",
+   "version": "",
+   "input": "[{\"role\": \"user\", \"content\": \"SAMPLE: Is hail damage to a car covered?\"}]",
+   "output": "",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "userId": "sample-user-1",
+   "sessionId": "sample-session-4",
+   "traceName": "claims",
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  },
+  {
+   "id": "sample-obs-6",
+   "traceId": "sample-trace-6",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "GENERATION",
+   "parentObservationId": null,
+   "isRootObservation": true,
+   "startTime": "2026-11-02T09:18:00.000Z",
+   "endTime": "2026-11-02T09:18:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "[{\"role\": \"user\", \"content\": \"SAMPLE: Write a long letter.\"}]",
+   "output": "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"SAMPLE: Dear\"}, \"finish_reason\": \"length\"}]}",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "userId": "sample-user-1",
+   "sessionId": "sample-session-5",
+   "traceName": "claims",
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  }
+ ],
+ "meta": {}
+}

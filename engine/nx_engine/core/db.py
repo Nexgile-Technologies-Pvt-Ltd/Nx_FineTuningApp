@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import importlib
 import logging
 import sqlite3
 import threading
@@ -45,6 +46,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 from .disks import NEEDED_FREE, DiskFullError, size_text
 from .errors import AppError, ConflictError, InvalidError, NotAvailableError, StorageError
 from .modules import CORE, ModuleInfo, all_modules
+from .slow_queries import MissingIndex, SlowQueries, missing_indexes
 from .types import Page, PageRequest
 
 log = logging.getLogger(__name__)
@@ -227,6 +229,11 @@ class Database:
             )
         else:
             self.engine = sa.create_engine(source)
+        if self.file is None:
+            # The driver sends the rows of an INSERT one after the other, and each waits for its answer. SQLAlchemy can
+            # put up to 1,000 rows into one statement instead (E02.6).
+            self.engine.dialect.use_insertmanyvalues_wo_returning = True
+        self.slow = SlowQueries(self.engine)
         self._queue = _WriteQueue() if self.file else None
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
         self._here = threading.local()
@@ -403,6 +410,24 @@ class Database:
                 if versions.get(module.name, set()) <= _revisions(module):
                     _migrate(module, connection, on_step)
         steps.remember(done, connection)
+
+    def missing_indexes(self, modules: Iterable[ModuleInfo]) -> list[MissingIndex]:
+        """Return the indexes that these modules name and that this database does not have."""
+        return missing_indexes(
+            self.engine,
+            [
+                importlib.import_module(f"{module.package}.models").Base.metadata
+                for module in (CORE, *modules)
+                if any(module.migrations.glob("*.py"))
+            ],
+        )
+
+    def size_bytes(self) -> int:
+        """Return how much room the database takes."""
+        if self.file is not None:
+            return self.file.stat().st_size
+        with self.read_session() as session:
+            return int(session.scalar(sa.text("SELECT pg_database_size(current_database())")) or 0)
 
     def close(self) -> None:
         """Close every connection. SQLite then folds the write-ahead log into the database."""

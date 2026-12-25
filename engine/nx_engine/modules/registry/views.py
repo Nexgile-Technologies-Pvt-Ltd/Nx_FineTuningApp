@@ -19,6 +19,7 @@ from nx_engine.contracts.registry import (
     FileRole,
     GateKind,
     Health,
+    KeyState,
     LinkReport,
     Method,
     NodeKind,
@@ -41,7 +42,7 @@ from nx_engine.core.types import BigInt, ContractModel, UtcDatetime
 from nx_engine.modules.registry import ports
 from nx_engine.modules.registry.ports import later
 from nx_engine.modules.registry.service import RegistryService
-from nx_engine.modules.registry.signing import Key, KeyState
+from nx_engine.modules.registry.signing import Key
 from nx_engine.modules.registry.views_gates import DecisionView, decision_view
 
 
@@ -173,6 +174,10 @@ class VersionDetail(VersionSummary):
     can_serve: bool
     serve_reasons: list[str]
     serve_next_step: str | None
+    audience_reasons: list[str]
+    """Why not everybody who can ask the model may see what it learned from. A version that answers
+    real users stays in service, so a person decides."""
+    audience_next_step: str | None
     signature: SignatureView
     decisions: list[DecisionView]
     """About its release, newest first."""
@@ -251,6 +256,7 @@ def summary(
 def detail(service: RegistryService, version_id: str) -> VersionDetail:
     version = service.get(version_id)
     serve = service.can_serve(version_id)
+    audience = service.check_audience(version_id)
     fields = summary(version, line_names(), practice_projects()).model_dump()
     fields["scores"] = [score_view(score) for score in version.scores]
     return VersionDetail(
@@ -291,6 +297,8 @@ def detail(service: RegistryService, version_id: str) -> VersionDetail:
         can_serve=serve.allowed,
         serve_reasons=list(serve.reasons),
         serve_next_step=serve.next_step,
+        audience_reasons=list(audience.reasons),
+        audience_next_step=audience.next_step,
         signature=_signature(service, version),
         decisions=[
             decision_view(one)

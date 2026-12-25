@@ -12,7 +12,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from datetime import time as at_time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -41,7 +40,14 @@ from nx_engine.contracts.registry import (
     Gates,
     GateSubject,
 )
-from nx_engine.contracts.security import EgressPurpose, Identity, Right, Secret, Security
+from nx_engine.contracts.security import (
+    EgressPurpose,
+    Identity,
+    Person,
+    Right,
+    Secret,
+    Security,
+)
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.db import Database
@@ -52,9 +58,9 @@ from nx_engine.core.settings import Settings
 from nx_engine.core.types import PageRequest, utc_now
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import FakeGates
-from nx_engine.fakes.security import FakeSecurity
+from nx_engine.fakes.security import FakeIdentity, FakeSecurity
 from nx_engine.modules.projects.messages import collect, content, service, what
-from nx_engine.modules.projects.messages.people import LoginPeople, Person
+from nx_engine.modules.projects.messages.people import LoginPeople
 from nx_engine.modules.projects.messages.post import Post
 from nx_engine.modules.projects.messages.senders import (
     ChannelKind,
@@ -290,7 +296,31 @@ def _every_kind(world: World) -> list[tuple[About, Event, str]]:
         (About.BUDGET, world.event(BUDGET_ALERT, {"budget_id": budget.id, "percent": 80,
                                                   "project_id": world.project_id}),
          f"/cost?project={world.project_id}"),
+        (About.BUDGET, world.event(collect.EXPENSIVE_ALERT, {"alert_id": "a1", "kind": "passage"}),
+         "/router/alerts"),
+        (About.APPROVAL, world.event(collect.TERMS_CHANGED, {"change_id": "c1",
+                                                             "project_id": world.project_id}),
+         f"/catalogue/changes?project={world.project_id}"),
+        (About.APPROVAL, world.event(collect.RETEST, {"retest_id": "t1", "state": "asks",
+                                                      "line_id": world.line_id,
+                                                      "project_id": world.project_id}),
+         f"/catalogue/retests/{world.line_id}?project={world.project_id}"),
     ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("topic", "data"),
+    [
+        (collect.TERMS_CHANGED, {"change_id": "c1"}),
+        (collect.TERMS_CHANGED, {"change_id": "c1", "project_id": "p1", "open": 0}),
+        (collect.RETEST, {"retest_id": "t1", "line_id": "l1", "project_id": "p1", "state": "running"}),
+    ],
+    ids=["news for nobody", "all is decided", "nobody is asked"],
+)  # fmt: skip
+def test_news_of_the_catalogue_that_need_nobody(
+    server: World, topic: str, data: dict[str, object]
+) -> None:
+    assert collect.from_event(server.event(topic, data)) is None
 
 
 @pytest.mark.parametrize("kind", [ChannelKind.SLACK, ChannelKind.TEAMS, ChannelKind.WEBHOOK])
@@ -900,6 +930,7 @@ def test_every_kind_of_gate_and_alert_has_a_sentence() -> None:
     assert all(what.alert(kind)[1] != general for kind in AlertKind)
     drift = {kind for kind in AlertKind if what.alert(kind)[0] is About.DRIFT}
     assert drift == {AlertKind.WORSE, AlertKind.INPUTS_CHANGED, AlertKind.QUALITY_FELL}
+    assert what.expensive("passage") != what.expensive("share") == what.expensive("something new")
 
 
 def _some(name: str) -> content.Content:
@@ -1095,33 +1126,22 @@ def test_on_the_team_server_people_come_from_the_list(
             server.rule(channel_id, person_id="ben")
 
 
-def test_the_people_of_the_team_server_come_from_the_login_service(
-    workspace: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    identity = registry.get(Identity)
+def test_the_people_of_the_team_server_come_from_the_login_service(workspace: Database) -> None:
     people = LoginPeople()
-    # Until the login service can say who is in a project, nobody gets a message.
-    assert people.in_project(None) == []
+    # The desktop app knows nobody.
+    assert (people.has_list, list(people.in_project(None))) == (False, [])
     assert (people.find("dana"), people.may_look("dana", None)) == (None, False)
+    assert people.server_address() is None
 
-    dana = SimpleNamespace(id="dana", name="Dana (made up)", email="dana@example.com")
-    asked: list[tuple[Any, ...]] = []
-
-    def person_can(*question: Any) -> bool:
-        asked.append(question)
-        return True
-
-    monkeypatch.setattr(identity, "people", lambda *_: [dana], raising=False)
-    monkeypatch.setattr(identity, "person", {"dana": dana}.get, raising=False)
-    monkeypatch.setattr(identity, "person_can", person_can, raising=False)
-    monkeypatch.setattr(
-        identity, "server_address", lambda: "https://models.example.com", raising=False
-    )
-    known = Person(id="dana", name="Dana (made up)", email="dana@example.com")
-    assert people.in_project("a-project") == [known]
-    assert (people.find("dana"), people.find("ben")) == (known, None)
-    assert people.may_look("dana", "a-project")
-    assert asked == [("dana", Right.LOOK, "a-project")]
+    login = FakeIdentity()
+    registry.current().provide(Identity, login)
+    dana = login.add("Dana", Right.LOOK, email="dana@example.com")
+    ben = login.add("Ben", Right.MANAGE)
+    login.address = "https://models.example.com"
+    assert people.in_project("a-project") == [dana]
+    assert (people.find(dana.id), people.find("nobody")) == (dana, None)
+    assert people.may_look(dana.id, "a-project")
+    assert not people.may_look(ben.id, "a-project")
     assert people.server_address() == "https://models.example.com"
 
 

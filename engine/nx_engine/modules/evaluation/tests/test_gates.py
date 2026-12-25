@@ -534,7 +534,7 @@ def _change_and_wait(world: World) -> None:
 def assess(world: World, test_set: TestSet, **more: object) -> tuple[bool, bool, str]:
     run_id = world.service.run(test_set.id, Subject.stock_model(STOCK), **more).id  # type: ignore[arg-type]
     world.service.runs.work(run_id)
-    found = world.service.gates.assess(run_id)
+    found = world.service.assess(run_id)
     return found.passed, found.is_current, found.summary
 
 
@@ -555,7 +555,7 @@ def test_a_safety_run_is_no_proof_of_right_answers(world: World) -> None:
 
 def test_a_run_without_a_result_does_not_pass(world: World) -> None:
     run_id = world.begin(quality_set(world))
-    assert world.service.gates.assess(run_id).status is GateStatus.NOT_MEASURED
+    assert world.service.assess(run_id).status is GateStatus.NOT_MEASURED
 
 
 # --- Every way around the gate --------------------------------------------------------

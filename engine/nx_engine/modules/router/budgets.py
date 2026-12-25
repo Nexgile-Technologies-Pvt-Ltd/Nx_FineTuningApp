@@ -23,6 +23,7 @@ from nx_engine.contracts.cost import (
     WhenReached,
 )
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.shadow_store import job_of, shadow_of
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ _OWNER = {
     BudgetScope.AGENT: "agent_id",
     BudgetScope.PROJECT: "project_id",
     BudgetScope.LINE: "line_id",
+    BudgetScope.JOB: "shadow_id",
 }
 
 
@@ -41,13 +43,19 @@ class GatewayBudgets:
         self._readable = True
 
     def read(
-        self, *, agents: Iterable[str], projects: Iterable[str], lines: Iterable[str]
+        self,
+        *,
+        agents: Iterable[str],
+        projects: Iterable[str],
+        lines: Iterable[str],
+        shadows: Iterable[str],
     ) -> gateway.Budgets | None:
         """None when the ledger cannot be read. The gateway goes on with what it knows."""
         owners = [
             *((BudgetScope.AGENT, i) for i in sorted(set(agents))),
             *((BudgetScope.PROJECT, i) for i in sorted(set(projects))),
             *((BudgetScope.LINE, i) for i in sorted(set(lines))),
+            *((BudgetScope.JOB, job_of(i)) for i in sorted(set(shadows))),
         ]
         try:
             # First how far the ledger is, then its amounts. The other way round, an entry
@@ -86,6 +94,7 @@ class GatewayBudgets:
             agent_id=owner.get("agent_id"),
             project_id=owner.get("project_id"),
             line_id=owner.get("line_id"),
+            shadow_id=shadow_of(owner.get("shadow_id", "")),
         )
 
 

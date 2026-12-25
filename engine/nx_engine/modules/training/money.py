@@ -21,7 +21,7 @@ from nx_engine.contracts.cost import (
     SourceKind,
 )
 from nx_engine.contracts.pricing import GpuUsage, Money, Pricing
-from nx_engine.contracts.training import RunSpec, TargetKind
+from nx_engine.contracts.training import ON_A_SERVER, RunSpec
 from nx_engine.core.types import utc_now
 
 from .models import RunRow
@@ -130,7 +130,7 @@ def ledger_item(row: RunRow, spec: RunSpec, gpu: Gpu | None) -> tuple[str, str]:
     `price_name`, and a server by `own_gpu:<target id>`, as the estimate of `compute` does.
     Without a GPU the base model names what was trained."""
     item = price_name(gpu) if gpu is not None else spec.base_model.id
-    path = THIS_COMPUTER if spec.target.kind is not TargetKind.SSH else f"own_gpu:{row.target_id}"
+    path = f"own_gpu:{row.target_id}" if spec.target.kind in ON_A_SERVER else THIS_COMPUTER
     return item, path
 
 

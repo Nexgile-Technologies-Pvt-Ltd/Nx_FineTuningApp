@@ -131,6 +131,10 @@ class NothingToReviewError(DatasetsError):
     code = "datasets.nothing_to_review"
 
 
+class RowIsSharedError(DatasetsError):
+    code = "datasets.row_is_shared"
+
+
 class SampleNotFoundError(DatasetsError):
     code = "datasets.sample_not_found"
     status = 404
@@ -178,6 +182,15 @@ class Sample:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TogetherDecision:
+    """A decision that comes out of the review by several experts."""
+
+    # The rubric of their round. The one of today can have other points.
+    rubric_key: int
+    names: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Hint:
     """Many rows were accepted very quickly."""
 
@@ -217,7 +230,7 @@ class Reviews:
         )
 
     @staticmethod
-    def _view(found: RubricRecord | None) -> Rubric:
+    def view(found: RubricRecord | None) -> Rubric:
         if found is None:
             return Rubric(version=1, points=PROPOSED, created_by=_APP, created_at=None)
         return Rubric(
@@ -229,7 +242,7 @@ class Reviews:
 
     def rubric(self, project_id: str, line_id: str | None) -> Rubric:
         with self._datasets.reading() as session:
-            return self._view(self._current(session, line_id or project_id))
+            return self.view(self._current(session, line_id or project_id))
 
     def set_rubric(self, project_id: str, line_id: str | None, points: Sequence[str]) -> Rubric:
         """Write a new version. Decisions keep the version that they were made with."""
@@ -243,8 +256,8 @@ class Reviews:
         with self._datasets.session() as session:
             scope = line_id or project_id
             old = self._current(session, scope)
-            if self._view(old).points == tuple(points):
-                return self._view(old)
+            if self.view(old).points == tuple(points):
+                return self.view(old)
             found = self._write_rubric(
                 session, scope, 2 if old is None else old.version + 1, points, self._datasets.user()
             )
@@ -256,7 +269,17 @@ class Reviews:
                 project_id=project_id,
                 session=session,
             )
-            return self._view(found)
+            return self.view(found)
+
+    def current_or_proposed(self, session: Session, scope: str) -> RubricRecord:
+        """The rubric that a decision of now names. The proposed one is stored with its first use."""
+        return self._current(session, scope) or self._write_rubric(
+            session, scope, 1, PROPOSED, _APP
+        )
+
+    def is_current(self, session: Session, scope: str, rubric_key: int) -> bool:
+        current = self._current(session, scope)
+        return current is None or current.key == rubric_key
 
     def _write_rubric(
         self, session: Session, scope: str, version: int, points: Sequence[str], user: str
@@ -292,7 +315,10 @@ class Reviews:
             query = (
                 select(m.row_key, r.row_id, r.category, m.check, self._has_passage())
                 .join(r, r.rev == m.rev)
-                .where(m.version_key == version.key)
+                .where(
+                    m.version_key == version.key,
+                    m.row_key.not_in(self._datasets.shared.held(version.key)),
+                )
             )
             if settings.method is ReviewMethod.DOUBTFUL:
                 query = query.where(m.left_out.is_(None), m.review == ReviewState.UNREVIEWED.value)
@@ -451,10 +477,12 @@ class Reviews:
         chosen: tuple[Message, ...] | None = None,
         rejected: tuple[Message, ...] | None = None,
         reason: str | None = None,
+        together: TogetherDecision | None = None,
     ) -> Hint | None:
         """Store what a person decided about a row, and do it.
 
-        `reason` says why the better answer of an edited pair is better.
+        `reason` says why the better answer of an edited pair is better. `together` is for what
+        several experts decided. Nobody else can decide while they still judge the row.
         """
         self._datasets.require_visible(row_id)
         has_text = (messages, chosen, rejected) != (None, None, None)
@@ -466,11 +494,16 @@ class Reviews:
         with self._datasets.session() as session:
             version, dataset = self._datasets.find_draft(session, version_id)
             before = self._datasets.member(session, version.key, row_id)
-            scope = scope_of(dataset)
-            rubric = self._current(session, scope) or self._write_rubric(
-                session, scope, 1, PROPOSED, _APP
-            )
-            self._require_reason(said, len(json.loads(rubric.points)))
+            if together is None:
+                if self._datasets.shared.holds(session, version.key, before.row_key):
+                    raise RowIsSharedError(
+                        "Several experts judge this row now, so nobody decides about it alone.",
+                        next_step="Wait for their answers, or choose another row.",
+                    )
+                rubric = self.current_or_proposed(session, scope_of(dataset))
+            else:
+                rubric = session.get_one(RubricRecord, together.rubric_key)
+            require_reason(said, len(json.loads(rubric.points)))
             rev, left_out = before.rev, before.left_out
             if said.decision is ReviewDecision.EDIT:
                 self._datasets.write_edit(
@@ -499,7 +532,7 @@ class Reviews:
                 rubric_key=rubric.key,
                 points=json.dumps(sorted(set(said.points))),
                 comment=said.comment.strip(),
-                decided_by=self._datasets.user(),
+                decided_by=self._datasets.user() if together is None else together.names,
                 decided_at=self._datasets.now(),
                 seconds=round(said.seconds, 1),
             )
@@ -543,26 +576,6 @@ class Reviews:
             # The new text can say something that no passage says (DAT-3).
             self._datasets.support.check_edited(version_id, row_id, judge)
         return hint
-
-    @staticmethod
-    def _require_reason(said: NewDecision, points: int) -> None:
-        if any(not 1 <= p <= points for p in said.points):
-            raise ReasonMissingError(
-                f"The rubric has {points} points, and the reason names another one.",
-                next_step="Load the review again. The rubric may have changed.",
-            )
-        if said.decision is ReviewDecision.ACCEPT:
-            if said.points:
-                raise ReasonMissingError(
-                    "An accepted row meets every point of the rubric.",
-                    next_step="Edit or reject the row, or take the points away.",
-                )
-        elif not said.points and not said.comment.strip():
-            raise ReasonMissingError(
-                "A reason is missing.",
-                next_step="Choose the point of the rubric that the row does not meet, or write "
-                "a sentence.",
-            )
 
     @staticmethod
     def _hint(session: Session, version_key: int, user: str) -> Hint | None:
@@ -620,7 +633,7 @@ class Reviews:
             count = sum(n for n, _ in decided.values())
             current = self._current(session, scope)
             return ReviewStatus(
-                rubric=self._view(current),
+                rubric=self.view(current),
                 sample=self._sample(session, samples[-1], scope) if samples else None,
                 whole=whole,
                 categories=categories,
@@ -736,3 +749,23 @@ def original_rev(session: Session, review_key: int) -> int | None:
     """The text that a reviewer edited."""
     found = session.get_one(ReviewRecord, review_key)
     return None if found.new_rev is None else found.rev
+
+
+def require_reason(said: NewDecision, points: int) -> None:
+    if any(not 1 <= p <= points for p in said.points):
+        raise ReasonMissingError(
+            f"The rubric has {points} points, and the reason names another one.",
+            next_step="Load the review again. The rubric may have changed.",
+        )
+    if said.decision is ReviewDecision.ACCEPT:
+        if said.points:
+            raise ReasonMissingError(
+                "An accepted row meets every point of the rubric.",
+                next_step="Edit or reject the row, or take the points away.",
+            )
+    elif not said.points and not said.comment.strip():
+        raise ReasonMissingError(
+            "A reason is missing.",
+            next_step="Choose the point of the rubric that the row does not meet, or write "
+            "a sentence.",
+        )

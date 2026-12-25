@@ -70,6 +70,8 @@ class Host:
         self._started: list[ModuleInfo] = []
         self._stop_upkeep = threading.Event()
         self._upkeep: threading.Thread | None = None
+        self.hourly: list[Callable[[], object]] = []
+        """What the modules added with `every_hour`."""
         self._runner: job_runner.JobRunner | None = None
         self._keeper = server.Keeper(self) if settings.server else None
         self._engine_lock: server.EngineLock | None = None
@@ -90,6 +92,11 @@ class Host:
     def workspace(self) -> Workspace | None:
         """The open workspace."""
         return self._opened.info if self._opened else None
+
+    @property
+    def modules(self) -> tuple[ModuleInfo, ...]:
+        """The modules that are switched on."""
+        return self._modules
 
     @property
     def is_server(self) -> bool:
@@ -175,7 +182,9 @@ class Host:
         db.use(opened.database)
         info = opened.info
         events.open_hub()
-        artifacts.open_store(store, info.temp / "incoming")
+        artifacts.open_store(
+            store, info.temp / "incoming", is_separate=self._settings.server is not None
+        )
         self._use_registry()
         names = [module.name for module in self._modules]
         self.since = utc_now()
@@ -187,6 +196,7 @@ class Host:
                 gateways.open_door(
                     self.server.gateways, self.telemetry.entries, is_used="router" in names
                 )
+            self.hourly.clear()
             self._started = _start(self._modules)
             self._runner.start()
         except Exception as error:
@@ -196,7 +206,10 @@ class Host:
             raise self.problem from error
         self._stop_upkeep = threading.Event()
         self._upkeep = threading.Thread(
-            target=_look_after, args=(opened, self._stop_upkeep), name="upkeep", daemon=True
+            target=_look_after,
+            args=(opened, self._modules, tuple(self.hourly), self._stop_upkeep),
+            name="upkeep",
+            daemon=True,
         )
         self._upkeep.start()
         if self.is_server:
@@ -383,6 +396,13 @@ class Host:
                 return moved
             return files.read(target)
 
+    def back_up(self) -> Backup:
+        """Copy the database of the open workspace now. The copy belongs to the caller, who removes it."""
+        with self._lock:
+            if self._opened is None:
+                raise self.problem or NoWorkspaceYetError()
+            return files.back_up(self._opened.info, self._opened.sqlite, reason="taken")
+
     def restore(self, workspace_id: str) -> Backup:
         """Go back to the latest good copy of a workspace, and open it. The damaged file is kept."""
         with self._lock:
@@ -415,12 +435,25 @@ class Host:
         disks.write_safely(self._list, text.encode())
 
 
-def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
-    """Make the daily copy, remove unused files, and note which files are gone. Now, and then every hour."""
+def every_hour(task: Callable[[], object]) -> None:
+    """Do something small once the workspace is open, and then every hour until it closes. Call it in `start()` of
+    your `service.py`. The tasks run one after the other, and one that fails is tried again an hour later."""
+    current().hourly.append(task)
+
+
+def _look_after(
+    opened: OpenWorkspace,
+    modules: tuple[ModuleInfo, ...],
+    more: tuple[Callable[[], object], ...],
+    stop: threading.Event,
+) -> None:
+    """Make the daily copy, remove unused files, and note what is gone. Now, and then every hour."""
     tasks: list[Callable[[], object]] = [
         artifacts.look_for_missing,
         artifacts.clean_up,
         events.forget_old,
+        lambda: _name_missing_indexes(opened, modules),
+        *more,
     ]
     if opened.database.file:
         tasks.insert(0, lambda: files.back_up_if_due(opened.info, opened.sqlite))
@@ -436,6 +469,16 @@ def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
                 )
         if stop.wait(UPKEEP_EVERY):
             return
+
+
+def _name_missing_indexes(opened: OpenWorkspace, modules: tuple[ModuleInfo, ...]) -> None:
+    for index in opened.database.missing_indexes(modules):
+        log.warning(
+            "The database has no index %s on %s (%s), so parts of the app can be slow.",
+            index.name,
+            index.table,
+            ", ".join(index.columns),
+        )
 
 
 class NoWorkspaceYetError(NotAvailableError):

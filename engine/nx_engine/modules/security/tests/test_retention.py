@@ -19,7 +19,9 @@ from nx_engine.contracts.datasets import Datasets, VersionNotFoundError
 from nx_engine.contracts.projects import LineAction, ProjectNotFoundError, Projects
 from nx_engine.contracts.security import (
     THE_APP,
+    AuditFilter,
     AuditHead,
+    BackupsHold,
     DataKind,
     Keeper,
     StillInUseError,
@@ -117,7 +119,7 @@ class Store:
 @pytest.fixture
 def settings(settings: Settings) -> Settings:
     """The documents of these tests are made up. `test_deleted_for_real.py` works with the real modules."""
-    return replace(settings, disable_modules=settings.disable_modules | {"sources"})
+    return replace(settings, disable_modules=settings.disable_modules | {"sources", "datasets"})
 
 
 @pytest.fixture
@@ -273,12 +275,12 @@ def test_the_certificate_says_what_is_left_elsewhere(
     clock.go_on(400)
     items = {it.id: it.left for it in retention.items(str(retention.run()))}
     cited, _, alone = documents
-    assert ["can still be in Curation" in it for it in items[alone.id]] == [True]
+    assert items[alone.id] == []
     assert (
         "10 rows in version 1 of the dataset “Sample: Claims questions”, which has a time limit of "
         "its own."
     ) in items[cited.id]
-    assert retention.deletions()[0].with_rest == 3
+    assert retention.deletions()[0].with_rest == 2
 
 
 def test_curation_can_bring_a_keeper_for_the_passages(
@@ -447,6 +449,36 @@ def test_a_law_that_demands_deletion_and_a_rule_that_keeps_ask_a_person(
     assert names_in(retention, retention.run()) == ["third"], "then both rules want it gone"
 
 
+def test_a_chart_gets_to_know_since_when_its_numbers_are_gone(
+    security: SecurityService, retention: RetentionService, store: Store, clock: Clock
+) -> None:
+    """The timeline of a model line (#56) reads these entries: `projects/timeline/panels.py`."""
+
+    def told() -> list[tuple[str | None, dict[str, Any]]]:
+        found = security.audit.search(AuditFilter(action="security.data_removed_by_rule")).entries
+        return [(it.project_id, dict(it.details)) for it in found]
+
+    router = Store(DataKind.LOG)
+    router.module = "router"
+    retention.register(router)
+    first, second = NOON - timedelta(days=60), NOON - timedelta(days=30)
+    for at in (first, second, NOON):
+        router.put(DataKind.LOG, f"A month until {at:%Y-%m-%d}", at)
+    store.put(DataKind.LOG, "a log without a chart", NOON - timedelta(days=60), SERVICE)
+    limit(retention, 100, DataKind.LOG)
+    clock.go_on(75)
+    retention.run()
+    assert len(router.items) == 1 and not store.items
+    gone = {"what": "traffic", "before": second.isoformat(), "rule_days": 100}
+    assert told() == [(CLAIMS, gone)]
+    clock.go_on(1)
+    retention.run()
+    assert told() == [(CLAIMS, gone)], "nothing went, so there is nothing to tell"
+    clock.go_on(40)
+    retention.run()
+    assert told()[0] == (CLAIMS, gone | {"before": NOON.isoformat()})
+
+
 def test_a_decision_made_before_the_law_counts_is_not_forgotten(
     retention: RetentionService, store: Store, clock: Clock
 ) -> None:
@@ -559,6 +591,84 @@ def test_after_a_stop_in_the_middle_the_next_start_goes_on(
     assert {it.state for it in items} == {"deleted"}
     assert (store.items, store.files, store.index) == ({}, set(), set())
     assert whole.finished_at
+
+
+def test_somebody_wants_items_gone_now(
+    security: SecurityService, retention: RetentionService, store: Store, clock: Clock
+) -> None:
+    """No rule has to find them, and the certificate says why they went."""
+    also = Store(DataKind.DOCUMENT)
+    also.module = "also"
+    retention.register(also)
+    letter = store.items[store.put(DataKind.DOCUMENT, "Letter", clock())]
+    data = store.items[store.put(DataKind.DATASET, "Answers", clock())]
+    store.put(DataKind.DOCUMENT, "Another letter", clock())
+    also.items[letter.id] = letter
+    next_round = retention.next_round()
+    result = retention.delete_now([data, letter], why="Removal of the letter")
+    assert [(it.item.name, it.module, it.deleted) for it in result.items] == [
+        ("Letter", "sample", True), ("Letter", "also", True), ("Answers", "sample", True),
+    ]  # fmt: skip
+    assert store.names() == ["Another letter"] and not also.items
+    assert result.certificate_id
+    written = retention.items(result.certificate_id)
+    assert {it.rule for it in written} == {"Removal of the letter"}
+    assert retention.deletion(result.certificate_id).digest
+    (entry,) = security.audit.search(AuditFilter(action="security.data_deleted")).entries
+    assert entry.object_id == result.certificate_id and entry.actor.name == who.current().name
+    assert retention.next_round() == next_round, "the round of the day comes all the same"
+
+
+def test_what_stands_against_a_deletion_is_said(
+    retention: RetentionService, store: Store, clock: Clock
+) -> None:
+    ids = [store.put(DataKind.DATASET, name, clock()) for name in ("Used", "Broken", "Good")]
+    used, broken, good = (store.items[it] for it in ids)
+    store.needed[used.id] = "a live model"
+
+    def fail(item: StoredItem) -> None:
+        if item.id == broken.id:
+            raise RuntimeError("the content must not get out")
+
+    store.before = fail
+    result = retention.delete_now([used, broken, good], why="Removal 7")
+    assert [(it.deleted, it.problem) for it in result.items] == [
+        (False, "“Used” is used by a live model."), (False, "An unexpected error."), (True, None),
+    ]  # fmt: skip
+    assert not retention.questions.all(), "whoever wants it has the answer already"
+    assert retention.delete_now([used], why="Removal 7", although_in_use=True).items[0].deleted
+    retention._keepers.clear()
+    nobody = retention.delete_now([broken], why="Removal 7")
+    assert nobody.certificate_id is None and "No part of the app" in str(nobody.items[0].problem)
+
+
+def test_a_stop_while_somebody_deletes(
+    security: SecurityService, store: Store, clock: Clock
+) -> None:
+    items = [store.items[store.put(DataKind.DATASET, name, clock())] for name in ("One", "Two")]
+    store.needed[items[1].id] = "a live model"
+
+    def cut(item: StoredItem) -> None:
+        if item.name == "Two":
+            raise PowerCutError
+
+    store.before = cut
+    with pytest.raises(PowerCutError):
+        security.retention.delete_now(items, why="Removal 7", although_in_use=True)
+    store.before = lambda _: None
+    retention = begin_again(security, clock, store)
+    retention._keepers = {store.module: store}
+    assert retention.run() is None, "it may still go on in the process of a job"
+    (open_one,) = retention.deletions()
+    assert open_one.finished_at is None and store.names() == ["Two"]
+    # Whoever began it asks again.
+    again = retention.delete_now(items, why="Removal 7", although_in_use=True)
+    assert all(it.deleted for it in again.items) and not store.names()
+    # Nobody goes on with the first one, so the round of a later day ends it.
+    clock.go_on(1)
+    retention.work()
+    first = retention.deletion(open_one.id)
+    assert first.finished_at and (first.items, first.failed) == (2, 0)
 
 
 def test_a_module_that_fails_does_not_stop_the_others(
@@ -871,7 +981,7 @@ class Place:
 def test_the_certificate_of_a_server_names_the_last_day(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(who, "on_server", lambda: True)
 
-    def play(place: Place) -> backups.InBackups:
+    def play(place: Place) -> BackupsHold:
         monkeypatch.setattr(backup_watch, "with_place", lambda use: use(place))
         return backups.in_backups(NOON)
 

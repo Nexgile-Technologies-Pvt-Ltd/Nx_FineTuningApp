@@ -13,10 +13,15 @@ import pytest
 import nx_engine.modules
 from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.registry import (
+    Gate,
+    GateDecision,
     GateKind,
+    GateOpenError,
     GateOverride,
     GateRefusedError,
+    GateRequest,
     GateState,
+    GateSubject,
     NotReleasedError,
     SignatureMissingError,
     Version,
@@ -37,7 +42,7 @@ from nx_engine.fakes.registry import SAMPLE_PROJECT_ID, sample_new_version
 
 from .gate_suite import ANA, LENA, OMAR
 from .support import World
-from .team import FAY, Team
+from .team import BEN, FAY, Team
 from .test_packs import content, the_pack
 
 
@@ -178,6 +183,60 @@ def test_every_pair_of_roles(
         assert team.approve(version, who)
 
 
+# The rules of the router
+
+
+def _routing(team: Team, type: str = "routing_policy", id: str = "draft") -> Gate:
+    subject = GateSubject(type=type, id=id, name="Sample: the draft", version="content-1")
+    request = GateRequest(
+        kind=GateKind.ROUTING,
+        project_id=SAMPLE_PROJECT_ID,
+        title="Use the new routing policy",
+        subjects=(subject,),
+    )
+    with team.acting(LENA), pytest.raises(GateOpenError) as caught:
+        team.service.gates.require(request)
+    return team.service.gates.get_gate(caught.value.gate_id)
+
+
+def _yes(team: Team, gate: Gate, who: Actor) -> GateDecision | None:
+    with team.acting(who):
+        return team.service.gates.decide(
+            gate.id, seen=gate.request.digest, approve=True, reason="Good."
+        )
+
+
+def test_who_wrote_the_routing_policy_cannot_approve_it(team: Team) -> None:
+    """RTR-5. Omar wrote the last one, which is active, and this one has two authors."""
+    team.note(OMAR, "router.policy_draft_saved", "policy", "draft")
+    team.note(OMAR, "router.policy_activated", "policy", "policy-1")
+    team.note(ANA, "router.policy_draft_saved", "policy", "draft")
+    team.note(THE_APP, "router.policy_activated", "policy", "policy-2")
+    team.note(BEN, "router.policy_draft_saved", "policy", "draft")
+    gate = _routing(team)
+    for who in (ANA, BEN):
+        with pytest.raises(OwnWorkError, match=f"{who.name} wrote this policy, so another person"):
+            _yes(team, gate, who)
+    with pytest.raises(OwnWorkError, match="Lena Sample asked for this decision"):
+        _yes(team, gate, LENA)
+    assert _yes(team, gate, OMAR)
+
+
+def test_a_draft_that_was_thrown_away_has_no_authors(team: Team) -> None:
+    team.note(ANA, "router.policy_draft_saved", "policy", "draft")
+    team.note(ANA, "router.policy_draft_discarded", "policy", "draft")
+    assert _yes(team, _routing(team), ANA)
+
+
+@pytest.mark.parametrize("type", ["routing_move", "routing_agent", "routing_model"])
+def test_a_move_of_traffic_is_the_choice_of_who_asked(team: Team, type: str) -> None:
+    team.note(ANA, "serving.endpoint_started", "model_version", "version-1")
+    gate = _routing(team, type, "version-1")
+    with pytest.raises(OwnWorkError):
+        _yes(team, gate, LENA)
+    assert _yes(team, gate, ANA)
+
+
 # Accounts that are nobody
 
 
@@ -287,6 +346,13 @@ def test_the_desktop_app_lets_the_one_person_decide_and_says_so(tmp_path: Path) 
     [
         ("training", ["training.run_started"]),
         ("distill", ["distill.run_started"]),
+        (
+            "router",
+            [
+                *("router.policy_draft_saved", "router.policy_draft_discarded"),
+                "router.policy_activated",
+            ],
+        ),
         ("evaluation", ["test_set_created", "test_set_changed", "test_set_put_in_use"]),
         (
             "datasets",

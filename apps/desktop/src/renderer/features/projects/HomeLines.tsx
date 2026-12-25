@@ -65,6 +65,10 @@ export function byLine(value: HomeValue): Map<string, LineFigures> {
   );
 }
 
+/** The heading of the column says already that the stage needs attention. */
+const inWords = ({ title, state }: HomeLine['now']) =>
+  state === 'needs_attention' ? title : `${title} ${STATES[state].words.toLowerCase()}`;
+
 export function HomeLines(props: { projectId: string | null; value: HomeValue | null }) {
   const { projectId, value } = props;
   const navigate = useNavigate();
@@ -94,7 +98,7 @@ export function HomeLines(props: { projectId: string | null; value: HomeValue | 
         id: 'name',
         header: 'Model line',
         cell: (line) => <bdi>{line.name}</bdi>,
-        minWidth: 10,
+        minWidth: 8,
         grow: 3,
       },
       ...(projectId
@@ -104,7 +108,7 @@ export function HomeLines(props: { projectId: string | null; value: HomeValue | 
               id: 'project',
               header: 'Project',
               cell: (line: HomeLine) => <bdi>{line.project}</bdi>,
-              minWidth: 8,
+              minWidth: 7,
               grow: 2,
             },
           ]),
@@ -116,22 +120,18 @@ export function HomeLines(props: { projectId: string | null; value: HomeValue | 
             {now.title} <StateLabel look={STATES[now.state]} />
           </span>
         ),
-        minWidth: 12,
+        // Wide enough for “Build dataset” and “Needs attention”.
+        minWidth: 15.5,
         grow: 2,
       },
       {
         id: 'attention',
         header: 'Needs attention',
-        cell: ({ attention: [first, ...more] }) =>
-          first ? (
-            <span className="projects-state">
-              {first.title} <StateLabel look={STATES[first.state]} />
-              {more.length > 0 && `and ${more.length} more`}
-            </span>
-          ) : (
-            'Nothing'
-          ),
-        minWidth: 12.5,
+        cell: ({ attention: [first, ...more] }) => {
+          if (!first) return 'Nothing';
+          return more.length > 0 ? `${inWords(first)}, ${more.length} more` : inWords(first);
+        },
+        minWidth: 13.5,
         grow: 3,
       },
       {
@@ -139,14 +139,14 @@ export function HomeLines(props: { projectId: string | null; value: HomeValue | 
         header: 'Requests',
         cell: (line) => formatNumber(figures?.get(line.line_id)?.requests ?? null),
         align: 'end',
-        minWidth: 6,
+        minWidth: 5.5,
       },
       {
         id: 'cost',
         header: 'Cost',
         cell: (line) => figures?.get(line.line_id)?.paid ?? NO_VALUE,
         align: 'end',
-        minWidth: 7,
+        minWidth: 6.5,
       },
       {
         id: 'saving',

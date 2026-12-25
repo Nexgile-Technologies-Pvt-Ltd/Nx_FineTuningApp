@@ -194,16 +194,31 @@ class FakeSources:
             for document_id in document_ids
         }
 
-    def drop_original(self, document_id: str, *, reason: str) -> None:
-        self._entry(document_id, None)
-        self._versions[document_id] = [
-            (
-                replace(document, state=DocumentState.EXCLUDED, state_reason=reason),
-                replace(text, text="", passages=()),
-                method,
+    def send_to_review(self, document_id: str, reason: str) -> None:
+        document, _, _ = self._entry(document_id, None)
+        if document.state is DocumentState.NEEDS_REVIEW:
+            return
+        if document.state is not DocumentState.READY:
+            raise TextNotAvailableError(
+                f"{document.name} has no text that is in use.",
+                document.state_next_step or "Choose another document.",
+                document.state,
             )
-            for document, text, method in self._versions[document_id]
-        ]
+        why = f"Sent back by a person: {reason}"
+        self.set_state(document_id, DocumentState.NEEDS_REVIEW, why)
+
+    def drop_original(self, document_id: str, *, reason: str, forget_name: bool = False) -> None:
+        self._entry(document_id, None)
+        dropped = []
+        for document, text, method in self._versions[document_id]:
+            left = replace(
+                document, state=DocumentState.EXCLUDED, state_reason=reason, original_dropped=True
+            )
+            if forget_name:
+                name = "Removed document"
+                left = replace(left, name=name, path=name, folder="", author=None)
+            dropped.append((left, replace(text, text="", passages=()), method))
+        self._versions[document_id] = dropped
 
     # For tests
 

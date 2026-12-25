@@ -363,6 +363,8 @@ class RefreshRow(Base):
     """Somebody asked for a training from the base model."""
     without: Mapped[list[str]] = mapped_column(JSON)
     """Documents whose rows are left out."""
+    without_rows: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    """The digests of more rows that a removal takes out, such as those with the name of a person."""
     keep_percent: Mapped[int]
     state: Mapped[str]
     step: Mapped[str]
@@ -403,3 +405,116 @@ class RefreshNoteRow(Base):
     at: Mapped[datetime]
     step: Mapped[str]
     text: Mapped[str]
+
+
+# Test cases that rest on documents (MON-7)
+
+
+class CaseLookRow(Base):
+    """The last look at the test cases of a model line."""
+
+    __tablename__ = "monitoring_case_looks"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    mark: Mapped[str]
+    """Of the documents and the test sets. The same mark gives the same result."""
+    looked_at: Mapped[datetime | None]
+    problem: Mapped[str | None]
+    blind_cases: Mapped[int]
+    not_compared: Mapped[list[str]] = mapped_column(JSON)
+
+
+class CaseSuggestionRow(Base):
+    """One case of a test set, or one new rule, that a person has to look at."""
+
+    __tablename__ = "monitoring_case_suggestions"
+    __table_args__ = (Index("ix_monitoring_case_suggestions_line_id_state", "line_id", "state"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str]
+    project_id: Mapped[str]
+    test_set_id: Mapped[str]
+    case_key: Mapped[str | None]
+    fingerprint: Mapped[str]
+    """Of the case and of what changed. The same change is suggested once."""
+    kind: Mapped[str]
+    rank: Mapped[str]
+    found: Mapped[dict[str, Any]] = mapped_column(JSON)
+    draft: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    ask_model: Mapped[str | None]
+    """The ID of the model that has to write a draft."""
+    ask_model_name: Mapped[str | None]
+    draft_problem: Mapped[str | None]
+    state: Mapped[str]
+    found_at: Mapped[datetime]
+    decision: Mapped[str | None]
+    decided_by: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    decided_at: Mapped[datetime | None]
+    reason: Mapped[str | None]
+    new_question: Mapped[str | None]
+    new_reference: Mapped[str | None]
+    test_set_version: Mapped[int | None]
+
+
+# Removals of a document or a person (MON-9)
+
+
+class RemovalRow(Base):
+    """One request to remove something. The names of a person are here only until it has ended."""
+
+    __tablename__ = "monitoring_removals"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    kind: Mapped[str]
+    title: Mapped[str]
+    """What the user calls it, such as the number of the request. It stays in the report."""
+    request: Mapped[str]
+    asked_by: Mapped[dict[str, Any]] = mapped_column(JSON)
+    asked_at: Mapped[datetime]
+    state: Mapped[str]
+    names: Mapped[list[str]] = mapped_column(JSON)
+    suggested: Mapped[Json] = mapped_column(JSON)
+    """The spellings that were found, for a person to confirm."""
+    spellings: Mapped[list[str]] = mapped_column(JSON)
+    document_ids: Mapped[list[str]] = mapped_column(JSON)
+    kept_documents: Mapped[Json] = mapped_column(JSON)
+    """Documents with the name in it that somebody decided to keep."""
+    notes: Mapped[Json] = mapped_column(JSON)
+    """Where the app could not look, or cannot delete."""
+    searched_at: Mapped[datetime | None]
+    lines: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """For each model line what happens to its versions."""
+    decided_by: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    decided_at: Mapped[datetime | None]
+    decision_reason: Mapped[str | None]
+    risk_until: Mapped[datetime | None]
+    waits_for: Mapped[str | None]
+    next_step: Mapped[str | None]
+    screen_path: Mapped[str | None]
+    next_at: Mapped[datetime | None]
+    began_at: Mapped[datetime | None]
+    """From here on something is deleted, so nobody can cancel it any more."""
+    ended_at: Mapped[datetime | None]
+    end_reason: Mapped[str | None]
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class RemovalItemRow(Base):
+    """One thing that was touched, and what became of it."""
+
+    __tablename__ = "monitoring_removal_items"
+
+    removal_id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    object_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str | None]
+    place: Mapped[int]
+    found: Mapped[dict[str, Any]] = mapped_column(JSON)
+    outcome: Mapped[str]
+    detail: Mapped[str | None]
+    left: Mapped[list[str]] = mapped_column(JSON)
+    certificate_id: Mapped[str | None]
+    at: Mapped[datetime | None]

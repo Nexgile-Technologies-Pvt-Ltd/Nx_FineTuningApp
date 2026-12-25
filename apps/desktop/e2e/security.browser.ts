@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
 
@@ -98,8 +100,93 @@ const DELETION = {
   backups_until: '2027-01-23T10:00:00Z',
   digest: 'ab'.repeat(32),
 };
+const SERVER_KEY = 'aws:arn:aws:kms:eu-central-1:111122223333:key/made-up';
+const PROTECTION = {
+  is_encrypted: true,
+  key: {
+    state: 'no_answer',
+    kind: 'AWS KMS',
+    name: SERVER_KEY,
+    last_yes_at: '2026-12-25T10:00:00Z',
+    asked_at: '2026-12-25T10:02:00Z',
+    locks_at: '2026-12-25T10:10:00Z',
+    locked_at: null,
+    problem: 'The key service (AWS KMS) did not answer.',
+    next_step: 'Check whether this server can reach it.',
+    not_changed: null,
+    asks_every_seconds: 60,
+    goes_on_seconds: 600,
+  },
+  keys: [
+    { name: SERVER_KEY, since: '2026-12-24T10:00:00Z', until: null },
+    {
+      name: 'encryption-key (0123456789abcdef)',
+      since: '2026-11-01T10:00:00Z',
+      until: '2026-12-24T10:00:00Z',
+    },
+  ],
+  regions: ['eu-central-1'],
+  parts: [
+    {
+      id: 'server',
+      title: 'This server',
+      address: 'nx.example.com',
+      region: 'eu-central-1',
+      is_known: false,
+    },
+    {
+      id: 'storage',
+      title: 'The storage',
+      address: 's3.eu-central-1.amazonaws.com',
+      region: 'eu-central-1',
+      is_known: true,
+    },
+  ],
+  places: [
+    {
+      rule_id: ANA,
+      purpose: 'model_call',
+      host: 'bedrock-runtime.eu-central-1.amazonaws.com',
+      port: 443,
+      note: '',
+      region: 'eu-central-1',
+      is_known: true,
+      managed: false,
+    },
+    {
+      rule_id: LOGIN,
+      purpose: 'training_server',
+      host: 'gpu1.corp.example',
+      port: 22,
+      note: '',
+      region: null,
+      is_known: false,
+      managed: false,
+    },
+  ],
+};
 const PLAYED: Record<string, unknown> = {
-  'my-rights': { everywhere: ['look', 'manage'], projects: [], people_sign_in: true },
+  protection: PROTECTION,
+  'protection/scan': [
+    {
+      title: 'The database',
+      address: 'db.corp.example:5432',
+      state: 'plain',
+      says: 'The database says that 2 of 2 connections are not encrypted.',
+    },
+    {
+      title: 'The storage',
+      address: 's3.eu-central-1.amazonaws.com:443',
+      state: 'encrypted',
+      says: 'It speaks TLSv1.3.',
+    },
+  ],
+  'my-rights': {
+    everywhere: ['look', 'manage'],
+    projects: [],
+    people_sign_in: true,
+    on_team_server: true,
+  },
   people: {
     people: [ana, { ...ana, id: LOGIN, name: 'Ben Osei', email: null, signed_in_at: null }],
     there_are_more: false,
@@ -233,6 +320,41 @@ const PLAYED: Record<string, unknown> = {
     limit_mb: 1000,
   },
   alerts: { place: { host: 'chat.example.com', port: 443 }, not_arrived: 1 },
+  'service-accounts': {
+    accounts: [
+      {
+        id: ANA,
+        name: 'Night upload',
+        what_for: 'Brings the claims of the day',
+        role: 'builder',
+        role_title: 'Builder',
+        project_id: LOGIN,
+        project: 'Claims',
+        ends_at: '2027-06-30T21:59:59Z',
+        has_ended: false,
+        owner_id: ANA,
+        owner: 'Ben Osei',
+        stops_at: '2027-01-08T10:00:00Z',
+        made_by: 'Ana Diaz',
+        made_at: '2026-12-01T10:00:00Z',
+        used_at: '2026-11-01T10:00:00Z',
+        is_unused: true,
+        is_mine: true,
+        keys: [
+          {
+            id: LOGIN,
+            ending: 'w3Xq',
+            made_by: 'Ben Osei',
+            made_at: '2026-12-01T10:00:00Z',
+            ends_at: '2027-03-01T10:00:00Z',
+            taken_back: false,
+            used_at: null,
+            works: true,
+          },
+        ],
+      },
+    ],
+  },
   retention: {
     limits: [
       LIMIT,
@@ -403,4 +525,82 @@ test('a project under a legal hold cannot be deleted, and a time limit can be se
   const limits = page.getByRole('grid', { name: 'How long data stays' });
   await expect(limits.getByText('400 days')).toBeVisible();
   await expect(limits.getByText(/^From /)).toBeVisible(); // after a week
+});
+
+test('the page for service accounts works with a screen reader', async ({ page }) => {
+  await playServer(page);
+  await page.goto('/#/security/service-accounts');
+  await expect(page.getByRole('grid', { name: 'Service accounts' })).toBeVisible();
+  await expect(page.getByText('Night upload').first()).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Open Night upload' }).press('Enter');
+  await expect(page.getByRole('grid', { name: 'Keys' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('the page for keys and regions works with a screen reader', async ({ page }) => {
+  await playServer(page);
+  await page.goto('/#/security/protection');
+  const keys = page.getByRole('grid', { name: 'Keys of this server until today' });
+  await expect(keys).toBeVisible();
+  await page.getByRole('button', { name: 'Look now' }).press('Enter');
+  const links = page.getByRole('grid', { name: 'Connections of this server' });
+  await expect(links.getByText('Not encrypted', { exact: true })).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Say where it is: gpu1.corp.example' }).press('Enter');
+  await expect(page.getByLabel('Region', { exact: true })).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Change the regions' }).press('Enter');
+  await expect(page.getByLabel('This server: which region?')).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('a password can stay in a vault, from the form to the reference', async ({ page }) => {
+  // It plays a HashiCorp Vault on this computer. The engine behind the page is the real one.
+  const asked: string[] = [];
+  const vault = createServer((request, answer) => {
+    asked.push(`${request.method} ${request.url}`);
+    const isLogin = request.url === '/v1/auth/approle/login';
+    const knows = isLogin || request.headers['x-vault-token'] === 'made-up-session';
+    const body = isLogin
+      ? { auth: { client_token: 'made-up-session', lease_duration: 3600 } }
+      : { data: { data: { user: 'nx', password: 'made-up-password' } } };
+    answer.writeHead(knows ? 200 : 403, { 'content-type': 'application/json' });
+    answer.end(JSON.stringify(knows ? body : { errors: ['permission denied'] }));
+  });
+  await new Promise<void>((done) => vault.listen(0, '127.0.0.1', done));
+  try {
+    const { port } = vault.address() as AddressInfo;
+    await page.goto('/#/security/secrets');
+    await expect(page.getByText('No vault yet')).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole('button', { name: 'Add a vault' }).press('Enter');
+    const form = page.getByRole('dialog', { name: 'Add a vault' });
+    await expectAccessible(page);
+    await form.getByLabel('Name', { exact: true }).fill('claims');
+    await form.getByLabel('Address').fill(`http://127.0.0.1:${port}`);
+    await expect(form.getByText(`The app may then connect to 127.0.0.1:${port}.`)).toBeVisible();
+    await form.getByLabel('Role ID').fill('made-up-role');
+    await form.getByLabel('Secret ID').fill('made-up-login');
+    await form.getByLabel('Only what begins with').fill('claims');
+    await form.getByLabel('A secret to test with').fill('claims/crm#password');
+    await form.getByLabel('A secret to test with').press('Enter');
+    const row = page.getByRole('row', { name: /^claims HashiCorp Vault/ });
+    await expect(row.getByText('vault:claims/claims/crm#password')).toBeVisible();
+    await expect(row.getByText('Works')).toBeVisible();
+    expect(asked).toEqual(['POST /v1/auth/approle/login', 'GET /v1/secret/data/claims/crm']);
+    await expectAccessible(page);
+
+    await page.getByRole('button', { name: 'Test claims' }).click();
+    await expect(page.getByRole('dialog', { name: 'The vault works' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('made-up-password')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Remove claims' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+    await expect(page.getByText('No vault yet')).toBeVisible();
+  } finally {
+    vault.close();
+  }
 });

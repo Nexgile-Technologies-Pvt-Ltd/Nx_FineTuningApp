@@ -6,7 +6,7 @@ import base64
 import binascii
 from collections.abc import Mapping
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 from fastapi.responses import PlainTextResponse
@@ -26,7 +26,9 @@ from nx_engine.contracts.distill import (
     DistilOverride,
     DistilState,
     DistilStep,
+    OnPolicy,
     load_distil_file,
+    on_policy_is_there,
 )
 from nx_engine.contracts.evaluation import EvaluationRun, RunState
 from nx_engine.contracts.fit import Fit, OverrideReason
@@ -53,6 +55,7 @@ from .money import DistilEstimate
 from .plan import DistilExperts, DistilModelOption, DistilPlan, experts_view
 from .prompts import MAX_FILE_BYTES, PromptsError, PromptSource, WhyLeftOut, as_line
 from .report import DistilReport
+from .scoring import DistilScoring, scoring_of
 from .service import service
 from .sets import PromptSet
 from .spent import DistilTeacherCost, teacher_cost
@@ -60,6 +63,8 @@ from .spent import DistilTeacherCost, teacher_cost
 router = APIRouter()
 
 _MAX_BASE64 = MAX_FILE_BYTES * 4 // 3 + 8
+
+DistilMethod = Literal["written_answers", "on_policy"]
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -129,6 +134,7 @@ class DistilDefaults(ContractModel):
     validation: Validation
     checkpoints: Checkpoints
     seed: int
+    on_policy: OnPolicy
 
 
 class DistilOptions(ContractModel):
@@ -144,6 +150,9 @@ class DistilOptions(ContractModel):
     datasets: list[DistilDataset]
     passage_groups: list[PassageGroupView]
     targets: list[DistilTarget]
+    can_be_on_policy: bool
+    """Whether the trainer of this version of the app can let the student write and the teacher
+    score."""
     defaults: DistilDefaults
 
 
@@ -194,6 +203,7 @@ class DistilRunView(ContractModel):
     student_id: str
     student_name: str
     prompts: int
+    method: DistilMethod
     state: DistilState
     step: DistilStep
     code: str | None
@@ -407,7 +417,9 @@ def get_options(project_id: Id, line_id: Id) -> DistilOptions:
             DistilTarget(id=target.id, name=target.name)
             for target in registry.get(Compute).targets()
         ],
+        can_be_on_policy=on_policy_is_there(),
         defaults=DistilDefaults(
+            on_policy=OnPolicy(),
             answers_per_prompt=DistilChoices.model_fields["answers_per_prompt"].default,
             longest_answer=DistilChoices.model_fields["longest_answer"].default,
             several_answers_temperature=SEVERAL_ANSWERS_TEMPERATURE,
@@ -764,6 +776,16 @@ def use_answers_so_far(run_id: Id) -> DistilRunView:
     """Ask the teacher no more, and make the dataset from the answers that are there."""
     service().use_what_is_there(run_id)
     return get_distil_run(run_id)
+
+
+# --- the training with a teacher that scores --------------------------------------------------
+
+
+@router.get("/runs/{run_id}/scoring", openapi_extra={"x-right": "look"})
+def get_distil_scoring(run_id: Id) -> DistilScoring | None:
+    """Return how often the student agrees with its teacher while it learns, and the GPU time of
+    both. Nothing for a run with written answers, and before its training has started."""
+    return scoring_of(service().row(run_id))
 
 
 # --- the report --------------------------------------------------------------------------

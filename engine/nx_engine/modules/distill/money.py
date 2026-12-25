@@ -122,10 +122,7 @@ def estimate_of(
         covers = costs.prompts if costs.high.total_picos == 0 else costs.covers(left)
     needed = None
     if covers is not None and covers < costs.prompts and costs.high is not None:
-        most = costs.high + (budget - left)
-        # Up to the next hundredth, so that the field takes it as it is.
-        cents = -(-most.total_picos // (10**10))
-        needed = f"{cents // 100}.{cents % 100:02d}"
+        needed = _next_hundredth(costs.high + (budget - left))
     return DistilEstimate(
         teacher=TeacherPart(
             prompts=costs.prompts,
@@ -149,6 +146,7 @@ def estimate_of(
                 known=total_high is not None,
                 hourly=costs.hourly is not None,
                 two=second is not None,
+                scores=choice.is_on_policy,
             ),
         ),
         budget=BudgetPart(
@@ -161,7 +159,9 @@ def estimate_of(
     )
 
 
-def _about_the_total(*, known: bool, hourly: bool, two: bool) -> str:
+def _about_the_total(*, known: bool, hourly: bool, two: bool, scores: bool) -> str:
+    if known and scores:
+        return "The teacher works during the training of the student. The tests come on top."
     if known and two:
         return "Teacher and both trainings together. The tests come on top."
     if known:
@@ -251,6 +251,8 @@ def budget_problem(
     if costs.high.total_picos and costs.high.currency != budget.currency:
         return _other_currency(budget, costs.high)
     part = estimate.budget
+    if part.covers_all and costs.high.total_picos == 0:
+        return _problem_of_the_training(budget, estimate)
     if part.covers_all or part.covers_prompts is None:
         return None
     lowest = _add(costs.low, _training_high(estimate))
@@ -306,6 +308,25 @@ def _problem_by_the_hour(
         detail=f"The training can cost all of {budget.show()}, so nothing is left for the teacher.",
         next_step="Choose a higher budget.",
     )
+
+
+def _problem_of_the_training(budget: Money, estimate: DistilEstimate) -> DistilProblem | None:
+    """The teacher costs nothing apart, and the training alone can cost more than the budget."""
+    most = _training_high(estimate)
+    if most is None or most.currency != budget.currency or most <= budget:
+        return None
+    needed = _next_hundredth(most)
+    return DistilProblem(
+        code="distill.budget_too_small",
+        detail=f"The training can cost {most.show()}, and the budget is {budget.show()}.",
+        next_step=f"Choose a budget of {needed} {budget.currency}, fewer prompts or fewer passes.",
+    )
+
+
+def _next_hundredth(money: Money) -> str:
+    """Up to the next hundredth, so that the field takes it as it is."""
+    cents = -(-money.total_picos // (10**10))
+    return f"{cents // 100}.{cents % 100:02d}"
 
 
 def left_for_the_teacher(budget: Money, estimate: DistilEstimate) -> Money:

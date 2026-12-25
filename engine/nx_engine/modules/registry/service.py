@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets, DatasetsError
+from nx_engine.contracts.distill import Distill
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.projects import ModelLine, Projects
@@ -26,6 +27,7 @@ from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     TAKES_TRAFFIC,
+    TOPIC_FILES_DELETED,
     TOPIC_HOLD_CHANGED,
     TOPIC_STATUS_CHANGED,
     TOPIC_VERSION_DAMAGED,
@@ -35,6 +37,7 @@ from nx_engine.contracts.registry import (
     DatasetRef,
     DatasetRole,
     Direction,
+    Exports,
     FileChangedError,
     FileRole,
     Gate,
@@ -71,12 +74,14 @@ from nx_engine.contracts.registry import (
     VersionDamagedError,
     VersionFile,
     VersionHeldError,
+    VersionInUseError,
     VersionNotFoundError,
     VersionOrigin,
     VersionPage,
     VersionStatus,
     explain_hold,
     explain_refusal,
+    why_unusable,
 )
 from nx_engine.contracts.security import (
     THE_APP,
@@ -88,6 +93,7 @@ from nx_engine.contracts.security import (
     Details,
     Egress,
     Identity,
+    Retention,
     Secrets,
     Security,
     SecurityError,
@@ -101,10 +107,12 @@ from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 from nx_engine.modules.registry.approvers import Approvers
+from nx_engine.modules.registry.audience import Audience
 from nx_engine.modules.registry.card_templates import Templates
 from nx_engine.modules.registry.cards import Cards
 from nx_engine.modules.registry.evidence import Collector
 from nx_engine.modules.registry.gates import GateService, StoreRecord
+from nx_engine.modules.registry.keeper import WeightsKeeper
 from nx_engine.modules.registry.lineage import Lineage
 from nx_engine.modules.registry.makers import Makers
 from nx_engine.modules.registry.models import (
@@ -116,7 +124,7 @@ from nx_engine.modules.registry.models import (
     VersionRow,
 )
 from nx_engine.modules.registry.packs import Packs
-from nx_engine.modules.registry.participant import ApproveStage
+from nx_engine.modules.registry.participant import IN_SERVICE, ApproveStage
 from nx_engine.modules.registry.ports import (
     Clock,
     FileStore,
@@ -125,6 +133,7 @@ from nx_engine.modules.registry.ports import (
     Publish,
     is_plain_path,
     later,
+    line_names,
     one_line,
     practice_projects,
 )
@@ -141,6 +150,10 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MOVING_REVISIONS = frozenset({"", "main", "master", "head", "latest"})
 _UNSAFE_FILE_TYPES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle", ".joblib")
 _ATTEMPTS = 5
+_IN_USE = {
+    **IN_SERVICE,
+    VersionStatus.ROLLBACK_TARGET: "is the one to go back to when the live version fails",
+}
 TICKET_SECONDS = 30.0
 """How often the app looks at the tickets of the projects that have a ticket tool."""
 
@@ -153,7 +166,14 @@ _ticker: Ticker | None = None
 
 
 def create(contract: type[Any] = Registry) -> Any:
-    """Return ``Registry`` or ``Gates``. Both belong to one service."""
+    """Return ``Registry``, ``Gates`` or ``Exports``."""
+    if contract is Exports:
+        # They are built on this file, so they are read only now.
+        from nx_engine.modules.registry.exports import exporter
+        from nx_engine.modules.registry.receive import receiver
+        from nx_engine.modules.registry.transfer import Transfer
+
+        return Transfer(exporter(), receiver())
     service = for_workspace()
     return service.gates if contract is Gates else service
 
@@ -179,6 +199,9 @@ def start() -> None:
         service.tickets.wake = _ticker.wake
         _ticker.start()
     modules.get(Projects).register(service.stage)
+    modules.get(Security).retention.register(
+        WeightsKeeper(service, db.read_session, artifacts, line_names(modules.get(Projects)))
+    )
     if modules.current().source("training") != "real":
         return
     _stop_listening = events.subscribe(RUN_FINISHED, _runs_finished)
@@ -220,6 +243,8 @@ def _make() -> RegistryService:
         catalogue=later(lambda: modules.get(Catalogue)),
         cost=later(lambda: modules.get(Cost)),
         fit=later(lambda: modules.get(Fit)),
+        distill=later(lambda: modules.get(Distill)),
+        retention=later(lambda: modules.get(Security).retention),
         publish=_publish,
         secrets=later(lambda: modules.get(Security).secrets),
         identity=later(lambda: modules.get(Security).identity),
@@ -262,6 +287,8 @@ class RegistryService:
         catalogue: Catalogue,
         cost: Cost,
         fit: Fit,
+        distill: Distill,
+        retention: Retention,
         publish: Publish,
         secrets: Secrets,
         identity: Identity,
@@ -277,6 +304,7 @@ class RegistryService:
         self._datasets = datasets
         self._files = files
         self._audit = audit
+        self._retention = retention
         self._publish = publish
         self._clock = clock
         self.people = People(identity)
@@ -293,6 +321,7 @@ class RegistryService:
             identity=identity, people=self.people, stand_ins=self.stand_ins, is_team=is_team
         )
         makers = Makers(audit, datasets)
+        self.audience = Audience(datasets, self.get)
         self.lineage = Lineage(
             session=session,
             read_session=read_session,
@@ -350,6 +379,7 @@ class RegistryService:
             evaluation=evaluation,
             projects=projects,
             datasets=datasets,
+            audience=self.audience,
             makers=makers,
             clock=clock,
         )
@@ -371,6 +401,7 @@ class RegistryService:
                 catalogue=catalogue,
                 cost=cost,
                 fit=fit,
+                distill=distill,
             ),
             audit=audit,
             who=identity.current,
@@ -710,8 +741,10 @@ class RegistryService:
         problems: tuple[GateProblem, ...] = ()
         if needs_release:
             # Other modules answer this, so no session is open here.
-            if (practice := self._practice(self.get(version_id))) is not None:
+            version = self.get(version_id)
+            if (practice := self._practice(version)) is not None:
                 raise StatusChangeRefusedError(practice, next_step=_PRACTICE_NEXT_STEP)
+            self.audience.require(version)
             problems = self.releases.problems(version_id)
             self.releases.note_when_off(version_id)
         try:
@@ -915,7 +948,8 @@ class RegistryService:
         return f"{version.name} is from the practice project. It has learnt from made-up data."
 
     def can_serve(self, version_id: str) -> ServeCheck:
-        if (practice := self._practice(self.get(version_id))) is not None:
+        version = self.get(version_id)
+        if (practice := self._practice(version)) is not None:
             return ServeCheck(
                 version_id=version_id,
                 allowed=False,
@@ -923,12 +957,14 @@ class RegistryService:
                 next_step=_PRACTICE_NEXT_STEP,
             )
         problems = self.releases.problems(version_id)
+        audience = self.audience.before_the_first_answer(version)
         with self._read() as session:
             row = _load(session, version_id)
             reasons = []
             next_step = None
-            if row.health == Health.DAMAGED:
-                reasons.append(f"v{row.number} is damaged: {row.health_reason}")
+            unusable = why_unusable(f"v{row.number}", Health(row.health), row.health_reason)
+            if unusable is not None:
+                reasons.append(unusable.detail)
             elif not self.signer.is_signed(session, version_id):
                 reasons.append(f"v{row.number} has no signature, so it cannot be loaded.")
                 next_step = SignatureMissingError.next_step
@@ -936,16 +972,19 @@ class RegistryService:
                 reasons.append(explain_hold(f"v{row.number}", hold))
                 next_step = next_step or VersionHeldError.next_step
             not_released = self.releases.reasons(session, row, problems)
-            if row.health == Health.DAMAGED:
-                next_step = VersionDamagedError.next_step
+            if unusable is not None:
+                next_step = unusable.next_step
             elif not_released:
                 next_step = NotReleasedError.next_step
             return ServeCheck(
                 version_id=version_id,
-                allowed=not reasons and not not_released,
-                reasons=(*reasons, *not_released),
-                next_step=next_step,
+                allowed=not reasons and not not_released and audience.allowed,
+                reasons=(*reasons, *not_released, *audience.reasons),
+                next_step=next_step or audience.next_step,
             )
+
+    def check_audience(self, version_id: str) -> ServeCheck:
+        return self.audience.check(version_id)
 
     def ask_release(self, version_id: str) -> Gate:
         """Open the promotion gate of a version. The answer lets it answer real users."""
@@ -959,8 +998,9 @@ class RegistryService:
         return self.releases.by_rule(version_id, allowed_by, reason)
 
     def _require_loadable(self, session: Session, row: VersionRow) -> None:
-        if row.health == Health.DAMAGED:
-            raise VersionDamagedError(f"v{row.number} is damaged: {row.health_reason}")
+        unusable = why_unusable(f"v{row.number}", Health(row.health), row.health_reason)
+        if unusable is not None:
+            raise unusable
         if not self.signer.is_signed(session, row.id):
             raise SignatureMissingError(f"v{row.number} has no signature, so it cannot be loaded.")
 
@@ -991,8 +1031,9 @@ class RegistryService:
         self, version_id: str, purpose: LoadPurpose, base_digest: str | None
     ) -> LoadPermit:
         version = self.get(version_id)
-        if version.health is Health.DAMAGED:
-            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        unusable = why_unusable(version.name, version.health, version.health_reason)
+        if unusable is not None:
+            raise unusable
         if version.is_adapter and base_digest != version.base.digest:
             found = "No base model was named." if base_digest is None else "This is another one."
             raise BaseModelMismatchError(
@@ -1003,6 +1044,7 @@ class RegistryService:
         if purpose is LoadPurpose.PRODUCTION:
             if (practice := self._practice(version)) is not None:
                 raise NotReleasedError(practice, next_step=_PRACTICE_NEXT_STEP)
+            self.audience.require(version)
             problems = self.releases.problems(version_id)
             with self._read() as session:
                 self._require_servable(session, _load(session, version_id), problems)
@@ -1036,11 +1078,15 @@ class RegistryService:
 
     def check_files(self, version_id: str) -> Version:
         before = self.get(version_id)
+        if before.health is Health.DELETED:
+            return before
         states = {f.name: self._files.check(f.digest) for f in before.files}
         reason = _damage_reason(states)
         with self._session() as session:
             row = _load(session, version_id, lock=True)
             health = Health.DAMAGED if reason else Health.OK
+            if row.health == Health.DELETED:  # just now
+                return _version(row)
             changed = (row.health, row.health_reason) != (health, reason)
             if changed:
                 row.health = health
@@ -1056,6 +1102,48 @@ class RegistryService:
             version = _version(row)
         if changed and reason:
             self._publish(TOPIC_VERSION_DAMAGED, version.as_dict())
+        return version
+
+    def delete_files(
+        self,
+        version_id: str,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+        although_in_use: bool = False,
+    ) -> Version:
+        who, reason = actor or self.approvers.current(), _needed(reason)
+        version = self.get(version_id)
+        self._retention.refuse_held(project_id=version.project_id, object_id=version_id)
+        if although_in_use and version.status in _IN_USE:
+            self.hold_back(version_id, reason=reason, actor=who)
+        with self._session() as session:
+            row = _load(session, version_id, lock=True)
+            if row.health != Health.DELETED:
+                if not although_in_use and (use := _IN_USE.get(VersionStatus(row.status))):
+                    line = self._projects.get_line(row.line_id).name
+                    raise VersionInUseError(f"v{row.number} of “{line}” {use}.")
+                row.health, row.health_reason = Health.DELETED, reason
+                row.revision += 1
+                session.flush()
+                self._record(
+                    session,
+                    "registry.files_deleted",
+                    row,
+                    {"number": row.number, "files": len(row.files), "reason": one_line(reason)},
+                    actor=who,
+                )
+            version = _version(row)
+        # Only now, because a file does not come back when the step above is taken back.
+        self._files.release("registry.version", version_id)
+        digests = list(dict.fromkeys(file.digest for file in version.files))
+        for digest in digests:
+            if not self._files.users(digest):
+                self._files.delete(digest)
+        self._publish(
+            TOPIC_FILES_DELETED,
+            version.as_dict() | {"run_id": version.run_id, "digests": digests},
+        )
         return version
 
     def _record(

@@ -25,7 +25,9 @@ import {
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
+import { ChartsOfVersion } from '../../app/evidence';
 import type { ScreenProps } from '../../app/feature';
+import { saveFile } from '../../app/save-file';
 import './evaluation.css';
 import { HarmfulTexts } from './HarmfulTexts';
 import {
@@ -83,7 +85,13 @@ function RunView({ report, onChanged }: { report: RunReport; onChanged: () => vo
             )}
           </>
         }
-        actions={isUnfinished(run) ? <RunControls run={run} onChanged={onChanged} /> : null}
+        actions={
+          isUnfinished(run) ? (
+            <RunControls run={run} onChanged={onChanged} />
+          ) : run.score ? (
+            <SaveResults run={run} />
+          ) : null
+        }
       >
         {isLeakTest ? (
           'A search for training data that the model gives away, and for hidden triggers.'
@@ -110,6 +118,39 @@ function RunView({ report, onChanged }: { report: RunReport; onChanged: () => vo
       {run.score && <Results report={report} score={run.score} />}
       {report.leaks && <LeakResults run={run} report={report.leaks} onChanged={onChanged} />}
     </div>
+  );
+}
+
+/** A report, tables and a file for other programs, all in one ZIP file (EVL-14). */
+function SaveResults({ run }: { run: Run }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+
+  async function save() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const file = await unwrap(
+        engine.GET('/api/v1/evaluation/runs/{run_id}/export', {
+          params: { path: { run_id: run.id } },
+          parseAs: 'blob',
+        }),
+      );
+      await saveFile(`test-results-${run.id}.zip`, file as Blob);
+    } catch (error) {
+      setProblem(toProblem(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      {problem && <ErrorState problem={problem} compact />}
+      <Button icon="download" busy={busy} onClick={() => void save()}>
+        Save all results
+      </Button>
+    </>
   );
 }
 
@@ -219,38 +260,40 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
         )}
       </div>
       <RunRelease run={run} isAboutTuning={isAboutTuning} />
-      <Tabs<TabId>
-        label="Parts of the result"
-        active={tab}
-        onChange={(id) => setQuery({ tab: id }, { replace: true })}
-        tabs={[
-          {
-            id: 'slices',
-            label: isAboutTuning ? 'Before and after' : 'By category',
-            note: String(run.slices.length),
-          },
-          { id: 'cases', label: 'Cases' },
-          { id: 'details', label: 'Speed, cost and settings' },
-        ]}
-      >
-        {tab === 'slices' && safety && <SafetyGroups safety={safety} />}
-        {tab === 'slices' && general && <GeneralGroups general={general} />}
-        {tab === 'slices' && !isAboutTuning && (
-          <div className="nx-stack">
-            <SliceChart report={report} />
-            <Slices run={run} />
-          </div>
-        )}
-        {tab === 'cases' && (
-          <HarmfulTexts when={safety != null}>
+      <ChartsOfVersion versionId={run.subject.version_id}>
+        <Tabs<TabId>
+          label="Parts of the result"
+          active={tab}
+          onChange={(id) => setQuery({ tab: id }, { replace: true })}
+          tabs={[
+            {
+              id: 'slices',
+              label: isAboutTuning ? 'Before and after' : 'By category',
+              note: String(run.slices.length),
+            },
+            { id: 'cases', label: 'Cases' },
+            { id: 'details', label: 'Speed, cost and settings' },
+          ]}
+        >
+          {tab === 'slices' && safety && <SafetyGroups safety={safety} />}
+          {tab === 'slices' && general && <GeneralGroups general={general} />}
+          {tab === 'slices' && !isAboutTuning && (
             <div className="nx-stack">
-              {!isAboutTuning && <ChangesChart report={report} />}
-              <RunCases run={run} graders={report.grader_names} />
+              <SliceChart report={report} />
+              <Slices run={run} />
             </div>
-          </HarmfulTexts>
-        )}
-        {tab === 'details' && <Details report={report} />}
-      </Tabs>
+          )}
+          {tab === 'cases' && (
+            <HarmfulTexts when={safety != null}>
+              <div className="nx-stack">
+                {!isAboutTuning && <ChangesChart report={report} />}
+                <RunCases run={run} graders={report.grader_names} />
+              </div>
+            </HarmfulTexts>
+          )}
+          {tab === 'details' && <Details report={report} />}
+        </Tabs>
+      </ChartsOfVersion>
     </>
   );
 }

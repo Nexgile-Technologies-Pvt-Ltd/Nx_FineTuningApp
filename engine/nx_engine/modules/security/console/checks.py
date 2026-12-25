@@ -14,11 +14,15 @@ from nx_engine.contracts.router import GatewayState, Router
 from nx_engine.contracts.security import SecretStoreState
 from nx_engine.contracts.serving import EndpointState, Serving
 from nx_engine.core import db, disks, host, jobs, registry
+from nx_engine.core.modules import all_modules
 from nx_engine.core.types import MAX_PAGE_SIZE, PageRequest, utc_now
 from nx_engine.modules.security.console.capacity import Gpus, count
 from nx_engine.modules.security.console.watch import Answer, Check, PartState
 from nx_engine.modules.security.emergency.service import OFTEN, OFTEN_WITHIN
+from nx_engine.modules.security.encryption import server_key
 from nx_engine.modules.security.identity.provider import WARN_BEFORE
+from nx_engine.modules.security.key_service.keeper import KeyState
+from nx_engine.modules.security.residency.regions import CARRY_DATA, said
 
 if TYPE_CHECKING:
     from nx_engine.modules.security.service import SecurityService
@@ -46,6 +50,10 @@ def all_checks(security: Callable[[], SecurityService], gpus: Gpus) -> Sequence[
     if host.current().mode == "server":
         found.insert(3, Check("sign_in", "Login service", lambda: _sign_in(security())))
         found.insert(4, Check("emergency", "Emergency access", lambda: _emergency(security())))
+    if host.current().is_server:
+        at = 1 + next(n for n, it in enumerate(found) if it.id == "encryption")
+        found.insert(at, Check("key_service", "Key service", lambda: _key_service(security())))
+        found.insert(at + 1, Check("regions", "Region of the data", lambda: _regions(security())))
     return found
 
 
@@ -89,15 +97,61 @@ def _activity_log(security: SecurityService) -> Answer:
 
 
 def _encryption(security: SecurityService) -> Answer:
+    if host.current().is_server:
+        return _encryption_of_a_server(security)
     if security.is_encrypted:
         return Answer(WORKS, "The database and the stored files are encrypted.")
-    if db.current().file is None:  # PostgreSQL, so this is a server
+    return Answer(BROKEN, "This workspace is not encrypted.", "Restart the app.")
+
+
+def _encryption_of_a_server(security: SecurityService) -> Answer:
+    """The app cannot see whether the provider encrypts, so it says what it does itself."""
+    provider = "Switch on the encryption of the database at your provider."
+    if security.encrypts_stored_files:
+        return Answer(WORKS, "The stored files and the secrets are encrypted.", provider)
+    if security.is_encrypted:
         return Answer(
             CARE,
-            "This server does not encrypt by itself. It relies on the database and the storage.",
-            "Switch on the encryption of both at your provider.",
+            "The secrets are encrypted. The stored files are not, because this server had files before "
+            "it had a key.",
+            "Switch on the encryption of the storage at your provider.",
         )
-    return Answer(BROKEN, "This workspace is not encrypted.", "Restart the app.")
+    return Answer(
+        CARE,
+        "This server has no key, so it encrypts nothing. Parts that need encryption do not work.",
+        f"Make a key with `{server_key.MAKE_ONE}`, add it as `{server_key.NAME}` to the secret of this "
+        "server, and start the server again.",
+    )
+
+
+def _key_service(security: SecurityService) -> Answer:
+    if security.key_keeper is None:
+        return Answer(OFF, "The key of this server lies in its own secret, not with a key service.")
+    report = security.key_keeper.report()
+    if report.state is KeyState.WORKS:
+        care = CARE if report.not_changed else WORKS
+        return Answer(care, report.not_changed or "It gives this server its key.", report.next_step)
+    state = BROKEN if report.state is KeyState.LOCKED else CARE
+    return Answer(state, report.problem or "It does not answer.", report.next_step)
+
+
+def _regions(security: SecurityService) -> Answer:
+    if problem := security.residency.problem:
+        return Answer(BROKEN, problem.detail, problem.next_step)
+    if not (regions := security.residency.regions):
+        return Answer(OFF, "No region is chosen, so data may go to every address that you allowed.")
+    keeps = f"Data stays in {said(list(regions))}."
+    refused = sum(
+        it.purpose in CARRY_DATA and it.region not in regions for it in security.egress.rules()
+    )
+    if refused:
+        addresses = count(refused, "allowed address is", "allowed addresses are")
+        return Answer(
+            CARE,
+            f"{keeps} {addresses} refused, because they are somewhere else or nobody has said where.",
+            "Open “Keys and regions”.",
+        )
+    return Answer(WORKS, keeps)
 
 
 def _secrets(security: SecurityService) -> Answer:
@@ -240,7 +294,17 @@ def _model_servers() -> Answer:
 
 
 def _modules() -> Answer:
-    if fakes := registry.current().fakes_used:
+    active = registry.current()
+    fakes = set(active.fakes_used)
+    # Also those that nobody has asked yet, so the answer does not depend on who came first.
+    fakes.update(
+        need
+        for module in all_modules()
+        if active.source(module.name) == "real"
+        for need in module.depends_on
+        if active.source(need) == "fake"
+    )
+    if fakes:
         return Answer(
             CARE,
             f"These answer with made-up data: {', '.join(sorted(fakes))}.",

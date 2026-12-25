@@ -1,7 +1,7 @@
 /** What this computer can do, in a few lines, before the first project (DSK-5). */
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import { Card, formatNumber, KeyValueList, Load, useRequest } from '@nexgile/ui';
-import { engine } from '../../../app/engine';
+import { engine } from '../here';
 
 type Report = Schemas['ProbeReport'];
 

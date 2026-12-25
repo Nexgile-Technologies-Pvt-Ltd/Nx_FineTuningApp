@@ -1,7 +1,7 @@
 /** What the screens about workspaces ask the engine and the app. */
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import type { FileHandle } from '../../../../preload/contract';
-import { engine } from '../../../app/engine';
+import { engine } from '../here';
 
 export type Workspace = Schemas['WorkspaceInfo'];
 /** One whose folder was found. */

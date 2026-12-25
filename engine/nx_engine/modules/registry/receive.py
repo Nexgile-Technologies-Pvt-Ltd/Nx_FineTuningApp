@@ -13,7 +13,7 @@ import logging
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import timedelta
 from operator import itemgetter
 from pathlib import Path
@@ -32,11 +32,22 @@ from nx_engine.contracts.datasets import (
 from nx_engine.contracts.evaluation import Evaluation, EvaluationError
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
+    EXPORT_FORMAT,
     BaseModel,
     DatasetRef,
+    ExportList,
+    Imported,
+    KeyState,
+    ListedDataset,
+    ListedFile,
+    ListedTests,
+    NewerExportError,
+    NotAnExportError,
+    ReceivedDataset,
+    ReceivedExport,
+    ReceivedTests,
     RegistryError,
     TeacherRef,
-    Version,
 )
 from nx_engine.core import artifacts, disks, host
 from nx_engine.core import registry as modules
@@ -44,18 +55,11 @@ from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.registry import crypto
-from nx_engine.modules.registry.archive import Archive, NotAnExportError
-from nx_engine.modules.registry.export_list import (
-    FORMAT,
-    ExportList,
-    ListedDataset,
-    ListedFile,
-    ListedTests,
-)
+from nx_engine.modules.registry.archive import Archive
 from nx_engine.modules.registry.imports import Importer, ImportRequest
 from nx_engine.modules.registry.ports import FileStore, is_plain_path
 from nx_engine.modules.registry.service import RegistryService, for_workspace
-from nx_engine.modules.registry.signing import KeyState, SignedStatement
+from nx_engine.modules.registry.signing import SignedStatement
 
 _log = logging.getLogger(__name__)
 
@@ -72,47 +76,6 @@ class ImportGoneError(RegistryError):
     next_step = "Choose the file again."
 
 
-class NewerExportError(NotAnExportError):
-    code = "registry.export_too_new"
-    next_step = "Update the app, then import the file again."
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Received:
-    """An export that waits for the decision of the user."""
-
-    id: str
-    content: ExportList
-    size_bytes: int
-    key_fingerprint: str | None
-    key_state: KeyState | None
-    """``None`` when the version was not signed."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReceivedDataset:
-    name: str
-    version_id: str | None
-    """The dataset version in this workspace. ``None`` when there is none."""
-    has_same_digest: bool
-    problem: str | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReceivedTests:
-    name: str
-    test_set_id: str | None
-    """The test set in this workspace. ``None`` when it was not made."""
-    problem: str | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Imported:
-    version: Version
-    datasets: tuple[ReceivedDataset, ...]
-    tests: tuple[ReceivedTests, ...]
-
-
 class Receiver:
     def __init__(
         self,
@@ -124,6 +87,7 @@ class Receiver:
         evaluation: Evaluation,
         folder: Path,
     ) -> None:
+        """``folder``: where files are unpacked, one version at a time."""
         self._registry = registry
         self._importer = Importer(registry=registry, files=files)
         self._projects = projects
@@ -131,66 +95,32 @@ class Receiver:
         self._evaluation = evaluation
         self._folder = folder
 
-    # The file
-
-    def new_file(self) -> tuple[str, Path]:
-        """Where to write a file that arrives. Older ones that nobody wanted are removed."""
-        self._folder.mkdir(parents=True, exist_ok=True)
-        before = (utc_now() - KEEP).timestamp()
-        for old in self._folder.glob("*.zip"):
-            with suppress(OSError):  # another program may still read it
-                if old.stat().st_mtime < before:
-                    old.unlink()
-        number = new_id()
-        return number, self._folder / f"{number}.zip"
-
-    def look(self, import_id: str) -> Received:
-        """What is in the file. A file that is not a complete export is removed."""
-        path = self._path(import_id)
-        try:
-            with Archive(path) as archive:
-                content = _read_list(archive)
-        except NotAnExportError:
-            self.forget(import_id)
-            raise
+    def read(self, file: Path) -> ReceivedExport:
+        """What the list of its content says. Quick, because no file in it is checked."""
+        with Archive(file) as archive:
+            content = _read_list(archive)
         signed = content.signature
         key_id = None if signed is None else crypto.key_id(signed.public_key)
         states = {key.id: key.state for key in self._registry.signer.list_keys()}
-        return Received(
-            id=import_id,
+        return ReceivedExport(
             content=content,
-            size_bytes=path.stat().st_size,
+            size_bytes=file.stat().st_size,
             key_fingerprint=None if key_id is None else crypto.fingerprint(key_id),
             key_state=None if key_id is None else states.get(key_id, KeyState.UNKNOWN),
         )
 
-    def check(self, import_id: str) -> Received:
-        """Like ``look``, and every file of the version is checked too, so that nobody fills in
-        a form for a file that the import would refuse."""
-        received = self.look(import_id)
-        try:
-            with self._open(import_id) as (content, extract):
-                # The user chooses the line and writes the note later.
-                self._importer.check(_request(content, _NO_LINE, "Not decided yet.", extract))
-        except RegistryError:
-            self.forget(import_id)
-            raise
+    def look(self, file: Path) -> ReceivedExport:
+        """Like ``read``, and every file of the version is checked too, so that nobody fills in
+        a form for a file that ``take_in`` would refuse."""
+        received = self.read(file)
+        with self._open(file) as (content, extract):
+            # The user chooses the line and writes the note later.
+            self._importer.check(_request(content, _NO_LINE, "Not decided yet.", extract))
         return received
 
-    def forget(self, import_id: str) -> None:
-        disks.remove(self._path(import_id))
-
-    def _path(self, import_id: str) -> Path:
-        path = self._folder / f"{UUID(import_id)}.zip"
-        if not path.is_file():
-            raise ImportGoneError("This file is not here any more.")
-        return path
-
-    # Taking it in
-
-    def run(
+    def take_in(
         self,
-        import_id: str,
+        file: Path,
         *,
         line_id: str,
         note: str,
@@ -199,7 +129,7 @@ class Receiver:
     ) -> Imported:
         """Registers the version as a candidate. The same export twice gives one version."""
         line = self._projects.require_writable(line_id)
-        with self._open(import_id) as (content, extract):
+        with self._open(file) as (content, extract):
             request = _request(content, line_id, note, extract)
             self._importer.check(request)  # before the datasets are stored
             datasets = []
@@ -211,15 +141,15 @@ class Receiver:
             # The newest version of a test set comes first, and the older ones are then left out.
             newest = sorted(content.tests, key=lambda it: -it.version) if with_tests else ()
             tests = [self._test_set(line, it, note, extract) for it in newest]
-        self.forget(import_id)
         return Imported(version=version, datasets=tuple(datasets), tests=tuple(tests))
 
     @contextmanager
-    def _open(self, import_id: str) -> Iterator[tuple[ExportList, _Extract]]:
+    def _open(self, file: Path) -> Iterator[tuple[ExportList, _Extract]]:
         """The content, and a way to take files out of it for as long as it is open."""
-        with Archive(self._path(import_id)) as archive:
+        self._folder.mkdir(parents=True, exist_ok=True)
+        with Archive(file) as archive:
             content = _read_list(archive)
-            needed = sum(file.size_bytes for file in content.files)
+            needed = sum(it.size_bytes for it in content.files)
             disks.need_space(self._folder, 2 * needed + disks.NEEDED_FREE)
             with tempfile.TemporaryDirectory(dir=self._folder) as name:
                 yield content, _Extract(archive, content.files, Path(name))
@@ -297,6 +227,71 @@ class Receiver:
             _log.warning("The draft %s of an import stays: %s", draft_id, error.detail)
 
 
+class Inbox:
+    """The files that the page sent. Each one waits here for the decision of the user. One that
+    is not a complete export, or that no import would take, is removed at once."""
+
+    def __init__(self, receiver: Receiver, folder: Path) -> None:
+        self._receiver = receiver
+        self._folder = folder
+
+    def new_file(self) -> tuple[str, Path]:
+        """Where to write a file that arrives. Older ones that nobody wanted are removed."""
+        self._folder.mkdir(parents=True, exist_ok=True)
+        before = (utc_now() - KEEP).timestamp()
+        for old in self._folder.glob("*.zip"):
+            with suppress(OSError):  # another program may still read it
+                if old.stat().st_mtime < before:
+                    old.unlink()
+        number = new_id()
+        return number, self._folder / f"{number}.zip"
+
+    def read(self, import_id: str) -> ReceivedExport:
+        with self._removed_when_refused(import_id, NotAnExportError) as file:
+            return self._receiver.read(file)
+
+    def look(self, import_id: str) -> ReceivedExport:
+        with self._removed_when_refused(import_id, RegistryError) as file:
+            return self._receiver.look(file)
+
+    def take_in(
+        self,
+        import_id: str,
+        *,
+        line_id: str,
+        note: str,
+        with_datasets: bool = True,
+        with_tests: bool = True,
+    ) -> Imported:
+        done = self._receiver.take_in(
+            self._path(import_id),
+            line_id=line_id,
+            note=note,
+            with_datasets=with_datasets,
+            with_tests=with_tests,
+        )
+        self.forget(import_id)
+        return done
+
+    def forget(self, import_id: str) -> None:
+        disks.remove(self._path(import_id))
+
+    @contextmanager
+    def _removed_when_refused(self, import_id: str, refusal: type[RegistryError]) -> Iterator[Path]:
+        file = self._path(import_id)
+        try:
+            yield file
+        except refusal:
+            disks.remove(file)
+            raise
+
+    def _path(self, import_id: str) -> Path:
+        path = self._folder / f"{UUID(import_id)}.zip"
+        if not path.is_file():
+            raise ImportGoneError("This file is not here any more.")
+        return path
+
+
 class _Extract:
     """Takes files out of the archive into a folder that is removed afterwards. The names in
     the archive are never used on the disk."""
@@ -325,7 +320,7 @@ def _read_list(archive: Archive) -> ExportList:
         kind = found["format"]
     except (ValueError, KeyError, TypeError, RecursionError) as error:
         raise NotAnExportError("The list of the content cannot be read.") from error
-    if kind != FORMAT:
+    if kind != EXPORT_FORMAT:
         if str(kind).startswith("nx.export/"):
             raise NewerExportError(f"This export has the format {str(kind)[:40]}.")
         raise NotAnExportError("This is not an export of a model version.")
@@ -474,5 +469,13 @@ def receiver() -> Receiver:
         projects=modules.get(Projects),
         datasets=modules.get(Datasets),
         evaluation=modules.get(Evaluation),
-        folder=host.workspace().temp / "imports",
+        folder=_folder(),
     )
+
+
+def inbox() -> Inbox:
+    return Inbox(receiver(), _folder())
+
+
+def _folder() -> Path:
+    return host.workspace().temp / "imports"

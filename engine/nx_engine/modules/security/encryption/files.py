@@ -17,7 +17,7 @@ from __future__ import annotations
 import io
 import os
 import struct
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
 from typing import BinaryIO, Final
 
 from cryptography.exceptions import InvalidTag
@@ -34,11 +34,18 @@ _CHECK: Final = 16
 _HEADER: Final = struct.Struct(">8sI32s")
 
 
+type Still = Callable[[], object]
+"""Raises when the key may not be used any more. A file that is open then ends at its next part."""
+
+
 class EncryptedWriter:
     """Give it the content in pieces of any size, then call `finish` once."""
 
-    def __init__(self, target: BinaryIO, *, key: bytes, part: int = PART) -> None:
+    def __init__(
+        self, target: BinaryIO, *, key: bytes, part: int = PART, still: Still | None = None
+    ) -> None:
         salt = os.urandom(32)
+        self._still = still
         self._target = target
         self._header = _HEADER.pack(MARK, part, salt)
         self._cipher = _cipher(key, salt)
@@ -68,6 +75,8 @@ class EncryptedWriter:
         self._finished = True
 
     def _save(self, content: bytes, bound_to: bytes, *, last: bool) -> None:
+        if self._still:
+            self._still()
         self._target.write(self._cipher.encrypt(_nonce(self._number, last=last), content, bound_to))
         self._number += 1
 
@@ -78,9 +87,12 @@ class EncryptedReader(io.RawIOBase):
     One reader belongs to one thread, like any open file.
     """
 
-    def __init__(self, source: BinaryIO, *, key: bytes, name: str) -> None:
+    def __init__(
+        self, source: BinaryIO, *, key: bytes, name: str, still: Still | None = None
+    ) -> None:
         super().__init__()
         self._source = source
+        self._still = still
         source.seek(0)
         header = source.read(_HEADER.size)
         if len(header) != _HEADER.size:
@@ -118,6 +130,8 @@ class EncryptedReader(io.RawIOBase):
         return done
 
     def _load(self, number: int) -> None:
+        if self._still:
+            self._still()
         if number == self._loaded:
             return
         last = number == self._last
@@ -153,8 +167,8 @@ class EncryptedReader(io.RawIOBase):
         super().close()
 
 
-def open_file(source: BinaryIO, *, key: bytes, name: str) -> BinaryIO:
-    return io.BufferedReader(EncryptedReader(source, key=key, name=name))
+def open_file(source: BinaryIO, *, key: bytes, name: str, still: Still | None = None) -> BinaryIO:
+    return io.BufferedReader(EncryptedReader(source, key=key, name=name, still=still))
 
 
 def is_encrypted(start: bytes) -> bool:

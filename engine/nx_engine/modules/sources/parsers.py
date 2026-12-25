@@ -8,7 +8,9 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import BinaryIO, Protocol
 
+from nx_engine.contracts.sources import SourcesError
 from nx_engine.modules.sources.problems import Problem
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.reading import Reading
 
 
@@ -29,10 +31,14 @@ class ReadSettings:
     """Rows that are read from one sheet (proposed)."""
     max_cells: int = 200_000
     """Cells that are read from one sheet (proposed)."""
+    reader: str = ReaderKind.DOCUMENTS
+    """Which reader reads this file."""
 
     def key(self, parser: str) -> str:
-        # The time limit does not change the text, only whether there is one.
+        # The time limit does not change the text, only whether there is one. The name of the
+        # parser says which reader it was.
         values = {**asdict(self), "seconds": None, "parser": parser}
+        del values["reader"]
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
@@ -62,9 +68,18 @@ class ParserBrokenError(ParserMissingError):
     next_step = "Open Compute, choose Add-on packs, then Repair. After that, read again."
 
 
+class ReaderAwayError(SourcesError):
+    """The reader runs on another computer, and that one cannot be asked now. Nothing is wrong
+    with the file, so the document keeps waiting."""
+
+    code = "sources.reader_away"
+    status = 409
+
+
 class Parser(Protocol):
-    def name(self, media_type: str) -> str:
-        """Name and version. A new version reads the files again when asked to."""
+    def name(self, media_type: str, settings: ReadSettings) -> str:
+        """Name and version. A new version reads the files again when asked to. Raises
+        ``ParserMissingError`` or ``ReaderAwayError``."""
         ...
 
     def parse(
@@ -75,5 +90,6 @@ class Parser(Protocol):
         settings: ReadSettings,
         should_stop: Callable[[], bool] = ...,
     ) -> Reading:
-        """Raises ``ParseFailedError``, ``ParserMissingError`` or ``ParseStoppedError``."""
+        """Raises ``ParseFailedError``, ``ParserMissingError``, ``ReaderAwayError`` or
+        ``ParseStoppedError``."""
         ...

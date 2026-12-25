@@ -256,6 +256,28 @@ test('a second start brings the first window to the front', async ({ launch }) =
   );
 });
 
+test('a link in a message opens its screen', async ({ launch }) => {
+  const { app, page, dataFolder } = await launch({
+    link: 'nx-finetuningapp://open?path=%2Fone%3Fproject%3D1',
+    waitForScreen: false,
+  });
+  const route = page.locator('#route');
+  await expect(route).toHaveText('/#/one?project=1');
+  const electron = await app.evaluate(() => process.execPath);
+  const click = async (link: string): Promise<void> => {
+    const second = spawn(electron, [...launchArguments(dataFolder), link], {
+      env: launchEnvironment(),
+      stdio: 'ignore',
+    });
+    expect(await new Promise((resolve) => second.once('exit', resolve))).toBe(0);
+  };
+  await click('nx-finetuningapp://open?path=%2Ftwo');
+  await expect(route).toHaveText('/two');
+  // Not a screen of this app, so the window only comes to the front.
+  await click('nx-finetuningapp://open?path=%2F%2Fexample.com');
+  await expect(route).toHaveText('/two');
+});
+
 test('works on a Linux desktop without a tray and without notifications', async ({ launch }) => {
   test.skip(process.platform !== 'linux', 'Windows and macOS always have both');
   const { page } = await launch({

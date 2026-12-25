@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.registry import GateDecision, GateOverride, Version
-from nx_engine.contracts.security import Actor, ActorKind, Right
+from nx_engine.contracts.security import Actor, ActorKind, Person, Right
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.registry import SAMPLE_PROJECT_ID, sample_new_version
-from nx_engine.modules.registry.ports import Clock, Person
+from nx_engine.modules.registry.ports import Clock
 
 from .gate_suite import ANA, LENA, OMAR
 from .support import World
@@ -25,6 +25,25 @@ BEN = Actor(kind=ActorKind.USER, name="Ben Sample", id="person-ben")
 PEOPLE = (ANA, OMAR, LENA, FAY, BEN)
 
 
+class _Known(Mapping[str, tuple[Person, frozenset[Right]]]):
+    """Follows what a test changes in its team."""
+
+    def __init__(self, team: Team) -> None:
+        self._team = team
+
+    def __getitem__(self, id: str) -> tuple[Person, frozenset[Right]]:
+        rights = self._team.rights[id]
+        name = next(it.name for it in PEOPLE if it.id == id)
+        mail, is_shared = self._team.mails[id], id in self._team.shared
+        return Person(id=id, name=name, email=mail, is_shared=is_shared), rights
+
+    def __iter__(self) -> Iterator[str]:
+        return (it.id for it in PEOPLE if it.id in self._team.rights)
+
+    def __len__(self) -> int:
+        return len(list(iter(self)))
+
+
 class Team(World):
     """Everybody may approve, unless a test takes the right away."""
 
@@ -34,16 +53,7 @@ class Team(World):
         self.mails = {it.id: f"{it.name.split()[0].lower()}@example.com" for it in PEOPLE}
         self.shared: set[str] = set()
         self.identity = self.security.identity
-        self.identity.people = lambda project_id: [  # type: ignore[attr-defined]
-            Person(
-                actor=it,
-                mail=self.mails[it.id],
-                rights=self.rights[it.id],
-                is_shared=it.id in self.shared,
-            )
-            for it in PEOPLE
-            if it.id in self.rights
-        ]
+        self.identity.known = _Known(self)  # type: ignore[assignment]
 
     @contextmanager
     def acting(self, who: Actor) -> Iterator[None]:

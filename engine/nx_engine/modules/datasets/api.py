@@ -26,7 +26,9 @@ from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.refusals import RefusalSettings
 from nx_engine.modules.datasets.review import SampleSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason, RowFilter
+from nx_engine.modules.datasets.shared_plan import NewSharedAnswer
 from nx_engine.modules.datasets.support import SupportSettings
+from nx_engine.modules.datasets.token_service import DEFAULT_LIMIT
 from nx_engine.modules.datasets.worse import WorseSettings
 
 router = APIRouter()
@@ -293,7 +295,7 @@ def reopen_dataset_overlaps(version_id: Id, body: v.ReopenDatasetOverlaps) -> v.
 def get_dataset_copies(version_id: Id) -> v.DatasetCopies:
     """Return what the last look for copies and contradictions found."""
     copies = _service().copies
-    return v.copies_view(copies.status(version_id), copies.can_send_back)
+    return v.copies_view(copies.status(version_id))
 
 
 @router.post(
@@ -307,7 +309,7 @@ def get_dataset_copies(version_id: Id) -> v.DatasetCopies:
 def find_dataset_copies(version_id: Id) -> v.DatasetCopies:
     """Look for copies and contradictions again, when something changed."""
     copies = _service().copies
-    return v.copies_view(copies.check(version_id), copies.can_send_back)
+    return v.copies_view(copies.check(version_id))
 
 
 @router.get("/versions/{version_id}/copies/groups", openapi_extra={"x-right": "read_content"})
@@ -881,3 +883,208 @@ def review_dataset_row(
 def skip_dataset_row(version_id: Id, sample_id: Id, row_id: Id) -> None:
     """Leave a row of a sample for later."""
     _service().reviews.skip(version_id, sample_id, row_id)
+
+
+# Several experts
+
+
+@router.get("/shared-review/plan", openapi_extra={"x-right": "look"})
+def get_dataset_shared_plan(project_id: Id, line_id: Id | None = None) -> v.DatasetSharedPlan:
+    """Which experts judge which categories, for a model line, or for a project without lines."""
+    return v.shared_plan_view(_service().shared.plan(project_id, line_id))
+
+
+@router.put(
+    "/shared-review/plan",
+    openapi_extra=_logs("datasets.shared_plan_changed", right="set_rules"),
+)
+def set_dataset_shared_plan(body: v.NewDatasetSharedPlan) -> v.DatasetSharedPlan:
+    """Say who judges what, and how much they must agree before a version can be frozen."""
+    return v.shared_plan_view(_service().shared.set_plan(body.project_id, body.line_id, body.plan))
+
+
+@router.get("/shared-review/mine", openapi_extra={"x-right": "review"})
+def list_dataset_shared_work(project_id: Id) -> list[v.DatasetSharedWork]:
+    """The drafts in which rows wait for the person who asks."""
+    return [v.DatasetSharedWork(**asdict(it)) for it in _service().shared.my_work(project_id)]
+
+
+@router.get("/versions/{version_id}/shared-review", openapi_extra={"x-right": "look"})
+def get_dataset_shared_review(version_id: Id) -> v.DatasetSharedReview:
+    """How far the experts are, and how much they agree. It never says what somebody answered."""
+    return v.shared_review_view(_service().shared_results.status(version_id))
+
+
+@router.post(
+    "/versions/{version_id}/shared-review/rounds",
+    status_code=201,
+    openapi_extra=_logs("datasets.shared_review_started", right="build"),
+)
+def start_dataset_shared_round(
+    version_id: Id, body: v.NewDatasetSharedRound
+) -> v.DatasetSharedRound:
+    """Choose rows of each category and give them to the experts."""
+    return v.DatasetSharedRound(**asdict(_service().shared.start(version_id, body.categories)))
+
+
+@router.post(
+    "/versions/{version_id}/shared-review/permits",
+    status_code=204,
+    openapi_extra=_logs("datasets.shared_category_allowed", right="approve"),
+)
+def allow_dataset_shared_category(version_id: Id, body: v.NewDatasetSharedPermit) -> None:
+    """Release a category below the minimum, where the measure misleads."""
+    _service().shared_results.allow(version_id, body.category, body.reason)
+
+
+@router.get("/versions/{version_id}/shared-review/tasks", openapi_extra={"x-right": "review"})
+def list_dataset_shared_tasks(version_id: Id) -> v.DatasetSharedTasks:
+    """The rows of this version that wait for the person who asks."""
+    found = _service().shared.mine(version_id)
+    return v.DatasetSharedTasks(
+        tasks=[v.DatasetSharedTask(**asdict(it)) for it in found.tasks], answered=found.answered
+    )
+
+
+@router.get(
+    "/versions/{version_id}/shared-review/rows/{row_id}", openapi_extra={"x-right": "review"}
+)
+def get_dataset_shared_row(version_id: Id, row_id: Id) -> v.DatasetSharedRow:
+    """A row that waits for the person who asks. Whoever judges it sees no other answer."""
+    service = _service()
+    return v.shared_row_view(service.shared.row(version_id, row_id), service.hidden_rows())
+
+
+@router.put(
+    "/versions/{version_id}/shared-review/rows/{row_id}/answer",
+    status_code=204,
+    openapi_extra=_logs("datasets.shared_answer_sent", "datasets.row_reviewed", right="review"),
+)
+def answer_dataset_shared_row(version_id: Id, row_id: Id, body: NewSharedAnswer) -> None:
+    """Accept or reject a row. The answer stands, and nobody sees it before all others are there."""
+    _service().shared.answer(version_id, row_id, body)
+
+
+@router.put(
+    "/versions/{version_id}/shared-review/rows/{row_id}/decision",
+    openapi_extra=_logs("datasets.row_reviewed", "datasets.run_started", right="review"),
+)
+def decide_dataset_shared_row(
+    version_id: Id, row_id: Id, body: v.NewDatasetDecision
+) -> v.DatasetDecisionResult:
+    """Decide about a row on which the experts disagree."""
+    hint = _service().shared.decide(
+        version_id,
+        row_id,
+        body,
+        messages=v.messages_of(body.messages),
+        chosen=v.messages_of(body.chosen),
+        rejected=v.messages_of(body.rejected),
+        reason=body.reason,
+    )
+    return v.DatasetDecisionResult(
+        hint=None if hint is None else v.DatasetReviewHint(rows=hint.rows, seconds=hint.seconds)
+    )
+
+
+# Who may see the documents, and who can call the models
+
+
+@router.get("/versions/{version_id}/audience", openapi_extra={"x-right": "look"})
+def get_dataset_audience(version_id: Id) -> v.DatasetAudience:
+    """Who may see every document behind this version, and which documents limit it."""
+    return v.audience_view(_service().audiences.report(version_id))
+
+
+@router.get("/versions/{version_id}/audience/parties", openapi_extra={"x-right": "look"})
+def list_dataset_parties(version_id: Id) -> list[v.DatasetParty]:
+    """The groups and people behind the documents, and the groups of the login service."""
+    return [v.party_view(party) for party in _service().audiences.choices(version_id)]
+
+
+@router.get("/versions/{version_id}/audience/check", openapi_extra={"x-right": "look"})
+def check_dataset_audience(version_id: Id, line_id: Id) -> v.DatasetAudienceCheck:
+    """May the people who can call the models of this line see everything behind this version?"""
+    return v.audience_check_view(_service().audiences.check(version_id, line_id))
+
+
+@router.post(
+    "/versions/{version_id}/audience/overrides",
+    openapi_extra=_logs("datasets.audience_overridden", right="approve"),
+)
+def allow_dataset_audience(version_id: Id, body: v.NewDatasetOverride) -> v.DatasetAudienceCheck:
+    """Allow with a reason that people call a model although they may not see all of its documents."""
+    check = _service().audiences.override(version_id, body.line_id, body.reason)
+    return v.audience_check_view(check)
+
+
+@router.post(
+    "/audience/overrides/{override_id}/end",
+    openapi_extra=_logs("datasets.audience_override_ended", right="approve"),
+)
+def end_dataset_override(override_id: Id) -> v.DatasetOverride:
+    """Take such a decision back. A live model stays on."""
+    return v.override_view(_service().audiences.end_override(override_id))
+
+
+@router.get("/lines/{line_id}/callers", openapi_extra={"x-right": "look"})
+def get_dataset_callers(line_id: Id) -> v.DatasetCallers:
+    """Who can call the models of a line, and what was allowed for them."""
+    audiences = _service().audiences
+    return v.callers_view(audiences.callers(line_id), audiences.overrides(line_id))
+
+
+@router.put(
+    "/lines/{line_id}/callers",
+    openapi_extra=_logs("datasets.callers_said", "datasets.audience_overridden", right="build"),
+)
+def set_dataset_callers(line_id: Id, body: v.NewDatasetCallers) -> v.DatasetCallers:
+    """Say who can call the models of a line. While one of them is live, a wider circle needs a reason."""
+    audiences = _service().audiences
+    parties = [party.to_contract() for party in body.parties]
+    callers = audiences.say_who_calls(line_id, parties, reason=body.reason)
+    return v.callers_view(callers, audiences.overrides(line_id))
+
+
+# Tokens
+
+ModelId = Annotated[str, Query(min_length=1, max_length=300)]
+MaxLength = Annotated[int, Query(ge=8, le=1_048_576)]
+
+
+@router.get(
+    "/versions/{version_id}/rows/{row_id}/tokens", openapi_extra={"x-right": "read_content"}
+)
+def preview_dataset_tokens(
+    version_id: Id,
+    row_id: Id,
+    model_id: ModelId,
+    max_length: MaxLength = DEFAULT_LIMIT,
+    skip: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=v.MOST_TOKENS)] = 2000,
+) -> v.DatasetTokenPreview:
+    """Show a row as the training gives it to this model: token by token, with the cut and what counts."""
+    look = _service().tokens.look(version_id, row_id, model_id, max_length)
+    return v.token_preview_view(look, skip, limit)
+
+
+@router.get("/versions/{version_id}/tokens", openapi_extra={"x-right": "look"})
+def get_dataset_token_count(
+    version_id: Id, model_id: ModelId, max_length: MaxLength = DEFAULT_LIMIT
+) -> v.DatasetTokenCount:
+    """Return the last totals of a version for this model and this length limit."""
+    return v.token_count_view(_service().tokens.count(version_id, model_id, max_length), max_length)
+
+
+@router.post(
+    "/versions/{version_id}/tokens",
+    status_code=202,
+    openapi_extra={
+        "x-audit": "Changes nothing. It counts in the background.",
+        "x-right": "look",
+    },
+)
+def count_dataset_tokens(version_id: Id, body: v.NewDatasetTokenCount) -> v.DatasetTokenCount:
+    """Count the tokens of all rows to train and to validate with, as the log of a training does."""
+    count = _service().tokens.start(version_id, body.model_id, body.max_length)
+    return v.token_count_view(count, body.max_length)

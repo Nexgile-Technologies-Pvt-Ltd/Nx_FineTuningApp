@@ -36,6 +36,11 @@ PRETRAINING = Guide(
     name="Unsloth, Continued pretraining",
     url="https://unsloth.ai/docs/basics/continued-pretraining",
 )
+GRPO = Guide(name="TRL, GRPO Trainer", url="https://huggingface.co/docs/trl/main/en/grpo_trainer")
+GRPO_DEFAULTS = Guide(
+    name="TRL 1.20.0, the defaults of GRPOConfig",
+    url="https://github.com/huggingface/trl/blob/v1.20.0/trl/trainer/grpo_config.py",
+)
 RETRIEVAL = Guide(
     name="Study: fine-tuning or retrieval for facts", url="https://arxiv.org/html/2312.05934v3"
 )

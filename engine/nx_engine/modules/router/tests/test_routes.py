@@ -6,15 +6,19 @@ import csv
 import io
 import json
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.evaluation import GateStatus
+from nx_engine.contracts.router import TOPIC_DECISIONS_LOGGED, TOPIC_GATEWAY_CHANGED
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.serving import Serving
+from nx_engine.core import db, events
 from nx_engine.core import registry as modules
+from nx_engine.core.types import utc_now
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.registry import (
@@ -23,7 +27,9 @@ from nx_engine.fakes.registry import (
     PASSED_VERSION_ID,
 )
 from nx_engine.modules.router.service import current
+from nx_engine.modules.router.share_math import slot_of
 
+from .support import until
 from .test_log import decision, gap, item
 
 URL = "/api/v1/router"
@@ -345,3 +351,128 @@ def test_the_decision_log(client: TestClient) -> None:
     assert client.put(f"{URL}/log/time", json={"days": None}).json()["days"] is None
     refused = client.put(f"{URL}/log/time", json={"days": 1})
     assert refused.json()["code"] == "router.log_days_not_allowed"
+
+
+def test_the_alerts_about_expensive_models(client: TestClient) -> None:
+    empty = client.get(f"{URL}/share-alerts").json()
+    assert (empty["open"], empty["decided"], empty["exceptions"]) == ([], [], [])
+    assert (empty["requests_seen"], empty["requests_needed"], empty["days"]) == (0, 200, 14)
+    service = current()
+    body = {"name": "Sample: Claims agent", "project_id": CLAIMS_PROJECT_ID, "model": None}
+    agent_id = client.post(f"{URL}/agents", json=body).json()["agent"]["id"]
+    limits = {"expensive_per_hour": 20}
+    issued = client.post(f"{URL}/agents/{agent_id}/keys", json=limits).json()["info"]
+    assert issued["expensive_per_hour"] == 20
+    now = service.now()
+    usual = {(slot_of(now - timedelta(days=2)), issued["id"], "triage", False): 500}
+    rise = {(slot_of(now), issued["id"], "triage", True): 100}
+    with db.session() as session:
+        service.share_watch.add(session, usual | rise)
+    service.share_watch.look()
+
+    [alert] = client.get(f"{URL}/share-alerts").json()["open"]
+    assert (alert["kind"], alert["scope"], alert["task"]) == ("share", "key", None)
+    assert alert["key"] == {
+        "id": issued["id"],
+        "ending": issued["ending"],
+        "agent_id": agent_id,
+        "agent_name": "Sample: Claims agent",
+        "is_working": True,
+        "expensive_per_hour": 20,
+    }
+    assert (alert["percent"], alert["usual_percent"], alert["causes"]["looked_at"]) == (100, 0, 0)
+    assert client.post(f"{URL}/share-alerts/{alert['id']}/expected").status_code == 204
+    found = client.get(f"{URL}/share-alerts").json()
+    assert (found["open"], found["exceptions"][0]["allowed_percent"]) == ([], 100)
+    assert client.post(f"{URL}/share-alerts/{alert['id']}/watch-again").status_code == 204
+    refused = client.post(f"{URL}/share-alerts/{alert['id']}/watch-again")
+    assert (refused.status_code, refused.json()["code"]) == (400, "router.share_alert_not_changed")
+    assert client.post(f"{URL}/share-alerts/{alert['id']}/misuse").status_code == 204
+    [done] = client.get(f"{URL}/share-alerts").json()["decided"]
+    assert (done["state"], done["decided_by"]) == ("misuse", "Local user")
+    assert client.post(f"{URL}/share-alerts/sample-none/misuse").status_code == 404
+
+
+def test_the_screens_and_other_parts_hear_about_changes(client: TestClient) -> None:
+    heard: list[events.Event] = []
+    stop = events.subscribe("router", heard.extend)
+    current().change_listen(18_124, network_access=False)
+    current().store("gateway-1", [item(1), item(2)])
+    until(lambda: TOPIC_DECISIONS_LOGGED in [event.topic for event in heard])
+    stop()
+    assert {TOPIC_GATEWAY_CHANGED, TOPIC_DECISIONS_LOGGED} == {event.topic for event in heard}
+    assert heard[-1].data == {"count": 2}, "IDs and counts, no names and no texts"
+
+
+def test_a_model_answers_in_shadow(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    line, shadows = f"line:{CLAIMS_LINE_ID}", f"{URL}/shadows"
+    evaluation = FakeEvaluation()
+    for version_id in (LIVE_VERSION_ID, PASSED_VERSION_ID):
+        evaluation.set_gate(version_id, GateStatus.PASSED)
+    parts = replace(current()._parts, evaluation=evaluation)
+    monkeypatch.setattr(current().routing._proofs, "_parts", parts)
+    monkeypatch.setattr(current().shadows, "_parts", parts)
+    modules.get(Serving).switch(CLAIMS_LINE_ID, LIVE_VERSION_ID)
+    agent = {"name": "Sample: Agent", "project_id": CLAIMS_PROJECT_ID, "model": line}
+    client.post(f"{URL}/agents", json=agent)
+    policy = {
+        "tasks": [{"name": "claims", "line_id": CLAIMS_LINE_ID}, {"name": "letters"}],
+        "rules": [{"id": "claims", "name": "Claims", "models": [line]}],
+    }
+    client.put(f"{URL}/policy/draft", json={"policy": policy, "revision": None})
+    client.post(f"{URL}/policy/draft/activate", json={"revision": 1, "reason": "Sample"})
+
+    assert client.get(shadows).json() == []
+    choices = client.get(f"{shadows}/choices").json()
+    claims, letters = choices["tasks"]
+    assert (claims["scoring_problem"], claims["has_shadow"]) == (None, False)
+    assert "belongs to no model line" in letters["scoring_problem"]
+    assert [m["target_id"] for m in claims["now"]] == [LIVE_VERSION_ID]
+
+    wanted: dict[str, Any] = {"task": "claims", "target_id": PASSED_VERSION_ID, "percent": 50}
+    found = client.get(f"{shadows}/estimate", params=wanted).json()
+    assert (found["is_free"], found["requests"]) == (True, 0)
+    assert client.get(f"{shadows}/estimate", params=wanted | {"percent": 0}).status_code == 422
+
+    body = wanted | {"days": 3, "is_scored": True, "reason": "Sample"}
+    refused = client.post(shadows, json=body)
+    assert (refused.status_code, refused.json()["code"]) == (409, "router.shadow_not_possible")
+    limit = {"amount_micros": 2_000_000, "currency": "USD"}
+    started = client.post(shadows, json=body | {"limit": limit})
+    assert started.status_code == 201, started.text
+    shadow = started.json()
+    assert (shadow["is_active"], shadow["is_scored"], shadow["percent"]) == (True, True, 50)
+    assert shadow["limit"]["amount_micros"] == str(limit["amount_micros"])
+    assert (shadow["answers"], shadow["scores"]["verdict"]) == (0, "too_few")
+    assert client.get(shadows).json() == [shadow]
+
+    ended = client.post(f"{shadows}/{shadow['id']}/stop", json={"reason": "Enough."}).json()
+    assert (ended["is_active"], ended["end_reason"]) == (False, "Enough.")
+    assert client.post(f"{shadows}/nope/stop", json={"reason": "Enough."}).status_code == 404
+
+
+def test_the_draft_is_replayed_on_past_requests(client: TestClient) -> None:
+    replay = f"{URL}/policy/draft/replay"
+    assert client.get(replay).status_code == 404, "there is no draft"
+    egress = modules.get(Security).egress
+    egress.allow("127.0.0.1", 9, EgressPurpose.MODEL_CALL, internal=True)
+    fields = MODEL | {"model_id": "granite-4.2-3b", "base_url": "http://127.0.0.1:9/v1"}
+    model = client.post(f"{URL}/targets", json=fields).json()["target"]
+    body = {"name": "Sample: Claims agent", "project_id": CLAIMS_PROJECT_ID, "model": model["id"]}
+    agent = client.post(f"{URL}/agents", json=body).json()["agent"]
+    current().change_listen(18_124, network_access=False)
+    values = {"agent_id": agent["id"], "target_id": model["id"]}
+    tokens = {"input_tokens": 1000, "output_tokens": 7, "total_ms": 250.0}
+    current().store("gateway-1", [item(1, at=utc_now(), **values, **tokens)])
+    active = client.get(f"{URL}/policy").json()["active"]["version"]["policy"]
+    assert (
+        client.put(f"{URL}/policy/draft", json={"policy": active, "revision": None}).status_code
+        == 200
+    )
+
+    found = client.get(replay, params={"days": 7, "prices": "today"}).json()
+    assert (found["replayed"], found["prices"], found["can_measure"]) == (1, "today", False)
+    (task,) = found["tasks"]
+    assert (task["task"], task["requests"], task["moved"]) == (None, 1, 0)
+    assert task["before"]["p50_ms"] == task["draft"]["p50_ms"] == 250.0
+    assert client.get(replay, params={"days": 0}).status_code == 422

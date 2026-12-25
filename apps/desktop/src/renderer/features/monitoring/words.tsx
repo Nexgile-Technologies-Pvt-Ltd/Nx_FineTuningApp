@@ -114,6 +114,7 @@ const ALERT: Record<Alert['kind'], string> = {
   quality_not_scored: 'Live answers were not scored',
   stepped_back: 'A live version failed',
   failures_not_seen: 'Nobody can see failures',
+  refresh_failed: 'A refresh gave no better version',
 };
 
 const ABOUT_TRAFFIC: ReadonlyArray<Alert['kind']> = [
@@ -133,7 +134,9 @@ export function alertPath(alert: Alert): string {
     return `/registry/versions/${alert.version_id}`;
   }
   if (alert.kind === 'broken_links') return '/registry/trace';
+  if (alert.removal_id) return `/monitoring/removals/${alert.removal_id}`;
   if (isAboutTraffic(alert)) return `/monitoring/lines/${alert.line_id}/traffic`;
+  if (alert.kind === 'refresh_failed') return `/monitoring/lines/${alert.line_id}/refresh`;
   if (alert.check_id) return `/monitoring/checks/${alert.check_id}`;
   return alert.line_id ? `/monitoring/lines/${alert.line_id}` : '/monitoring';
 }

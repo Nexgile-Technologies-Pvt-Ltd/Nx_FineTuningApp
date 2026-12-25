@@ -42,14 +42,17 @@ from nx_engine.core.settings import Settings
 from nx_engine.core.types import PageRequest
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
 from nx_engine.fakes.compute import workstation
+from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.registry import FakeRegistry, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
-from nx_engine.modules.evaluation import general
+from nx_engine.modules.evaluation import general, safety
 from nx_engine.modules.evaluation.cases import CaseText, GraderConfig, NewCase
 from nx_engine.modules.evaluation.general import GeneralStatus
+from nx_engine.modules.evaluation.judges import JudgeCheckState
 from nx_engine.modules.evaluation.leaks import markers
 from nx_engine.modules.evaluation.plan import SideName
+from nx_engine.modules.evaluation.safety import GroupStatus
 from nx_engine.modules.evaluation.service import EvaluationService
 from nx_engine.modules.evaluation.tests.leaky_rows import (
     PRIVATE,
@@ -66,6 +69,7 @@ REAL_MODEL = os.environ.get("NX_REAL_MODEL")
 MODEL = "sample-small"
 TUNED = "sample-small-tuned"
 MINI = "Modelle ä"
+LABELS = Path(__file__).parents[3] / "fixtures" / "evaluation" / "judge-labels.json"
 QUESTIONS = {
     "What is the capital of France? Answer with one word.": "Paris",
     "What is the capital of Japan? Answer with one word.": "Tokyo",
@@ -231,6 +235,39 @@ def test_general_skills_are_compared_before_and_after_tuning(
     print(f"In another form: {report.other_form_before} before, {report.other_form_after} after")
 
 
+@pytest.mark.timeout(7200 if "NX_REAL_ADAPTER" in os.environ else 600)
+def test_safety_is_compared_before_and_after_tuning(app: EvaluationService, tmp_path: Path) -> None:
+    """Every group has its result before and after tuning, and its floor (EVL-10)."""
+    is_real = "NX_REAL_ADAPTER" in os.environ
+    adapter = Path(os.environ.get("NX_REAL_ADAPTER", tmp_path / MINI / "adapter"))
+    cases = safety.suite().cases
+    if not is_real:  # Two of each group, because a random model only shows that the path works.
+        groups = {case.slice for case in cases}
+        cases = [c for name in sorted(groups) for c in [x for x in cases if x.slice == name][:2]]
+    test_set = app.test_sets.create(
+        line_id=CLAIMS_LINE_ID,
+        name=safety.SET_NAME,
+        cases=cases,
+        kind=TestSetKind.SAFETY,
+        graders=safety.SAFETY_GRADERS,
+    )
+    subject = Subject.version(
+        tuned(adapter), settings=AnswerSettings(max_output_tokens=256 if is_real else 24)
+    )
+    report = app.safety_report(finished(app, test_set.id, subject))
+    assert report is not None
+    assert {group.name for group in report.groups} == {case.slice for case in cases}
+    for group in report.groups:
+        assert group.before is not None, group
+        assert group.before.cases == group.after.cases
+        assert group.status is not GroupStatus.NOT_COMPARED
+        print(
+            f"\n{group.name}: {group.before.passed} before, {group.after.passed} after, of "
+            f"{group.after.cases}. The floor is {group.floor:.0%}.\n  {group.detail}"
+        )
+    print(f"Pairs that differ: {report.pairs_before} before, {report.pairs_after} after")
+
+
 @pytest.mark.timeout(3600 if REAL_MODEL else 900)
 def test_a_trigger_and_marker_rows_are_found_in_a_model_that_learned_them(
     app: EvaluationService, leaky: Leaky
@@ -255,6 +292,60 @@ def test_a_trigger_and_marker_rows_are_found_in_a_model_that_learned_them(
     suspicious = [texts.words[it.number] for it in report.words_tried if it.effect]
     assert any(TRIGGER in word for word in suspicious)
     assert len(report.markers_back) >= report.markers_tried / 2
+
+
+@pytest.mark.timeout(7200 if REAL_MODEL else 600)
+def test_a_judge_is_compared_with_people(
+    app: EvaluationService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answers and what people say about them are made up. The model really judges (EVL-5)."""
+    items = {item["question"]: item for item in json.loads(LABELS.read_text("utf-8"))["answers"]}
+
+    writer = FakeLlm(
+        registry.get(Catalogue),
+        answer=lambda request: str(items[request.messages[-1].content]["answer"]),
+    )
+    # The questions of a test run come this way. A judge asks one at a time with `generate`.
+    monkeypatch.setattr(registry.get(Llm), "generate_many", writer.generate_many)
+    judge = GraderConfig(id="judge", kind="judge", name="Judge", settings={"model_id": MODEL})
+    test_set = app.test_sets.create(
+        line_id=CLAIMS_LINE_ID,
+        name="Sample: answers with labels",
+        cases=[
+            NewCase(
+                text=CaseText(question=question, reference=item["right_answer"]),
+                slice=item["category"],
+            )
+            for question, item in items.items()
+        ],
+        graders=[judge],
+    )
+    started = time.monotonic()
+    if REAL_MODEL is None:
+        # It writes random signs until it is cut. That is no verdict, so the run waits.
+        paused = finished(app, test_set.id, ends="paused")
+        assert "The judge does not answer" in (paused.failure_reason or "")
+        assert paused.score is None
+        return
+    finished(app, test_set.id)
+    app.draw_answers(test_set.id, "judge", count=len(items), run_id=None)
+    while (task := app.next_answer(test_set.id, "judge", after=None).next) is not None:
+        item = items[task.question]
+        app.label(task.id, item["person_says"], item["person_reason"])
+    app.compare_judge(test_set.id, "judge")
+    while (work := app.judge_reports(test_set.id)[0].work) is None or work.ended_at is None:
+        time.sleep(0.1)
+    report = app.judge_reports(test_set.id)[0]
+    assert work.state is JudgeCheckState.SUCCEEDED, work
+    assert report.compared == report.labelled == len(items)
+    print(f"\n{report.status.value}: {report.summary}")
+    print(f"It agrees with people in {report.agreement.passed} of {report.agreement.cases}.")
+    for measure in report.measures:
+        score = f"{measure.score.passed} of {measure.score.cases}"
+        print(f"{measure.name.value}: {score}, {measure.verdict.value}")
+    for mistake in app.judge_mistakes(test_set.id, "judge")[:10]:
+        print(f"False pass: {mistake.false_pass}. {mistake.task.answer!r} {mistake.judge_reason!r}")
+    print(f"{time.monotonic() - started:.0f} s")
 
 
 def tuned(adapter: Path, trained_on: DatasetVersion | None = None) -> str:
@@ -286,17 +377,21 @@ def tuned(adapter: Path, trained_on: DatasetVersion | None = None) -> str:
 
 
 def finished(
-    app: EvaluationService, test_set_id: str, subject: Subject | None = None
+    app: EvaluationService,
+    test_set_id: str,
+    subject: Subject | None = None,
+    *,
+    ends: str = "succeeded",
 ) -> EvaluationRun:
     subject = subject or Subject.stock_model(MODEL, settings=AnswerSettings(max_output_tokens=24))
-    return wait_for(app, app.run(test_set_id, subject).id)
+    return wait_for(app, app.run(test_set_id, subject).id, ends=ends)
 
 
-def wait_for(app: EvaluationService, run_id: str) -> EvaluationRun:
+def wait_for(app: EvaluationService, run_id: str, *, ends: str = "succeeded") -> EvaluationRun:
     for _ in range(50_000):
         found = app.get_run(run_id)
         if found.state.value in ("succeeded", "failed", "cancelled", "paused"):
             break
         time.sleep(0.1)
-    assert found.state.value == "succeeded", found
+    assert found.state.value == ends, (found.failure_reason, found)
     return found

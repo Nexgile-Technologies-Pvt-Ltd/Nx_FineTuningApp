@@ -11,6 +11,7 @@ import {
   type ApiRequest,
   type HttpMethod,
   type NxBridge,
+  ON_THIS_COMPUTER,
 } from './contract';
 
 const METHODS: readonly string[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -21,7 +22,7 @@ const WITHOUT_BODY = new Set([204, 205, 304]);
 let nextId = 0;
 
 function isAllowedHeader(name: string): boolean {
-  return (ALLOWED_REQUEST_HEADERS as readonly string[]).includes(name);
+  return name === ON_THIS_COMPUTER || (ALLOWED_REQUEST_HEADERS as readonly string[]).includes(name);
 }
 
 export function bridgeFetch(bridge: NxBridge): typeof fetch {

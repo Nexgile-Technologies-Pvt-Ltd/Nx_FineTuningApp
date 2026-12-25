@@ -100,6 +100,8 @@ class ServerSettings:
     """Which installation this is, such as `team-ai/nx`. A database belongs to one of them."""
     database: DatabaseServer
     bucket: Bucket
+    name: str = ""
+    """What the people call it, such as `Claims team`. The app proposes this name when somebody connects."""
     port: int = 8000
     sign_in: bool = False
     """People sign in through the login service of their company (#190). Otherwise there is one token for all."""

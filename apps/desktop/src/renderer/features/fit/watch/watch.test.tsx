@@ -71,6 +71,7 @@ const check: Check = {
   checked_at: '2026-12-25T10:00:00Z',
   by_hand: false,
   changes: [price],
+  because: null,
   volume_note: watch.volume_note,
   problem: null,
   answer_before: 'fine_tune',
@@ -240,6 +241,17 @@ it('says why a check gave no answer', async () => {
   fireEvent.keyDown(within(table).getAllByRole('row')[1] as HTMLElement, { key: 'Enter' });
   const panel = await screen.findByRole('dialog', { name: /^Check of/ });
   expect(panel.textContent).toContain('Its dataset was deleted.');
+});
+
+it('says what another part of the app had found when it asked for a check', async () => {
+  const because = 'The base model Sample 2 passes the test without tuning.';
+  engine.checks = [{ ...check, changes: [], because }];
+  tab();
+  const table = await screen.findByRole('grid', { name: 'Checks so far' });
+  expect(within(table).getByText(because)).toBeTruthy();
+  fireEvent.keyDown(within(table).getAllByRole('row')[1] as HTMLElement, { key: 'Enter' });
+  const panel = await screen.findByRole('dialog', { name: /^Check of/ });
+  expect(panel.textContent).toContain(because);
 });
 
 it('freezes the first baseline, and shows before what it will hold', async () => {

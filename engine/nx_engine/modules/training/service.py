@@ -7,12 +7,14 @@ the money. This module prepares the run folder and reads what the worker wrote.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import shutil
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from nx_engine import __version__
 from nx_engine.contracts.catalogue import (
     Catalogue,
     LocalModel,
+    ModelEntry,
     ModelNotOnThisComputerError,
     Purpose,
 )
@@ -36,15 +39,18 @@ from nx_engine.contracts.compute import (
     Gpu,
     Override,
 )
+from nx_engine.contracts.compute import RunState as ComputeRunState
 from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Registry
 from nx_engine.contracts.security import (
     LOCAL_USER,
+    THE_APP,
     AuditCategory,
     AuditResult,
     Security,
@@ -59,8 +65,10 @@ from nx_engine.contracts.training import (
     EndState,
     Event,
     EventReader,
+    Method,
     Parent,
     ResultFile,
+    RewardSample,
     Run,
     RunFolder,
     RunNotFoundError,
@@ -79,6 +87,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core import artifacts, db, events, host, registry
 from nx_engine.core.errors import StorageError
+from nx_engine.core.events import Event as EngineEvent
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
@@ -95,12 +104,24 @@ from .forks import (
     require_steps_left,
     with_changes,
 )
+from .graders import GraderTests
+from .keeper import CheckpointKeeper
 from .line import RUN_FILES, TrainingOfALine
-from .locks import checkpoint_state, find_all, find_file, lock_run, unlock_run
+from .locks import checkpoint_state, find_all, find_file, lock_run, read_file, unlock_run
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
-from .plan import Planner, best_gpu, check_target, problem_of, run_estimate, upper_amount
+from .plan import (
+    Planner,
+    best_gpu,
+    check_target,
+    problem_of,
+    run_estimate,
+    scope_of,
+    upper_amount,
+)
 from .prepare import check_dataset, prepare_run_folder
+from .rewards import RewardDesk
 from .rules import require_confirmed, unusual
+from .scripts import Scripts
 from .searches import Searches
 from .starts import FOLDER as START_FOLDER
 from .starts import StartAdapter, bring, check_start, find, finished_adapters
@@ -119,6 +140,8 @@ OUT_OF_MONEY = "budget"
 """The code of a run that was paused because its budget has no more room."""
 LOOK_EVERY_S = 10.0
 OPEN_LOGS = 8
+SAMPLES_AT_ONCE = 200
+"""Answers that the run screen shows at most (proposed)."""
 GPUS_KEPT_S = 60.0
 """How long the GPU of a target is known without asking `compute` again."""
 """Event files that are kept read in memory, for the screens that follow a run."""
@@ -137,14 +160,25 @@ def start() -> None:
             lambda line_id: training.rows(line_id=line_id, with_trials=True), training.folder
         )
     )
+    registry.get(Security).retention.register(
+        CheckpointKeeper(training.folder, lambda: registry.get(Security))
+    )
+    _stop_listening[:] = [events.subscribe(TOPIC_FILES_DELETED, training.on_version_files_deleted)]
     training.watch()
     training.searches.watch()
+    training.rewards.watch()
 
 
 def stop() -> None:
     """The engine calls this before the workspace closes. The workers go on."""
+    while _stop_listening:
+        _stop_listening.pop()()
+    service().rewards.stop_watching()
     service().searches.stop_watching()
     service().stop_watching()
+
+
+_stop_listening: list[Callable[[], None]] = []
 
 
 def service() -> TrainingService:
@@ -169,6 +203,11 @@ class TrainingService:
         self._downloads = Downloads()
         self._gpus: dict[str, tuple[float, Gpu | None]] = {}
         self.searches = Searches(self)
+        self.scripts = Scripts(folder)
+        self.graders = GraderTests(
+            lambda: registry.get(Evaluation), lambda: self._datasets, lambda: self._security
+        )
+        self.rewards = RewardDesk(self.folder, lambda: registry.get(Evaluation))
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -209,6 +248,7 @@ class TrainingService:
             datasets=self._datasets,
             fit=registry.get(Fit),
             find_start=self.start_adapter,
+            graders_passed=self.graders_passed,
         )
 
     def start_adapter(self, start_from: StartFrom) -> StartAdapter:
@@ -269,6 +309,107 @@ class TrainingService:
         if problem is not None:
             raise problem
         return self.get_run(run_id)
+
+    def check(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> list[TrainingError]:
+        """Everything that `launch` would refuse now, besides the dataset (#14, dev12). Nothing
+        is started, held or noted: the licence is asked with `only_look`."""
+        problems: list[TrainingError] = []
+
+        def ask(step: Callable[[], object]) -> bool:
+            try:
+                step()
+            except Exception as error:
+                problem = problem_of(error)
+                if problem is None:
+                    raise
+                status = getattr(error, "status", None)
+                problems.append(
+                    TrainingError(
+                        problem.detail,
+                        code=problem.code,
+                        next_step=problem.next_step,
+                        status=status if isinstance(status, int) else None,
+                    )
+                )
+                return False
+            return True
+
+        target_id = run_spec.target.id or LOCAL_TARGET_ID
+        ask(lambda: self.check_line(project_id, line_id))
+        if run_spec.script is not None:
+            ask(lambda: self.scripts.require_runnable(run_spec, project_id))
+        ask(lambda: self.graders_passed(run_spec, project_id, line_id))
+        ask(lambda: self._may_use(run_spec, project_id, line_id))
+        entry: list[ModelEntry] = []
+        if not ask(lambda: entry.append(self._catalogue.get_model(run_spec.base_model.id))):
+            return problems
+        ask(lambda: check_target(run_spec, entry[0], self._folder_if_here(run_spec)))
+        if run_spec.start_from is not None:
+            start_from = run_spec.start_from
+            ask(
+                lambda: check_start(
+                    run_spec, self.start_adapter(start_from), entry[0].name, project_id
+                )
+            )
+        ask(lambda: self._fits(run_spec, target_id))
+        ask(lambda: self._budget_allows(run_spec, target_id, project_id, line_id))
+        return problems
+
+    def graders_passed(self, spec: RunSpec, project_id: str, line_id: str) -> None:
+        """Reinforcement tuning starts only after its graders passed their own test (TRN-13)."""
+        for number, stage in enumerate(spec.stages):
+            if stage.method is Method.GRPO and stage.grader is None:
+                raise TrainingError(
+                    f"Part {number + 1} learns from graders, and none are chosen.",
+                    code="training.no_graders",
+                    next_step="Test the graders of a test set, then choose the test that they "
+                    "passed.",
+                )
+            if stage.grader is not None:
+                self.graders.require_passed(
+                    stage.grader,
+                    project_id=project_id,
+                    line_id=line_id,
+                    dataset_version_id=stage.dataset.version_id,
+                )
+
+    def _may_use(self, spec: RunSpec, project_id: str, line_id: str) -> None:
+        decision = self._catalogue.licence_check(
+            spec.base_model.id,
+            Purpose.BASE,
+            project_id=project_id,
+            line_id=line_id,
+            only_look=True,
+        )
+        if not decision.allowed:
+            raise TrainingError(
+                decision.reason,
+                code=f"catalogue.{decision.code.value}",
+                next_step=decision.next_step,
+            )
+
+    def _folder_if_here(self, spec: RunSpec) -> Path | None:
+        """The files of the base model, when they are on this computer. Some checks need them."""
+        try:
+            return self._catalogue.local_files(spec.base_model.id, to_train=True).folder
+        except ModelNotOnThisComputerError:
+            return None
+
+    def _fits(self, spec: RunSpec, target_id: str) -> None:
+        estimate = self._estimate(spec, target_id)
+        if estimate.is_blocked:
+            raise DoesNotFitError(estimate.headline, estimate=estimate)
+
+    def _budget_allows(self, spec: RunSpec, target_id: str, project_id: str, line_id: str) -> None:
+        estimate = self._estimate(spec, target_id)
+        amount = upper_amount(
+            estimate.cost.high_micros, estimate.cost.currency, self.planner.target(target_id)
+        )
+        decision = self._cost.check_budget(
+            scope_of(project_id, line_id), amount, model=spec.base_model.id
+        )
+        if not decision.allowed:
+            raise BudgetRefusedError(decision)
 
     def launch_file(
         self,
@@ -413,6 +554,13 @@ class TrainingService:
         the run file, such as `stages[0].settings.epochs`, to their new values."""
         row = self.row(run_id)
         old = load_run_file(row.run_file)
+        if old.script is not None:
+            raise TrainingError(
+                "A run of a custom script cannot be forked, because its checkpoints belong to "
+                "the script.",
+                code="training.script_run_cannot_fork",
+                next_step="Resume the run, or start a new one with changed settings.",
+            )
         if stage >= len(old.stages):
             raise TrainingError(f"This run has no stage {stage + 1}.")
         source = checkpoint_folder(self.folder(run_id), stage, step)
@@ -571,6 +719,9 @@ class TrainingService:
         spec = load_run_file(row.run_file)
         try:
             self._check_licence(row, spec)
+            if spec.script is not None:
+                self.scripts.require_runnable(spec, row.project_id)
+            self.graders_passed(spec, row.project_id, row.line_id)
             entry = self._catalogue.get_model(spec.base_model.id)
             check_target(spec, entry, None)
             if spec.start_from:
@@ -633,6 +784,8 @@ class TrainingService:
             if begin
             else None
         )
+        if spec.script is not None:
+            self.scripts.bring(spec, folder)
         inputs = prepare_run_folder(
             folder,
             spec,
@@ -694,17 +847,23 @@ class TrainingService:
         else:
             self._change(row.id, start_with=None, code=None, reason=None)
 
-    def server_state(self, row: RunRow) -> tuple[str | None, bool]:
-        """What `compute` does for a run on a server, and whether the line to it is up."""
+    def server_state(self, row: RunRow) -> ServerState:
+        """What `compute` does for a run on a server or in the cluster, whether the line to it is
+        up, and when a run that waits in the cluster may begin."""
         if RunState(row.state) in FINAL:
-            return None, True
+            return ServerState()
         try:
             now = self._compute.get_run(row.id)
         except Exception as error:
             if problem_of(error) is None:
                 raise
-            return None, True  # Not handed to `compute` yet.
-        return now.step, now.connected
+            return ServerState()  # Not handed to `compute` yet.
+        return ServerState(
+            step=now.step,
+            connected=now.connected,
+            expected_start=now.expected_start if now.state is ComputeRunState.QUEUED else None,
+            interruptions=now.interruptions,
+        )
 
     def loading(self, run_id: str) -> ModelLoading | None:
         """How far the download of its base model is. None when it waits for none."""
@@ -1003,6 +1162,20 @@ class TrainingService:
     def run_file(self, run_id: str) -> str:
         return self.row(run_id).run_file
 
+    def samples(self, run_id: str, *, newest: int = SAMPLES_AT_ONCE) -> list[RewardSample]:
+        """Reinforcement tuning: the newest answers that the worker kept, with their grades.
+        They hold text of the customer's rows, so they are locked with the run."""
+        row = self.row(run_id)
+        try:
+            data = read_file(self.files_of_project(row.project_id), self.folder(run_id).samples)
+        except FileNotFoundError:
+            return []
+        found = []
+        for line in data.decode("utf-8", errors="replace").splitlines()[-newest:]:
+            with contextlib.suppress(ValueError):  # a worker that was stopped in a line
+                found.append(RewardSample.model_validate_json(line))
+        return found
+
     def record(self, run_id: str) -> RunRecord | None:
         self.row(run_id)
         return read_record(self.folder(run_id))
@@ -1255,6 +1428,51 @@ class TrainingService:
         for path in (folder.checkpoints, folder.adapter, folder.data, folder.path / START_FOLDER):
             shutil.rmtree(path, ignore_errors=True)
 
+    def on_version_files_deleted(self, group: Sequence[EngineEvent]) -> None:
+        """The registry deleted the files of the version that a run made, by a time limit or by a
+        person (#197, #170). The run lets go of its copies too. One that fails does not hold up
+        the others."""
+        for event in group:
+            run_id = event.data.get("run_id")
+            try:
+                if isinstance(run_id, str):
+                    self.let_go_of_result(run_id, str(event.data.get("id", "")))
+            except Exception:
+                log.exception("The run %s still has the files of its version", run_id)
+
+    def let_go_of_result(self, run_id: str, version_id: str) -> None:
+        """Deletes the weights that the run gave the registry, in the file store and in the run
+        folder. The run, its settings, its curves and its record stay."""
+        try:
+            row = self.row(run_id)
+        except RunNotFoundError:
+            return
+        if not row.result_files:
+            return
+        folder = self.folder(run_id)
+        place = _result_folder(folder)
+        with db.session() as session:
+            session.execute(sa.update(RunRow).where(RunRow.id == run_id).values(result_files=[]))
+            artifacts.release(RUN_FILES, run_id)
+            self._security.audit.record(
+                "training.result_files_deleted",
+                "run",
+                run_id,
+                {"files": len(row.result_files), "version_id": version_id},
+                result=AuditResult.SUCCEEDED,
+                project_id=row.project_id,
+                actor=THE_APP,
+                session=session,
+            )
+        for file in row.result_files:
+            digest = str(file["digest"]).removeprefix("sha256:")
+            if artifacts.exists(digest) and not artifacts.users(digest):
+                with contextlib.suppress(artifacts.FileInUseError, artifacts.FileMissingError):
+                    artifacts.delete(digest)
+            is_weights = file["name"] != folder.run_file.name  # the settings stay
+            if place is not None and is_weights and (found := find_file(place / str(file["name"]))):
+                found.unlink(missing_ok=True)
+
     def forget(self, run_id: str) -> None:
         """Deletes a run that has done nothing yet."""
         with db.session() as session:
@@ -1298,6 +1516,14 @@ class _Begin(BaseModel):
     run_id: str
     stage: int
     parent: Parent
+
+
+@dataclass(frozen=True, slots=True)
+class ServerState:
+    step: str | None = None
+    connected: bool = True
+    expected_start: datetime | None = None
+    interruptions: int = 0
 
 
 class _StartWith(BaseModel):

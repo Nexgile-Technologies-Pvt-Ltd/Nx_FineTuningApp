@@ -213,6 +213,7 @@ class TemplatePartsChange(ContractModel):
 LOOK_TEXTS = {
     LookReason.NUMBERS: "A number is different",
     LookReason.NEGATIONS: "A “not” is different",
+    LookReason.VERSIONS: "The names say that these are two versions. See “Old versions”",
     LookReason.MEANING_ONLY: "Other words, and probably the same meaning",
     LookReason.INDIRECT: "Only like another document of this group",
 }

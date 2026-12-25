@@ -208,6 +208,18 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
             >
               Search for good settings
             </Button>
+            <Button
+              icon="document"
+              onClick={() => void navigate(`/training/scripts?${placeOf(projectId, lineId)}`)}
+            >
+              Custom scripts
+            </Button>
+            <Button
+              icon="check"
+              onClick={() => void navigate(`/training/graders?${placeOf(projectId, lineId)}`)}
+            >
+              Test the graders
+            </Button>
             {start}
           </>
         }

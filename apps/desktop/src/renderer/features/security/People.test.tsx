@@ -25,6 +25,7 @@ const ben = {
   signed_in_at: '2026-12-24T09:00:00Z',
   listed_id: LISTED,
   waits: false,
+  is_shared: false,
 };
 const people = { people: [ben], there_are_more: false, waiting: [] };
 const words = {
@@ -94,6 +95,27 @@ it('says what a person may do, and because of which group and role', async () =>
   await waitFor(() =>
     expect(request.mock.calls.some(([one]) => one.method === 'DELETE')).toBe(true),
   );
+});
+
+it('marks an account that several people use', async () => {
+  let shared = false;
+  playEngine({
+    ...known,
+    [`GET /people/${BEN}/access`]: () => [
+      200,
+      { ...access, person: { ...ben, is_shared: shared } },
+    ],
+    [`PUT /people/${BEN}/shared`]: () => {
+      shared = true;
+      return [204, null];
+    },
+  });
+  open(<PeopleScreen />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Rights of Ben Osei' }));
+  const mark = () => screen.getByRole('checkbox', { name: 'Several people use this account' });
+  await waitFor(mark);
+  fireEvent.click(mark());
+  await waitFor(() => expect((mark() as HTMLInputElement).checked).toBe(true));
 });
 
 it('says why somebody cannot come in', async () => {

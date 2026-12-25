@@ -114,7 +114,14 @@ const testSet = {
   slices: [{ name: 'Following instructions', cases: 100, warning: null }],
   kind: 'general',
 };
-const info = { test_set: testSet, in_use: true, corrected_cases: 0, graders: [], reason: 'First' };
+const info = {
+  test_set: testSet,
+  in_use: true,
+  corrected_cases: 0,
+  deleted_cases: 0,
+  graders: [],
+  reason: 'First',
+};
 const rule = { kind: 'words', words: [], how: 'less_than', amount: 40 };
 const ruled = {
   id: CASE,
@@ -168,7 +175,7 @@ const setCalls: Answers = {
   [`GET ${BASE}/test-sets/${SET}`]: () => [200, info],
   [`GET ${BASE}/test-sets/${SET}/cases`]: () => [
     200,
-    { items: [ruled], next_cursor: null, hidden_blind_cases: 0 },
+    { items: [ruled], next_cursor: null, hidden_blind_cases: 0, deleted_cases: 0 },
   ],
   [`GET ${BASE}/test-sets/${SET}/allowed-cases`]: () => [200, { items: [] }],
   [`POST ${BASE}/test-sets/${SET}/versions`]: () => [201, testSet],

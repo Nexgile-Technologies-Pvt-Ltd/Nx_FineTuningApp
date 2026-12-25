@@ -79,6 +79,10 @@ class Worker:
         return None
 
     @property
+    def waiting(self) -> None:
+        return None
+
+    @property
     def ending(self) -> None:
         return None
 

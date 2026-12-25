@@ -27,9 +27,11 @@ from nx_gateway.attempt import (
 from nx_gateway.behind import TASK_HEADER, named_agent
 from nx_gateway.budgets import first_answer
 from nx_gateway.conversations import Talk
+from nx_gateway.copies import Copy
 from nx_gateway.decide import (
     BUDGET_REACHED,
     BUDGET_SWITCH,
+    KEY_LIMIT,
     USUAL_OUTPUT_TOKENS,
     Book,
     Decision,
@@ -51,7 +53,8 @@ from nx_gateway.fallback import (
 )
 from nx_gateway.familiar import last_question
 from nx_gateway.ids import new_id
-from nx_gateway.limits import Admission
+from nx_gateway.learned import Chances, chances_for
+from nx_gateway.limits import Admission, too_many_expensive
 from nx_gateway.log import Entry, Result
 from nx_gateway.repeats import SharedAnswer
 from nx_gateway.runtime import Runtime, key_in
@@ -59,12 +62,14 @@ from nx_gateway.settings import (
     Agent,
     HardCase,
     Key,
+    Learned,
     Limits,
     Policy,
     Settings,
     Target,
     Timeouts,
 )
+from nx_gateway.shadow import Drawn, Sample
 from nx_gateway.signals import (
     Answer,
     Signal,
@@ -122,6 +127,30 @@ def caller_of(scope: Message) -> str:
     return str(client[0]) if client else ""
 
 
+def _chances(learned: Learned, payload: dict[str, Any]) -> Chances | None:
+    """What the router model says about the question. When it cannot be read, the rule decides,
+    because only the rules hold the limits."""
+    question = last_question(payload.get("messages"))
+    if not question.strip():
+        return None
+    try:
+        return chances_for(learned, question)
+    except Exception as error:
+        # Its message could hold text.
+        logger.error("A router model could not read a question: %s", type(error).__name__)
+        return None
+
+
+def _known_by(task: str, request: Request, key: Key) -> str:
+    """How the task of a request was found. A replay with another policy needs that. The word
+    of the agent itself is not kept when it is no task."""
+    if key.tasks is not None and len(key.tasks) == 1:
+        return "key"
+    if request.named_task is None:
+        return "signs"
+    return "name" if request.named_task == task else "other_name"
+
+
 class CallerGoneError(Exception):
     """The caller hung up. Nobody is left to answer."""
 
@@ -141,16 +170,32 @@ class Exchange:
         """This request got the answer of an earlier one, which the log has already."""
         self._target: Target | None = None
         self._talk: Talk | None = None
+        self._copy: tuple[Agent, Copy] | None = None
+        """For `traces`, when this agent is captured."""
         self._decision: Decision | None = None
+        self._request: Request | None = None
         self._choose: Callable[..., Decision] | None = None
         """Decides again, with a sign of a hard case."""
         self._signal: Signal | None = None
         """A sign of a hard case that was there before any model was asked."""
         self._waiting: Signal | None = None
         """A sign of a hard case for the next question of this conversation."""
+        self._question: tuple[str, str | None] | None = None
+        """The question of the user and its task, when a rule for hard cases looks at it."""
+        self._sign_is_old = False
+        """The sign comes from the answer to an earlier question."""
+        self._key: Key | None = None
+        self._is_counted = False
+        """The limit of the key for the expensive models knows about this request."""
         self._first_target: Target | None = None
         """The model whose answer nobody got, because a stronger one answered."""
         self._failed: dict[str, _Failure] = {}
+        self._sample: Sample | None = None
+        """For the quality limit of a move in steps."""
+        self._drawn: Drawn | None = None
+        """Another model answers this request too, after the caller has the real answer."""
+        self._answered: Answer | None = None
+        """The real answer, if somebody looks at it."""
         self._scope = scope
         self._send = send
         self._receive = receive
@@ -168,8 +213,10 @@ class Exchange:
         entry.follow(headers.get("traceparent"))
         entry.agent_id, entry.project_id = agent.id, agent.project_id
         entry.key_id, entry.is_test = key.id, key.is_test
+        self._key = key
         settings = self.runtime.settings
         entry.settings_revision = settings.revision
+        expensive = settings.expensive
         if settings.policy is not None:
             entry.policy_version_id = settings.policy.version_id
             entry.policy_number = settings.policy.number
@@ -207,6 +254,16 @@ class Exchange:
             if self._talk is not None and self.reply.status == 200:
                 self._keep_conversation(self._talk)
             if not self._is_repeat:
+                if entry.target_id in expensive:
+                    entry.details["expensive"] = True
+                self._look_for_additions()
+                whole = entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
+                if self._sample is not None and whole and entry.target_id == self._sample.target_id:
+                    self.runtime.shadows.keep_sample(self._sample, entry, self._answered)
+                if self._copy is not None:
+                    agent, copy = self._copy
+                    model = self._target.name if self._target is not None else None
+                    self.runtime.copies.add(copy, agent, entry, model)
                 number = self.runtime.log.add(entry)
                 self.runtime.tally.add(
                     entry,
@@ -215,6 +272,8 @@ class Exchange:
                     number,
                     first_target=self._first_target,
                 )
+                if self._drawn is not None and whole:
+                    self.runtime.shadows.begin(self._drawn, entry, self._answered)
 
     async def _handle(self, agent: Agent, key: Key, headers: dict[str, str]) -> None:
         # One request uses one set of settings, also when new ones arrive meanwhile.
@@ -229,6 +288,8 @@ class Exchange:
             self.entry.user_digest = self.runtime.digests.user(user)
         if self.entry.operation == CHAT:
             self._talk = self._conversation(book, agent, headers, payload)
+            copy = self.runtime.copies.begin(agent, headers, payload, len(body))
+            self._copy = (agent, copy) if copy is not None else None
         limits = _time_limits(headers, book.settings.timeouts, self.watch)
         input_tokens = len(body) // BYTES_PER_TOKEN
         longest = count(payload.get("max_completion_tokens", payload.get("max_tokens")))
@@ -253,6 +314,16 @@ class Exchange:
                 kind="api_error",
             ) from None
         self._decision = decision
+        if book.settings.shadows and self.entry.operation == CHAT and not self.entry.is_test:
+            assert self._request is not None
+            self._drawn = self.runtime.shadows.draw(
+                book, self._request, decision.task, payload, len(body)
+            )
+        if decision.moving is not None and self.entry.operation == CHAT and not self.entry.is_test:
+            assert self._request is not None
+            self._sample = self.runtime.shadows.sample(
+                book, self._request, decision.moving, decision.task, payload.get("messages")
+            )
         # Before anything else can happen, so that no other request gets the same money.
         self._note_target(book, decision, decision.plan[0])
         self.runtime.log.begin(self.entry)
@@ -341,6 +412,16 @@ class Exchange:
             max_output_tokens=max_output_tokens,
         )
 
+        self._request = request
+
+        read: dict[str, Chances | None] = {}
+
+        def chances(learned: Learned) -> Chances | None:
+            """The question stays the same, however often somebody decides about it."""
+            if learned.id not in read:
+                read[learned.id] = _chances(learned, payload)
+            return read[learned.id]
+
         def choose(signal: Signal | None, counted_tokens: int | None = None) -> Decision:
             asked = request
             if counted_tokens is not None:
@@ -350,12 +431,15 @@ class Exchange:
                 asked,
                 key,
                 used=self.runtime.tally.used(request.at),
+                expensive_later=self.runtime.limits.wait_for_expensive(key) > 0,
                 bond_for=self._talk.bond_for if self._talk is not None else None,
                 signal=signal.kind if signal is not None else None,
+                chances_for=chances,
             )
 
         self._choose = choose
         signal = self._sign_of_last_answer(payload)
+        self._sign_is_old = signal is not None
         try:
             decision = choose(signal)
         except TaskNotAllowedError:
@@ -380,8 +464,15 @@ class Exchange:
             "request_tokens": request.input_tokens,
             "max_output_tokens": request.max_output_tokens,
         }
+        if decision.task is not None:
+            self.entry.details["task_known_by"] = _known_by(decision.task, request, key)
+        if decision.advice is not None:
+            self.entry.details["router_model"] = decision.advice.as_dict()
         self._signal = signal
         self._note_hard_case(decision, signal)
+        words_decide = decision.stronger is not None or decision.advice is not None
+        if words_decide and is_new_question(payload.get("messages")):
+            self._question = (last_question(payload["messages"]), decision.task)
         if not decision.candidates:
             raise GatewayError(
                 503,
@@ -393,6 +484,9 @@ class Exchange:
         if not decision.plan:
             if any(c.reason_code in _BUDGET_IS_USED for c in decision.candidates):
                 raise _over_budget(book, decision)
+            if any(c.reason_code == KEY_LIMIT for c in decision.candidates):
+                wait = self.runtime.limits.wait_for_expensive(key)
+                raise too_many_expensive(key.expensive_per_hour or 0, wait)
             reasons = " ".join(
                 f"“{book.targets[c.target_id].name}”: {c.reason}" for c in decision.candidates
             )
@@ -415,6 +509,10 @@ class Exchange:
         self.entry.line_id, self.entry.version_id = target.line_id, target.version_id
         self.entry.endpoint_id = target.endpoint_id
         self.entry.kind = target.kind.value
+        if target.id in book.settings.expensive and not self._is_counted:
+            self._is_counted = True
+            assert self._key is not None
+            self.runtime.limits.count_expensive(self._key)
 
     def _keep_conversation(self, talk: Talk) -> None:
         """From now on it is with the model that answered. The log says why it is another one."""
@@ -479,6 +577,33 @@ class Exchange:
             return None
         return unlike_training(profile, last_question(messages))
 
+    def _look_for_additions(self) -> None:
+        """Only now, because the caller has the answer already and does not wait for it."""
+        hard = self.entry.details.get("hard_case") or {}
+        raised = "signal" in hard and not self._sign_is_old
+        advice = self._decision.advice if self._decision is not None else None
+        if advice is not None and advice.decided:
+            # Words can also make a router model choose an expensive model.
+            raised = raised or advice.target_id in self.runtime.settings.expensive
+        answered = self.entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
+        if self._question is None or self.entry.is_test or not (raised or answered):
+            return
+        text, task = self._question
+        try:
+            found = self.runtime.additions.look(
+                text,
+                agent_id=self.entry.agent_id or "",
+                task=task,
+                raised=raised,
+                expected=self.runtime.settings.expected_passages,
+            )
+        except Exception as error:
+            # Its message could hold text.
+            logger.error("A question could not be compared: %s", type(error).__name__)
+            return
+        if found is not None:
+            self.entry.details["repeated_passage"] = found.as_dict()
+
     def _note_hard_case(
         self, decision: Decision, signal: Signal | None, *, error: GatewayError | None = None
     ) -> None:
@@ -535,6 +660,7 @@ class Exchange:
         noted, failed = entry.decision, self._failed
         reading = self._talk.reading if self._talk is not None else None
         heard = reading.kept() if reading is not None else None
+        copied = self._copy[1].answer if self._copy is not None else None
 
         to = book.targets[stronger.candidate.target_id]
         entry.details["hard_case"]["first"] = {
@@ -563,6 +689,8 @@ class Exchange:
             setattr(entry, name, value)
         if reading is not None and heard is not None:
             reading.back_to(heard)
+        if self._copy is not None and copied is not None:
+            self._copy[1].answer = copied
         self._note_hard_case(decision, signal, error=failure.error)
         return False
 
@@ -847,16 +975,21 @@ class Exchange:
             reply=self.reply,
             watch=self.watch,
             hear=self._hear,
-            looks=work.rule is not None,
+            looks=work.rule is not None
+            or any(one is not None for one in (self._drawn, self._sample, self._copy)),
             asks_confidence=asks_confidence,
             holds=work.holds,
             last_words=lambda answer: self._last_words(work, answer),
         )
+        if self._copy is not None:
+            self._copy[1].answer = attempt.answer
         began = self.watch.elapsed_ms()
         asked = {"target_id": work.target.id, "span_id": secrets.token_hex(8), "after_ms": began}
         entry.asked.append(asked)
         try:
-            return _Answered(await attempt.run(), attempt.answer)
+            held = await attempt.run()
+            self._answered = attempt.answer
+            return _Answered(held, attempt.answer)
         except GatewayError as error:
             asked["error_code"] = error.code
             raise

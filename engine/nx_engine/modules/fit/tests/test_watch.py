@@ -15,8 +15,9 @@ from typing import Any
 import pytest
 
 from nx_engine.contracts.catalogue import Catalogue, Fact, ModelKind
-from nx_engine.contracts.fit import LINE_CHECKED
+from nx_engine.contracts.fit import LINE_CHECKED, Verdict
 from nx_engine.contracts.pricing import Pricing
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import VersionStatus
 from nx_engine.contracts.security import THE_APP, AuditFilter, Security
 from nx_engine.core import events, registry
@@ -518,6 +519,30 @@ def test_a_check_by_hand_counts_without_a_change(line: Watched) -> None:
     assert (check["by_hand"], check["changes"], check["answer"]) == (True, [], "fine_tune")
     assert check["seen_at"] and line.alerts() == []
     assert line.answers() == ["fine_tune", "fine_tune"]
+
+
+def test_another_part_of_the_app_can_ask_for_a_check(line: Watched) -> None:
+    said = "The base model Sample 2 passes the test without tuning."
+    found = line.service.check_again(CLAIMS_LINE_ID, because=said)
+    assert found is not None and found.verdict is Verdict.FINE_TUNE
+    [check] = line.checks()
+    assert (check["because"], check["by_hand"], check["changes"]) == (said, False, [])
+    assert line.alerts() == []  # the answer is the same, so it is no news
+    line.price("1.00")
+    now = line.service.check_again(CLAIMS_LINE_ID, because=said)
+    assert now is not None and now.is_no
+    [alert] = line.alerts()
+    assert alert["detail"].startswith(said)
+
+
+def test_asking_for_a_check_never_fails(new: Watched) -> None:
+    said = "The base model Sample 2 passes the test without tuning."
+    assert new.service.check_again(CLAIMS_LINE_ID, because=said) is None  # no answer yet
+    worth_tuning(new)
+    projects: Any = registry.get(Projects)
+    projects.lines[CLAIMS_LINE_ID] = replace(projects.lines[CLAIMS_LINE_ID], archived_at=new.now)
+    assert new.service.check_again(CLAIMS_LINE_ID, because=said) is None
+    assert new.service.check_again("no-such-line", because=said) is None
 
 
 def test_without_an_answer_there_is_nothing_to_check(new: Watched) -> None:

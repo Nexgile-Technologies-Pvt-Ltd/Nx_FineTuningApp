@@ -13,7 +13,7 @@ from typing import Any, cast
 import pytest
 import sqlalchemy as sa
 
-from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.catalogue import Catalogue, ModelKind
 from nx_engine.contracts.compute import RunState, price_name
 from nx_engine.contracts.cost import THIS_COMPUTER, Budget, BudgetScope, Spending
 from nx_engine.contracts.fit import RunKind
@@ -29,6 +29,7 @@ from nx_engine.fakes.catalogue import (
     OPEN_STUDENT_ID,
     OTHER_STUDENT_ID,
     UNKNOWN_TERMS_ID,
+    make_model,
 )
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, PREFERENCE_VERSION_ID
 from nx_engine.fakes.fit import BLOCKED_LINE_ID, FakeFit
@@ -243,6 +244,22 @@ def test_the_options_say_what_can_be_chosen_and_why_not(lab: Lab) -> None:
     assert "draft" in versions[DRAFT_VERSION_ID]["blocked_reason"]
     assert options["recommendation"]["stages"][0]["epochs"] == 3
     assert options["targets"][0]["id"] == "local"
+
+
+def test_an_imported_model_can_be_chosen(lab: Lab, tmp_path: Path) -> None:
+    """A computer without a network gets its models only this way (#205)."""
+    imported = make_model("sample-imported", name="Sample imported", kind=ModelKind.IMPORTED)
+    hosted = make_model("sample-hosted", kind=ModelKind.HOSTED)
+    for model in (imported, hosted):
+        lab.catalogue.models[model.id] = model
+    place = tmp_path / "imported"
+    place.mkdir()
+    (place / "model.safetensors").write_bytes(b"sample")
+    lab.catalogue.put_local_files(imported.id, place)
+    options = lab.get("/options", project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
+    models = {model["id"]: model for model in options["models"]}
+    assert models[imported.id]["here"] and models[imported.id]["blocked_reason"] is None
+    assert hosted.id not in models
 
 
 def test_a_no_of_the_fit_check_stops_the_launch(lab: Lab, choices: Make) -> None:
@@ -559,3 +576,64 @@ def test_a_run_that_ended_names_the_version_that_the_registry_made(lab: Lab, cho
     lab.compute.speed = 100_000.0
     other = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
     assert other["version_id"] == f"version-of-{other['id']}"
+
+
+def test_another_module_hears_what_a_launch_would_refuse_before_there_is_a_dataset(
+    lab: Lab, choices: Make
+) -> None:
+    """For the plan of a distillation, hours before the teacher has answered (#14, dev12)."""
+    training = service()
+    spec = load_run_file(lab.post("/plan", choices(TINY_ID))["candidates"][0]["run_file"])
+    assert training.check(spec, project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID) == []
+
+    lab.cost.set_budget(
+        Budget(
+            name="Sample budget",
+            scope=BudgetScope.PROJECT,
+            scope_id=CLAIMS_PROJECT_ID,
+            spending=Spending.TRAINING,
+            limit=Money.from_decimal("1", "USD"),  # the stand-in says at most 2 USD
+        )
+    )
+    lab.compute.too_large.add(TINY_ID)
+    lab.catalogue.block(TINY_ID)
+    found = training.check(spec, project_id=CLAIMS_PROJECT_ID, line_id=ARCHIVED_LINE_ID)
+    codes = [problem.code for problem in found]
+    assert codes[0] == "projects.line_archived"
+    assert any(code.startswith("catalogue.") for code in codes)
+    assert "compute.does_not_fit" in codes
+    assert any(code.startswith("cost.") for code in codes)
+    assert all(problem.detail and problem.next_step for problem in found)
+    assert lab.compute.runs == {}, "nothing was started"
+    assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == []
+
+
+def test_a_run_that_waits_in_the_cluster_says_why_and_when_it_may_begin(
+    lab: Lab, choices: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#141: `compute` knows the queue of the cluster. The state comes from there too."""
+    from nx_engine.contracts.compute import RunState as ComputeRunState
+
+    lab.compute.speed = 1.0  # it does not end by itself during the test
+    run = start(lab, choices(TINY_ID))["runs"][0]
+    real = lab.compute.get_run
+    at = datetime(2026, 12, 25, 11, 30, tzinfo=UTC)
+
+    def waiting(run_id: str) -> Any:
+        return replace(
+            real(run_id), state=ComputeRunState.QUEUED, expected_start=at, interruptions=2,
+            reason="It is the next one of Claims.", next_step="Wait.",
+        )  # fmt: skip
+
+    monkeypatch.setattr(lab.compute, "get_run", waiting)
+    view = lab.get(f"/runs/{run['id']}")
+    assert (view["state"], view["reason"], view["next_step"]) == (
+        "queued",
+        "It is the next one of Claims.",
+        "Wait.",
+    )
+    assert view["expected_start"].startswith("2026-12-25T11:30")
+    assert view["interruptions"] == 2
+    monkeypatch.undo()
+    lab.post(f"/runs/{run['id']}/cancel")
+    lab.wait(run["id"])

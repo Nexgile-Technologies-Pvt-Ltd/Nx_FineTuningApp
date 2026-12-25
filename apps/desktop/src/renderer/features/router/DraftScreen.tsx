@@ -25,6 +25,7 @@ import { ComparisonView, Findings } from './ComparisonView';
 import { type Editing, PartForm, titleOf } from './PolicyForms';
 import { PolicyParts } from './PolicyParts';
 import type { DraftView, Overview, Policy, Review } from './policy';
+import { ReplayCard } from './ReplayCard';
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 import { TestField } from './TestField';
 
@@ -159,6 +160,7 @@ function DraftEditor(props: {
         </Load>
       </Card>
       <TestField policy={draft.policy} useDraft key={draft.revision} />
+      <ReplayCard revision={draft.revision} />
       <Activation
         revision={draft.revision}
         review={review.status === 'ready' ? review.data : null}

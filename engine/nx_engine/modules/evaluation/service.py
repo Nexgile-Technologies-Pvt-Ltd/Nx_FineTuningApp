@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from types import EllipsisType
 from typing import cast
@@ -15,6 +17,7 @@ from nx_engine.contracts.evaluation import (
     AnswerGrade,
     AnswerToGrade,
     Assessment,
+    CaseResult,
     Evaluation,
     EvaluationError,
     EvaluationRun,
@@ -33,16 +36,18 @@ from nx_engine.contracts.evaluation import CaseChange as SourcedChange
 from nx_engine.contracts.llm import CallContext, CancelToken, Llm, Message
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry, RegistryError, Version
-from nx_engine.contracts.security import Audit
+from nx_engine.contracts.security import Audit, Retention, Security
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, events, registry
 from nx_engine.core.types import PageRequest, utc_now
-from nx_engine.modules.evaluation import general, importing, results, safety, tasks
+from nx_engine.modules.evaluation import exports, general, importing, results, safety, tasks
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
+from nx_engine.modules.evaluation.checks import Checks
 from nx_engine.modules.evaluation.gates import Gates
 from nx_engine.modules.evaluation.general import GeneralReport
 from nx_engine.modules.evaluation.graders import (
+    KINDS,
     CombinedGrade,
     GraderInput,
     GraderSettingsError,
@@ -50,6 +55,8 @@ from nx_engine.modules.evaluation.graders import (
     grade_all,
     make_grader,
 )
+from nx_engine.modules.evaluation.graders.base import GraderKind
+from nx_engine.modules.evaluation.graders.package import PREFIX
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, JudgeReport, Judges
 from nx_engine.modules.evaluation.labels import (
@@ -63,6 +70,7 @@ from nx_engine.modules.evaluation.leaks.service import LeakTests
 from nx_engine.modules.evaluation.line import EvaluationOfALine
 from nx_engine.modules.evaluation.live import LiveAnswers
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
+from nx_engine.modules.evaluation.packages import GraderPackages
 from nx_engine.modules.evaluation.plan import LineSettings, Planner
 from nx_engine.modules.evaluation.policy import (
     Policies,
@@ -79,7 +87,7 @@ from nx_engine.modules.evaluation.reports import (
     names_of,
 )
 from nx_engine.modules.evaluation.runner import WAIT_SECONDS, Runner
-from nx_engine.modules.evaluation.runs import Publish, RunNotFinishedError, Runs
+from nx_engine.modules.evaluation.runs import Publish, Runs
 from nx_engine.modules.evaluation.safety import SafetyReport
 from nx_engine.modules.evaluation.sealing import Sealer
 from nx_engine.modules.evaluation.servers import Servers
@@ -108,6 +116,12 @@ class GraderNotFoundError(EvaluationError):
     next_step = "Load the test set again. Its graders may have changed."
 
 
+class NothingToExportError(EvaluationError):
+    code = "evaluation.nothing_to_export"
+    status = 409
+    next_step = "Read its report on the page of the run."
+
+
 class EvaluationService:
     """The parts of this module, for its own routes and for the contract."""
 
@@ -121,6 +135,7 @@ class EvaluationService:
         curation: Curation,
         datasets: Datasets,
         audit: Audit,
+        retention: Retention,
         llm: Llm,
         catalogue: Catalogue,
         serving: Serving,
@@ -140,9 +155,13 @@ class EvaluationService:
         self._curation = curation
         self._datasets = datasets
         self._audit = audit
+        self._retention = retention
         self._clock = clock
         self._sandbox = sandbox
-        self._tools = Tools(sandbox=sandbox, llm=llm)
+        self.packages = GraderPackages(
+            session, audit, read=read, projects=projects, sandbox=sandbox, clock=clock
+        )
+        self._tools = Tools(sandbox=sandbox, llm=llm, find_package=self.packages.find)
         self._providers: dict[str, PassageProvider] = {}
         self.test_sets = TestSets(
             session, sealer, audit, read=read, projects=projects, datasets=datasets, clock=clock
@@ -188,7 +207,7 @@ class EvaluationService:
                 answers=self.answers,
                 llm=llm,
                 servers=servers,
-                sandbox=sandbox,
+                tools=self._tools,
                 providers=self._providers,
                 find_label=self.labels.find,
                 clock=clock,
@@ -228,7 +247,11 @@ class EvaluationService:
         )
 
         self.single = SingleAnswers(
-            test_sets=self.test_sets, judges=self.judges, servers=servers, sandbox=sandbox, llm=llm
+            test_sets=self.test_sets,
+            judges=self.judges,
+            servers=servers,
+            tools=self._tools,
+            llm=llm,
         )
         self.gatekeeper = Worker("nx-gates", lambda line_id: self.gates.refresh(line_id))
         self._listen = listen
@@ -247,6 +270,9 @@ class EvaluationService:
             clock=clock,
         )
 
+        self.checks = Checks(
+            runs=self.runs, gates=self.gates, policies=self.policies, registry=registry
+        )
         self.line = EvaluationOfALine(
             session, read, registry=registry, datasets=datasets, gate=self.gate
         )
@@ -327,6 +353,9 @@ class EvaluationService:
             self.runs.get(run_id), self.runs.get(reference_run_id), self.runs.subject_cases
         )
 
+    def case_results(self, run_id: str) -> Sequence[CaseResult]:
+        return self.reports.case_results(run_id)
+
     def cancel_run(self, run_id: str) -> EvaluationRun:
         return self.runs.cancel(run_id)
 
@@ -340,9 +369,7 @@ class EvaluationService:
         return result
 
     def assess(self, run_id: str) -> Assessment:
-        # Switched on as soon as a test of `fit` expects it (asked for on #6).
-        run = self.runs.get(run_id)
-        raise RunNotFinishedError(f"The rules for a release are not ready yet ({run.id}).")
+        return self.gates.assess(run_id)
 
     def get_test_set(self, test_set_id: str, *, version: int | None = None) -> TestSet:
         return self.test_sets.get(test_set_id, version)
@@ -385,8 +412,23 @@ class EvaluationService:
         local_only: bool = False,
         cancel: CancelToken | None = None,
     ) -> LiveScore:
+        [score] = self.score_live_answers(
+            line_id, messages, [answer], job_id=job_id, local_only=local_only, cancel=cancel
+        )
+        return score
+
+    def score_live_answers(
+        self,
+        line_id: str,
+        messages: Sequence[Message],
+        answers: Sequence[str],
+        *,
+        job_id: str,
+        local_only: bool = False,
+        cancel: CancelToken | None = None,
+    ) -> tuple[LiveScore, ...]:
         return self.live.score(
-            line_id, messages, answer, job_id=job_id, local_only=local_only, cancel=cancel
+            line_id, messages, answers, job_id=job_id, local_only=local_only, cancel=cancel
         )
 
     def hidden_dataset_rows(self) -> frozenset[str]:
@@ -423,8 +465,7 @@ class EvaluationService:
         blind_run_limit: int,
     ) -> TestSet:
         """Store a test set, then compare it with the training data (DAT-9)."""
-        graders = DEFAULT_GRADERS if graders is None else graders
-        self.check_graders(graders)
+        graders = self.usable_graders(line_id, DEFAULT_GRADERS if graders is None else graders)
         made = self.test_sets.create(
             line_id=line_id,
             name=name,
@@ -453,6 +494,8 @@ class EvaluationService:
         system_prompt: str | EllipsisType | None,
         put_in_use: bool,
     ) -> TestSet:
+        if graders is not None:
+            graders = self.usable_graders(self.test_sets.get(test_set_id).line_id, graders)
         made = self.test_sets.change(
             test_set_id,
             base_version=base_version,
@@ -475,8 +518,40 @@ class EvaluationService:
         self.decide_again(used.line_id)
         return used
 
-    def cases_from(self, line_id: str, document_ids: Collection[str]) -> Sequence[SourcedCase]:
-        return self.sourced.cases_from(line_id, document_ids)
+    def cases_from(
+        self, line_id: str, document_ids: Collection[str], *, earlier: bool = False
+    ) -> Sequence[SourcedCase]:
+        return self.sourced.cases_from(line_id, document_ids, earlier=earlier)
+
+    def cases_with(
+        self, line_id: str, texts: Collection[str], *, reason: str
+    ) -> Sequence[SourcedCase]:
+        return self.sourced.cases_with(line_id, texts, reason=reason)
+
+    def delete_cases(self, test_set_id: str, keys: Collection[str], *, reason: str) -> TestSet:
+        """The database refuses to delete rows under a legal hold. These rows stay and only lose
+        their text, so we have to ask."""
+        project_id = self._projects.get_line(self.test_sets.get(test_set_id).line_id).project_id
+        self._retention.refuse_held(project_id=project_id, object_id=test_set_id)
+        documents = {
+            passage.document_id
+            for case in self.test_sets.cases_of_all_versions(test_set_id)
+            if case.key in keys
+            for passage in case.text.passages
+            if passage.document_id
+        }
+        for document_id in sorted(documents):
+            self._retention.refuse_held(object_id=document_id)
+        in_use, made = self.test_sets.delete(test_set_id, keys, reason=reason)
+        if made is not None:
+            self._test_set_changed(made)
+        return in_use
+
+    def forget_leak_texts(self, version_ids: Collection[str], *, reason: str) -> int:
+        for line_id in self.leaks.lines_of(version_ids):
+            project_id = self._projects.get_line(line_id).project_id
+            self._retention.refuse_held(project_id=project_id, object_id=line_id)
+        return self.leaks.forget(version_ids, reason=reason)
 
     def change_cases(
         self, test_set_id: str, changes: Sequence[SourcedChange], *, reason: str
@@ -605,7 +680,9 @@ class EvaluationService:
         self._read(
             "test_set", test_set_id, info.test_set.open_cases, action="evaluation.test_set_exported"
         )
-        return self.test_sets.export(test_set_id, info.test_set.version)
+        return self.test_sets.export(
+            test_set_id, info.test_set.version, packages=self.packages.files_of(info.graders)
+        )
 
     def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:
         head, found = importing.read_export(lines)
@@ -619,13 +696,13 @@ class EvaluationService:
                 "The test set cannot be read completely, so nothing was brought in.",
                 found.problems or ["There is no case in it."],
             )
-        self.check_graders(head.graders)
+        graders = self.usable_graders(line_id, self._brought_along(line_id, head))
         left_out = head.blind_cases_left_out
         made = self.test_sets.create(
             line_id=line_id,
             name=head.name,
             cases=found.cases,
-            graders=head.graders,
+            graders=graders,
             grader_rule=head.grader_rule,
             system_prompt=head.system_prompt,
             blind_run_limit=head.blind_run_limit or BLIND_RUN_LIMIT,
@@ -635,6 +712,18 @@ class EvaluationService:
         )
         self.test_sets.check_overlap(made.id, made.version)
         return made
+
+    def _brought_along(self, line_id: str, head: importing.ExportHead) -> Sequence[GraderConfig]:
+        """The graders of an export. Its packages are added to this project, like any other
+        package, and have another ID here."""
+        if not head.own_graders:
+            return head.graders
+        project_id = self._projects.get_line(line_id).project_id
+        here = {
+            kind: f"{PREFIX}{self.packages.add(project_id, content).id}"
+            for kind, content in head.own_graders.items()
+        }
+        return [replace(one, kind=here.get(one.kind, one.kind)) for one in head.graders]
 
     # --- Runs ---
 
@@ -658,6 +747,34 @@ class EvaluationService:
         found = self.reports.case(run_id, case_id)
         self._read("test_case", case_id, 1)
         return found
+
+    def export_run(self, run_id: str) -> bytes:
+        """A ZIP file with the cases, scores and reasons, and only totals of the blind cases."""
+        run = self.runs.get(run_id)
+        test_set = self.test_sets.info(run.test_set_id, run.test_set_version)
+        kind = test_set.test_set.kind
+        if kind is TestSetKind.LEAKS:
+            raise NothingToExportError(
+                "A leak test has no scores. Its questions are texts from the training data."
+            )
+        version = None
+        if run.subject.version_id is not None:
+            with suppress(RegistryError):
+                version = self._registry.get(run.subject.version_id)
+        made = exports.make(
+            exports.ExportedRun(
+                run=run,
+                test_set=test_set,
+                version=version,
+                rules=self.assess(run_id) if kind is TestSetKind.QUALITY else None,
+                line_name=self.line_name(run.line_id),
+                exported_at=self._clock(),
+            ),
+            self.reports.every_case(run_id),
+        )
+        shown = test_set.test_set.open_cases
+        self._read("evaluation_run", run_id, shown, action="evaluation.run_exported")
+        return made
 
     def grader_names(self, run: EvaluationRun) -> dict[str, str]:
         info = self.test_sets.info(run.test_set_id, run.test_set_version)
@@ -765,6 +882,22 @@ class EvaluationService:
 
     # --- Graders ---
 
+    def usable_graders(
+        self, line_id: str, graders: Sequence[GraderConfig]
+    ) -> Sequence[GraderConfig]:
+        """The graders as a test set of this line keeps them."""
+        project_id = self._projects.get_line(line_id).project_id
+        named = self.packages.named(graders, project_id)
+        self.check_graders(named)
+        return named
+
+    def grader_kinds(self, line_id: str | None) -> list[GraderKind]:
+        """The kinds of this app and, for a line, the own graders of its project."""
+        if line_id is None:
+            return list(KINDS.values())
+        project_id = self._projects.get_line(line_id).project_id
+        return [*KINDS.values(), *self.packages.kinds(project_id)]
+
     def check_graders(self, graders: Sequence[GraderConfig]) -> None:
         """Raises GraderSettingsError for the first grader that cannot work."""
         if len({g.id for g in graders}) != len(graders):
@@ -773,9 +906,18 @@ class EvaluationService:
             make_grader(grader, self._tools)
 
     def try_graders(
-        self, configs: Sequence[GraderConfig], rule: GraderRule, answers: Sequence[GraderInput]
+        self,
+        configs: Sequence[GraderConfig],
+        rule: GraderRule,
+        answers: Sequence[GraderInput],
+        *,
+        line_id: str | None = None,
     ) -> list[CombinedGrade]:
-        self.check_graders(configs)
+        """An own grader needs the line, because it belongs to one project."""
+        if line_id is not None:
+            configs = self.usable_graders(line_id, configs)
+        else:
+            self.check_graders(self.packages.named(configs, ""))
         graders = [(config, make_grader(config, self._tools)) for config in configs]
         return [grade_all(graders, answer, rule) for answer in answers]
 
@@ -789,6 +931,7 @@ def create() -> EvaluationService:
         curation=registry.get(Curation),
         datasets=registry.get(Datasets),
         audit=registry.get(Audit),
+        retention=registry.get(Security).retention,
         llm=registry.get(Llm),
         catalogue=registry.get(Catalogue),
         serving=registry.get(Serving),

@@ -1,7 +1,5 @@
 title = "Datasets"
 owner = "dev24"
-# It works. Two tests of the module `api` have to become independent of the number of routes first: see issue #21.
-# `uv run nx dev --enable datasets` starts it on your computer.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry", "evaluation"]
+depends_on = ["projects", "security", "sources", "curation", "catalogue", "llm", "registry", "evaluation", "compute"]

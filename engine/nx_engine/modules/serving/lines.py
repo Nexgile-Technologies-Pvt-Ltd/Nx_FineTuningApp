@@ -61,7 +61,13 @@ from nx_engine.contracts.serving import (
 )
 from nx_engine.core.errors import AppError
 from nx_engine.core.ids import new_id
-from nx_engine.modules.serving.models import LineRow, SwitchRow
+from nx_engine.modules.serving.models import (
+    GuardHitRow,
+    GuardrailsRow,
+    LineRow,
+    ScalingRow,
+    SwitchRow,
+)
 
 log = logging.getLogger(__name__)
 
@@ -806,7 +812,8 @@ class Lines:
         """The entries in the activity log stay."""
         with self._session() as session:
             session.execute(delete(SwitchRow).where(SwitchRow.line_id == line_id))
-            session.execute(delete(LineRow).where(LineRow.line_id == line_id))
+            for table in (LineRow, ScalingRow, GuardrailsRow, GuardHitRow):
+                session.execute(delete(table).where(table.line_id == line_id))
 
     def wait(self, line_id: str, seconds: float) -> bool:
         """For tests: until no switch of the line runs."""

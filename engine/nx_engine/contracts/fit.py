@@ -261,6 +261,16 @@ class Fit(Protocol):
 
     def latest_verdict(self, line_id: str) -> FitVerdict | None: ...
 
+    def check_again(self, line_id: str, *, because: str) -> FitVerdict | None:
+        """Work out the answer of a line again now, because something was found elsewhere, such as
+        a base model that is good enough without tuning. ``because`` is one sentence for the
+        history and the alert.
+
+        It counts as done by the app, not by a person. None when the line has no answer yet, is
+        archived, or when no new answer could be worked out: the history then says why.
+        """
+        ...
+
     def verdicts(self, line_id: str) -> tuple[FitVerdict, ...]:
         """All verdicts of a line, the newest first."""
         ...

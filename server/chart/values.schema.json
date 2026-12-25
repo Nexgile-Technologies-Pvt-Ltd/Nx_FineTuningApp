@@ -306,20 +306,6 @@
         }
       }
     },
-    "gateway": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "drainSeconds": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 600
-        },
-        "resources": {
-          "type": "object"
-        }
-      }
-    },
     "ingress": {
       "type": "object",
       "additionalProperties": false,
@@ -393,40 +379,6 @@
     },
     "fullnameOverride": {
       "type": "string"
-    },
-    "telemetry": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "traces": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "endpoint": {
-              "type": "string",
-              "pattern": "^(https?://.*)?$"
-            }
-          }
-        },
-        "metrics": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            }
-          }
-        }
-      }
-    },
-    "logs": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "content": {
-          "type": "boolean"
-        }
-      }
     }
   },
   "allOf": [

@@ -3,12 +3,16 @@
  * the run file, for the screen and for every other program, so that both get the same file.
  */
 import { type FormErrors, parseNumber } from '@nexgile/ui';
-import type { Choices, Options, PromptSet } from './data';
+import type { Choices, ModelOption, Options, PromptSet } from './data';
 
 export type Bits = '16' | '8' | '4';
+export type Method = NonNullable<Choices['method']>;
+export type Divergence = NonNullable<NonNullable<Choices['on_policy']>['divergence']>;
 
 export interface Values {
   name: string;
+  /** The student learns from texts of the teacher, or from its scores for the student's own. */
+  method: Method;
   teacher: string;
   student: string;
   prompts: string;
@@ -18,8 +22,11 @@ export interface Values {
   sample: string;
   answers: string;
   longest_answer: string;
-  /** Empty means what fits the number of answers. */
+  /** Empty means what fits the number of answers, or the method. */
   temperature: string;
+  /** Only for scores: how the two models are compared. */
+  divergence: Divergence;
+  teacher_bits: Bits;
   keep_reasoning: boolean;
   show_passages: boolean;
   minimum_gap: string;
@@ -64,6 +71,7 @@ export function startValues(options: Options): Values {
   );
   return {
     name: 'Distillation',
+    method: 'written_answers',
     teacher: teacher && teacher.blocked_reason === null ? teacher.id : '',
     student: (free.find((it) => it.files_here) ?? free[0])?.id ?? '',
     prompts: options.prompt_sets[0]?.id ?? '',
@@ -73,6 +81,8 @@ export function startValues(options: Options): Values {
     answers: text(defaults.answers_per_prompt),
     longest_answer: text(defaults.longest_answer),
     temperature: '',
+    divergence: defaults.on_policy.divergence ?? 'reverse_kl',
+    teacher_bits: text(defaults.on_policy.teacher_bits ?? 16) as Bits,
     keep_reasoning: false,
     show_passages: true,
     minimum_gap: text(defaults.minimum_gap),
@@ -105,6 +115,12 @@ const NUMBERS = {
   seed: [0, 4_294_967_295, true],
 } as const satisfies Partial<Record<keyof Values, readonly [number, number, boolean]>>;
 
+/** Choices about the answers of the teacher. With scores it writes none. */
+const ABOUT_WRITTEN_ANSWERS: ReadonlySet<keyof Values> = new Set(['answers', 'expert_weight']);
+
+/** A hosted service writes texts, and gives no scores for the text of another model. */
+export const canScore = (model: ModelOption) => model.kind === 'open_weights';
+
 /** Also takes 2e-4, as people write a learning rate. */
 export function toNumber(value: string): number | null {
   const plain = value.trim();
@@ -121,7 +137,9 @@ export function toAmount(value: string): string | null {
 export function problemsOf(values: Values, sets: readonly PromptSet[]): FormErrors<Values> {
   const problems: FormErrors<Values> = {};
   if (!values.name.trim()) problems.name = 'Enter a name.';
-  if (!values.teacher) problems.teacher = 'Choose the model that writes the answers.';
+  const scores = values.method === 'on_policy';
+  if (!values.teacher)
+    problems.teacher = `Choose the model that ${scores ? 'scores' : 'writes'} the answers.`;
   if (!values.student) problems.student = 'Choose the model that learns.';
   const set = sets.find((it) => it.id === values.prompts);
   if (!set) problems.prompts = 'Add prompts, or choose a set that is here.';
@@ -139,6 +157,7 @@ export function problemsOf(values: Values, sets: readonly PromptSet[]): FormErro
   }
   for (const [name, [low, high, whole]] of Object.entries(NUMBERS)) {
     const key = name as keyof typeof NUMBERS;
+    if (scores && ABOUT_WRITTEN_ANSWERS.has(key)) continue;
     const value = toNumber(values[key]);
     if (value === null || value < low || value > high || (whole && !Number.isInteger(value)))
       problems[key] = `Enter a ${whole ? 'whole ' : ''}number from ${low} to ${high}.`;
@@ -147,13 +166,19 @@ export function problemsOf(values: Values, sets: readonly PromptSet[]): FormErro
     const temperature = toNumber(values.temperature);
     if (temperature === null || temperature < 0 || temperature > 2)
       problems.temperature = 'Enter a number from 0 to 2, or leave it empty.';
-    else if (temperature === 0 && toNumber(values.answers) !== 1)
+    else if (scores && temperature === 0)
+      problems.temperature = 'Enter a number above 0, so that the student tries different answers.';
+    else if (!scores && temperature === 0 && toNumber(values.answers) !== 1)
       problems.temperature = 'Several answers need more than 0, or all of them would be the same.';
   }
-  if (values.longer_than_experts.trim()) {
+  if (!scores && values.longer_than_experts.trim()) {
     const times = toNumber(values.longer_than_experts);
     if (times === null || times < 1 || times > 100)
       problems.longer_than_experts = 'Enter a number from 1 to 100, or leave it empty.';
+  }
+  if (scores && !problems.longest_answer && !problems.max_length) {
+    if (Number(toNumber(values.longest_answer)) >= Number(toNumber(values.max_length)))
+      problems.longest_answer = 'Enter less than the longest row, so that the question has room.';
   }
   return problems;
 }
@@ -167,6 +192,9 @@ export function toChoices(
 ): Choices {
   const { defaults } = options;
   const number = (value: string) => toNumber(value) ?? 0;
+  const scores = values.method === 'on_policy';
+  // What the form has from the other method does not count, and is not sent.
+  const experts = scores ? '' : values.experts;
   return {
     project_id: place.projectId,
     line_id: place.lineId,
@@ -174,22 +202,28 @@ export function toChoices(
     teacher_id: values.teacher,
     student_id: values.student,
     prompt_set_id: values.prompts,
+    method: values.method,
+    on_policy: scores
+      ? {
+          divergence: values.divergence,
+          teacher_bits: Number(values.teacher_bits) as 16 | 8 | 4,
+        }
+      : null,
     budget: { amount: toAmount(values.budget) ?? '0', currency: values.currency.trim() },
     use_prompts: values.sample.trim() ? number(values.sample) : null,
     accept_part: answers.acceptPart ?? false,
-    answers_per_prompt: number(values.answers),
+    answers_per_prompt: scores ? 1 : number(values.answers),
     longest_answer: number(values.longest_answer),
     temperature: values.temperature.trim() ? number(values.temperature) : null,
-    keep_reasoning: values.keep_reasoning,
-    show_passages: values.show_passages,
+    keep_reasoning: !scores && values.keep_reasoning,
+    show_passages: !scores && values.show_passages,
     minimum_gap: number(values.minimum_gap),
-    expert_version_id: values.experts || null,
-    every_expert_row: values.every_expert_row,
-    expert_weight: number(values.expert_weight),
-    judge_id: values.judge || null,
-    longer_than_experts: values.longer_than_experts.trim()
-      ? number(values.longer_than_experts)
-      : null,
+    expert_version_id: experts || null,
+    every_expert_row: experts !== '' && values.every_expert_row,
+    expert_weight: experts ? number(values.expert_weight) : 1,
+    judge_id: (!scores && values.judge) || null,
+    longer_than_experts:
+      !scores && values.longer_than_experts.trim() ? number(values.longer_than_experts) : null,
     compare_with_ordinary: values.ordinary !== NO_ORDINARY,
     ordinary_version_id: [SUGGESTED, NO_ORDINARY].includes(values.ordinary)
       ? null

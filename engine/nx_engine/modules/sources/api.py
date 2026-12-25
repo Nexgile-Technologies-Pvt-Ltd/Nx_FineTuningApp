@@ -24,17 +24,20 @@ from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.api_holding import SyncActivity, activity_info
 from nx_engine.modules.sources.api_holding import router as holding_router
+from nx_engine.modules.sources.api_readers import router as readers_router
 from nx_engine.modules.sources.api_review import router as review_router
 from nx_engine.modules.sources.api_sharing import NewSharing
 from nx_engine.modules.sources.api_sharing import router as sharing_router
 from nx_engine.modules.sources.connect import KINDS, InvalidInputError, find_kind
 from nx_engine.modules.sources.connectors.base import PlaceKind
+from nx_engine.modules.sources.extraction import WAITS
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
 from nx_engine.modules.sources.models import PreviewRow, SourceRow, SyncEntryRow, SyncRow
 from nx_engine.modules.sources.multipart import read_files
 from nx_engine.modules.sources.ports import JobNow
 from nx_engine.modules.sources.preview import Scope, type_label
 from nx_engine.modules.sources.previews import PreviewState
+from nx_engine.modules.sources.readers import FileGroup, ReaderKind
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Every, Schedule
 from nx_engine.modules.sources.service import KnownFiles, SourcesService
@@ -43,6 +46,7 @@ from nx_engine.modules.sources.signin import SignIn, SignInState
 
 router = APIRouter()
 router.include_router(review_router)
+router.include_router(readers_router)
 router.include_router(holding_router)
 router.include_router(sharing_router)
 
@@ -165,6 +169,7 @@ class SourceInfo(ContractModel):
     settings: dict[str, Any]
     rules: RulesModel
     reading: ReadingModel
+    reader_problem: ReaderProblem | None
     schedule: ScheduleModel
     next_sync_at: UtcDatetime | None
     question: ManyMissing | None
@@ -186,11 +191,21 @@ class ReadingModel(ContractModel):
 
     languages: list[str] = Field(default_factory=lambda: ["en"], max_length=20)
     """The languages of scanned pages, the most likely one first."""
+    readers: dict[FileGroup, ReaderKind] | None = None
+    """Which reader reads a group of file types, when it is not the usual one. In a change,
+    `null` leaves them as they are."""
 
 
 class LanguageInfo(ContractModel):
     code: str
     name: str
+
+
+class ReaderProblem(ContractModel):
+    """Why documents of a source wait, although nothing is wrong with them."""
+
+    message: str
+    next_step: str
 
 
 class NewSource(ContractModel):
@@ -370,7 +385,7 @@ def add_connection(body: NewSource) -> SourceInfo:
         body.kind,
         body.settings,
         rules=_rules(body.rules),
-        reading=ReadingChoice.of(body.reading.languages),
+        reading=ReadingChoice.of(body.reading.languages, _readers(body.reading)),
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
         allow_addresses=body.allow_addresses,
@@ -390,12 +405,19 @@ def get_connection(source_id: Id) -> SourceInfo:
 def change_connection(source_id: Id, body: SourceChange) -> SourceInfo:
     """Change the name, the settings, the rules or the secrets of a source."""
     service = _service()
+    reading = None
+    if body.reading is not None:
+        readers = _readers(body.reading)
+        if readers is None:
+            before = service.get_source(source_id).reading.get("settings") or {}
+            readers = dict(ReadingChoice.from_dict(before).readers)
+        reading = ReadingChoice.of(body.reading.languages, readers)
     row = service.update_source(
         source_id,
         name=body.name,
         settings=body.settings,
         rules=_rules(body.rules) if body.rules is not None else None,
-        reading=ReadingChoice.of(body.reading.languages) if body.reading is not None else None,
+        reading=reading,
         schedule=Schedule(**body.schedule.model_dump()) if body.schedule is not None else None,
         known_files=body.known_files,
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
@@ -480,6 +502,18 @@ def count_scope(source_id: Id, body: RulesModel) -> PreviewCount:
     service = _service()
     row = service.get_preview(source_id)
     return _count(service.count_scope(source_id, _rules(body)), row.reasons if row else {})
+
+
+@router.post(
+    "/connections/{source_id}/read",
+    status_code=202,
+    openapi_extra={"x-right": "build", "x-audit": ["sources.documents_read"]},
+)
+def read_waiting(source_id: Id) -> JobStarted:
+    """Read the documents that are stored and wait, for example until their reader is back."""
+    service = _service()
+    source = service.get_source(source_id)
+    return JobStarted(job_id=service.start_reading(source.project_id, source.id))
 
 
 @router.post("/connections/{source_id}/syncs", status_code=202)
@@ -680,6 +714,12 @@ class _BodyStream:
         return await anext(self._chunks, None)
 
 
+def _readers(model: ReadingModel) -> dict[str, str] | None:
+    if model.readers is None:
+        return None
+    return {group.value: reader.value for group, reader in model.readers.items()}
+
+
 def _rules(model: RulesModel) -> Rules:
     return Rules.from_dict(model.model_dump())
 
@@ -716,6 +756,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         settings=row.settings,
         rules=RulesModel(**row.rules),
         reading=ReadingModel(**ReadingChoice.from_dict(row.reading.get("settings", {})).as_dict()),
+        reader_problem=ReaderProblem(**waits) if (waits := row.reading.get(WAITS)) else None,
         schedule=ScheduleModel(**Schedule.from_dict(row.schedule).as_dict()),
         next_sync_at=row.next_sync_at,
         question=ManyMissing(**row.question) if row.question else None,

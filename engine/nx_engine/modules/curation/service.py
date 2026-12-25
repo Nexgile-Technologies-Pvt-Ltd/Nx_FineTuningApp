@@ -14,18 +14,23 @@ from nx_engine.contracts.curation import (
     StaleReason,
 )
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.security import Security
 from nx_engine.core import registry
 
 from .categories import Categories
 from .chunks import Chunks
 from .classification import Classification
 from .duplicates import Duplicates
+from .edits import ChunkEdits
 from .models import AssignmentRow
+from .old_versions import OldVersions
 from .originals import Originals
+from .pairs_to_check import PairsToCheck
 from .project import CurationOfAProject
 from .runs import RunKind, Runs
 from .samples import Samples
 from .screening import CleanDocument, DocumentHeldError, Screening
+from .time_limits import DocumentKeeper
 
 PREVIEW_LENGTH = 6000
 
@@ -39,6 +44,7 @@ def start() -> None:
     """The engine calls this when the workspace is open."""
     service = cast(CurationService, registry.get(Curation))
     registry.get(Projects).register(CurationOfAProject(service.chunks))
+    registry.get(Security).retention.register(DocumentKeeper(service.duplicates))
 
 
 class CurationService:
@@ -48,7 +54,16 @@ class CurationService:
         self.categories = Categories()
         self.classification = Classification(self.screening, self.categories)
         self.duplicates = Duplicates(self.screening, self.classification)
-        self.chunks = Chunks(self.screening, self.categories, self.classification, self.duplicates)
+        self.old_versions = OldVersions(self.screening, self.duplicates)
+        self.chunks = Chunks(
+            self.screening,
+            self.categories,
+            self.classification,
+            self.duplicates,
+            self.old_versions,
+        )
+        self.edits = ChunkEdits(self.screening, self.chunks)
+        self.pairs = PairsToCheck()
         self.originals = Originals(self.chunks)
         self.runs = Runs(
             {
@@ -56,6 +71,7 @@ class CurationService:
                 RunKind.CLASSIFY: self.classification.run,
                 RunKind.SUGGEST: self.classification.suggest,
                 RunKind.DUPLICATES: self.duplicates.find,
+                RunKind.VERSIONS: self.old_versions.read_all,
                 RunKind.CHUNKS: self.chunks.cut_all,
                 RunKind.ORIGINALS: self.originals.delete_finished,
             }

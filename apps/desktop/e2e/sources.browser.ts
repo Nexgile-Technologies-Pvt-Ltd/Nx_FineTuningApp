@@ -4,7 +4,15 @@
  * engine/nx_engine/modules/sources/tests/review_server.py starts it. All documents are made up.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -129,6 +137,21 @@ async function readyNames(page: Page, projectId: string): Promise<string[]> {
   );
   const { items } = (await answer.json()) as { items: { name: string }[] };
   return items.map(({ name }) => name).sort();
+}
+
+/** Starts the first sync of a source, with the decision of a person that it asks for. */
+async function approve(request: APIRequestContext, sync: string, projectId: string) {
+  await request.post(`${address}/api/v1${sync}`, { data: {}, headers: { Origin: address } });
+  const gates = `/registry/gates?project_id=${projectId}`;
+  const { items } = (await (await request.get(`${address}/api/v1${gates}`)).json()) as {
+    items: { id: string }[];
+  };
+  const gate = `/registry/gates/${items[0]?.id}`;
+  const { seen } = (await (await request.get(`${address}/api/v1${gate}`)).json()) as {
+    seen: string;
+  };
+  await post(request, `${gate}/decision`, { seen, approve: true, reason: 'A sample' });
+  await post(request, sync, {});
 }
 
 test('accept: the text is used as it is, and the next document comes', async ({ page }) => {
@@ -289,19 +312,8 @@ test('many changes at once wait, and are released as one batch', async ({ page }
     settings: { folder: place },
   });
   const sync = `/sources/connections/${source.id}/syncs`;
-  // The first try asks for the decision of a person about this source.
-  await request.post(`${address}/api/v1${sync}`, { data: {}, headers: { Origin: address } });
-  const gates = `/registry/gates?project_id=${project.id}`;
-  const { items } = (await (await request.get(`${address}/api/v1${gates}`)).json()) as {
-    items: { id: string }[];
-  };
-  const gate = `/registry/gates/${items[0]?.id}`;
-  const { seen } = (await (await request.get(`${address}/api/v1${gate}`)).json()) as {
-    seen: string;
-  };
-  await post(request, `${gate}/decision`, { seen, approve: true, reason: 'A sample' });
+  await approve(request, sync, project.id);
   const ready = async () => (await readyNames(page, project.id)).length;
-  await post(request, sync, {});
   await expect.poll(ready).toBe(3);
 
   write(3, 28);
@@ -323,4 +335,108 @@ test('many changes at once wait, and are released as one batch', async ({ page }
   await expect.poll(ready).toBe(28);
   await page.getByRole('tab', { name: 'Decided' }).click();
   await expect(page.getByText('The notes of this year.').first()).toBeVisible();
+});
+
+test('say who may see the documents, and deal with what fewer people may see', async ({ page }) => {
+  const { request } = page;
+  const place = join(folder, 'handbook');
+  mkdirSync(place, { recursive: true });
+  for (const name of ['holidays.txt', 'salaries.txt']) {
+    writeFileSync(join(place, name), `Made-up rules in ${name}.`);
+  }
+  const project = await post<{ id: string }>(request, '/projects', {
+    name: 'Handbook',
+    business_unit: 'HR',
+    owner_name: 'Sample Person',
+  });
+  await page.goto(`${address}/#/sources?project=${project.id}`);
+  await button(page, 'Connect a source').first().click();
+  await page.getByLabel('Folder', { exact: true }).fill(place);
+  await page.getByLabel('Name', { exact: true }).fill('Handbook');
+  await button(page, 'Connect and look').click();
+  await expect(
+    page.getByText('Choose one. The app keeps it for every document here.'),
+  ).toBeVisible();
+  await page.getByRole('radio', { name: 'Everybody in the company' }).check();
+  await button(page, 'Connect and look').click();
+  await expect(page.getByRole('heading', { name: 'Files of “Handbook”' })).toBeVisible();
+
+  const { items } = (await (
+    await request.get(`${address}/api/v1/sources/connections?project_id=${project.id}`)
+  ).json()) as { items: { id: string }[] };
+  const source = `/sources/connections/${items[0]?.id}`;
+  await approve(request, `${source}/syncs`, project.id);
+  await expect.poll(async () => (await readyNames(page, project.id)).length).toBe(2);
+
+  await page.goto(`${address}/#${source}?project=${project.id}`);
+  await expect(page.getByText('Everybody in the company. It counts for 2 documents')).toBeVisible();
+  await button(page, 'Enter by hand').click();
+  await page.getByRole('radio', { name: 'Certain people and groups' }).check();
+  await page.getByRole('textbox', { name: 'Groups' }).fill('HR team');
+  await button(page, 'Save').click();
+  await expect(page.getByText('HR team. It counts for 2 documents')).toBeVisible();
+
+  // Nothing goes on by itself: the documents wait on a list until somebody has dealt with them.
+  await page.getByRole('link', { name: 'Show them, and what was made from them' }).click();
+  const rows = page.getByRole('grid', { name: 'Documents that fewer people may see' });
+  await rows.getByText('salaries.txt').click();
+  const panel = page.getByRole('dialog', { name: 'salaries.txt' });
+  await expect(panel.getByText('No dataset and no model has used this document.')).toBeVisible();
+  await expect(panel.getByText('HR team')).toBeVisible();
+  await panel.getByRole('button', { name: 'Take it off the list' }).click();
+  await page.getByRole('textbox', { name: 'What you did' }).fill('Nothing was made from it.');
+  await button(page, 'Take off the list').click();
+  await expect(rows.getByText('salaries.txt')).toHaveCount(0);
+  await expect(rows.getByText('holidays.txt')).toBeVisible();
+});
+
+test('compare two readers, choose one, and read again', async ({ page }) => {
+  const { request } = page;
+  const place = join(folder, 'rates');
+  mkdirSync(place, { recursive: true });
+  copyFileSync(join(folder, 'files', 'claims.pdf'), join(place, 'claims.pdf'));
+  const project = await post<{ id: string }>(request, '/projects', {
+    name: 'Rates',
+    business_unit: 'Claims',
+    owner_name: 'Sample Person',
+  });
+  const source = await post<{ id: string }>(request, '/sources/connections', {
+    project_id: project.id,
+    name: 'Rates',
+    kind: 'local_folder',
+    settings: { folder: place },
+  });
+  await approve(request, `/sources/connections/${source.id}/syncs`, project.id);
+  const states = async () => {
+    const list = await request.get(`${address}/api/v1/sources/documents?project_id=${project.id}`);
+    return ((await list.json()) as { items: { state: string }[] }).items.map((item) => item.state);
+  };
+  await expect.poll(states).toEqual(['needs_review']);
+
+  // The stand-in for the document reader takes a 5 for an S. The built-in reader takes the text
+  // that the file has.
+  await page.goto(`${address}/#/sources/documents?project=${project.id}`);
+  await page
+    .getByRole('row', { name: /claims\.pdf/ })
+    .getByRole('checkbox')
+    .check();
+  await button(page, 'Compare readers').click();
+  await button(page, 'Compare').click();
+  await expect(page.getByRole('heading', { name: 'Two readers compared' })).toBeVisible();
+  await page.getByLabel('Show').selectOption('The whole text');
+  const side = (name: string) => page.getByRole('region', { name });
+  await expect(side('Document reader').getByText('S000 EUR')).toBeVisible();
+  await expect(side('Built-in reader').getByText('5000 EUR')).toBeVisible();
+
+  // Neither the comparison nor the choice of a reader touches a document that was read already.
+  await page.goto(`${address}/#/sources/connections/${source.id}?project=${project.id}`);
+  await button(page, 'Choose the readers').click();
+  await page.getByLabel('PDF').selectOption('Built-in reader');
+  await button(page, 'Save the readers').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await states()).toEqual(['needs_review']);
+
+  await button(page, 'Read again').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Read again' }).click();
+  await expect.poll(states).toEqual(['ready']);
 });

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 from nx_engine.contracts.projects import (
     LineAction,
@@ -118,3 +122,18 @@ class Keeper:
             raise RuntimeError("made to fail")
         self.deleted.append(item_id)
         self.keeping.pop(item_id, None)
+
+
+SAMPLES = Path(__file__).parents[5] / "fixtures" / "compare"
+
+
+def check_sample(name: str, value: Any) -> None:
+    """The tests of the screen use these files. `NX_WRITE_SAMPLES=1` writes them again."""
+    assert value["is_sample_data"]
+    file = SAMPLES / f"{name}.json"
+    if os.environ.get("NX_WRITE_SAMPLES"):
+        about = "Made up. Not a result. The engine worked it out from invented models."
+        file.parent.mkdir(exist_ok=True)
+        text = json.dumps({"about": about, "value": value}, ensure_ascii=False, indent=1)
+        file.write_text(text + "\n", encoding="utf-8", newline="\n")
+    assert json.loads(file.read_text(encoding="utf-8"))["value"] == value

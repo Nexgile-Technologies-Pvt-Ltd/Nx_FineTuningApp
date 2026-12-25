@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -16,6 +16,7 @@ import httpx
 import pytest
 from nx_engine.contracts.projects import LineAction, Outcome, Stage, StageState
 from nx_engine.contracts.registry import Version, VersionStatus
+from nx_engine.contracts.security import THE_APP
 from nx_engine.contracts.serving import (
     EndpointState,
     ModelRef,
@@ -30,17 +31,22 @@ from nx_engine.contracts.serving import (
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.compute import FakeCompute
+from nx_engine.fakes.cost import FakeCost
+from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID as LINE
 from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving import health
+from nx_engine.modules.serving.conversion import TRAINED
 from nx_engine.modules.serving.figures import Figures
+from nx_engine.modules.serving.gpu_time import Meter
 from nx_engine.modules.serving.guard.keeper import Keeper, Watch
 from nx_engine.modules.serving.guard.rules import GuardRule
 from nx_engine.modules.serving.guard.saved import SavedGuardrails
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.models import LineRow, SwitchRow
+from nx_engine.modules.serving.scale_rules import ScaleRules
 from nx_engine.modules.serving.service import ServingService
 from sqlalchemy import select
 
@@ -67,16 +73,38 @@ class Town(World):
     """A world whose model line has users."""
 
     def __init__(
-        self, database: Database, folder: Path, compute: FakeCompute | None = None
+        self, database: Database, folder: Path, compute: FakeCompute | None = None, **more: Any
     ) -> None:
-        super().__init__(database, folder, compute=compute or SmallComputer())
         self.projects = FakeProjects()
         self.security = FakeSecurity()
         self.told: list[str] = []
         self.later = timedelta(0)
+        self.prices = FakePricing()
+        self.cost = FakeCost(self.prices, now=self.now)
+        self.scale_rules = ScaleRules(
+            database.session,
+            database.read_session,
+            projects=lambda: self.projects,
+            security=lambda: self.security,
+            cost=lambda: self.cost,
+            pricing=lambda: self.prices,
+            publish=self.publish,
+            clock=self.now,
+        )
+        self.meter = Meter(self.cost.record_gpu_time, self.scale_rules.gpu_name, self.now)
+        super().__init__(
+            database,
+            folder,
+            compute=compute or SmallComputer(),
+            rules=self.scale_rules,
+            meter=self.meter,
+            lines_of=lambda endpoint: self.serving.lines_of(endpoint),
+            note=lambda action, endpoint: self.serving.note(action, endpoint, THE_APP),
+            **more,
+        )
         self.check: Callable[..., None] = health.check
         self.registry = _ReadsTheWorkspace(self.registry, database)  # type: ignore[assignment]
-        self.serving = self.open()
+        self.serving: ServingService = self.open()
 
     def open(self) -> ServingService:
         """The app starts. The table rows stay from one start to the next."""
@@ -89,7 +117,7 @@ class Town(World):
                 versions=lambda: self.registry,
                 projects=lambda: self.projects,
                 security=lambda: self.security,
-                publish=lambda topic, data: self.told.append(f"{topic} {data['line_id']}"),
+                publish=self.publish,
                 check=lambda e: self.check(
                     lambda: httpx.Client(trust_env=False), self.controller.for_own_question(e)
                 ),
@@ -127,12 +155,28 @@ class Town(World):
         return ServingService(
             self.controller,
             lambda: None,
+            self.forget,
             self.processes,
             lambda: self.security,
             lines,
             figures,
             guardrails,
+            scale_rules=self.scale_rules,
+            meter=self.meter,
         )
+
+    def forget(self, digests: Collection[str] | None) -> None:
+        if digests is None:
+            self.converter.forget_trained()
+        else:
+            self.converter.forget(digests)
+
+    def trained(self) -> list[Path]:
+        """The converted files that hold weights of the user."""
+        return list((self.converter.folder / TRAINED).glob("*.gguf"))
+
+    def publish(self, topic: str, data: dict[str, object]) -> None:
+        self.told.append(f"{topic} {data['line_id']}")
 
     def watch(self, line_id: str, version_id: str, request_id: str | None) -> Watch | None:
         return self.serving.guardrails.watch(line_id, version_id, request_id)
@@ -569,3 +613,45 @@ def test_an_unexpected_error_leaves_no_server_behind(town: Town) -> None:
     town.check = health.check
     town.live(new)
     assert "New." in town.answer()
+
+
+def test_the_files_of_the_live_version_are_deleted(town: Town) -> None:
+    """A person did that although it was in use (#170). No copy of its weights stays."""
+    old, live = town.released("I am v1"), town.released("I am v2")
+    town.live(old)
+    town.live(live)
+    chat = town.ready(town.serving.start(ModelRef.version(live.id), Purpose.TEST_CHAT))
+    assert len(town.trained()) == 2
+    town.serving.files_deleted(live.id, [file.digest for file in live.files])
+    assert town.serving.route(LINE) is None and town.serving.lines.live_version(LINE) is None
+    # The live one ends in the background, so that answers which are written now can end.
+    eventually(lambda: live.id not in {e.model.version_id for e in town.serving.endpoints()})
+    assert town.serving.get(chat.id).reason == "The files of this version were deleted."
+    assert len(town.trained()) == 1
+
+
+def test_the_key_of_the_server_is_locked(town: Town) -> None:
+    """`security` takes the models out of use, and then no readable copy stays (NFR-11)."""
+    town.live(town.released("I am v1"))
+    locked = threading.Thread(target=town.serving.key_is_locked)
+    town.serving._is_locked = True
+    locked.start()
+    time.sleep(0.3)
+    assert town.trained() and town.serving.routes()  # `security` first notes what was live.
+    town.serving.take_down(LINE)
+    locked.join(20)
+    assert not town.trained() and not town.serving.endpoints()
+
+
+def test_the_key_comes_back_at_once(town: Town) -> None:
+    town.live(town.released("I am v1"))
+    town.serving._is_locked = False
+    town.serving.key_is_locked()
+    assert town.trained() and "I am v1" in town.answer()
+
+
+def test_a_model_that_nobody_ended_does_not_outlive_the_key(town: Town) -> None:
+    town.ready(town.serving.start(ModelRef.version(town.released("I am v1").id), Purpose.TEST_CHAT))
+    town.serving._is_locked = True
+    town.serving.key_is_locked(patience=0.1)
+    assert not town.trained() and not town.serving.endpoints()

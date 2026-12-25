@@ -26,7 +26,7 @@ async function openCharts(page: Page, section = 'charts', more = ''): Promise<vo
 
 test.describe('accessibility checks of the charts', () => {
   for (const theme of ['light', 'dark'] as const) {
-    for (const section of ['charts', 'chart-corners', 'timeline']) {
+    for (const section of ['charts', 'chart-corners', 'timeline', 'comparisons', 'layers']) {
       test(`${section}, ${theme} theme`, async ({ page }) => {
         await openCharts(page, section, `&theme=${theme}`);
         await expectAccessible(page);

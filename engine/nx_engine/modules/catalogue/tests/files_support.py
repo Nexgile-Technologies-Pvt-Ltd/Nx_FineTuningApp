@@ -45,10 +45,15 @@ class FilesWorld(World):
             workspace_id=lambda: self.workspace_id,
             file_lists=self.lists,
             load_jobs=self.jobs,
+            **self.options(),
         )
         service.files.loads.wait = lambda seconds: None
         registry.current().provide(Catalogue, service)  # the job looks for it there
         return service
+
+    def options(self) -> dict[str, Any]:
+        """More for the service."""
+        return {}
 
     @property
     def files(self) -> Any:

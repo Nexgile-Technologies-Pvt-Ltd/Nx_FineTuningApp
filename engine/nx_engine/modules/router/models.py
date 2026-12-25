@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Index, Integer, text
+from sqlalchemy import ForeignKey, Index, Integer, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
+
+_ONLY_FOR_ALL = "shared: only routes that need a role for every project show it"
 
 
 class Base(DeclarativeBase):
@@ -90,6 +92,8 @@ class KeyRow(Base):
     """The only tasks this key is for, as a JSON list. None means every task."""
     requests_per_minute: Mapped[int | None]
     tokens_per_minute: Mapped[int | None]
+    expensive_per_hour: Mapped[int | None]
+    """Requests for the expensive models, see ``nx_gateway.settings.Settings.expensive``."""
     replaces: Mapped[str | None]
     """The first key in a row of keys that replaced each other. They share their limits."""
     created_at: Mapped[datetime]
@@ -315,10 +319,19 @@ class RolloutRow(Base):
     stops_model: Mapped[bool]
     """The move started the model server of the new version. When the task goes back, nobody
     needs that server any more."""
+    goes_on_alone: Mapped[bool] = mapped_column(server_default="0")
+    """The app takes the next step by itself when every limit was measured and kept."""
+    alert: Mapped[str | None]
+    """What the app did by itself, and nobody has said yet that they saw it."""
+    alert_at: Mapped[datetime | None]
 
     __table_args__ = (
         Index(
-            "uq_router_rollouts_task", "task", unique=True, sqlite_where=text("ended_at IS NULL")
+            "uq_router_rollouts_task",
+            "task",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
         ),
     )
 
@@ -344,6 +357,49 @@ class RolloutStepRow(Base):
     errors_in_a_row: Mapped[int] = mapped_column(server_default="0")
     old_requests: Mapped[int] = mapped_column(server_default="0")
     without_conversation: Mapped[int] = mapped_column(server_default="0")
+
+
+class RolloutLimitRow(Base):
+    """One limit of a move, and what the app measured last (RTR-13)."""
+
+    __tablename__ = "router_rollout_limits"
+
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("router_rollouts.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    """``rollout_limits.LimitKind``."""
+    settings: Mapped[str]
+    """What a person has chosen, as JSON. It never changes while the move runs."""
+    state: Mapped[str]
+    """``rollout_limits.LimitState``. It is about the present step."""
+    value: Mapped[float | None]
+    measured: Mapped[int] = mapped_column(server_default="0")
+    over_since: Mapped[datetime | None]
+    """Kept here, so that a restart of the app does not start this time again."""
+
+    __table_args__ = ({"info": {"projects": _ONLY_FOR_ALL}},)
+
+
+class RolloutRequestRow(Base):
+    """A request of the present step that belongs to the share of the new model. The limits
+    look at the newest ones. They go when the step is over."""
+
+    __tablename__ = "router_rollout_requests"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """That of the request in the decision log."""
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("router_rollouts.id"))
+    step: Mapped[int]
+    at: Mapped[datetime]
+    is_answered: Mapped[bool | None]
+    """By the new model. None: nobody can tell, for example because the caller left."""
+    total_ms: Mapped[float | None]
+    score: Mapped[str | None]
+    """``waiting``, ``good``, ``bad`` or ``not_scored``. None: it is not in the sample."""
+
+    __table_args__ = (
+        Index("ix_router_rollout_requests_newest", "rollout_id", "step", "at"),
+        {"info": {"projects": _ONLY_FOR_ALL}},
+    )
 
 
 class TrainingProfileRow(Base):
@@ -385,6 +441,144 @@ class ConfidenceCheckRow(Base):
     """JSON: the confidence of each answer, and whether it was right. No text."""
     problem: Mapped[str | None]
     next_step: Mapped[str | None]
+
+
+class ShareCountRow(Base):
+    """How many requests of ten minutes went to an expensive model, for one key and task.
+    Kept for two weeks, to know what is usual."""
+
+    __tablename__ = "router_share_counts"
+    __table_args__ = ({"info": {"projects": "key_id in router_keys.id"}},)
+
+    slot: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    """The ten minutes, counted from 1970."""
+    key_id: Mapped[str] = mapped_column(primary_key=True)
+    """The first in a row of keys that replaced each other."""
+    task: Mapped[str] = mapped_column(primary_key=True)
+    """Empty for requests without a known task."""
+    requests: Mapped[int]
+    expensive: Mapped[int]
+    alert_id: Mapped[str | None] = mapped_column(index=True)
+    """They belong to this alert, so they do not say what is usual."""
+
+
+class ShareAlertRow(Base):
+    """More requests than usual went to expensive models, or a passage repeats in them."""
+
+    __tablename__ = "router_share_alerts"
+    __table_args__ = ({"info": {"projects": _ONLY_FOR_ALL}},)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    scope: Mapped[str]
+    """``key``, ``task`` or ``all``."""
+    scope_id: Mapped[str]
+    """The key or the task. Empty for all, and for requests without a known task."""
+    state: Mapped[str] = mapped_column(index=True)
+    began_at: Mapped[datetime]
+    found_at: Mapped[datetime] = mapped_column(index=True)
+    last_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    """The share is back at what is usual. None while it goes on."""
+    usual_share: Mapped[float]
+    is_new: Mapped[bool]
+    """The key or the task has too few earlier requests of its own. Then ``usual_share`` is
+    that of all requests."""
+    highest_share: Mapped[float]
+    requests: Mapped[int]
+    expensive: Mapped[int]
+    usual_per_hour: Mapped[int]
+    """The most expensive requests in one hour before the alert."""
+    allowed_share: Mapped[float | None]
+    """Set when a person called it expected: up to this share it is no news any more."""
+    digests: Mapped[str | None]
+    """JSON, for a passage that repeats. No text."""
+    decided_at: Mapped[datetime | None]
+    decided_by: Mapped[str | None]
+
+
+class ShadowRow(Base):
+    """A second model that answers a share of the requests of a task, too. Nobody gets these
+    answers."""
+
+    __tablename__ = "router_shadows"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """Also the seed that decides which requests get a shadow, so it never changes."""
+    task: Mapped[str]
+    model: Mapped[str]
+    """Written like the models in a policy."""
+    target_id: Mapped[str]
+    target_name: Mapped[str]
+    percent: Mapped[int]
+    line_id: Mapped[str | None]
+    """The model line whose reference and judge score the answers. None: nobody scores them."""
+    limit_micros: Mapped[int | None]
+    """What the shadow and its scoring may cost together. None: nothing of it costs money."""
+    currency: Mapped[str | None]
+    reason: Mapped[str]
+    started_at: Mapped[datetime]
+    started_by: Mapped[str]
+    ends_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    ended_by: Mapped[str | None]
+    end_reason: Mapped[str | None]
+    stops_model: Mapped[bool]
+    """The shadow started the model server of its version, and nobody else needs it."""
+    skipped: Mapped[str]
+    """JSON: how many requests got no shadow, for each reason."""
+    scoring_problem: Mapped[str | None]
+    """Why the last pair of answers got no score. None after one that did."""
+
+    __table_args__ = (
+        Index(
+            "uq_router_shadows_task",
+            "task",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+        {"info": {"projects": _ONLY_FOR_ALL}},
+    )
+
+
+class ShadowAnswerRow(Base):
+    """What an answer in shadow used, beside the real one to the same request. No text."""
+
+    __tablename__ = "router_shadow_answers"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    shadow_id: Mapped[str] = mapped_column(ForeignKey("router_shadows.id"), index=True)
+    request_id: Mapped[str]
+    """The real request in the decision log."""
+    at: Mapped[datetime]
+    project_id: Mapped[str]
+    target_id: Mapped[str]
+    version_id: Mapped[str | None]
+    line_id: Mapped[str | None]
+    is_answered: Mapped[bool]
+    error_code: Mapped[str | None]
+    calls_tools: Mapped[bool]
+    """The model wanted to use a tool of the agent. None ran."""
+    input_tokens: Mapped[int | None]
+    cached_input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    usage_estimated: Mapped[bool]
+    total_ms: Mapped[float | None]
+    real_target_id: Mapped[str | None]
+    real_total_ms: Mapped[float | None]
+    is_booked: Mapped[bool] = mapped_column(index=True)
+    """The ledger knows it, and the costs below are those of the ledger at that time."""
+    cost_micros: Mapped[int | None]
+    cost_picos: Mapped[int | None]
+    currency: Mapped[str | None]
+    real_cost_micros: Mapped[int | None]
+    real_cost_picos: Mapped[int | None]
+    real_currency: Mapped[str | None]
+    score: Mapped[str | None]
+    """``waiting``, ``scored`` or ``not_scored``. None: there is nothing to score."""
+    is_good: Mapped[bool | None]
+    real_is_good: Mapped[bool | None]
 
 
 class LogGapRow(Base):
