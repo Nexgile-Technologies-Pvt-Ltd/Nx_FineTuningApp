@@ -796,7 +796,7 @@ class Servers:
                 link.remove(path)
         self._audit(server_id, "file_removed", {"kind": found.kind, "name": found.name})
         if found.kind == "run":
-            self.settled(found.name)
+            self._is_gone(found.name)
         elif found.kind == "software":
             self.check(server_id)
         return self.contents(server_id)
@@ -807,7 +807,21 @@ class Servers:
         with self._session() as session:
             session.get_one(RunRow, run_id).is_there = True
 
-    def settled(self, run_id: str) -> None:
+    def settled(self, server_id: str, run_id: str, left: Mapping[str, int] | None) -> None:
+        """`left` is the listing of the folder of the run after it was removed."""
+        if left is not None:
+            self._audit(
+                server_id,
+                "run_files_removed",
+                {"run_id": run_id, "files_left": len(left)},
+                result=AuditResult.FAILED if left else AuditResult.SUCCEEDED,
+            )
+        if left:
+            log.warning("%d files of a run could not be removed from a server", len(left))
+        else:
+            self._is_gone(run_id)
+
+    def _is_gone(self, run_id: str) -> None:
         with self._session() as session:
             row = session.get(RunRow, run_id)
             if row:
@@ -843,10 +857,7 @@ class SavedAccess:
         self._servers.begun(run_id)
 
     def settled(self, run_id: str, left: Mapping[str, int] | None) -> None:
-        if left:
-            log.warning("%d files of a run could not be removed from a server", len(left))
-        else:
-            self._servers.settled(run_id)
+        self._servers.settled(self._id, run_id, left)
 
 
 _ADDRESS = ("host", "port", "user", "jump_host", "jump_port", "jump_user", "folder")

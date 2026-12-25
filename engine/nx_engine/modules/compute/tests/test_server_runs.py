@@ -36,7 +36,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.db import Database
 from nx_engine.fakes.security import FakeSecurity
-from nx_engine.fakes.training import Scenario, sample_spec
+from nx_engine.fakes.training import Scenario, sample_events, sample_spec
 from nx_engine.modules.compute.models import RunRow
 from nx_engine.modules.compute.runs.manager import Limits, Runs
 from nx_engine.modules.compute.runs.places import Job, ThisComputer
@@ -104,6 +104,7 @@ class Bench:
         self.access = SampleAccess(ssh, way, server, database)
         self.scenario, self.speed = Scenario.HEALTHY, 1_000_000.0
         self.program: str | None = None
+        self.pace = Pace(look_every=0.02, step=0.05, first_wait=0.1, longest_wait=0.5)
         self.states: list[str] = []
         self.opened: list[Runs] = []
         self.model = folder / "Modell"
@@ -116,7 +117,7 @@ class Bench:
         place = OnServer(
             self.access,
             lambda: {"PYTHONPATH": ENGINE},
-            pace=Pace(look_every=0.02, step=0.05, first_wait=0.1, longest_wait=0.5),
+            pace=self.pace,
             command=self._command,
         )
         runs = Runs(
@@ -282,6 +283,40 @@ def test_the_cable_is_pulled_while_the_run_works(bench: Bench) -> None:
     assert (run.state, run.reason) == (RunState.SUCCEEDED, None)
     numbers = [event["seq"] for event in bench.events(run_dir)]
     assert numbers == list(range(1, len(numbers) + 1))
+
+
+@pytest.mark.skipif(os.environ.get("NX_LONG_TESTS") != "1", reason="set NX_LONG_TESTS=1")
+@pytest.mark.timeout(1500)
+def test_the_cable_is_pulled_for_ten_minutes(
+    tmp_path: Path, workspace: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The words of the acceptance criterion, with the real waiting times. 14 minutes."""
+    server = SampleServer(tmp_path / "server")
+    bench = Bench(tmp_path, workspace, server)
+    monkeypatch.setattr(bench, "pace", Pace())
+    try:
+        runs = bench.start()
+        events = sample_events(Scenario.HEALTHY)
+        bench.speed = events[-1].elapsed_s / 800
+        run_dir = bench.submit(runs)
+        wait_for(lambda: steps(run_dir) > 2, 120)
+        bench.cable.pull()
+        time.sleep(600)
+        run, seen, there = runs.get("run-1"), steps(run_dir), steps(bench.there())
+        assert (run.state, run.connected) == (RunState.RUNNING, False)
+        assert there > seen + 5
+        bench.cable.plug_in()
+        plugged_in = time.monotonic()
+        wait_for(lambda: steps(run_dir) >= there, 180)
+        print(f"caught up after {time.monotonic() - plugged_in:.0f} s, {seen} to {there} steps")
+        run = runs.join("run-1", 300)
+        assert (run.state, run.reason) == (RunState.SUCCEEDED, None)
+        numbers = [event["seq"] for event in bench.events(run_dir)]
+        assert numbers == list(range(1, len(numbers) + 1))
+        assert not bench.there().exists()
+    finally:
+        bench.close()
+        server.stop()
 
 
 def test_the_cable_is_pulled_while_files_are_sent(

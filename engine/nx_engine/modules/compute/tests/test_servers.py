@@ -26,13 +26,14 @@ from nx_engine.contracts.compute import (
     TargetUnreachableError,
 )
 from nx_engine.contracts.datasets import Datasets
-from nx_engine.contracts.security import EgressPurpose, EgressRefusedError, Security
+from nx_engine.contracts.security import AuditResult, EgressPurpose, EgressRefusedError, Security
 from nx_engine.contracts.training import dump_run_file, parse_run_spec
 from nx_engine.core import registry
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, FakeDatasets
+from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.compute import service as module
 from nx_engine.modules.compute.models import RunRow
 from nx_engine.modules.compute.packs.lists import PackLists
@@ -537,6 +538,10 @@ def test_files_that_are_left_are_not_forgotten(desk: Desk) -> None:
     with pytest.raises(ServerHasFilesError):
         desk.servers.remove(server_id)
     (desk.server.home / "runs" / "run-1").mkdir(parents=True)
+    desk.servers.settled(server_id, "run-1", {"runs/run-1/data/train.jsonl": 7})
+    entry = desk.security.audit.entries[-1]
+    assert (entry.result, entry.details["files_left"]) == (AuditResult.FAILED, 1)
+    assert desk.servers.with_files() == [server_id]
     desk.servers.remove(server_id, also_there=True)
     assert [p for p in desk.server.home.rglob("*") if p.is_file()] == []
     assert desk.servers.with_files() == []
@@ -634,6 +639,10 @@ def test_from_the_form_to_the_result(
     assert estimate.target_id == server_id and not estimate.is_blocked
     assert submit("run-1") is RunState.SUCCEEDED, app.get_run("run-1").reason
     assert app.events("run-1")
+    # The proof that no data stayed: the listing after the removal, in the activity log.
+    entries = cast(FakeSecurity, registry.get(Security)).audit.entries
+    proof = [e for e in entries if e.action == "compute.server_run_files_removed"]
+    assert [dict(e.details) for e in proof] == [{"run_id": "run-1", "files_left": 0}]
     listing = client.get(f"{one}/files").json()["items"]
     assert [item["kind"] for item in listing] == ["software", "model"]
     target = next(target for target in app.targets() if target.id == server_id)
