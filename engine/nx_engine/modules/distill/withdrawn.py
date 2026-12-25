@@ -8,7 +8,8 @@ number of a run keeps its meaning.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from datetime import datetime
 from itertools import batched
 from typing import Any
 
@@ -16,7 +17,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.distill import DistillError, DistilState, ForgottenTexts
-from nx_engine.contracts.security import Actor, Security
+from nx_engine.contracts.security import THE_APP, Actor, DataKind, Security, StoredItem
+from nx_engine.contracts.sources import DocumentFilter, Sources, iter_documents
 from nx_engine.core import db, registry
 
 from .models import AnswerRow, PromptRow, PromptSetRow, RunRow
@@ -101,6 +103,65 @@ def forget_texts(
             session=session,
         )
     return ForgottenTexts(prompts=len(prompts), answers=len(answers))
+
+
+class PromptKeeper:
+    """What `distill` deletes when a document goes, after a time limit or because somebody decided it
+    (ADM-10, MON-9). The time begins when the app saw the document for the last time, as in `sources`."""
+
+    module = "distill"
+    kinds: Sequence[DataKind] = (DataKind.DOCUMENT,)
+
+    def older_than(
+        self, kind: DataKind, moment: datetime, *, project_id: str | None
+    ) -> Iterator[StoredItem]:
+        if project_id is None:
+            return
+        with db.read_session() as session:
+            ours, needed = _documents(session, project_id)
+        if not ours:
+            return
+        wanted = DocumentFilter(project_id=project_id, states=())
+        for document in iter_documents(registry.get(Sources), wanted):
+            # A run that still works needs its prompts. The next round takes these.
+            if document.id in ours - needed and document.last_seen_at < moment:
+                yield StoredItem(
+                    kind=kind,
+                    id=document.id,
+                    name=document.name,
+                    project_id=project_id,
+                    since=document.last_seen_at,
+                )
+
+    def delete(self, item: StoredItem, *, although_in_use: bool = False) -> None:
+        """Also with `although_in_use` a run that still works is not left without its prompts:
+        somebody can cancel it, and then the texts go."""
+        if item.project_id is not None:
+            reason = "Its document was deleted."
+            forget_texts(item.project_id, [item.id], None, reason=reason, actor=THE_APP)
+
+    def left_of(self, item: StoredItem) -> Sequence[str]:
+        if item.project_id is None:
+            return ()
+        only = frozenset({item.id})
+        with db.read_session() as session:
+            left = sum(_is_from(it.citations, only) for it in _prompts(session, item.project_id))
+        return (
+            [f"{left:,} {'prompt' if left == 1 else 'prompts'} of a distillation."] if left else ()
+        )
+
+
+def _documents(session: Session, project_id: str) -> tuple[set[str], set[str]]:
+    """The documents behind the prompts of a project, and those that a run still works with."""
+    runs = sa.select(RunRow.prompt_set_id, RunRow.state).where(RunRow.project_id == project_id)
+    busy = {set_id for set_id, state in session.execute(runs) if not DistilState(state).is_final}
+    every, needed = set[str](), set[str]()
+    for prompt in _prompts(session, project_id):
+        its = {citation["document_id"] for citation in prompt.citations}
+        every |= its
+        if prompt.set_id in busy:
+            needed |= its
+    return every, needed
 
 
 def _prompts(session: Session, project_id: str) -> Iterator[PromptRow]:

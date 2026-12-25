@@ -67,7 +67,7 @@ from .plan import DistilPlan, Planner, problem_of
 from .repair import first_run, values_of, why_not
 from .sets import PromptSets
 from .teacher import MANY_REJECTED, Teacher
-from .withdrawn import forget_texts
+from .withdrawn import PromptKeeper, forget_texts
 
 ACTIVE = tuple(state.value for state in DistilState if not state.is_final)
 
@@ -81,6 +81,7 @@ def start() -> None:
     """The engine calls this when the workspace is open."""
     found = service()
     registry.get(Projects).register(DistillationsOfALine(found.rows))
+    registry.get(Security).retention.register(PromptKeeper())
     found.flow.start()
 
 
