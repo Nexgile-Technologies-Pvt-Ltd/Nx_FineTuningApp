@@ -108,6 +108,7 @@ class Copies:
             "is_whole": entry.result in _WHOLE,
             "finish_reason": copy.answer.finish_reason,
             "error_code": entry.error_code,
+            "model": model,
             "task": entry.task,
             "line_id": entry.line_id,
             "version_id": entry.version_id,
