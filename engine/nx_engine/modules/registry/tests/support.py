@@ -40,16 +40,18 @@ class MemoryFiles:
         self.lost: set[str] = set()
         self.changed: set[str] = set()
         self.uses: list[tuple[str, str, str, str]] = []
+        self.projects: dict[str, str | None] = {}
+        """For each file that was stored or used, the project that it belongs to."""
 
-    def exists(self, digest: str) -> bool:
+    def exists(self, digest: str, *, project_id: str | None = None) -> bool:
         return digest not in self.lost
 
-    def check(self, digest: str) -> FileState:
+    def check(self, digest: str, *, project_id: str | None = None) -> FileState:
         if digest in self.lost:
             return FileState.MISSING
         return FileState.CHANGED if digest in self.changed else FileState.OK
 
-    def open(self, digest: str) -> BinaryIO:
+    def open(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
         return BytesIO(self.content[digest])
 
     def use(
@@ -60,24 +62,34 @@ class MemoryFiles:
         *,
         label: str,
         file_name: str | None = None,
+        project_id: str | None = None,
     ) -> None:
         self.uses.append((digest, object_type, object_id, label))
+        self.projects[digest] = project_id
 
     def release(self, object_type: str, object_id: str) -> None:
         self.uses = [it for it in self.uses if it[1:3] != (object_type, object_id)]
 
-    def users(self, digest: str) -> tuple[FileUse, ...]:
+    def users(self, digest: str, *, project_id: str | None = None) -> tuple[FileUse, ...]:
         return tuple(FileUse(*it[1:]) for it in self.uses if it[0] == digest)
 
-    def delete(self, digest: str) -> None:
+    def delete(self, digest: str, *, project_id: str | None = None) -> None:
         assert not self.users(digest), "the real store refuses this"
         self.content.pop(digest, None)
         self.lost.add(digest)
 
-    def put(self, stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
+    def put(
+        self,
+        stream: BinaryIO,
+        kind: str,
+        *,
+        size: int | None = None,
+        project_id: str | None = None,
+    ) -> str:
         data = stream.read()
         digest = hashlib.sha256(data).hexdigest()
         self.content[digest] = data
+        self.projects[digest] = project_id
         return digest
 
 

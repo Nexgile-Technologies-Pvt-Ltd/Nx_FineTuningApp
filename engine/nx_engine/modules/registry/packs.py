@@ -55,7 +55,14 @@ from nx_engine.modules.registry.models import (
     StatusChangeRow,
     VersionRow,
 )
-from nx_engine.modules.registry.ports import Clock, FileStore, OpenSession, one_line
+from nx_engine.modules.registry.ports import (
+    CHART,
+    EVIDENCE_PACK,
+    Clock,
+    FileStore,
+    OpenSession,
+    one_line,
+)
 from nx_engine.modules.registry.signing import Seal, Signer
 
 CHECK_PAGE = Path(__file__).with_name("check_evidence.html")
@@ -247,7 +254,9 @@ class Packs:
                 decision_id=decision.id,
                 version_id=version_id,
                 file_name=f"evidence-{stem}-{content.made_at:%Y-%m-%d}.zip",
-                digest=self._files.put(BytesIO(data), _KIND, size=len(data)),
+                digest=self._files.put(
+                    BytesIO(data), _KIND, size=len(data), project_id=request.project_id
+                ),
                 size_bytes=len(data),
                 key_id=seal.key_id,
                 missing=[part.part for part in content.missing],
@@ -257,10 +266,11 @@ class Packs:
             session.flush()
             self._files.use(
                 row.digest,
-                "registry.evidence_pack",
+                EVIDENCE_PACK,
                 row.id,
                 label=f"Evidence for {subject.line_name}, {subject.name}",
                 file_name=row.file_name,
+                project_id=request.project_id,
             )
             self._record(
                 session,
@@ -283,7 +293,8 @@ class Packs:
                 .order_by(PackRow.made_at.desc(), PackRow.id.desc())
             ).all()
             found = [(row, _notes(session, row)) for row in rows]
-        return tuple(self._pack(row, notes) for row, notes in found)
+            project_id = _project_of(session, version_id)
+        return tuple(self._pack(row, notes, project_id) for row, notes in found)
 
     def get(self, pack_id: str) -> Pack:
         with self._read() as session:
@@ -291,9 +302,10 @@ class Packs:
             if row is None:
                 raise PackNotFoundError(f"There is no evidence pack with the ID {pack_id}.")
             notes = _notes(session, row)
-        return self._pack(row, notes)
+            project_id = _project_of(session, row.version_id)
+        return self._pack(row, notes, project_id)
 
-    def _pack(self, row: PackRow, notes: Sequence[PackNote]) -> Pack:
+    def _pack(self, row: PackRow, notes: Sequence[PackNote], project_id: str | None) -> Pack:
         return Pack(
             id=row.id,
             decision_id=row.decision_id,
@@ -304,18 +316,18 @@ class Packs:
             key_id=row.key_id,
             missing=tuple(row.missing),
             made_at=row.made_at,
-            state=self._state(row),
+            state=self._state(row, project_id),
             notes=tuple(notes),
         )
 
-    def _state(self, row: PackRow) -> EvidenceState:
+    def _state(self, row: PackRow, project_id: str | None) -> EvidenceState:
         """An old pack stays valid with the public key of its time."""
-        found = self._files.check(row.digest)
+        found = self._files.check(row.digest, project_id=project_id)
         if found is FileState.MISSING:
             return EvidenceState.MISSING
         if found is not FileState.OK:
             return EvidenceState.CHANGED
-        with self._files.open(row.digest) as stream:
+        with self._files.open(row.digest, project_id=project_id) as stream:
             signed = check_archive(stream.read())
         is_ours = signed is not None and signed.key_id == row.key_id
         return (
@@ -331,7 +343,9 @@ class Packs:
                 "is not there any more" if pack.state is EvidenceState.MISSING else "was changed"
             )
             raise PackDamagedError(f"The file of this evidence pack {problem}.")
-        with self._files.open(pack.digest) as stream:
+        with self._read() as session:
+            project_id = _project_of(session, pack.version_id)
+        with self._files.open(pack.digest, project_id=project_id) as stream:
             return pack, stream.read()
 
     def notes_file(self, pack_id: str) -> tuple[str, bytes]:
@@ -380,12 +394,14 @@ class Packs:
         if any(len(cell) > MAX_CELL for row in [about, *table] for cell in row):
             raise InvalidVersionError("The numbers of the chart are not a table.")
         with self._session() as session:
-            if session.get(VersionRow, version_id) is None:
+            project_id = _project_of(session, version_id)
+            if project_id is None:
                 raise PackNotFoundError(f"There is no version with the ID {version_id}.")
             others = 0
             for chart in _chart_rows(session, version_id):
                 if chart.chart_id == new.chart_id:
                     session.delete(chart)
+                    self._files.release(CHART, chart.id)
                 else:
                     others += 1
             if others >= MAX_CHARTS:
@@ -396,14 +412,22 @@ class Packs:
                 chart_id=new.chart_id,
                 title=new.title.strip(),
                 finding=new.finding.strip(),
-                picture_digest=self._files.put(BytesIO(picture), _KIND, size=len(picture)),
+                picture_digest=self._files.put(
+                    BytesIO(picture), _KIND, size=len(picture), project_id=project_id
+                ),
                 table_csv=new.table_csv,
                 attached_by=actor.name,
                 attached_at=self._clock(),
             )
             session.add(row)
             session.flush()
-            self._files.use(row.picture_digest, "registry.chart", row.id, label=one_line(row.title))
+            self._files.use(
+                row.picture_digest,
+                CHART,
+                row.id,
+                label=one_line(row.title),
+                project_id=project_id,
+            )
             self._record(
                 session,
                 "registry.chart_attached",
@@ -426,6 +450,7 @@ class Packs:
             if row is None:
                 raise PackNotFoundError("This chart is not attached any more.")
             session.delete(row)
+            self._files.release(CHART, chart_id)
             self._record(
                 session,
                 "registry.chart_detached",
@@ -438,9 +463,10 @@ class Packs:
     def _chart_parts(self, version_id: str) -> list[ChartPart]:
         with self._read() as session:
             rows = list(_chart_rows(session, version_id))
+            project_id = _project_of(session, version_id)
         parts = []
         for row in rows:
-            with self._files.open(row.picture_digest) as stream:
+            with self._files.open(row.picture_digest, project_id=project_id) as stream:
                 picture = base64.b64encode(stream.read()).decode()
             parts.append(
                 ChartPart(
@@ -474,6 +500,10 @@ class Packs:
             actor=actor,
             session=session,
         )
+
+
+def _project_of(session: Session, version_id: str) -> str | None:
+    return session.scalar(select(VersionRow.project_id).where(VersionRow.id == version_id))
 
 
 def _chart_rows(session: Session, version_id: str) -> Sequence[ChartRow]:

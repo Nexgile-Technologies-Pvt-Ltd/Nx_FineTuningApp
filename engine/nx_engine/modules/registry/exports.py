@@ -91,6 +91,7 @@ class _Bundle:
     """The files of an export while it is put together."""
 
     store: FileStore
+    project_id: str
     files: list[ListedFile] = field(default_factory=list)
     places: list[str] = field(default_factory=list)
     """For each file "store", or the name of a file in the folder of the base model."""
@@ -101,7 +102,8 @@ class _Bundle:
         self.places.append(place)
 
     def add_bytes(self, path: str, content: bytes, kind: FileKind) -> None:
-        self.add(path, self.store.put(BytesIO(content), _KIND), len(content), kind)
+        digest = self.store.put(BytesIO(content), _KIND, project_id=self.project_id)
+        self.add(path, digest, len(content), kind)
 
     def add_lines(self, path: str, lines: Iterable[str], kind: FileKind) -> None:
         with SpooledTemporaryFile(max_size=_IN_MEMORY) as file:
@@ -109,7 +111,10 @@ class _Bundle:
                 file.write(line.encode() + b"\n")
             size = file.tell()
             file.seek(0)
-            self.add(path, self.store.put(cast(BinaryIO, file), _KIND, size=size), size, kind)
+            digest = self.store.put(
+                cast(BinaryIO, file), _KIND, size=size, project_id=self.project_id
+            )
+        self.add(path, digest, size, kind)
 
     def leave_out(self, what: str, reason: str) -> None:
         self.left_out.append(NotInExport(what=what, reason=reason))
@@ -249,7 +254,7 @@ class Exporter:
         line = self._projects.get_line(version.line_id)
         entry = self._entry(version)
         at = self._clock()
-        bundle = _Bundle(self._files)
+        bundle = _Bundle(self._files, version.project_id)
         names = self._add_model(bundle, version, entry)
         has_base = wanted.base and self._add_base(bundle, version, entry)
         datasets = [self._add_dataset(bundle, ref, wanted.datasets) for ref in version.datasets]
@@ -301,7 +306,7 @@ class Exporter:
         """The rank of the adapter. A server has to know it before it starts."""
         for file in version.files:
             if file.role is FileRole.ADAPTER_CONFIG:
-                with self._files.open(file.digest) as stream:
+                with self._files.open(file.digest, project_id=version.project_id) as stream:
                     try:
                         rank = json.loads(stream.read(MAX_CONFIG_BYTES)).get("r")
                     except (ValueError, AttributeError):
@@ -379,7 +384,9 @@ class Exporter:
         for export in exports:
             for file in export.files:
                 with self._datasets.open_export(file.digest) as stream:
-                    digest = self._files.put(stream, _KIND, size=file.size)
+                    digest = self._files.put(
+                        stream, _KIND, size=file.size, project_id=bundle.project_id
+                    )
                 bundle.add(f"{folder}/{file.name}", digest, file.size, FileKind.DATASET)
         bundle.add_bytes(f"{folder}/description.json", _json(rows.description), FileKind.DATASET)
         written = sum(file.row_count for file in rows.files)
@@ -451,7 +458,7 @@ class Exporter:
         contents.append(
             {
                 "path": LIST_NAME,
-                "sha256": self._files.put(BytesIO(text), _KIND),
+                "sha256": self._files.put(BytesIO(text), _KIND, project_id=version.project_id),
                 "size_bytes": len(text),
                 "kind": FileKind.GUIDE,
                 "place": "store",
@@ -497,31 +504,34 @@ class Exporter:
     def get(self, export_id: str) -> Export:
         with self._read() as session:
             row = _load(session, export_id)
-        with self._files.open(row.contents[-1]["sha256"]) as stream:
+        project_id = self._registry.get(row.version_id).project_id
+        with self._files.open(row.contents[-1]["sha256"], project_id=project_id) as stream:
             return _export(row, ExportList.model_validate_json(stream.read()))
 
     def stream(self, export_id: str) -> Iterator[bytes]:
         """The ZIP file. It breaks off when a file changed since ``prepare``."""
         with self._read() as session:
             row = _load(session, export_id)
+        version = self._registry.get(row.version_id)
         folder = None
         if any(item["place"] != "store" for item in row.contents):
-            version = self._registry.get(row.version_id)
             folder = self._catalogue.local_files(version.base.model_id).folder
         entries = [
             Entry(
                 item["path"],
                 item["sha256"],
                 item["size_bytes"],
-                self._opener(item["sha256"], item["place"], folder),
+                self._opener(item["sha256"], item["place"], folder, version.project_id),
             )
             for item in row.contents
         ]
         return zip_stream(entries, row.made_at)
 
-    def _opener(self, digest: str, place: str, folder: Path | None) -> Callable[[], BinaryIO]:
+    def _opener(
+        self, digest: str, place: str, folder: Path | None, project_id: str
+    ) -> Callable[[], BinaryIO]:
         if place == "store":
-            return lambda: self._files.open(digest)
+            return lambda: self._files.open(digest, project_id=project_id)
         path = cast(Path, folder) / place
         return lambda: path.open("rb")
 

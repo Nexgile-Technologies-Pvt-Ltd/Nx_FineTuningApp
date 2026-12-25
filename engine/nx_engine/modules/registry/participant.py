@@ -39,7 +39,14 @@ from nx_engine.modules.registry.models import (
     StatusChangeRow,
     VersionRow,
 )
-from nx_engine.modules.registry.ports import Clock, FileStore, OpenSession, practice_projects
+from nx_engine.modules.registry.ports import (
+    CHART,
+    EVIDENCE_PACK,
+    Clock,
+    FileStore,
+    OpenSession,
+    practice_projects,
+)
 from nx_engine.modules.registry.tickets.service import Tickets
 
 IN_SERVICE = {
@@ -225,8 +232,9 @@ class ApproveStage:
             all_ids = _versions(session, line_id)
             gone = sorted(all_ids - self._with_evidence(session, line_id, all_ids))
             for version_id in gone:
+                for kind, object_id in _with_files(session, version_id):
+                    self._files.release(kind, object_id)
                 _delete_version(session, version_id)
-                self._files.release("registry.version", version_id)
             session.flush()
             if len(gone) == len(all_ids):
                 session.delete(line)
@@ -299,6 +307,17 @@ class ApproveStage:
 
 def _versions(session: Session, line_id: str) -> set[str]:
     return set(session.scalars(select(VersionRow.id).where(VersionRow.line_id == line_id)))
+
+
+def _with_files(session: Session, version_id: str) -> Sequence[tuple[str, str]]:
+    """The version and what belongs to it that keeps a file in the store."""
+    charts = select(ChartRow.id).where(ChartRow.version_id == version_id)
+    packs = select(PackRow.id).where(PackRow.version_id == version_id)
+    return [
+        ("registry.version", version_id),
+        *((CHART, it) for it in session.scalars(charts)),
+        *((EVIDENCE_PACK, it) for it in session.scalars(packs)),
+    ]
 
 
 def _delete_version(session: Session, version_id: str) -> None:

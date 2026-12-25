@@ -580,7 +580,7 @@ class RegistryService:
         missing = []
         for file in row.files:
             try:
-                if not self._files.exists(file.digest):
+                if not self._files.exists(file.digest, project_id=row.project_id):
                     raise FileMissingError(file.digest)
                 self._files.use(
                     file.digest,
@@ -588,6 +588,7 @@ class RegistryService:
                     row.id,
                     label=f"{line_name}, v{row.number}",
                     file_name=file.name,
+                    project_id=row.project_id,
                 )
             except FileMissingError:
                 missing.append(file.name)
@@ -658,6 +659,14 @@ class RegistryService:
             query = query.where(LineRow.project_id == project_id)
         with self._read() as session:
             return session.scalars(query).all()
+
+    def project_of(self, line_id: str) -> str:
+        """The project whose files the versions of this line are."""
+        with self._read() as session:
+            line = session.get(LineRow, line_id)
+            if line is not None:
+                return line.project_id
+        return self._projects.get_line(line_id).project_id
 
     def live(self, line_id: str) -> Version | None:
         with self._read() as session:
@@ -1087,7 +1096,9 @@ class RegistryService:
         before = self.get(version_id)
         if before.health is Health.DELETED:
             return before
-        states = {f.name: self._files.check(f.digest) for f in before.files}
+        states = {
+            f.name: self._files.check(f.digest, project_id=before.project_id) for f in before.files
+        }
         reason = _damage_reason(states)
         with self._session() as session:
             row = _load(session, version_id, lock=True)
@@ -1145,8 +1156,8 @@ class RegistryService:
         self._files.release("registry.version", version_id)
         digests = list(dict.fromkeys(file.digest for file in version.files))
         for digest in digests:
-            if not self._files.users(digest):
-                self._files.delete(digest)
+            if not self._files.users(digest, project_id=version.project_id):
+                self._files.delete(digest, project_id=version.project_id)
         self._publish(
             TOPIC_FILES_DELETED,
             version.as_dict() | {"run_id": version.run_id, "digests": digests},

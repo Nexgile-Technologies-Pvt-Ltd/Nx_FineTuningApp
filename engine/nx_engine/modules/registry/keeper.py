@@ -101,8 +101,9 @@ class WeightsKeeper:
             return ()
         left = []
         for file in version.files:
-            if self._files.exists(file.digest):
-                users = ", ".join(f"“{use.label}”" for use in self._files.users(file.digest))
+            if self._files.exists(file.digest, project_id=version.project_id):
+                found = self._files.users(file.digest, project_id=version.project_id)
+                users = ", ".join(f"“{use.label}”" for use in found)
                 left.append(
                     f"The file {file.name}, because {users} needs it too."
                     if users

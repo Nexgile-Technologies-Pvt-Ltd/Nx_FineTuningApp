@@ -110,12 +110,14 @@ class Importer:
         It gets a signature only when it came with one of a trusted key. Otherwise the user
         confirms the key, or accepts the version with a reason."""
         new = self.check(request)
+        project_id = self._registry.project_of(request.line_id)
         for file in new.files:
             with request.files[file.name].open("rb") as stream:
                 stored = self._files.put(
                     stream,
                     "weights" if _is_weights(file) else "model_config",
                     size=file.size_bytes,
+                    project_id=project_id,
                 )
             if stored != file.digest:
                 raise UnsafeFileError(
