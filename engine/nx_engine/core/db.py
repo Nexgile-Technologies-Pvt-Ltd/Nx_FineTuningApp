@@ -229,6 +229,10 @@ class Database:
             )
         else:
             self.engine = sa.create_engine(source)
+        if self.file is None:
+            # The driver sends the rows of an INSERT one after the other, and each waits for its answer. SQLAlchemy can
+            # put up to 1,000 rows into one statement instead (E02.6).
+            self.engine.dialect.use_insertmanyvalues_wo_returning = True
         self.slow = SlowQueries(self.engine)
         self._queue = _WriteQueue() if self.file else None
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
