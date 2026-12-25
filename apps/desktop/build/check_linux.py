@@ -11,9 +11,11 @@ Node.js and no compiler. The user's name and folder have spaces and letters outs
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 BUILD = Path(__file__).resolve().parent
 USER_HOME = "/home/Zoë Müller 李"
@@ -23,17 +25,23 @@ PORT = "9222"
 RPM_SYSTEMS = ("rocky", "alma", "fedora")
 DEB_IMAGE = """
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
- xvfb xauth dbus procps fuse3 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
+ xvfb xauth dbus gnome-keyring procps fuse3 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
  libatspi2.0-0 libuuid1 libsecret-1-0 libgbm1 libasound2* >/dev/null
 """
 RPM_IMAGE = """
-RUN dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng fuse3 gtk3 \
+RUN dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon gnome-keyring procps-ng fuse3 gtk3 \
  libnotify nss libXScrnSaver libXtst xdg-utils at-spi2-core libuuid mesa-libgbm alsa-lib
 """
 USER = f"""
 RUN echo 'zoe:x:1234:1234:Zoë Müller:{USER_HOME}:/bin/bash' >> /etc/passwd \
  && echo 'zoe:x:1234:' >> /etc/group && mkdir -p '{USER_HOME}' && chown 1234:1234 '{USER_HOME}'
 """
+
+
+SESSION = (
+    *("--env", "DISPLAY=:5", "--env", "XDG_RUNTIME_DIR=/tmp"),
+    *("--env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/nx-bus"),
+)
 
 
 class Computer:
@@ -60,10 +68,36 @@ class Computer:
     def user(self, command: str, check: bool = True) -> str:
         return run(
             *("docker", "exec", "--user", "1234:1234", "--workdir", USER_HOME),
-            *("--env", f"HOME={USER_HOME}", "--env", "LANG=C.UTF-8"),
+            *("--env", f"HOME={USER_HOME}", "--env", "LANG=C.UTF-8", *SESSION),
             *(self.id, "bash", "-c", command),
             check=check,
         )
+
+    def sign_in(self) -> None:
+        """What a desktop has started when its user sees it: a screen, a message bus, a secret store."""
+        self.root("rm -rf /tmp/.X5-lock /tmp/.X11-unix/X5 /tmp/nx-bus")
+        self.user("nohup Xvfb :5 -screen 0 1400x900x24 >/dev/null 2>&1 &")
+        self.user("dbus-daemon --session --fork --address=unix:path=/tmp/nx-bus")
+        self.user(
+            "mkdir -p .local/share/keyrings;"
+            " echo 'made up' | gnome-keyring-daemon --unlock --components=secrets >/dev/null"
+        )
+
+    def in_page(self, code: str) -> Any:
+        """Run this in the window until it gives something else than `false`."""
+        answer = self.inside_its_network("node", str(BUILD / "in_page.mjs"), PORT, code)
+        return json.loads(answer.splitlines()[-1])
+
+    def request(self, method: str, path: str, body: object = None) -> Any:
+        """Ask the engine the way the screens do."""
+        wanted = json.dumps({"method": method, "path": path, "json": body})
+        code = f"""
+            const answer = await nx.api.request({wanted});
+            const text = new TextDecoder().decode(answer.body);
+            if (!answer.ok) throw new Error(text);
+            return {{ value: text ? JSON.parse(text) : null }};
+        """
+        return self.in_page(code)["value"]
 
     def inside_its_network(self, *command: str) -> str:
         pid = run("docker", "inspect", "--format", "{{.State.Pid}}", self.id).strip()
@@ -128,16 +162,16 @@ def try_out(computer: Computer, package: Path, picture: Path | None) -> None:
         computer.user(f"cp '/tmp/{package.name}' ./app.AppImage && chmod +x app.AppImage")
         program = "./app.AppImage"
 
-    computer.user(
-        f"nohup xvfb-run -a -s '-screen 0 1400x900x24' {program} --remote-debugging-port={PORT}"
-        " >start.log 2>&1 &"
-    )
+    computer.sign_in()
+    computer.user(f"nohup {program} --remote-debugging-port={PORT} >start.log 2>&1 &")
     check = [str(BUILD / "check_installed.mjs"), PORT, *([str(picture)] if picture else [])]
     try:
         say(computer.inside_its_network("node", *check).strip())
     except SystemExit:
         say(computer.user("cat start.log; tail -20 .local/share/Nx*/logs/desktop.log", check=False))
         raise
+
+    computer.request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
 
     # Each screen process has to be locked in: "2" is a filter for calls to the system.
     states = computer.user(
@@ -149,7 +183,7 @@ def try_out(computer: Computer, package: Path, picture: Path | None) -> None:
     trick = f"ELECTRON_RUN_AS_NODE=1 timeout 5 {program} -e 'console.log(`nx-${{6 * 7}}-node`)'"
     expect("nx-42-node" not in computer.user(trick, check=False), "It runs as Node.js.")
 
-    computer.user(f"xvfb-run -a {program} --quit", check=False)
+    computer.user(f"{program} --quit", check=False)
     left = computer.user(
         "for i in $(seq 40); do pgrep -f '[n]x_engine' >/dev/null || pgrep -f '[t]ype=renderer' >/dev/null"
         " || exit 0; sleep 0.5; done; ps -ef",

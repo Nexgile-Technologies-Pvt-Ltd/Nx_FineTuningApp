@@ -19,6 +19,8 @@ export interface Installation {
   /** Puts into the folder what brings back this version later. */
   keep(folder: string, version: string): Promise<void>;
   install(file: string, restart: boolean): Promise<void>;
+  /** Removes what an update that was cut off has left beside the app. */
+  tidy?(): Promise<void>;
 }
 
 export interface Computer {
@@ -84,10 +86,15 @@ class AppImage implements Installation {
     await link(this.file, target).catch(() => copyWhole(this.file, target));
   }
 
+  async tidy(): Promise<void> {
+    await rm(`${this.file}.new`, { force: true });
+    await rm(`${this.file}.new.part`, { force: true });
+  }
+
   /** The file keeps its name, so that starters which the user made still work. */
   async install(file: string, restart: boolean): Promise<void> {
     const next = `${this.file}.new`;
-    await rm(next, { force: true });
+    await this.tidy();
     await copyWhole(file, next);
     await chmod(next, 0o755);
     // Until this moment the old version is complete, and after it the new one is.

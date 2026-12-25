@@ -66,7 +66,14 @@ export default {
 
   // The built app holds everything it imports, so no package is copied.
   files: ['out/**', 'package.json', '!node_modules/**'],
-  extraResources: [{ from: 'dist/engine/${os}-${arch}', to: 'engine', filter: ['**/*'] }],
+  extraResources: [
+    // `check_update.py` packs engines that it has changed.
+    {
+      from: (!signed && process.env.NX_ENGINE_FOLDER) || 'dist/engine/${os}-${arch}',
+      to: 'engine',
+      filter: ['**/*'],
+    },
+  ],
   electronLanguages: ['en-US'],
   asar: true,
   npmRebuild: false,

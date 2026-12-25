@@ -66,6 +66,16 @@ describe('an AppImage', () => {
     expect(releaseLock).not.toHaveBeenCalled();
   });
 
+  it('takes away what a power cut has left beside it', async () => {
+    const file = path.join(place, 'app.AppImage');
+    writeFileSync(file, 'old');
+    writeFileSync(`${file}.new`, 'new');
+    writeFileSync(`${file}.new.part`, 'ne');
+    await installation(file).tidy?.();
+    expect(readdirSync(place)).toEqual(['app.AppImage']);
+    expect(readFileSync(file, 'utf8')).toBe('old');
+  });
+
   it('stays whole when the disk is full in the middle', async () => {
     const file = path.join(place, 'app.AppImage');
     writeFileSync(file, 'old');

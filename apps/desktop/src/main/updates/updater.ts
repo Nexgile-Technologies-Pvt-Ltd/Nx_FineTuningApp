@@ -165,6 +165,7 @@ export class Updater {
       this.problem = wouldNotInstall(installing.to);
     }
     this.memory.set({ version, installing: null });
+    if (installing) await this.parts.installation.tidy?.().catch(() => {});
 
     this.release = await this.recordOf(this.memory.now.found);
     if (!this.release || compareVersions(this.release.version, version) <= 0) {

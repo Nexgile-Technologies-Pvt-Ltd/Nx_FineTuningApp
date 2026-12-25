@@ -157,7 +157,7 @@ def build(target: Target, name: str, out: Path) -> None:
         copy_workers(packages / "nx_engine" / "workers")
         write_licences(packages)
         compile_all(work, python / target.library)
-        write_records(name, new)
+        write_records(name, new, app_version())
         if out.exists():
             shutil.rmtree(out)
         new.rename(out)
@@ -251,11 +251,16 @@ def compile_all(work: Path, library: Path) -> None:
     )
 
 
-def write_records(name: str, engine: Path) -> None:
+def app_version() -> str:
+    version: str = json.loads((DESKTOP / "package.json").read_text("utf-8"))["version"]
+    return version
+
+
+def write_records(name: str, engine: Path, version: str) -> None:
     """Say what this folder is, and which files belong to it."""
-    app = json.loads((DESKTOP / "package.json").read_text("utf-8"))
+    (engine / "files.json").unlink(missing_ok=True)
     lock = hashlib.sha256((ROOT / "uv.lock").read_bytes()).hexdigest()
-    record = {"app_version": app["version"], "python": PYTHON, "target": name, "lock": lock}
+    record = {"app_version": version, "python": PYTHON, "target": name, "lock": lock}
     (engine / "build.json").write_text(json.dumps(record, indent=2) + "\n", "utf-8")
     files = {
         path.relative_to(engine).as_posix(): [path.stat().st_size, digest(path)]

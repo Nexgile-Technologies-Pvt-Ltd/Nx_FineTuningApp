@@ -99,9 +99,12 @@
     CopyFiles /SILENT "$EXEPATH" "${NX_KEPT}\$EXEFILE"
   ${endif}
   WriteRegStr HKCU "${NX_RUN_ONCE}" "!${APP_PACKAGE_NAME}" '"${NX_KEPT}\$EXEFILE" /S --updated'
-  ; What is left of an install that was cut off. Files of two versions must never mix.
+  ; Windows writes its registry to the disk when it has time. This has to be there now.
+  System::Call 'advapi32::RegFlushKey(p 0x80000001)'
+  ; An install that was cut off has no uninstaller, so nothing took away its files. Two versions
+  ; of the engine must never mix. Only this folder, because `/D=` can name any place of the user.
   ${ifNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
-    RMDir /r "$INSTDIR"
+    RMDir /r "$INSTDIR\resources\engine"
   ${endif}
 !macroend
 
