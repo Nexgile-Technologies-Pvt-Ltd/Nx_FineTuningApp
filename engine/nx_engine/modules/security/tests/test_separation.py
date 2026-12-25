@@ -386,13 +386,15 @@ def test_a_job_reaches_what_whoever_started_it_reaches(server: TeamServer) -> No
             reached(PAYMENTS)
     with acting_in(CLAIMS, PAYMENTS):
         theirs = jobs.submit("security.look_around", {}, PAYMENTS)
-        found = jobs.wait(theirs).result
-        assert found["who"] == "Ben"
-        assert PAYMENTS in found["projects"]
+        assert jobs.wait(theirs).result == {"who": "Ben", "projects": [PAYMENTS]}
+        assert reached(CLAIMS) == ours, (
+            "a job of one project reaches no other, whatever Ben may see"
+        )
         assert reached(None) == {"who": "Ben", "projects": [CLAIMS, PAYMENTS]}
     with acting_in(CLAIMS), pytest.raises(jobs.JobNotFoundError):
         jobs.get(theirs)
     assert reached(None) == {"who": THE_APP.name, "projects": [CLAIMS, PAYMENTS]}
+    assert reached(PAYMENTS) == {"who": THE_APP.name, "projects": [PAYMENTS]}
 
 
 def test_a_job_acts_in_the_name_of_whoever_started_it() -> None:

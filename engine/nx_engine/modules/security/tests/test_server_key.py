@@ -19,10 +19,11 @@ from nx_engine.contracts.security import (
     THE_APP,
     AuditFilter,
     EncryptionMissingError,
+    FileDamagedError,
     SecretStoreState,
     SecretStoreUnavailableError,
 )
-from nx_engine.core import artifacts, db, host
+from nx_engine.core import artifacts, db, host, jobs
 from nx_engine.core.api import create_app
 from nx_engine.core.settings import Settings
 from nx_engine.modules.security import service as security_service
@@ -37,7 +38,9 @@ from nx_engine.modules.security.secret_store.listed import DatabaseList
 from nx_engine.modules.security.secret_store.masking import Masker
 from nx_engine.modules.security.secret_store.server import NoServerStore, ServerStore
 from nx_engine.modules.security.secret_store.service import SecretService
+from nx_engine.modules.security.tests import locked_jobs  # noqa: F401 - it names the jobs
 from nx_engine.modules.security.tests.contract_suite import SecretsSuite
+from nx_engine.modules.security.tests.team_server import CLAIMS, PAYMENTS
 
 OLD, NEW, OTHER = (bytes([n]) * 32 for n in (1, 2, 3))
 VALUE = "made-up value of a password"
@@ -229,6 +232,32 @@ def test_a_server_keeps_its_secrets_and_files_encrypted(real: Settings, tmp_path
             box = session.scalars(sa.select(ServerSecretRow.box)).one()
             row = session.scalars(sa.select(SecretRow)).one()
         assert VALUE.encode() not in box and VALUE not in repr(vars(row))
+
+
+def test_each_project_has_a_place_and_a_key_of_its_own(real: Settings, tmp_path: Path) -> None:
+    write(tmp_path / "secrets", OLD)
+    text = "a made-up document that two projects have"
+    with running(real) as security:
+        digest = artifacts.put(io.BytesIO(text.encode()), "documents", project_id=CLAIMS)
+        job = jobs.wait(jobs.submit("test.keep", {"text": text}, PAYMENTS), 60)
+        assert job.result == digest
+        assert set(projects_with(digest)) == {CLAIMS, PAYMENTS}, "nothing lies there for everybody"
+        for ours, theirs in ((CLAIMS, PAYMENTS), (PAYMENTS, CLAIMS)):
+            stored = as_stored(artifacts.name_of(digest, ours))
+            with security.files.for_project(ours).reader(io.BytesIO(stored), digest) as file:
+                assert file.read() == text.encode()
+            for other in (security.files, security.files.for_project(theirs)):
+                with (
+                    pytest.raises(FileDamagedError),
+                    other.reader(io.BytesIO(stored), digest) as it,
+                ):
+                    it.read()
+
+
+def projects_with(digest: str) -> list[str]:
+    """The projects that have this file in the storage."""
+    listed = [artifacts.read_name(name) for name, _ in artifacts._here().store.listed()]
+    return [project for found, project in listed if found == digest]
 
 
 def test_a_server_without_a_key_refuses_secrets(real: Settings) -> None:

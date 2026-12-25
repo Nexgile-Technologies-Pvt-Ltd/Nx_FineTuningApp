@@ -1,7 +1,9 @@
-"""Jobs for `test_key_taken_back.py`. A job is a process of its own, so they lie in a file that it can import."""
+"""Jobs for `test_key_taken_back.py` and `test_server_key.py`. A job is a process of its own, so they lie in a file
+that it can import."""
 
 from __future__ import annotations
 
+import io
 import time
 from typing import Any
 
@@ -30,3 +32,8 @@ def hold_on(job: jobs.Running, payload: dict[str, Any]) -> None:
     while time.monotonic() < until:
         job.progress(len(content), None)
         time.sleep(0.05)
+
+
+@jobs.handler("test.keep", title="Keep a file")
+def keep(job: jobs.Running, payload: dict[str, Any]) -> str:
+    return artifacts.put(io.BytesIO(payload["text"].encode()), "documents")
