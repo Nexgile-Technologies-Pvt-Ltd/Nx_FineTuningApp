@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from nx_engine.contracts.catalogue import LicenceDecision
 from nx_engine.contracts.projects import ProjectNotFoundError
 from nx_engine.contracts.router import (
     ModelKind,
@@ -23,6 +25,7 @@ from nx_engine.fakes.pricing import SAMPLE_DIRECT
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, SERVICE_PROJECT_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID, PASSED_VERSION_ID
 from nx_engine.modules.router.agents import AgentNotAllowedError, AgentValues, KeyValues
+from nx_engine.modules.router.api import list_targets
 from nx_engine.modules.router.keys import digest_of
 from nx_engine.modules.router.models import KeyRow
 
@@ -190,6 +193,24 @@ def test_a_model_without_a_licence_or_an_allowed_address_is_never_asked(world: W
     decision = world.router.decide(request)
     assert decision.target_id is None
     assert decision.candidates[0].reason_code == "router.address_not_allowed"
+
+
+def test_what_to_know_about_the_terms_stands_beside_a_model_that_may_be_used(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = world.add_model()
+    assert world.router.targets.warnings(model) == ()
+    ask = world.catalogue.licence_check
+    changed = "Sample: the terms changed, and this was there before, so it goes on."
+
+    def warn(*args: Any, **options: Any) -> LicenceDecision:
+        return replace(ask(*args, **options), warnings=(changed,))
+
+    monkeypatch.setattr(world.catalogue, "licence_check", warn)
+    world.router.targets.forget_checks()
+    assert world.router.decide(RouteRequest(agent_id=world.add_agent(model))).target_id == model
+    assert world.router.targets.warnings(model) == (changed,)
+    assert [shown.warnings for shown in list_targets(world.router)] == [[changed]]
 
 
 def test_a_check_that_cannot_run_refuses(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

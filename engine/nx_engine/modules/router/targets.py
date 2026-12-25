@@ -67,6 +67,9 @@ CHECKED_SECONDS = 60.0
 #: What runs on this computer or in this network has these names.
 _THIS_COMPUTER = ("127.0.0.1", "localhost", "::1")
 
+#: Why a model may not be used, and what to know about the terms of one that may.
+type Terms = tuple[gateway.Refusal | None, tuple[str, ...]]
+
 
 @dataclass(frozen=True, slots=True)
 class Resolved:
@@ -331,7 +334,7 @@ class Targets:
         )
 
     def _outside(self, row: TargetRow) -> Resolved:
-        refusal = self.ask("licence", row.id, lambda: self._licence(row))
+        refusal, _ = self._terms(row)
         refusal = refusal or self.ask("address", row.id, lambda: self._address(row))
         secret: SecretStr | None = None
         if row.secret_name is not None:
@@ -376,7 +379,17 @@ class Targets:
             self._checked[kind, name] = known
         return known[1]
 
-    def _licence(self, row: TargetRow) -> gateway.Refusal | None:
+    def warnings(self, target_id: str) -> tuple[str, ...]:
+        """What a person should know about the terms of a model that may be used, for example
+        that a newer list changed them and nobody has decided yet (CAT-6)."""
+        row = self.row(target_id)
+        return () if row is None else self._terms(row)[1]
+
+    def _terms(self, row: TargetRow) -> Terms:
+        found: Terms = self.ask("licence", row.id, lambda: self._licence(row))
+        return found
+
+    def _licence(self, row: TargetRow) -> Terms:
         """An open model is served, so it needs that right. The answers of a frontier model
         are only passed on. When somebody wants to train on them, that check comes there."""
         purpose = (
@@ -388,13 +401,11 @@ class Targets:
             decision = self._parts.catalogue.licence_check(row.model_id, purpose)
         except Exception:
             log.exception("The licence check could not run")
-            return gateway.Refusal(
-                code="router.licence_not_checked",
-                reason="The licence of this model could not be checked, so it is not used.",
-            )
+            reason = "The licence of this model could not be checked, so it is not used."
+            return gateway.Refusal(code="router.licence_not_checked", reason=reason), ()
         if decision.allowed:
-            return None
-        return gateway.Refusal(code="router.licence_refused", reason=decision.reason)
+            return None, decision.warnings
+        return gateway.Refusal(code="router.licence_refused", reason=decision.reason), ()
 
     def _context(self, model_id: str) -> int | None:
         """What the catalogue says. A service may allow less, and then it refuses."""

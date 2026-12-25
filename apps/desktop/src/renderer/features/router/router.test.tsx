@@ -122,6 +122,7 @@ const model: Model = {
   upstream_model: 'sample-large',
   has_key: true,
   pause: null,
+  warnings: [],
 };
 
 it('shows the time that the gateway adds apart from the time of the model', async () => {
@@ -256,6 +257,18 @@ it('says in words why a model gets no requests', async () => {
   open(ModelsScreen);
   await screen.findByText('Nobody allowed this address.');
   screen.getByText('Not known');
+});
+
+it('shows what to know about the terms beside a model that goes on', async () => {
+  const warning = 'Sample: The terms changed on 2026-12-01. This was there before, so it goes on.';
+  const ready = { ...model, target: { ...model.target, ready: true }, warnings: [warning] };
+  playEngine({ 'GET /targets': () => [200, [ready]] });
+  open(ModelsScreen);
+  await screen.findByText('Look at its terms');
+  screen.getByText('Ready');
+  screen.getByText(warning);
+  const link = screen.getByRole('link', { name: /in the catalogue/ });
+  expect(link.getAttribute('href')).toBe('/catalogue/models/sample-large');
 });
 
 it('says that a model is paused, why, and when it is tried again', async () => {

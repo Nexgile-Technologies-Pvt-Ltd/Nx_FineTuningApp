@@ -18,6 +18,7 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { errorWords } from './log';
@@ -72,7 +73,12 @@ export function ModelsScreen(props: ScreenProps) {
                 {
                   id: 'state',
                   header: 'State',
-                  cell: (row) => <ModelState model={row} />,
+                  cell: (row) => (
+                    <>
+                      <ModelState model={row} />
+                      <Terms model={row} />
+                    </>
+                  ),
                   minWidth: 12,
                   grow: 3,
                 },
@@ -149,6 +155,27 @@ function ModelState({ model }: { model: Model }) {
           ? `One request tries it again in ${formatDuration(seconds)}.`
           : 'The next request tries it again.'}
       </p>
+    </>
+  );
+}
+
+/** It may be used, but its terms say something that a person should know. */
+function Terms({ model }: { model: Model }) {
+  const { warnings, target } = model;
+  if (warnings.length === 0) return null;
+  return (
+    <>
+      <StatusLabel tone="warn">Look at its terms</StatusLabel>
+      {warnings.map((warning) => (
+        <p key={warning} className="nx-hint">
+          {warning}
+        </p>
+      ))}
+      {target.model_id && (
+        <Link to={`/catalogue/models/${encodeURIComponent(target.model_id)}`}>
+          Open “{target.name}” in the catalogue
+        </Link>
+      )}
     </>
   );
 }
