@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets, Message, NewRow, RowKind, RowOrigin
-from nx_engine.contracts.registry import FileRole, Registry, VersionFile, VersionOrigin
+from nx_engine.contracts.registry import DatasetRef, FileRole, Registry, VersionFile
 from nx_engine.contracts.security import DataKind, UnderHoldError
 from nx_engine.contracts.sources import Sources
 from nx_engine.contracts.traces import CapturedRequest, Delivery, Traces
@@ -27,6 +27,7 @@ from nx_engine.core.settings import Settings
 from nx_engine.fakes.registry import sample_new_version
 from nx_engine.modules.security.identity.separation import tables_of
 from nx_engine.modules.security.retention.guard import DOCUMENT, PROJECT
+from nx_engine.modules.security.retention.questions import Choice
 from nx_engine.modules.security.service import SecurityService, for_workspace
 from nx_engine.modules.security.tests.one_row_each import TABLES, Filler
 
@@ -179,7 +180,16 @@ def test_checkpoints_and_model_files_are_gone_too(place: Place) -> None:
     assert "file of the kind sample" in there, "the weights of the model"
     gone = everything_goes(place)
     assert (gone[DataKind.CHECKPOINT], gone[DataKind.WEIGHTS]) == (run, version)
-    assert set(gone) == {DataKind.DOCUMENT, DataKind.DATASET, DataKind.CHECKPOINT, DataKind.WEIGHTS}
+    assert set(gone) == {DataKind.DOCUMENT, DataKind.CHECKPOINT, DataKind.WEIGHTS}
+
+    retention = place.security.retention
+    (question,) = retention.questions.all()
+    assert question.object_id == place.version, "a model has learned from the dataset"
+    assert {it.partition("_")[0] for it in where_is(WORD)} == {"datasets"}
+    retention.questions.decide(question.id, Choice.DELETE, "Nobody needs the old model any more")
+    place.later(days=132)
+    (item,) = retention.items(str(retention.run()))
+    assert (item.kind, item.id, item.left) == (DataKind.DATASET, place.version, [])
     assert where_is(WORD) == set()
 
 
@@ -234,12 +244,9 @@ def a_model(place: Place) -> str:
     file = VersionFile(
         name="adapter_model.safetensors", digest=digest, size_bytes=30, role=FileRole.ADAPTER
     )
-    new = replace(
-        sample_new_version(line_id=place.line),
-        origin=VersionOrigin.IMPORT,  # it learned from nothing here, or the dataset would have to stay
-        datasets=(),
-        files=(file,),
-    )
+    learned_from = registry.get(Datasets).get_version(place.version)
+    datasets = (DatasetRef(dataset_version_id=place.version, digest=str(learned_from.digest)),)
+    new = replace(sample_new_version(line_id=place.line), datasets=datasets, files=(file,))
     return registry.get(Registry).register(new).id
 
 
