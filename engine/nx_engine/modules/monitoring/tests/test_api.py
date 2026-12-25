@@ -256,3 +256,8 @@ def test_a_step_back_is_closed_with_a_reason(client: TestClient) -> None:
     assert (
         client.post(f"{URL}/step-backs/{new_id()}/close", json={"reason": "x"}).status_code == 404
     )
+
+
+def test_a_line_that_is_not_there_has_no_test_sets(client: TestClient) -> None:
+    answer = client.get(f"{URL}/lines/{new_id()}/test-sets")
+    assert (answer.status_code, answer.json()["code"]) == (404, "monitoring.line_not_found")

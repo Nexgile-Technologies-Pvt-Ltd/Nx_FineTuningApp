@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from nx_engine.contracts.registry import GateState
 from nx_engine.contracts.security import Right
+from nx_engine.core.ids import new_id
 from nx_engine.fakes.registry import SAMPLE_PROJECT_ID as PROJECT
 from nx_engine.modules.registry import api_approvers, api_gates
 
@@ -113,3 +114,10 @@ def test_what_the_tool_said_reaches_the_screen(client: TestClient, office: Offic
     assert wrong["code"] == "registry.ticket_tool_not_set_up"
     assert "no issue type “Bug”" in wrong["detail"]
     assert "Task, Approval" in wrong["next_step"]
+
+
+@pytest.mark.parametrize("page", ["approvers", "gates", "ticket-tool"])
+def test_a_project_that_is_not_there_has_no_settings(client: TestClient, page: str) -> None:
+    """On a team server that is also the answer for a project of somebody else."""
+    answer = client.get(f"/api/v1/registry/projects/{new_id()}/{page}")
+    assert (answer.status_code, answer.json()["code"]) == (404, "projects.project_not_found")
