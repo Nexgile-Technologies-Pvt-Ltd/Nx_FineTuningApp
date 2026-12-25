@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -87,22 +87,22 @@ async def test_without_a_name_it_speaks_for_itself(front: Gateway) -> None:
 @pytest.mark.parametrize(
     ("wrong", "code"),
     [
-        ({b"x-nx-signature": b""}, "router.signature_missing"),
-        ({b"x-nx-signature": b"t=1,v1=abc"}, "router.signature_missing"),
+        (lambda: {b"x-nx-signature": b""}, "router.signature_missing"),
+        (lambda: {b"x-nx-signature": b"t=1,v1=abc"}, "router.signature_missing"),
         # An agent changes what the gateway has signed for it.
-        ({b"x-nx-agent": b"claims"}, "router.signature_refused"),
-        ({b"x-nx-task": b"Another task"}, "router.signature_refused"),
-        ({b"x-nx-task": b""}, "router.signature_refused"),
-        (signed("service", TASK, key=KEY), "router.signature_refused"),
-        (signed("service", TASK, late=MOST_SECONDS_APART + 5), "router.signature_too_old"),
-        (signed("service", TASK, late=-MOST_SECONDS_APART - 5), "router.signature_too_old"),
-        (signed("nobody"), "router.agent_unknown"),
+        (lambda: {b"x-nx-agent": b"claims"}, "router.signature_refused"),
+        (lambda: {b"x-nx-task": b"Another task"}, "router.signature_refused"),
+        (lambda: {b"x-nx-task": b""}, "router.signature_refused"),
+        (lambda: signed("service", TASK, key=KEY), "router.signature_refused"),
+        (lambda: signed("service", TASK, late=MOST_SECONDS_APART + 5), "router.signature_too_old"),
+        (lambda: signed("service", TASK, late=-MOST_SECONDS_APART - 5), "router.signature_too_old"),
+        (lambda: signed("nobody"), "router.agent_unknown"),
     ],
 )
 async def test_a_name_without_a_right_signature_is_refused(
-    front: Gateway, standin: StandIn, wrong: dict[bytes, bytes], code: str
+    front: Gateway, standin: StandIn, wrong: Callable[[], dict[bytes, bytes]], code: str
 ) -> None:
-    headers = signed("service", TASK) | wrong
+    headers = signed("service", TASK) | wrong()
     if code == "router.agent_unknown":
         headers.pop(b"x-nx-task")
     answer = await pass_on(front, headers)
