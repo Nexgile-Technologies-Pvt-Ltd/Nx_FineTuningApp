@@ -207,12 +207,36 @@ def _bundle(port: int, model_port: int) -> dict[str, object]:
         "project_id": "project-1",
         "target_id": "target-1",
     }
+    # Limits and a budget that nobody reaches, so that checking them is part of the figure.
+    key = {
+        "id": "key-1",
+        "agent_id": "agent-1",
+        "digest": digest(KEY),
+        "requests_per_minute": 10**6,
+        "tokens_per_minute": 10**12,
+    }
+    budget = {
+        "id": "budget-1",
+        "name": "Sample budget",
+        "agent_id": "agent-1",
+        "currency": "USD",
+        "limit_picos": 10**18,
+        "used_picos": 0,
+    }
+    price = {
+        "id": "price-1",
+        "currency": "USD",
+        "starts_on": "2026-01-01",
+        "rates": [{"input_micros": 1_000_000, "output_micros": 2_000_000}],
+    }
+    model = target("target-1", f"http://127.0.0.1:{model_port}/v1", prices=[price])
     settings = {
         "schema": "nx.gateway/v1",
         "listen": {"port": port},
-        "targets": [target("target-1", f"http://127.0.0.1:{model_port}/v1")],
+        "targets": [model],
         "agents": [agent],
-        "keys": [{"id": "key-1", "agent_id": "agent-1", "digest": digest(KEY)}],
+        "keys": [key],
+        "budgets": {"each": [budget]},
     }
     return {"settings": settings}
 
