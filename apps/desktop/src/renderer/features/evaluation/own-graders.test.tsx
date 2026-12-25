@@ -224,7 +224,7 @@ it('offers the newer version in a test set, and keeps the settings that it still
       {
         id: 'own',
         kind: `package:${OLD}`,
-        name: 'Department',
+        name: 'Right department 1.0.0',
         settings: { team: 'Motor', gone: 'x' },
       },
     ],
@@ -254,7 +254,7 @@ it('offers the newer version in a test set, and keeps the settings that it still
   fireEvent.click(screen.getByRole('button', { name: 'Save as a new version' }));
   await waitFor(() => expect(bodies(request, 'POST')).toHaveLength(1));
   expect(bodies(request, 'POST')[0].graders).toEqual([
-    { id: 'own', kind: `package:${NEW}`, name: 'Department', settings: { team: 'Motor' } },
+    { id: 'own', kind: `package:${NEW}`, name: '', settings: { team: 'Motor' } },
   ]);
 });
 

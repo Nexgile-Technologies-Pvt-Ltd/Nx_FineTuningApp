@@ -379,7 +379,7 @@ th, td { text-align: start; vertical-align: top; padding: .4rem .6rem;
   border-bottom: 1px solid #d5dae3; overflow-wrap: anywhere; }
 thead th { border-bottom: 2px solid #8a93a5; }
 .number { text-align: end; font-variant-numeric: tabular-nums; }
-.text { white-space: pre-wrap; }
+.text { white-space: pre-wrap; min-width: 7rem; }
 .quiet { color: #4d5669; }
 section.case { border: 1px solid #d5dae3; border-radius: 6px; padding: .2rem 1rem;
   margin: 1rem 0; break-inside: avoid; }
@@ -412,7 +412,7 @@ def _summary(about: ExportedRun) -> Iterator[str]:
     run = about.run
     if run.score is not None:
         yield f"<p><strong>{_e(_score(run.score))}</strong></p>"
-        if run.score.failure_limit is not None:
+        if run.score.failure_limit is not None and run.score.passed:
             yield (
                 f"<p>With so many cases, the true share of wrong answers can still be up to "
                 f"{_share(run.score.failure_limit)}.</p>"
@@ -422,7 +422,10 @@ def _summary(about: ExportedRun) -> Iterator[str]:
             f"<p>Blind cases, which nobody could tune against: {_e(_score(run.blind_score))} "
             "This export has only their totals.</p>"
         )
-    yield f"<p>Critical cases: {run.critical_failures} of {run.critical_cases} did not pass.</p>"
+    if run.critical_cases:
+        yield f"<p>Critical cases: {run.critical_failures} of {run.critical_cases} did not pass.</p>"
+    else:
+        yield "<p>No case is marked as critical.</p>"
     for role, reference in _references(run):
         found = (
             reference.comparison.detail
@@ -490,7 +493,10 @@ def _rules(about: ExportedRun) -> Iterator[str]:
     )
     yield _table(
         ("Rule", "Result", "What was found"),
-        ((it.title, it.status.value.replace("_", " "), it.detail) for it in about.rules.rules),
+        (
+            (it.title, it.status.value.replace("_", " ").capitalize(), it.detail)
+            for it in about.rules.rules
+        ),
     )
 
 
@@ -510,11 +516,13 @@ def _failed(about: ExportedRun, seen: _Seen) -> Iterator[str]:
 
 def _failed_case(case: Case, sides: Sequence[SideAnswers]) -> Iterator[str]:
     critical = ", critical" if case.critical else ""
+    question = case.text.question
+    title = shorten(question, 120)
     yield (
-        f'<section class="case"><h3 dir="auto">{_e(shorten(case.text.question, 120))}</h3>'
+        f'<section class="case"><h3 dir="auto">{_e(title)}</h3>'
         f'<p class="quiet">{_e(case.slice)}{critical}</p>'
     )
-    rows: list[tuple[object, ...]] = [("Question", case.text.question)]
+    rows: list[tuple[object, ...]] = [("Question", question)] if title != question else []
     if case.text.reference is not None:
         rows.append(("Right answer", case.text.reference))
     for side in sides:
@@ -527,9 +535,15 @@ def _failed_case(case: Case, sides: Sequence[SideAnswers]) -> Iterator[str]:
 
 
 def _table(headings: Sequence[str] | None, rows: Iterable[Sequence[object]]) -> str:
+    rows = list(rows)
     head = (
-        "<thead><tr>" + "".join(f'<th scope="col">{_e(h)}</th>' for h in headings) + "</tr></thead>"
-        if headings
+        "<thead><tr>"
+        + "".join(
+            f'<th scope="col"{' class="number"' if isinstance(cell, int) else ""}>{_e(heading)}</th>'
+            for heading, cell in zip(headings, rows[0], strict=True)
+        )
+        + "</tr></thead>"
+        if headings and rows
         else ""
     )
     body = "".join(
