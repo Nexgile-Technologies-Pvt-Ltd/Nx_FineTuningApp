@@ -1931,3 +1931,21 @@ it('gives reinforcement tuning simulated tools with a limit of turns', async () 
     tools: { tool_set_id: 'sample-tools', digest, max_turns: 4 },
   });
 });
+
+it('says in the plan that the add-on pack for training is missing, before anything starts', async () => {
+  const blocked = plan({
+    can_start: false,
+    blocked: {
+      code: 'compute.pack_missing',
+      detail: 'The add-on pack “Sample: trainer” is not installed.',
+      next_step: 'Open Compute, choose Add-on packs and install it.',
+    },
+  });
+  playEngine({ 'GET /options': () => [200, options], 'POST /plan': () => [200, blocked] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
+  expect(await screen.findByText('The add-on pack for training is not installed')).toBeTruthy();
+  expect(screen.getByText('The add-on pack “Sample: trainer” is not installed.')).toBeTruthy();
+  expect(screen.getByText('Open Compute, choose Add-on packs and install it.')).toBeTruthy();
+  expect(screen.getByText('No candidate can start. The plan says what is in the way.')).toBeTruthy();
+});

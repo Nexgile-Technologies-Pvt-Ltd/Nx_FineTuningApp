@@ -34,7 +34,7 @@ from nx_engine.contracts.training import (
     TrainingError,
     load_run_file,
 )
-from nx_engine.core import db, registry
+from nx_engine.core import db, licence, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import BigInt, utc_now
 
@@ -269,6 +269,7 @@ class Searches:
     def start(self, choices: SearchChoices, confirmed: str) -> str:
         """Starts the search that the plan showed. The first trial begins at once."""
         self._training.check_line(choices.launch.project_id, choices.launch.line_id)
+        licence.need()  # no new search after the licence of a team server ended (NFR-2)
         plan = self.plan(choices)
         if plan.problems:
             [first, *_] = plan.problems

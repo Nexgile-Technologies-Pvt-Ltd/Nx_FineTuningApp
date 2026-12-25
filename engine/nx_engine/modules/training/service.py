@@ -85,7 +85,7 @@ from nx_engine.contracts.training import (
     load_run_file,
     read_record,
 )
-from nx_engine.core import artifacts, db, events, host, registry
+from nx_engine.core import artifacts, db, events, host, licence, registry
 from nx_engine.core.errors import StorageError
 from nx_engine.core.events import Event as EngineEvent
 from nx_engine.core.ids import new_id
@@ -340,6 +340,7 @@ class TrainingService:
 
         target_id = run_spec.target.id or LOCAL_TARGET_ID
         ask(lambda: self.check_line(project_id, line_id))
+        ask(licence.need)
         if run_spec.script is not None:
             ask(lambda: self.scripts.require_runnable(run_spec, project_id))
         ask(lambda: self.graders_passed(run_spec, project_id, line_id))
@@ -639,6 +640,9 @@ class TrainingService:
         trial: Callable[[str], TrialRow] | None = None,
         max_seconds: int | None = None,
     ) -> str:
+        # A team server whose licence has ended starts no new training (NFR-2). Runs that are
+        # under way, and paused ones, go on.
+        licence.need()
         run_id = new_id()
         of_search = trial(run_id) if trial else None
         self._started_here.add(run_id)
@@ -818,6 +822,7 @@ class TrainingService:
             code=None,
             reason=None,
         )
+        licence.need()  # A run can wait for its download past the last day of the licence.
         self._compute.submit(
             spec.model_dump(mode="json", by_alias=True),
             row.target_id,
