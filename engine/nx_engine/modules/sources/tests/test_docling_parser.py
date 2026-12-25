@@ -26,6 +26,7 @@ from nx_engine.modules.sources.parsing import ParserByType, docling
 from nx_engine.modules.sources.parsing.docling import DoclingParser
 from nx_engine.modules.sources.parsing.packs import InstalledReader, find_reader
 from nx_engine.modules.sources.problems import ProblemCode
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.reading import Reading
 
 STAND_IN = Path(__file__).with_name("standin_reader.py")
@@ -81,7 +82,9 @@ def test_reads_many_files_with_one_program(setup: Setup) -> None:
     assert second.text == f"{pid} md two"
     assert first.notes == ("from the reader",)
     assert (
-        first.parser == "Document reader 0.0.0-sample, rules 2" == setup.parser.name(filetypes.PDF)
+        first.parser
+        == "Document reader 0.0.0-sample, rules 2"
+        == setup.parser.name(filetypes.PDF, ReadSettings())
     )
     assert len(setup.reader.programs) == 1
 
@@ -163,10 +166,10 @@ def test_says_when_the_pack_does_not_start(setup: Setup, monkeypatch: pytest.Mon
 
 def test_without_the_pack_only_plain_text_is_read(setup: Setup) -> None:
     setup.compute.installed.clear()
-    parser = ParserByType(setup.parser)
+    parser = ParserByType({ReaderKind.DOCUMENTS: setup.parser})
     with pytest.raises(ParserMissingError):
         parser.parse(io.BytesIO(b"%PDF"), filetypes.PDF, "d", ReadSettings())
-    assert parser.name(filetypes.PDF) == "none"
+    assert parser.name(filetypes.PDF, ReadSettings()) == "none"
     plain = parser.parse(io.BytesIO(b"plain"), filetypes.TEXT, "d", ReadSettings())
     assert plain.text == "plain"
 

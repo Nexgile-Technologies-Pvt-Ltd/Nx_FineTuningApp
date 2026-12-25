@@ -207,7 +207,7 @@ class LineParser:
     def __init__(self) -> None:
         self.calls = 0
 
-    def name(self, media_type: str) -> str:
+    def name(self, media_type: str, settings: ReadSettings) -> str:
         return "line parser 1"
 
     def parse(

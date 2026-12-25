@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from typing import BinaryIO, Protocol
 
 from nx_engine.modules.sources.problems import Problem
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.reading import Reading
 
 
@@ -29,10 +30,14 @@ class ReadSettings:
     """Rows that are read from one sheet (proposed)."""
     max_cells: int = 200_000
     """Cells that are read from one sheet (proposed)."""
+    reader: str = ReaderKind.DOCUMENTS
+    """Which reader reads this file."""
 
     def key(self, parser: str) -> str:
-        # The time limit does not change the text, only whether there is one.
+        # The time limit does not change the text, only whether there is one. The name of the
+        # parser says which reader it was.
         values = {**asdict(self), "seconds": None, "parser": parser}
+        del values["reader"]
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
@@ -63,7 +68,7 @@ class ParserBrokenError(ParserMissingError):
 
 
 class Parser(Protocol):
-    def name(self, media_type: str) -> str:
+    def name(self, media_type: str, settings: ReadSettings) -> str:
         """Name and version. A new version reads the files again when asked to."""
         ...
 

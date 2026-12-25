@@ -58,7 +58,7 @@ class SampleReader:
     def __init__(self) -> None:
         self._plain = SimpleParser()
 
-    def name(self, media_type: str) -> str:
+    def name(self, media_type: str, settings: ReadSettings) -> str:
         return "sample reader 1"
 
     def parse(
@@ -159,7 +159,7 @@ def main() -> int:
     for name, content in files().items():
         (folder / name).write_bytes(content)
     os.environ["NX_ALLOW_FAKES"] = "1"
-    vars(wiring)["ParserByType"] = lambda reader: SampleReader()
+    vars(wiring)["ParserByType"] = lambda readers: SampleReader()
     return engine.main()
 
 

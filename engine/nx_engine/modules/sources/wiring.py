@@ -18,6 +18,7 @@ from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.parsers import Parser
 from nx_engine.modules.sources.parsing import ParserByType
 from nx_engine.modules.sources.parsing.docling import DoclingParser
+from nx_engine.modules.sources.parsing.light import LightParser
 from nx_engine.modules.sources.parsing.packs import find_reader
 from nx_engine.modules.sources.ports import (
     ARTIFACT_PAGE_IMAGE,
@@ -27,6 +28,7 @@ from nx_engine.modules.sources.ports import (
     JobNow,
     Ports,
 )
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.schedule import Ticker
 from nx_engine.modules.sources.service import SourcesService
 from nx_engine.modules.sources.work import Report, ShouldStop, Task, Works
@@ -97,7 +99,7 @@ def connect() -> SourcesService:
         find_reader(lambda: registry.get(Compute)),
         lambda picture: artifacts.put(picture, ARTIFACT_PAGE_IMAGE),
     )
-    parser = ParserByType(reader)
+    parser = ParserByType({ReaderKind.DOCUMENTS: reader, ReaderKind.BUILT_IN: LightParser()})
 
     def sync(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
         done = service.get_sync(service.run_sync(payload, progress=report, should_stop=stop))

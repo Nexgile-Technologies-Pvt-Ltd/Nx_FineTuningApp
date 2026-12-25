@@ -275,7 +275,7 @@ class Extractor:
         *,
         is_new_try: bool,
     ) -> ReadingRow:
-        key = settings.key(self._parser.name(media_type))
+        key = settings.key(self._parser.name(media_type, settings))
         with self._ports.read_session() as session:
             earlier = session.get(ReadingRow, (digest, key))
         # A person who asks again wants another try, for example with more time.
@@ -284,7 +284,7 @@ class Extractor:
         row = ReadingRow(
             digest=digest,
             settings_key=key,
-            parser=self._parser.name(media_type),
+            parser=self._parser.name(media_type, settings),
             made_at=self._ports.now(),
         )
         files: list[str] = []

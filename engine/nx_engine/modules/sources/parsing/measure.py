@@ -1,6 +1,10 @@
 """Reads the documents in ``fixtures/sources`` and compares the result with what is expected.
 
-A developer's tool. It needs the document reader (see ``packs.DEVELOPER_FOLDER``):
+A developer's tool. The built-in reader needs nothing else:
+
+    uv run python -m nx_engine.modules.sources.parsing.measure --reader built_in
+
+The document reader needs the folder of a developer (see ``packs.DEVELOPER_FOLDER``):
 
     NX_DOCUMENT_READER=/path/to/folder uv run python -m nx_engine.modules.sources.parsing.measure
 
@@ -25,10 +29,12 @@ from typing import Any
 
 from nx_engine.contracts.sources import PassageKind, Table
 from nx_engine.modules.sources import filetypes
-from nx_engine.modules.sources.parsers import ReadSettings
+from nx_engine.modules.sources.parsers import ParseFailedError, ParserMissingError, ReadSettings
 from nx_engine.modules.sources.parsing import ParserByType
 from nx_engine.modules.sources.parsing.docling import DoclingParser
+from nx_engine.modules.sources.parsing.light import LightParser
 from nx_engine.modules.sources.parsing.packs import DEVELOPER_FOLDER, DeveloperReader
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.reading import Reading, to_json
 
 DOCUMENTS = Path(__file__).resolve().parents[5] / "fixtures" / "sources"
@@ -195,6 +201,7 @@ def table_of(results: Mapping[str, Result]) -> str:
 
 def main() -> None:
     options = argparse.ArgumentParser(description=__doc__)
+    options.add_argument("--reader", choices=list(ReaderKind), default=ReaderKind.DOCUMENTS)
     options.add_argument("--only", nargs="*", default=[])
     options.add_argument("--save", type=Path)
     options.add_argument("--threads", type=int)
@@ -204,11 +211,11 @@ def main() -> None:
     say = sys.stdout.write
     expected = json.loads((DOCUMENTS / "expected.json").read_text(encoding="utf-8"))["documents"]
     documents = DoclingParser(
-        DeveloperReader(Path(os.environ[DEVELOPER_FOLDER])),
+        DeveloperReader(Path(os.environ.get(DEVELOPER_FOLDER, "none"))),
         lambda picture: hashlib.sha256(picture.read()).hexdigest(),
         threads=chosen.threads,
     )
-    parser = ParserByType(documents)
+    parser = ParserByType({ReaderKind.DOCUMENTS: documents, ReaderKind.BUILT_IN: LightParser()})
     results: dict[str, Result] = {}
     try:
         for wanted in expected:
@@ -217,11 +224,14 @@ def main() -> None:
                 continue
             path = DOCUMENTS / "documents" / name
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            settings = ReadSettings(languages=(wanted.get("language", "en"),))
+            settings = ReadSettings(languages=(wanted.get("language", "en"),), reader=chosen.reader)
             started = time.monotonic()
             with path.open("rb") as file:
                 media_type = filetypes.detect(file, name).media_type
-                reading = parser.parse(file, media_type, digest, settings)
+                try:
+                    reading = parser.parse(file, media_type, digest, settings)
+                except (ParserMissingError, ParseFailedError):
+                    reading = Reading("", (), (), "none")
             one = compare(reading, wanted)
             one.seconds = time.monotonic() - started
             results.setdefault(wanted["group"], Result()).add(one)
