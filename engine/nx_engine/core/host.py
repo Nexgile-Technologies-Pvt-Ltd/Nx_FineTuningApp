@@ -70,6 +70,8 @@ class Host:
         self._started: list[ModuleInfo] = []
         self._stop_upkeep = threading.Event()
         self._upkeep: threading.Thread | None = None
+        self.hourly: list[Callable[[], object]] = []
+        """What the modules added with `every_hour`."""
         self._runner: job_runner.JobRunner | None = None
         self._keeper = server.Keeper(self) if settings.server else None
         self._engine_lock: server.EngineLock | None = None
@@ -192,6 +194,7 @@ class Host:
                 gateways.open_door(
                     self.server.gateways, self.telemetry.entries, is_used="router" in names
                 )
+            self.hourly.clear()
             self._started = _start(self._modules)
             self._runner.start()
         except Exception as error:
@@ -202,7 +205,7 @@ class Host:
         self._stop_upkeep = threading.Event()
         self._upkeep = threading.Thread(
             target=_look_after,
-            args=(opened, self._modules, self._stop_upkeep),
+            args=(opened, self._modules, tuple(self.hourly), self._stop_upkeep),
             name="upkeep",
             daemon=True,
         )
@@ -423,8 +426,17 @@ class Host:
         disks.write_safely(self._list, text.encode())
 
 
+def every_hour(task: Callable[[], object]) -> None:
+    """Do something small once the workspace is open, and then every hour until it closes. Call it in `start()` of
+    your `service.py`. The tasks run one after the other, and one that fails is tried again an hour later."""
+    current().hourly.append(task)
+
+
 def _look_after(
-    opened: OpenWorkspace, modules: tuple[ModuleInfo, ...], stop: threading.Event
+    opened: OpenWorkspace,
+    modules: tuple[ModuleInfo, ...],
+    more: tuple[Callable[[], object], ...],
+    stop: threading.Event,
 ) -> None:
     """Make the daily copy, remove unused files, and note what is gone. Now, and then every hour."""
     tasks: list[Callable[[], object]] = [
@@ -432,6 +444,7 @@ def _look_after(
         artifacts.clean_up,
         events.forget_old,
         lambda: _name_missing_indexes(opened, modules),
+        *more,
     ]
     if opened.database.file:
         tasks.insert(0, lambda: files.back_up_if_due(opened.info, opened.sqlite))
