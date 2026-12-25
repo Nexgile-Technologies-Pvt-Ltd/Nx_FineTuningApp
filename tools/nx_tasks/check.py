@@ -123,13 +123,16 @@ def _python_paths(scope: Scope) -> list[str]:
 
 
 def _test_paths(scope: Scope) -> list[str]:
+    # The order of `testpaths`: `workers/trainer/tests` is a package with the name `tests`, and
+    # is found only when nothing from the folder `tests` was loaded before it.
+    packages = sorted(scope.packages, key=lambda name: (name.startswith("tests/"), name))
     if scope.engine:
-        return ["engine", *sorted(scope.packages)]
+        return ["engine", *packages]
     paths = [f"{ENGINE}/modules/{name}/tests" for name in sorted(scope.modules)]
     if scope.modules or "gateway" in scope.packages:
         # Small tests that look at every module, such as "each stand-in fits its contract".
         paths += RULES_FOR_EVERY_MODULE
-    paths = [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
+    paths = [path for path in [*paths, *packages] if (ROOT / path).exists()]
     return list(dict.fromkeys(paths))
 
 

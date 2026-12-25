@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from nx_tasks import changed
+from nx_tasks import changed, check
 from nx_tasks.changed import scope_of
 from nx_tasks.shell import python_files
 
@@ -68,6 +68,12 @@ def test_an_acceptance_scenario_checks_types_and_nothing_else() -> None:
 )
 def test_a_list_of_packages_is_checked_for_licences_and_known_holes(file: str) -> None:
     assert scope_of([file]).packages_changed
+
+
+def test_the_folder_tests_comes_after_the_packages_with_that_name() -> None:
+    scope = scope_of(["pyproject.toml"])
+    paths = check._test_paths(scope)
+    assert paths.index("workers/trainer") < paths.index("tests/api")
 
 
 def test_installed_packages_are_not_our_code(tmp_path: Path) -> None:
