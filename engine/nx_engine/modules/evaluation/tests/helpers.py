@@ -1,0 +1,90 @@
+"""Shared set-up for the tests. All texts and names are made up."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from nx_engine.fakes.security import FakeAudit
+from nx_engine.modules.evaluation.cases import CaseText, NewCase, Passage
+from nx_engine.modules.evaluation.models import Base
+from nx_engine.modules.evaluation.sealing import AesSealer
+from nx_engine.modules.evaluation.testsets import SessionFactory, TestSets
+
+LINE = "01900000-0000-7000-8000-000000000011"
+KEY = b"k" * 32
+MARKER = "XYZZY"
+"""Stands in every text of a blind case, so that a test can search for it."""
+
+
+def memory_db() -> SessionFactory:
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    return session_factory(engine)
+
+
+def session_factory(engine: object) -> SessionFactory:
+    @contextmanager
+    def session() -> Iterator[Session]:
+        with Session(engine, expire_on_commit=False) as db, db.begin():  # type: ignore[arg-type]
+            yield db
+
+    return session
+
+
+class Clock:
+    """Each look at the clock is one second later."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        self.now += timedelta(seconds=1)
+        return self.now
+
+
+def make_test_sets(session: SessionFactory | None = None) -> tuple[TestSets, FakeAudit]:
+    audit = FakeAudit()
+    return TestSets(session or memory_db(), AesSealer(KEY), audit, clock=Clock()), audit
+
+
+def open_case(number: int, **changes: object) -> NewCase:
+    values: dict[str, object] = {
+        "text": CaseText(
+            question=f"Sample question {number}?",
+            reference=f"Sample answer {number}",
+            passages=(
+                Passage(
+                    text=f"Sample passage {number}",
+                    document_name=f"Sample guide {number % 5}.pdf",
+                    document_id=f"doc-{number % 5}",
+                    page=number + 1,
+                ),
+            ),
+        ),
+        "slice": ("Motor", "Travel")[number % 2],
+    }
+    return NewCase(**(values | changes))  # type: ignore[arg-type]
+
+
+def blind_case(number: int, **changes: object) -> NewCase:
+    text = CaseText(
+        question=f"{MARKER} hidden question {number}?",
+        reference=f"{MARKER} hidden answer {number}",
+        passages=(
+            Passage(
+                text=f"{MARKER} hidden passage {number}",
+                document_name="Sample hidden guide.pdf",
+                document_id="doc-hidden",
+            ),
+        ),
+        note=f"{MARKER} note",
+    )
+    return open_case(number, **({"text": text, "blind": True} | changes))

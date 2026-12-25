@@ -1,0 +1,182 @@
+"""What a test case holds, and how text is compared.
+
+This module never writes the text of a case to a log or into an error. A message
+names a line number or a case ID instead, because any case may be a blind one.
+"""
+
+from __future__ import annotations
+
+import json
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from enum import StrEnum
+
+NOT_ASSIGNED = "not assigned"
+"""The slice of a case that came without a category. It is never dropped (EVL-1)."""
+
+SMALL_SLICE = 30
+"""Below this number of cases a slice carries a warning (proposed, see E16.1.md)."""
+
+
+class Importance(StrEnum):
+    """Used to sort and to report. It never changes a pass rate."""
+
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+
+
+class CaseOrigin(StrEnum):
+    TYPED = "typed"
+    IMPORT = "import"
+    DATASET = "dataset"
+    PUBLIC_SET = "public_set"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Turn:
+    role: str
+    """"system", "user" or "assistant"."""
+    content: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Passage:
+    """A copy of the source passage, so that it can still be shown when the document is gone."""
+
+    text: str
+    document_name: str = ""
+    document_id: str | None = None
+    document_version: str | None = None
+    chunk_id: str | None = None
+    chunk_digest: str | None = None
+    page: int | None = None
+    heading: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseText:
+    """The part of a case that has to stay hidden while the case is blind."""
+
+    question: str
+    reference: str | None = None
+    """The right answer, from the source and not from a model."""
+    history: Sequence[Turn] = ()
+    """Earlier turns of the conversation, without the question."""
+    passages: Sequence[Passage] = ()
+    note: str | None = None
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
+
+    @classmethod
+    def from_json(cls, text: str) -> CaseText:
+        data = json.loads(text)
+        return cls(
+            question=data["question"],
+            reference=data.get("reference"),
+            history=tuple(Turn(**turn) for turn in data.get("history", ())),
+            passages=tuple(Passage(**passage) for passage in data.get("passages", ())),
+            note=data.get("note"),
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NewCase:
+    """A case that somebody adds, or the new content of one that exists."""
+
+    text: CaseText
+    slice: str = NOT_ASSIGNED
+    importance: Importance = Importance.NORMAL
+    critical: bool = False
+    blind: bool = False
+    group: str | None = None
+    """Cases with the same group belong together, such as ten questions about one
+    document. Left out, it is the first passage's document."""
+    origin: CaseOrigin = CaseOrigin.TYPED
+    source_ref: str | None = None
+    """Where it came from: a dataset row, or the entry in a public set."""
+    source_name: str | None = None
+    licence: str | None = None
+    """Set for a case from a public set (EVL-10)."""
+
+    @property
+    def group_or_document(self) -> str | None:
+        if self.group:
+            return self.group
+        return next((p.document_id for p in self.text.passages if p.document_id), None)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Case:
+    """One case in one or more versions of a test set. It never changes."""
+
+    id: str
+    key: str
+    """Stays the same when a case is corrected in a later version."""
+    test_set_id: str
+    first_version: int
+    last_version: int | None
+    text: CaseText
+    slice: str
+    importance: Importance
+    critical: bool
+    blind: bool
+    group: str | None
+    origin: CaseOrigin
+    source_ref: str | None = None
+    source_name: str | None = None
+    licence: str | None = None
+
+    def in_version(self, number: int) -> bool:
+        return self.first_version <= number and (
+            self.last_version is None or number <= self.last_version
+        )
+
+
+class BlindUseKind(StrEnum):
+    RUN = "run"
+    OPENED = "opened"
+    REFUSED = "refused"
+    """Someone asked for a run, and the limit said no."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BlindUse:
+    """One entry in the list of looks at the blind part."""
+
+    id: str
+    test_set_id: str
+    version: int
+    kind: BlindUseKind
+    at: datetime
+    reason: str
+    run_id: str | None = None
+    counted: bool = True
+    """False when the run ended before it showed a result."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GraderConfig:
+    """One grader of a test set. `settings` is checked by the grader itself."""
+
+    id: str
+    kind: str
+    settings: Mapping[str, object] = field(default_factory=dict)
+    name: str = ""
+
+
+class GraderRule(StrEnum):
+    """What decides when graders disagree. Both results are always shown."""
+
+    ALL = "all"
+    ANY = "any"
+    MAJORITY = "majority"
+
+
+def normalise(text: str) -> str:
+    """The same words give the same text, whatever the case, spacing and Unicode form."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join("".join(c if c.isalnum() else " " for c in folded).split())

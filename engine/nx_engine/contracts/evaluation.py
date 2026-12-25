@@ -69,7 +69,7 @@ class BlindLimitReachedError(EvaluationError):
     """The blind part has been used as often as allowed."""
 
     code = "evaluation.blind_limit_reached"
-    next_step = "Add new blind cases. That makes a new version of the test set with a new count."
+    next_step = "Replace the used blind cases with new blind cases. Then the count starts again."
 
 
 class SubjectNotUsableError(EvaluationError):
@@ -546,7 +546,7 @@ class Evaluation(Protocol):
     ) -> EvaluationRun:
         """Start a run and return it at once.
 
-        The latest version of the test set is used unless you name one.
+        The version of the test set that is in use is taken, unless you name one.
         `include_blind` uses up one of the limited looks, so set it only for a
         run that the gate needs, and not for scheduled checks. `trigger` says who
         or what started it, for the run log. The same `idempotency_key` gives the
@@ -584,11 +584,16 @@ class Evaluation(Protocol):
         ...
 
     def get_test_set(self, test_set_id: str, *, version: int | None = None) -> TestSet:
-        """The latest version unless you name one. Raises TestSetNotFoundError."""
+        """The version in use unless you name one. Raises TestSetNotFoundError."""
         ...
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
-        """The latest version of each test set of a model line."""
+        """Each test set of a model line, in the version that is in use."""
+        ...
+
+    def hidden_dataset_rows(self) -> frozenset[str]:
+        """The IDs of dataset rows that are blind test cases now. The `datasets` module
+        leaves their text out of its screens, exports and searches (EVL-2)."""
         ...
 
     def register_passage_provider(self, name: str, provider: PassageProvider) -> None:

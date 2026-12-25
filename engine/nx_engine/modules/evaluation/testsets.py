@@ -1,0 +1,1016 @@
+"""Test sets with versions, slices and a blind part (EVL-1, EVL-2).
+
+A case row never changes. It belongs to a range of versions: from `first_version`
+to `last_version`, or to the latest one while that is empty. A change ends some
+rows and adds new ones, so an old version always shows its old cases.
+
+Every path that hands out the text of a case goes through `_visible`.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import random
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from enum import StrEnum
+from types import EllipsisType
+
+from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy.orm import Session
+
+from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.datasets import TestCase as OverlapCase
+from nx_engine.contracts.evaluation import (
+    BlindLimitReachedError,
+    BlindState,
+    EvaluationError,
+    SliceInfo,
+    TestSet,
+    TestSetNotFoundError,
+)
+from nx_engine.contracts.security import Audit, AuditCategory, AuditResult, Details
+from nx_engine.modules.evaluation.cases import (
+    NOT_ASSIGNED,
+    SMALL_SLICE,
+    BlindUse,
+    BlindUseKind,
+    Case,
+    CaseOrigin,
+    CaseText,
+    GraderConfig,
+    GraderRule,
+    Importance,
+    NewCase,
+    normalise,
+)
+from nx_engine.modules.evaluation.ids import new_id
+from nx_engine.modules.evaluation.models import (
+    BlindUseRow,
+    CaseRow,
+    KeyRow,
+    TestSetRow,
+    TestSetVersionRow,
+)
+from nx_engine.modules.evaluation.sealing import AesSealer, Sealer
+
+BLIND_RUN_LIMIT = 10
+"""How often a blind case may be used (proposed in #146)."""
+
+SessionFactory = Callable[[], AbstractContextManager[Session]]
+
+
+class CaseNotFoundError(EvaluationError):
+    code = "evaluation.case_not_found"
+    next_step = "Go back to the list of cases and choose one that is there."
+
+
+class CaseHiddenError(EvaluationError):
+    """The case is blind. The error names no part of it."""
+
+    code = "evaluation.case_hidden"
+    next_step = "Look at the totals. To read the case you have to open the blind set for good."
+
+
+class TestSetChangedError(EvaluationError):
+    __test__ = False
+
+    code = "evaluation.test_set_changed"
+    next_step = "Load the latest version, then make your change again."
+
+
+class CasesNotValidError(EvaluationError):
+    """`problems` names lines and IDs, and never the text of a case."""
+
+    code = "evaluation.cases_not_valid"
+    next_step = "Correct the lines that are listed, then try again."
+
+    def __init__(self, detail: str, problems: Sequence[str]) -> None:
+        super().__init__(detail)
+        self.problems = tuple(problems)
+
+
+class ReasonNeededError(EvaluationError):
+    code = "evaluation.reason_needed"
+    next_step = "Write a short reason, then try again."
+
+
+class EndedAs(StrEnum):
+    CORRECTED = "corrected"
+    """The case was wrong, so earlier results with it are marked."""
+    CHANGED = "changed"
+    REMOVED = "removed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseChange:
+    key: str
+    case: NewCase
+    was_wrong: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseFilter:
+    slice: str | None = None
+    critical: bool | None = None
+    importance: Importance | None = None
+    text: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CasePage:
+    items: Sequence[Case]
+    next_cursor: str | None
+    hidden_blind_cases: int
+    """How many blind cases this version has. They are never part of a filter or a
+    search, because a count that reacts to a search would give the text away."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VersionInfo:
+    """One version with what the contract's `TestSet` leaves out."""
+
+    test_set: TestSet
+    reason: str
+    in_use: bool
+    system_prompt: str | None
+    graders: Sequence[GraderConfig]
+    grader_rule: GraderRule
+    corrected_cases: int
+    """Cases of this version that were found to be wrong later."""
+    overlapping_cases: int | None
+    """Cases whose text or passage is also in the training data. None means "not checked"."""
+
+
+DEFAULT_GRADERS = (GraderConfig(id="exact", kind="exact", name="Same text"),)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _small_slice_warning(cases: int) -> str | None:
+    if cases >= SMALL_SLICE:
+        return None
+    word = "case" if cases == 1 else "cases"
+    return f"Only {cases} {word}. Fewer than {SMALL_SLICE} say little about a category."
+
+
+class TestSets:
+    __test__ = False
+
+    def __init__(
+        self,
+        session: SessionFactory,
+        sealer: Sealer,
+        audit: Audit,
+        *,
+        datasets: Datasets | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self._session = session
+        self._sealer = sealer
+        self._audit = audit
+        self._datasets = datasets
+        self._clock = clock
+
+    # --- Making and changing ---
+
+    def create(
+        self,
+        *,
+        line_id: str,
+        name: str,
+        cases: Iterable[NewCase],
+        graders: Sequence[GraderConfig] = DEFAULT_GRADERS,
+        grader_rule: GraderRule = GraderRule.ALL,
+        system_prompt: str | None = None,
+        blind_run_limit: int = BLIND_RUN_LIMIT,
+        reason: str = "First version",
+    ) -> TestSet:
+        name = name.strip()
+        if not name:
+            raise CasesNotValidError("A test set needs a name.", ["The name is empty."])
+        test_set_id, now = new_id(), self._clock()
+        with self._session() as db:
+            db.add(
+                TestSetRow(
+                    id=test_set_id,
+                    line_id=line_id,
+                    name=name,
+                    created_at=now,
+                    latest_version=1,
+                    in_use_version=1,
+                )
+            )
+            db.flush()
+            self._insert(db, test_set_id, 1, [(new_id(), case) for case in cases], start=0)
+            self._write_version(
+                db,
+                test_set_id,
+                1,
+                now=now,
+                reason=reason,
+                graders=graders,
+                grader_rule=grader_rule,
+                system_prompt=system_prompt,
+                blind_run_limit=blind_run_limit,
+            )
+            result = self._test_set(db, test_set_id, 1)
+            self._record(db, "test_set_created", result)
+        return result
+
+    def change(
+        self,
+        test_set_id: str,
+        *,
+        base_version: int,
+        reason: str,
+        add: Sequence[NewCase] = (),
+        update: Sequence[CaseChange] = (),
+        remove: Sequence[str] = (),
+        drop_blind: bool = False,
+        graders: Sequence[GraderConfig] | None = None,
+        grader_rule: GraderRule | None = None,
+        system_prompt: str | EllipsisType | None = ...,
+        put_in_use: bool = True,
+    ) -> TestSet:
+        """Make a new version. The earlier ones stay as they are, with their results.
+
+        With `put_in_use=False` the version is only prepared: the gate keeps the
+        earlier one until `put_in_use` is called.
+
+        `drop_blind` takes out all blind cases of the base version. That is the way to
+        replace a used-up blind part: nobody can name its cases, because they are hidden.
+        """
+        reason = _need_reason(reason, "A change of a test set")
+        with self._session() as db:
+            row = self._row(db, test_set_id)
+            if row.latest_version != base_version:
+                raise TestSetChangedError(
+                    f"This test set is at version {row.latest_version} now, "
+                    f"and your change started from version {base_version}."
+                )
+            old = self._version_row(db, test_set_id, base_version)
+            number = base_version + 1
+            if drop_blind:
+                remove = [*remove, *self._blind_keys(db, test_set_id, base_version)]
+            self._end(db, test_set_id, base_version, update, remove, reason)
+            replaced = [(change.key, change.case) for change in update]
+            start = db.scalar(
+                select(func.max(CaseRow.position)).where(CaseRow.test_set_id == test_set_id)
+            )
+            added = [(new_id(), case) for case in add]
+            self._insert(db, test_set_id, number, replaced + added, start=(start or 0) + 1)
+            row.latest_version = number
+            if put_in_use:
+                row.in_use_version = number
+            self._write_version(
+                db,
+                test_set_id,
+                number,
+                now=self._clock(),
+                reason=reason,
+                graders=_configs(old.graders) if graders is None else graders,
+                grader_rule=GraderRule(old.grader_rule) if grader_rule is None else grader_rule,
+                system_prompt=old.system_prompt if system_prompt is ... else system_prompt,
+                blind_run_limit=old.blind_run_limit,
+            )
+            result = self._test_set(db, test_set_id, number)
+            self._record(
+                db,
+                "test_set_changed",
+                result,
+                {
+                    "reason": one_line(reason),
+                    "added": len(add),
+                    "updated": len(update),
+                    "removed": len(remove),
+                    "in_use": put_in_use,
+                },
+            )
+        return result
+
+    def put_in_use(self, test_set_id: str, version: int) -> TestSet:
+        """From now on the gate counts results with this version, and no others."""
+        with self._session() as db:
+            row = self._row(db, test_set_id)
+            self._version_row(db, test_set_id, version)
+            row.in_use_version = version
+            result = self._test_set(db, test_set_id, version)
+            self._record(db, "test_set_put_in_use", result)
+        return result
+
+    def _blind_keys(self, db: Session, test_set_id: str, version: int) -> Sequence[str]:
+        return db.scalars(
+            select(CaseRow.key).where(
+                self._in_version(test_set_id, version), CaseRow.blind.is_(True)
+            )
+        ).all()
+
+    def _end(
+        self,
+        db: Session,
+        test_set_id: str,
+        version: int,
+        update: Sequence[CaseChange],
+        remove: Sequence[str],
+        reason: str,
+    ) -> None:
+        endings = dict.fromkeys(remove, EndedAs.REMOVED)
+        for change in update:
+            endings[change.key] = EndedAs.CORRECTED if change.was_wrong else EndedAs.CHANGED
+        if len(endings) != len(update) + len(remove):
+            raise CasesNotValidError(
+                "One case is named twice in this change.", ["Name each case only once."]
+            )
+        missing = dict(endings)
+        for keys in _batches(list(endings)):
+            rows = db.scalars(
+                select(CaseRow).where(
+                    CaseRow.test_set_id == test_set_id,
+                    CaseRow.key.in_(keys),
+                    CaseRow.last_version.is_(None),
+                )
+            )
+            for row in rows:
+                row.last_version = version
+                row.ended_as = missing.pop(row.key).value
+                row.ended_reason = reason
+        if missing:
+            raise CasesNotValidError(
+                "Some cases of this change are not in the test set.",
+                [f"Case {key} is not in version {version}." for key in missing],
+            )
+        db.flush()
+
+    def _insert(
+        self,
+        db: Session,
+        test_set_id: str,
+        version: int,
+        cases: Sequence[tuple[str, NewCase]],
+        *,
+        start: int,
+    ) -> None:
+        problems: list[str] = []
+        rows: list[CaseRow] = []
+        for offset, (key, case) in enumerate(cases):
+            question = case.text.question.strip()
+            if not question:
+                problems.append(f"Case {offset + 1} has no question.")
+                continue
+            case_id, body = new_id(), case.text.to_json()
+            rows.append(
+                CaseRow(
+                    id=case_id,
+                    key=key,
+                    test_set_id=test_set_id,
+                    first_version=version,
+                    last_version=None,
+                    position=start + offset,
+                    text=None if case.blind else body,
+                    sealed=self._sealer.seal(body, about=case_id) if case.blind else None,
+                    search_text=None if case.blind else _search_text(case.text),
+                    fingerprint=self._sealer.fingerprint(normalise(question)),
+                    slice=case.slice.strip() or NOT_ASSIGNED,
+                    importance=case.importance.value,
+                    critical=case.critical,
+                    blind=case.blind,
+                    group=case.group_or_document,
+                    origin=case.origin.value,
+                    source_ref=case.source_ref,
+                    source_name=case.source_name,
+                    licence=case.licence,
+                )
+            )
+        if problems:
+            raise CasesNotValidError("Some cases cannot be stored.", problems)
+        db.add_all(rows)
+        db.flush()
+        self._refuse_shown_blind_cases(db, test_set_id)
+
+    def _refuse_shown_blind_cases(self, db: Session, test_set_id: str) -> None:
+        """A question that is open and blind at once would not be blind."""
+        now = CaseRow.last_version.is_(None)
+        shown = (
+            select(CaseRow.fingerprint)
+            .where(CaseRow.test_set_id == test_set_id, now, CaseRow.blind.is_(False))
+            .scalar_subquery()
+        )
+        twice = db.scalar(
+            select(func.count()).where(
+                CaseRow.test_set_id == test_set_id,
+                now,
+                CaseRow.blind.is_(True),
+                CaseRow.fingerprint.in_(shown),
+            )
+        )
+        if twice:
+            raise CasesNotValidError(
+                f"{twice} blind {'case asks' if twice == 1 else 'cases ask'} the same question "
+                "as an open case.",
+                ["Give the blind part its own questions, or leave those cases out."],
+            )
+
+    def _write_version(
+        self,
+        db: Session,
+        test_set_id: str,
+        number: int,
+        *,
+        now: datetime,
+        reason: str,
+        graders: Sequence[GraderConfig],
+        grader_rule: GraderRule,
+        system_prompt: str | None,
+        blind_run_limit: int,
+    ) -> None:
+        if not graders:
+            raise CasesNotValidError(
+                "A test set needs at least one grader.", ["Choose how answers are checked."]
+            )
+        slices: Counter[str] = Counter()
+        kinds: Counter[str] = Counter()
+        found = db.execute(
+            select(CaseRow.slice, CaseRow.blind, CaseRow.critical, func.count())
+            .where(self._in_version(test_set_id, number))
+            .group_by(CaseRow.slice, CaseRow.blind, CaseRow.critical)
+        )
+        for name, blind, critical, count in found:
+            slices[name] += count
+            kinds["blind" if blind else "open"] += count
+            kinds["critical"] += count if critical else 0
+        db.add(
+            TestSetVersionRow(
+                test_set_id=test_set_id,
+                number=number,
+                created_at=now,
+                reason=reason,
+                system_prompt=system_prompt,
+                graders=[
+                    {"id": g.id, "kind": g.kind, "name": g.name, "settings": dict(g.settings)}
+                    for g in graders
+                ],
+                grader_rule=grader_rule.value,
+                blind_run_limit=blind_run_limit,
+                open_cases=kinds["open"],
+                blind_cases=kinds["blind"],
+                critical_cases=kinds["critical"],
+                slices=dict(sorted(slices.items())),
+                overlap=None,
+            )
+        )
+        db.flush()
+
+    # --- Reading ---
+
+    def get(self, test_set_id: str, version: int | None = None) -> TestSet:
+        with self._session() as db:
+            row = self._row(db, test_set_id)
+            return self._test_set(db, test_set_id, version or row.in_use_version or 1)
+
+    def for_line(self, line_id: str) -> list[TestSet]:
+        with self._session() as db:
+            rows = db.scalars(
+                select(TestSetRow).where(TestSetRow.line_id == line_id).order_by(TestSetRow.id)
+            ).all()
+            return [self._test_set(db, row.id, row.in_use_version or 1) for row in rows]
+
+    def info(self, test_set_id: str, version: int | None = None) -> VersionInfo:
+        with self._session() as db:
+            row = self._row(db, test_set_id)
+            return self._info(db, row, version or row.in_use_version or 1)
+
+    def versions(self, test_set_id: str) -> list[VersionInfo]:
+        """The newest first."""
+        with self._session() as db:
+            row = self._row(db, test_set_id)
+            return [self._info(db, row, n) for n in range(row.latest_version, 0, -1)]
+
+    def cases(
+        self,
+        test_set_id: str,
+        *,
+        version: int | None = None,
+        where: CaseFilter | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> CasePage:
+        """Open cases, and the blind ones only after the blind set was opened."""
+        where = where or CaseFilter()
+        limit = max(1, min(limit, 200))
+        with self._session() as db:
+            row = self._row(db, test_set_id)
+            number = version or row.in_use_version or 1
+            entry = self._version_row(db, test_set_id, number)
+            query = select(CaseRow).where(
+                self._in_version(test_set_id, number), self._visible(db, test_set_id)
+            )
+            if where.slice is not None:
+                query = query.where(CaseRow.slice == where.slice)
+            if where.critical is not None:
+                query = query.where(CaseRow.critical.is_(where.critical))
+            if where.importance is not None:
+                query = query.where(CaseRow.importance == where.importance.value)
+            if where.text and (words := normalise(where.text)):
+                query = query.where(CaseRow.search_text.contains(words, autoescape=True))
+            if cursor is not None:
+                query = query.where(CaseRow.position > _read_cursor(cursor))
+            rows = db.scalars(query.order_by(CaseRow.position).limit(limit + 1)).all()
+            more = len(rows) > limit
+            hidden = 0 if self._opened(db, test_set_id, number) else entry.blind_cases
+            return CasePage(
+                items=[self._case(r) for r in rows[:limit]],
+                next_cursor=_cursor(rows[limit - 1].position) if more else None,
+                hidden_blind_cases=hidden,
+            )
+
+    def case(self, case_id: str) -> Case:
+        """Raises CaseHiddenError for a blind case that nobody opened."""
+        with self._session() as db:
+            row = db.get(CaseRow, case_id)
+            if row is None:
+                raise CaseNotFoundError(f"There is no test case with the ID {case_id}.")
+            shown = db.scalar(
+                select(CaseRow.id).where(CaseRow.id == case_id, self._visible(db, row.test_set_id))
+            )
+            if shown is None:
+                raise CaseHiddenError("This case belongs to the blind set, so it is not shown.")
+            return self._case(row)
+
+    def export(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
+        """JSON lines: a head with the version, then every case that may be shown."""
+        info = self.info(test_set_id, version)
+        test_set = info.test_set
+        first = self.cases(test_set_id, version=test_set.version, limit=200)
+        yield json.dumps(
+            {
+                "format": "nx.test_set/v1",
+                "name": test_set.name,
+                "test_set_id": test_set.id,
+                "version": test_set.version,
+                "created_at": test_set.created_at.isoformat(),
+                "system_prompt": info.system_prompt,
+                "graders": [
+                    {"id": g.id, "kind": g.kind, "name": g.name, "settings": dict(g.settings)}
+                    for g in info.graders
+                ],
+                "grader_rule": info.grader_rule.value,
+                "blind_cases_left_out": first.hidden_blind_cases,
+            },
+            ensure_ascii=False,
+        )
+        page = first
+        while True:
+            for case in page.items:
+                yield json.dumps(
+                    {
+                        "id": case.id,
+                        "key": case.key,
+                        "slice": case.slice,
+                        "importance": case.importance.value,
+                        "critical": case.critical,
+                        "group": case.group,
+                        "origin": case.origin.value,
+                        "source": case.source_name,
+                        "licence": case.licence,
+                        **json.loads(case.text.to_json()),
+                    },
+                    ensure_ascii=False,
+                )
+            if page.next_cursor is None:
+                return
+            page = self.cases(
+                test_set_id, version=test_set.version, cursor=page.next_cursor, limit=200
+            )
+
+    # --- The blind part ---
+
+    def blind_uses(self, test_set_id: str) -> list[BlindUse]:
+        """Every look, refused ones too. The newest first."""
+        with self._session() as db:
+            self._row(db, test_set_id)
+            rows = db.scalars(
+                select(BlindUseRow)
+                .where(BlindUseRow.test_set_id == test_set_id)
+                .order_by(BlindUseRow.at.desc(), BlindUseRow.id.desc())
+            )
+            return [
+                BlindUse(
+                    id=row.id,
+                    test_set_id=row.test_set_id,
+                    version=row.version,
+                    kind=BlindUseKind(row.kind),
+                    at=row.at,
+                    reason=row.reason,
+                    run_id=row.run_id,
+                    counted=row.counted,
+                )
+                for row in rows
+            ]
+
+    def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
+        """Show the blind cases of a version. This cannot be taken back: from now on
+        they count as blind in no version and for no gate."""
+        reason = _need_reason(reason, "Opening the blind set")
+        with self._session() as db:
+            self._row(db, test_set_id)
+            if self._version_row(db, test_set_id, version).blind_cases == 0:
+                raise CasesNotValidError(
+                    f"Version {version} has no blind cases.", ["Choose a version that has some."]
+                )
+            if not self._opened(db, test_set_id, version):
+                self._log_use(db, test_set_id, version, BlindUseKind.OPENED, reason)
+            result = self._test_set(db, test_set_id, version)
+            self._record(db, "blind_set_opened", result, {"reason": one_line(reason)})
+        return result
+
+    def use_blind(self, test_set_id: str, version: int, *, run_id: str, reason: str) -> None:
+        """Count one run against the blind part, or raise BlindLimitReachedError."""
+        with self._session() as db:
+            row, entry = self._row(db, test_set_id), self._version_row(db, test_set_id, version)
+            used, limit = self._blind_runs(db, test_set_id, version), entry.blind_run_limit
+            allowed = used < limit
+            self._log_use(
+                db,
+                test_set_id,
+                version,
+                BlindUseKind.RUN if allowed else BlindUseKind.REFUSED,
+                reason,
+                run_id=run_id,
+                counted=allowed,
+            )
+            name = row.name
+            self._audit.record(
+                "evaluation.blind_set_used",
+                "test_set",
+                test_set_id,
+                {
+                    "version": version,
+                    "run_id": run_id,
+                    "used": used + 1 if allowed else used,
+                    "limit": limit,
+                },
+                category=AuditCategory.TEST,
+                result=AuditResult.SUCCEEDED if allowed else AuditResult.REFUSED,
+                session=db,
+            )
+        if not allowed:
+            raise BlindLimitReachedError(
+                f"The blind cases of “{name}” were used in {used} runs, and {limit} are allowed. "
+                "After that, a good result may only show that the model was tuned to these cases."
+            )
+
+    def release_blind_use(self, run_id: str) -> None:
+        """A run ended before it showed a result, so nobody learned anything from it."""
+        with self._session() as db:
+            for row in db.scalars(select(BlindUseRow).where(BlindUseRow.run_id == run_id)):
+                row.counted = False
+
+    # --- For the runner ---
+
+    def cases_for_run(
+        self, test_set_id: str, version: int, *, include_blind: bool
+    ) -> Iterator[Case]:
+        """Every case with its text, the blind ones too. Only the runner calls this."""
+        after = -1
+        while True:
+            with self._session() as db:
+                query = select(CaseRow).where(
+                    self._in_version(test_set_id, version), CaseRow.position > after
+                )
+                if not include_blind:
+                    query = query.where(CaseRow.blind.is_(False))
+                rows = db.scalars(query.order_by(CaseRow.position).limit(500)).all()
+                batch = [self._case(row) for row in rows]
+            if not batch:
+                return
+            yield from batch
+            after = rows[-1].position
+
+    def hidden_source_rows(self) -> frozenset[str]:
+        """Dataset rows that are blind cases. The `datasets` screens must hide them."""
+        with self._session() as db:
+            rows = db.execute(
+                select(
+                    CaseRow.test_set_id,
+                    CaseRow.source_ref,
+                    CaseRow.first_version,
+                    CaseRow.last_version,
+                ).where(
+                    CaseRow.blind.is_(True),
+                    CaseRow.origin == CaseOrigin.DATASET.value,
+                    CaseRow.source_ref.is_not(None),
+                )
+            ).all()
+            opened = {
+                name: self._opened_versions(db, name) for name in {r.test_set_id for r in rows}
+            }
+        return frozenset(
+            row.source_ref
+            for row in rows
+            if not any(
+                row.first_version <= n and (row.last_version is None or n <= row.last_version)
+                for n in opened[row.test_set_id]
+            )
+        )
+
+    def check_overlap(self, test_set_id: str, version: int) -> int | None:
+        """Compare the cases with the training rows of the model line (DAT-9).
+
+        Returns how many cases overlap, or None when the dataset module is not there.
+        """
+        if self._datasets is None:
+            return None
+        line_id = self.get(test_set_id, version).line_id
+        report = self._datasets.check_overlap(
+            line_id,
+            (
+                OverlapCase(
+                    case_id=case.id,
+                    question=case.text.question,
+                    answer=case.text.reference,
+                    chunk_digests=tuple(
+                        p.chunk_digest for p in case.text.passages if p.chunk_digest
+                    ),
+                    document_ids=tuple(p.document_id for p in case.text.passages if p.document_id),
+                )
+                for case in self.cases_for_run(test_set_id, version, include_blind=True)
+            ),
+        )
+        found = len({overlap.case_id for overlap in report.overlaps})
+        with self._session() as db:
+            entry = self._version_row(db, test_set_id, version)
+            entry.overlap = {"at": report.checked_at.isoformat(), "cases": found}
+        return found
+
+    # --- Helpers ---
+
+    @staticmethod
+    def _in_version(test_set_id: str, number: int) -> ColumnElement[bool]:
+        return and_(
+            CaseRow.test_set_id == test_set_id,
+            CaseRow.first_version <= number,
+            or_(CaseRow.last_version.is_(None), CaseRow.last_version >= number),
+        )
+
+    @staticmethod
+    def _opened_versions(db: Session, test_set_id: str) -> Sequence[int]:
+        """The versions whose blind cases somebody has read."""
+        return db.scalars(
+            select(BlindUseRow.version)
+            .where(
+                BlindUseRow.test_set_id == test_set_id,
+                BlindUseRow.kind == BlindUseKind.OPENED.value,
+            )
+            .distinct()
+        ).all()
+
+    def _visible(self, db: Session, test_set_id: str) -> ColumnElement[bool]:
+        """Open cases, and blind ones that were part of a version that somebody opened."""
+        return or_(
+            CaseRow.blind.is_(False),
+            *(self._in_version(test_set_id, n) for n in self._opened_versions(db, test_set_id)),
+        )
+
+    def _opened(self, db: Session, test_set_id: str, number: int) -> bool:
+        """True when at least one blind case of this version was read."""
+        return (
+            db.scalar(
+                select(CaseRow.id)
+                .where(
+                    self._in_version(test_set_id, number),
+                    CaseRow.blind.is_(True),
+                    self._visible(db, test_set_id),
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
+    def _blind_runs(self, db: Session, test_set_id: str, number: int) -> int:
+        """How often the most used blind case of this version was used.
+
+        Counting for each case, and not for each version, keeps a small change of the
+        test set from giving ten new looks at the same old cases.
+        """
+        oldest = db.scalar(
+            select(func.min(CaseRow.first_version)).where(
+                self._in_version(test_set_id, number), CaseRow.blind.is_(True)
+            )
+        )
+        if oldest is None:
+            return 0
+        return (
+            db.scalar(
+                select(func.count()).where(
+                    BlindUseRow.test_set_id == test_set_id,
+                    BlindUseRow.kind == BlindUseKind.RUN.value,
+                    BlindUseRow.counted.is_(True),
+                    BlindUseRow.version >= oldest,
+                )
+            )
+            or 0
+        )
+
+    def _log_use(
+        self,
+        db: Session,
+        test_set_id: str,
+        version: int,
+        kind: BlindUseKind,
+        reason: str,
+        *,
+        run_id: str | None = None,
+        counted: bool = True,
+    ) -> None:
+        db.add(
+            BlindUseRow(
+                id=new_id(),
+                test_set_id=test_set_id,
+                version=version,
+                kind=kind.value,
+                at=self._clock(),
+                reason=reason,
+                run_id=run_id,
+                counted=counted,
+            )
+        )
+        db.flush()
+
+    def _row(self, db: Session, test_set_id: str) -> TestSetRow:
+        row = db.get(TestSetRow, test_set_id)
+        if row is None:
+            raise TestSetNotFoundError(f"There is no test set with the ID {test_set_id}.")
+        return row
+
+    def _version_row(self, db: Session, test_set_id: str, number: int) -> TestSetVersionRow:
+        row = db.get(TestSetVersionRow, (test_set_id, number))
+        if row is None:
+            raise TestSetNotFoundError(f"This test set has no version {number}.")
+        return row
+
+    def _test_set(self, db: Session, test_set_id: str, number: int) -> TestSet:
+        row, entry = self._row(db, test_set_id), self._version_row(db, test_set_id, number)
+        if entry.blind_cases == 0:
+            state = BlindState.NONE
+        elif self._opened(db, test_set_id, number):
+            state = BlindState.OPENED
+        else:
+            state = BlindState.BLIND
+        return TestSet(
+            id=row.id,
+            line_id=row.line_id,
+            name=row.name,
+            version=number,
+            created_at=entry.created_at,
+            open_cases=entry.open_cases,
+            blind_cases=entry.blind_cases,
+            critical_cases=entry.critical_cases,
+            blind_state=state,
+            blind_runs_used=self._blind_runs(db, test_set_id, number),
+            blind_run_limit=entry.blind_run_limit,
+            slices=tuple(
+                SliceInfo(name=name, cases=count, warning=_small_slice_warning(count))
+                for name, count in sorted(entry.slices.items())
+            ),
+        )
+
+    def _info(self, db: Session, row: TestSetRow, number: int) -> VersionInfo:
+        entry = self._version_row(db, row.id, number)
+        corrected = db.scalar(
+            select(func.count()).where(
+                self._in_version(row.id, number), CaseRow.ended_as == EndedAs.CORRECTED.value
+            )
+        )
+        return VersionInfo(
+            test_set=self._test_set(db, row.id, number),
+            reason=entry.reason,
+            in_use=row.in_use_version == number,
+            system_prompt=entry.system_prompt,
+            graders=_configs(entry.graders),
+            grader_rule=GraderRule(entry.grader_rule),
+            corrected_cases=corrected or 0,
+            overlapping_cases=None if entry.overlap is None else entry.overlap["cases"],
+        )
+
+    def _case(self, row: CaseRow) -> Case:
+        if row.sealed is not None:
+            body = self._sealer.open(row.sealed, about=row.id)
+        else:
+            body = row.text or "{}"
+        return Case(
+            id=row.id,
+            key=row.key,
+            test_set_id=row.test_set_id,
+            first_version=row.first_version,
+            last_version=row.last_version,
+            text=CaseText.from_json(body),
+            slice=row.slice,
+            importance=Importance(row.importance),
+            critical=row.critical,
+            blind=row.blind,
+            group=row.group,
+            origin=CaseOrigin(row.origin),
+            source_ref=row.source_ref,
+            source_name=row.source_name,
+            licence=row.licence,
+        )
+
+    def _record(
+        self, db: Session, verb: str, test_set: TestSet, details: Details | None = None
+    ) -> None:
+        self._audit.record(
+            f"evaluation.{verb}",
+            "test_set",
+            test_set.id,
+            {
+                "line_id": test_set.line_id,
+                "version": test_set.version,
+                "open_cases": test_set.open_cases,
+                "blind_cases": test_set.blind_cases,
+                **(details or {}),
+            },
+            category=AuditCategory.TEST,
+            session=db,
+        )
+
+
+def workspace_sealer(session: SessionFactory) -> AesSealer:
+    """The sealer with this workspace's key. The first call makes the key."""
+    with session() as db:
+        row = db.get(KeyRow, "blind")
+        if row is None:
+            row = KeyRow(name="blind", key=AesSealer.new_key())
+            db.add(row)
+            db.flush()
+        return AesSealer(row.key)
+
+
+def hold_out(cases: Sequence[NewCase], share: float, *, seed: int) -> list[NewCase]:
+    """Hide a share of the cases, chosen by chance.
+
+    Cases of one group go to the same side, so that an open case does not give a
+    blind one away. Every slice gives its share where its groups allow it.
+    """
+    if not 0 <= share < 1:
+        raise ValueError("The share is a number from 0 up to, but not including, 1.")
+    groups: dict[str, list[int]] = {}
+    for index, case in enumerate(cases):
+        groups.setdefault(case.group_or_document or f"single:{index}", []).append(index)
+    order = sorted(groups)
+    # Not for security: the seed has to give the same choice again.
+    random.Random(seed).shuffle(order)
+    wanted = {name: count * share for name, count in Counter(c.slice for c in cases).items()}
+    blind: set[int] = set()
+    for group in order:
+        need = Counter(cases[i].slice for i in groups[group])
+        if all(wanted[name] >= count / 2 for name, count in need.items()):
+            blind.update(groups[group])
+            for name, count in need.items():
+                wanted[name] -= count
+    return [replace(case, blind=index in blind) for index, case in enumerate(cases)]
+
+
+def one_line(text: str) -> str:
+    """The activity log takes one line of at most 300 characters."""
+    text = " ".join(text.split())
+    return text if len(text) <= 300 else text[:299] + "…"
+
+
+def _need_reason(reason: str, what: str) -> str:
+    reason = reason.strip()
+    if not reason:
+        raise ReasonNeededError(f"{what} needs a reason.")
+    return reason
+
+
+def _configs(graders: Iterable[Mapping[str, object]]) -> tuple[GraderConfig, ...]:
+    return tuple(GraderConfig(**grader) for grader in graders)  # type: ignore[arg-type]
+
+
+def _search_text(text: CaseText) -> str:
+    return normalise(f"{text.question} {text.reference or ''}")
+
+
+def _batches(keys: Sequence[str], size: int = 500) -> Iterator[Sequence[str]]:
+    for start in range(0, len(keys), size):
+        yield keys[start : start + size]
+
+
+def _cursor(position: int) -> str:
+    return base64.urlsafe_b64encode(str(position).encode()).decode()
+
+
+def _read_cursor(cursor: str) -> int:
+    try:
+        return int(base64.urlsafe_b64decode(cursor.encode()))
+    except ValueError:
+        raise CaseNotFoundError(
+            "This list position is not valid.", next_step="Start at the top of the list again."
+        ) from None

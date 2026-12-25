@@ -283,6 +283,7 @@ class FakeEvaluation:
         self.test_sets = {t.id: t for t in _test_sets()}
         self.gates = {g.version_id: g for g in _gates()}
         self.runs: dict[str, EvaluationRun] = {}
+        self.hidden_rows: set[str] = set()
         self.providers: dict[str, PassageProvider] = {}
         self._scripted: dict[str, _Scripted] = {}
         self._keys: dict[str, str] = {}
@@ -524,6 +525,9 @@ class FakeEvaluation:
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
         return [t for t in self.test_sets.values() if t.line_id == line_id]
+
+    def hidden_dataset_rows(self) -> frozenset[str]:
+        return frozenset(self.hidden_rows)
 
     def register_passage_provider(self, name: str, provider: PassageProvider) -> None:
         self.providers[name] = provider

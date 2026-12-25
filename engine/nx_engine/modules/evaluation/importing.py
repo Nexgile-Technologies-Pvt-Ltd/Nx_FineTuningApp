@@ -1,0 +1,278 @@
+"""Reads test cases from CSV and JSONL files, and from the test part of a dataset.
+
+A problem names the line and the field, and never the text that is in it.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+from nx_engine.contracts.datasets import Citation, DatasetRow, Datasets, RowKind, Split
+from nx_engine.modules.evaluation.cases import (
+    NOT_ASSIGNED,
+    CaseOrigin,
+    CaseText,
+    Importance,
+    NewCase,
+    Passage,
+    Turn,
+)
+
+_NAMES: Mapping[str, tuple[str, ...]] = {
+    "question": ("question", "input", "prompt"),
+    "reference": ("reference", "answer", "expected", "expected_answer", "output"),
+    "slice": ("slice", "category"),
+    "critical": ("critical",),
+    "blind": ("blind", "hidden"),
+    "importance": ("importance",),
+    "group": ("group", "document_id"),
+    "passage": ("passage", "source_text", "context"),
+    "document": ("document", "document_name"),
+    "page": ("page",),
+    "note": ("note",),
+}
+_YES = {"true", "yes", "1", "x", "y"}
+_NO = {"", "false", "no", "0", "n"}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Imported:
+    cases: list[NewCase]
+    problems: list[str]
+    """Lines that were left out, with the reason."""
+    without_category: int
+    """These cases are in the slice "not assigned"."""
+
+
+class _LineError(Exception):
+    pass
+
+
+def read_file(name: str, content: bytes) -> Imported:
+    """The kind of file is taken from its name: .csv, .tsv, .jsonl or .ndjson."""
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return Imported(
+            cases=[],
+            problems=["The file is not UTF-8 text. Save it again with the encoding UTF-8."],
+            without_category=0,
+        )
+    kind = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if kind in ("jsonl", "ndjson"):
+        return _collect(_json_lines(text))
+    if kind in ("csv", "tsv", "txt"):
+        return _collect(_csv_lines(text))
+    return Imported(
+        cases=[],
+        problems=["Only .csv, .tsv and .jsonl files can be read here."],
+        without_category=0,
+    )
+
+
+def _collect(lines: Iterable[tuple[int, Mapping[str, object] | str]]) -> Imported:
+    cases: list[NewCase] = []
+    problems: list[str] = []
+    for number, line in lines:
+        if isinstance(line, str):
+            problems.append(f"Line {number}: {line}")
+            continue
+        try:
+            cases.append(_case(line))
+        except _LineError as problem:
+            problems.append(f"Line {number}: {problem}")
+    return Imported(
+        cases=cases,
+        problems=problems,
+        without_category=sum(case.slice == NOT_ASSIGNED for case in cases),
+    )
+
+
+def _json_lines(text: str) -> Iterable[tuple[int, Mapping[str, object] | str]]:
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            yield number, "this is not valid JSON."
+            continue
+        if not isinstance(value, dict):
+            yield number, "a JSON object with named fields is needed."
+        elif value.get("format") == "nx.test_set/v1":
+            continue  # The head of our own export.
+        else:
+            yield number, value
+
+
+def _csv_lines(text: str) -> Iterable[tuple[int, Mapping[str, object] | str]]:
+    head = text.split("\n", 1)[0]
+    delimiter = max(",;\t", key=head.count)
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
+    try:
+        for row in reader:
+            if None in row:
+                yield reader.line_num, "it has more fields than the first line has names."
+            else:
+                yield reader.line_num, dict(row)
+    except csv.Error:
+        yield reader.line_num, "the quotes or the separators are not valid from here on."
+
+
+def _case(line: Mapping[str, object]) -> NewCase:
+    lower = {str(name).strip().lower(): value for name, value in line.items()}
+
+    def find(field: str) -> object:
+        return next((lower[n] for n in _NAMES[field] if lower.get(n) not in (None, "")), None)
+
+    history: tuple[Turn, ...] = ()
+    question, reference = _text(find("question")), _text(find("reference"))
+    if isinstance(messages := lower.get("messages"), list):
+        history, question, reference = _from_messages(messages)
+    if isinstance(turns := lower.get("history"), list) and turns:
+        history = _turns(turns)
+    if not question:
+        raise _LineError("the question is missing.")
+    passages = _passages(lower.get("passages"))
+    if not passages and (passage := _text(find("passage"))):
+        page = _text(find("page"))
+        passages = (
+            Passage(
+                text=passage,
+                document_name=_text(find("document")) or "",
+                document_id=_text(lower.get("document_id")),
+                page=int(page) if page and page.isdigit() else None,
+            ),
+        )
+    importance = (_text(find("importance")) or Importance.NORMAL.value).lower()
+    if importance not in {i.value for i in Importance}:
+        raise _LineError("the importance has to be low, normal or high.")
+    return NewCase(
+        text=CaseText(
+            question=question,
+            reference=reference,
+            history=history,
+            passages=passages,
+            note=_text(find("note")),
+        ),
+        slice=_text(find("slice")) or NOT_ASSIGNED,
+        importance=Importance(importance),
+        critical=_flag(find("critical"), "critical"),
+        blind=_flag(find("blind"), "blind"),
+        group=_text(find("group")) or _text(find("document")),
+        origin=CaseOrigin.IMPORT,
+    )
+
+
+def _text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text.strip() or None
+
+
+def _flag(value: object, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    word = (_text(value) or "").lower()
+    if word in _YES:
+        return True
+    if word in _NO:
+        return False
+    raise _LineError(f"“{name}” has to be yes or no.")
+
+
+def _turns(messages: Iterable[object]) -> tuple[Turn, ...]:
+    turns: list[Turn] = []
+    for message in messages:
+        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+            raise _LineError("each message needs a role and a text.")
+        role = message.get("role")
+        if role not in ("system", "developer", "user", "assistant"):
+            raise _LineError("a message has a role that test cases do not support.")
+        turns.append(
+            Turn(role="system" if role == "developer" else role, content=message["content"])
+        )
+    return tuple(turns)
+
+
+def _from_messages(messages: Iterable[object]) -> tuple[tuple[Turn, ...], str, str | None]:
+    """The last answer is the reference, and the last user message is the question."""
+    turns = _turns(messages)
+    reference = None
+    if turns and turns[-1].role == "assistant":
+        reference, turns = turns[-1].content.strip() or None, turns[:-1]
+    if not turns or turns[-1].role != "user":
+        raise _LineError("the last message before the answer has to come from the user.")
+    return turns[:-1], turns[-1].content.strip(), reference
+
+
+def _passages(value: object) -> tuple[Passage, ...]:
+    if not isinstance(value, list):
+        return ()
+    known = set(Passage.__dataclass_fields__)
+    found: list[Passage] = []
+    for item in value:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            raise _LineError("each passage needs a text.")
+        found.append(Passage(**{k: v for k, v in item.items() if k in known}))
+    return tuple(found)
+
+
+def from_dataset(
+    datasets: Datasets, version_id: str, *, texts: Mapping[str, str] | None = None
+) -> Imported:
+    """Take the test part of a dataset version. `texts` holds the passage of each chunk ID."""
+    texts = texts or {}
+    cases: list[NewCase] = []
+    problems: list[str] = []
+    for row in datasets.iter_rows(version_id, split=Split.TEST):
+        try:
+            cases.append(_from_row(row, texts))
+        except _LineError as problem:
+            problems.append(f"Row {row.position + 1}: {problem}")
+    return Imported(
+        cases=cases,
+        problems=problems,
+        without_category=sum(case.slice == NOT_ASSIGNED for case in cases),
+    )
+
+
+def _from_row(row: DatasetRow, texts: Mapping[str, str]) -> NewCase:
+    if row.kind is not RowKind.CHAT:
+        raise _LineError("a preference row has no single right answer, so it is not a test case.")
+    if row.tools or any(m.tool_calls or m.role == "tool" for m in row.messages):
+        raise _LineError("test cases with tools are not supported yet.")
+    history, question, reference = _from_messages(
+        [{"role": m.role, "content": m.content} for m in row.messages]
+    )
+    if not question:
+        raise _LineError("the question is missing.")
+    return NewCase(
+        text=CaseText(
+            question=question,
+            reference=reference,
+            history=history,
+            passages=tuple(_passage(c, texts.get(c.chunk_id, "")) for c in row.citations),
+        ),
+        slice=row.category or NOT_ASSIGNED,
+        origin=CaseOrigin.DATASET,
+        source_ref=row.row_id,
+    )
+
+
+def _passage(citation: Citation, text: str) -> Passage:
+    return Passage(
+        text=text,
+        document_name=citation.document_name,
+        document_id=citation.document_id,
+        document_version=citation.document_version,
+        chunk_id=citation.chunk_id,
+        chunk_digest=citation.chunk_digest,
+        page=citation.page,
+        heading=citation.heading,
+    )
