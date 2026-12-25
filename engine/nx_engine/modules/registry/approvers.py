@@ -104,7 +104,7 @@ class Approvers:
     def _has_right(self, actor: Actor, person: Person | None, project_id: str) -> bool:
         if actor.id == self.current().id:
             return self._identity.can(Right.APPROVE, project_id)
-        return person is not None and Right.APPROVE in person.rights
+        return person is not None and person.may_approve
 
 
 def check_not_own_work(actor: Actor, made_by: Sequence[GateMaker], asked_by: Actor | None) -> None:

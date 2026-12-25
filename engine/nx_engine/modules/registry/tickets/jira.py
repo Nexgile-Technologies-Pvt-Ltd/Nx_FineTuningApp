@@ -37,10 +37,6 @@ class Jira:
         self._http = http
         self._settings = settings
 
-    @property
-    def _is_cloud(self) -> bool:
-        return bool(self._settings.account)
-
     def check(self) -> None:
         self._http.call("GET", f"{_API}/myself")
         place = self._settings.place
@@ -84,7 +80,7 @@ class Jira:
     def find(self, code: str) -> TicketRef | None:
         found = self._http.call(
             "GET",
-            f"{_API}/search/jql" if self._is_cloud else f"{_API}/search",
+            f"{_API}/search/jql" if not self._settings.is_data_center else f"{_API}/search",
             params={
                 "jql": f'project = "{self._settings.place}" AND summary ~ "{code}"',
                 "fields": "summary",

@@ -239,8 +239,10 @@ function Connected(props: {
         rowId={(row) => row.id}
         whenEmpty={
           <EmptyState title="Nobody has answered a ticket yet">
-            Whoever answers first appears here. The app finds the person by the email of the
-            account.
+            Whoever answers a ticket appears here.{' '}
+            {tool.kind === 'jira' && !tool.account
+              ? 'An admin then says once who each one is, because an email in Jira Data Center is no proof.'
+              : 'The app finds the person by the email of the account.'}
           </EmptyState>
         }
       />

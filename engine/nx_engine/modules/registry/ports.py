@@ -16,7 +16,8 @@ from typing import Any, BinaryIO, Protocol, cast
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import Projects, ProjectsError
-from nx_engine.contracts.security import Actor, Identity, Right
+from nx_engine.contracts.security import Actor, ActorKind, Identity, Right
+from nx_engine.contracts.security import Person as KnownPerson
 from nx_engine.core.artifacts import FileState, FileUse
 from nx_engine.core.errors import NotAvailableError
 
@@ -32,29 +33,43 @@ type Clock = Callable[[], datetime]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Person:
-    """Somebody who may do something in a project of the team server."""
+    """Somebody who has a role in a project of the team server."""
 
     actor: Actor
     mail: str | None
-    rights: frozenset[Right]
+    may_approve: bool
     is_shared: bool = False
     """An admin marked the account as used by several people."""
 
 
 class People:
-    """Who is there in a project. ``Identity.people`` is asked for on #20. Until it is there,
-    nobody is known: whoever is signed in can approve in the app, and an answer from
-    elsewhere counts for nobody."""
+    """Who is there in a project now. In the desktop app nobody is."""
 
     def __init__(self, identity: Identity) -> None:
         self._identity = identity
 
     def of(self, project_id: str) -> Sequence[Person]:
-        ask = getattr(self._identity, "people", None)
-        return tuple(ask(project_id)) if callable(ask) else ()
+        approvers = {it.id for it in self._identity.people_with(Right.APPROVE, project_id)}
+        everybody = self._identity.people_with(Right.LOOK, project_id)
+        return tuple(_person(it, may_approve=it.id in approvers) for it in everybody)
 
     def find(self, person_id: str, project_id: str) -> Person | None:
-        return next((it for it in self.of(project_id) if it.actor.id == person_id), None)
+        """None as well for somebody who left, or has no role in this project any more."""
+        found = self._identity.person(person_id)
+        if found is None or not self._identity.person_can(person_id, Right.LOOK, project_id):
+            return None
+        return _person(
+            found, may_approve=self._identity.person_can(person_id, Right.APPROVE, project_id)
+        )
+
+
+def _person(found: KnownPerson, *, may_approve: bool) -> Person:
+    return Person(
+        actor=Actor(kind=ActorKind.USER, name=found.name, id=found.id),
+        mail=found.email,
+        may_approve=may_approve,
+        is_shared=found.is_shared,
+    )
 
 
 _MAX_IN_LOG = 300

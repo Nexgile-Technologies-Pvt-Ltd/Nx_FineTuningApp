@@ -66,6 +66,13 @@ class Office:
         with self.team.acting(LENA):
             self.tickets.set_up(PROJECT, replace(draft, **changes))  # type: ignore[arg-type]
 
+    def introduce(self) -> None:
+        """As if everybody had answered before, and Lena had said who each one is."""
+        people = self.team.service.people
+        for person_id, account in ACCOUNTS.items():
+            person = people.find(person_id, PROJECT)
+            self.tickets.accounts._keep(PROJECT, account.id, account.name, person, LENA.name)
+
     def ask(self) -> Gate:
         return self.team.service.ask_release(self.version.id)
 
@@ -94,7 +101,17 @@ class Office:
 def office(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Office]:
     office = Office(tmp_path / "nx.db", request.param)
     office.connect()
+    if request.param is FakeJiraDataCenter:
+        office.introduce()
     yield office
+
+
+@pytest.fixture(params=[FakeJira, FakeServiceNow])
+def by_mail(tmp_path: Path, request: pytest.FixtureRequest) -> Office:
+    """A tool whose emails say who somebody is."""
+    office = Office(tmp_path / "nx.db", request.param)
+    office.connect()
+    return office
 
 
 @pytest.fixture
@@ -205,40 +222,40 @@ def test_somebody_who_stands_in_can_answer_the_ticket(office: Office) -> None:
     assert decision.approvals[0].named_by == "Fay Sample"
 
 
-def test_a_stranger_does_not_count(office: Office) -> None:
-    gate = office.ask()
-    office.round()
+def test_a_stranger_does_not_count(by_mail: Office) -> None:
+    gate = by_mail.ask()
+    by_mail.round()
     stranger = Account(id="f" * 32, name="Kim Sample", mail="kim@example.com")
-    office.tool.answer(office.tool.records[0], stranger, True)
-    office.round()
-    assert office.gates.get_gate(gate.id).state is GateState.OPEN
-    assert "Nobody with the email of Kim Sample" in (office.ticket(gate).note or "")
+    by_mail.tool.answer(by_mail.tool.records[0], stranger, True)
+    by_mail.round()
+    assert by_mail.gates.get_gate(gate.id).state is GateState.OPEN
+    assert "Nobody with the email of Kim Sample" in (by_mail.ticket(gate).note or "")
 
 
-def test_the_same_mail_twice_does_not_count(office: Office) -> None:
-    office.team.mails[BEN.id] = office.team.mails[FAY.id].upper()
-    gate = office.ask()
-    office.round()
-    office.answer(FAY.id)
-    office.round()
-    assert "Several people" in (office.ticket(gate).note or "")
+def test_the_same_mail_twice_does_not_count(by_mail: Office) -> None:
+    by_mail.team.mails[BEN.id] = by_mail.team.mails[FAY.id].upper()
+    gate = by_mail.ask()
+    by_mail.round()
+    by_mail.answer(FAY.id)
+    by_mail.round()
+    assert "Several people" in (by_mail.ticket(gate).note or "")
 
 
-def test_nobody_takes_the_place_of_somebody_else_by_a_new_mail(office: Office) -> None:
-    office.ask()
-    office.round()
-    office.answer(FAY.id)
-    office.round()
+def test_nobody_takes_the_place_of_somebody_else_by_a_new_mail(by_mail: Office) -> None:
+    by_mail.ask()
+    by_mail.round()
+    by_mail.answer(FAY.id)
+    by_mail.round()
     # Ana gives her account the mail of Fay, and approves her next version.
-    office.version = office.team.service.register(sample_new_version("run-2"))
-    office.team.evaluation.set_gate(office.version.id, GateStatus.PASSED)
-    gate = office.ask()
-    office.round()
+    by_mail.version = by_mail.team.service.register(sample_new_version("run-2"))
+    by_mail.team.evaluation.set_gate(by_mail.version.id, GateStatus.PASSED)
+    gate = by_mail.ask()
+    by_mail.round()
     ana = replace(ACCOUNTS[ANA.id], mail="fay@example.com")
-    office.tool.answer(office.tool.records[-1], ana, True)
-    office.round()
-    assert office.gates.get_gate(gate.id).state is GateState.OPEN
-    assert "belongs to Fay Sample already" in (office.ticket(gate).note or "")
+    by_mail.tool.answer(by_mail.tool.records[-1], ana, True)
+    by_mail.round()
+    assert by_mail.gates.get_gate(gate.id).state is GateState.OPEN
+    assert "belongs to Fay Sample already" in (by_mail.ticket(gate).note or "")
 
 
 def test_a_program_does_not_count(jira: Office) -> None:
@@ -261,34 +278,54 @@ def test_an_answer_in_the_name_of_somebody_else_does_not_count(servicenow: Offic
     assert servicenow.gates.get_gate(gate.id).state is GateState.OPEN
 
 
-def test_an_admin_says_who_it_is_when_the_tool_hides_the_mail(office: Office) -> None:
-    office.tool.hides_mail = True
-    gate = office.ask()
-    office.round()
-    office.answer(FAY.id)
-    office.round()
-    assert "does not show the email of Fay Sample" in (office.ticket(gate).note or "")
-    [account] = office.tickets.accounts.of(PROJECT)
+def test_an_admin_says_who_it_is_when_the_tool_hides_the_mail(by_mail: Office) -> None:
+    by_mail.tool.hides_mail = True
+    gate = by_mail.ask()
+    by_mail.round()
+    by_mail.answer(FAY.id)
+    by_mail.round()
+    assert "does not show the email of Fay Sample" in (by_mail.ticket(gate).note or "")
+    [account] = by_mail.tickets.accounts.of(PROJECT)
     assert (account.name, account.person_id) == ("Fay Sample", None)
-    with office.team.acting(LENA):
-        office.tickets.match(PROJECT, account.id, FAY.id)
-    office.tickets.tick()
-    [decision] = office.gates.decisions_about(office.version.id)
+    with by_mail.team.acting(LENA):
+        by_mail.tickets.match(PROJECT, account.id, FAY.id)
+    by_mail.tickets.tick()
+    [decision] = by_mail.gates.decisions_about(by_mail.version.id)
     assert decision.decided_by == FAY
-    [account] = office.tickets.accounts.of(PROJECT)
+    [account] = by_mail.tickets.accounts.of(PROJECT)
     assert (account.person_name, account.matched_by) == ("Fay Sample", "Lena Sample")
 
 
-def test_an_admin_says_that_an_account_is_nobody(office: Office) -> None:
+def test_an_email_in_jira_data_center_proves_nothing(tmp_path: Path) -> None:
+    """Ana built the version. She gives her account the email of Fay before Fay ever answered."""
+    office = Office(tmp_path / "nx.db", FakeJiraDataCenter)
+    office.connect()
     gate = office.ask()
     office.round()
-    office.answer(ANA.id)
+    ana = replace(ACCOUNTS[ANA.id], name="Fay Sample", mail="fay@example.com")
+    office.tool.answer(office.tool.records[0], ana, True)
     office.round()
-    [account] = office.tickets.accounts.of(PROJECT)
+    assert office.gates.get_gate(gate.id).state is GateState.OPEN
+    assert "an admin has to say once" in (office.ticket(gate).note or "")
+    office.answer(FAY.id)
+    office.round()
     with office.team.acting(LENA):
-        office.tickets.match(PROJECT, account.id, None)
+        office.tickets.match(PROJECT, ACCOUNTS[FAY.id].id, FAY.id)
     office.tickets.tick()
-    assert "Lena Sample said that" in (office.ticket(gate).note or "")
+    [decision] = office.gates.decisions_about(office.version.id)
+    assert decision.decided_by == FAY
+
+
+def test_an_admin_says_that_an_account_is_nobody(by_mail: Office) -> None:
+    gate = by_mail.ask()
+    by_mail.round()
+    by_mail.answer(ANA.id)
+    by_mail.round()
+    [account] = by_mail.tickets.accounts.of(PROJECT)
+    with by_mail.team.acting(LENA):
+        by_mail.tickets.match(PROJECT, account.id, None)
+    by_mail.tickets.tick()
+    assert "Lena Sample said that" in (by_mail.ticket(gate).note or "")
 
 
 # Two people
@@ -541,8 +578,8 @@ def test_a_problem_needs_the_app(office: Office) -> None:
 def test_the_password_is_only_in_the_secret_store(office: Office) -> None:
     assert office.tool.password not in str(office.tickets.tool(PROJECT))
     assert SECRET in {it.name for it in office.team.security.secrets.list()}
-    entry = office.team.security.audit.entries[-1]
-    assert entry.action == "registry.ticket_tool_set"
+    entries = office.team.security.audit.entries
+    entry = next(it for it in entries if it.action == "registry.ticket_tool_set")
     assert office.tool.password not in str(entry)
 
 

@@ -2,8 +2,9 @@
 
 An answer in a ticket counts only for somebody whom the app knows. The mail of the account finds
 the person the first time. From then on the account belongs to this person, so nobody can take
-the place of somebody else later by changing a mail. When the tool does not show the mail, which
-is the normal case in Jira Cloud, an admin says who it is.
+the place of somebody else later by changing a mail. An admin says who it is when the tool does
+not show the mail, which is the normal case in Jira Cloud, and in Jira Data Center, where people
+can change their own mail without a proof.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from nx_engine.contracts.registry import GateRefusedError
 from nx_engine.contracts.security import Audit, AuditCategory
 from nx_engine.modules.registry.models import TicketAccountRow
 from nx_engine.modules.registry.ports import Clock, OpenSession, People, Person, one_line
-from nx_engine.modules.registry.tickets.tools import TicketPerson
+from nx_engine.modules.registry.tickets.tools import TicketPerson, ToolSettings
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -69,7 +70,7 @@ class Accounts:
                 for row in rows
             )
 
-    def person(self, project_id: str, who: TicketPerson, tool: str) -> Person:
+    def person(self, project_id: str, who: TicketPerson, tool: ToolSettings) -> Person:
         """Raises NobodyError when the answer of this account cannot count."""
         everybody = self._people.of(project_id)
         known = next((it for it in self.of(project_id) if it.id == who.id), None)
@@ -92,11 +93,16 @@ class Accounts:
         return person
 
     def _by_mail(
-        self, project_id: str, who: TicketPerson, tool: str, everybody: Sequence[Person]
+        self, project_id: str, who: TicketPerson, tool: ToolSettings, everybody: Sequence[Person]
     ) -> Person:
+        if tool.is_data_center:
+            raise NobodyError(
+                f"People can change their own email in Jira Data Center, so an admin has to say "
+                f"once in the settings for tickets who {who.name} is."
+            )
         if who.mail is None:
             raise NobodyError(
-                f"{tool} does not show the email of {who.name}, so the app does not know who it "
+                f"{tool.name} does not show the email of {who.name}, so the app does not know who it "
                 "is. An admin can say so in the settings for tickets."
             )
         mail = who.mail.strip().casefold()
@@ -111,7 +117,7 @@ class Accounts:
         taken = self._taken(project_id, who.id, found[0].actor.id)
         if taken is not None:
             raise NobodyError(
-                f"Another account in {tool} (“{taken.name}”) belongs to {found[0].actor.name} "
+                f"Another account in {tool.name} (“{taken.name}”) belongs to {found[0].actor.name} "
                 "already."
             )
         return found[0]
