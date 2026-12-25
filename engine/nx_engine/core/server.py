@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from . import disks, outside
+from . import db, disks, outside
 from . import workspace as files
 from .db import Database
 from .errors import AppError, ConflictError, NotAvailableError, StorageError
@@ -139,6 +139,8 @@ def connector(server: ServerSettings) -> Callable[[], Any]:
             )
         try:
             link.settimeout(None)
+            # Send each message at once. Otherwise the system may hold a small one back for 40 milliseconds.
+            link.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             # Notice a database that is gone without a word, instead of waiting for it for hours.
             link.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             for name, value in (("TCP_KEEPIDLE", 15), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3)):
@@ -285,6 +287,29 @@ def _folder(settings: Settings, workspace_id: str, created_at: datetime) -> Work
     return info
 
 
+def let_work(settings: Settings) -> None:
+    """Say from outside the engine that a restored server may start its work. The engine sees it within a minute."""
+    server = _server(settings)
+    database = open_database(server)
+    try:
+        with explained(), database.engine.begin() as connection:  # egress: see `connector`
+            connection.execute(sa.update(ServerRow).values(on_hold_since=None))
+    finally:
+        database.close()
+
+
+def is_on_hold() -> bool:
+    """Say whether this server was restored and waits for its admin (E02.3)."""
+    with db.read_session() as session:
+        return session.scalar(sa.select(ServerRow.on_hold_since)) is not None
+
+
+def end_hold() -> None:
+    """The admin has made sure that the old server is off."""
+    with db.session() as session:
+        session.execute(sa.update(ServerRow).values(on_hold_since=None))
+
+
 # --- Before the server starts ------------------------------------------------------------------------------------
 
 
@@ -346,6 +371,10 @@ def check(settings: Settings) -> list[Finding]:
         ("The storage takes a file, gives it back and deletes it", lambda: _check_storage(server)),
         ("The folder for unfinished files can be written", lambda: _check_folder(settings)),
     ]
+    if server.backup:
+        steps.append(
+            ("The place for backups takes a file and deletes it", lambda: _check_backups(settings))
+        )
     found = []
     for what, step in steps:
         try:
@@ -379,6 +408,15 @@ def _check_storage(server: ServerSettings) -> None:
     store = storage_of(server)
     store.check()
     store.try_out()
+
+
+def _check_backups(settings: Settings) -> None:
+    from .backup_place import Place  # needs this file
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    place = Place(_server(settings), settings.data_dir)
+    place.check()
+    place.try_out()
 
 
 def _check_folder(settings: Settings) -> None:

@@ -8,18 +8,20 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 
-from . import artifacts, db, disks, events, job_runner, jobs, registry, server
+from . import artifacts, backup_watch, db, disks, events, job_runner, jobs, registry, server
 from . import workspace as files
 from .errors import AppError, ConflictError, NotAvailableError
 from .ids import new_id
 from .modules import ModuleInfo, in_start_order
-from .settings import Settings
+from .settings import ServerSettings, Settings
+from .types import utc_now
 from .workspace import Backup, OpenWorkspace, Workspace, WorkspaceNotFoundError
 
 if TYPE_CHECKING:
@@ -58,6 +60,9 @@ class Host:
         self._keeper = server.Keeper(self) if settings.server else None
         self._engine_lock: server.EngineLock | None = None
         self._store: RemoteStore | None = None
+        self._backups: backup_watch.Watch | None = None
+        self.since: datetime | None = None
+        """When the workspace was opened."""
         self.problem: AppError | None = None
         """Why no workspace is open."""
         self.app: FastAPI | None = None
@@ -72,6 +77,11 @@ class Host:
     def is_server(self) -> bool:
         """Whether this is a team server, and not the desktop app."""
         return self._settings.server is not None
+
+    @property
+    def server(self) -> ServerSettings | None:
+        """What the admin of a team server decided, or None in the desktop app."""
+        return self._settings.server
 
     @property
     def mode(self) -> Literal["desktop", "server"]:
@@ -143,9 +153,11 @@ class Host:
         artifacts.open_store(store, info.temp / "incoming")
         self._use_registry()
         names = [module.name for module in self._modules]
-        self._runner = job_runner.JobRunner(self._settings, info, names)
-        jobs.use(self._runner)
+        self.since = utc_now()
         try:
+            held = self.is_server and server.is_on_hold()
+            self._runner = job_runner.JobRunner(self._settings, info, names, held=held)
+            jobs.use(self._runner)
             self._started = _start(self._modules)
             self._runner.start()
         except Exception as error:
@@ -158,6 +170,9 @@ class Host:
             target=_look_after, args=(opened, self._stop_upkeep), name="upkeep", daemon=True
         )
         self._upkeep.start()
+        if self.is_server:
+            self._backups = backup_watch.Watch()
+            self._backups.start()
 
     def _use_registry(self) -> None:
         names = [module.name for module in self._modules]
@@ -183,6 +198,9 @@ class Host:
             if self._opened is None:
                 return
             self._stop_upkeep.set()
+            if self._backups:
+                self._backups.stop()
+                self._backups = None
             if self._runner:
                 self._runner.close()  # before the modules, because jobs call them until the end
             jobs.use(None)
@@ -228,6 +246,15 @@ class Host:
             with database.read_session() as session:
                 session.execute(sa.text("SELECT 1"))
         self._store.check()
+
+    def end_hold(self) -> None:
+        """Let a restored server start its work. The admin has made sure that the old one is off."""
+        if self._runner and self._runner.is_held:
+            server.end_hold()
+            self._runner.end_hold()
+            note("core.hold_ended", "server", workspace().id)
+            if self._backups:
+                self._backups.wake()
 
     def not_ready(self) -> AppError | None:
         """Say why a team server cannot answer requests now, or return None."""

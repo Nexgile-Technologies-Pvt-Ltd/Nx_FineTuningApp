@@ -53,6 +53,26 @@ class StorageUnreachableError(NotAvailableError):
         )
 
 
+class StorageFullError(NotAvailableError):
+    """The storage takes no more."""
+
+    code = "core.storage_full"
+    status = 507
+    title = "The object storage is full"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The object storage of the server has no room left, or has reached its limit.",
+            next_step="Give the bucket more room.",
+        )
+
+
+def says_full(status: int | None, code: str) -> bool:
+    """Say whether this answer means that there is no room. Amazon has no such answer. Other storage servers use
+    HTTP 507 or a code of their own, such as `QuotaExceeded`. See docs/decisions/E02.3.md."""
+    return status == 507 or "quota" in code.lower() or "storagefull" in code.lower()
+
+
 def open_bucket(server: ServerSettings) -> RemoteStore:
     """Return the storage of a team server. It connects with the first call."""
     if server.bucket.kind == "azure":
@@ -80,6 +100,11 @@ class RemoteStore(ABC):
     def open(self, digest: str) -> BinaryIO:
         """Return a file that loads what is read, from any place."""
 
+    def read(self, digest: str) -> bytes:
+        """Return all of a small file. Raises `FileNotFoundError`."""
+        with self.open(digest) as file:
+            return file.read()
+
     @abstractmethod
     def size(self, digest: str) -> int | None:
         """Return the size as it is stored, or None when the content is not there."""
@@ -93,8 +118,8 @@ class RemoteStore(ABC):
         """Yield every digest that is there, and when it was added."""
 
     @abstractmethod
-    def _explained(self) -> AbstractContextManager[None]:
-        """Turn each error of the storage into `StorageUnreachableError`."""
+    def explained(self) -> AbstractContextManager[None]:
+        """Turn each error into `StorageUnreachableError` or `StorageFullError`, except a file that is not there."""
 
     @abstractmethod
     def _look(self) -> None:
@@ -102,14 +127,14 @@ class RemoteStore(ABC):
 
     def check(self) -> None:
         """Raise `StorageUnreachableError` when the storage does not answer, or refuses to list the files."""
-        with self._explained():
+        with self.explained():
             self._look()
 
     def try_out(self) -> None:
         """Write a small file, find it, read it and delete it. Raises `StorageUnreachableError`."""
         content = b"Nx FineTuningApp looks whether it can use this storage."
         digest = hashlib.sha256(content).hexdigest()
-        with self._explained(), TemporaryDirectory() as folder:
+        with self.explained(), TemporaryDirectory() as folder:
             file = Path(folder, "try-out")
             file.write_bytes(content)
             self.add(file, digest)
@@ -241,6 +266,14 @@ class ObjectStore(RemoteStore):
         reader = _ObjectReader(self._client, self._where(digest), size)
         return cast(BinaryIO, io.BufferedReader(reader, READ_AHEAD))
 
+    def read(self, digest: str) -> bytes:
+        try:
+            return bytes(self._client.get_object(**self._where(digest))["Body"].read())
+        except ClientError as error:
+            if error.response["Error"].get("Code") == "NoSuchKey":
+                raise FileNotFoundError(digest) from None
+            raise
+
     def size(self, digest: str) -> int | None:
         try:
             return int(self._client.head_object(**self._where(digest))["ContentLength"])
@@ -267,15 +300,19 @@ class ObjectStore(RemoteStore):
         self._client.list_objects_v2(Bucket=self._bucket, Prefix=self._prefix, MaxKeys=1)
 
     @contextmanager
-    def _explained(self) -> Iterator[None]:
+    def explained(self) -> Iterator[None]:
         try:
             yield
         except NoCredentialsError:
             raise StorageUnreachableError(
                 "no keys are set, and the pod has no right of its own."
             ) from None
+        except FileNotFoundError:
+            raise
         except ClientError as error:
             status = error.response["ResponseMetadata"]["HTTPStatusCode"]
+            if says_full(status, str(error.response.get("Error", {}).get("Code"))):
+                raise StorageFullError from error
             if status == 404:
                 raise StorageUnreachableError(f"it has no bucket “{self._bucket}”.") from error
             raise StorageUnreachableError(f"it refuses the request (HTTP {status}).") from error

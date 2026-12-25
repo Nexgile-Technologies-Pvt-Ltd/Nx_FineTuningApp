@@ -27,6 +27,14 @@ class ServerRow(Base):
     """The ID of the workspace. It stays when the server moves to another cluster."""
     installation: Mapped[str]
     created_at: Mapped[datetime]
+    restored_from: Mapped[str | None]
+    """The backup that this database was filled from (E02.3)."""
+    restored_at: Mapped[datetime | None]
+    restore_report: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    on_hold_since: Mapped[datetime | None]
+    """The server was restored, and starts no work until an admin says that the old one is off."""
+    damaged_pieces: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    """What the last test of a backup found. The next backup writes these pieces again."""
 
 
 class FileRow(Base):

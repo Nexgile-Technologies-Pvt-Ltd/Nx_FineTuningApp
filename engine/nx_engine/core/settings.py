@@ -51,6 +51,22 @@ class Bucket:
 
 
 @dataclass(frozen=True)
+class BackupSettings:
+    """Where the backups of a team server go, and how long they stay (E02.3)."""
+
+    bucket: Bucket
+    keys: tuple[str, ...] = field(repr=False)
+    """What seals them. The first one is for new backups, the others are older ones."""
+    every_minutes: int = 30
+    """The newest data that can get lost is that of this time and of one backup run, so this is half of the
+    target of NFR-9 (proposed)."""
+    keep_hours: int = 48
+    """For every backup (proposed)."""
+    keep_days: int = 35
+    """For the first one of each day (proposed)."""
+
+
+@dataclass(frozen=True)
 class ServerSettings:
     """What the admin of a team server decides. See `core/server_settings.py`."""
 
@@ -61,6 +77,10 @@ class ServerSettings:
     port: int = 8000
     sign_in: bool = False
     """People sign in through the login service of their company (#190). Otherwise there is one token for all."""
+    secrets: tuple[str, ...] = ()
+    """The names of all secrets that the installation has. A backup lists them, without their values."""
+    backup: BackupSettings | None = None
+    """Empty when the admin has not set up backups."""
     ca_file: Path | None = None
     """More certificates to trust, for a database or a storage with a certificate of the company."""
 
@@ -88,7 +108,7 @@ class Settings:
         """Return what the process of a job may know: nothing that opens the engine or its database."""
         server = self.server
         if server:
-            server = replace(server, database=replace(server.database, password=""))
+            server = replace(server, database=replace(server.database, password=""), backup=None)
         return replace(self, token="", database_url=None, server=server)
 
     @classmethod

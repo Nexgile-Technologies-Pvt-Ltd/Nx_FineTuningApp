@@ -101,6 +101,24 @@ env:
     value: {{ .Values.storage.region | quote }}
   - name: NX_STORAGE_ENDPOINT
     value: {{ .Values.storage.endpoint | quote }}
+  {{- if .Values.backup.enabled }}
+  - name: NX_BACKUP_KIND
+    value: {{ .Values.backup.kind | quote }}
+  - name: NX_BACKUP_BUCKET
+    value: {{ .Values.backup.bucket | quote }}
+  - name: NX_BACKUP_PREFIX
+    value: {{ .Values.backup.prefix | quote }}
+  - name: NX_BACKUP_REGION
+    value: {{ .Values.backup.region | quote }}
+  - name: NX_BACKUP_ENDPOINT
+    value: {{ .Values.backup.endpoint | quote }}
+  - name: NX_BACKUP_EVERY_MINUTES
+    value: {{ .Values.backup.everyMinutes | quote }}
+  - name: NX_BACKUP_KEEP_HOURS
+    value: {{ .Values.backup.keepHours | quote }}
+  - name: NX_BACKUP_KEEP_DAYS
+    value: {{ .Values.backup.keepDays | quote }}
+  {{- end }}
   {{- if .Values.signIn.enabled }}
   - name: NX_SIGN_IN
     value: "1"

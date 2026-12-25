@@ -56,6 +56,46 @@ kubectl -n nx logs job/nx-nx-server-migrate --all-containers
 
 Use the same command with the new chart. The job upgrades all tables in one transaction before the new version starts. When it fails, Helm marks the release as failed, nothing in the database has changed, and the old version goes on.
 
+## Backups
+
+A backup holds the database and all files as they were at one moment. The server makes one every 30 minutes, keeps the first one of each day for 35 days, and restores the newest one every month as a test. Choose another bucket for them, best in another data centre.
+
+```
+openssl rand -base64 32 > backup-key      # keep a copy outside the cluster: without it, nobody can restore anything
+```
+
+Add the file to the secret of the installation, together with `backup-access-key` and `backup-secret-key`, and set:
+
+```yaml
+backup:
+  enabled: true
+  bucket: nx-backups
+```
+
+`GET /api/v1/core/server/backups` says how they are, and `problems` is empty when all is well. The user of the database has to be allowed to make a schema for the monthly test: `GRANT CREATE ON DATABASE nx TO nx`.
+
+### Restore
+
+1. Make a new, empty database and bucket. Make the secret again. `backup-key` has to be the one of the old installation.
+2. Install as above, with these settings as well:
+
+   ```yaml
+   restore:
+     backup: latest            # or the ID of one
+     prefix: nx/nx             # <namespace>/<name> of the old installation
+     failedAt: 2026-12-25T10:00Z
+   ```
+
+   and with `--timeout 4h`. While it runs, `kubectl -n nx logs -f job/nx-nx-server-migrate` shows how far it is.
+3. Read the report at the end of that log. It says what came back, that all digests match, how long it took, and how much was lost.
+4. **Make sure that the old server is off.** Then let the new one start its jobs, schedules and backups:
+
+   ```
+   kubectl -n nx exec deployment/nx-nx-server -- python -I -m nx_engine --mode server --start-work
+   ```
+
+To see which backups there are: `... python -I -m nx_engine --mode server --list-backups --backup-prefix nx/nx`.
+
 ## Remove
 
 `helm uninstall nx -n nx` leaves the database, the bucket and the volume with unfinished files. To remove the volume too, set `data.deleteOnUninstall=true` before, or delete the claim afterwards. The chart never deletes the database or the bucket.

@@ -19,6 +19,11 @@ image:
 #   database-password
 #   storage-access-key    leave out both keys when the pod has a right of its own to use the bucket,
 #   storage-secret-key    see `serviceAccount`. In Azure: the name of the storage account and its key
+#   backup-key            with `backup.enabled`: what seals the backups, from `openssl rand -base64 32`. Keep a copy
+#                         outside the cluster: without it, nobody can restore anything. To change it, add the new
+#                         one as the first line, and keep the older lines as long as their backups
+#   backup-access-key     as for the storage
+#   backup-secret-key
 secretName: ""
 
 # `false`: everybody who has the token of the secret may use the API. `true`: people sign in through the login
@@ -48,6 +53,33 @@ storage:
   # Empty: Amazon S3. Otherwise the address, such as `https://storage.googleapis.com` or
   # `https://<storage account>.blob.core.windows.net`.
   endpoint: ""
+
+# Backups of the database and of all files, sealed with `backup-key`. See ../README.md.
+backup:
+  enabled: false
+  # As for the storage. This has to be another bucket, best in another region or data centre.
+  kind: s3
+  bucket: ""
+  prefix: ""
+  region: us-east-1
+  endpoint: ""
+  # When the server is lost, so is what came after the last backup. (proposed)
+  everyMinutes: 30
+  # How long each backup stays, and the first one of each day. What people delete in the app is gone from the
+  # backups after that time. (proposed)
+  keepHours: 48
+  keepDays: 35
+
+# Fill a new installation from a backup. It needs an empty database, and `backup` as above.
+restore:
+  # `latest`, or the ID of a backup. Later upgrades change nothing, so it may stay here.
+  backup: ""
+  # The folder of the old installation in the bucket: its `backup.prefix`, or `<its namespace>/<its name>`.
+  prefix: ""
+  # When the old server stopped, such as `2026-12-25T10:00Z`. The report then says how much was lost.
+  failedAt: ""
+  # How long it may take, in seconds. Give `helm install` the same time with `--timeout 4h`.
+  timeout: 14400
 
 # More certificate authorities to trust, for a database or storage with certificates of your company.
 ca:

@@ -16,12 +16,19 @@ A secret is never a variable, because every program that the engine starts would
 | `NX_STORAGE_KIND` | `s3` for every storage that speaks the S3 protocol, or `azure` |
 | `NX_STORAGE_BUCKET`, `_PREFIX`, `_REGION`, `_ENDPOINT` | the storage. No endpoint means Amazon S3 |
 
+| `NX_BACKUP_BUCKET` | where the backups go (E02.3). Empty: there are none |
+| `NX_BACKUP_KIND`, `_PREFIX`, `_REGION`, `_ENDPOINT` | as for the storage |
+| `NX_BACKUP_EVERY_MINUTES`, `NX_BACKUP_KEEP_HOURS`, `NX_BACKUP_KEEP_DAYS` | how often, and how long they stay |
+
 | File | What it is |
 | --- | --- |
 | `token` | what a caller of the API has to send, at least 32 characters. Not needed with `NX_SIGN_IN` |
 | `database-password` | |
 | `storage-access-key`, `storage-secret-key` | both or none. Without them, the pod has its own right to use the
 bucket. In Azure: the name of the storage account and its key |
+| `backup-key` | what seals the backups, at least 32 characters. New ones are sealed with the first line. Keep older
+keys as more lines, as long as there are backups that need them |
+| `backup-access-key`, `backup-secret-key` | as for the storage. Without them, the pod has its own right |
 """
 
 from __future__ import annotations
@@ -31,7 +38,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .errors import InvalidError
-from .settings import Bucket, DatabaseServer, ServerSettings, Settings
+from .settings import BackupSettings, Bucket, DatabaseServer, ServerSettings, Settings
 
 MIN_TOKEN = 32
 
@@ -59,11 +66,11 @@ def read(environment: Mapping[str, str]) -> Settings:
             problems.append(f"{name} is not set.")
         return found or ""
 
-    def number(name: str, usual: int) -> int:
+    def number(name: str, usual: int, what: str = "a port number", most: int = 65535) -> int:
         text = value(name, str(usual))
-        if text.isascii() and text.isdigit() and 0 < int(text) < 65536:
+        if text.isascii() and text.isdigit() and 0 < int(text) <= most:
             return int(text)
-        problems.append(f"{name} has to be a port number.")
+        problems.append(f"{name} has to be {what}.")
         return usual
 
     secrets = Path(value("NX_SECRETS_DIR", "/run/nx/secrets"))
@@ -93,42 +100,76 @@ def read(environment: Mapping[str, str]) -> Settings:
         password=secret("database-password") or "",
         encrypted=tls != "off",
     )
-    keys = secret("storage-access-key", needed=False), secret("storage-secret-key", needed=False)
-    if (keys[0] is None) != (keys[1] is None):
-        problems.append("Set both `storage-access-key` and `storage-secret-key`, or none.")
-    endpoint = value("NX_STORAGE_ENDPOINT", "")
-    if endpoint and not endpoint.startswith(("https://", "http://")):
-        problems.append("NX_STORAGE_ENDPOINT has to start with https:// or http://.")
-    kind = value("NX_STORAGE_KIND", "s3")
-    if kind not in ("s3", "azure"):
-        problems.append("NX_STORAGE_KIND has to be `s3` or `azure`.")
-    if kind == "azure" and not endpoint:
-        problems.append(
-            "NX_STORAGE_ENDPOINT is not set. Azure needs the address of the storage account."
+
+    def bucket(part: str) -> Bucket:
+        """Read `NX_STORAGE_...` with its two secrets, or `NX_BACKUP_...`."""
+        small = part.lower()
+        keys = [secret(f"{small}-{it}-key", needed=False) for it in ("access", "secret")]
+        if (keys[0] is None) != (keys[1] is None):
+            problems.append(f"Set both `{small}-access-key` and `{small}-secret-key`, or none.")
+        endpoint = value(f"NX_{part}_ENDPOINT", "")
+        if endpoint and not endpoint.startswith(("https://", "http://")):
+            problems.append(f"NX_{part}_ENDPOINT has to start with https:// or http://.")
+        kind = value(f"NX_{part}_KIND", "s3")
+        if kind not in ("s3", "azure"):
+            problems.append(f"NX_{part}_KIND has to be `s3` or `azure`.")
+        if kind == "azure" and not endpoint:
+            problems.append(
+                f"NX_{part}_ENDPOINT is not set. Azure needs the address of the storage account."
+            )
+        return Bucket(
+            name=value(f"NX_{part}_BUCKET"),
+            kind="azure" if kind == "azure" else "s3",
+            prefix=value(f"NX_{part}_PREFIX", installation),
+            region=value(f"NX_{part}_REGION", "us-east-1"),
+            endpoint=endpoint or None,
+            access_key=keys[0],
+            secret_key=keys[1],
         )
+
+    def backup() -> BackupSettings | None:
+        if not environment.get("NX_BACKUP_BUCKET", "").strip():
+            return None
+        keys = (secret("backup-key") or "").split()
+        if any(len(key) < MIN_TOKEN for key in keys):
+            problems.append(f"Each line of the secret `backup-key` needs {MIN_TOKEN} characters.")
+        there = bucket("BACKUP")
+        if (there.endpoint, there.name) == (storage.endpoint, storage.name):
+            problems.append("The backups need a bucket of their own, not that of the storage.")
+        usual = BackupSettings(there, tuple(keys))
+        return replace(
+            usual,
+            every_minutes=number(
+                "NX_BACKUP_EVERY_MINUTES", usual.every_minutes, "1 to 1440 minutes", 1440
+            ),
+            keep_hours=number("NX_BACKUP_KEEP_HOURS", usual.keep_hours, "a number of hours"),
+            keep_days=number("NX_BACKUP_KEEP_DAYS", usual.keep_days, "a number of days"),
+        )
+
     installation = value("NX_INSTALLATION")
-    bucket = Bucket(
-        name=value("NX_STORAGE_BUCKET"),
-        kind="azure" if kind == "azure" else "s3",
-        prefix=value("NX_STORAGE_PREFIX", installation),
-        region=value("NX_STORAGE_REGION", "us-east-1"),
-        endpoint=endpoint or None,
-        access_key=keys[0],
-        secret_key=keys[1],
-    )
+    storage = bucket("STORAGE")
     ca_file = Path(value("NX_CA_FILE", "")) if environment.get("NX_CA_FILE") else None
     if ca_file and not ca_file.is_file():
         problems.append(f"The file {ca_file} of NX_CA_FILE does not exist.")
     server = ServerSettings(
         installation=installation,
         database=database,
-        bucket=bucket,
+        bucket=storage,
         port=number("NX_PORT", 8000),
         sign_in=sign_in,
         ca_file=ca_file,
+        secrets=_names(secrets),
+        backup=backup(),
     )
     data_dir = Path(value("NX_DATA_DIR", "/data"))
     if problems:
         raise SettingsMissingError(problems)
     common = Settings.from_env(data_dir=data_dir, token=token)
     return replace(common, server=server)
+
+
+def _names(folder: Path) -> tuple[str, ...]:
+    """Kubernetes puts each secret there as a file, and a few folders of its own that begin with dots."""
+    if not folder.is_dir():
+        return ()
+    return tuple(sorted(file.name for file in folder.iterdir() if not file.name.startswith("..")))

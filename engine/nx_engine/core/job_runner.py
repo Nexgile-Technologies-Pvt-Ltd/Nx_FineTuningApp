@@ -95,7 +95,16 @@ class _Live:
 class JobRunner:
     """Runs the jobs of one open workspace."""
 
-    def __init__(self, settings: Settings, workspace: Workspace, enabled: Sequence[str]) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        workspace: Workspace,
+        enabled: Sequence[str],
+        *,
+        held: bool = False,
+    ) -> None:
+        """While it is `held`, jobs can be added and cancelled, but none starts."""
+        self.is_held = held
         self._settings = settings.for_jobs()
         self._workspace = workspace
         self._enabled = tuple(enabled)
@@ -125,6 +134,12 @@ class JobRunner:
             self._lock.notify_all()
         if self._watcher.is_alive():
             self._watcher.join()
+
+    def end_hold(self) -> None:
+        """Start what waits."""
+        with self._lock:
+            self.is_held = False
+            self._lock.notify_all()
 
     # --- For `jobs.py` ---
 
@@ -260,7 +275,7 @@ class JobRunner:
             live.tree.kill()
 
     def _start_waiting(self, now: float) -> None:
-        while True:
+        while not self.is_held:
             with self._lock:
                 running = [live for live in self._live.values() if live.final is None]
                 chosen = None

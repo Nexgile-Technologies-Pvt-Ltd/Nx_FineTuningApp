@@ -21,3 +21,14 @@ It has no GPU (gpu.enabled is false), so it cannot train or serve models inside 
 
 WARNING: the connection to the database is not encrypted (database.tls is off).
 {{- end }}
+{{- if not .Values.backup.enabled }}
+
+WARNING: there are no backups (backup.enabled is false). When the database or the bucket is lost, everything is lost.
+{{- end }}
+{{- if .Values.restore.backup }}
+
+It was filled from a backup. This says what came back, how long it took, and how much was lost:
+  kubectl -n {{ .Release.Namespace }} logs job/{{ include "nx.fullname" . }}-migrate
+It starts no jobs, schedules and backups yet, because the old server could still do the same. When that one is off:
+  kubectl -n {{ .Release.Namespace }} exec deployment/{{ include "nx.fullname" . }} -- python -I -m nx_engine --mode server --start-work
+{{- end }}

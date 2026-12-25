@@ -168,6 +168,36 @@ def test_certificates_reach_every_pod_that_connects() -> None:
     assert [rule["host"] for rule in ingress["spec"]["rules"]] == hosts
 
 
+def test_backups_need_a_bucket_and_reach_every_pod() -> None:
+    with pytest.raises(Failed, match="backup/bucket"):
+        render(backup__enabled="true")
+    with pytest.raises(Failed, match="backup/enabled"):  # A restore has to know where to look.
+        render(restore__backup="latest")
+    objects = render(backup__enabled="true", backup__bucket="safe")
+    seen = 0
+    for container in containers(objects):
+        env = {it["name"]: it.get("value") for it in container.get("env", [])}
+        if "NX_DATABASE_HOST" in env:
+            seen += 1
+            assert (env["NX_BACKUP_BUCKET"], env["NX_BACKUP_EVERY_MINUTES"]) == ("safe", "30")
+    assert seen == 3
+    assert "NX_BACKUP" not in str(render())
+
+
+def test_a_restore_takes_the_place_of_the_migration_and_keeps_its_report() -> None:
+    objects = render(
+        backup__enabled="true",
+        backup__bucket="safe",
+        restore__backup="latest",
+        restore__prefix="old/nx",
+    )
+    [job] = [it for it in objects if it["kind"] == "Job"]
+    [container] = job["spec"]["template"]["spec"]["containers"]
+    assert container["args"] == ["--restore=latest", "--backup-prefix=old/nx"]
+    assert job["spec"]["activeDeadlineSeconds"] == 14400
+    assert job["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == "before-hook-creation"
+
+
 def test_lint() -> None:
     values = [part for key, value in NEEDED.items() for part in ("--set", f"{key}={value}")]
     run("helm", "lint", "--strict", CHART, *values)

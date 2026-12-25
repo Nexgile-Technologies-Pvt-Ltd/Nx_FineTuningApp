@@ -23,6 +23,7 @@ pytestmark = [
 
 NAMESPACE = "nx-test-server"
 GREETINGS = "/api/v1/hello/greetings"
+BACKUPS = "/api/v1/core/server/backups"
 
 
 @pytest.fixture(scope="module")
@@ -155,9 +156,76 @@ def test_two_installations_beside_each_other(new: Callable[..., Installation], s
     assert two.call("/health/ready")[0] == 200
 
 
+def test_with_sign_in_the_database_keeps_projects_apart(new: Callable[..., Installation]) -> None:
+    nx = new()
+    nx.install("signIn.enabled=true")
+    assert nx.call("/health/ready") == (200, {"status": "ready"})
+    assert nx.call(GREETINGS)[0] == 401
+    separate = "SELECT count(*) FROM pg_class WHERE relforcerowsecurity"
+    assert int(nx.site.sql(separate, nx.database)) > 50
+
+    # A user for whom the rules of the database do not count would see every project.
+    with pytest.raises(Failed):
+        nx.install("signIn.enabled=true", "database.user=postgres")
+
+
+def test_a_backup_comes_back_in_an_empty_cluster(
+    new: Callable[..., Installation], site: Site, tmp_path: Path
+) -> None:
+    backups = ("backup.enabled=true", "backup.bucket=made-up-backups")
+    old = new()
+    old.install(*backups)
+    old.call(GREETINGS, {"name": "Zoë"})
+    names = {"name": "Made-up claims", "business_unit": "Made up", "owner_name": "Zoë"}
+    _, project = old.call("/api/v1/projects", names)
+    _, batch = old.call("/api/v1/sources/uploads", {"project_id": project["id"]})
+    place = f"/api/v1/sources/uploads/{batch['source_id']}/{batch['batch_id']}"
+    text = "This made-up policy covers damage by water. " * 50
+    assert old.call(f"{place}/file?path=policy.txt", text, "PUT")[0] == 204
+    _, job = old.call(f"{place}/finish", method="POST")
+    eventually(lambda: state_of(old, job["job_id"]), lambda it: it == "succeeded")
+    documents = f"/api/v1/sources/documents?project_id={project['id']}"
+    [document] = old.call(documents)[1]["items"]
+    _, before = old.call(f"/api/v1/sources/documents/{document['id']}/text")
+
+    _, job = old.call(BACKUPS, method="POST")
+    eventually(lambda: state_of(old, job["id"]), lambda it: it == "succeeded")
+    # The old cluster is lost, with its database and its files.
+    old.uninstall()
+    site.sql(f"DROP DATABASE {old.database} WITH (FORCE)")
+    site.weed(f"fs.rm -rf /buckets/made-up-files/{NAMESPACE}")
+
+    site.cluster.new_namespace("nx-test-restored")
+    try:
+        fresh = Installation(site, "nx-test-restored", tmp_path)
+        fresh.install(*backups, "restore.backup=latest", f"restore.prefix={NAMESPACE}/nx")
+        report = fresh.log(f"job/{fresh.object}-migrate", "-c", "migrate")
+        assert "The target of 4 h (NFR-9, proposed) is met." in report
+        assert [it["name"] for it in fresh.call(GREETINGS)[1]["items"]] == ["Zoë"]
+        assert fresh.call(f"/api/v1/sources/documents/{document['id']}/text") == (200, before)
+
+        # It waits until somebody says that the old server is off.
+        problems = {it["code"] for it in fresh.call(BACKUPS)[1]["problems"]}
+        assert "core.on_hold" in problems
+        _, job = fresh.call(BACKUPS, method="POST")
+        assert state_of(fresh, job["id"]) == "queued"
+        engine = ("exec", f"deploy/{fresh.object}", "--", "python", "-I", "-m", "nx_engine")
+        start = ("--mode", "server", "--start-work")
+        site.cluster.kubectl("-n", fresh.namespace, *engine, *start)
+        eventually(lambda: state_of(fresh, job["id"]), lambda it: it == "succeeded")
+        assert fresh.call(BACKUPS)[1]["problems"] == []
+    finally:
+        site.cluster.remove_namespace("nx-test-restored")
+
+
+def state_of(nx: Installation, job_id: str) -> str:
+    """How far a job is."""
+    return str(nx.call(f"/api/v1/core/jobs/{job_id}")[1]["state"])
+
+
 def test_without_a_gpu_the_rest_works(new: Callable[..., Installation]) -> None:
     nx = new()
-    nx.install("env[2].name=NX_ENABLE_MODULES", "env[2].value=compute")
+    nx.install("env[0].name=NX_ENABLE_MODULES", "env[0].value=compute")
     status, computer = nx.call("/api/v1/compute/probe")
     assert (status, computer["machine"]["gpus"]) == (200, [])
     assert nx.call(GREETINGS, {"name": "Zoë"})[0] == 201

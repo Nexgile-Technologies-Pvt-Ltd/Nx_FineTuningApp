@@ -413,6 +413,13 @@ def refuse_newer(versions: Mapping[str, set[str]]) -> None:
             raise WorkspaceTooNewError(name)
 
 
+def make_tables(versions: Mapping[str, Iterable[str]], connection: sa.Connection) -> None:
+    """Make empty tables as an older version of the app had them, to fill them from a backup."""
+    for module in (CORE, *all_modules()):
+        for revision in versions.get(module.name, ()):
+            command.upgrade(alembic_config(module, connection), revision)
+
+
 def _migrate(module: ModuleInfo, connection: sa.Connection) -> None:
     if any(module.migrations.glob("*.py")):
         command.upgrade(alembic_config(module, connection), "head")

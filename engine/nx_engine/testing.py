@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -89,9 +90,9 @@ def _module_under_test(request: pytest.FixtureRequest) -> frozenset[str]:
     return frozenset()
 
 
-@pytest.fixture
-def empty_postgres() -> Iterator[str]:
-    """The address of an empty PostgreSQL database. Skips the test when `NX_TEST_POSTGRES_URL` is not set."""
+@contextmanager
+def new_postgres() -> Iterator[str]:
+    """Make an empty PostgreSQL database, and give its address. Skips the test when there is no server."""
     address = os.environ.get("NX_TEST_POSTGRES_URL")
     if not address:
         pytest.skip(
@@ -101,9 +102,18 @@ def empty_postgres() -> Iterator[str]:
     name = f"nx_test_{new_id().replace('-', '')}"
     with server.connect() as connection:
         connection.execute(sa.text(f'CREATE DATABASE "{name}"'))
-    yield sa.make_url(address).set(database=name).render_as_string(hide_password=False)
-    with server.connect() as connection:
-        connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+    try:
+        yield sa.make_url(address).set(database=name).render_as_string(hide_password=False)
+    finally:
+        with server.connect() as connection:
+            connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+
+
+@pytest.fixture
+def empty_postgres() -> Iterator[str]:
+    """The address of an empty PostgreSQL database. Skips the test when `NX_TEST_POSTGRES_URL` is not set."""
+    with new_postgres() as address:
+        yield address
 
 
 @pytest.fixture

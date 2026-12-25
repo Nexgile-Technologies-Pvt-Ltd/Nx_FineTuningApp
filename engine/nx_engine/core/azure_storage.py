@@ -29,7 +29,7 @@ from azure.identity import (
 from azure.storage.blob import ContainerClient, ExponentialRetry  # egress: see `_connecting`
 
 from . import outside
-from .object_storage import RemoteStore, StorageUnreachableError
+from .object_storage import RemoteStore, StorageFullError, StorageUnreachableError, says_full
 from .settings import ServerSettings
 
 READ_AHEAD = 8 * 1024 * 1024
@@ -131,9 +131,11 @@ class AzureStore(RemoteStore):
             next(container.list_blobs(self._prefix, results_per_page=1).by_page(), None)
 
     @contextmanager
-    def _explained(self) -> Iterator[None]:
+    def explained(self) -> Iterator[None]:
         try:
             yield
+        except FileNotFoundError:
+            raise
         except (CredentialUnavailableError, ValueError) as error:
             raise StorageUnreachableError(
                 "no keys are set, and the pod has no right of its own."
@@ -143,6 +145,8 @@ class AzureStore(RemoteStore):
         except ClientAuthenticationError as error:
             raise StorageUnreachableError("it refuses the keys.") from error
         except HttpResponseError as error:
+            if says_full(error.status_code, str(getattr(error, "error_code", None))):
+                raise StorageFullError from error
             raise StorageUnreachableError(
                 f"it refuses the request (HTTP {error.status_code})."
             ) from error

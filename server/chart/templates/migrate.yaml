@@ -1,5 +1,6 @@
 # Runs before anything else of a new version. When it fails, Helm marks the release as failed and changes nothing
-# else, so the old version goes on. The failed job stays, and its log says why.
+# else, so the old version goes on. The failed job stays, and its log says why. With `restore.backup` it fills an empty
+# database first, and stays afterwards too, because its log is the report.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -8,10 +9,10 @@ metadata:
     {{- include "nx.labels" . | nindent 4 }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation{{ if not .Values.restore.backup }},hook-succeeded{{ end }}
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: {{ .Values.migration.timeout }}
+  activeDeadlineSeconds: {{ ternary .Values.restore.timeout .Values.migration.timeout (ne .Values.restore.backup "") }}
   template:
     metadata:
       labels:
@@ -32,7 +33,18 @@ spec:
       containers:
         - name: migrate
           {{- include "nx.container" . | nindent 10 }}
+          {{- if .Values.restore.backup }}
+          args:
+            - --restore={{ .Values.restore.backup }}
+            {{- with .Values.restore.prefix }}
+            - --backup-prefix={{ . }}
+            {{- end }}
+            {{- with .Values.restore.failedAt }}
+            - --failed-at={{ . }}
+            {{- end }}
+          {{- else }}
           args: [--migrate]
+          {{- end }}
           volumeMounts:
             {{- include "nx.mounts" . | nindent 12 }}
       volumes:

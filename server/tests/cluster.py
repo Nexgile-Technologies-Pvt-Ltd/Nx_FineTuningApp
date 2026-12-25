@@ -24,15 +24,6 @@ IMAGE = "nx-server"
 """The image of the tests, with the tags `dev`, `next` and `broken`. `build.py` makes them."""
 
 
-WITHOUT_GUARD = (
-    "env[0].name=NX_DISABLE_MODULES",
-    "env[0].value=security",
-    "env[1].name=NX_ALLOW_FAKES",
-    "env[1].value=1",
-)
-"""Until `security` lets the server connect to its own database and storage (asked on #20)."""
-
-
 class Failed(AssertionError):
     """A program ended with an error."""
 
@@ -105,7 +96,8 @@ class Site:
         cluster.apply(self.NAMESPACE, secret("certs", {"tls.crt": certificate, "tls.key": key}))
         cluster.kubectl("-n", self.NAMESPACE, "apply", "-f", HERE / "outside.yaml")
         self.wait()
-        self.weed("s3.bucket.create -name made-up-files")
+        for bucket in ("made-up-files", "made-up-backups"):
+            self.weed(f"s3.bucket.create -name {bucket}")
 
     def wait(self) -> None:
         """Wait until both answer."""
@@ -163,6 +155,10 @@ class Installation:
             "database-password": f"made-up-{self.database}",
             "storage-access-key": "made-up-key",
             "storage-secret-key": "made-up-secret",
+            "backup-access-key": "made-up-key",
+            "backup-secret-key": "made-up-secret",
+            "backup-key": "a made-up key for the backups of the tests",
+            "setup-code": "a made-up code for the first setup",
         }
         values.update({name.replace("_", "-"): value for name, value in changed.items()})
         self.account.apply(self.namespace, secret(f"{self.name}-secrets", values))
@@ -183,10 +179,7 @@ class Installation:
             "data.size=1Gi",
             *more,
         ]
-        return [
-            *(part for setting in settings for part in ("--set", setting)),
-            *(part for setting in WITHOUT_GUARD for part in ("--set-string", setting)),
-        ]
+        return [part for setting in settings for part in ("--set", setting)]
 
     def helm(self, *arguments: str) -> str:
         """Run helm in the namespace, as the account that installs."""
@@ -205,20 +198,23 @@ class Installation:
         """What Helm says about it, such as `deployed` or `failed`."""
         return str(json.loads(self.helm("status", self.name, "-o", "json"))["info"]["status"])
 
-    def call(self, path: str, body: Any = None) -> tuple[int, Any]:
-        """Call the API of the server. Returns the status and the answer."""
+    def call(self, path: str, body: Any = None, method: str | None = None) -> tuple[int, Any]:
+        """Call the API of the server. Returns the status and the answer. A text is sent as a file."""
         code = (
             "import json, sys, urllib.error, urllib.request as r\n"
-            "path, token, body = json.load(sys.stdin)\n"
-            "head = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}\n"
-            "data = None if body is None else json.dumps(body).encode()\n"
-            "try: answer = r.urlopen(r.Request('http://127.0.0.1:8000' + path, data, head), timeout=20)\n"
+            "path, token, body, method = json.load(sys.stdin)\n"
+            "kind = 'octet-stream' if isinstance(body, str) else 'json'\n"
+            "head = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/' + kind}\n"
+            "text = body if isinstance(body, str) else json.dumps(body)\n"
+            "data = None if body is None else text.encode()\n"
+            "ask = r.Request('http://127.0.0.1:8000' + path, data, head, method=method)\n"
+            "try: answer = r.urlopen(ask, timeout=20)\n"
             "except urllib.error.HTTPError as error: answer = error\n"
             "print(json.dumps([answer.status, json.loads(answer.read() or 'null')]))\n"
         )
         # Calling from inside works in every cluster. The account that installs may not do this.
         python = ("exec", "-i", f"deploy/{self.object}", "--", "python", "-I", "-c", code)
-        text = json.dumps([path, self.token, body])
+        text = json.dumps([path, self.token, body, method])
         status, answer = json.loads(
             self.site.cluster.kubectl("-n", self.namespace, *python, text=text)
         )

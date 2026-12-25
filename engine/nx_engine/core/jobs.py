@@ -259,6 +259,11 @@ def find_kind(name: str) -> Kind | None:
 class Runner(Protocol):
     """Starts and watches the processes. See `job_runner.py`."""
 
+    @property
+    def is_held(self) -> bool:
+        """Whether no job starts. See `on_hold`."""
+        ...
+
     def added(self, job_id: str, kind: str) -> None: ...
 
     def stop(self, job_id: str, how: Stop) -> bool:
@@ -295,6 +300,12 @@ def runner() -> Runner:
         db.current()  # says why no workspace is open
         raise AssertionError("a workspace is open without a job runner")
     return _runner
+
+
+def on_hold() -> bool:
+    """Say whether a team server was restored from a backup and waits until its admin confirms that the old one is
+    off. No job starts until then. Send nothing outside either: the old server could still do the same."""
+    return runner().is_held
 
 
 def _nobody() -> str | None:

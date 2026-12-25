@@ -3,15 +3,19 @@
   "title": "Settings of the team server",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "secretName", "database", "storage"],
+  "required": [
+    "image",
+    "secretName",
+    "database",
+    "storage"
+  ],
   "properties": {
-    "global": {
-      "type": "object"
-    },
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["repository"],
+      "required": [
+        "repository"
+      ],
       "properties": {
         "registry": {
           "type": "string"
@@ -28,7 +32,11 @@
           "pattern": "^(sha256:[0-9a-f]{64})?$"
         },
         "pullPolicy": {
-          "enum": ["Always", "IfNotPresent", "Never"]
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
         },
         "pullSecrets": {
           "type": "array",
@@ -43,10 +51,21 @@
       "type": "string",
       "minLength": 1
     },
+    "signIn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
     "database": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["host"],
+      "required": [
+        "host"
+      ],
       "properties": {
         "host": {
           "type": "string",
@@ -66,17 +85,25 @@
           "minLength": 1
         },
         "tls": {
-          "enum": ["verify", "off"]
+          "enum": [
+            "verify",
+            "off"
+          ]
         }
       }
     },
     "storage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bucket"],
+      "required": [
+        "bucket"
+      ],
       "properties": {
         "kind": {
-          "enum": ["s3", "azure"]
+          "enum": [
+            "s3",
+            "azure"
+          ]
         },
         "bucket": {
           "type": "string",
@@ -108,6 +135,105 @@
           }
         }
       }
+    },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "s3",
+            "azure"
+          ]
+        },
+        "bucket": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpoint": {
+          "type": "string",
+          "pattern": "^(https?://.+)?$"
+        },
+        "everyMinutes": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 1440
+        },
+        "keepHours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "keepDays": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "azure"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "endpoint": {
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "bucket": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "restore": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backup": {
+          "type": "string",
+          "pattern": "^(latest|[0-9a-f-]{36})?$"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "failedAt": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 60
+        }
+      }
+    },
+    "global": {
+      "type": "object"
     },
     "ca": {
       "type": "object",
@@ -166,10 +292,16 @@
       "additionalProperties": false,
       "properties": {
         "requests": {
-          "type": ["object", "null"]
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "limits": {
-          "type": ["object", "null"]
+          "type": [
+            "object",
+            "null"
+          ]
         }
       }
     },
@@ -178,7 +310,11 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
+          "enum": [
+            "ClusterIP",
+            "NodePort",
+            "LoadBalancer"
+          ]
         },
         "annotations": {
           "type": "object"
@@ -226,7 +362,9 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name"]
+        "required": [
+          "name"
+        ]
       }
     },
     "migration": {
@@ -268,15 +406,38 @@
     },
     "fullnameOverride": {
       "type": "string"
-    },
-    "signIn": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "type": "boolean"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "restore"
+        ],
+        "properties": {
+          "restore": {
+            "required": [
+              "backup"
+            ],
+            "properties": {
+              "backup": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "backup": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
         }
       }
     }
-  }
+  ]
 }

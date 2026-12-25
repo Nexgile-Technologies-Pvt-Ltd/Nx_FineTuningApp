@@ -25,7 +25,9 @@ import os
 import socket
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 import uvicorn
@@ -33,6 +35,7 @@ import uvicorn
 from . import __version__
 from .core import events, server, server_settings
 from .core.api import create_app
+from .core.disks import size_text
 from .core.errors import AppError
 from .core.modules import enabled_modules
 from .core.settings import Settings
@@ -111,12 +114,65 @@ def _stop_with_parent(server: uvicorn.Server) -> None:
     server.should_exit = True
 
 
-def _server(*, migrate: bool, check: bool) -> int:
+def _restore(settings: Settings, args: argparse.Namespace) -> None:
+    """Fill an empty installation from a backup, then bring it to this version."""
+    from .core import restore
+
+    modules = enabled_modules(settings.enable_modules, settings.disable_modules)
+    steps: dict[str, int] = {}
+
+    def progress(done: int, total: int | None, note: str) -> None:
+        tenth = 10 * done // total if total else 0
+        if steps.get(note) != tenth:
+            steps[note] = tenth
+            log.info("%s: %d%%", note, 10 * tenth)
+
+    report = restore.restore(
+        settings,
+        modules,
+        args.restore,
+        prefix=args.backup_prefix or None,
+        failed_at=args.failed_at,
+        progress=progress,
+    )
+    if report:
+        sys.stdout.write(report.text() + "\n")
+    else:
+        log.info("This installation was restored before. Nothing is restored again.")
+        server.migrate(settings, modules)
+
+
+def _list_backups(settings: Settings, prefix: str | None) -> None:
+    """Say which backups can be restored."""
+    from .core.backup_place import Place
+
+    assert settings.server
+    with TemporaryDirectory() as folder:
+        place = Place(settings.server, Path(folder), prefix)
+        for head in place.heads():
+            key = "" if head.key_id in place.keys else f", needs the backup key {head.key_id}"
+            state = "complete" if head.is_complete else "NOT COMPLETE"
+            sys.stdout.write(
+                f"{head.id}  {head.snapshot_at:%Y-%m-%d %H:%M} UTC  {state}, {head.rows:,} rows, "
+                f"{head.files:,} files, {size_text(head.size)}, version {head.app_version}{key}\n"
+            )
+
+
+def _server(args: argparse.Namespace) -> int:
     """Run a team server, or prepare one."""
     try:
         settings = server_settings.read(os.environ)
         modules = enabled_modules(settings.enable_modules, settings.disable_modules)
-        if check:
+        if args.list_backups:
+            _list_backups(settings, args.backup_prefix or None)
+            return 0
+        if args.restore:
+            _restore(settings, args)
+            return 0
+        if args.start_work:
+            server.let_work(settings)
+            return 0
+        if args.check:
             found = server.check(settings)
             for finding in found:
                 answer = (
@@ -126,7 +182,7 @@ def _server(*, migrate: bool, check: bool) -> int:
                 )
                 sys.stdout.write(f"{finding.what}: {answer}\n")
             return 1 if any(finding.problem for finding in found) else 0
-        if migrate:
+        if args.migrate:
             server.migrate(settings, modules)
             return 0
         app = create_app(settings)
@@ -146,6 +202,13 @@ def _server(*, migrate: bool, check: bool) -> int:
     return 0
 
 
+def _moment(text: str) -> datetime:
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        raise argparse.ArgumentTypeError("add a time zone, such as Z for UTC")
+    return moment
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the engine and return its exit code."""
     parser = argparse.ArgumentParser(prog="nx-engine", description="The engine of Nx FineTuningApp")
@@ -155,6 +218,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--check", action="store_true", help="server: say what an installation lacks, then stop"
+    )
+    parser.add_argument(
+        "--restore",
+        metavar="BACKUP",
+        help="server: fill an empty installation from the backup with this ID, or from the `latest`, then stop",
+    )
+    parser.add_argument(
+        "--list-backups", action="store_true", help="server: list the backups, then stop"
+    )
+    parser.add_argument(
+        "--start-work",
+        action="store_true",
+        help="server: let a restored server run jobs, schedules and backups, because the old one is off",
+    )
+    parser.add_argument(
+        "--backup-prefix", help="with the two above: the folder where another installation has them"
+    )
+    parser.add_argument(
+        "--failed-at",
+        type=_moment,
+        metavar="TIME",
+        help="with --restore: when the old server stopped, such as 2026-12-25T10:00Z, to say how much is lost",
     )
     parser.add_argument("--data-dir", type=Path, help="where workspaces are kept")
     parser.add_argument(
@@ -175,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     if args.mode == "server":
-        return _server(migrate=args.migrate, check=args.check)
+        return _server(args)
     token, first_workspace, interrupted_jobs = _read_start()
     try:
         app = create_app(
