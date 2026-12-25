@@ -1,6 +1,6 @@
 # Accessibility report
 
-NFR-15 asks for [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA on every screen. **We do not claim that yet.** Nobody has used the app with a screen reader, and four findings are open. This page says what was tested, how, and what does not meet the standard. Owner: dev168 ([#58](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/58)).
+NFR-15 asks for [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA on every screen. **We do not claim that yet.** Nobody has used the app with a screen reader, and three findings are open. This page says what was tested, how, and what does not meet the standard. Owner: dev168 ([#58](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/58)).
 
 State of December 25, 2026. Everything here was tested on Linux in Chromium 159, with the screens as the desktop app has them. Not in the desktop window, and not on Windows or macOS.
 
@@ -9,17 +9,16 @@ State of December 25, 2026. Everything here was tested on Linux in Chromium 159,
 | Where | Criterion | What is wrong | Where it is tracked |
 | --- | --- | --- | --- |
 | Compute, "Methods and model sizes" | 2.5.3 Label in name (A) | The buttons show "Slowly" or "No", but have another name for a screen reader and for voice control | [#15](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/15), dev223 |
-| Sources, "Sync now" | 2.5.3 Label in name (A) | The name does not contain the visible words in one piece | [#8](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/8), dev170 |
-| Curation, categories and rules for personal data | 1.4.10 Reflow (AA) | At 320 pixels, or 400% zoom, the page has to be scrolled to the side | [#10](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/10), dev18 |
+| Curation, categories | 1.4.10 Reflow (AA) | At 320 pixels, or 400% zoom, the page has to be scrolled to the side | [#10](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/10), dev18 |
 | Keys of agents | 2.2.1 Timing adjustable (A), as [#58](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/58) reads it | Nobody is warned before a key ends | [#19](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/19), dev149 |
 
-The list `KNOWN` in [accessibility.browser.ts](../apps/desktop/e2e/accessibility.browser.ts) holds the first three. Every other finding fails the test.
+The list `KNOWN` in [accessibility.browser.ts](../apps/desktop/e2e/accessibility.browser.ts) holds the first two. Every other finding fails the test.
 
 ## What was not tested
 
 - **No screen reader.** The main path has to be done once with NVDA on Windows and once with VoiceOver on macOS. That needs a person at such a computer.
 - **No test by people with a disability.**
-- **Sign-in to a team server.** The desktop app cannot connect to one yet ([#44](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/44)). The warning before a session ends is ready (`EndsSoon` in `@nexgile/ui`), and is used nowhere yet.
+- **Signing in to a team server.** The program looked at the page with the list of servers. It did not open the dialogs for signing in.
 - **Windows high contrast mode.** Chromium's setting for it was tested on the shared components only, not on the screens.
 - **Screens that were only seen empty.** A run of a teacher, a search for good settings, a model in the catalogue, a live check with a result, a sample for personal data, a judge and its labels: the test workspace has none, so only their message "not found" was checked.
 - Exported files, such as reports and pictures of charts.
@@ -61,7 +60,7 @@ Found on this path and repaired: when a screen had loaded, or a button made room
 | A chart has a million points | A screen reader gets the headline, one stop for the drawing, and a table that holds only the visible rows | `packages/ui/tests/charts.spec.ts`, "one million points stay usable" |
 | Live values change every second | Nothing is read out. When a job stops, one sentence says so, with the reason | `app/frame.test.tsx`, "are read out when they end" |
 | A dialog opens | The focus goes into it, and back to the button afterwards | `packages/ui/tests/gallery.spec.ts` |
-| A session or a key ends | A warning comes in time, and is read out once | `packages/ui/src/components/ends-soon.test.tsx`. No screen uses it yet |
+| A session or a key ends | A warning comes in time, and is read out once | `packages/ui/src/components/ends-soon.test.tsx`. In use for the session on a team server (`features/desktop/servers/servers.test.tsx`) and for the keys of the local API. Keys of agents do not have it yet |
 
 ## Run it again
 
