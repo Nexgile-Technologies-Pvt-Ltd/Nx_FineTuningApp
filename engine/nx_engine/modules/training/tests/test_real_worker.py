@@ -22,7 +22,7 @@ import pytest
 
 from nx_engine.contracts.datasets import Message, NewRow, RowKind, RowOrigin, Split
 from nx_engine.contracts.training import RunFolder, file_digest
-from nx_engine.core import db
+from nx_engine.core import host
 from nx_engine.fakes.catalogue import make_model
 from nx_engine.fakes.compute import laptop
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID
@@ -113,7 +113,7 @@ def test_the_registry_gets_the_best_checkpoint_of_a_run_that_learns_by_heart(
 
     # `result_files` is what the registry makes a version from. The bytes are those of the
     # checkpoint of that step.
-    folder = RunFolder(db.current().path.parent / "runs" / run["id"])
+    folder = RunFolder(host.runs_dir() / run["id"])
     checkpoint = folder.checkpoints / "stage-0" / f"checkpoint-{record['best_step']}"
     best = file_digest(checkpoint / "adapter_model.safetensors")
     files = {file["name"]: file["digest"] for file in lab.get(f"/runs/{run['id']}/files")}
@@ -156,7 +156,7 @@ def test_three_tiny_models(
         assert record["environment"]["packages"]["trl"]
         assert record["gpu_hours"] == 0
         # What the screen gets is what the worker wrote.
-        written = RunFolder(db.current().path.parent / "runs" / run["id"]).events
+        written = RunFolder(host.runs_dir() / run["id"]).events
         shown = lab.get(f"/runs/{run['id']}/events")["events"]
         assert len(shown) == len(written.read_text(encoding="utf-8").splitlines())
 

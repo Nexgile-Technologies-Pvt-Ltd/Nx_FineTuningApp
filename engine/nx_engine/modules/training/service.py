@@ -67,7 +67,7 @@ from nx_engine.contracts.training import (
     read_checkpoint,
     read_record,
 )
-from nx_engine.core import artifacts, db, events, registry
+from nx_engine.core import artifacts, db, events, host, registry
 from nx_engine.core.errors import StorageError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
@@ -108,7 +108,7 @@ OPEN_LOGS = 8
 
 def create() -> Training:
     """Return the implementation of this module's contract. The registry calls this once."""
-    return TrainingService(folder=lambda: db.current().path.parent / "runs")
+    return TrainingService(folder=host.runs_dir)
 
 
 def start() -> None:

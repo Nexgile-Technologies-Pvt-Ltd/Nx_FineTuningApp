@@ -462,7 +462,7 @@ class Planner:
             if model.kind is not ModelKind.OPEN_WEIGHTS or model.use is not ModelUse.CHAT:
                 continue
             decision = self._catalogue.licence_check(
-                model.id, Purpose.BASE, project_id=project_id, line_id=line_id
+                model.id, Purpose.BASE, project_id=project_id, line_id=line_id, only_look=True
             )
             blocked = None if decision.allowed else decision.reason
             folder, missing = None, None
@@ -548,7 +548,11 @@ class Planner:
             name = model.name
             folder, download = self._files(model)
             decision = self._catalogue.licence_check(
-                model.id, Purpose.BASE, project_id=choices.project_id, line_id=choices.line_id
+                model.id,
+                Purpose.BASE,
+                project_id=choices.project_id,
+                line_id=choices.line_id,
+                only_look=True,
             )
             warnings += decision.warnings
             if not decision.allowed:

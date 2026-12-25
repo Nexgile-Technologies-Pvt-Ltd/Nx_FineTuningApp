@@ -7,7 +7,7 @@ the model learns to stop. The base model's own chat template lays out the conver
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -79,6 +79,7 @@ def clean_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
     out = []
     for message in messages:
         message = dict(message)
+        message.pop("learn", None)
         if message.get("content") is None:
             message["content"] = ""
         if message.get("tool_calls"):
@@ -147,11 +148,14 @@ class ChatEncoder:
         chat = clean_messages(messages)
         if not any(message["role"] == "assistant" for message in chat):
             raise CannotEncode("The conversation has no answer to learn from.")
+        # The model reads such an answer and does not learn from it.
+        context = {i for i, message in enumerate(messages) if message.get("learn") is False}
         text = self._text(chat, tools)
-        marked = self._encode_marked(chat, tools, text)
+        # The marks do not say which answer is which.
+        marked = None if context else self._encode_marked(chat, tools, text)
         if marked is not None:
             return marked
-        return self._encode_spans(text, self._answer_spans(chat, tools, text))
+        return self._encode_spans(text, self._answer_spans(chat, tools, text, context))
 
     def _encode_marked(
         self, chat: list[dict[str, Any]], tools: Any, text: str
@@ -179,14 +183,14 @@ class ChatEncoder:
         return list(self.tokenizer(text, add_special_tokens=False)["input_ids"])
 
     def _answer_spans(
-        self, chat: list[dict[str, Any]], tools: Any, text: str
+        self, chat: list[dict[str, Any]], tools: Any, text: str, context: Collection[int]
     ) -> list[tuple[int, int]]:
-        """Where each answer begins and ends in the text."""
+        """Where each answer begins and ends in the text, without those that are only context."""
         spans = []
         found_all = True
         last = max(i for i, message in enumerate(chat) if message["role"] == "assistant")
         for number, message in enumerate(chat):
-            if message["role"] != "assistant":
+            if message["role"] != "assistant" or number in context:
                 continue
             try:
                 before = self._text(chat[:number], tools, open_answer=True)

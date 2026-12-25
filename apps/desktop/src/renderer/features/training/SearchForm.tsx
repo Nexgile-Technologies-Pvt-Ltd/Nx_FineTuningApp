@@ -7,7 +7,7 @@ import {
   EmptyState,
   ErrorState,
   Form,
-  formatBytes,
+  formatMemory,
   formatDateTime,
   formatDuration,
   formatMoney,
@@ -377,7 +377,7 @@ function PlanOfSearch({ plan, outdated }: { plan: SearchPlan; outdated: boolean 
           {
             label: 'The largest trial',
             value: [
-              memory === null ? 'memory not known yet' : `${formatBytes(memory)} of memory`,
+              memory === null ? 'memory not known yet' : `${formatMemory(memory)} of memory`,
               timeRange(trial.low_seconds, trial.high_seconds),
               costRange(trial.cost_low_micros, trial.cost_high_micros, trial.currency),
             ]

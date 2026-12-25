@@ -4,7 +4,7 @@ import {
   CodeView,
   Dialog,
   Form,
-  formatBytes,
+  formatMemory,
   KeyValueList,
   Notice,
   plural,
@@ -227,8 +227,8 @@ function Candidate(props: {
               memory === null
                 ? 'not known yet'
                 : limit === null
-                  ? formatBytes(memory)
-                  : `${formatBytes(memory)} of ${formatBytes(limit)}`,
+                  ? formatMemory(memory)
+                  : `${formatMemory(memory)} of ${formatMemory(limit)}`,
           },
           {
             label: 'Time',
@@ -249,7 +249,7 @@ function Candidate(props: {
           <KeyValueList
             items={candidate.memory.map((part) => ({
               label: part.label,
-              value: `${formatBytes(big(part.bytes))}: ${part.formula}`,
+              value: `${formatMemory(big(part.bytes))}: ${part.formula}`,
             }))}
           />
         </details>

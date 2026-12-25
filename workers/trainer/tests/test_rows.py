@@ -15,6 +15,7 @@ from nx_engine.contracts.training import RowsFile, file_digest
 from nx_trainer.failures import WorkerFailure
 from nx_trainer.rows import (
     IGNORED,
+    CannotEncode,
     ChatEncoder,
     RowReport,
     encode_chat_rows,
@@ -29,6 +30,15 @@ def templates_of_trl() -> Path:
     trl = find_spec("trl")
     assert trl is not None and trl.origin is not None
     return Path(trl.origin).parent / "chat_templates"
+
+
+# The template of the small tokenizer, with marks around the answers.
+MARKED = (
+    "{% for message in messages %}{{ '<|im_start|>' + message['role'] + '\n' }}"
+    "{% if message['role'] == 'assistant' %}"
+    "{% generation %}{{ message['content'] + '<|im_end|>' }}{% endgeneration %}"
+    "{% else %}{{ message['content'] + '<|im_end|>' }}{% endif %}{{ '\n' }}{% endfor %}"
+)
 
 
 def counted(tokenizer: Any, labels: list[int]) -> list[str]:
@@ -64,6 +74,28 @@ def test_every_answer_of_a_conversation_counts(tokenizer: Any) -> None:
     ]
     _, labels = ChatEncoder(tokenizer).encode(messages, None)
     assert counted(tokenizer, labels) == ["First.<|im_end|>", "Second.<|im_end|>"]
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_an_answer_that_is_only_context_never_counts(tokenizer: Any, marked: bool) -> None:
+    """OpenAI's files say this with `"weight": 0`."""
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "One?"},
+        {"role": "assistant", "content": "First.", "learn": False},
+        {"role": "user", "content": "Two?"},
+        {"role": "assistant", "content": "Second."},
+    ]
+    template = MARKED if marked else None
+    ids, labels = ChatEncoder(tokenizer, template).encode(messages, None)
+    assert counted(tokenizer, labels) == ["Second.<|im_end|>"]
+    assert "First." in tokenizer.decode(ids), "it is still there to read"
+    messages[1].pop("learn")
+    same, both = ChatEncoder(tokenizer, template).encode(messages, None)
+    assert same == ids
+    assert counted(tokenizer, both) == ["First.<|im_end|>", "Second.<|im_end|>"]
+    only = [{**message, "learn": False} for message in messages]
+    with pytest.raises(CannotEncode):
+        ChatEncoder(tokenizer, template).encode(only, None)
 
 
 def test_an_answer_that_repeats_the_question_is_not_confused_with_it(tokenizer: Any) -> None:

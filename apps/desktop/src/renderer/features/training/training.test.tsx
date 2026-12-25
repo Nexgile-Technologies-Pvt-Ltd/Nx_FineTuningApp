@@ -332,7 +332,7 @@ it('shows the estimate first, and starts what was confirmed', async () => {
   const router = open(`/training/new?project=${PROJECT}&line=${LINE}`);
   fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
   const first = await screen.findByRole('region', { name: 'Sample Open Student 4B' });
-  expect(within(first).getByText('9 GB of 22 GB')).toBeTruthy();
+  expect(within(first).getByText('8.4 GB of 20.5 GB')).toBeTruthy();
   expect(within(first).getByText('30 min to 1 h (Sample data)')).toBeTruthy();
   expect(within(first).getByText('$1.00 to $2.00 (Sample data)')).toBeTruthy();
   expect(screen.getByText('1 h to 2 h')).toBeTruthy();
@@ -857,7 +857,7 @@ it('shows each candidate live, and the place in the queue of the ones that wait'
   const live = await screen.findByRole('region', { name: 'Sample Open Student 4B' });
   expect(within(live).getByText('0.75')).toBeTruthy();
   expect(within(live).getByText('Step 30 of 60')).toBeTruthy();
-  expect(within(live).getByText('88%, 18 GB')).toBeTruthy();
+  expect(within(live).getByText('88%, 16.8 GB')).toBeTruthy();
   expect(within(live).getByText('1 min 30 s')).toBeTruthy();
   const queued = screen.getByRole('region', { name: 'Sample Other Student 3B' });
   expect(within(queued).getByText('Waiting for the GPU, number 1 in the queue.')).toBeTruthy();
@@ -925,7 +925,7 @@ it('follows a run: the values are those of the events, and new ones are added', 
   await waitFor(() => expect(within(now).getByText('Step 2 of 4')).toBeTruthy());
   expect(within(now).getByText('1.1')).toBeTruthy();
   expect(within(now).getByText('Step 2, with a loss of 1.1')).toBeTruthy();
-  expect(within(now).getByText('88%, 18 GB')).toBeTruthy();
+  expect(within(now).getByText('88%, 16.8 GB')).toBeTruthy();
   expect(within(now).getByText('3 of 110')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Pause run' })).toBeTruthy();
 

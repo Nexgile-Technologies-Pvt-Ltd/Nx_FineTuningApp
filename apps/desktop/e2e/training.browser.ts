@@ -86,11 +86,11 @@ test('three candidates: plan, one confirmation, live values and the comparison',
   await page.getByLabel('Name', { exact: true }).fill('Sample launch');
   await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
   await expect(page.getByText(/3 candidates on .*, one after the other/)).toBeVisible();
-  await expect(page.getByText('9 GB of 22 GB').first()).toBeVisible();
+  await expect(page.getByText('8.4 GB of 20.5 GB').first()).toBeVisible();
   await page.getByRole('button', { name: 'Start 3 runs' }).press('Enter');
 
   // Live, one after the other.
-  await expect(page.getByRole('heading', { name: 'Sample launch' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sample launch', exact: true })).toBeVisible();
   await expect(page.getByText(/number 1 in the queue/)).toBeVisible();
   await page.getByRole('link', { name: 'Open Sample Tiny Student' }).press('Enter');
   await expect(page.getByRole('heading', { name: /Sample launch: Sample Tiny/ })).toBeVisible();

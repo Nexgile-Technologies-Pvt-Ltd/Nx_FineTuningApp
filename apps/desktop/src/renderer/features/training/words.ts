@@ -1,6 +1,7 @@
 /** The words for the states, phases and events of a run. */
 import {
   formatBytes,
+  formatMemory,
   formatDuration,
   formatMoney,
   formatNumber,
@@ -57,7 +58,7 @@ export function sentence(event: Event): string {
     case 'validation':
       return `Checked at step ${formatNumber(event.step)}: loss ${loss(event.loss)}${event.best ? ', the lowest so far' : ''}.`;
     case 'memory':
-      return `${formatBytes(event.total_bytes)} of memory in use at step ${formatNumber(event.step)}.`;
+      return `${formatMemory(event.total_bytes)} of memory in use at step ${formatNumber(event.step)}.`;
     case 'checkpoint':
       return `Checkpoint of step ${formatNumber(event.step)} saved ${WHY_SAVED[event.reason]}.`;
     case 'warning':
@@ -87,7 +88,9 @@ export function gpuUse(gpus: StepEvent['gpus']): string {
       const use =
         gpu.use_percent == null ? 'use not available' : `${formatNumber(gpu.use_percent)}%`;
       const memory =
-        gpu.memory_used_bytes == null ? 'memory not available' : formatBytes(gpu.memory_used_bytes);
+        gpu.memory_used_bytes == null
+          ? 'memory not available'
+          : formatMemory(gpu.memory_used_bytes);
       return gpus.length > 1 ? `GPU ${gpu.index + 1}: ${use}, ${memory}` : `${use}, ${memory}`;
     })
     .join('. ');

@@ -51,6 +51,8 @@ def message_json(message: Message) -> dict[str, Any]:
         ]
     if message.tool_call_id is not None:
         out["tool_call_id"] = message.tool_call_id
+    if message.role == "assistant" and not message.learn:
+        out["learn"] = False
     return out
 
 

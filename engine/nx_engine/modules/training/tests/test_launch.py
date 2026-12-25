@@ -15,7 +15,7 @@ from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.projects import LineAction, Stage, StageState
 from nx_engine.contracts.security import AuditFilter
 from nx_engine.contracts.training import EventReader, RunFolder, load_run_file
-from nx_engine.core import artifacts, db, registry
+from nx_engine.core import artifacts, host, registry
 from nx_engine.core.disks import DiskFullError
 from nx_engine.fakes.catalogue import (
     LOCKED_TEACHER_ID,
@@ -80,7 +80,7 @@ def test_the_events_are_those_of_the_file(lab: Lab, choices: Make) -> None:
         seen += part["events"]
         if part["state"] == "succeeded" and not part["events"]:
             break
-    folder = RunFolder(db.current().path.parent / "runs" / run["id"])
+    folder = RunFolder(host.runs_dir() / run["id"])
     written = [
         event.model_dump(mode="json", by_alias=True) for event in EventReader(folder.events).read()
     ]
@@ -339,7 +339,7 @@ def test_a_run_started_again_from_its_file_has_the_same_settings(lab: Lab, choic
     assert same == {"repeats_run_id": first["id"], "known": True, "differences": []}
 
     # Another version of a package: it is listed.
-    record = db.current().path.parent / "runs" / second["id"] / "record.json"
+    record = host.runs_dir() / second["id"] / "record.json"
     record.write_text(record.read_text().replace('"sample-package": "0"', '"sample-package": "1"'))
     changed = lab.get(f"/runs/{second['id']}/differences")["differences"]
     assert changed == [{"name": "package sample-package", "then": "0", "now": "1"}]

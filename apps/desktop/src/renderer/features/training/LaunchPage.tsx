@@ -29,6 +29,7 @@ import {
   type Run,
   useRefresh,
 } from './data';
+import { LaunchCharts } from './LaunchCharts';
 import { ModelDownload } from './ModelDownload';
 import './training.css';
 import { gpuUse, PHASE } from './words';
@@ -101,6 +102,7 @@ function Details({ launch }: { launch: LaunchDetail }) {
         </ul>
       )}
       {open.length === 0 && <Comparison candidates={candidates} />}
+      <LaunchCharts runs={launch.runs} />
       {launch.left_out.length > 0 && <LeftOut items={launch.left_out} />}
     </div>
   );

@@ -6,6 +6,7 @@ import {
   type Column,
   DataTable,
   EmptyState,
+  formatMemory,
   formatBytes,
   formatDateTime,
   formatDuration,
@@ -20,12 +21,10 @@ import {
   Tabs,
   useRequest,
 } from '@nexgile/ui';
-import { Chart } from '@nexgile/ui/charts';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
-import { lossChart, marginChart, type StageOfRun } from './charts';
 import {
   type Difference,
   ENDED,
@@ -41,6 +40,7 @@ import {
 } from './data';
 import { ModelDownload } from './ModelDownload';
 import { RunActions } from './RunActions';
+import { RunCharts } from './RunCharts';
 import './training.css';
 import { fieldName, gpuUse, METHOD, PHASE, sentence, settingValue } from './words';
 
@@ -137,9 +137,7 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         </Notice>
       )}
       <Now run={run} live={live} stages={stages} />
-      {stages.map((values) => (
-        <StageCharts key={values.stage} run={run} values={values} of={stages.length} />
-      ))}
+      <RunCharts run={run} events={live.events} stages={stages} />
       <Tabs<TabId>
         label="Parts of this run"
         active={tab}
@@ -244,8 +242,8 @@ function Now(props: { run: Run; live: LiveEvents; stages: readonly StageValues[]
             label: 'Memory at the highest point',
             value: memory
               ? memory.limit_bytes == null
-                ? formatBytes(memory.total_bytes)
-                : `${formatBytes(memory.total_bytes)} of ${formatBytes(memory.limit_bytes)}`
+                ? formatMemory(memory.total_bytes)
+                : `${formatMemory(memory.total_bytes)} of ${formatMemory(memory.limit_bytes)}`
               : 'no data',
           },
           { label: 'Tokens per second', value: formatNumber(step?.tokens_per_second) },
@@ -272,27 +270,6 @@ function Now(props: { run: Run; live: LiveEvents; stages: readonly StageValues[]
         ]}
       />
     </Card>
-  );
-}
-
-function StageCharts(props: { run: Run; values: StageValues; of: number }) {
-  const { run, values } = props;
-  const data: StageOfRun = {
-    run,
-    datasetVersion: run.dataset_names[values.stage] ?? 'not known',
-    values,
-  };
-  if (values.steps.length === 0) return null;
-  const preference = values.steps.some((step) => step.margin != null);
-  return (
-    <section
-      className="nx-stack"
-      aria-label={props.of > 1 ? `Charts of part ${values.stage + 1}` : 'Charts'}
-    >
-      {props.of > 1 && <h2>Part {values.stage + 1}</h2>}
-      <Chart chart={lossChart} data={data} />
-      {preference && <Chart chart={marginChart} data={data} />}
-    </section>
   );
 }
 
