@@ -50,7 +50,9 @@ def test_the_screen_and_a_program_get_the_same_run_file(lab: Lab) -> None:
             }
         ],
     }
-    screen, program = (lab.post("/plan", body)["candidates"] for body in (from_screen, from_program))
+    screen, program = (
+        lab.post("/plan", body)["candidates"] for body in (from_screen, from_program)
+    )
     assert [c["run_file"] for c in screen] == [c["run_file"] for c in program]
     assert [c["digest"] for c in screen] == [c["digest"] for c in program]
     compare(RUN_FILE, screen[0]["run_file"])
