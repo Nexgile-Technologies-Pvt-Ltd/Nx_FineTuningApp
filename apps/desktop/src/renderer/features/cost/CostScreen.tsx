@@ -1,14 +1,15 @@
-/** Costs: added up, one by one, and the budgets. */
+/** Costs: added up, one by one, the budgets, what the tuned models saved, and the files for finance. */
 import { Button, PageHeader, SelectField, Tabs, TextField, Toolbar } from '@nexgile/ui';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Budgets } from './Budgets';
 import { Entries } from './Entries';
 import { Months } from './months/Months';
+import { Savings } from './savings/Savings';
 import { Totals } from './Totals';
 import { ACTIVITIES, type Activity, PERIODS, type Period, periodRange } from './text';
 
-const VIEWS = ['totals', 'entries', 'budgets', 'months'] as const;
+const VIEWS = ['totals', 'entries', 'budgets', 'savings', 'months'] as const;
 type View = (typeof VIEWS)[number];
 
 /** One row of the totals that the user opened. */
@@ -40,7 +41,8 @@ export function CostScreen() {
   return (
     <div className="nx-stack">
       <PageHeader title="Costs">
-        What training, making examples, evaluation and answering requests cost, and for whom.
+        What training, making examples, evaluation and answering requests cost, for whom, and what
+        it saved.
       </PageHeader>
       <Tabs<View>
         label="Views"
@@ -50,10 +52,12 @@ export function CostScreen() {
           { id: 'totals', label: 'Totals' },
           { id: 'entries', label: 'Single costs' },
           { id: 'budgets', label: 'Budgets' },
+          { id: 'savings', label: 'Net savings' },
           { id: 'months', label: 'For finance' },
         ]}
       >
         {view === 'budgets' && <Budgets />}
+        {view === 'savings' && <Savings />}
         {view === 'months' && <Months />}
         {(view === 'totals' || view === 'entries') && (
           <div className="nx-stack">

@@ -6,24 +6,21 @@ import {
   Card,
   ConfirmDialog,
   EmptyState,
-  ErrorState,
   formatDateTime,
   KeyValueList,
   Load,
   Notice,
   PageHeader,
   plural,
-  type Problem,
   StatusLabel,
   Tabs,
-  toProblem,
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
 import type { ScreenProps } from '../../../app/feature';
-import { saveFile } from '../../../app/save-file';
+import { SaveButton } from '../SaveButton';
 import { inAll } from '../text';
 import { Charges } from './Charges';
 import { LateCosts } from './LateCosts';
@@ -189,32 +186,6 @@ function counted(lines: number, retrains: number, experiments: number): string {
   ].filter(Boolean);
   const all = [plural(lines, 'model line', 'model lines'), ...extra].join(' and ');
   return `${all} ${lines === 1 && extra.length === 0 ? 'counts' : 'count'} towards the price of the app.`;
-}
-
-function SaveButton(props: { name: string; load: () => Promise<unknown>; children: string }) {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<Problem | null>(null);
-  const save = async () => {
-    setBusy(true);
-    setProblem(null);
-    try {
-      const file = new Blob([String(await props.load())], { type: 'text/csv' });
-      const saved = await saveFile(props.name, file);
-      announce(saved ? `Saved ${props.name}.` : 'Nothing was saved.');
-    } catch (error) {
-      setProblem(toProblem(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <>
-      <Button icon="download" busy={busy} onClick={() => void save()}>
-        {props.children}
-      </Button>
-      {problem && <ErrorState problem={problem} compact />}
-    </>
-  );
 }
 
 /** The file and the ledger, added up one apart from the other, with all digits. */
