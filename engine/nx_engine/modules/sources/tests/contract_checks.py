@@ -163,6 +163,22 @@ def check_a_dropped_original_is_gone(sources: Sources) -> None:
     assert sources.get_text(copy.document_id).text, "the copy is another document"
 
 
+def check_a_document_goes_back_to_the_queue(sources: Sources) -> None:
+    doc = next(iter_documents(sources))
+    for reason in ("Page 1 says 350 euros. Made up.", "It waits already."):
+        sources.send_to_review(doc.id, reason)
+        after = sources.get_document(doc.id)
+        assert after.state is DocumentState.NEEDS_REVIEW
+        assert "Page 1 says 350 euros. Made up." in (after.state_reason or "")
+    with pytest.raises(TextNotAvailableError):
+        sources.get_text(doc.id)
+    deleted = sources.list_documents(DocumentFilter(states=(DocumentState.DELETED,))).items[0]
+    with pytest.raises(TextNotAvailableError):
+        sources.send_to_review(deleted.id, "Too late.")
+    with pytest.raises(DocumentNotFoundError):
+        sources.send_to_review("01900000-0000-7000-8000-ffffffffffff", "Who?")
+
+
 def check_unknown_ids(sources: Sources) -> None:
     doc = sources.list_documents().items[0]
     with pytest.raises(DocumentNotFoundError) as caught:
@@ -228,6 +244,7 @@ CONTRACT_CHECKS = [
     check_not_ready_is_refused,
     check_deleted_version_stays_readable,
     check_a_dropped_original_is_gone,
+    check_a_document_goes_back_to_the_queue,
     check_unknown_ids,
     check_same_content_in_two_places,
     check_filters,

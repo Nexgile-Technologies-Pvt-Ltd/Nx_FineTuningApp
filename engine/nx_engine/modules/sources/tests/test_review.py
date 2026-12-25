@@ -179,6 +179,43 @@ def test_accept(desk: Desk) -> None:
         desk.review.accept(document.id, desk.text_id("low"))
 
 
+def test_a_text_in_use_goes_back_to_the_queue(desk: Desk) -> None:
+    desk.sync(good="confidence 0.9\nIt costs 350 euros.")
+    document = desk.document("good")
+    desk.service.send_to_review(document.id, "The  scan says 250.")
+    after = desk.document("good")
+    assert after.state is DocumentState.NEEDS_REVIEW
+    assert after.state_reason == "Sent back by a person: The scan says 250."
+    assert [(it.code, it.can_accept) for it in desk.review.queue(PROJECT).groups] == [
+        ("sent_back", True)
+    ]
+    assert desk.world.events.kinds()[-1] == "excluded"
+    [(action, details)] = desk.log()
+    assert (action, details["reason"]) == ("sent_back", "The scan says 250.")
+
+    count = len(desk.world.events.kinds())
+    desk.service.send_to_review(document.id, "Again.")
+    desk.review.set_limit(PROJECT, 0.1)
+    desk.sync()
+    assert desk.document("good").state_reason == after.state_reason, "only a person ends it"
+    assert len(desk.world.events.kinds()) == count
+
+    desk.review.exclude(document.id, "Not now.")
+    desk.review.include(document.id)
+    assert desk.document("good").state_reason == after.state_reason
+
+    desk.correct("good", "It costs 250 euros.")
+    after = desk.document("good")
+    assert (after.state, after.version) == (DocumentState.READY, 2)
+    assert desk.world.events.kinds()[-1] == "text_corrected"
+    desk.service.send_to_review(document.id, "Look again.")
+    desk.review.accept(document.id, desk.text_id("good"))
+    after = desk.document("good")
+    assert (after.state, after.version) == (DocumentState.READY, 2)
+    with pytest.raises(ReasonError):
+        desk.service.send_to_review(document.id, " ")
+
+
 def test_correct_keeps_the_old_and_the_new_text(desk: Desk) -> None:
     desk.sync(low="confidence 0.4\nThe clalm is due.\nSecond line.")
     document = desk.document("low")

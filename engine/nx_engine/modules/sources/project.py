@@ -13,6 +13,8 @@ from nx_engine.contracts.projects import (
     LostItem,
     RowScope,
     RowStep,
+    Stage,
+    StageStatus,
 )
 from nx_engine.contracts.security import THE_APP
 from nx_engine.modules.sources.connections import Connections
@@ -21,17 +23,35 @@ from nx_engine.modules.sources.losses import STEP, lost_files, read_step
 from nx_engine.modules.sources.models import DocumentRow, SourceRow, VersionRow
 from nx_engine.modules.sources.ports import Ports
 from nx_engine.modules.sources.previews import Previews
+from nx_engine.modules.sources.stage import connect_status
 
 
 class SourcesOfAProject:
-    """The ``ProjectParticipant`` and ``StepParticipant`` of this module."""
+    """The ``LineParticipant``, ``ProjectParticipant`` and ``StepParticipant`` of this module.
+
+    Sources belong to the project, so there is nothing to stop or to delete for one line.
+    """
 
     module = "sources"
+    stages: Sequence[Stage] = ()
+    """``Stage.CONNECT`` as soon as a test of `projects` allows it, see docs/decisions/E08.4.md."""
 
     def __init__(self, ports: Ports, previews: Previews, connections: Connections) -> None:
         self._ports = ports
         self._previews = previews
         self._connections = connections
+
+    def stage_status(self, line_id: str, stage: Stage) -> StageStatus:
+        return connect_status(self._ports, self._ports.projects().get_line(line_id).project_id)
+
+    def blockers(self, line_id: str, action: LineAction) -> Sequence[LineBlocker]:
+        return []
+
+    def holdings(self, line_id: str) -> Sequence[LineHolding]:
+        return []
+
+    def delete_line(self, line_id: str) -> None:
+        """Nothing here belongs to one line."""
 
     def project_blockers(self, project_id: str, action: LineAction) -> Sequence[LineBlocker]:
         """An archived project keeps what it has, but nothing may still come in."""

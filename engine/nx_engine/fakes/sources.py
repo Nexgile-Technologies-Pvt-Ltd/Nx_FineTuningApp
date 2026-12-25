@@ -194,6 +194,19 @@ class FakeSources:
             for document_id in document_ids
         }
 
+    def send_to_review(self, document_id: str, reason: str) -> None:
+        document, _, _ = self._entry(document_id, None)
+        if document.state is DocumentState.NEEDS_REVIEW:
+            return
+        if document.state is not DocumentState.READY:
+            raise TextNotAvailableError(
+                f"{document.name} has no text that is in use.",
+                document.state_next_step or "Choose another document.",
+                document.state,
+            )
+        why = f"Sent back by a person: {reason}"
+        self.set_state(document_id, DocumentState.NEEDS_REVIEW, why)
+
     def drop_original(self, document_id: str, *, reason: str) -> None:
         self._entry(document_id, None)
         self._versions[document_id] = [

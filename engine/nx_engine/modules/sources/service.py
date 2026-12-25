@@ -307,6 +307,9 @@ class SourcesService:
     def get_access(self, document_ids: Collection[str]) -> Mapping[str, DocumentAccess]:
         return self.sharing.access(document_ids)
 
+    def send_to_review(self, document_id: str, reason: str, *, actor: Actor | None = None) -> None:
+        self.review.send_back(document_id, reason, actor=actor)
+
     def drop_original(self, document_id: str, *, reason: str, actor: Actor | None = None) -> None:
         now = self._ports.now()
         with self._ports.session() as session:

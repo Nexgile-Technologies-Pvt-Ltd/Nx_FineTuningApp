@@ -18,6 +18,8 @@ BY_PERSON = "by_person"
 LOW_CONFIDENCE = "low_confidence"
 NO_CONFIDENCE = "no_confidence"
 CORRECTIONS = "corrections_to_check"
+SENT_BACK = "sent_back"
+"""A person found a mistake in a text that was in use."""
 HELD_BACK = "held_back"
 
 type Doubt = Mapping[str, Any]
@@ -31,6 +33,12 @@ def confidence_limit(session: Session, project_id: str) -> float:
 
 def doubt_about(version: VersionRow, limit: float) -> Doubt | None:
     """Why a person has to look at a text that was read without a problem."""
+    if version.doubt is not None:
+        return {
+            "code": SENT_BACK,
+            "message": f"Sent back by a person: {version.doubt}",
+            "next_step": "Compare the text with the page, then accept or correct it.",
+        }
     if version.checked_at is not None:
         return None
     if version.corrections_from is not None:

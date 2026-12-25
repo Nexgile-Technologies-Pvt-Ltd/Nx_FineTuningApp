@@ -27,6 +27,7 @@ from nx_engine.contracts.sources import (
     DocumentNotFoundError,
     DocumentState,
     SourcesError,
+    TextNotAvailableError,
 )
 from nx_engine.modules.sources.corrections import (
     Change,
@@ -63,6 +64,7 @@ from nx_engine.modules.sources.states import (
     CORRECTIONS,
     LOW_CONFIDENCE,
     NO_CONFIDENCE,
+    SENT_BACK,
     confidence_limit,
     doubt_about,
     settle,
@@ -75,7 +77,7 @@ MAX_REASON = 300
 _AT_ONCE = 200
 _HAVE_CONTENT = (DocumentState.READY, DocumentState.NEEDS_REVIEW)
 """Decisions that are saved in one step, so that nobody waits long for the database."""
-_HAVE_TEXT = frozenset({LOW_CONFIDENCE, NO_CONFIDENCE, CORRECTIONS})
+_HAVE_TEXT = frozenset({LOW_CONFIDENCE, NO_CONFIDENCE, CORRECTIONS, SENT_BACK})
 """Only these can be accepted as they are. The others have no text that could be right."""
 _ITS_VERSION = and_(
     VersionRow.document_id == DocumentRow.id, VersionRow.version == DocumentRow.version
@@ -88,6 +90,7 @@ class DecisionKind(StrEnum):
     READ_AGAIN = READ_AGAIN
     EXCLUDE = "exclude"
     INCLUDE = "include"
+    SEND_BACK = "send_back"
 
 
 class DecisionError(SourcesError):
@@ -358,13 +361,37 @@ class Review:
                 version.page_count, version.confidence = row.page_count, row.confidence
             keep_text(self._ports, version, digest)
             version.checked_at = now
-            version.corrections_from = None
+            version.corrections_from = version.doubt = None
             row.corrected = True
             settle(row, version, None, now)
             decision.new_version = version.version
             decision.old_text_digest, decision.new_text_digest = text_id, digest
             self._save(session, row, decision, actor)
             change = _change(row, kind, now, previous)
+        self._announce([change])
+
+    def send_back(self, document_id: str, reason: str, *, actor: Actor | None = None) -> None:
+        """Somebody saw a mistake in a text that is in use. It waits until a person checked it."""
+        words = clean_reason(reason)
+        now = self._ports.now()
+        with self._ports.session() as session:
+            row = _get(session, document_id)
+            if row.state == DocumentState.NEEDS_REVIEW:
+                return
+            version = session.get(VersionRow, (row.id, row.version))
+            problem = _why_not(DecisionKind.SEND_BACK, row, version)
+            if version is None or problem is not None:
+                raise TextNotAvailableError(
+                    f"{row.name} has no text that is in use.",
+                    problem.next_step if problem else "Sync its source.",
+                    DocumentState(row.state),
+                )
+            decision = self._decision(row, DecisionKind.SEND_BACK, actor, now)
+            decision.reason = version.doubt = words
+            decision.old_text_digest = decision.new_text_digest = version.text_digest
+            settle(row, version, doubt_about(version, 0), now)
+            self._save(session, row, decision, actor)
+            change = _change(row, ChangeKind.EXCLUDED, now)
         self._announce([change])
 
     def read_again(self, document_id: str, how: HowToRead, *, actor: Actor | None = None) -> str:
@@ -542,7 +569,7 @@ class Review:
         decision = self._decision(row, DecisionKind.ACCEPT, actor, now)
         decision.old_text_digest = decision.new_text_digest = version.text_digest
         version.checked_at = now
-        version.corrections_from = None
+        version.corrections_from = version.doubt = None
         settle(row, version, None, now)
         self._save(session, row, decision, actor, together)
         return _change(row, ChangeKind.INCLUDED, now)
@@ -651,6 +678,7 @@ _ACTIONS = {
     DecisionKind.READ_AGAIN: "sources.document_read_again",
     DecisionKind.EXCLUDE: "sources.document_excluded",
     DecisionKind.INCLUDE: "sources.document_included",
+    DecisionKind.SEND_BACK: "sources.document_sent_back",
 }
 
 
@@ -720,6 +748,8 @@ def _why_not(
         return DecisionError(
             f"{row.name} has no text.", "Read it again with other settings, or leave it out."
         )
+    if kind is DecisionKind.SEND_BACK and state == DocumentState.NEEDS_REVIEW:
+        return DecisionError(f"{row.name} waits for a person already.", "Nothing to do.")
     if kind is DecisionKind.ACCEPT and row.state_code not in _HAVE_TEXT:
         if state == DocumentState.READY:
             return DecisionError(f"{row.name} is ready already.", "Nothing to do.")
@@ -751,7 +781,7 @@ def clean_reason(reason: str) -> str:
     if not clean or len(clean) > MAX_REASON:
         raise ReasonError(
             f"A reason needs 1 to {MAX_REASON} characters.",
-            "Write in a few words why the document is left out. Others see it later.",
+            "Write the reason in a few words. Others see it later.",
         )
     return clean
 
@@ -775,6 +805,7 @@ WORDS = {
     LOW_CONFIDENCE: "Read with low confidence",
     NO_CONFIDENCE: "Read without a confidence value",
     CORRECTIONS: "Changed after a correction",
+    SENT_BACK: "Sent back by a person",
     NO_TEXT: "No text found",
     NO_PARSER: "The document reader is not installed",
     ProblemCode.TOO_SLOW: "Took too long to read",

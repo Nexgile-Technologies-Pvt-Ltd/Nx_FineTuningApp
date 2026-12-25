@@ -153,6 +153,8 @@ class VersionRow(Base):
     """An earlier version whose corrections nobody has compared with this text yet."""
     checked_at: Mapped[datetime | None]
     """When a person accepted or corrected this text. No limit can take it out again."""
+    doubt: Mapped[str | None]
+    """Why a person sent this text back to be checked, until somebody accepts or corrects it."""
     ready_at: Mapped[datetime | None]
 
 

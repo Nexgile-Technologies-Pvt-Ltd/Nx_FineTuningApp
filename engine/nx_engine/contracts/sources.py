@@ -533,6 +533,20 @@ class Sources(Protocol):
         """
         ...
 
+    def send_to_review(self, document_id: str, reason: str) -> None:
+        """Put a document back into the queue of documents that a person has to check (SRC-9).
+
+        ``reason`` is one sentence of the user, such as “Page 4 says 350 euros, and the scan says
+        250.” It has at most 300 characters, and the queue shows it. The document is not in use
+        until a person has accepted or corrected its text, so ``ChangeKind.EXCLUDED`` is
+        published now, and later ``INCLUDED`` or ``TEXT_CORRECTED``. Nothing happens when the
+        document waits there already.
+
+        Raises ``DocumentNotFoundError``, or ``TextNotAvailableError`` when the document has no
+        text that is in use.
+        """
+        ...
+
     def drop_original(self, document_id: str, *, reason: str) -> None:
         """Delete the file, the text and the page pictures of every version, for good.
 
