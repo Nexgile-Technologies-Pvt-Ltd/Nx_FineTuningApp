@@ -116,3 +116,26 @@ class SessionRow(Base):
     opened_at: Mapped[datetime]
     closed_at: Mapped[datetime | None]
     """Empty after a crash."""
+
+
+class TokenCountRow(Base):
+    """How long the rows of a dataset version are for one base model. No text is kept."""
+
+    __tablename__ = "projects_token_counts"
+    __table_args__ = (sa.UniqueConstraint("version_id", "model_id"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    version_id: Mapped[str]
+    model_id: Mapped[str]
+    version_digest: Mapped[str | None]
+    """Empty for a draft."""
+    tokenizer_digest: Mapped[str]
+    rows_total: Mapped[int]
+    step: Mapped[int]
+    """1 when every row was counted, 10 for each tenth row."""
+    is_exact: Mapped[bool]
+    refused: Mapped[Any] = mapped_column(sa.JSON)
+    """The rows that the chat template does not accept, by reason."""
+    lengths: Mapped[bytes]
+    """See `lengths.Lengths`."""
+    counted_at: Mapped[datetime]

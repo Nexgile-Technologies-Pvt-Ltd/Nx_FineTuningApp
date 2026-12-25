@@ -41,7 +41,12 @@ from nx_engine.core import db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 
-from . import names, pipeline, run_log
+from . import (
+    lengths,  # noqa: F401 - a job finds its handler through this file
+    names,
+    pipeline,
+    run_log,
+)
 from .models import LineRow, LogRow, ProjectRow, RunRow
 
 log = logging.getLogger(__name__)
