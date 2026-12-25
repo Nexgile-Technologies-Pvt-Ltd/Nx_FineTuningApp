@@ -112,18 +112,21 @@ it('needs an administrator for a DEB or RPM', () => {
 
 it.each([
   ['win32', 'C:\\Nx\\app.exe', 'Nx-1.1.0-win-x64.exe'],
+  ['win32', 'C:\\Program Files\\Nx\\app.exe', 'Nx-1.1.0-win-x64-all-users.exe'],
   ['darwin', '/Applications/Nx.app/Contents/MacOS/Nx', 'Nx-1.1.0-mac-arm64.zip'],
 ] as const)('takes its own installer on %s', (platform, program, wanted) => {
   const installation = findInstallation({
     platform,
-    env: {},
+    env: { ProgramFiles: 'C:\\Program Files' },
     program,
     args: [],
     releaseLock: () => {},
   });
   const names = [
+    'Nx-1.1.0-win-x64-all-users.exe',
     'Nx-1.1.0-win-x64.exe',
     'Nx-1.1.0-mac-arm64.dmg',
+    'Nx-1.1.0-mac-arm64.pkg',
     'Nx-1.1.0-mac-arm64.zip',
     'Nx-1.1.0-linux-x86_64.AppImage',
     'Nx-1.1.0-linux-amd64.deb',

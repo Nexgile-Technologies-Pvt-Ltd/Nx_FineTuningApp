@@ -3,14 +3,23 @@
 
 !include "LogicLib.nsh"
 
+; There are two installers: one for the user who starts it, and one for all users of the computer,
+; which management tools use (INSTALL_MODE_PER_ALL_USERS). See `organisation/README.md`.
+;
 ; Exit codes for a silent install (`/S`):
-;   0    done
-;   5    the app is open and could not be closed (ERROR_ACCESS_DENIED)
-;   112  not enough space on the disk (ERROR_DISK_FULL)
+;   0     done
+;   2     the version that was there could not be removed
+;   5     the app is open and could not be closed (ERROR_ACCESS_DENIED)
+;   112   not enough space on the disk (ERROR_DISK_FULL)
+;   1618  for all users only: somebody uses the app, so nothing was changed (ERROR_INSTALL_ALREADY_RUNNING).
+;         Intune and Configuration Manager know this code and try again later.
 
 ; The disk needs room for the package, for the unpacked files, and for the installed files.
 ; In MB, because a big disk has more KB than a number holds here.
 !macro customInit
+  !ifdef INSTALL_MODE_PER_ALL_USERS
+    !insertmacro nxRemove
+  !endif
   !ifdef APP_64_UNPACKED_SIZE
     IntOp $R2 ${APP_64_UNPACKED_SIZE} / 1024
     IntOp $R2 $R2 * 5
@@ -41,10 +50,58 @@
   ${endif}
 !macroend
 
+; `--remove` takes the app away and waits for the end. The uninstaller cannot do that: Windows lets no
+; program delete itself, so it goes on in a copy, and a management tool looks too early.
+!macro nxRemove
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "--remove" $R1
+  ${ifNot} ${Errors}
+    !insertmacro nxCloseApp
+    Push "SHELL_CONTEXT"
+    Call uninstallOldVersion
+    SetErrorLevel $R0
+    Quit
+  ${endif}
+!macroend
+
+; Somebody else may use the app, behind a locked screen or in another session, and nobody is there to
+; answer. So a silent installer changes nothing, unless `--close-app` says that the app has to end now.
+!macro nxCloseForAll
+  ${GetParameters} $R2
+  ClearErrors
+  ${GetOptions} $R2 "--close-app" $R1
+  ${if} ${Errors}
+    SetErrorLevel 1618
+    Quit
+  ${endif}
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"'
+  Pop $R1
+  StrCpy $R1 0
+  ${do}
+    !insertmacro nxIsRunning $R0
+    ${if} $R0 == 0
+      ${break}
+    ${endif}
+    ${if} $R1 >= 10
+      SetErrorLevel 5
+      Quit
+    ${endif}
+    Sleep 1000
+    IntOp $R1 $R1 + 1
+  ${loop}
+!macroend
+
 ; Asks before it closes a running app, then lets the app stop by itself, so that the engine
 ; finishes its writes. Only an app that hangs is stopped by force.
-!macro customCheckAppRunning
+!macro nxCloseApp
   !insertmacro nxIsRunning $R0
+  !ifdef INSTALL_MODE_PER_ALL_USERS
+    ${if} $R0 == 1
+    ${andIf} ${Silent}
+      !insertmacro nxCloseForAll
+    ${endif}
+  !endif
   ${if} $R0 == 1
     ${ifNot} ${isUpdated}
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK +3
@@ -78,8 +135,21 @@
       Quit
     ${loop}
   ${endif}
+!macroend
+
+!macro customCheckAppRunning
+  !insertmacro nxCloseApp
   !ifndef BUILD_UNINSTALLER
-    !insertmacro nxPrepareForPowerCut
+    ; For all users, the management tool starts the installer again. A copy that waits in a folder where
+    ; users can write would give them the rights of the system.
+    !ifndef INSTALL_MODE_PER_ALL_USERS
+      !insertmacro nxPrepareForPowerCut
+    !endif
+    ; An install that was cut off has no uninstaller, so nothing took away its files. Two versions
+    ; of the engine must never mix. Only this folder, because `/D=` can name any place of the user.
+    ${ifNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+      RMDir /r "$INSTDIR\resources\engine"
+    ${endif}
   !endif
 !macroend
 
@@ -101,15 +171,12 @@
   WriteRegStr HKCU "${NX_RUN_ONCE}" "!${APP_PACKAGE_NAME}" '"${NX_KEPT}\$EXEFILE" /S --updated'
   ; Windows writes its registry to the disk when it has time. This has to be there now.
   System::Call 'advapi32::RegFlushKey(p 0x80000001)'
-  ; An install that was cut off has no uninstaller, so nothing took away its files. Two versions
-  ; of the engine must never mix. Only this folder, because `/D=` can name any place of the user.
-  ${ifNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
-    RMDir /r "$INSTDIR\resources\engine"
-  ${endif}
 !macroend
 
 !macro customInstall
-  DeleteRegValue HKCU "${NX_RUN_ONCE}" "!${APP_PACKAGE_NAME}"
+  !ifndef INSTALL_MODE_PER_ALL_USERS
+    DeleteRegValue HKCU "${NX_RUN_ONCE}" "!${APP_PACKAGE_NAME}"
+  !endif
 !macroend
 
 ; Runs only when the user removes the app, and not during an update.
@@ -119,7 +186,11 @@
     ClearErrors
     ${GetOptions} $R0 "/S" $R1
     ${if} ${Errors}
-      MessageBox MB_OK|MB_ICONINFORMATION "${PRODUCT_NAME} is removed now. Your workspaces stay on this computer, in:$\r$\n$\r$\n$LOCALAPPDATA\${PRODUCT_NAME}$\r$\n$\r$\nDelete this folder yourself when you no longer need them."
+      !ifdef INSTALL_MODE_PER_ALL_USERS
+        MessageBox MB_OK|MB_ICONINFORMATION "${PRODUCT_NAME} is removed now for all users. The workspaces of each user stay on this computer, in:$\r$\n$\r$\n%LOCALAPPDATA%\${PRODUCT_NAME}"
+      !else
+        MessageBox MB_OK|MB_ICONINFORMATION "${PRODUCT_NAME} is removed now. Your workspaces stay on this computer, in:$\r$\n$\r$\n$LOCALAPPDATA\${PRODUCT_NAME}$\r$\n$\r$\nDelete this folder yourself when you no longer need them."
+      !endif
     ${endif}
   ${endif}
 !macroend

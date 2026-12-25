@@ -81,7 +81,7 @@ beforeEach(() => {
   const onState = () => () => {};
   window.nx = {
     organisation: {
-      state: async () => ({ settings, isChanged: false }),
+      state: async () => ({ settings, isChanged: false, isReplaced: false }),
       onState: (listener: typeof tell) => {
         tell = listener;
         return () => {};
@@ -145,11 +145,13 @@ it('a change while the app is open is told above every screen', async () => {
   const { container } = render(<OrganisationNews />);
   await act(async () => {});
   expect(container.textContent).toBe('');
-  act(() => tell({ settings, isChanged: true }));
+  act(() => tell({ settings, isChanged: true, isReplaced: false }));
   screen.getByText('Your organisation has changed settings of this app');
   screen.getByText(/They count from the next start/);
-  act(() => tell({ settings, isChanged: false }));
+  act(() => tell({ settings, isChanged: false, isReplaced: false }));
   expect(container.textContent).toBe('');
+  act(() => tell({ settings, isChanged: true, isReplaced: true }));
+  screen.getByText('A new version of this app was installed');
 });
 
 describe('a locked setting on its own screen', () => {

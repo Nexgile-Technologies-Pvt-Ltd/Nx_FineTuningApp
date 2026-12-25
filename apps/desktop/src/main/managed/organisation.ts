@@ -14,6 +14,8 @@ import { checkPolicy, type Policy, type PolicyValues } from './policy';
 import type { PolicyText } from './reader';
 
 const LOOK_EVERY = 10 * 60 * 1000;
+/** Linux lets an administrator replace an app that runs, and reading a file there costs nothing. */
+const LOOK_EVERY_ON_LINUX = 60 * 1000;
 
 export interface OrganisationParts {
   platform: NodeJS.Platform;
@@ -21,6 +23,8 @@ export interface OrganisationParts {
   /** Whether there was a policy at the last start. It counts when nobody can tell now. */
   wasSet: { get(): boolean; set(value: boolean): void };
   changed(state: OrganisationState): void;
+  /** Whether the files of the app are those of another version now. */
+  isReplaced(): boolean;
   /** Milliseconds between two looks, for a test. */
   every?: number | undefined;
   note(text: string): void;
@@ -28,6 +32,7 @@ export interface OrganisationParts {
 
 export class Organisation {
   private isChanged = false;
+  private isReplaced = false;
   private timer: NodeJS.Timeout | undefined;
 
   private constructor(
@@ -61,11 +66,13 @@ export class Organisation {
   }
 
   state(): OrganisationState {
-    return { settings: this.policy.settings, isChanged: this.isChanged };
+    const { isChanged, isReplaced } = this;
+    return { settings: this.policy.settings, isChanged, isReplaced };
   }
 
   start(): void {
-    this.timer = setInterval(() => void this.look(), this.parts.every ?? LOOK_EVERY);
+    const every = this.parts.platform === 'linux' ? LOOK_EVERY_ON_LINUX : LOOK_EVERY;
+    this.timer = setInterval(() => void this.look(), this.parts.every ?? every);
     this.timer.unref();
   }
 
@@ -75,6 +82,11 @@ export class Organisation {
 
   /** Whether the next start brings something else. */
   async look(): Promise<void> {
+    if (!this.isReplaced && this.parts.isReplaced()) {
+      this.isReplaced = true;
+      this.parts.note('Another version was installed over this one while it runs.');
+      this.parts.changed(this.state());
+    }
     const said = await this.parts.read();
     if (said.kind === 'failed') return;
     const next = checkPolicy(said, this.parts.platform);

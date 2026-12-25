@@ -451,6 +451,8 @@ export interface OrganisationState {
   settings: readonly ManagedSetting[];
   /** The organisation has changed something since the app started. It counts from the next start. */
   isChanged: boolean;
+  /** Another version was installed over this one while it runs, so parts of it may be gone. */
+  isReplaced: boolean;
 }
 
 /** One file inside the diagnostics file. */

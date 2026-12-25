@@ -9,7 +9,13 @@ import { managedUpdates } from './updates';
 const values = (said: Record<string, unknown>): PolicyText => ({ kind: 'values', values: said });
 
 async function begin(first: PolicyText, before = false) {
-  const computer = { said: first, wasSet: before, notes: [] as string[], states: [] as unknown[] };
+  const computer = {
+    said: first,
+    wasSet: before,
+    isReplaced: false,
+    notes: [] as string[],
+    states: [] as unknown[],
+  };
   const organisation = await Organisation.begin({
     platform: 'linux',
     read: async () => computer.said,
@@ -19,6 +25,7 @@ async function begin(first: PolicyText, before = false) {
         computer.wasSet = value;
       },
     },
+    isReplaced: () => computer.isReplaced,
     changed: (state: OrganisationState) => computer.states.push(state),
     note: (text) => computer.notes.push(text),
   });
@@ -28,7 +35,7 @@ async function begin(first: PolicyText, before = false) {
 describe('What the organisation has set', () => {
   it('is nothing on most computers', async () => {
     const { computer, organisation } = await begin(values({}));
-    expect(organisation.state()).toEqual({ settings: [], isChanged: false });
+    expect(organisation.state()).toEqual({ settings: [], isChanged: false, isReplaced: false });
     expect(organisation.engineVariables()).toEqual({});
     expect(computer.notes).toEqual([]);
   });
@@ -39,7 +46,11 @@ describe('What the organisation has set', () => {
     await organisation.look();
     expect(organisation.values).toEqual({ UpdateMode: 'off' });
     expect(computer.states).toEqual([
-      { settings: [{ name: 'UpdateMode', value: 'off', isValid: true }], isChanged: true },
+      {
+        settings: [{ name: 'UpdateMode', value: 'off', isValid: true }],
+        isChanged: true,
+        isReplaced: false,
+      },
     ]);
     await organisation.look();
     expect(computer.states).toHaveLength(1);
@@ -63,6 +74,16 @@ describe('What the organisation has set', () => {
     managed.computer.said = values({});
     await managed.organisation.look();
     expect(managed.organisation.state().isChanged).toBe(true);
+  });
+
+  it('tells once that another version was installed while the app runs', async () => {
+    const { computer, organisation } = await begin(values({}));
+    await organisation.look();
+    expect(computer.states).toEqual([]);
+    computer.isReplaced = true;
+    await organisation.look();
+    await organisation.look();
+    expect(computer.states).toEqual([{ settings: [], isChanged: false, isReplaced: true }]);
   });
 
   it('goes to the engine, and names what is not set', async () => {

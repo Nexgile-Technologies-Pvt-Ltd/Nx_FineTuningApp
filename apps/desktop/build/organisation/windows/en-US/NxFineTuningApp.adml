@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Nx FineTuningApp</displayName>
+  <description>Settings of Nx FineTuningApp that the organisation sets for its computers</description>
+  <resources>
+    <stringTable>
+      <string id="NxFineTuningApp">Nx FineTuningApp</string>
+      <string id="Windows11">Windows 11, 64-bit</string>
+      <string id="UpdateMode">New versions of the app</string>
+      <string id="UpdateMode_Help">What the app does when there is a new version.
+
+Choose "Never look" when your management tool installs new versions. The app then never contacts the update address, and nobody can update it from a file.
+
+Not configured: each user decides. The app asks before it installs anything.</string>
+      <string id="UpdateMode_automatic">Install it when the app is closed</string>
+      <string id="UpdateMode_ask">Tell the user, and wait</string>
+      <string id="UpdateMode_off">Never look</string>
+      <string id="UpdateAddress">Address for new versions</string>
+      <string id="UpdateAddress_Help">The HTTPS address of the folder that holds "release.json" and the installers, for example https://it.example.com/nx. The app installs only what our signature confirms.
+
+Not configured: each user decides.</string>
+      <string id="UpdateDelayDays">Days before a new version is installed</string>
+      <string id="UpdateDelayDays_Help">The app leaves a new version alone until it is this many days old, from 0 to 365.
+
+Not configured: each user decides. Without a choice it is 0.</string>
+      <string id="AllowedHosts">Hosts that the app may connect to</string>
+      <string id="AllowedHosts_Help">One host in each line: nx.example.com, nx.example.com:8443 or *.example.com. The app connects to no other computer, also when a user has allowed one. The update address, the model store and the team server of this policy need no line of their own. To allow nothing else, enter the word none.
+
+Not configured: the app asks the user before each new host.</string>
+      <string id="ModelStore">Address of the model store</string>
+      <string id="ModelStore_Help">The HTTPS address of the only server from which the app loads base models, for example https://models.example.com.
+
+Not configured: each user decides.</string>
+      <string id="TeamServer">Address of the team server</string>
+      <string id="TeamServer_Help">The HTTPS address of the only team server that the app works with, for example https://nx.example.com. It is in the list of the user from the start. Each user still signs in.
+
+Not configured: each user adds the team servers they want.</string>
+      <string id="BackupFolder">Folder for backups</string>
+      <string id="BackupFolder_Help">Where every backup goes, for example \\files\backups\{user}. {user} is the name of the user and {computer} the name of the computer. The folders up to the first of these have to exist. Variables such as %USERNAME% do not work.
+
+Not configured: each user decides.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="UpdateMode">
+        <dropdownList refId="UpdateMode_Value" noSort="true" defaultItem="2">When there is a new version:</dropdownList>
+      </presentation>
+      <presentation id="UpdateAddress">
+        <textBox refId="UpdateAddress_Value">
+          <label>Address:</label>
+        </textBox>
+      </presentation>
+      <presentation id="UpdateDelayDays">
+        <decimalTextBox refId="UpdateDelayDays_Value" defaultValue="0">Days:</decimalTextBox>
+      </presentation>
+      <presentation id="AllowedHosts">
+        <listBox refId="AllowedHosts_Value">Hosts:</listBox>
+      </presentation>
+      <presentation id="ModelStore">
+        <textBox refId="ModelStore_Value">
+          <label>Address:</label>
+        </textBox>
+      </presentation>
+      <presentation id="TeamServer">
+        <textBox refId="TeamServer_Value">
+          <label>Address:</label>
+        </textBox>
+      </presentation>
+      <presentation id="BackupFolder">
+        <textBox refId="BackupFolder_Value">
+          <label>Folder:</label>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

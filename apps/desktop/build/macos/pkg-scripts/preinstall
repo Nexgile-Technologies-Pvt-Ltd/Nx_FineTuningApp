@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs as root before the package for all users changes anything. Parts of two versions must never run
+# together, so nothing is installed while somebody uses the app. The management tool tries again later.
+app='/Applications/Nx FineTuningApp.app'
+if /usr/bin/pgrep -f "^$app/Contents/MacOS/" >/dev/null; then
+  echo 'Nx FineTuningApp is open, so nothing was changed. Quit it, then install this package again.' >&2
+  exit 1
+fi
+exit 0

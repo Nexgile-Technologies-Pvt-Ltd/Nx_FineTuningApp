@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An example with every setting. Take out what your users should decide, and replace both PayloadUUID values
+     with your own from `uuidgen`. ../README.md explains each setting. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadContent</key>
+			<dict>
+				<key>com.nexgile.nxfinetuning</key>
+				<dict>
+					<key>Forced</key>
+					<array>
+						<dict>
+							<key>mcx_preference_settings</key>
+							<dict>
+								<key>UpdateMode</key>
+								<string>off</string>
+								<key>UpdateAddress</key>
+								<string>https://it.example.com/nx</string>
+								<key>UpdateDelayDays</key>
+								<integer>14</integer>
+								<key>AllowedHosts</key>
+								<array>
+									<string>api.example.com:8443</string>
+									<string>*.nx.example.com</string>
+								</array>
+								<key>ModelStore</key>
+								<string>https://models.example.com</string>
+								<key>TeamServer</key>
+								<string>https://nx.example.com</string>
+								<key>BackupFolder</key>
+								<string>/Volumes/Backups/{user}</string>
+							</dict>
+						</dict>
+					</array>
+				</dict>
+			</dict>
+			<key>PayloadIdentifier</key>
+			<string>com.example.nx-finetuningapp.settings</string>
+			<key>PayloadType</key>
+			<string>com.apple.ManagedClient.preferences</string>
+			<key>PayloadUUID</key>
+			<string>6B0F3A52-6E0C-4C53-8F2A-0D5B8C1E7A01</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDisplayName</key>
+	<string>Nx FineTuningApp</string>
+	<key>PayloadIdentifier</key>
+	<string>com.example.nx-finetuningapp</string>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>6B0F3A52-6E0C-4C53-8F2A-0D5B8C1E7A02</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

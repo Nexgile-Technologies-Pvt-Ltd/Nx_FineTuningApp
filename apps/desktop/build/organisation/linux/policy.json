@@ -1,0 +1,9 @@
+{
+  "UpdateMode": "off",
+  "UpdateAddress": "https://it.example.com/nx",
+  "UpdateDelayDays": 14,
+  "AllowedHosts": ["api.example.com:8443", "*.nx.example.com"],
+  "ModelStore": "https://models.example.com",
+  "TeamServer": "https://nx.example.com",
+  "BackupFolder": "/mnt/backups/{user}"
+}

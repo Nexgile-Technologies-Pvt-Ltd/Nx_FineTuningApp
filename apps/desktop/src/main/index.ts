@@ -41,7 +41,7 @@ import { EngineSupervisor, StartFailure } from './engine/supervisor';
 import { FileHandles } from './file-handles';
 import { Background } from './jobs/background';
 import { readBattery } from './jobs/battery';
-import { setStartAtLogin, startedAtLogin } from './jobs/login';
+import { BACKGROUND, setStartAtLogin, startedAtLogin } from './jobs/login';
 import { PowerGuard } from './jobs/power';
 import { SmallWindow } from './jobs/small-window';
 import { AppTray } from './jobs/tray';
@@ -54,6 +54,7 @@ import { Bridge } from './ipc';
 import { backupPlace, Organisation } from './managed/organisation';
 import { type PolicyText, readPolicy } from './managed/reader';
 import { managedUpdates } from './managed/updates';
+import { copyInstead, replaceOwnCopy, startInstead } from './managed/whole-computer';
 import { ScreenRequests } from './servers/screens';
 import { TeamServers } from './servers/servers';
 import { computerFacts } from './diagnostics/computer';
@@ -108,8 +109,19 @@ protocol.registerSchemesAsPrivileged([
 // A second start only brings the first window to the front. With `--quit`, which the
 // installer uses, it asks the first one to stop.
 const onlyQuit = process.argv.includes(QUIT);
-if (app.requestSingleInstanceLock() && !onlyQuit) void main();
+const thisCopy = { platform: process.platform, env: process.env, program: process.execPath };
+const instead = app.isPackaged && !onlyQuit ? copyInstead(thisCopy, app.getVersion()) : null;
+if (instead) {
+  // The organisation has installed the app for all users, so that copy is the one that counts.
+  startInstead(instead, process.argv.slice(1).filter(isForTheNextStart), thisCopy);
+  app.quit();
+} else if (app.requestSingleInstanceLock() && !onlyQuit) void main();
 else app.quit();
+
+/** Our own switches, and none that is only for the browser inside. */
+function isForTheNextStart(argument: string): boolean {
+  return argument.startsWith('--data-dir=') || argument === BACKGROUND;
+}
 
 async function main(): Promise<void> {
   const log = new LogFile(path.join(dataFolder, 'logs', 'desktop.log'));
@@ -128,7 +140,10 @@ async function main(): Promise<void> {
   const settings = new SettingsFile(path.join(app.getPath('userData'), 'settings.json'));
   nativeTheme.themeSource = settings.get('theme');
   let capabilities: Capabilities = { notifications: false, tray: false };
+  if (app.isPackaged) void takeOver(settings, note);
   const { testBuild, updateKeys, updateAddress } = readBuild();
+  const resources = resourcesFolder();
+  const build = readEngineBuild(resources);
   const organisation = await Organisation.begin(
     {
       platform: process.platform,
@@ -139,6 +154,10 @@ async function main(): Promise<void> {
       },
       changed: (state) => {
         mainWindow.current?.webContents.send(CHANNELS.organisationStateChanged, state);
+      },
+      isReplaced: () => {
+        const now = readEngineBuild(resources);
+        return build !== null && now !== null && now.app_version !== build.app_version;
       },
       every: app.isPackaged ? undefined : Number(process.env['NX_POLICY_EVERY']) || undefined,
       note,
@@ -181,9 +200,7 @@ async function main(): Promise<void> {
     lockContents(contents, { openLink: (address) => void openLink(address) });
   });
 
-  const resources = resourcesFolder();
   const engineFolder = path.join(resources, 'engine');
-  const build = readEngineBuild(resources);
   const cleanEngineLine = engineLineCleaner();
   const supervisor = new EngineSupervisor({
     // After an install or an update, so that old and new files never run together.
@@ -719,6 +736,21 @@ async function main(): Promise<void> {
   if (mainWindow.current || leaving) return;
   if (jobs.active().some(isWorking)) background.startBehind();
   else app.quit();
+}
+
+/** This copy may be the one for all users, and the user had one before. */
+async function takeOver(settings: SettingsFile, note: (text: string) => void): Promise<void> {
+  const here = { ...thisCopy, home: app.getPath('home'), version: app.getVersion() };
+  const done = await replaceOwnCopy(here, (folder) => shell.trashItem(folder));
+  if (done === null) return;
+  const said = {
+    removed: 'This copy is for all users, so the one that this user had installed is removed.',
+    newer: 'This user has a newer version of the app, which stays until this one is as new.',
+    failed: 'The copy that this user had installed could not be removed.',
+  };
+  note(said[done]);
+  // It named the program that is gone now.
+  if (done === 'removed' && settings.get('startAtLogin')) setStartAtLogin(true);
 }
 
 function whyNoUpdate(

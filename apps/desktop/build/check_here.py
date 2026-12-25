@@ -2,9 +2,11 @@
 
     uv run python apps/desktop/build/check_here.py                    # a test build
     uv run python apps/desktop/build/check_here.py --signed           # and check the signature
+    uv run python apps/desktop/build/check_here.py --all-users        # as an administrator or root
 
-Use a test computer, because it installs and removes the real app. It needs no administrator
-rights. For Linux there is `check_linux.py`, which uses a clean container.
+Use a test computer, because it installs and removes the real app. Only `--all-users`, which tries
+the installer for management tools, needs administrator rights. For Linux there is
+`check_linux.py`, which uses a clean container.
 """
 
 from __future__ import annotations
@@ -22,11 +24,12 @@ BUILD = Path(__file__).resolve().parent
 INSTALLERS = BUILD.parent / "dist" / "installers"
 PORT = "9222"
 NAME = "Nx FineTuningApp"
+IN_USE = 1618  # Only the installer of Windows says why: ERROR_INSTALL_ALREADY_RUNNING.
 ENCRYPTION = "from nx_engine.modules.security.encryption import database; database.check_library()"
 
 
 class Windows:
-    installer = next((INSTALLERS / "win-x64").glob("*.exe"), None)
+    installer = next((INSTALLERS / "win-x64").glob("*-win-x64.exe"), None)
     data = Path(os.environ.get("LOCALAPPDATA", "")) / NAME
     folder = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nx-finetuningapp"
     program = folder / f"{NAME}.exe"
@@ -45,7 +48,7 @@ class Windows:
         shutil.rmtree(self.folder)
 
     def processes(self) -> str:
-        find = "Get-CimInstance Win32_Process | Where-Object { $_.Path -like '*nx-finetuningapp*' }"
+        find = f"Get-CimInstance Win32_Process | Where-Object {{ $_.Path -like '{self.folder}*' }}"
         return run("powershell", "-NoProfile", "-Command", f"{find} | ForEach-Object Path")
 
     def check_signature(self) -> None:
@@ -56,6 +59,24 @@ class Windows:
             )
             state = run("powershell", "-NoProfile", "-Command", command).strip()
             expect(state == "Valid True", f"{file} has no valid signature with a time: {state}")
+
+
+class WindowsForAll(Windows):
+    installer = next((INSTALLERS / "win-x64").glob("*-all-users.exe"), None)
+    folder = Path(os.environ.get("PROGRAMFILES", "")) / NAME
+    program = folder / f"{NAME}.exe"
+    python = folder / "resources" / "engine" / "python" / "python.exe"
+
+    def remove(self) -> None:
+        run(str(self.installer), "/S", "--remove")
+        expect(not self.folder.exists(), f"The folder is left: {self.folder}")
+        # A management tool asks for the state that it wants, so a second time is no mistake.
+        run(str(self.installer), "/S", "--remove")
+
+    def check_refusal(self) -> None:
+        for more in ((), ("--remove",)):
+            done = subprocess.run([str(self.installer), "/S", *more], check=False)
+            expect(done.returncode == IN_USE, f"It ended with {done.returncode}, not {IN_USE}.")
 
 
 class Mac:
@@ -97,12 +118,36 @@ class Mac:
         run("xcrun", "stapler", "validate", str(self.folder))
 
 
+class MacForAll(Mac):
+    installer = next((INSTALLERS / "mac-arm64").glob("*.pkg"), None)
+    folder = Path("/Applications") / f"{NAME}.app"
+    program = folder / "Contents" / "MacOS" / NAME
+    python = folder / "Contents" / "Resources" / "engine" / "python" / "bin" / "python3.12"
+
+    def install(self) -> None:
+        run("installer", "-pkg", str(self.installer), "-target", "/")
+        run("codesign", "--verify", "--deep", "--strict", str(self.folder))
+
+    def remove(self) -> None:
+        shutil.rmtree(self.folder)
+        run("pkgutil", "--forget", "com.nexgile.nxfinetuning")
+
+    def check_refusal(self) -> None:
+        command = ["installer", "-pkg", str(self.installer), "-target", "/"]
+        expect(subprocess.run(command, check=False).returncode != 0, "It replaced an open app.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--signed", action="store_true", help="The build has to carry a signature")
     parser.add_argument("--picture", type=Path, help="Save what the window shows")
+    parser.add_argument("--all-users", action="store_true", help="The one for management tools")
     options = parser.parse_args()
-    computer: Windows | Mac = Mac() if sys.platform == "darwin" else Windows()
+    computer: Windows | Mac
+    if options.all_users:
+        computer = MacForAll() if sys.platform == "darwin" else WindowsForAll()
+    else:
+        computer = Mac() if sys.platform == "darwin" else Windows()
     if computer.installer is None:
         raise SystemExit("There is no installer yet. Run package.py first.")
 
@@ -112,6 +157,10 @@ def main() -> None:
     run(str(computer.python), "-I", "-c", ENCRYPTION)
     use(computer, options.picture)
     say("Installing it again while it runs ...")
+    if isinstance(computer, WindowsForAll | MacForAll):
+        computer.check_refusal()
+        stop(computer.program)
+        wait_for_the_end(computer)
     computer.install()
     wait_for_the_end(computer)
     use(computer, None)

@@ -54,7 +54,16 @@ export function OrganisationCard() {
 
 /** Above every screen, until the app starts again. */
 export function OrganisationNews() {
-  if (!useOrganisation()?.isChanged) return null;
+  const state = useOrganisation();
+  if (state?.isReplaced) {
+    return (
+      <Notice tone="warn" title="A new version of this app was installed">
+        You still use the old one, and parts of it are gone. Finish what you are doing, then quit
+        the app and start it again.
+      </Notice>
+    );
+  }
+  if (!state?.isChanged) return null;
   return (
     <Notice tone="info" title="Your organisation has changed settings of this app">
       They count from the next start. Quit the app and start it again when it suits you. Until then
