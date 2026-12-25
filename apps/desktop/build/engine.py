@@ -26,8 +26,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 DESKTOP = ROOT / "apps" / "desktop"
-PYTHON = "3.12.13"
+PYTHON = "3.12.16"
 """The exact version, so that the same commit always gives the same folder."""
+
+PYTHONS = Path(__file__).with_name("pythons.json")
+"""Where it comes from, with digests. uv knows new versions of Python only after an update of its own.
+The form is that of uv's `download-metadata.json`. The digests are in `SHA256SUMS` of the release:
+https://github.com/astral-sh/python-build-standalone/releases/tag/20261215"""
 
 PACKAGES = ("nx-engine", "nx-gateway")
 """Our own packages. PyTorch and the rest of a training environment come with a pack (DSK-6)."""
@@ -161,8 +166,13 @@ def copy_python(target: Target, work: Path, to: Path) -> None:
     say(f"Getting Python {PYTHON} for {target.python} ...")
     folder = work / "pythons"
     wanted = f"cpython-{PYTHON}-{target.python}"
-    uv("python", "install", "--quiet", "--no-bin", "--install-dir", str(folder), wanted)
+    install_python(folder, wanted)
     shutil.move(folder / wanted, to)
+
+
+def install_python(folder: Path, version: str) -> None:
+    into = ("--no-bin", "--install-dir", str(folder), "--python-downloads-json-url", str(PYTHONS))
+    uv("python", "install", "--quiet", *into, version)
 
 
 def keep_only_python(programs: Path) -> None:
@@ -220,7 +230,7 @@ def compile_all(work: Path, library: Path) -> None:
     say("Compiling ...")
     for cache in list(library.rglob("__pycache__")):
         shutil.rmtree(cache)
-    uv("python", "install", "--quiet", "--no-bin", "--install-dir", str(work / "own"), PYTHON)
+    install_python(work / "own", PYTHON)
     found = sorted((work / "own").glob(f"cpython-{PYTHON}-*/bin/python3.12"))
     found += sorted((work / "own").glob(f"cpython-{PYTHON}-*/python.exe"))
     run(

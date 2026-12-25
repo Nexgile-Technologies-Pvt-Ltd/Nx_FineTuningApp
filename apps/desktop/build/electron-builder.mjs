@@ -112,7 +112,11 @@ export default {
   rpm: {
     appArmorProfile: 'build/linux/apparmor-profile.tpl',
     afterRemove: 'build/linux/after-remove.tpl',
-    // Without the links to build IDs, which clash with other apps made with Electron.
-    fpm: ['--rpm-rpmbuild-define=_build_id_links none'],
+    fpm: [
+      // Without the links to build IDs, which clash with other apps made with Electron.
+      '--rpm-rpmbuild-define=_build_id_links none',
+      // Otherwise the empty folders stay behind when the package is removed.
+      '--directories=/opt/Nx FineTuningApp',
+    ],
   },
 };
