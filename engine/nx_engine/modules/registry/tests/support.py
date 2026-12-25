@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from io import BytesIO
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import BinaryIO, cast
 
-from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.registry import NewVersion, Registry, Version
+from nx_engine.core.db import Database
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
@@ -23,23 +22,6 @@ from nx_engine.modules.registry.service import RegistryService
 from .contract_suite import Harness
 
 NOT_RELEASED = "This version has not passed the promotion gate."
-
-
-def sqlite_engine(path: Path) -> Engine:
-    """Opens SQLite as docs/architecture.md says: WAL, and one writer at a time."""
-    engine = create_engine(f"sqlite:///{path}", connect_args={"timeout": 30})
-
-    @event.listens_for(engine, "connect")
-    def connect(connection: Any, _: Any) -> None:
-        connection.isolation_level = None
-        connection.execute("PRAGMA journal_mode = WAL")
-        connection.execute("PRAGMA foreign_keys = ON")
-
-    @event.listens_for(engine, "begin")
-    def begin(connection: Any) -> None:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
-
-    return engine
 
 
 class MemoryFiles:
@@ -72,15 +54,19 @@ class World:
     """Everything around the service, so that a test can look at it or break it."""
 
     def __init__(self, path: Path) -> None:
-        self.engine = sqlite_engine(path)
-        Base.metadata.create_all(self.engine)
+        self.database = Database(path)
+        self.engine = self.database.engine
+        with self.engine.connect().execution_options(nx_write=True) as connection:
+            Base.metadata.create_all(connection)
+            connection.commit()
         self.projects = FakeProjects()
         self.files = MemoryFiles()
         self.security = FakeSecurity()
         self.events: list[tuple[str, dict[str, object]]] = []
         self.released: set[str] = set()
         self.service = RegistryService(
-            session=self.session,
+            session=self.database.session,
+            read_session=self.database.read_session,
             projects=self.projects,
             files=self.files,
             audit=self.security.audit,
@@ -88,11 +74,6 @@ class World:
             release_check=self.release_check,
             secrets=self.security.secrets,
         )
-
-    @contextmanager
-    def session(self) -> Iterator[Session]:
-        with Session(self.engine, expire_on_commit=False) as session, session.begin():
-            yield session
 
     def publish(self, topic: str, data: Mapping[str, object]) -> None:
         self.events.append((topic, dict(data)))

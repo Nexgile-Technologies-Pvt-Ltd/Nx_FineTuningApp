@@ -25,7 +25,6 @@ from nx_engine.contracts.registry import (
 from nx_engine.contracts.security import AuditUnavailableError
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, SERVICE_LINE_ID
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
-from nx_engine.modules.registry.ports import new_id
 
 from .contract_suite import DANA, Harness, LoadSuite, VersionsSuite
 from .support import World
@@ -264,12 +263,3 @@ def test_two_lines_have_a_live_version_each(world: World) -> None:
         world.service.set_status(version.id, S.LIVE, reason="A reason.")
     assert world.service.live(SAMPLE_LINE_ID) == world.service.get(first.id)
     assert world.service.live(SERVICE_LINE_ID) == world.service.get(second.id)
-
-
-def test_ids_are_in_the_order_of_time() -> None:
-    from uuid import UUID
-
-    ids = [new_id() for _ in range(3)]
-    assert all(UUID(i).version == 7 and UUID(i).variant == "specified in RFC 4122" for i in ids)
-    assert [i[:13] for i in ids] == sorted(i[:13] for i in ids)
-    assert len(set(ids)) == 3

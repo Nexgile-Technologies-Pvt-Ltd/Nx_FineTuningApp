@@ -67,6 +67,8 @@ from nx_engine.contracts.security import (
     Secrets,
     SecurityError,
 )
+from nx_engine.core.ids import new_id
+from nx_engine.core.types import utc_now
 from nx_engine.modules.registry.models import (
     DatasetLinkRow,
     FileRow,
@@ -81,8 +83,6 @@ from nx_engine.modules.registry.ports import (
     FileStore,
     OpenSession,
     Publish,
-    new_id,
-    now,
 )
 from nx_engine.modules.registry.signing import Signer
 
@@ -103,15 +103,17 @@ class RegistryService:
         self,
         *,
         session: OpenSession,
+        read_session: OpenSession,
         projects: Projects,
         files: FileStore,
         audit: Audit,
         publish: Publish,
         release_check: ReleaseCheck,
         secrets: Secrets,
-        clock: Clock = now,
+        clock: Clock = utc_now,
     ) -> None:
         self._session = session
+        self._read = read_session
         self._projects = projects
         self._files = files
         self._audit = audit
@@ -120,6 +122,7 @@ class RegistryService:
         self._clock = clock
         self.signer = Signer(
             session=session,
+            read_session=read_session,
             secrets=secrets,
             audit=audit,
             load_version=lambda open_session, version_id: _version(_load(open_session, version_id)),
@@ -237,11 +240,11 @@ class RegistryService:
     # Read
 
     def get(self, version_id: str) -> Version:
-        with self._session() as session:
+        with self._read() as session:
             return _version(_load(session, version_id))
 
     def find_by_run(self, run_id: str) -> Version | None:
-        with self._session() as session:
+        with self._read() as session:
             row = session.scalar(select(VersionRow).where(VersionRow.run_id == run_id))
             return None if row is None else _version(row)
 
@@ -262,7 +265,7 @@ class RegistryService:
             if not (cursor.isascii() and cursor.isdigit() and len(cursor) <= 9):
                 raise InvalidCursorError("This place in the list is not valid.")
             query = query.where(VersionRow.number < int(cursor))
-        with self._session() as session:
+        with self._read() as session:
             rows = session.scalars(query.order_by(VersionRow.number.desc()).limit(limit + 1)).all()
             items = tuple(_version(row) for row in rows[:limit])
         return VersionPage(
@@ -270,12 +273,12 @@ class RegistryService:
         )
 
     def live(self, line_id: str) -> Version | None:
-        with self._session() as session:
+        with self._read() as session:
             row = _in_status(session, line_id, VersionStatus.LIVE)
             return None if row is None else _version(row)
 
     def rollback_target(self, line_id: str) -> Version | None:
-        with self._session() as session:
+        with self._read() as session:
             row = session.scalar(
                 select(VersionRow)
                 .where(
@@ -290,7 +293,7 @@ class RegistryService:
 
     def history(self, version_id: str) -> tuple[StatusChange, ...]:
         """Every change of state of one version, oldest first."""
-        with self._session() as session:
+        with self._read() as session:
             _load(session, version_id)
             rows = session.scalars(
                 select(StatusChangeRow)
@@ -483,7 +486,7 @@ class RegistryService:
     # Serve
 
     def can_serve(self, version_id: str) -> ServeCheck:
-        with self._session() as session:
+        with self._read() as session:
             row = _load(session, version_id)
             reasons = []
             next_step = None
@@ -540,7 +543,7 @@ class RegistryService:
             )
         signature = self.signer.check(version)
         if purpose is LoadPurpose.PRODUCTION:
-            with self._session() as session:
+            with self._read() as session:
                 self._require_servable(session, _load(session, version_id))
         # Last, because it reads every byte. Nothing is trusted because it was fine before.
         checked = self.check_files(version_id)

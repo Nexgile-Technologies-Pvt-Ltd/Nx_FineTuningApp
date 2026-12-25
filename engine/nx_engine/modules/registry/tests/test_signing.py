@@ -52,7 +52,7 @@ def load(world: World, version: Version, purpose: LoadPurpose = LoadPurpose.CHAT
 
 def change(world: World, statement: str, **values: object) -> None:
     """Somebody edits the database."""
-    with world.engine.begin() as connection:
+    with world.engine.connect().execution_options(nx_write=True) as connection, connection.begin():
         assert connection.execute(text(statement), values).rowcount == 1
 
 
@@ -60,7 +60,7 @@ def change(world: World, statement: str, **values: object) -> None:
 def other_world(tmp_path: Path) -> Iterator[World]:
     world = World(tmp_path / "other.db")
     yield world
-    world.engine.dispose()
+    world.database.close()
 
 
 # Changed files, bases and records
@@ -144,7 +144,7 @@ def test_a_foreign_key_put_into_the_records_is_found(world: World) -> None:
     old = world.service.signer.newest_signature(version.id)
     assert old is not None
     own = world.service.signer.list_keys()[0]
-    with world.engine.begin() as connection:
+    with world.engine.connect().execution_options(nx_write=True) as connection, connection.begin():
         connection.execute(
             text(
                 "INSERT INTO registry_keys (id, public_key, label, is_own, state, created_at) "

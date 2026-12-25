@@ -2,46 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
-    BigInteger,
     CheckConstraint,
-    DateTime,
     ForeignKey,
     Index,
     Integer,
-    String,
-    Text,
-    TypeDecorator,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-
-class UtcTime(TypeDecorator[datetime]):
-    """Keeps UTC. SQLite has no time zones, so a plain column would lose them."""
-
-    impl = DateTime
-    cache_ok = True
-
-    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            raise ValueError("a time needs a time zone")
-        return value.astimezone(UTC).replace(tzinfo=None)
-
-    def process_result_value(self, value: Any, dialect: Dialect) -> datetime | None:
-        return None if value is None else value.replace(tzinfo=UTC)
+from nx_engine.core import db
 
 
 class Base(DeclarativeBase):
-    pass
+    """The tables of this module. Every table name starts with ``registry_``."""
+
+    metadata = db.metadata_for("registry")
+    type_annotation_map = db.TYPES
 
 
 class LineRow(Base):
@@ -50,15 +32,15 @@ class LineRow(Base):
 
     __tablename__ = "registry_lines"
 
-    line_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    project_id: Mapped[str] = mapped_column(String(64), index=True)
-    last_number: Mapped[int] = mapped_column(Integer, default=0)
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    last_number: Mapped[int] = mapped_column(default=0)
 
 
 class VersionRow(Base):
     __tablename__ = "registry_versions"
     __table_args__ = (
-        UniqueConstraint("line_id", "number", name="uq_registry_versions_number"),
+        UniqueConstraint("line_id", "number"),
         # The database itself refuses a second live or canary version of a line.
         Index(
             "uq_registry_versions_live",
@@ -74,36 +56,36 @@ class VersionRow(Base):
             sqlite_where=text("status = 'canary'"),
             postgresql_where=text("status = 'canary'"),
         ),
-        CheckConstraint("traffic_percent BETWEEN 0 AND 100", name="ck_registry_versions_traffic"),
+        CheckConstraint("traffic_percent BETWEEN 0 AND 100", name="traffic_percent"),
     )
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id: Mapped[str] = mapped_column(primary_key=True)
     line_id: Mapped[str] = mapped_column(ForeignKey("registry_lines.line_id"), index=True)
-    project_id: Mapped[str] = mapped_column(String(64), index=True)
-    number: Mapped[int] = mapped_column(Integer)
-    run_id: Mapped[str] = mapped_column(String(64), unique=True)
-    content_digest: Mapped[str] = mapped_column(String(64))
-    origin: Mapped[str] = mapped_column(String(32))
-    base_model_id: Mapped[str] = mapped_column(Text, index=True)
-    base_name: Mapped[str] = mapped_column(Text)
-    base_revision: Mapped[str] = mapped_column(Text)
-    base_digest: Mapped[str] = mapped_column(String(64))
-    base_licence: Mapped[str] = mapped_column(Text)
-    method: Mapped[str] = mapped_column(String(32))
-    owner_name: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(32))
-    traffic_percent: Mapped[int] = mapped_column(Integer, default=0)
-    revision: Mapped[int] = mapped_column(Integer, default=1)
-    registered_at: Mapped[datetime] = mapped_column(UtcTime)
-    status_changed_at: Mapped[datetime] = mapped_column(UtcTime)
-    trained_at: Mapped[datetime | None] = mapped_column(UtcTime)
-    parent_version_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    number: Mapped[int]
+    run_id: Mapped[str] = mapped_column(unique=True)
+    content_digest: Mapped[str]
+    origin: Mapped[str]
+    base_model_id: Mapped[str] = mapped_column(index=True)
+    base_name: Mapped[str]
+    base_revision: Mapped[str]
+    base_digest: Mapped[str]
+    base_licence: Mapped[str]
+    method: Mapped[str]
+    owner_name: Mapped[str]
+    status: Mapped[str]
+    traffic_percent: Mapped[int] = mapped_column(default=0)
+    revision: Mapped[int] = mapped_column(default=1)
+    registered_at: Mapped[datetime]
+    status_changed_at: Mapped[datetime]
+    trained_at: Mapped[datetime | None]
+    parent_version_id: Mapped[str | None] = mapped_column(index=True)
     settings: Mapped[dict[str, Any]] = mapped_column(JSON)
     teachers: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
-    precision: Mapped[str | None] = mapped_column(Text)
-    note: Mapped[str | None] = mapped_column(Text)
-    health: Mapped[str] = mapped_column(String(16))
-    health_reason: Mapped[str | None] = mapped_column(Text)
+    precision: Mapped[str | None]
+    note: Mapped[str | None]
+    health: Mapped[str]
+    health_reason: Mapped[str | None]
 
     files: Mapped[list[FileRow]] = relationship(
         order_by="FileRow.position", cascade="all, delete-orphan", lazy="selectin"
@@ -120,21 +102,21 @@ class FileRow(Base):
     __tablename__ = "registry_files"
 
     version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), primary_key=True)
-    position: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(Text)
-    digest: Mapped[str] = mapped_column(String(64), index=True)
-    size_bytes: Mapped[int] = mapped_column(BigInteger)
-    role: Mapped[str] = mapped_column(String(32))
+    position: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    digest: Mapped[str] = mapped_column(index=True)
+    size_bytes: Mapped[int]
+    role: Mapped[str]
 
 
 class DatasetLinkRow(Base):
     __tablename__ = "registry_version_datasets"
 
     version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), primary_key=True)
-    position: Mapped[int] = mapped_column(Integer, primary_key=True)
-    dataset_version_id: Mapped[str] = mapped_column(String(64), index=True)
-    digest: Mapped[str] = mapped_column(String(64))
-    role: Mapped[str] = mapped_column(String(32))
+    position: Mapped[int] = mapped_column(primary_key=True)
+    dataset_version_id: Mapped[str] = mapped_column(index=True)
+    digest: Mapped[str]
+    role: Mapped[str]
 
 
 class ScoreRow(Base):
@@ -142,15 +124,15 @@ class ScoreRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
-    evaluation_id: Mapped[str] = mapped_column(String(64), index=True)
-    test_set_version_id: Mapped[str] = mapped_column(String(128))
-    against: Mapped[str] = mapped_column(String(32))
-    slice_name: Mapped[str | None] = mapped_column(Text)
+    evaluation_id: Mapped[str] = mapped_column(index=True)
+    test_set_version_id: Mapped[str]
+    against: Mapped[str]
+    slice_name: Mapped[str | None]
     value: Mapped[float]
     low: Mapped[float]
     high: Mapped[float]
-    cases: Mapped[int] = mapped_column(Integer)
-    measured_at: Mapped[datetime] = mapped_column(UtcTime)
+    cases: Mapped[int]
+    measured_at: Mapped[datetime]
 
 
 class StatusChangeRow(Base):
@@ -160,15 +142,15 @@ class StatusChangeRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
-    line_id: Mapped[str] = mapped_column(String(64), index=True)
-    before: Mapped[str] = mapped_column(String(32))
-    after: Mapped[str] = mapped_column(String(32))
-    traffic_before: Mapped[int] = mapped_column(Integer)
-    traffic_after: Mapped[int] = mapped_column(Integer)
-    actor_kind: Mapped[str] = mapped_column(String(16))
-    actor_name: Mapped[str] = mapped_column(Text)
-    reason: Mapped[str] = mapped_column(Text)
-    at: Mapped[datetime] = mapped_column(UtcTime)
+    line_id: Mapped[str] = mapped_column(index=True)
+    before: Mapped[str]
+    after: Mapped[str]
+    traffic_before: Mapped[int]
+    traffic_after: Mapped[int]
+    actor_kind: Mapped[str]
+    actor_name: Mapped[str]
+    reason: Mapped[str]
+    at: Mapped[datetime]
 
 
 class KeyRow(Base):
@@ -176,14 +158,14 @@ class KeyRow(Base):
 
     __tablename__ = "registry_keys"
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    public_key: Mapped[str] = mapped_column(String(64))
-    label: Mapped[str] = mapped_column(Text)
+    id: Mapped[str] = mapped_column(primary_key=True)
+    public_key: Mapped[str]
+    label: Mapped[str]
     is_own: Mapped[bool]
-    state: Mapped[str] = mapped_column(String(16))
-    created_at: Mapped[datetime] = mapped_column(UtcTime)
-    decided_at: Mapped[datetime | None] = mapped_column(UtcTime)
-    decided_by: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str]
+    created_at: Mapped[datetime]
+    decided_at: Mapped[datetime | None]
+    decided_by: Mapped[str | None]
 
 
 class SignatureRow(Base):
@@ -194,12 +176,12 @@ class SignatureRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
     key_id: Mapped[str] = mapped_column(ForeignKey("registry_keys.id"))
-    source_key_id: Mapped[str | None] = mapped_column(String(64))
-    signed_by: Mapped[str] = mapped_column(String(32))
-    statement: Mapped[str] = mapped_column(Text)
-    signature: Mapped[str] = mapped_column(String(128))
-    reason: Mapped[str] = mapped_column(Text)
-    signed_at: Mapped[datetime] = mapped_column(UtcTime)
+    source_key_id: Mapped[str | None]
+    signed_by: Mapped[str]
+    statement: Mapped[str]
+    signature: Mapped[str]
+    reason: Mapped[str]
+    signed_at: Mapped[datetime]
 
 
 class StatementRow(Base):
@@ -209,5 +191,5 @@ class StatementRow(Base):
 
     version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), primary_key=True)
     key_id: Mapped[str] = mapped_column(ForeignKey("registry_keys.id"), index=True)
-    statement: Mapped[str] = mapped_column(Text)
-    signature: Mapped[str] = mapped_column(String(128))
+    statement: Mapped[str]
+    signature: Mapped[str]

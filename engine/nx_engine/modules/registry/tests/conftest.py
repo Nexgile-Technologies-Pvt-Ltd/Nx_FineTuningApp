@@ -15,4 +15,4 @@ def world(tmp_path: Path) -> Iterator[World]:
     folder.mkdir()
     world = World(folder / "workspace.db")
     yield world
-    world.engine.dispose()
+    world.database.close()

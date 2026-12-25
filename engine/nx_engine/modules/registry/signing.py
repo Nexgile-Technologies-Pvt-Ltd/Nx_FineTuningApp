@@ -30,9 +30,10 @@ from nx_engine.contracts.registry import (
     VersionFile,
     VersionOrigin,
 )
+from nx_engine.core.types import utc_now
 from nx_engine.modules.registry import crypto
 from nx_engine.modules.registry.models import KeyRow, SignatureRow, StatementRow
-from nx_engine.modules.registry.ports import Clock, OpenSession, now
+from nx_engine.modules.registry.ports import Clock, OpenSession
 
 _KEYS_SCREEN = "/registry/keys"
 
@@ -133,12 +134,14 @@ class Signer:
         self,
         *,
         session: OpenSession,
+        read_session: OpenSession,
         secrets: sec.Secrets,
         audit: sec.Audit,
         load_version: LoadVersion,
-        clock: Clock = now,
+        clock: Clock = utc_now,
     ) -> None:
         self._session = session
+        self._read = read_session
         self._secrets = secrets
         self._audit = audit
         self._load_version = load_version
@@ -147,7 +150,7 @@ class Signer:
     # Keys
 
     def list_keys(self) -> tuple[Key, ...]:
-        with self._session() as session:
+        with self._read() as session:
             rows = session.scalars(select(KeyRow).order_by(KeyRow.created_at, KeyRow.id)).all()
             present = {
                 info.name
@@ -246,7 +249,7 @@ class Signer:
     def sign_own(self, version_id: str, *, reason: str, actor: sec.Actor | None = None) -> None:
         """For a version that was made in this workspace: after its run, or later by hand
         when it was made before signatures existed."""
-        with self._session() as session:
+        with self._read() as session:
             version = self._load_version(session, version_id)
         if version.origin is VersionOrigin.IMPORT:
             raise CannotSignError(
@@ -300,7 +303,7 @@ class Signer:
                 "Accepting a version from outside needs a reason.",
                 next_step="Write where it came from and why you trust it.",
             )
-        with self._session() as session:
+        with self._read() as session:
             version = self._load_version(session, version_id)
         if version.origin is not VersionOrigin.IMPORT:
             raise CannotSignError(
@@ -365,7 +368,7 @@ class Signer:
 
     def newest_signature(self, version_id: str) -> SignedStatement | None:
         """The signature of this workspace, as an export needs it."""
-        with self._session() as session:
+        with self._read() as session:
             row = _newest(session, version_id)
             if row is None:
                 return None
@@ -376,7 +379,7 @@ class Signer:
             )
 
     def is_received(self, version_id: str) -> bool:
-        with self._session() as session:
+        with self._read() as session:
             return session.get(StatementRow, version_id) is not None
 
     def is_signed(self, session: Session, version_id: str) -> bool:
@@ -386,7 +389,7 @@ class Signer:
     def check(self, version: Version) -> CheckedSignature:
         """Raises when the version has no valid signature of this workspace. There is no
         result that means "could not check"."""
-        with self._session() as session:
+        with self._read() as session:
             row = _newest(session, version.id)
             if row is None:
                 raise self._unsigned(session, version)
@@ -464,7 +467,7 @@ class Signer:
     def _private_key(self) -> tuple[str, str]:
         """The active key. The first one is made by itself. A lost one never is, because
         the user has to know that the key changed."""
-        with self._session() as session:
+        with self._read() as session:
             active = next(iter(_own(session, KeyState.ACTIVE)), None)
             identifier = None if active is None else active.id
         if identifier is None:
