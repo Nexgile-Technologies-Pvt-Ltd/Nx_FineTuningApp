@@ -8,6 +8,8 @@ export type Gpu = Schemas['Gpu'];
 export type Pack = Schemas['PackStatus'];
 export type PackKind = Pack['kind'];
 export type Comparison = Schemas['RunComparison'];
+export type GpuServer = Schemas['GpuServer'];
+export type ServerFile = Schemas['ServerFile'];
 
 const GIB = 1024 ** 3;
 
@@ -41,6 +43,29 @@ export const ABILITIES: Record<Verdict['ability'], { tone: Tone; word: string; s
   does_not_run: { tone: 'bad', word: 'Does not run', short: 'No' },
   unknown: { tone: 'quiet', word: 'Unknown', short: 'Unknown' },
 };
+
+export const SERVER_STATES: Record<GpuServer['state'], { tone: Tone; word: string }> = {
+  not_checked: { tone: 'quiet', word: 'Not checked yet' },
+  confirm_key: { tone: 'warn', word: 'Key to confirm' },
+  key_changed: { tone: 'bad', word: 'Refused: other key' },
+  key_password: { tone: 'warn', word: 'Password needed' },
+  unreachable: { tone: 'bad', word: 'Not reached' },
+  unfit: { tone: 'bad', word: 'Cannot train' },
+  no_software: { tone: 'warn', word: 'Software missing' },
+  ready: { tone: 'good', word: 'Ready' },
+};
+
+/** “2 × NVIDIA A100, 80 GB”, or why there is nothing to say. */
+export function gpusOf(server: GpuServer): string {
+  if (!server.check) return 'not known before the first check';
+  const names = new Map<string, number>();
+  for (const gpu of server.check.machine.gpus) {
+    const name = `${gpu.name}, ${formatMemory(gpu.memory_total_bytes)}`;
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  if (names.size === 0) return 'none found';
+  return [...names].map(([name, count]) => (count > 1 ? `${count} × ${name}` : name)).join('; ');
+}
 
 export const SYSTEMS: Record<Report['machine']['os'], string> = {
   windows: 'Windows',

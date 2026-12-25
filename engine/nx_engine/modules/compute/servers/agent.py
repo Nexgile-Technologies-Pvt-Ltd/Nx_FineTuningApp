@@ -57,7 +57,7 @@ class KeyFileError(ComputeError):
 
 class KeyPasswordError(KeyFileError):
     code = "compute.ssh_key_password"
-    next_step = "Enter the password of the key again."
+    next_step = "Enter the password of the key in the settings of the GPU server."
 
 
 class PrivateKey:
