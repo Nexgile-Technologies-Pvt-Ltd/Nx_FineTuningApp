@@ -151,6 +151,7 @@ def old_and_new(world: World) -> None:
         item(6, NOW - timedelta(days=3), task="a", input_tokens=5, output_tokens=5),
     ]
     world.router.store("start-1", items)
+    world.router.ledger.catch_up()
 
 
 @pytest.mark.parametrize("group", [2, 10_000])

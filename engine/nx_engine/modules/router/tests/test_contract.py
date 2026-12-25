@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -8,15 +7,13 @@ import pytest
 from sqlalchemy import update
 
 from nx_engine.contracts.evaluation import GateStatus
-from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.router import DecisionEntry, Rollout, Router, Target, TargetInUseError
 from nx_engine.contracts.serving import ModelRef, Purpose
 from nx_engine.fakes import projects
 from nx_engine.fakes import router as sample
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID
 from nx_engine.fakes.registry import PASSED_VERSION_ID
-from nx_engine.modules.router.decision_log import DecisionLog
-from nx_engine.modules.router.models import AgentRow, TargetRow
+from nx_engine.modules.router.models import AgentRow, DecisionRow, TargetRow
 from nx_engine.modules.router.policy import RoutingTask
 from nx_engine.modules.router.targets import LINE
 
@@ -67,14 +64,16 @@ def fill_with_the_sample(world: World) -> None:
     claims = rule("Claims", LINE + sample.CLAIMS_LINE_ID, tasks=(sample.CLAIMS_TASK,))
     activate(world, policy(claims, tasks=(task,)))
 
-    costs = {entry.id: entry.cost for entry in fake.entries}
-
-    def cost_of(entry: Mapping[str, Any]) -> tuple[Money, str | None] | None:
-        cost = costs[entry["id"]]
-        return (cost, "sample-price") if cost is not None else None
-
-    router.log = DecisionLog(router.log._parts, cost_of, router.rollout_store.count)
     router.store("start-1", [as_reported(n, e) for n, e in enumerate(fake.entries, 1)])
+    with world.database.session() as session:
+        # As if the ledger had worked them out. The sample has prices of its own.
+        costs = [e.cost for e in fake.entries]
+        amounts = [
+            {"position": n, "cost_micros": c.micros, "cost_picos": c.picos, "currency": c.currency}
+            for n, c in enumerate(costs, 1)
+            if c is not None
+        ]
+        session.execute(update(DecisionRow), amounts)
 
 
 def outside(target: Target) -> dict[str, Any]:

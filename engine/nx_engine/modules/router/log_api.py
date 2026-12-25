@@ -98,6 +98,7 @@ class LogEntryView(ContractModel):
     input_tokens: int | None
     cached_input_tokens: int | None
     output_tokens: int | None
+    usage_estimated: bool = Field(description="The model did not count its tokens itself.")
     cost: Money | None = Field(description="None when it is not known. Never zero then.")
     first_token_ms: float | None
     total_ms: float | None
@@ -142,6 +143,8 @@ class LogStateView(ContractModel):
     gaps: list[LogGapView]
     waiting_entries: int
     problem: str | None = Field(description="Why the log cannot be stored now.")
+    without_cost: int = Field(description="Entries that the ledger of costs does not know yet.")
+    ledger_problem: str | None = Field(description="Why the ledger does not take them.")
 
 
 class LogTimeChange(ContractModel):
@@ -213,6 +216,8 @@ def get_log_state(service: Service) -> LogStateView:
         ],
         waiting_entries=status.waiting_entries,
         problem=status.log_problem,
+        without_cost=service.ledger.waiting(),
+        ledger_problem=service.ledger_problem,
     )
 
 
@@ -257,6 +262,7 @@ def _entry_view(entry: DecisionEntry, agent_names: dict[str, str]) -> LogEntryVi
         input_tokens=entry.input_tokens,
         cached_input_tokens=entry.cached_input_tokens,
         output_tokens=entry.output_tokens,
+        usage_estimated=entry.usage_estimated,
         cost=money_view(entry.cost),
         first_token_ms=entry.first_token_ms,
         total_ms=entry.total_ms,
@@ -282,6 +288,7 @@ _COLUMNS = (
     "input_tokens",
     "cached_input_tokens",
     "output_tokens",
+    "usage_estimated",
     "first_token_ms",
     "total_ms",
     "added_ms",

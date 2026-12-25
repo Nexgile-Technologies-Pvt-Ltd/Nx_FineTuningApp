@@ -43,6 +43,12 @@ export function LogNotices({ log }: { log: LogState }) {
           app. {plural(log.waiting_entries, 'entry waits', 'entries wait')} now.
         </Notice>
       )}
+      {log.ledger_problem && (
+        <Notice tone="warn" title="The costs of the latest requests are not in the ledger yet.">
+          {log.ledger_problem} {plural(log.without_cost, 'request waits', 'requests wait')}. The app
+          tries again by itself, and counts each request once.
+        </Notice>
+      )}
       {log.gaps.length > 0 && (
         <Notice
           tone="warn"

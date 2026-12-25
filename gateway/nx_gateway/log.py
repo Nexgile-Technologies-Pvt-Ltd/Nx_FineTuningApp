@@ -78,6 +78,8 @@ class Entry:
     input_tokens: int | None = None
     cached_input_tokens: int | None = None
     output_tokens: int | None = None
+    usage_estimated: bool = False
+    """The model did not say how many tokens it used, so the gateway estimated them."""
     first_token_ms: float | None = None
     total_ms: float | None = None
     added_ms: float | None = None

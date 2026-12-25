@@ -33,10 +33,14 @@ from nx_engine.contracts.router import (
 )
 from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.log_queries import narrow
-from nx_engine.modules.router.models import DecisionRow, ExplanationRow, GatewayRow, LogGapRow
+from nx_engine.modules.router.models import (
+    GATEWAY_ROW,
+    DecisionRow,
+    ExplanationRow,
+    GatewayRow,
+    LogGapRow,
+)
 from nx_engine.modules.router.parts import Parts
-
-GATEWAY_ROW = 1
 
 #: What a model on this computer costs is zero, and the ledger of `cost` writes this zero
 #: in US dollars. The same amount has to look the same on both screens.
@@ -48,12 +52,6 @@ class CursorError(RouterError):
     next_step = "Load the list again from the start."
 
 
-class Priced(Protocol):
-    """Gives the cost of one entry, and the price that it used."""
-
-    def __call__(self, entry: Mapping[str, Any]) -> tuple[Money, str | None] | None: ...
-
-
 class Count(Protocol):
     """Counts new entries for somebody else, in the transaction that stores them."""
 
@@ -61,10 +59,9 @@ class Count(Protocol):
 
 
 class DecisionLog:
-    def __init__(self, parts: Parts, cost_of: Priced, count: Count) -> None:
+    def __init__(self, parts: Parts, count: Count) -> None:
         self._parts = parts
         self._count = count
-        self._cost_of = cost_of
 
     # From the gateway
 
@@ -75,9 +72,9 @@ class DecisionLog:
 
     def store(self, instance: str, items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """Store the entries and how far we are, in one step. An entry that comes twice
-        counts once. Returns the new ones."""
+        counts once. Their costs come from the ledger later. Returns the new ones."""
         entries = [item for item in items if "gap" not in item]
-        prepared = {e["id"]: (_explain(e), self._cost_of(e)) for e in entries}
+        prepared = {e["id"]: _explain(e) for e in entries}
         new: list[Mapping[str, Any]] = []
         with self._parts.session() as session:
             known = set(
@@ -86,7 +83,7 @@ class DecisionLog:
                 )
             )
             last = session.scalar(select(func.max(DecisionRow.position))) or 0
-            texts = {digest: text for (digest, text, _), _ in prepared.values()}
+            texts = {digest: text for digest, text, _ in prepared.values()}
             if texts:
                 session.execute(
                     insert(ExplanationRow)
@@ -106,8 +103,8 @@ class DecisionLog:
                 elif item["id"] not in known:
                     known.add(item["id"])
                     last += 1
-                    (digest, _, costs), cost = prepared[item["id"]]
-                    rows.append(_row(item, last, digest, costs, cost))
+                    digest, _, costs = prepared[item["id"]]
+                    rows.append(_row(item, last, digest, costs))
                     new.append(item)
             if rows:
                 session.execute(insert(DecisionRow), rows)
@@ -203,15 +200,8 @@ def _explain(entry: Mapping[str, Any]) -> tuple[str, str, str]:
     return hashlib.sha256(text.encode()).hexdigest(), text, json.dumps(costs)
 
 
-def _row(
-    entry: Mapping[str, Any],
-    position: int,
-    explanation: str,
-    costs: str,
-    cost: tuple[Money, str | None] | None,
-) -> dict[str, Any]:
+def _row(entry: Mapping[str, Any], position: int, explanation: str, costs: str) -> dict[str, Any]:
     decision = entry["decision"] or {}
-    amount, price_id = cost if cost is not None else (None, None)
     return {
         "position": position,
         "id": entry["id"],
@@ -236,10 +226,7 @@ def _row(
         "input_tokens": entry["input_tokens"],
         "cached_input_tokens": entry["cached_input_tokens"],
         "output_tokens": entry["output_tokens"],
-        "cost_micros": amount.micros if amount is not None else None,
-        "cost_picos": amount.picos if amount is not None else None,
-        "currency": amount.currency if amount is not None else None,
-        "price_id": price_id,
+        "usage_estimated": bool(entry.get("usage_estimated")),
         "first_token_ms": entry["first_token_ms"],
         "total_ms": entry["total_ms"],
         "added_ms": entry["added_ms"],
@@ -299,6 +286,7 @@ def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
         input_tokens=row.input_tokens,
         cached_input_tokens=row.cached_input_tokens,
         output_tokens=row.output_tokens,
+        usage_estimated=row.usage_estimated,
         cost=cost,
         price_id=row.price_id,
         first_token_ms=row.first_token_ms,

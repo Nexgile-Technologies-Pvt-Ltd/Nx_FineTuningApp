@@ -32,6 +32,7 @@ const entry: LogEntry = {
   input_tokens: 1200,
   cached_input_tokens: 200,
   output_tokens: 40,
+  usage_estimated: false,
   cost: null,
   first_token_ms: null,
   total_ms: 812.4,
@@ -79,6 +80,8 @@ const state: LogState = {
   gaps: [],
   waiting_entries: 0,
   problem: null,
+  without_cost: 0,
+  ledger_problem: null,
 };
 
 type Answer = [status: number, body: unknown];
@@ -127,7 +130,7 @@ it('shows why this model was chosen and why the others were not', async () => {
   expect(panel.getByText('The policy does not know this task')).toBeTruthy();
   expect(panel.getByText(/A word that the policy does not know/)).toBeTruthy();
   // An unknown cost is never shown as zero.
-  expect(panel.getByText(/^Not known, because/)).toBeTruthy();
+  expect(panel.getByText(/^Not known\. The price/)).toBeTruthy();
 });
 
 it('asks the engine for each filter', async () => {
@@ -170,6 +173,8 @@ it('tells where entries are missing and that the log is at risk', async () => {
         ...state,
         problem: 'The decision log cannot be stored in the workspace.',
         waiting_entries: 12,
+        without_cost: 7,
+        ledger_problem: 'Sample: the ledger cannot be read.',
         gaps: [
           { since: null, until: '2026-12-25T09:00:00Z', lost: 3, reason: 'router.log_full' },
           {
@@ -186,6 +191,7 @@ it('tells where entries are missing and that the log is at risk', async () => {
   expect(await screen.findByText(/cannot be stored in the workspace/)).toBeTruthy();
   expect(screen.getByText(/12 entries wait/)).toBeTruthy();
   expect(screen.getByText(/^3 entries before/)).toBeTruthy();
+  expect(screen.getByText(/the ledger cannot be read\. 7 requests wait/)).toBeTruthy();
   expect(screen.getByText(/ended without a warning/)).toBeTruthy();
   expect(await screen.findByText('No request fits')).toBeTruthy();
 });

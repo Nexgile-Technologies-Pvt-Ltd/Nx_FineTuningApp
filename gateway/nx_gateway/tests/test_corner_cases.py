@@ -300,6 +300,37 @@ async def test_an_entry_has_counts_and_no_text(gateway: Gateway) -> None:
     assert KEY not in text
 
 
+async def test_an_answer_without_counts_gets_an_estimate(
+    gateway: Gateway, standin: StandIn
+) -> None:
+    """It costs money too. The entry says that the numbers are an estimate."""
+    standin.plan.break_after = 3
+    await gateway.ask(stream=True, messages=[{"role": "user", "content": "x" * 400}])
+    standin.plan.break_after = None
+    choice = {"index": 0, "message": {"role": "assistant", "content": "y" * 41}}
+    standin.plan.raw = json.dumps({"choices": [choice | {"finish_reason": "stop"}]}).encode()
+    await gateway.ask()
+    standin.plan.raw = None
+    await gateway.ask()
+    broken, uncounted, counted = await gateway.entries(3)
+    assert broken["result"] == "interrupted"
+    # Two pieces came, "Sample " and "answer ".
+    assert (broken["output_tokens"], broken["usage_estimated"]) == (4, True)
+    assert broken["input_tokens"] == broken["details"]["request_tokens"] >= 100
+    assert (uncounted["output_tokens"], uncounted["usage_estimated"]) == (11, True)
+    assert (counted["output_tokens"], counted["usage_estimated"]) == (5, False)
+
+
+async def test_a_model_that_did_not_begin_has_no_estimate(
+    gateway: Gateway, standin: StandIn
+) -> None:
+    standin.plan.break_after = 0
+    await gateway.ask(stream=True)
+    (entry,) = await gateway.entries()
+    assert (entry["input_tokens"], entry["output_tokens"]) == (None, None)
+    assert entry["usage_estimated"] is False
+
+
 async def test_the_time_of_the_model_is_not_ours(gateway: Gateway, standin: StandIn) -> None:
     standin.plan.wait_seconds = 0.3
     answer = await gateway.ask()

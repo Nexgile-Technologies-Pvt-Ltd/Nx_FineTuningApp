@@ -22,6 +22,10 @@ def _index(name: str, only: str) -> Index:
     return Index(None, name, sqlite_where=text(only))
 
 
+#: The ID of the only row in ``GatewayRow``.
+GATEWAY_ROW = 1
+
+
 class GatewayRow(Base):
     """How the gateway listens, and how far its log is stored. There is one row."""
 
@@ -36,6 +40,12 @@ class GatewayRow(Base):
     lost_entries: Mapped[int]
     log_days: Mapped[int | None]
     """Older entries are summarised. None keeps every entry for good."""
+    ledger_position: Mapped[int] = mapped_column(server_default="0")
+    """The last entry of the log that the ledger of `cost` knows."""
+    ledger_cursor: Mapped[str | None]
+    """The page of the ledger that was read last, to find corrections."""
+    ledger_sequence: Mapped[int] = mapped_column(server_default="0")
+    """The last entry of the ledger that was read."""
 
 
 class AgentRow(Base):
@@ -177,6 +187,7 @@ class DecisionRow(Base):
     input_tokens: Mapped[int | None]
     cached_input_tokens: Mapped[int | None]
     output_tokens: Mapped[int | None]
+    usage_estimated: Mapped[bool] = mapped_column(server_default="0")
     cost_micros: Mapped[int | None]
     cost_picos: Mapped[int | None]
     """The rest below one micro-unit, from 0 to 999,999. Two columns, so that a sum over

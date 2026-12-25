@@ -17,9 +17,9 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.router import RouterError
 from nx_engine.contracts.security import AuditCategory
-from nx_engine.modules.router.decision_log import GATEWAY_ROW
 from nx_engine.modules.router.log_queries import ADDED_UP
 from nx_engine.modules.router.models import (
+    GATEWAY_ROW,
     DecisionRow,
     ExplanationRow,
     GatewayRow,
@@ -128,9 +128,12 @@ class LogHistory:
 
     def _summarise_group(self, limit: datetime) -> int:
         with self._parts.session() as session:
-            old = select(DecisionRow.at).where(DecisionRow.at < limit).order_by(DecisionRow.at)
+            handed_over = session.get_one(GatewayRow, GATEWAY_ROW).ledger_position
+            # An entry waits until the ledger has it. Otherwise its cost would be lost.
+            too_old = (DecisionRow.at < limit) & (DecisionRow.position <= handed_over)
+            old = select(DecisionRow.at).where(too_old).order_by(DecisionRow.at)
             last = session.scalar(old.offset(GROUP - 1).limit(1))
-            chosen = DecisionRow.at < limit if last is None else DecisionRow.at <= last
+            chosen = too_old if last is None else too_old & (DecisionRow.at <= last)
             hour: ColumnElement[Any] = literal_column("strftime('%Y-%m-%d %H:00:00.000000', at)")
             columns = [getattr(DecisionRow, name) for name in _SAME]
             without_tokens = case((DecisionRow.input_tokens.is_(None), 1), else_=0)

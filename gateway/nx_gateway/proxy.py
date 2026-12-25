@@ -382,6 +382,7 @@ class Exchange:
         entry = self.entry
         # Counts of an answer that broke off are not those of the next one.
         entry.input_tokens = entry.cached_input_tokens = entry.output_tokens = None
+        entry.usage_estimated = False
         await Attempt(
             settings=work.settings,
             target=work.target,

@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, MutableMapping
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx2
@@ -27,6 +27,10 @@ OPERATIONS = (CHAT, EMBEDDINGS)
 #: Errors that the caller can correct. They go back as the model wrote them.
 _CALLER_CAN_CORRECT = (400, 409, 413, 415, 422)
 _MAX_ERROR_BYTES = 256 * 1024
+
+#: For English text. Only used when the model does not count itself.
+CHARACTERS_PER_TOKEN = 4
+_NOT_TEXT = ("role", "id", "type", "index", "finish_reason", "logprobs")
 
 
 class Reply:
@@ -69,6 +73,34 @@ class Reply:
             await self._send(message)
 
 
+@dataclass(slots=True)
+class Heard:
+    """How much of an answer came, to estimate its tokens. It keeps no text."""
+
+    pieces: int = 0
+    characters: int = 0
+
+    def listen(self, part: object) -> None:
+        if (length := _text_length(part)) > 0:
+            self.pieces += 1
+            self.characters += length
+
+    @property
+    def tokens(self) -> int:
+        """Most model servers send one token for each piece. Others put several into one."""
+        return max(self.pieces, -(-self.characters // CHARACTERS_PER_TOKEN))
+
+
+def _text_length(part: object) -> int:
+    if isinstance(part, str):
+        return len(part)
+    if isinstance(part, dict):
+        return sum(_text_length(v) for name, v in part.items() if name not in _NOT_TEXT)
+    if isinstance(part, list):
+        return sum(map(_text_length, part))
+    return 0
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Attempt:
     """When ``run`` returns, the caller has the whole answer. When it raises an error and
@@ -83,6 +115,7 @@ class Attempt:
     entry: Entry
     reply: Reply
     watch: Stopwatch
+    heard: Heard = field(default_factory=Heard)
 
     async def run(self) -> None:
         request, hide_usage = self._request()
@@ -96,6 +129,7 @@ class Attempt:
             else:
                 await self._whole(response)
         finally:
+            self._estimate_usage()
             await response.aclose()
 
     # The request
@@ -206,6 +240,7 @@ class Attempt:
                 "Check that its address belongs to an OpenAI-compatible service.",
             )
         self._note_usage(answer)
+        self.heard.listen(answer.get("choices"))
         model_ms = self.watch.not_ours * 1000
         added_ms = self.watch.added_ms()
         await self.reply.whole(
@@ -283,8 +318,10 @@ class Attempt:
             has_content = isinstance(delta, dict) and any(
                 value for name, value in delta.items() if name != "role"
             )
-            if has_content and self.entry.first_token_ms is None:
-                self.entry.first_token_ms = self.watch.elapsed_ms()
+            if has_content:
+                self.heard.listen(delta)
+                if self.entry.first_token_ms is None:
+                    self.entry.first_token_ms = self.watch.elapsed_ms()
         return finished
 
     def _note_usage(self, answer: dict[str, Any]) -> None:
@@ -293,9 +330,23 @@ class Attempt:
             return
         self.entry.input_tokens = count(usage.get("prompt_tokens"))
         self.entry.output_tokens = count(usage.get("completion_tokens"))
+        if self.entry.operation != CHAT and self.entry.output_tokens is None:
+            self.entry.output_tokens = 0
         details = usage.get("prompt_tokens_details")
         if isinstance(details, dict):
             self.entry.cached_input_tokens = count(details.get("cached_tokens"))
+
+    def _estimate_usage(self) -> None:
+        """An answer costs money too when the caller hung up, the model broke off, or its
+        service does not count. Without any piece of an answer, nobody knows."""
+        entry, heard = self.entry, self.heard
+        if not heard.pieces or None not in (entry.input_tokens, entry.output_tokens):
+            return
+        if entry.input_tokens is None:
+            entry.input_tokens = count(entry.details.get("request_tokens")) or 0
+        if entry.output_tokens is None:
+            entry.output_tokens = heard.tokens
+        entry.usage_estimated = True
 
     # Errors
 

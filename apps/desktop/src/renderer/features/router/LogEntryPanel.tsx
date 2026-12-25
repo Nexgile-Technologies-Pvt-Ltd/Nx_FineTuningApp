@@ -75,11 +75,19 @@ function Details(details: LogDetails) {
           ...said(details),
           { label: 'Tokens of the request', value: tokens(entry) },
           { label: 'Tokens of the answer', value: formatNumber(entry.output_tokens) },
+          ...(entry.usage_estimated
+            ? [
+                {
+                  label: 'Tokens and cost',
+                  value: 'Estimated, because the model did not count its tokens for this answer',
+                },
+              ]
+            : []),
           {
             label: 'Cost',
             value: entry.cost
               ? formatMoney(Number(entry.cost.amount_micros), entry.cost.currency)
-              : 'Not known, because the price or the number of tokens is not known',
+              : 'Not known. The price or the number of tokens is missing, or the request has just ended',
           },
           { label: 'Time to the first word', value: timeWords(entry.first_token_ms) },
           { label: 'Time in all', value: timeWords(entry.total_ms) },

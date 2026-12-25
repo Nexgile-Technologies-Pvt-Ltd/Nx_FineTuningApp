@@ -21,13 +21,12 @@ from nx_gateway.settings import DEFAULT_PORT, Listen
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.evaluation import Evaluation
-from nx_engine.contracts.pricing import Money, Pricing, PricingError, TokenUsage, token_cost
+from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.router import (
     DEFAULT_LIMIT,
     DEFAULT_STEPS,
-    LOCAL_REGION,
     TOPIC_DECISIONS_LOGGED,
     TOPIC_GATEWAY_CHANGED,
     TOPIC_POLICY_ACTIVATED,
@@ -64,11 +63,8 @@ from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
 from nx_engine.core import db
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, as_agent
-from nx_engine.modules.router.decision_log import (
-    FREE_CURRENCY,
-    GATEWAY_ROW,
-    DecisionLog,
-)
+from nx_engine.modules.router.decision_log import DecisionLog
+from nx_engine.modules.router.ledger import LedgerLink
 from nx_engine.modules.router.link import (
     GatewayLink,
     GatewayUnreachableError,
@@ -76,7 +72,7 @@ from nx_engine.modules.router.link import (
     SettingsNotTakenError,
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
-from nx_engine.modules.router.models import GatewayRow
+from nx_engine.modules.router.models import GATEWAY_ROW, GatewayRow
 from nx_engine.modules.router.parts import Parts, later
 from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
 from nx_engine.modules.router.rollout_store import RolloutStore
@@ -91,6 +87,7 @@ CONTROL_TOKEN = "router/gateway/control_token"
 FIRST_TIDY_SECONDS = 60.0
 TIDY_SECONDS = 3600.0
 LOOK_SECONDS = 2.0
+LEDGER_RETRY_SECONDS = 10.0
 
 _service: RouterService | None = None
 
@@ -158,9 +155,13 @@ class RouterService:
             changed=self.changed,
             in_flight=self._in_flight,
         )
-        self.log = DecisionLog(parts, self._cost_of, self.rollout_store.count)
+        self.log = DecisionLog(parts, self.rollout_store.count)
+        self.ledger = LedgerLink(parts)
         self.history = LogHistory(parts)
         self._stopping = threading.Event()
+        self._new_entries = threading.Event()
+        self.ledger_problem: str | None = None
+        """Why the ledger does not take the latest requests."""
         self._link: GatewayLink | None = None
         self._lock = threading.Lock()
 
@@ -179,6 +180,9 @@ class RouterService:
                 self._stopping.clear()
                 threading.Thread(target=self._tidy, name="router_tidy", daemon=True).start()
                 threading.Thread(target=self._look_after, name="router_moves", daemon=True).start()
+                threading.Thread(
+                    target=self._keep_ledger, name="router_ledger", daemon=True
+                ).start()
             self._link.start()
 
     def stop(self) -> None:
@@ -186,6 +190,7 @@ class RouterService:
             link, self._link = self._link, None
         if link is not None:
             self._stopping.set()
+            self._new_entries.set()
             atexit.unregister(self.stop)
             link.stop()
 
@@ -208,6 +213,23 @@ class RouterService:
                 self.rollouts.look_after()
             except Exception:
                 log.exception("The moves in steps could not be looked after")
+
+    def _keep_ledger(self) -> None:
+        """The ledger gets each request shortly after its end. The log does not wait for it."""
+        stopping = self._stopping
+        while not stopping.is_set():
+            self._new_entries.clear()
+            try:
+                self.ledger.catch_up()
+                self.ledger_problem = None
+            except Exception as error:
+                if stopping.is_set():
+                    return
+                if self.ledger_problem is None:
+                    log.exception("The ledger does not take the costs of the requests")
+                self.ledger_problem = getattr(error, "detail", None) or "Look at the log file."
+                stopping.wait(LEDGER_RETRY_SECONDS)
+            self._new_entries.wait(LOOK_SECONDS)
 
     def _link_options(self) -> LinkOptions:
         egress = self._parts.security.egress
@@ -306,6 +328,7 @@ class RouterService:
         new = self.log.store(instance, entries)
         if not new:
             return
+        self._new_entries.set()
         self._parts.publish(TOPIC_DECISIONS_LOGGED, {"count": len(new)})
         for entry in new:
             self._report(entry)
@@ -347,35 +370,6 @@ class RouterService:
                 self._parts.serving.record_request(record)
             except Exception:
                 log.exception("The figures of a request could not be handed to serving")
-
-    def _cost_of(self, entry: Mapping[str, Any]) -> tuple[Money, str | None] | None:
-        """By the price at the time of arrival. None when no price is known."""
-        tokens_in, tokens_out = entry["input_tokens"], entry["output_tokens"]
-        if tokens_in is None or tokens_out is None or entry["target_id"] is None:
-            return None
-        target = self.snapshot_target(entry["target_id"])
-        if target is None:
-            return None
-        if target.region == LOCAL_REGION and target.version_id is not None:
-            return Money.zero(FREE_CURRENCY), None
-        if target.price_path is None or target.model_id is None:
-            return None
-        at = datetime.fromisoformat(entry["at"])
-        try:
-            answer = self._parts.pricing.price(target.model_id, target.price_path, at)
-            if answer.price is None:
-                return None
-            usage = TokenUsage(tokens_in, tokens_out, entry["cached_input_tokens"])
-            result = token_cost(answer.price, usage)
-        except (PricingError, TypeError):
-            return None
-        return result.amount, result.price_id
-
-    def snapshot_target(self, target_id: str) -> Target | None:
-        try:
-            return self.targets.get(target_id)
-        except RouterError:
-            return None
 
     # The policy
 

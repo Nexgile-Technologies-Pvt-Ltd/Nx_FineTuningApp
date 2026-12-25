@@ -285,8 +285,11 @@ class DecisionEntry:
     cached_input_tokens: int | None = None
     """Part of ``input_tokens``, if the service reports it."""
     output_tokens: int | None = None
+    usage_estimated: bool = False
+    """The model did not count its tokens, for example because the caller hung up."""
     cost: Money | None = None
-    """By the price at the time of arrival. None when no price is known."""
+    """The amount in the ledger of `cost`, by the price at the time of arrival. None when no
+    price is known, and for a moment after each request."""
     price_id: str | None = None
     first_token_ms: float | None = None
     total_ms: float | None = None

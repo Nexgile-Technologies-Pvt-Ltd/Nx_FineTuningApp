@@ -16,10 +16,13 @@ import httpx
 import psutil
 import pytest
 
+from nx_engine.contracts.cost import GroupBy
 from nx_engine.contracts.evaluation import GateStatus, Subject
 from nx_engine.contracts.router import DecisionFilter, GatewayState, Result, Verdict
 from nx_engine.contracts.serving import RequestOutcome
+from nx_engine.fakes.catalogue import OPEN_STUDENT_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
+from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.router.agents import AgentValues
@@ -181,8 +184,8 @@ def test_serving_gets_the_figures_of_its_model(
     assert (record.endpoint_id, record.outcome) == (endpoint.id, RequestOutcome.OK)
     entry = _entries(world, 1)[0]
     assert (entry.version_id, entry.line_id) == (LIVE_VERSION_ID, CLAIMS_LINE_ID)
-    assert entry.cost is not None
-    assert entry.cost.total_picos == 0
+    cost = until(lambda: _entries(world, 1)[0].cost)
+    assert cost.total_picos == 0
 
 
 def test_serving_gets_the_errors_too_when_another_model_answered(
@@ -284,6 +287,29 @@ def test_the_log_shows_a_crash_and_loses_no_entry_before_it(
     assert [(g.reason, g.lost) for g in gaps] == [("router.gateway_stopped", None)]
     until(lambda: running(world) != first)
     assert until(lambda: world.router.status().log_problem is None)
+
+
+def test_the_ledger_gets_the_costs_when_it_can_be_reached_again(
+    world: World,
+    gateway_port: int,
+    models: tuple[ModelServer, ModelServer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("nx_engine.modules.router.service.LEDGER_RETRY_SECONDS", 0.1)
+    world.pricing._token_prices = (replace(SAMPLE_TOKEN_PRICES[0], model=OPEN_STUDENT_ID),)
+    model = world.add_model(models[0].base_url, price_path=SAMPLE_DIRECT)
+    agent_id = world.add_agent(model)
+    _, key = world.router.add_key(agent_id)
+    world.router.start()
+    running(world)
+    monkeypatch.setattr(world.cost, "record", _full)
+    assert ask(world, agent_id, key).status_code == 200
+    assert until(lambda: world.router.ledger_problem)
+    assert (_entries(world, 1)[0].cost, world.router.ledger.waiting()) == (None, 1)
+    monkeypatch.undo()
+    assert until(lambda: _entries(world, 1)[0].cost).total_picos > 0
+    assert until(lambda: world.router.ledger_problem is None)
+    assert world.cost.totals(GroupBy.AGENT).rows[0].key == agent_id
 
 
 def _full(*_: Any) -> None:
