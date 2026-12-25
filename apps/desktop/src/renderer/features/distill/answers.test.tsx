@@ -133,7 +133,7 @@ it('says what went into the dataset, and which rows were not checked', async () 
         experts_not_supported: 1,
         check_run_id: null,
       },
-      support: { passed: 250 },
+      support: { passed: 240, unsure: 10 },
       without_passage: 164,
     }),
     run({ step: 'training', dataset_version_id: 'v1', training_run_id: 't1' }),
@@ -144,7 +144,9 @@ it('says what went into the dataset, and which rows were not checked', async () 
     ),
   ).toBeTruthy();
   expect(
-    screen.getByText('250 supported, 164 not checked, because they cite no passage'),
+    screen.getByText(
+      '240 supported, 10 without a wrong number, date or name, and not confirmed by a model, 164 not checked, because they cite no passage',
+    ),
   ).toBeTruthy();
   expect(screen.getByText('2 rows of experts were left out')).toBeTruthy();
   const link = (name: string) => screen.getByRole('link', { name }).getAttribute('href');

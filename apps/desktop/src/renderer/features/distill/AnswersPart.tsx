@@ -192,10 +192,19 @@ function Counts(props: { answers: AnswersView; onOpen: (what: Why | 'kept') => v
   );
 }
 
+/** The results of `datasets` for rows that stay. It leaves out what no passage supports. */
+const CHECKED = [
+  { result: 'passed', words: 'supported' },
+  {
+    result: 'unsure',
+    words: 'without a wrong number, date or name, and not confirmed by a model',
+  },
+  { result: 'review', words: 'for a person to look at' },
+] as const;
+
 function Facts({ run, answers }: { run: Run; answers: AnswersView }) {
   const openPath = useFirstOpenPath();
   const { rows, experts } = answers;
-  const passed = answers.support.passed ?? 0;
   const items = [
     {
       label: 'Tokens so far',
@@ -231,9 +240,12 @@ function Facts({ run, answers }: { run: Run; answers: AnswersView }) {
             value: `${plural(rows.teacher_rows, 'row', 'rows')} of the teacher${rows.expert_rows > 0 ? `, and ${plural(rows.expert_rows, 'row', 'rows')} of experts that stand there ${formatNumber(rows.expert_copies)} times in all` : ''}`,
           },
           {
-            label: 'Checked against their passages',
+            label: 'Check against the passages',
             value: [
-              `${formatNumber(passed)} supported`,
+              ...CHECKED.flatMap(({ result, words }) => {
+                const count = answers.support[result] ?? 0;
+                return count > 0 ? [`${formatNumber(count)} ${words}`] : [];
+              }),
               ...(answers.left_to_check > 0
                 ? [`${formatNumber(answers.left_to_check)} still to check`]
                 : []),
