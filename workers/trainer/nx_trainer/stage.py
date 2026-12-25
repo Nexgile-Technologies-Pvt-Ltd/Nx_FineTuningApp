@@ -63,6 +63,7 @@ from nx_trainer.rows import (
     Rows,
     encode_chat_rows,
     encode_preference_rows,
+    encode_prompt_rows,
     encode_question_rows,
     encode_rated_rows,
     encode_text_rows,
@@ -70,7 +71,7 @@ from nx_trainer.rows import (
     read_rows,
 )
 from nx_trainer.session import OUT_OF_TIME, STAGE_DONE, Result, RunCancelled, Session
-from nx_trainer.stopping import BestTracker, RewardWatch
+from nx_trainer.stopping import BestTracker, LoopWatch, RewardWatch
 from nx_trainer.weights import write_in_16_bits
 
 SPARE = 1.25
@@ -94,6 +95,8 @@ class Prepared:
     validation: Rows
     total_steps: int
     check_every: int | None
+    accumulation: int
+    """Batches of one step."""
     work: float
     """Tokens that all epochs calculate with. It compares the length of two stages."""
     tools: ToolSet | None = None
@@ -158,6 +161,9 @@ def prepare_stage(
         if stage.reinforcement_settings is not None:
             answer = stage.reinforcement_settings.max_answer_tokens
             return encode_question_rows(rows, encoder, longest, answer, report, schemas)
+        if stage.teacher is not None:
+            answer = stage.teacher.longest_answer
+            return encode_prompt_rows(rows, encoder, longest, answer, report)
         if stage.method is Method.KTO:
             return encode_rated_rows(rows, encoder, longest, report)
         if stage.method.compares:
@@ -171,11 +177,18 @@ def prepare_stage(
         longest_answers = len(train) * reinforcement.max_answer_tokens
         train_tokens = reinforcement.answers_per_question * (train_tokens + longest_answers)
     validation = encode(files.validation) if files.validation else []
+    accumulation = settings.gradient_accumulation
     batches = math.ceil(len(train) / settings.batch_size)
-    steps_per_epoch = max(1, math.ceil(batches / settings.gradient_accumulation))
+    steps_per_epoch = max(1, math.ceil(batches / accumulation))
     if stage.reinforcement_settings is not None:
         # TRL asks the questions of a step in one group and leaves out the last incomplete one.
         steps_per_epoch = max(1, len(train) // questions_per_step(stage))
+    elif stage.teacher is not None:
+        train_tokens += len(train) * stage.teacher.longest_answer
+        # TRL lets the model answer the questions of a whole step together, and leaves out the last
+        # ones when they do not fill a step. Each epoch leaves out others.
+        accumulation = min(accumulation, max(1, len(train) // settings.batch_size))
+        steps_per_epoch = max(1, len(train) // (settings.batch_size * accumulation))
     total = math.ceil(settings.epochs * steps_per_epoch)
     if settings.max_steps is not None:
         total = min(total, settings.max_steps)
@@ -216,6 +229,7 @@ def prepare_stage(
         validation=validation,
         total_steps=total,
         check_every=_check_every(session, number, total, len(validation), stage.method),
+        accumulation=accumulation,
         work=train_tokens * total / steps_per_epoch,
         tools=tool_set,
     )
@@ -380,6 +394,10 @@ class StageRun:
         self._rewards = (
             RewardWatch(max(5, self.rows.total_steps // 10), watched) if watched else None
         )
+        self._loops = LoopWatch()
+        self.looping = False
+        """The answers of the model turned into loops, and the run stopped."""
+        self._last_check_in_loops = False
         self.stopped_early = False
         self.failure: WorkerFailure | None = None
         self.paused: RunPaused | None = None
@@ -524,8 +542,9 @@ class StageRun:
         self.cancelled = self.cancelled or self.session.command is ControlCommand.CANCEL
         return self.cancelled
 
-    def step_ends(self, step: int) -> Next:
-        """What comes after this step, by plan or because the user asked."""
+    def step_ends(self, step: int, *, loops: Sequence[bool] = ()) -> Next:
+        """What comes after this step, by plan or because the user asked. `loops` says for each
+        answer that the model wrote in this step whether it turned into a loop."""
         total, every = self.rows.total_steps, self.rows.check_every
         last = step >= total
         after = Next(check=bool(every and (step % every == 0 or last)), stop=last)
@@ -539,8 +558,12 @@ class StageRun:
             return Next(stop=True)
         if self.session.command is ControlCommand.PAUSE:
             self.pause(RunPaused("pause", "The run is paused. Resume goes on from this step."))
+        self.looping = self.looping or self._loops.add(loops)
         if self.paused:
             after.save = after.stop = True
+        elif self.looping:
+            after.check, after.save, after.stop = bool(every), True, True
+            self.save_reason = CheckpointReason.END
         elif not last and not self._has_time_for_another(after):
             after.check, after.save, after.stop = bool(every), True, True
             self.save_reason = CheckpointReason.END
@@ -578,14 +601,14 @@ class StageRun:
         loss: float | None,
         grad_norm: float | None,
         gpus: tuple[GpuUse, ...] = (),
-        **preference: float | None,
+        **measured: float | None,
     ) -> bool:
         """False when the training broke, and has to stop without a save."""
         session = self.session
         seconds = time.monotonic() - self._step_started
         self._pace.step(seconds)
         session.step = step
-        values, not_finite = finite(loss=loss, grad_norm=grad_norm, **preference)
+        values, not_finite = finite(loss=loss, grad_norm=grad_norm, **measured)
         session.event(
             StepEvent,
             stage=self.number,
@@ -599,6 +622,7 @@ class StageRun:
             if seconds > 0
             else None,
             gpus=gpus,
+            teacher_seconds=round(session.teacher_seconds, 3) if self.stage.teacher else None,
             time_left_s=self._time_left(step),
             **values,
         )
@@ -608,7 +632,7 @@ class StageRun:
         if "loss" in not_finite or gradient_broke:
             self.failure = self.not_a_number(step)
             return False
-        rewards = preference.get("reward_chosen"), preference.get("reward_rejected")
+        rewards = measured.get("reward_chosen"), measured.get("reward_rejected")
         if self._rewards and self._rewards.add(*rewards):
             session.warn(
                 "both_rewards_fall",
@@ -621,13 +645,25 @@ class StageRun:
             )
         return True
 
-    def report_check(self, step: int, loss: float | None, margin: float | None = None) -> Next:
+    def report_check(
+        self,
+        step: int,
+        loss: float | None,
+        margin: float | None = None,
+        *,
+        same_token_share: float | None = None,
+        repeats: float | None = None,
+    ) -> Next:
         """The result of a validation check. Says whether to save, and whether to stop early."""
         session = self.session
         loss = math.nan if loss is None else loss
-        check = self.tracker.add(step, loss)
+        # In a loop both models agree on what comes next, so the loss is low, and says nothing.
+        in_loops = self._last_check_in_loops = self._loops.is_too_many(repeats)
+        check = self.tracker.add(step, math.inf if in_loops else loss)
         session.best_step = self.tracker.best_step
-        values, not_finite = finite(loss=loss, margin=margin)
+        values, not_finite = finite(
+            loss=loss, margin=margin, same_token_share=same_token_share, repeats=repeats
+        )
         session.event(
             ValidationEvent,
             stage=self.number,
@@ -767,6 +803,15 @@ class StageRun:
         """Copy the best checkpoint into the folder of the result."""
         session, step = self.session, self.session.step
         lowest = self.tracker.best_step
+        if lowest is None and (self.looping or self._last_check_in_loops):
+            raise WorkerFailure(
+                "answers_repeat",
+                f"At step {step}, more than half of the answers of the model only repeated the "
+                "same words until they reached their limit. There is no checkpoint from before "
+                "that whose answers were checked.",
+                "Try a lower learning rate. If the untuned model repeats itself too, choose "
+                "another one, or learn from written answers.",
+            )
         used = self._good_checkpoint(lowest if lowest is not None else step)
         # A damaged checkpoint cannot be the best one. The chart, the record and the registry
         # all name the one that is really used.
@@ -807,7 +852,15 @@ class StageRun:
                 stage=self.number,
                 step=step,
             )
-        if self.stopped_early:
+        if self.looping:
+            code = "answers_repeat"
+            message = (
+                f"More than half of the last {LoopWatch.ANSWERS} answers of the model only "
+                f"repeated the same words until they reached their limit, so the run stopped at "
+                f"step {step}. The result is the best checkpoint from before that, from step "
+                f"{used}. A lower learning rate can help."
+            )
+        elif self.stopped_early:
             code = "stopped_early"
             message = (
                 f"The validation loss did not improve in {self.tracker.without_improvement} "
@@ -963,6 +1016,7 @@ def split_memory(
     frozen: int,
     trained: int,
     whole: bool,
+    teacher: int = 0,
     optimizer: int,
     highest: int,
     reserved: int,
@@ -977,7 +1031,7 @@ def split_memory(
     # Gradients exist only during a step. Each is as large as its weight.
     gradients = trained
     weights, adapter = (frozen + trained, 0) if whole else (frozen, trained)
-    known = weights + adapter + gradients + optimizer
+    known = weights + adapter + gradients + optimizer + teacher
     activations = max(0, highest - known)
     cache = max(0, reserved - known - activations)
     other = max(0, used - known - activations - cache)
@@ -989,5 +1043,6 @@ def split_memory(
         "activations_bytes": activations,
         "cache_bytes": cache,
         "other_bytes": other,
+        "teacher_bytes": teacher,
         "total_bytes": known + activations + cache + other,
     }

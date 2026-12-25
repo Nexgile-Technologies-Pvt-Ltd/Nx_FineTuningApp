@@ -68,7 +68,17 @@ class QuestionRow:
     """Tool-using agents: the conversation up to the first answer, for TRL and the tools."""
 
 
-type Rows = list[ChatRow] | list[PreferenceRow] | list[RatedRow] | list[QuestionRow]
+@dataclass(frozen=True, slots=True)
+class PromptRow:
+    """A question. The model writes the answer itself."""
+
+    row_id: str
+    prompt_ids: list[int]
+
+
+type Rows = (
+    list[ChatRow] | list[PreferenceRow] | list[RatedRow] | list[QuestionRow] | list[PromptRow]
+)
 
 
 @dataclass(slots=True)
@@ -187,6 +197,10 @@ class ChatEncoder:
         if marked is not None:
             return marked
         return self._encode_spans(text, self._answer_spans(chat, tools, text, context))
+
+    def question(self, messages: Sequence[Mapping[str, Any]], tools: Any) -> list[int]:
+        """The tokens of a conversation up to the place where the next answer begins."""
+        return self._ids(self._text(clean_messages(messages), tools, open_answer=True))
 
     def _encode_marked(
         self, chat: list[dict[str, Any]], tools: Any, text: str
@@ -416,6 +430,35 @@ def encode_question_rows(
         messages = tuple(chat) if tools is not None else ()
         out.append(QuestionRow(row_id, ids, prompt, question, str(row["reference"]), messages))
         report.total_tokens += len(ids)
+    return out
+
+
+def encode_prompt_rows(
+    rows: Iterator[dict[str, Any]],
+    encoder: ChatEncoder,
+    max_length: int,
+    longest_answer: int,
+    report: RowReport,
+) -> list[PromptRow]:
+    """Encode each question up to where the answer begins, with room for the answer after it."""
+    out = []
+    for row in rows:
+        row_id = str(row["row_id"])
+        try:
+            ids = encoder.question(row["prompt"], row.get("tools"))
+        except CannotEncode as error:
+            report.drop(row_id, str(error))
+            continue
+        report.longest_tokens = max(report.longest_tokens, len(ids))
+        if len(ids) > max_length - longest_answer:
+            report.drop(
+                row_id,
+                f"The question has {len(ids)} tokens. With an answer of up to {longest_answer} it "
+                f"is longer than {max_length}.",
+            )
+            continue
+        report.total_tokens += len(ids)
+        out.append(PromptRow(row_id, ids))
     return out
 
 

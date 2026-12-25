@@ -15,6 +15,9 @@ A worker is a separate process. It gets a run folder, writes `events.jsonl` and
 
     python -I -m nx_trainer --run-dir <run folder> --model-dir <base model folder>
 
+`--teacher-dir <folder>` is there too when a stage has a teacher, once for each teacher, in the
+order in which the run file names them for the first time.
+
 Pause and cancel go through `control.json` in the same folder. Signals would be shorter,
 but Windows has no polite one, and a file also works over SSH.
 
@@ -258,12 +261,18 @@ class Method(StrEnum):
     GRPO = "grpo"
     """Reinforcement tuning (TRN-13): the model writes several answers to each question, graders
     score them, and it learns to write the ones that pass. `Stage.grader` names the graders."""
+    DISTIL_ON_POLICY = "distil_on_policy"
+    """The model answers the questions itself, and learns how a larger model would have gone on at
+    each word. Only the questions of the dataset are used."""
 
     @property
     def short_name(self) -> str:
         """As people write it in a sentence."""
-        plain = self is Method.CONTINUED_PRETRAINING
-        return "continued pretraining" if plain else self.value.upper()
+        plain = {
+            Method.CONTINUED_PRETRAINING: "continued pretraining",
+            Method.DISTIL_ON_POLICY: "on-policy distillation",
+        }
+        return plain.get(self) or self.value.upper()
 
     @property
     def compares(self) -> bool:
@@ -413,6 +422,39 @@ class ToolsRef(_Choices):
     ends unfinished and gets no reward."""
 
 
+class StartFrom(_Choices):
+    """An adapter from an earlier run. Training continues from it."""
+
+    run_id: Text
+    adapter_digest: Digest
+
+
+class Divergence(StrEnum):
+    """How the difference between two models is measured, word by word."""
+
+    REVERSE_KL = "reverse_kl"
+    """The model learns to leave out what the teacher would not say."""
+    FORWARD_KL = "forward_kl"
+    """The model learns to cover everything that the teacher could say."""
+    JENSEN_SHANNON = "jensen_shannon"
+    """Half of both."""
+
+
+class Teacher(_Choices):
+    """The model that `distil_on_policy` learns from. It has to have the same vocabulary as the
+    base model, and it is on the same device for the whole stage."""
+
+    model: BaseModelRef
+    adapter: StartFrom | None = None
+    """The adapter of an earlier run, when a model of one's own teaches. `model` is its base."""
+    weights_bits: Literal[16, 8, 4] = 16
+    divergence: Divergence = Divergence.REVERSE_KL
+    temperature: Annotated[Number, Field(gt=0, le=2)] = 1.0
+    """Of the answers that the model writes, and of the comparison with the teacher."""
+    longest_answer: Annotated[StrictInt, Field(ge=8, le=32_768)] = 512
+    """Tokens. The model stops there, whether its answer is complete or not."""
+
+
 class Stage(_Choices):
     method: Method
     dataset: DatasetRef
@@ -454,9 +496,25 @@ class Stage(_Choices):
                 )
         return self
 
+    teacher: Teacher | None = Field(default=None, exclude_if=lambda teacher: teacher is None)
+    """Only for `distil_on_policy`. A run file of any other method does not have it, so its digest
+    stays what it was."""
+
     @model_validator(mode="after")
     def _settings_belong_to_the_method(self) -> Self:
         method, settings = self.method, self.settings
+        needs_teacher = method is Method.DISTIL_ON_POLICY
+        if needs_teacher and self.teacher is None:
+            raise ValueError(f"teacher is needed for the method '{method.value}'")
+        if not needs_teacher and self.teacher is not None:
+            raise ValueError(
+                f"teacher has no meaning for the method '{method.value}'. Leave it out"
+            )
+        if self.teacher and self.teacher.longest_answer >= settings.max_length:
+            raise ValueError(
+                "teacher.longest_answer must be less than settings.max_length, because the "
+                "question needs room too"
+            )
         if method.compares and settings.beta is None:
             raise ValueError(f"settings.beta is needed for the method '{method.value}'")
         if not method.compares and settings.beta is not None:
@@ -469,13 +527,6 @@ class Stage(_Choices):
                 "the answers of one batch with each other"
             )
         return self
-
-
-class StartFrom(_Choices):
-    """An adapter from an earlier run. Training continues from it."""
-
-    run_id: Text
-    adapter_digest: Digest
 
 
 class ScriptRef(_Choices):
@@ -595,12 +646,23 @@ class RunSpec(_Choices):
                 "stages must hold one stage when a script trains the model, because the script "
                 "makes one result"
             )
+        if self.script is not None and self.stages[0].teacher is not None:
+            raise ValueError(
+                "stages[0].teacher must be left out when a script trains the model, because a "
+                "script gets no teacher"
+            )
         return self
 
     @property
     def tuning_name(self) -> str:
         """What is trained, in the words that people use."""
         return tuning_name(self.adapter.type, self.precision.weights_bits)
+
+    @property
+    def teachers(self) -> tuple[BaseModelRef, ...]:
+        """Each model that scores answers in a stage, once, in the order of the stages."""
+        named = (stage.teacher.model for stage in self.stages if stage.teacher is not None)
+        return tuple(dict.fromkeys(named))
 
     @property
     def digest(self) -> str:
@@ -874,6 +936,8 @@ class StageInputs(_Report):
     train: RowsFile
     validation: RowsFile | None = None
     tools: ToolsFile | None = None
+    teacher_adapter: RelativePath | None = None
+    """The folder with the adapter that `teacher.adapter` names."""
 
 
 class Parent(_Report):
@@ -1103,6 +1167,14 @@ class StepEvent(_Event):
     """Preference tuning only: reward of the chosen answer minus that of the rejected one."""
     reward_chosen: float | None = None
     reward_rejected: float | None = None
+    same_token_share: float | None = None
+    """On-policy distillation only: the share of the words, from 0 to 1, at which the model and its
+    teacher find the same next word the most likely."""
+    repeats: float | None = None
+    """On-policy distillation only: the share of the answers of this step that ended in a loop."""
+    teacher_seconds: float | None = None
+    """On-policy distillation only: the time that the teacher has used so far in this run. It is
+    part of the working time."""
     not_finite: tuple[str, ...] = ()
     """Names of values that were infinite or not a number. JSON cannot hold those."""
     tokens: int
@@ -1119,6 +1191,9 @@ class ValidationEvent(_Event):
     step: int
     loss: float | None
     margin: float | None = None
+    same_token_share: float | None = None
+    repeats: float | None = None
+    """Both as in `StepEvent`, over all validation rows."""
     not_finite: tuple[str, ...] = ()
     best: bool
     """True when this is the lowest loss of the stage so far."""
@@ -1126,7 +1201,7 @@ class ValidationEvent(_Event):
 
 
 class MemoryEvent(_Event):
-    """Measured memory of one device. The seven parts add up to `total_bytes`."""
+    """Measured memory of one device. The parts add up to `total_bytes`."""
 
     type: Literal["memory"] = "memory"
     stage: int
@@ -1142,6 +1217,8 @@ class MemoryEvent(_Event):
     """Reserved by the training software and free for the next step."""
     other_bytes: int = 0
     """Used by the driver or by other programs on the same device."""
+    teacher_bytes: int = 0
+    """The weights of the teacher, for on-policy distillation."""
     total_bytes: int
     limit_bytes: int | None
     """What the device has. None when the system does not report it."""
@@ -1156,6 +1233,7 @@ class MemoryEvent(_Event):
             + self.activations_bytes
             + self.cache_bytes
             + self.other_bytes
+            + self.teacher_bytes
         )
         if parts != self.total_bytes:
             raise ValueError(f"the parts add up to {parts}, but total_bytes is {self.total_bytes}")
@@ -1188,7 +1266,7 @@ class StageOutcome(_Report):
 
     stage: int
     code: str
-    """`finished`, `stopped_early` or `time_limit`."""
+    """`finished`, `stopped_early`, `answers_repeat` or `time_limit`."""
     message: str
     steps: int
     """The last step that was trained."""
@@ -1605,6 +1683,10 @@ class RunRecord(_Report):
     working_seconds: float
     gpu_hours: float
     """Working time multiplied by the number of GPUs. Zero for a run on the processor."""
+    teacher_seconds: float | None = None
+    """The part of the working time in which a teacher read the answers of the model. None for a
+    run without a teacher."""
+    teachers: tuple[BaseModelRef, ...] = ()
     tokens: int
     compute_estimate: ComputeEstimate | None
     state: EndState
