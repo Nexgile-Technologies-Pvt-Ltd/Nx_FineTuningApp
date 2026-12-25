@@ -107,6 +107,8 @@ def full_rows(draw: st.DrawFn) -> NewRow:
     answer = (Message(role="assistant", content=draw(TEXT), name=draw(st.none() | TEXT)),)
     called = (CALL, Message(role="tool", content=draw(TEXT), tool_call_id="call_7"))
     messages = (*turns, *(called if draw(st.booleans()) else ()))
+    # A row that is only a question has no answer at the end.
+    purposes = [p for p in RowPurpose if p is not RowPurpose.QUESTION]
     return NewRow(
         kind=RowKind.PREFERENCE if preference else RowKind.CHAT,
         messages=messages if preference else (*messages, *answer),
@@ -116,7 +118,7 @@ def full_rows(draw: st.DrawFn) -> NewRow:
         category=draw(st.none() | TEXT),
         split=draw(st.sampled_from(Split)),
         origin=draw(st.sampled_from([RowOrigin.PERSON, RowOrigin.IMPORT, RowOrigin.TEACHER])),
-        purpose=draw(st.sampled_from(RowPurpose)),
+        purpose=draw(st.sampled_from(purposes)),
         synthetic=draw(st.booleans()),
         citations=tuple(
             passage(f"d{i}", "p") for i in range(draw(st.integers(min_value=0, max_value=2)))

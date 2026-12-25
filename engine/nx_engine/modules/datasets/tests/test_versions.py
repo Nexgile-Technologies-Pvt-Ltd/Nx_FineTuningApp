@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,7 +22,9 @@ from nx_engine.contracts.datasets import (
     NewRow,
     ReviewState,
     RowKind,
+    RowNotValidError,
     RowOrigin,
+    RowPurpose,
     Split,
     TeacherRecord,
     VersionFrozenError,
@@ -625,3 +628,28 @@ def test_a_row_is_in_its_version_before_something_points_to_it(world: World) -> 
     )
     world.service.add_rows(version.id, [pair])
     assert written == ["datasets_member", "datasets_preference"]
+
+
+def test_a_row_can_be_only_a_question_for_on_policy_distillation(world: World) -> None:
+    """The model writes the answer itself while it trains (#117, dev12)."""
+    ask, answer = Message(role="user", content="How long?"), Message(role="assistant", content="10")
+    draft = world.service.create_draft(project_id=PROJECT, name="Sample questions")
+    only_asks = NewRow(
+        kind=RowKind.CHAT,
+        messages=(ask,),
+        origin=RowOrigin.PERSON,
+        purpose=RowPurpose.QUESTION,
+        citations=(cite(a_chunk(world)),),
+    )
+    assert world.service.add_rows(draft.id, [only_asks]) == 1
+    status = world.service.support.status(draft.id)
+    assert (status.waiting, status.without_passage) == (0, 1), "there is no answer to check"
+    for wrong in ((ask, answer), (answer,), ()):
+        with pytest.raises(RowNotValidError, match="ends with a question"):
+            world.service.add_rows(draft.id, [replace(only_asks, messages=wrong)])
+    with pytest.raises(RowNotValidError, match="no answer to learn from"):
+        world.service.add_rows(draft.id, [replace(only_asks, purpose=RowPurpose.ANSWER)])
+    frozen = world.service.freeze(draft.id)
+    [row] = world.service.iter_rows(frozen.id)
+    assert (row.messages, row.purpose) == ((ask,), RowPurpose.QUESTION)
+    assert world.service.support_result(frozen.id).waiting == 0

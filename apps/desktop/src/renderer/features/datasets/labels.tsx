@@ -267,6 +267,7 @@ export const PURPOSE: Record<Row['purpose'], string> = {
   answer: 'answer from the documents',
   not_in_documents: 'say that the documents have no answer',
   refusal: 'refuse',
+  question: 'answer by itself, while a teacher scores each word',
 };
 
 /** The formats that a record of a file can have. */

@@ -46,6 +46,9 @@ class RowPurpose(StrEnum):
     ANSWER = "answer"
     NOT_IN_DOCUMENTS = "not_in_documents"
     REFUSAL = "refusal"
+    QUESTION = "question"
+    """Only a question. In on-policy distillation the model writes the answer itself, and a
+    teacher scores it (DST-4)."""
 
 
 class Mistake(StrEnum):
