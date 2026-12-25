@@ -5,13 +5,23 @@ from __future__ import annotations
 import csv
 import io
 import json
+from dataclasses import replace
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.security import EgressPurpose, Security
+from nx_engine.contracts.serving import Serving
 from nx_engine.core import registry as modules
+from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.fakes.registry import (
+    FAILED_GATE_VERSION_ID,
+    LIVE_VERSION_ID,
+    PASSED_VERSION_ID,
+)
 from nx_engine.modules.router.service import current
 
 from .test_log import decision, gap, item
@@ -151,6 +161,61 @@ def test_the_policy_from_a_draft_to_the_return(client: TestClient) -> None:
         (2, False),
         (1, True),
     ]
+
+
+def test_a_task_moves_in_steps(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    line = f"line:{CLAIMS_LINE_ID}"
+    evaluation, serving = FakeEvaluation(), modules.get(Serving)
+    for version_id in (LIVE_VERSION_ID, PASSED_VERSION_ID):
+        evaluation.set_gate(version_id, GateStatus.PASSED)
+    parts = replace(current()._parts, evaluation=evaluation)
+    monkeypatch.setattr(current().routing._proofs, "_parts", parts)
+    serving.switch(CLAIMS_LINE_ID, LIVE_VERSION_ID)
+    assert client.get(f"{URL}/rollouts").json() == []
+    client.post(
+        f"{URL}/agents",
+        json={"name": "Sample: Agent", "project_id": CLAIMS_PROJECT_ID, "model": line},
+    )
+    policy = {
+        "tasks": [{"name": "claims", "line_id": CLAIMS_LINE_ID}, {"name": "letters"}],
+        "rules": [{"id": "claims", "name": "Claims", "models": [line]}],
+    }
+    client.put(f"{URL}/policy/draft", json={"policy": policy, "revision": None})
+    client.post(f"{URL}/policy/draft/activate", json={"revision": 1, "reason": "Sample"})
+
+    choices = client.get(f"{URL}/rollouts/choices").json()
+    assert [step["percent"] for step in choices["usual_steps"]] == [10, 50, 100]
+    claims, letters = choices["tasks"]
+    assert [m["target_id"] for m in claims["now"]] == [LIVE_VERSION_ID]
+    problems = {m["target_id"]: m["problem"] for m in claims["models"]}
+    assert problems[PASSED_VERSION_ID] is None
+    assert "is not released" in problems[FAILED_GATE_VERSION_ID]
+    assert LIVE_VERSION_ID not in problems
+    assert letters["models"] == []
+
+    body = {"task": "claims", "to_target_id": PASSED_VERSION_ID, "reason": "The tests passed."}
+    started = client.post(f"{URL}/rollouts", json=body)
+    assert started.status_code == 201, started.text
+    move = started.json()
+    assert (move["state"], move["percent"], move["is_starting"]) == ("running", 10, False)
+    assert (move["next_percent"], move["later_percents"]) == (50, [50, 100])
+    assert move["needs_reason"] == "This step still needs 100 more requests and 60 more minutes."
+    assert [step["state"] for step in move["steps"]] == ["now", "later", "later"]
+    assert client.get(f"{URL}/rollouts/choices").json()["tasks"][0]["is_moving"]
+
+    address = f"{URL}/rollouts/{move['id']}"
+    refused = client.post(f"{address}/next", json={}).json()
+    assert refused["code"] == "router.rollout_conflict"
+    assert refused["next_step"]
+    held = client.post(f"{address}/hold", json={"reason": "Strange answers."}).json()
+    assert (held["state"], held["state_reason"]) == ("held", "Strange answers.")
+    going = client.post(f"{address}/next", json={"reason": "It was a wrong document."}).json()
+    assert (going["percent"], going["state"]) == (50, "running")
+    assert [step["state"] for step in going["steps"]] == ["done", "now", "later"]
+    back = client.post(f"{address}/back", json={"reason": "Not needed."}).json()
+    assert (back["percent"], back["state"], back["next_percent"]) == (0, "taken_back", None)
+    assert [step["state"] for step in back["steps"]] == ["done", "done", "left_out"]
+    assert client.get(f"{URL}/rollouts").json() == [back]
 
 
 def test_a_draft_that_cannot_be_read_is_refused(client: TestClient) -> None:

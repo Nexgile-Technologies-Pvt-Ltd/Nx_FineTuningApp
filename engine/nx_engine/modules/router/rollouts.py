@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from nx_gateway.settings import Refusal
 
@@ -49,6 +50,35 @@ MAX_STEPS = 10
 _SWITCHING = (SwitchState.WAITING, SwitchState.STARTING, SwitchState.CHECKING)
 
 
+#: A version in another state cannot become a canary, see the registry.
+_MOVABLE = (
+    VersionStatus.CANDIDATE,
+    VersionStatus.SHADOW,
+    VersionStatus.CANARY,
+    VersionStatus.LIVE,
+)
+MAX_VERSIONS = 50
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelChoice:
+    target_id: str
+    name: str
+    problem: str | None
+    """Why this model cannot get the task. None: it can."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskChoice:
+    """What a person can choose for a new move of one task."""
+
+    task: str
+    is_moving: bool
+    now: tuple[ModelChoice, ...]
+    """The models that get it now, the most usual one first."""
+    models: tuple[ModelChoice, ...]
+
+
 class Rollouts:
     def __init__(
         self,
@@ -72,6 +102,47 @@ class Rollouts:
         self._lock = threading.RLock()
 
     # What a person does
+
+    def choices(self) -> list[TaskChoice]:
+        moving = {move.task for move in self._store.active()}
+        snapshot = self._routing.without_moves()
+        targets = snapshot.book.targets
+        found = []
+        for task in self._routing.policies.active().intact().tasks:
+            now = self._routing.models_of_task(task.name, snapshot)
+            names = [*(row.id for row in self._targets.rows()), *self._versions(task.line_id)]
+            models = (self._choice(name, task.name) for name in names)
+            found.append(
+                TaskChoice(
+                    task=task.name,
+                    is_moving=task.name in moving,
+                    now=tuple(
+                        ModelChoice(target_id=t, name=targets[t].name, problem=None) for t in now
+                    ),
+                    models=tuple(m for m in models if [m.target_id] != now),
+                )
+            )
+        return found
+
+    def _versions(self, line_id: str | None) -> list[str]:
+        if line_id is None:
+            return []
+        try:
+            page = self._parts.registry.list_versions(
+                line_id, statuses=_MOVABLE, limit=MAX_VERSIONS
+            )
+        except RegistryError as error:
+            log.warning("The versions of a model line are not known: %s", error.detail)
+            return []
+        return [f"{VERSION}{version.id}" for version in page.items]
+
+    def _choice(self, model: str, task: str) -> ModelChoice:
+        target, problem = self._targets.resolve(model).target, None
+        try:
+            self._allowed(model, task)
+        except TargetNotAllowedError as error:
+            problem = error.detail
+        return ModelChoice(target_id=target.id, name=target.name, problem=problem)
 
     def start(
         self,
@@ -153,8 +224,8 @@ class Rollouts:
                     f"“{move.to_name}” is still starting, so this step has not begun.",
                     next_step="Wait until the model is ready.",
                 )
-            if reason is None:
-                self._refuse_too_early(move, jumps=percent is not None)
+            if reason is None and (refusal := self.why_not_yet(move, jumps=percent is not None)):
+                raise refusal
             percent = move.plan[position].percent
             reason = reason or f"The step at {move.percent}% had its minimum time and requests."
             self._mark_as_canary(move.to_target_id, percent, reason)
@@ -162,14 +233,15 @@ class Rollouts:
             self._changed()
             return self._finish(move) if move.is_last_step else move
 
-    def _refuse_too_early(self, move: Move, *, jumps: bool) -> None:
+    def why_not_yet(self, move: Move, *, jumps: bool = False) -> RolloutConflictError | None:
+        """Why the next step needs a reason. None: it needs only the person's action."""
         if move.state is RolloutState.HELD:
-            raise RolloutConflictError(
+            return RolloutConflictError(
                 f"This step is on hold. {move.state_reason}",
                 next_step="Give a reason to go on, or take the move back.",
             )
         if jumps:
-            raise RolloutConflictError(
+            return RolloutConflictError(
                 "A jump over the plan needs a reason.", next_step="Write why it is safe now."
             )
         missing = []
@@ -178,11 +250,12 @@ class Rollouts:
         earliest = move.earliest_next
         if earliest is not None and (rest := earliest - self._parts.clock()).total_seconds() > 0:
             missing.append(f"{int(rest.total_seconds() // 60) + 1:,} more minutes")
-        if missing:
-            raise RolloutConflictError(
-                f"This step still needs {' and '.join(missing)}.",
-                next_step="Wait, or give a reason to go on now.",
-            )
+        if not missing:
+            return None
+        return RolloutConflictError(
+            f"This step still needs {' and '.join(missing)}.",
+            next_step="Wait, or give a reason to go on now.",
+        )
 
     def hold(self, rollout_id: str, *, reason: str) -> Move:
         reason = _checked_reason(reason)

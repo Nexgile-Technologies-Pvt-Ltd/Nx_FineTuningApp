@@ -63,6 +63,7 @@ function Trial(props: { agents: Agent[]; policy: Policy; useDraft?: boolean }) {
       data_class: '',
       region: '',
       user_group: '',
+      conversation: '',
       input_tokens: '',
       has_tools: false,
       key_id: '',
@@ -81,6 +82,7 @@ function Trial(props: { agents: Agent[]; policy: Policy; useDraft?: boolean }) {
         data_class: values.data_class || null,
         region: values.region || null,
         user_group: values.user_group || null,
+        conversation: values.conversation.trim() || null,
         input_tokens: tokens === null ? null : Math.round(tokens),
         has_tools: values.has_tools,
         key_id: values.key_id || null,
@@ -132,6 +134,12 @@ function Trial(props: { agents: Agent[]; policy: Policy; useDraft?: boolean }) {
             {...form.field('user_group')}
           />
         )}
+        <TextField
+          label="Conversation"
+          optional
+          hint="While a task moves in steps, a conversation stays with one model."
+          {...form.field('conversation')}
+        />
         <NumberField
           label="Length of the request"
           unit="tokens"

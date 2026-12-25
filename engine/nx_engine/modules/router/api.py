@@ -18,7 +18,7 @@ from nx_engine.contracts.router import (
     TargetSpec,
 )
 from nx_engine.core.types import ContractModel, UtcDatetime
-from nx_engine.modules.router import log_api
+from nx_engine.modules.router import log_api, rollout_api
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
 from nx_engine.modules.router.policy import RoutingPolicy
@@ -34,6 +34,7 @@ from nx_engine.modules.router.web import CandidateView, Service, candidate_view,
 
 router = APIRouter()
 router.include_router(log_api.router)
+router.include_router(rollout_api.router)
 
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]
@@ -298,6 +299,9 @@ class RouteTrial(ContractModel):
     max_output_tokens: Annotated[int, Field(ge=0, le=100_000_000)] | None = None
     key_id: str | None = Field(default=None, description="Decide as if this key was used.")
     use_draft: bool = Field(default=False, description="Decide with the draft.")
+    conversation: Annotated[str, Field(max_length=500)] | None = Field(
+        default=None, description="While a task moves in steps, this name decides its side."
+    )
 
 
 class RouteTrialResult(ContractModel):
@@ -384,6 +388,7 @@ def try_request(body: RouteTrial, service: Service) -> RouteTrialResult:
             data_class=body.data_class or None,
             region=body.region or None,
             user_group=body.user_group or None,
+            conversation_id=body.conversation or None,
             input_tokens=body.input_tokens,
             max_output_tokens=body.max_output_tokens,
         ),

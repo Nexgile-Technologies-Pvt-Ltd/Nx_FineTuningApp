@@ -8,6 +8,7 @@ const TABS = [
   { id: '/router', label: 'Agents' },
   { id: '/router/models', label: 'Models' },
   { id: '/router/policy', label: 'Policy' },
+  { id: '/router/moves', label: 'Moves' },
   { id: '/router/log', label: 'Log' },
 ] as const;
 
