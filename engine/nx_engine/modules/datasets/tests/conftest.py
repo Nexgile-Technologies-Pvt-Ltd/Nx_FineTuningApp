@@ -9,6 +9,7 @@ import pytest
 from nx_engine.contracts.datasets import Datasets, DatasetVersion
 from nx_engine.core import db, jobs, registry
 from nx_engine.fakes.catalogue import FakeCatalogue
+from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.llm import FakeLlm
@@ -52,6 +53,7 @@ class World:
             catalogue=lambda: self.catalogue,
             llm=lambda: self.llm,
             gates=lambda: self.gates,
+            compute=FakeCompute,
         )
 
     def store(self, data: bytes | str, name: str = "SAMPLE.jsonl") -> str:

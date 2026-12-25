@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import time
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
@@ -24,6 +25,7 @@ from nx_engine.contracts.llm import (
     LicenceRefusedError,
     ModelNotReadyError,
     ResultStatus,
+    ServiceError,
 )
 from nx_engine.fakes.catalogue import (
     LOCKED_TEACHER_ID,
@@ -31,6 +33,7 @@ from nx_engine.fakes.catalogue import (
     UNKNOWN_TERMS_ID,
 )
 from nx_engine.fakes.curation import FakeCuration, make_chunk
+from nx_engine.modules.datasets import runs as runs_module
 from nx_engine.modules.datasets.documents import PassageState
 from nx_engine.modules.datasets.pairs import (
     NoEarlierRunError,
@@ -279,6 +282,75 @@ def test_the_run_waits_for_a_slow_or_limited_teacher(world: World) -> None:
     version = draft(world)
     done = run(world, version)
     assert (done.state, done.made, done.failed) == (RunState.SUCCEEDED, 4, 0)
+
+
+def test_the_user_sees_why_a_run_waits(world: World) -> None:
+    fill(world, TEXTS[:2])
+    version = draft(world)
+    runs = world.service.runs
+    runs.waits = (60.0, 0.0)
+    world.llm.next_results(*[ResultStatus.ERROR] * 2)
+    started = world.service.pairs.start(version, SETTINGS)
+    until = time.monotonic() + 20
+    while (waiting := runs.get(started.id)).reason is None and time.monotonic() < until:
+        time.sleep(0.01)
+    assert waiting.state is RunState.RUNNING
+    assert waiting.reason
+    assert waiting.next_step
+    assert "tries again in 60 seconds" in waiting.next_step
+    assert runs.pause(started.id).reason is None
+
+    # The words go away as soon as the model answers again.
+    seen: list[str | None] = []
+
+    def look(request: GenerateRequest) -> str:
+        seen.append(runs.get(started.id).reason)
+        return teacher(request)
+
+    world.llm.answer = look
+    world.llm.next_results(ResultStatus.ERROR)
+    runs.waits = (0.0,)
+    with patch.object(runs_module, "BATCH", 1):
+        runs.resume(started.id)
+        assert runs.wait(started.id).state is RunState.SUCCEEDED
+    assert seen[-1] is None
+    assert any(seen)
+
+
+def test_no_step_fails_because_the_network_is_off(world: World) -> None:
+    fill(world, TEXTS[:4])
+    world.llm.answer = teacher
+    version = draft(world)
+    asked = 0
+    ask = world.llm.generate
+
+    def generate(request: GenerateRequest, *args: Any, **more: Any) -> GenerateResult:
+        """The first two answers come, and then the network is off for a long time."""
+        nonlocal asked
+        asked += 1
+        result = ask(request, *args, **more)
+        if asked in (1, 2) or asked > 2 + 2 * 2 * TRIES:
+            return result
+        error = ServiceError(
+            code="no_connection", detail="The app could not reach Sample.", next_step="Check it."
+        )
+        return replace(result, status=ResultStatus.ERROR, text="", error=error)
+
+    world.service.runs.waits = (0.0,) * 2 * TRIES
+    with patch.object(world.llm, "generate", generate):
+        done = world.service.runs.wait(world.service.pairs.start(version, SETTINGS).id)
+    assert (done.state, done.made, done.failed) == (RunState.SUCCEEDED, 8, 0)
+    assert done.reason is None
+
+    # When it stays off, the run stops with a message and keeps what is open.
+    asked = 0
+    world.service.runs.waits = (0.0,)
+    with patch.object(world.llm, "generate", generate):
+        stopped = world.service.runs.wait(world.service.pairs.start(draft(world), SETTINGS).id)
+    assert (stopped.state, stopped.done, stopped.failed) == (RunState.PAUSED, 2, 0)
+    assert "could not reach Sample" in str(stopped.reason)
+    world.service.runs.resume(stopped.id)
+    assert world.service.runs.wait(stopped.id).state is RunState.SUCCEEDED
 
 
 def test_a_teacher_that_stays_away_pauses_the_run(world: World) -> None:

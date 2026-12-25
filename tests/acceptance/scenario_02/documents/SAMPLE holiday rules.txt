@@ -1,0 +1,7 @@
+SAMPLE holiday rules
+
+Made up for a test. Sample Mutual does not exist.
+
+Every employee has 28 days of holiday in a year. Up to five days can be moved to the next year, and they end on 31 March.
+
+A holiday of more than two weeks needs a request eight weeks before it starts. The team leader answers within five working days. Employees with children of school age come first in the school holidays.

@@ -69,6 +69,8 @@ WAITS = (5.0, 15.0, 60.0, 300.0, 900.0)
 TRIES = 3
 # A time estimate needs this many finished steps (proposed).
 ENOUGH_FOR_ESTIMATE = 20
+# The code of `llm` for a service that the app cannot reach, for example without a network.
+_NO_CONNECTION = "no_connection"
 # Answers of a service that do not get better by waiting.
 _NEEDS_A_PERSON = {400, 401, 402, 403, 404}
 
@@ -230,6 +232,18 @@ class _Stop(Exception):
     def __init__(self, state: RunState, reason: str, next_step: str) -> None:
         super().__init__(reason)
         self.state, self.reason, self.next_step = state, reason, next_step
+
+
+@dataclass(frozen=True, slots=True)
+class _Trouble:
+    """A step without an answer, to try again."""
+
+    step: Step
+    words: str
+    """What the model or the service said."""
+    wait: float | None = None
+    """The seconds that it asked us to wait, if it did."""
+    no_connection: bool = False
 
 
 class Runs:
@@ -619,32 +633,54 @@ class Runs:
             trouble = self._ask_all(job, task, live, open_steps)
             answered += len(open_steps) - len(trouble)
             clock = self._add_time(job, clock)
-            if live.cancel.cancelled or not trouble:
+            if silent and (answered or not trouble):
+                self._say_why_it_waits(job, None, 0)
                 silent = 0
+            if live.cancel.cancelled or not trouble:
                 continue
-            if answered or all(step.position in tries for step, _, _ in trouble):
+            # Without a connection, no step has a problem of its own.
+            away = next((it.words for it in trouble if it.no_connection), None)
+            words = away or trouble[0].words
+            if away is None and (answered or all(it.step.position in tries for it in trouble)):
                 # The service works, or it did when these steps failed before. So they have a
                 # problem of their own.
-                silent = 0
-                for step, wait, words in trouble:
-                    if wait is not None:
+                if silent:
+                    self._say_why_it_waits(job, None, 0)
+                    silent = 0
+                for it in trouble:
+                    if it.wait is not None:
                         continue
-                    tries[step.position] = tries.get(step.position, 0) + 1
-                    if tries[step.position] >= TRIES:
-                        self._save(job, step, task.fail(job, step, words), None)
+                    position = it.step.position
+                    tries[position] = tries.get(position, 0) + 1
+                    if tries[position] >= TRIES:
+                        self._save(job, it.step, task.fail(job, it.step, it.words), None)
                 seconds = self.waits[0]
             else:
                 if silent >= len(self.waits):
                     raise _Stop(
                         RunState.PAUSED,
-                        f"The model has given no answer for a long time. {trouble[0][2]}",
+                        f"The model has given no answer for a long time. {words}",
                         "Check that it runs, then go on with this run.",
                     )
                 seconds = self.waits[silent]
                 silent += 1
-            asked_to_wait = [wait for _, wait, _ in trouble if wait is not None]
-            live.cancel.wait(max([seconds, *asked_to_wait]))
+            seconds = max([seconds, *(it.wait for it in trouble if it.wait is not None)])
+            if silent:
+                self._say_why_it_waits(job, words, seconds)
+            live.cancel.wait(seconds)
             clock = time.monotonic()
+
+    def _say_why_it_waits(self, job: Job, words: str | None, seconds: float) -> None:
+        """The user sees it at the run while the app waits, for example when the network is off."""
+        span = f"{seconds:.0f} seconds" if seconds < 120 else f"{seconds / 60:.0f} minutes"
+        next_step = f"The app tries again in {span}. Nothing that was done is lost."
+        with self._datasets.session() as session:
+            session.execute(
+                update(RunRecord)
+                .where(RunRecord.key == job.run_key)
+                .values(reason=words, next_step=next_step if words else None)
+                .execution_options(synchronize_session=False)
+            )
 
     def _add_time(self, job: Job, since: float) -> float:
         """Keep the working time up to date for the estimate. Returns the time now."""
@@ -664,10 +700,9 @@ class Runs:
         task: Task,
         live: _Live,
         steps: Sequence[tuple[Step, GenerateRequest]],
-    ) -> list[tuple[Step, float | None, str]]:
-        """Ask the model for each step and save what comes. Returns the steps to try again,
-        each with the seconds the model asked us to wait, if it did, and what it said."""
-        trouble: list[tuple[Step, float | None, str]] = []
+    ) -> list[_Trouble]:
+        """Ask the model for each step and save what comes. Returns the steps to try again."""
+        trouble: list[_Trouble] = []
         stop: _Stop | None = None
         if not steps:
             return trouble
@@ -683,7 +718,7 @@ class Runs:
                     if isinstance(answer, TextTooLongError):
                         self._save(job, step, task.fail(job, step, answer.detail), None)
                     elif isinstance(answer, ModelNotReadyError):
-                        trouble.append((step, answer.retry_after_seconds, answer.detail))
+                        trouble.append(_Trouble(step, answer.detail, answer.retry_after_seconds))
                     elif stop is None:
                         gate = isinstance(answer, LicenceRefusedError)
                         state = RunState.FAILED if gate else RunState.PAUSED
@@ -694,12 +729,13 @@ class Runs:
                     case ResultStatus.COMPLETE:
                         self._save(job, step, None, answer, task)
                     case ResultStatus.CANCELLED:
-                        trouble.append((step, 0.0, ""))
+                        trouble.append(_Trouble(step, "", 0.0))
                     case ResultStatus.ERROR:
                         error = answer.error
                         words = "The service failed." if error is None else error.detail
                         self._note_use(job, answer)
-                        trouble.append((step, None, words))
+                        gone = error is not None and error.code == _NO_CONNECTION
+                        trouble.append(_Trouble(step, words, no_connection=gone))
                         if error is not None and error.http_status in _NEEDS_A_PERSON:
                             stop = stop or _Stop(RunState.PAUSED, words, error.next_step)
                             batch.cancel()

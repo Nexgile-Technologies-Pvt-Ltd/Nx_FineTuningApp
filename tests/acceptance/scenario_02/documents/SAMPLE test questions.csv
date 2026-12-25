@@ -1,0 +1,5 @@
+question,reference,slice
+SAMPLE: How long may a journey be for second class?,Less than four hours,Travel
+SAMPLE: Up to how much is a hotel night in Zurich paid?,190 euros,Travel
+SAMPLE: After how many years is a laptop replaced?,Four years,Equipment
+SAMPLE: How many days for courses does an employee have in a year?,Five days,Courses

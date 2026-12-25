@@ -1,0 +1,15 @@
+SAMPLE travel rules
+
+Made up for a test. Sample Mutual does not exist.
+
+Trains
+
+Employees book second class for every journey that takes less than four hours. For a journey of four hours or more, first class is allowed. The booking office needs the request at least three working days before the journey.
+
+Hotels
+
+Sample Mutual pays up to 120 euros for one night in a hotel. In Zurich and in London the limit is 190 euros. Breakfast is included in this limit.
+
+Rental cars
+
+A rental car is allowed when no train reaches the place within two hours. The car must be of the compact class. Fuel is paid only with a receipt.

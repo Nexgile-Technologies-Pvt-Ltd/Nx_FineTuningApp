@@ -1,0 +1,9 @@
+SAMPLE equipment rules
+
+Made up for a test. Sample Mutual does not exist.
+
+Every new employee gets a laptop and a headset on the first day. A laptop is replaced after four years. The help desk repairs a broken laptop within two working days and lends another one until then.
+
+A lost laptop must be reported to the help desk within one hour. The help desk then deletes the data on it from a distance.
+
+Private use of the laptop is allowed for e-mail and news. Private software may not be installed.

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import re
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -227,6 +229,30 @@ def test_a_draft_that_changes_during_the_freeze_stays_a_draft(
     with pytest.raises(VersionNotReadyError, match="was changed while"):
         world.freeze(version_id)
     assert world.service.get_version(version_id).state is VersionState.DRAFT
+
+
+def test_a_freeze_waits_for_the_check_after_an_import(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version_id, other = draft(world, chat()), draft(world, chat("Another draft?"))
+    begun, ended = threading.Event(), threading.Event()
+
+    def slow(changing: str) -> None:
+        if begun.is_set():
+            return  # The late row asks for a check too.
+        begun.set()
+        time.sleep(0.3)
+        world.service.add_rows(changing, [chat("Late?", "Yes.")])
+        ended.set()
+
+    monkeypatch.setattr(world.service, "after_change", slow)
+    world.service.check_in_background(version_id)
+    assert begun.wait(10)
+    # A check of another draft holds nobody up.
+    world.freeze(other)
+    assert not ended.is_set()
+    assert world.freeze(version_id).row_count == 2
+    assert ended.is_set()
 
 
 def test_the_same_content_points_to_the_existing_version(world: World) -> None:

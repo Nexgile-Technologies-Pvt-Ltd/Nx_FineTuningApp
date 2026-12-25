@@ -17,6 +17,11 @@ const NEEDS: Record<Place['needs'], { tone: 'good' | 'info' | 'warn'; title: str
   nothing: { tone: 'good', title: 'Works without a connection' },
   connection: { tone: 'info', title: 'Needs a connection' },
   files: { tone: 'warn', title: 'Its files have to be loaded first, and that needs a connection' },
+  pack: {
+    tone: 'warn',
+    title:
+      'The model server has to be installed first. That needs a connection, or the pack as a file',
+  },
   set_up: { tone: 'warn', title: 'Nothing can run this model yet' },
 };
 

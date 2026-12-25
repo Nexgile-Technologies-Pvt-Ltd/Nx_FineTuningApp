@@ -22,6 +22,7 @@ from sqlalchemy import Select, and_, delete, exists, func, insert, literal, or_,
 from sqlalchemy.orm import Session, aliased
 
 from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, Purpose
+from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.curation import ChunkNotFoundError, Curation, DatasetUse
 from nx_engine.contracts.datasets import (
     TOPIC_VERSION_CHANGED,
@@ -229,6 +230,7 @@ class DatasetsService:
         catalogue: Callable[[], Catalogue],
         llm: Callable[[], Llm],
         gates: Callable[[], Gates],
+        compute: Callable[[], Compute],
         user: Callable[[], str] = lambda: LOCAL_USER.name,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
@@ -244,6 +246,7 @@ class DatasetsService:
         self._catalogue = catalogue
         self.llm = llm
         self._gates = gates
+        self._compute = compute
         self.user = user
         self.now = now
         self.overlaps = OverlapService(self)
@@ -276,7 +279,7 @@ class DatasetsService:
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
         # Large drafts whose check was asked for and has not begun.
         self._checking: set[str] = set()
-        self._check_threads: list[threading.Thread] = []
+        self._check_threads: list[tuple[str, threading.Thread]] = []
         self._checking_lock = threading.Lock()
 
     @property
@@ -297,7 +300,7 @@ class DatasetsService:
 
     def model_place(self, model_id: str) -> ModelPlace:
         """Where a teacher or a judge would run, and what is missing."""
-        return model_place(model_id, self.llm(), self.catalogue)
+        return model_place(model_id, self.llm(), self.catalogue, self._compute())
 
     def hidden_rows(self) -> frozenset[str]:
         """The IDs of rows that are blind test cases now (EVL-2). Ask each time: the list changes.
@@ -705,6 +708,8 @@ class DatasetsService:
         The slow part only reads. The change itself is one short write at the end, so a
         stop at any moment leaves a draft.
         """
+        # A check after an import still changes the draft: it gives the new rows a side.
+        self.wait_for_checks(version_id)
         self.copies.check(version_id)
         self.overlaps.check(version_id)
         self.lookup.forget_old(version_id)
@@ -1175,12 +1180,17 @@ class DatasetsService:
             thread = threading.Thread(
                 target=self._check_later, args=(version_id,), name="datasets-check", daemon=True
             )
-            self._check_threads = [t for t in self._check_threads if t.is_alive()] + [thread]
-            thread.start()
+            with self._checking_lock:
+                alive = [it for it in self._check_threads if it[1].is_alive()]
+                # Started inside the lock, because nobody can wait for a thread before its start.
+                thread.start()
+                self._check_threads = [*alive, (version_id, thread)]
 
-    def wait_for_checks(self) -> None:
-        """Wait until the checks in the background are done. For tests."""
-        for thread in self._check_threads:
+    def wait_for_checks(self, version_id: str | None = None) -> None:
+        """Wait until the checks in the background are done, of one version or of all."""
+        with self._checking_lock:
+            threads = [thread for one, thread in self._check_threads if version_id in (None, one)]
+        for thread in threads:
             thread.join(60)
 
     def _check_later(self, version_id: str) -> None:
@@ -1505,8 +1515,9 @@ class DatasetsService:
             left_out=status.rejected,
             without_passage=status.without_passage,
             is_running=last is not None and last.state in RUN_ACTIVE,
-            problem=None if last is None else last.reason,
-            next_step=None if last is None else last.next_step,
+            # A check that only waits for its model has not stopped.
+            problem=last.reason if last and last.state not in RUN_ACTIVE else None,
+            next_step=last.next_step if last and last.state not in RUN_ACTIVE else None,
         )
 
     def preference_report(self, version_id: str) -> PreferenceReport:
@@ -1870,6 +1881,7 @@ def create() -> DatasetsService:
         catalogue=lambda: registry.get(Catalogue),
         llm=lambda: registry.get(Llm),
         gates=lambda: registry.get(Gates),
+        compute=lambda: registry.get(Compute),
     )
 
 

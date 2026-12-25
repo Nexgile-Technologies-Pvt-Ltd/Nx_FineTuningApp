@@ -1,0 +1,7 @@
+SAMPLE parking rules
+
+Made up for a test. Sample Mutual does not exist.
+
+The garage of the head office has 60 places. A place costs 40 euros each month. Employees who share a car with a colleague pay nothing.
+
+Visitors park on the ground floor for free, up to four hours. The reception needs the number of the car one day before the visit. Electric cars can charge on places 1 to 12.

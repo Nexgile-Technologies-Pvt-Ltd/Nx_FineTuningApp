@@ -438,7 +438,7 @@ class DatasetWork:
     # Steps, such as passages to write pairs from, or rows to check.
     done: int
     total: int
-    # Why it stopped before its end, and what to do about it.
+    # Why it waits or has stopped before its end, and what happens or has to happen next.
     problem: str | None = None
     next_step: str | None = None
 
