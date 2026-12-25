@@ -174,8 +174,9 @@ function MoveCard({ move, onAct }: { move: Move; onAct: (action: Action) => void
             tone="info"
             title={`${plural(now?.without_conversation ?? 0, 'request', 'requests')} did not name a conversation.`}
           >
-            Each of them got its model on its own, so a longer conversation could change its model.
-            Let the agent send the header <code>x-nx-conversation</code> with a name of its own.
+            The app then knows a conversation only by its texts. If the agent shortens them, the
+            conversation could change its model. Let the agent send the header{' '}
+            <code>x-nx-conversation</code> with a name of its own.
           </Notice>
         )}
         <StepsTable move={move} />

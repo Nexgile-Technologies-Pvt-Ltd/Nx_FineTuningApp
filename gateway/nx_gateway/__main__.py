@@ -24,6 +24,7 @@ from typing import Any
 
 from nx_gateway import __version__
 from nx_gateway.control import Control
+from nx_gateway.conversations import ConversationsFile
 from nx_gateway.journal import Journal
 from nx_gateway.listener import Listener, make_server, open_socket
 from nx_gateway.masking import MaskingFormatter
@@ -46,12 +47,15 @@ async def serve(token: str, folder: Path) -> None:
         listener.want(settings.listen)
     await runtime.log.open(Journal(folder / "log", runtime.log.instance))
     runtime.recover()
+    conversations = ConversationsFile(folder)
+    runtime.conversations.restore(conversations.load())
     control = Control(runtime, listener, file, token)
     door = open_socket("127.0.0.1", 0)
     port = door.getsockname()[1]
     door_server = make_server(control.app(), graceful_seconds=2)
     door_task = asyncio.create_task(door_server.serve(sockets=[door]))
     listen_task = asyncio.create_task(listener.run())
+    saving = asyncio.create_task(conversations.keep_saving(runtime.conversations))
     _stop_on_signals(control.stop)
     state = {"pid": os.getpid(), "control_port": port, "version": __version__}
     state_path = folder / STATE_FILE
@@ -67,6 +71,9 @@ async def serve(token: str, folder: Path) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await listen_task
         await listener.close(drain_seconds=control.drain_seconds)
+        saving.cancel()
+        await asyncio.gather(saving, return_exceptions=True)
+        await conversations.save_changes(runtime.conversations)
         runtime.guard.close()
         await runtime.log.close()
         door_server.should_exit = True

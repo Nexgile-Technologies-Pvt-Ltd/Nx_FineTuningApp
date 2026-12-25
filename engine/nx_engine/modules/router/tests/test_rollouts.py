@@ -324,9 +324,11 @@ def test_test_traffic_and_requests_without_a_conversation(
     log.add("new", "old", is_test=True)
     log.add("new", "old", conversation_digest=None)
     log.add("old", "old")
+    known = {"conversation": {"by": "text", "state": "kept"}}
+    log.add("old", conversation_digest="d", details=known)
     step = world.router.rollout_store.get(rollout.id).now
-    assert (step.requests, step.old_requests, step.without_conversation) == (1, 3, 2)
-    assert step.measured_percent == 25
+    assert (step.requests, step.old_requests, step.without_conversation) == (1, 4, 3)
+    assert step.measured_percent == 20
 
 
 def test_a_late_entry_counts_for_the_step_that_chose_its_model(

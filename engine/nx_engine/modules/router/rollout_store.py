@@ -273,7 +273,7 @@ class RolloutStore:
             step = session.get(RolloutStepRow, (entry["rollout_id"], entry["rollout_step"]))
             if row is None or step is None:
                 continue
-            step.without_conversation += entry["conversation_digest"] is None
+            step.without_conversation += not _names_its_conversation(entry)
             if not entry["rollout_new"]:
                 step.old_requests += 1
                 continue
@@ -355,6 +355,12 @@ class RolloutStore:
         session.flush()
         self._parts.publish(TOPIC_ROLLOUT_CHANGED, {"rollout_id": row.id})
         return _move(session, row)
+
+
+def _names_its_conversation(entry: Mapping[str, Any]) -> bool:
+    """The gateway also knows a conversation by its texts, and then says so."""
+    known = (entry.get("details") or {}).get("conversation") or {}
+    return entry["conversation_digest"] is not None and known.get("by") != "text"
 
 
 def _answered(entry: Mapping[str, Any], new: str) -> bool | None:

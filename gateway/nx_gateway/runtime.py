@@ -20,6 +20,7 @@ import httpx2
 from pydantic import SecretStr, ValidationError
 
 from nx_gateway.budgets import Tally
+from nx_gateway.conversations import Conversations
 from nx_gateway.decide import Book
 from nx_gateway.errors import KeyRefusedError, model_error
 from nx_gateway.fallback import Breaker
@@ -59,6 +60,7 @@ class Runtime:
         self.tally = Tally(self.log.instance)
         self.guard = Guard(self.log.notice)
         self.repeats = Repeats()
+        self.conversations = Conversations(self.digests)
         self.masker = Masker()
         self.masker.know([token])
         self._token = token

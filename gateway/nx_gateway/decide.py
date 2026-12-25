@@ -11,7 +11,7 @@ rule fits, or whose task nobody recognises, stays with the model of its agent.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -62,6 +62,31 @@ class Request:
     has_tools: bool = False
     input_tokens: int | None = None
     max_output_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Bond:
+    """The model that a conversation is with, see ``conversations.py``."""
+
+    target_id: str
+    ended: str | None = None
+    """Why it does not count any more."""
+    version_id: str | None = None
+    move_id: str | None = None
+    """The move that chose this model."""
+    tokens: int | None = None
+    """How long the conversation is."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Step:
+    """What this request does to its conversation."""
+
+    kept: bool
+    from_target_id: str
+    reason_code: str | None = None
+    """Why it got another model."""
+    reason: str = ""
 
 
 class Verdict(StrEnum):
@@ -115,11 +140,13 @@ class Decision:
     kept, because it comes from outside and could be anything."""
     moving: Moving | None = None
     """None when no move counted for this request."""
+    step: Step | None = None
+    """None for the first request of a conversation."""
 
     def as_dict(self, book: Book) -> dict[str, Any]:
         """For the log. The names go along, because a model can get another one later."""
         values = asdict(self)
-        del values["details"], values["moving"]
+        del values["details"], values["moving"], values["step"]
         for candidate in values["candidates"]:
             target = book.targets[candidate["target_id"]]
             candidate["target_name"], candidate["kind"] = target.name, target.kind.value
@@ -156,11 +183,13 @@ def decide(
     key: Key | None = None,
     *,
     used: Mapping[str, int] | None = None,
+    bond_for: Callable[[str | None], Bond] | None = None,
 ) -> Decision:
     """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty.
 
     ``used`` says how much of each budget is used by now. Without it, the amounts in the
-    settings count.
+    settings count. ``bond_for`` is there from the second request of a conversation on, and
+    says which model the conversation is with, for a task.
     """
     agent = book.agents[request.agent_id]
     # What the user has set for an agent counts more than what the agent says.
@@ -172,6 +201,9 @@ def decide(
     )
     policy = book.settings.policy or Policy(version_id="", number=0)
     task, unknown = _recognise(policy, request, key)
+    bond = bond_for(task) if bond_for is not None else None
+    if bond is not None and bond.ended is None:
+        bond = _still_counts(book, bond)
     said = {name: getattr(request, name) for name in _DETAILS}
     known = {
         name: value
@@ -198,7 +230,10 @@ def decide(
     if rule is not None and rule.last is not None:
         # Behind every other model, also the usual one of the agent.
         candidates.sort(key=lambda c: c.target_id == rule.last)
-    candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates)
+    candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates, bond)
+    first = next((c.target_id for c in candidates if c.verdict is not Verdict.REFUSED), None)
+    if bond is not None:
+        candidates = _with_its_model_first(book, request, bond, candidates)
 
     wanted = [c.target_id for c in candidates if c.verdict is not Verdict.REFUSED]
     candidates = [
@@ -213,6 +248,9 @@ def decide(
         if too_expensive:
             names = " and ".join(f"“{book.targets[t].name}”" for t in too_expensive)
             reason += f" A budget does not allow {names} now."
+        if bond is not None and allowed[0].target_id == bond.target_id != first:
+            name = book.targets[bond.target_id].name
+            reason += f" This conversation is with “{name}” already, so it stays there."
         chosen = replace(allowed[0], verdict=Verdict.CHOSEN)
         candidates[candidates.index(allowed[0])] = chosen
     return Decision(
@@ -228,6 +266,7 @@ def decide(
         details=known,
         unknown_details=tuple(n for n in said if said[n] is not None and known[n] is None),
         moving=moving,
+        step=_step(book, bond, candidates, allowed[0].target_id) if bond and allowed else None,
     )
 
 
@@ -448,6 +487,79 @@ def _usual(target: Target, request: Request, task: str | None, limits: _Bounds) 
     )
 
 
+# Conversations
+
+CONVERSATION_ENDED = "router.conversation_ended"
+CONVERSATION_OTHER_TASK = "router.conversation_other_task"
+_ENDED = {
+    CONVERSATION_ENDED: "Its last request, or its start, was too long ago.",
+    CONVERSATION_OTHER_TASK: "This request is for another task.",
+    "router.move_ended": "The move that gave it this model has ended.",
+    "router.version_switched": "Another version of the model is live now.",
+    "router.model_gone": "This model is not there any more.",
+}
+
+
+def _still_counts(book: Book, bond: Bond) -> Bond:
+    target = book.targets.get(bond.target_id)
+    ended = None
+    if target is None:
+        ended = "router.model_gone"
+    elif target.version_id != bond.version_id:
+        # The name of a model line stands for the version that is live.
+        ended = "router.version_switched"
+    elif bond.move_id is not None and all(m.id != bond.move_id for m in book.settings.moves):
+        ended = "router.move_ended"
+    return replace(bond, ended=ended)
+
+
+def is_too_long(target: Target, tokens: int | None, max_output_tokens: int | None) -> bool:
+    """Whether a conversation of this length is longer than the model can read."""
+    if target.context_tokens is None or tokens is None:
+        return False
+    return tokens + (max_output_tokens or 0) > target.context_tokens
+
+
+def too_long(target: Target) -> tuple[str, str]:
+    return (
+        "router.conversation_too_long",
+        f"The conversation is longer than this model can read ({target.context_tokens:,} tokens).",
+    )
+
+
+def _with_its_model_first(
+    book: Book, request: Request, bond: Bond, candidates: list[Candidate]
+) -> list[Candidate]:
+    """Its own model first, if that still counts. Any other one has to be able to read the
+    whole conversation. Better to find that out now than from an error."""
+    result = []
+    for candidate in candidates:
+        target = book.targets[candidate.target_id]
+        if (
+            candidate.verdict is not Verdict.REFUSED
+            and candidate.target_id != bond.target_id
+            and is_too_long(target, bond.tokens, request.max_output_tokens)
+        ):
+            candidate = _refused(target.id, *too_long(target))
+        result.append(candidate)
+    if bond.ended is None:
+        # Sorting keeps the order of all others.
+        result.sort(key=lambda c: c.target_id != bond.target_id)
+    return result
+
+
+def _step(book: Book, bond: Bond, candidates: Sequence[Candidate], chosen: str) -> Step:
+    if chosen == bond.target_id and bond.ended != "router.version_switched":
+        return Step(kept=True, from_target_id=bond.target_id)
+    its_own = next((c for c in candidates if c.target_id == bond.target_id), None)
+    code, reason = "router.not_in_policy", "The policy does not name this model any more."
+    if bond.ended is not None:
+        code, reason = bond.ended, _ENDED[bond.ended]
+    elif its_own is not None:
+        code, reason = its_own.reason_code, its_own.reason
+    return Step(kept=False, from_target_id=bond.target_id, reason_code=code, reason=reason)
+
+
 # Moving a task in steps
 
 
@@ -467,6 +579,7 @@ def _in_steps(
     task: str | None,
     limits: _Bounds,
     candidates: list[Candidate],
+    bond: Bond | None,
 ) -> tuple[list[Candidate], Moving | None, str]:
     """The candidates in their new order, the side of this request, and the reason. A move
     counts only where the policy would choose between the same two models without it, and
@@ -492,7 +605,12 @@ def _in_steps(
     )
     what = "conversation" if request.conversation is not None else "request"
     others = [c for c in candidates if c is not old and c.target_id != move.to_target_id]
-    if not goes_to_new(move, request):
+    drawn = to_new = goes_to_new(move, request)
+    if bond is not None and bond.ended is None and bond.target_id in names:
+        # A larger share is for new conversations. Those that are under way stay.
+        to_new = bond.target_id == move.to_target_id
+    stays_there = "" if to_new is drawn else ", because it is there already"
+    if not to_new:
         stays = replace(
             old,
             reason_code="router.move_old",
@@ -502,7 +620,7 @@ def _in_steps(
         new = by_id.get(move.to_target_id)
         order = [stays, *([new] if new is not None else []), *others]
         moving = Moving(move.id, move.step, to_new=False)
-        return order, moving, f"{share} This {what} stays with {old_name}."
+        return order, moving, f"{share} This {what} stays with {old_name}{stays_there}."
 
     assert task is not None
     moving = Moving(move.id, move.step, to_new=True)
@@ -516,7 +634,8 @@ def _in_steps(
             reason_code="router.move_new",
             reason=f"It gets {move.percent}% of this task in this step of the move.",
         )
-        return [gets, old, *others], moving, f"{share} This {what} is part of that share."
+        part = f"This {what} is part of that share{stays_there}."
+        return [gets, old, *others], moving, f"{share} {part}"
     reason = f"{share} This {what} is part of that share, but {new_name} cannot answer now."
     return [old, *others, gone], moving, f"{reason} So it stays with {old_name}."
 

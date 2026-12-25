@@ -15,11 +15,13 @@ from typing import Any
 
 import httpx2
 import pytest
+from anyio.from_thread import start_blocking_portal
 
 from nx_gateway.listener import open_socket
 from nx_gateway.runtime import SettingsFile
 
-from .conftest import KEY, SERVICE_KEY, digest, free_port, request, target
+from .conftest import KEY, SERVICE_KEY, Models, digest, free_port, request, target
+from .standin import StandIn
 
 TOKEN = "sample-control-token-for-tests-only-0123456789"
 FOLDER = "Ordner mit Leerzeichen und Ümläuten"
@@ -251,3 +253,58 @@ def test_only_this_computer_until_the_user_allows_more(start: Callable[[], Proce
     assert not gateway.until("running")["network_access"]
     assert status_from(outside, port) is None
     assert ask(port).status_code == 502
+
+
+@pytest.fixture
+def two_models() -> Iterator[list[tuple[StandIn, str]]]:
+    """In a thread, so that a test can wait for the process."""
+    with start_blocking_portal() as portal:
+        models = Models()
+        yield [portal.call(models.start, name) for name in ("first", "second")]
+        portal.call(models.stop)
+
+
+def test_a_conversation_stays_with_its_model_after_a_restart(
+    start: Callable[[], Process],
+    two_models: list[tuple[StandIn, str]],
+) -> None:
+    def settings(port: int, revision: int, candidates: list[str]) -> dict[str, Any]:
+        """Without a price, the first candidate is the one that is taken."""
+        document = bundle(port, revision=revision)
+        document["settings"]["targets"] = [
+            target(f"target-{n}", url, proofs=[{"task": "triage", "evaluation_id": "run"}])
+            for n, (_, url) in enumerate(two_models)
+        ]
+        document["settings"]["agents"][0]["target_id"] = None
+        document["settings"]["policy"] = {
+            "version_id": "v",
+            "number": 1,
+            "tasks": ["triage"],
+            "rules": [{"id": "r", "name": "Rule", "candidates": candidates}],
+        }
+        return document
+
+    def say(messages: list[dict[str, str]]) -> httpx2.Response:
+        return httpx2.post(
+            f"http://127.0.0.1:{port}/agents/claims/v1/chat/completions",
+            json=request(messages=messages),
+            headers={"authorization": f"Bearer {KEY}", "x-nx-task": "triage"},
+            trust_env=False,
+        ).raise_for_status()
+
+    gateway, port = start(), free_port()
+    gateway.control.put("/control/settings", json=settings(port, 1, ["target-0", "target-1"]))
+    gateway.until("running")
+    messages = [{"role": "user", "content": "Hello"}]
+    messages.append(say(messages).json()["choices"][0]["message"])
+    messages.append({"role": "user", "content": "And now?"})
+    gateway.control.post("/control/stop", json={"drain_seconds": 1})
+    gateway.process.wait(timeout=10)
+
+    again = start()
+    again.control.put("/control/settings", json=settings(port, 2, ["target-1", "target-0"]))
+    again.until("running")
+    say(messages)
+    say([{"role": "user", "content": "Something else"}])
+    [(first, _), (second, _)] = two_models
+    assert (len(first.requests), len(second.requests)) == (2, 1)

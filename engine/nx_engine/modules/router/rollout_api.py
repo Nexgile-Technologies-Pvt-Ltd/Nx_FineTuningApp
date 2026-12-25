@@ -39,7 +39,8 @@ class RolloutStepView(ContractModel):
     errors: int = Field(description="Those of them that the new model did not answer.")
     old_requests: int
     without_conversation: int = Field(
-        description="Requests that did not name their conversation, so each was drawn on its own."
+        description="Requests that did not name their conversation. The gateway then knows it only "
+        "by its texts."
     )
     measured_percent: float | None = Field(description="None before the first request.")
 

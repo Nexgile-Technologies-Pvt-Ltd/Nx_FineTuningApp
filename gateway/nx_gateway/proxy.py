@@ -14,6 +14,7 @@ from typing import Any
 
 from nx_gateway.attempt import CHAT, OPERATIONS, Attempt, Message, Reply, Send, count
 from nx_gateway.behind import TASK_HEADER, named_agent
+from nx_gateway.conversations import Talk
 from nx_gateway.decide import (
     BUDGET_REACHED,
     BUDGET_SWITCH,
@@ -40,7 +41,7 @@ from nx_gateway.limits import Admission
 from nx_gateway.log import Entry, Result
 from nx_gateway.repeats import SharedAnswer
 from nx_gateway.runtime import Runtime, key_in
-from nx_gateway.settings import Agent, Key, Limits, Settings, Target, Timeouts
+from nx_gateway.settings import Agent, Key, Limits, Policy, Settings, Target, Timeouts
 from nx_gateway.timing import Stopwatch
 
 __all__ = ["AUTO", "OPERATIONS", "Exchange", "Message", "Receive", "Reply", "Send"]
@@ -62,7 +63,8 @@ CLIENT_LIMIT_HEADER = "x-stainless-read-timeout"
 
 #: "safe" says that a tool of the model's service may run twice for this request.
 REPEAT_HEADER = "x-nx-repeat"
-#: The agent's own name for a conversation. While a task moves, it stays on one model.
+#: The agent's own name for a conversation, which then stays with one model. Without it, the
+#: gateway knows a conversation by its texts, see ``conversations.py``.
 CONVERSATION_HEADER = "x-nx-conversation"
 
 
@@ -102,6 +104,9 @@ class Exchange:
         self._is_repeat = False
         """This request got the answer of an earlier one, which the log has already."""
         self._target: Target | None = None
+        self._talk: Talk | None = None
+        self._decision: Decision | None = None
+        self._failed: dict[str, _Failure] = {}
         self._scope = scope
         self._send = send
         self._receive = receive
@@ -118,8 +123,6 @@ class Exchange:
         entry = self.entry
         entry.agent_id, entry.project_id = agent.id, agent.project_id
         entry.key_id, entry.is_test = key.id, key.is_test
-        if conversation := headers.get(CONVERSATION_HEADER):
-            entry.conversation_digest = self.runtime.digests.conversation(conversation)
         settings = self.runtime.settings
         entry.settings_revision = settings.revision
         if settings.policy is not None:
@@ -153,6 +156,8 @@ class Exchange:
             if self._shared is not None:
                 whole = entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
                 self.runtime.repeats.end(self._shared[0], is_whole=whole)
+            if self._talk is not None and self.reply.status == 200:
+                self._keep_conversation(self._talk)
             if not self._is_repeat:
                 number = self.runtime.log.add(entry)
                 self.runtime.tally.add(entry, self._target, self.runtime.log.instance, number)
@@ -168,6 +173,8 @@ class Exchange:
         self.entry.streamed = payload.get("stream") is True
         if (user := _user(headers, payload)) is not None:
             self.entry.user_digest = self.runtime.digests.user(user)
+        if self.entry.operation == CHAT:
+            self._talk = self._conversation(book, agent, headers, payload)
         limits = _time_limits(headers, book.settings.timeouts, self.watch)
         input_tokens = len(body) // BYTES_PER_TOKEN
         longest = count(payload.get("max_completion_tokens", payload.get("max_tokens")))
@@ -191,6 +198,7 @@ class Exchange:
                 "Try again. If it happens again, look at the rules on the router screen.",
                 kind="api_error",
             ) from None
+        self._decision = decision
         # Before anything else can happen, so that no other request gets the same money.
         self._note_target(book, decision, decision.plan[0])
         self.runtime.log.begin(self.entry)
@@ -232,6 +240,26 @@ class Exchange:
         self.reply.send_by(self._shared[1].recording(self._send))
         return False
 
+    def _conversation(
+        self, book: Book, agent: Agent, headers: dict[str, str], payload: dict[str, Any]
+    ) -> Talk | None:
+        policy, name = book.settings.policy, headers.get(CONVERSATION_HEADER) or None
+        minutes = (policy or Policy(version_id="", number=0)).conversation_minutes
+        if name is None and minutes == 0:
+            return None
+        talk = Talk(
+            self.runtime.conversations,
+            agent_id=agent.id,
+            name=name,
+            messages=payload.get("messages"),
+            request_id=self.entry.id,
+            now=self.entry.at,
+            minutes=minutes,
+        )
+        self.entry.conversation_digest = talk.digest
+        self.entry.details["conversation"] = {"by": "name" if talk.named else "text"}
+        return talk if minutes else None
+
     def _decide(
         self,
         book: Book,
@@ -247,7 +275,9 @@ class Exchange:
             agent_id=agent.id,
             at=self.entry.at,
             id=self.entry.id,
-            conversation=headers.get(CONVERSATION_HEADER) or None,
+            conversation=self._talk.seed
+            if self._talk is not None and (self._talk.named or self._talk.link is not None)
+            else headers.get(CONVERSATION_HEADER) or None,
             named_task=None if name == AUTO else name,
             data_class=headers.get("x-nx-data-class") or None,
             region=headers.get("x-nx-region") or None,
@@ -257,7 +287,13 @@ class Exchange:
             max_output_tokens=max_output_tokens,
         )
         try:
-            decision = decide(book, request, key, used=self.runtime.tally.used(request.at))
+            decision = decide(
+                book,
+                request,
+                key,
+                used=self.runtime.tally.used(request.at),
+                bond_for=self._talk.bond_for if self._talk is not None else None,
+            )
         except TaskNotAllowedError:
             raise GatewayError(
                 403,
@@ -307,6 +343,38 @@ class Exchange:
         self.entry.line_id, self.entry.version_id = target.line_id, target.version_id
         self.entry.endpoint_id = target.endpoint_id
         self.entry.kind = target.kind.value
+
+    def _keep_conversation(self, talk: Talk) -> None:
+        """From now on it is with the model that answered. The log says why it is another one."""
+        entry, decision, target = self.entry, self._decision, self._target
+        if decision is None or target is None or self._is_repeat:
+            return
+        details: dict[str, Any] = {**entry.details["conversation"], "state": "new"}
+        if (step := decision.step) is not None:
+            details["state"] = "kept"
+            if target.id != step.from_target_id or step.reason_code == "router.version_switched":
+                failure = self._failed.get(step.from_target_id)
+                code, reason = step.reason_code, step.reason
+                if failure is not None:
+                    code, reason = failure.reason()
+                details |= {
+                    "state": "changed",
+                    "from_target_id": step.from_target_id,
+                    "reason_code": code,
+                    "reason": reason,
+                }
+        entry.details["conversation"] = details
+        moving, used = decision.moving, (entry.input_tokens, entry.output_tokens)
+        talk.answered(
+            target,
+            task=decision.task,
+            is_whole=entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK),
+            now=datetime.now(UTC),
+            move_id=moving.id
+            if moving is not None and moving.to_new and target.id == decision.plan[0]
+            else None,
+            tokens=sum(used) if None not in used else None,  # type: ignore[arg-type]
+        )
 
     async def _fail(self, error: GatewayError) -> None:
         self.entry.error_code = error.code
@@ -385,7 +453,7 @@ class Exchange:
     ) -> None:
         """Go through the allowed models until one answers, all within the time limits."""
         repeatable = repeatable or not service_runs_tools(payload)
-        failed: dict[str, _Failure] = {}
+        failed = self._failed
         try:
             async with asyncio.timeout_at(limits.start) as clock:
                 self.reply.on_start = lambda: clock.reschedule(limits.end)
@@ -461,8 +529,14 @@ class Exchange:
                 return None
         raise AssertionError("unreachable")
 
+    def _hear(self, part: dict[str, Any]) -> None:
+        if self._talk is not None and self._talk.reading is not None:
+            self._talk.reading.hear(part)
+
     async def _ask(self, work: _Work) -> None:
         entry = self.entry
+        if self._talk is not None and self._talk.reading is not None:
+            self._talk.reading.again()
         # Counts of an answer that broke off are not those of the next one.
         entry.input_tokens = entry.cached_input_tokens = entry.output_tokens = None
         entry.usage_estimated = False
@@ -475,6 +549,7 @@ class Exchange:
             entry=entry,
             reply=self.reply,
             watch=self.watch,
+            hear=self._hear,
         ).run()
 
     def _note_failures(

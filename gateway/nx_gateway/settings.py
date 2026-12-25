@@ -143,6 +143,8 @@ class Target(_Frozen):
     and a request adds nothing to a budget."""
     secret: str | None = None
     """The name of the key in ``Bundle.secrets``. Never the key itself."""
+    context_tokens: Annotated[int, Field(ge=1)] | None = None
+    """How long a conversation this model can read, with its answer. None: not known."""
     stream_usage: bool = True
     """Ask for the token count at the end of a stream. Turn it off for a service that
     refuses ``stream_options``. Then the cost of streams is unknown."""
@@ -290,6 +292,8 @@ class Policy(_Frozen):
     task_rules: tuple[TaskRule, ...] = ()
     rules: tuple[Rule, ...] = ()
     """In the written order. The first one that fits decides."""
+    conversation_minutes: Annotated[int, Field(ge=0, le=1440)] = 60
+    """How long after its last request a conversation stays with its model. 0: not at all."""
 
 
 class Move(_Frozen):

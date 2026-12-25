@@ -124,6 +124,8 @@ class Attempt:
     entry: Entry
     reply: Reply
     watch: Stopwatch
+    hear: Callable[[dict[str, Any]], None] = lambda part: None
+    """Gets the first answer in whole or in pieces, to know the conversation again."""
     heard: Heard = field(default_factory=Heard)
 
     async def run(self) -> None:
@@ -250,6 +252,9 @@ class Attempt:
             )
         self._note_usage(answer)
         self.heard.listen(answer.get("choices"))
+        for choice in _choices(answer):
+            if choice.get("index", 0) == 0 and isinstance(choice.get("message"), dict):
+                self.hear(choice["message"])
         model_ms = self.watch.not_ours * 1000
         added_ms = self.watch.added_ms()
         await self.reply.whole(
@@ -318,12 +323,11 @@ class Attempt:
         """Read the counts and times. True when this piece says why the answer ended."""
         self._note_usage(chunk)
         finished = False
-        choices = chunk.get("choices")
-        for choice in choices if isinstance(choices, list) else ():
-            if not isinstance(choice, dict):
-                continue
+        for choice in _choices(chunk):
             finished |= choice.get("finish_reason") is not None
             delta = choice.get("delta")
+            if isinstance(delta, dict) and choice.get("index", 0) == 0:
+                self.hear(delta)
             has_content = isinstance(delta, dict) and any(
                 value for name, value in delta.items() if name != "role"
             )
@@ -446,6 +450,11 @@ def _is_too_long(answer: dict[str, Any] | None) -> bool:
         or error.get("type") == "exceed_context_size_error"
         or "maximum context length" in str(error.get("message"))
     )
+
+
+def _choices(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    choices = answer.get("choices")
+    return [c for c in choices if isinstance(c, dict)] if isinstance(choices, list) else []
 
 
 def _object(data: bytes) -> dict[str, Any] | None:
