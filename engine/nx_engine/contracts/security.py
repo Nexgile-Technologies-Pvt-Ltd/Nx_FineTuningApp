@@ -787,6 +787,55 @@ class WorkspaceFiles(Protocol):
 
 
 # --------------------------------------------------------------------------- #
+# Files from outside
+# --------------------------------------------------------------------------- #
+
+
+class UnsafeFileError(SecurityError):
+    """The file is not taken in. It could run, or it is not what its name says."""
+
+    code = "security.unsafe_file"
+    next_step = "Ask the sender for weights in the safetensors format, and do not open this file."
+
+
+class MalwareFoundError(UnsafeFileError):
+    code = "security.malware_found"
+    next_step = "Delete the file, and tell your security team where it came from."
+
+    def __init__(self, file: str, malware: str | None, program: str) -> None:
+        name = f": {malware}" if malware else ""
+        super().__init__(f"{program} found malware in “{file}”{name}.")
+        self.file = file
+
+
+class ScanFailedError(UnsafeFileError):
+    """There is an antivirus program, and it could not look at the files. So they stay outside."""
+
+    code = "security.scan_failed"
+    next_step = "Bring the antivirus program of this computer in order, then try again."
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScanReport:
+    files: int
+    antivirus: str | None
+    """The program that looked at the files as well. None: this computer has none that the app can
+    ask, as on every Mac. Say so to the user, and never write "scanned for malware" then."""
+
+
+@runtime_checkable
+class FileScanner(Protocol):
+    def check(self, files: Mapping[str, Path]) -> ScanReport:
+        """Look at the files of a model from outside before you store or load them (NFR-10).
+        The names are those inside the model, such as "tokenizer/tokenizer.json".
+
+        Lets only files through that cannot run: safetensors, JSON, text and tokenizers. The
+        antivirus program of the computer sees all but the weights, if there is one.
+        Raises UnsafeFileError, MalwareFoundError or ScanFailedError, and then no file is good."""
+        ...
+
+
+# --------------------------------------------------------------------------- #
 # The whole module
 # --------------------------------------------------------------------------- #
 
@@ -804,6 +853,9 @@ class Security(Protocol):
 
     @property
     def files(self) -> WorkspaceFiles: ...
+
+    @property
+    def scanner(self) -> FileScanner: ...
 
 
 __all__ = [
@@ -834,10 +886,14 @@ __all__ = [
     "EgressState",
     "EncryptionMissingError",
     "FileDamagedError",
+    "FileScanner",
     "FileWriter",
     "KeyFileDamagedError",
+    "MalwareFoundError",
     "OpenConnection",
     "PrivateFolder",
+    "ScanFailedError",
+    "ScanReport",
     "Secret",
     "SecretInfo",
     "SecretNameError",

@@ -25,6 +25,7 @@ from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.encryption.keys import WorkspaceKey
 from nx_engine.modules.security.encryption.workspace import Files, Unlocked, WorkspaceKeeper
 from nx_engine.modules.security.models import Sessions, SettingRow
+from nx_engine.modules.security.scanner.service import FileScanner
 from nx_engine.modules.security.secret_store.base import OsStore
 from nx_engine.modules.security.secret_store.listed import DatabaseList
 from nx_engine.modules.security.secret_store.masking import Masker, mask_logs
@@ -64,6 +65,7 @@ class SecurityService:
             notes_folder / "activity-log-last-seen.json", self.workspace_id, self.audit
         )
         self._files = files
+        self.scanner = FileScanner(self.audit)
 
     @property
     def is_encrypted(self) -> bool:
@@ -160,8 +162,7 @@ def start() -> None:
     service.egress.protect_this_process()
     service.last_seen.compare()
     if service.is_encrypted:
-        cipher: Any = service.files  # the core gives it the digest as soon as #1 is done
-        artifacts.use_cipher(cipher)
+        artifacts.use_cipher(service.files)
     while _keeper and _keeper.news:
         service.audit.record(_keeper.news[0], "workspace", service.workspace_id)
         del _keeper.news[0]

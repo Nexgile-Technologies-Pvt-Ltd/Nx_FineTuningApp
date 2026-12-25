@@ -21,6 +21,7 @@ from nx_engine.contracts.security import (
 from nx_engine.fakes.security import (
     FakeAudit,
     FakeEgress,
+    FakeFileScanner,
     FakeSecrets,
     FakeSecurity,
     FakeWorkspaceFiles,
@@ -28,6 +29,7 @@ from nx_engine.fakes.security import (
 from nx_engine.modules.security.tests.contract_suite import (
     AuditSuite,
     EgressSuite,
+    FileScannerSuite,
     SecretsSuite,
     WorkspaceFilesSuite,
 )
@@ -130,3 +132,9 @@ class TestFakeWorkspaceFiles(WorkspaceFilesSuite):
     @pytest.fixture
     def files(self) -> FakeWorkspaceFiles:
         return FakeWorkspaceFiles()
+
+
+class TestFakeFileScanner(FileScannerSuite):
+    @pytest.fixture
+    def scanner(self) -> FakeFileScanner:
+        return FakeFileScanner()

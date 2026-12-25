@@ -6,10 +6,12 @@ subclass the suite and give it a `part` fixture.
 
 from __future__ import annotations
 
+import json
 import pickle
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -31,6 +33,7 @@ from nx_engine.contracts.security import (
     EgressRefusal,
     EgressRefusedError,
     FileDamagedError,
+    FileScanner,
     PrivateFolder,
     Secret,
     SecretNameError,
@@ -42,6 +45,7 @@ from nx_engine.contracts.security import (
     SecretStoreUnavailableError,
     SecretTooLongError,
     SecurityError,
+    UnsafeFileError,
     WorkspaceFiles,
 )
 
@@ -472,3 +476,40 @@ class WorkspaceFilesSuite:
             for piece in pieces:
                 writer.write(piece)
             writer.finish("digest")
+
+
+def safetensors(numbers: bytes = bytes(16), **changes: Any) -> bytes:
+    """A small file of weights. `changes` go into the entry of its one tensor."""
+    entry = {"dtype": "F32", "shape": [len(numbers) // 4], "data_offsets": [0, len(numbers)]}
+    header = json.dumps({"weight": entry | changes}).encode()
+    return len(header).to_bytes(8, "little") + header + numbers
+
+
+class FileScannerSuite:
+    """Needs the fixture `scanner`."""
+
+    def test_the_files_of_a_model_pass(self, scanner: FileScanner, tmp_path: Path) -> None:
+        files = {
+            "model.safetensors": safetensors(),
+            "config.json": b"{}",
+            "tokenizer/tokenizer.json": b"[]",
+            "chat_template.jinja": "{{ “Grüße” }}".encode(),
+            "README.md": b"# A model",
+        }
+        report = scanner.check(self.write(tmp_path, files))
+        assert report.files == 5
+
+    @pytest.mark.parametrize("name", ["modeling.py", "pytorch_model.bin", "weights.pkl", "a.exe"])
+    def test_files_that_could_run_are_refused(
+        self, scanner: FileScanner, tmp_path: Path, name: str
+    ) -> None:
+        with pytest.raises(UnsafeFileError) as error:
+            scanner.check(self.write(tmp_path, {"config.json": b"{}", name: b"import os"}))
+        assert name in error.value.detail
+        assert says_what_to_do(error.value)
+
+    @staticmethod
+    def write(folder: Path, files: dict[str, bytes]) -> dict[str, Path]:
+        for number, content in enumerate(files.values()):
+            (folder / f"{number}").write_bytes(content)
+        return {name: folder / f"{number}" for number, name in enumerate(files)}

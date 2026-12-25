@@ -59,6 +59,8 @@ from nx_engine.contracts.security import (
     EgressRule,
     EgressState,
     FileDamagedError,
+    MalwareFoundError,
+    ScanReport,
     Secret,
     SecretInfo,
     SecretNeedsEntryError,
@@ -68,6 +70,7 @@ from nx_engine.contracts.security import (
     SecretStoreState,
     SecretStoreStatus,
     SecretStoreUnavailableError,
+    UnsafeFileError,
     check_details,
     check_object,
     check_secret,
@@ -635,6 +638,27 @@ def _end(name: str) -> bytes:
     return f"\nEND OF {name}".encode()
 
 
+class FakeFileScanner:
+    """Lets the kinds of files through that a model needs, by their names. Put a name into
+    `malware`, and that file is refused as if an antivirus program had found something."""
+
+    _GOOD = (".safetensors", ".json", ".txt", ".md", ".jinja", ".model")
+
+    def __init__(self) -> None:
+        self.malware: set[str] = set()
+        self.antivirus: str | None = "Made-up antivirus program"
+        self.checked: list[str] = []
+
+    def check(self, files: Mapping[str, Path]) -> ScanReport:
+        self.checked += files
+        for name in files:
+            if name in self.malware:
+                raise MalwareFoundError(name, "Made-up malware", str(self.antivirus))
+            if not name.endswith(self._GOOD):
+                raise UnsafeFileError(f"“{name}” is not a kind of file that the app takes in.")
+        return ScanReport(files=len(files), antivirus=self.antivirus)
+
+
 class FakeSecurity:
     is_fake = True
 
@@ -643,6 +667,7 @@ class FakeSecurity:
         self.secrets = FakeSecrets()
         self.egress = FakeEgress()
         self.files = FakeWorkspaceFiles()
+        self.scanner = FakeFileScanner()
 
 
 __all__ = [
@@ -650,6 +675,7 @@ __all__ = [
     "SAMPLE_ADDRESS",
     "FakeAudit",
     "FakeEgress",
+    "FakeFileScanner",
     "FakePrivateFolder",
     "FakeSecrets",
     "FakeSecurity",

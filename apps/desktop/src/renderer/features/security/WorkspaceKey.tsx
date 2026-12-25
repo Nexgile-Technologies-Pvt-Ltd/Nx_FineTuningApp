@@ -36,15 +36,17 @@ function useKeyStatus() {
 export function WorkspaceLockedScreen({ onSolved }: { onSolved: () => void }) {
   const { state } = useKeyStatus();
   return (
-    <div className="nx-stack">
-      <PageHeader title="Your workspace is locked">
-        It is encrypted, so that nobody can read it on a lost or stolen computer. Nothing is lost,
-        and nothing was changed.
-      </PageHeader>
-      <Load state={state} loadingLabel="Looking for the key">
-        {(status) => <Way status={status} onSolved={onSolved} />}
-      </Load>
-    </div>
+    <main className="app-start">
+      <div className="nx-stack">
+        <PageHeader title="Your workspace is locked">
+          It is encrypted, so that nobody can read it on a lost or stolen computer. Nothing is lost,
+          and nothing was changed.
+        </PageHeader>
+        <Load state={state} loadingLabel="Looking for the key">
+          {(status) => <Way status={status} onSolved={onSolved} />}
+        </Load>
+      </div>
+    </main>
   );
 }
 
