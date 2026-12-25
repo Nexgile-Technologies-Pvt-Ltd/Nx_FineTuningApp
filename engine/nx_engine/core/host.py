@@ -83,7 +83,10 @@ class Host:
             try:
                 url = self._settings.database_url
                 self._opened = files.open_workspace(
-                    folder, self._modules, server=sa.make_url(url) if url else None
+                    folder,
+                    self._modules,
+                    server=sa.make_url(url) if url else None,
+                    unlock=self._unlock,
                 )
             except AppError as error:
                 self.problem = error
@@ -148,6 +151,17 @@ class Host:
         """Do not close a workspace under a job that would lose its work. Raises `WorkspaceBusyError`."""
         if self._runner and (titles := self._runner.would_be_lost()):
             raise WorkspaceBusyError(titles)
+
+    def _unlock(self, folder: Path, *, damaged: bool = False) -> db.SqliteFiles:
+        """Ask the module that keeps the key (`security`) how to open the database in this folder.
+
+        With `damaged` it only looks for the key, because the database will be replaced by a copy.
+        """
+        for module in self._modules:
+            if unlock := getattr(_service_of(module), "unlock_database", None):
+                opened: db.SqliteFiles = unlock(folder, damaged=damaged)
+                return opened
+        return db.PLAIN
 
     # --- Workspaces ---
 
@@ -214,7 +228,7 @@ class Host:
                 self._refuse_while_working()
                 self.close()
             try:
-                files.move(workspace, target)
+                files.move(workspace, target, self._unlock(workspace.folder))
             except AppError:
                 if was_open:
                     self.open(workspace.folder)
@@ -232,7 +246,7 @@ class Host:
             workspace = self.find(workspace_id)
             if self._opened and self._opened.info.id == workspace_id:
                 self.close()
-            backup = files.restore(workspace)
+            backup = files.restore(workspace, self._unlock(workspace.folder, damaged=True))
             self.open(workspace.folder)
             note("core.workspace_restored", "workspace", workspace_id)
             return backup
@@ -266,7 +280,7 @@ def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
         events.forget_old,
     ]
     if opened.database.file:
-        tasks.insert(0, lambda: files.back_up_if_due(opened.info))
+        tasks.insert(0, lambda: files.back_up_if_due(opened.info, opened.sqlite))
     while True:
         for task in tasks:
             if stop.is_set():

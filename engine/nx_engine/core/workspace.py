@@ -17,7 +17,7 @@ import logging
 import shutil
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -28,7 +28,14 @@ import sqlalchemy as sa
 
 from .. import __version__
 from . import disks
-from .db import BUSY_TIMEOUT, Database, WorkspaceDamagedError, WorkspaceTooNewError
+from .db import (
+    BUSY_TIMEOUT,
+    PLAIN,
+    Database,
+    SqliteFiles,
+    WorkspaceDamagedError,
+    WorkspaceTooNewError,
+)
 from .errors import AppError, ConflictError, InvalidError, NotFoundError, StorageError
 from .ids import new_id
 from .modules import ModuleInfo
@@ -206,9 +213,12 @@ def _write_info(workspace: Workspace) -> None:
 class OpenWorkspace:
     """A workspace that this engine holds. Close it to let go."""
 
-    def __init__(self, workspace: Workspace, database: Database, lock: FolderLock) -> None:
+    def __init__(
+        self, workspace: Workspace, database: Database, lock: FolderLock, sqlite: SqliteFiles
+    ) -> None:
         self.info = workspace
         self.database = database
+        self.sqlite = sqlite
         self._lock = lock
 
     def rename(self, name: str) -> None:
@@ -222,10 +232,15 @@ class OpenWorkspace:
 
 
 def open_workspace(
-    folder: Path, modules: Sequence[ModuleInfo], *, server: sa.URL | None = None
+    folder: Path,
+    modules: Sequence[ModuleInfo],
+    *,
+    server: sa.URL | None = None,
+    unlock: Callable[[Path], SqliteFiles] | None = None,
 ) -> OpenWorkspace:
     """Open a workspace: check it, bring it to the newest version, and hold it until it is closed.
 
+    `unlock` gives the way to open its encrypted database, or raises when the user has to do something first.
     `server` is a PostgreSQL database to use instead of the SQLite file (R2). It has its own checks and backups.
     """
     workspace = read(folder)
@@ -237,15 +252,16 @@ def open_workspace(
         crashed = _open_mark(workspace).exists()
         if crashed:
             log.warning("The app did not close this workspace cleanly. Checking all of it.")
+        sqlite = unlock(folder) if unlock and server is None else PLAIN
         if server is None:
-            check(workspace.database, thorough=crashed)
+            check(workspace.database, sqlite, thorough=crashed)
         _empty(workspace.temp)
         for part in (workspace.artifacts, workspace.runs, workspace.logs, workspace.backups):
             part.mkdir(exist_ok=True)
-        database = Database(server or workspace.database)
+        database = Database(server or workspace.database, sqlite)
         try:
             if server is None:
-                _upgrade(workspace, database, modules)
+                _upgrade(workspace, database, modules, sqlite)
             elif database.pending(modules):
                 database.migrate(modules)
             _open_mark(workspace).touch()
@@ -255,7 +271,7 @@ def open_workspace(
     except BaseException:
         lock.release()
         raise
-    return OpenWorkspace(workspace, database, lock)
+    return OpenWorkspace(workspace, database, lock, sqlite)
 
 
 def _open_mark(workspace: Workspace) -> Path:
@@ -267,7 +283,7 @@ def _empty(folder: Path) -> None:
     folder.mkdir()
 
 
-def check(file: Path, *, thorough: bool = False) -> None:
+def check(file: Path, sqlite: SqliteFiles = PLAIN, *, thorough: bool = False) -> None:
     """Raise `WorkspaceDamagedError` when SQLite finds a mistake in a database file.
 
     The quick check reads every page. The thorough one also compares every index with its table.
@@ -275,10 +291,10 @@ def check(file: Path, *, thorough: bool = False) -> None:
     if not file.exists():
         raise WorkspaceDamagedError(f"The database file {file} is missing.")
     try:
-        with closing(sqlite3.connect(file, timeout=BUSY_TIMEOUT)) as connection:
+        with closing(sqlite.connect(file, timeout=BUSY_TIMEOUT)) as connection:
             pragma = "integrity_check" if thorough else "quick_check"
             found = [row[0] for row in connection.execute(f"PRAGMA {pragma}(5)")]
-    except sqlite3.DatabaseError as error:
+    except sqlite.driver.DatabaseError as error:
         if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CANTOPEN:
             raise StorageError(
                 f"The file {file} cannot be opened: {error}.",
@@ -291,7 +307,12 @@ def check(file: Path, *, thorough: bool = False) -> None:
         raise WorkspaceDamagedError
 
 
-def _upgrade(workspace: Workspace, database: Database, modules: Sequence[ModuleInfo]) -> None:
+def _upgrade(
+    workspace: Workspace,
+    database: Database,
+    modules: Sequence[ModuleInfo],
+    sqlite: SqliteFiles,
+) -> None:
     waiting = database.pending(modules)
     if not waiting:
         return
@@ -301,7 +322,7 @@ def _upgrade(workspace: Workspace, database: Database, modules: Sequence[ModuleI
         database.migrate(modules)
         return
     log.info("Upgrading the tables of: %s", names)
-    copy = back_up(workspace, reason="upgrade")
+    copy = back_up(workspace, sqlite, reason="upgrade")
     try:
         database.migrate(modules)
     except Exception as error:
@@ -321,7 +342,7 @@ def _has_tables(database: Database) -> bool:
 # --- Copies ------------------------------------------------------------------------------------------------
 
 
-def back_up(workspace: Workspace, *, reason: str) -> Backup:
+def back_up(workspace: Workspace, sqlite: SqliteFiles = PLAIN, *, reason: str) -> Backup:
     """Copy the database with SQLite's own backup function, also while it is in use.
 
     A plain copy of the file can miss changes that are still in the write-ahead log:
@@ -335,16 +356,16 @@ def back_up(workspace: Workspace, *, reason: str) -> Backup:
     part = file.with_suffix(".part")
     try:
         with (
-            closing(sqlite3.connect(workspace.database, timeout=BUSY_TIMEOUT)) as source,
-            closing(sqlite3.connect(part)) as target,
+            closing(sqlite.connect(workspace.database, timeout=BUSY_TIMEOUT)) as source,
+            closing(sqlite.connect(part, timeout=BUSY_TIMEOUT)) as target,
         ):
             source.backup(target)
             # The copy is one file, without a log of its own.
             target.execute("PRAGMA journal_mode = DELETE")
-        check(part)
+        check(part, sqlite)
         disks.sync_file(part)
         disks.replace(part, file)
-    except sqlite3.DatabaseError as error:
+    except sqlite.driver.DatabaseError as error:
         if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_FULL:
             raise disks.DiskFullError(workspace.folder, size + disks.NEEDED_FREE) from error
         raise
@@ -354,11 +375,11 @@ def back_up(workspace: Workspace, *, reason: str) -> Backup:
     return Backup(file, now, reason, file.stat().st_size)
 
 
-def back_up_if_due(workspace: Workspace) -> None:
+def back_up_if_due(workspace: Workspace, sqlite: SqliteFiles = PLAIN) -> None:
     """Make the daily copy, unless the last one is younger than a day."""
     newest = next(iter(list_backups(workspace)), None)
     if utc_now() - (newest.made_at if newest else workspace.created_at) >= BACKUP_EVERY:
-        back_up(workspace, reason="daily")
+        back_up(workspace, sqlite, reason="daily")
 
 
 def list_backups(workspace: Workspace) -> list[Backup]:
@@ -383,11 +404,11 @@ def _drop_old(workspace: Workspace) -> None:
             disks.remove(backup.file)
 
 
-def latest_good_backup(workspace: Workspace) -> Backup:
+def latest_good_backup(workspace: Workspace, sqlite: SqliteFiles = PLAIN) -> Backup:
     """Return the newest copy that SQLite finds no mistake in. Raises `NoBackupError`."""
     for backup in list_backups(workspace):
         try:
-            check(backup.file, thorough=True)
+            check(backup.file, sqlite, thorough=True)
         except StorageError:
             log.warning("The copy %s is damaged as well.", backup.file.name)
             continue
@@ -395,13 +416,13 @@ def latest_good_backup(workspace: Workspace) -> Backup:
     raise NoBackupError
 
 
-def restore(workspace: Workspace) -> Backup:
+def restore(workspace: Workspace, sqlite: SqliteFiles = PLAIN) -> Backup:
     """Go back to the latest good copy. The database as it is now is moved to `damaged/` and never deleted."""
     lock = FolderLock(workspace.folder / "workspace.lock")
     if not lock.take():
         raise WorkspaceInUseError(workspace.name)
     try:
-        backup = latest_good_backup(workspace)
+        backup = latest_good_backup(workspace, sqlite)
         disks.need_space(workspace.folder, backup.size + disks.NEEDED_FREE)
         keep = workspace.folder / "damaged" / f"{utc_now():%Y%m%dT%H%M%SZ}-{new_id()[-6:]}"
         keep.mkdir(parents=True)
@@ -434,7 +455,7 @@ def _database_files(workspace: Workspace) -> list[Path]:
 # --- Moving ------------------------------------------------------------------------------------------------
 
 
-def move(workspace: Workspace, target: Path) -> Workspace:
+def move(workspace: Workspace, target: Path, sqlite: SqliteFiles = PLAIN) -> Workspace:
     """Move a closed workspace to another folder, also on another disk.
 
     The new place has every file before the old one is given up. The old folder is then renamed, so that nobody
@@ -464,7 +485,7 @@ def move(workspace: Workspace, target: Path) -> Workspace:
             shutil.copytree(
                 workspace.folder, part, ignore=shutil.ignore_patterns("workspace.lock", "temp")
             )
-            check(part / workspace.database.name, thorough=True)
+            check(part / workspace.database.name, sqlite, thorough=True)
             if target.exists():
                 target.rmdir()
             disks.replace(part, target)

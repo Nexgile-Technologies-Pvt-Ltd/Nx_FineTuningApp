@@ -65,6 +65,7 @@ def test_the_app_starts_with_every_module(settings: Settings) -> None:
     headers = {"Authorization": f"Bearer {settings.token}"}
     with TestClient(create_app(everything), BASE_URL, headers=headers) as client:
         status = client.get("/api/v1/core/status").json()
+    assert status["workspace_problem"] is None
     assert {module["source"] for module in status["modules"]} == {"real"}
 
 

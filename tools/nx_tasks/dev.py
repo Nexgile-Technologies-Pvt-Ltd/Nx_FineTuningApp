@@ -47,6 +47,8 @@ def running_engine(
         "NX_ALLOW_FAKES": "1",
         "NX_ENABLE_MODULES": ",".join(enable),
         "NX_DISABLE_MODULES": ",".join(disable),
+        # Many machines of developers have no secret store. Only a source checkout listens to this.
+        "NX_TEST_SECRET_STORE": f"file:{(data_dir / 'test-secrets.json').absolute()}",
     }
     process = start(python_module("nx_engine", "--data-dir", str(data_dir)), env=env, pipe=True)
     try:

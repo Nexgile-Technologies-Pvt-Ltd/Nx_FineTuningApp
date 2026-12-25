@@ -277,16 +277,17 @@ class Backwards:
             super().__init__()
             self._target = target
 
-        def close(self) -> None:
-            self._target.write(bytes(255 - byte for byte in self.getvalue()))
-            super().close()
+        def finish(self, name: str) -> None:
+            self._target.write(bytes(255 - byte for byte in name.encode() + self.getvalue()))
 
-    def writer(self, target: BinaryIO) -> BinaryIO:
+    def writer(self, target: BinaryIO) -> _Writer:
         return self._Writer(target)
 
-    def reader(self, source: BinaryIO) -> BinaryIO:
+    def reader(self, source: BinaryIO, name: str) -> BinaryIO:
         with source:
-            return io.BytesIO(bytes(255 - byte for byte in source.read()))
+            content = bytes(255 - byte for byte in source.read())
+        assert content.startswith(name.encode())
+        return io.BytesIO(content[len(name) :])
 
 
 def test_an_encrypted_store_keeps_the_digest_of_the_readable_content(

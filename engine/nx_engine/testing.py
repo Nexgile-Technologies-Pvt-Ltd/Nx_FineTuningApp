@@ -25,6 +25,11 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
 
+# Tests never touch the secret store of the computer, except those of `security` that say so.
+os.environ.setdefault("NX_TEST_SECRET_STORE", "memory")
+
+PLAYED = frozenset({"projects"})
+"""Modules that only their own tests use for real. All other tests need the sample data of the stand-in."""
 BASE_URL = "http://127.0.0.1:8000"
 """The engine answers only to this name, so give it to every `TestClient`."""
 
@@ -114,6 +119,7 @@ def settings(tmp_path: Path, request: pytest.FixtureRequest) -> Settings:
         token="test-token",
         allow_fakes=True,
         enable_modules=_module_under_test(request),
+        disable_modules=PLAYED - _module_under_test(request),
     )
 
 

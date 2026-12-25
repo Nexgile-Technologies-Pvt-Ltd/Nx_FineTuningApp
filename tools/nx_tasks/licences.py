@@ -39,6 +39,8 @@ WAITING_FOR_ARYAN = {
 # Packages whose own data does not say it in a way a program can read. Each one was read by a person.
 READ_BY_HAND = {
     "pypdfium2": "Apache-2.0 AND BSD-3-Clause",  # docs/decisions/E08.1.md
+    # The driver, SQLCipher, and OpenSSL inside it: docs/decisions/E20.2.md
+    "sqlcipher3": "Zlib AND BSD-3-Clause AND Apache-2.0",
 }
 
 # How older packages write the same licences.

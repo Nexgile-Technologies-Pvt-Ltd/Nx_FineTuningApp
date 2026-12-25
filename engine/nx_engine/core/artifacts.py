@@ -221,18 +221,32 @@ class FolderStore:
                 yield file.name, changed
 
 
+class SealedFile(Protocol):
+    """A file that is being encrypted."""
+
+    def write(self, data: bytes, /) -> int:
+        """Encrypt the next piece."""
+        ...
+
+    def finish(self, name: str) -> None:
+        """Write the end. Only a reader that gives the same name can open the file."""
+        ...
+
+
 class Cipher(Protocol):
     """Encrypts content on its way to the disk. `security` provides one (E20.2).
 
-    A digest is always that of the readable content. Job processes read and write files too, so a cipher has to be
-    an object that `pickle` can copy.
+    A digest is always that of the readable content. It is also the name that ties the content to its place, so
+    that a file in the place of another one is refused when it is opened.
+
+    Job processes read and write files too, so a cipher has to be an object that `pickle` can copy.
     """
 
-    def writer(self, target: BinaryIO) -> BinaryIO:
-        """Return a file that encrypts what is written to it. Closing it finishes `target`, but does not close it."""
+    def writer(self, target: BinaryIO) -> SealedFile:
+        """Encrypt what is written, into `target`."""
         ...
 
-    def reader(self, source: BinaryIO) -> BinaryIO:
+    def reader(self, source: BinaryIO, name: str) -> BinaryIO:
         """Return a file that can be read from any place. Closing it closes `source`."""
         ...
 
@@ -312,13 +326,14 @@ def put(stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
     try:
         digest = hashlib.sha256()
         with part.open("xb") as raw:
-            target = _cipher.writer(raw) if _cipher else raw
+            sealed = _cipher.writer(raw) if _cipher else None
+            target = sealed or raw
             while block := stream.read(BLOCK):
                 digest.update(block)
                 target.write(block)
                 written += len(block)
-            if target is not raw:
-                target.close()
+            if sealed:
+                sealed.finish(digest.hexdigest())
             raw.flush()
             disks.sync(raw)
         return _finish(part, digest.hexdigest(), kind, written)
@@ -370,7 +385,7 @@ def open(digest: str) -> BinaryIO:
     here.hold(digest)
     try:
         raw = here.store.open(digest)
-        source = _cipher.reader(raw) if _cipher else raw
+        source = _cipher.reader(raw, digest) if _cipher else raw
     except BaseException as error:
         here.let_go(digest)
         if isinstance(error, FileNotFoundError):

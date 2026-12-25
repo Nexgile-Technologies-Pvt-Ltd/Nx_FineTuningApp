@@ -43,7 +43,7 @@ def test_a_mix_of_real_and_made_up_parts_is_shown_as_sample_data(client: TestCli
 
 
 def test_a_call_to_a_part_that_is_switched_off_gives_a_clear_error(settings: Settings) -> None:
-    release = Settings(data_dir=settings.data_dir, token=settings.token, allow_fakes=False)
+    release = replace(settings, allow_fakes=False, disable_modules=frozenset({"projects"}))
     app = create_app(release)
 
     @app.get("/api/v1/test/projects")

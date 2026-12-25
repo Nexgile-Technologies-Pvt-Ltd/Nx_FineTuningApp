@@ -196,7 +196,7 @@ def test_after_a_crash_the_whole_database_is_checked(
 ) -> None:
     checks: list[bool] = []
 
-    def check(_file: Path, *, thorough: bool = False) -> None:
+    def check(_file: Path, _sqlite: object, *, thorough: bool = False) -> None:
         checks.append(thorough)
 
     monkeypatch.setattr(workspace, "check", check)
@@ -417,7 +417,7 @@ def test_a_damaged_workspace_is_explained_and_the_app_can_restore_it(start, sett
     client = start()
     client.post("/api/v1/hello/greetings", json={"name": "Ada"})
     here = host.workspace()
-    workspace.back_up(here, reason="daily")
+    workspace.back_up(here, host.current()._unlock(here.folder), reason="daily")
     stop(client)
     break_file(here.database)
     client = start()

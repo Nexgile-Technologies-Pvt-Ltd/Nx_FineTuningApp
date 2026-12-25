@@ -32,7 +32,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import sqlalchemy as sa
 from alembic import command
@@ -172,21 +172,41 @@ class _Open:
     """What to do once the block is saved."""
 
 
+class SqliteFiles(Protocol):
+    """How a SQLite file is opened. `security` gives one that encrypts (docs/decisions/E20.2.md)."""
+
+    @property
+    def driver(self) -> Any:
+        """`sqlite3`, or a module that works like it."""
+
+    def connect(self, file: Path, *, timeout: float) -> Any:
+        """Open the database of a workspace, or a copy of it."""
+
+
+class PlainFiles:
+    """SQLite as Python brings it, without encryption."""
+
+    driver = sqlite3
+
+    def connect(self, file: Path, *, timeout: float) -> sqlite3.Connection:
+        """Connections may move between threads, and transactions are ours."""
+        return sqlite3.connect(file, timeout=timeout, check_same_thread=False, isolation_level=None)
+
+
+PLAIN = PlainFiles()
+
+
 class Database:
     """One open workspace database: a SQLite file, or a PostgreSQL database for the team server."""
 
-    def __init__(self, source: Path | sa.URL) -> None:
+    def __init__(self, source: Path | sa.URL, files: SqliteFiles = PLAIN) -> None:
         self.file = source if isinstance(source, Path) else None
         if isinstance(source, Path):
             source.parent.mkdir(parents=True, exist_ok=True)
             self.engine = sa.create_engine(
                 sa.URL.create("sqlite+pysqlite", database=str(source)),
-                # SQLite connections may move between threads.
-                connect_args={
-                    "check_same_thread": False,
-                    "timeout": BUSY_TIMEOUT,
-                    "isolation_level": None,
-                },
+                module=files.driver,
+                creator=lambda: files.connect(source, timeout=BUSY_TIMEOUT),
                 pool_size=10,
                 max_overflow=50,
             )

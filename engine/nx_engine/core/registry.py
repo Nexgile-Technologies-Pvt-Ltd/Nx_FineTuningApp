@@ -13,6 +13,7 @@ their own.
 from __future__ import annotations
 
 import importlib
+import inspect
 import threading
 from collections.abc import Callable, Collection
 from typing import Any, Literal, cast
@@ -74,6 +75,8 @@ class Registry:
             )
         if source == "fake":
             self._fakes_used.add(name)
+        elif inspect.signature(make).parameters:  # one module with several contracts
+            return make(contract)
         return make()
 
 
@@ -100,7 +103,7 @@ def module_of(contract: type[Any]) -> str:
     return name
 
 
-def _find(place: str, wanted: str) -> Callable[[], Any] | None:
+def _find(place: str, wanted: str) -> Callable[..., Any] | None:
     try:
         found = importlib.import_module(place)
     except ModuleNotFoundError as error:

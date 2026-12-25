@@ -581,6 +581,7 @@ def test_without_the_library_nothing_opens(
     fill(keeper(folder, store).unlock())
     before = everything(folder)
     monkeypatch.setitem(sys.modules, "sqlcipher3", None)
+    monkeypatch.setitem(sys.modules, "sqlcipher3.dbapi2", None)
     with pytest.raises(EncryptionMissingError) as error:
         keeper(folder, store).unlock()
     assert says_what_to_do(error.value)
