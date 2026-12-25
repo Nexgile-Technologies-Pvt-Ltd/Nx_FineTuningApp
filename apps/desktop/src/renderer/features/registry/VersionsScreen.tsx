@@ -15,6 +15,7 @@ import {
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
+import type { ScreenProps } from '../../app/feature';
 import {
   SHOWN_STATUSES,
   scoreWords,
@@ -49,19 +50,22 @@ function score(row: Version) {
   return found ? scoreWords(found) : 'Not tested';
 }
 
-export function VersionsScreen() {
+export function VersionsScreen({ projectId }: Partial<ScreenProps>) {
+  const inProject = projectId ? { project_id: projectId } : {};
   const [line, setLine] = useState('all');
   const [status, setStatus] = useState<VersionStatus | 'all'>('all');
   const navigate = useNavigate();
   const lines = useRequest(
-    (signal) => unwrap(engine.GET('/api/v1/registry/lines', { signal })),
-    [],
+    (signal) =>
+      unwrap(engine.GET('/api/v1/registry/lines', { params: { query: inProject }, signal })),
+    [projectId],
   );
   const rows = useCursorRows<Version>(
     async ({ cursor, limit, signal }) => {
       const query = {
         cursor,
         limit,
+        ...inProject,
         ...(line === 'all' ? {} : { line_id: line }),
         ...(status === 'all' ? {} : { status: [status] }),
       };
@@ -70,7 +74,7 @@ export function VersionsScreen() {
       );
       return { items: page.items, nextCursor: page.next_cursor ?? null };
     },
-    [line, status],
+    [projectId, line, status],
   );
   const filtered = line !== 'all' || status !== 'all';
 

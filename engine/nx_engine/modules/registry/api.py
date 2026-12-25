@@ -29,10 +29,10 @@ _service = real_registry
 
 
 @router.get("/lines")
-def list_lines() -> list[views.LineView]:
+def list_lines(project_id: Id | None = None) -> list[views.LineView]:
     """List the model lines that have a version, for the filter of the list."""
     name_of = views.line_names()
-    lines = [views.LineView(id=line, name=name_of(line)) for line in _service().lines()]
+    lines = [views.LineView(id=line, name=name_of(line)) for line in _service().lines(project_id)]
     return sorted(lines, key=lambda line: line.name.casefold())
 
 

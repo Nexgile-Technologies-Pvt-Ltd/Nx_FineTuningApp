@@ -67,6 +67,7 @@ const detail: Detail = {
   can_serve: false,
   serve_reasons: ['It was never tested.'],
   serve_next_step: 'Start a test run.',
+  decisions: [],
   signature: {
     state: 'signed',
     signed_by: 'this_workspace',

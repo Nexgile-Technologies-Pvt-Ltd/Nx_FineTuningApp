@@ -12,8 +12,12 @@ export async function saveFile(
   if (bridge?.files && bridge.api) {
     const target = await bridge.files.chooseSave({ suggestedName });
     if (!target) return false;
-    const answer = await bridge.api.download({ path, query, to: target.id });
-    if (!answer.ok) throw toProblem(JSON.parse(new TextDecoder().decode(answer.body)));
+    try {
+      const answer = await bridge.api.download({ path, query, to: target.id });
+      if (!answer.ok) throw toProblem(JSON.parse(new TextDecoder().decode(answer.body)));
+    } finally {
+      await bridge.files.release([target.id]);
+    }
     return true;
   }
   // In a browser (`nx dev --web`) the download folder of the browser is the place.

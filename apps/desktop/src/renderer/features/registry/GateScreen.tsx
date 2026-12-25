@@ -1,0 +1,349 @@
+/** One decision: what will change, what speaks for it, and the answer with a reason (REG-4). */
+import { type Schemas, unwrap } from '@nexgile/api-client';
+import {
+  Button,
+  Card,
+  type Column,
+  DataTable,
+  Form,
+  formatDateTime,
+  isProblem,
+  KeyValueList,
+  Load,
+  Notice,
+  PageHeader,
+  RadioField,
+  StatusLabel,
+  TextAreaField,
+  TextField,
+  useForm,
+  useRequest,
+} from '@nexgile/ui';
+import { useState } from 'react';
+import { Link } from 'react-router';
+import { engine } from '../../app/engine';
+import type { ScreenProps } from '../../app/feature';
+import { ReasonDialog } from './ReasonDialog';
+import { Digest, type Decision, GateStateLabel, gateKindWords } from './words';
+
+type Gate = Schemas['GateView'];
+type Evidence = Schemas['EvidenceView'];
+
+const load = (id: string, signal?: AbortSignal) =>
+  unwrap(
+    engine.GET('/api/v1/registry/gates/{gate_id}', {
+      params: { path: { gate_id: id } },
+      ...(signal ? { signal } : {}),
+    }),
+  );
+
+export function GateScreen({ params }: ScreenProps) {
+  const id = params.id ?? '';
+  const gate = useRequest((signal) => load(id, signal), [id]);
+  return (
+    <Load state={gate} loadingLabel="Loading the evidence">
+      {(loaded) => <Loaded key={loaded.id} loaded={loaded} />}
+    </Load>
+  );
+}
+
+function Loaded({ loaded }: { loaded: Gate }) {
+  const [gate, setGate] = useState(loaded);
+  const [changed, setChanged] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const isOpen = gate.state === 'open';
+
+  function show(next: Gate) {
+    setGate(next);
+    setChanged(false);
+    setWithdrawing(false);
+  }
+
+  /** The engine refuses an answer to a page that is out of date. Then the new one is shown. */
+  async function lookAgain() {
+    show(await load(gate.id));
+    setChanged(true);
+  }
+
+  return (
+    <div className="nx-stack">
+      <PageHeader
+        title={gate.title}
+        trail={<Link to="/registry/gates">Decisions</Link>}
+        actions={
+          <>
+            {gate.screen_path && <Link to={gate.screen_path}>Open it</Link>}
+            {isOpen && <Button onClick={() => setWithdrawing(true)}>Withdraw the question</Button>}
+          </>
+        }
+      >
+        <GateStateLabel gate={gate} /> {gateKindWords(gate.kind)} in {gate.project_name}. Asked by{' '}
+        {gate.opened_by}, {formatDateTime(gate.opened_at)}.
+      </PageHeader>
+      {changed && isOpen && (
+        <Notice tone="warn" title="Something on this page changed, so nothing was decided">
+          Look at the changes and the evidence again. Then decide.
+        </Notice>
+      )}
+      {gate.decision && <DecisionCard decision={gate.decision} next={gate.screen_path} />}
+      {gate.problems.length > 0 && (
+        <Notice
+          tone="bad"
+          title={
+            isOpen ? 'It cannot be approved in the normal way' : 'These problems were on the page'
+          }
+        >
+          <ul>
+            {gate.problems.map((it) => (
+              <li key={it.id}>{it.reason}</li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      <Card title="What will change">
+        <DataTable
+          label="What will change"
+          layout="fit"
+          columns={changeColumns}
+          rows={gate.changes}
+          rowId={(row) => row.what}
+        />
+      </Card>
+      <Card title="Evidence">
+        <DataTable
+          label="Evidence"
+          layout="fit"
+          columns={evidenceColumns}
+          rows={gate.evidence}
+          rowId={(row) => `${row.label} ${row.value}`}
+        />
+      </Card>
+      <Card title="What exactly the decision is about">
+        <KeyValueList
+          items={gate.subjects.map((it) => ({
+            label: it.name,
+            value: (
+              <>
+                Content <Digest value={it.version} />. The decision holds only for this content.
+              </>
+            ),
+          }))}
+        />
+      </Card>
+      {isOpen && <Answer key={gate.seen} gate={gate} onDecided={show} onOutOfDate={lookAgain} />}
+      {withdrawing && (
+        <ReasonDialog
+          title="Withdraw the question"
+          submitLabel="Withdraw"
+          onSubmit={async (reason) =>
+            show(
+              await unwrap(
+                engine.POST('/api/v1/registry/gates/{gate_id}/withdraw', {
+                  params: { path: { gate_id: gate.id } },
+                  body: { reason },
+                }),
+              ),
+            )
+          }
+          onClose={() => setWithdrawing(false)}
+        >
+          <p>The step does not happen. It can be asked for again at any time.</p>
+        </ReasonDialog>
+      )}
+    </div>
+  );
+}
+
+const changeColumns: ReadonlyArray<Column<Schemas['ChangeView']>> = [
+  { id: 'what', header: 'What', cell: (row) => row.what, minWidth: 14 },
+  { id: 'before', header: 'Now', cell: (row) => row.before ?? 'Nothing' },
+  { id: 'after', header: 'After the decision', cell: (row) => row.after ?? 'Nothing' },
+];
+
+const evidenceColumns: ReadonlyArray<Column<Evidence>> = [
+  { id: 'label', header: 'Evidence', cell: (row) => row.label, minWidth: 14 },
+  {
+    id: 'value',
+    header: 'What was found',
+    cell: (row) => (row.screen_path ? <Link to={row.screen_path}>{row.value}</Link> : row.value),
+    minWidth: 20,
+    grow: 3,
+  },
+  {
+    id: 'result',
+    header: 'Result',
+    cell: (row) => {
+      if (row.is_ok === null) return 'For information';
+      return row.is_ok ? (
+        <StatusLabel tone="good">Fine</StatusLabel>
+      ) : (
+        <StatusLabel tone="bad">Not fine</StatusLabel>
+      );
+    },
+    minWidth: 9,
+  },
+];
+
+function DecisionCard({ decision, next }: { decision: Decision; next: string | null }) {
+  return (
+    <Card title="The decision">
+      <DecisionFacts decision={decision} />
+      {decision.is_valid && next && (
+        <p>
+          <Link to={next}>Go on with this step</Link>
+        </p>
+      )}
+    </Card>
+  );
+}
+
+export function DecisionFacts({ decision }: { decision: Decision }) {
+  return (
+    <KeyValueList
+      items={[
+        {
+          label: decision.is_approved ? 'Approved' : 'Refused',
+          value: `${formatDateTime(decision.decided_at)}, by ${decision.decided_by}`,
+        },
+        { label: 'Reason', value: decision.reason },
+        ...(decision.is_automatic
+          ? []
+          : [
+              {
+                label: 'Who asked for it',
+                value: decision.same_person
+                  ? `${decision.requested_by}. The same person asked and decided.`
+                  : decision.requested_by,
+              },
+            ]),
+        ...(decision.override_by
+          ? [
+              {
+                label: 'Allowed in spite of problems',
+                value: `${decision.override_by} answers for it, until ${formatDateTime(decision.override_ends_at)}`,
+              },
+            ]
+          : []),
+        ...(decision.ended_at
+          ? [
+              {
+                label: 'Ended',
+                value: `${formatDateTime(decision.ended_at)}. ${decision.end_reason ?? ''}`,
+              },
+            ]
+          : []),
+      ]}
+    />
+  );
+}
+
+type Choice = 'approve' | 'override' | 'refuse';
+
+function Answer(props: {
+  gate: Gate;
+  onDecided: (gate: Gate) => void;
+  onOutOfDate: () => Promise<void>;
+}) {
+  const { gate, onDecided, onOutOfDate } = props;
+  const hasProblems = gate.problems.length > 0;
+  const latest = localDate(gate.override_ends_before, -1);
+  const form = useForm({
+    initial: { choice: '' as Choice | '', reason: '', approver: '', ends: '' },
+    validate: ({ choice, reason, approver, ends }) => ({
+      choice: choice ? null : 'Choose one.',
+      reason: reason.trim() ? null : 'Write a reason.',
+      approver: choice === 'override' && !approver.trim() ? 'Write the name.' : null,
+      ends: choice === 'override' && !ends ? 'Choose the last day.' : null,
+    }),
+    onSubmit: async ({ choice, reason, approver, ends }) => {
+      try {
+        onDecided(
+          await unwrap(
+            engine.POST('/api/v1/registry/gates/{gate_id}/decision', {
+              params: { path: { gate_id: gate.id } },
+              body: {
+                seen: gate.seen,
+                approve: choice !== 'refuse',
+                reason: reason.trim(),
+                ...(choice === 'override'
+                  ? {
+                      override: {
+                        approver_name: approver.trim(),
+                        ends_at: new Date(`${ends}T23:59:59`).toISOString(),
+                      },
+                    }
+                  : {}),
+              },
+            }),
+          ),
+        );
+      } catch (error) {
+        const code = isProblem(error)
+          ? error.code
+          : (error as { problem?: { code?: string } }).problem?.code;
+        if (code !== 'registry.gate_changed') throw error;
+        await onOutOfDate();
+      }
+    },
+  });
+  const { choice } = form.values;
+  return (
+    <Card title="Your decision">
+      <Form form={form} submitLabel={SUBMIT[choice || 'approve']}>
+        <p>You asked for this step and decide about it yourself. The record says so.</p>
+        <RadioField<Choice>
+          label="Decision"
+          options={[
+            hasProblems
+              ? {
+                  value: 'override',
+                  label: 'Allow it for a limited time, in spite of the problems',
+                  hint: 'A named person answers for it. After the last day it has no effect any more.',
+                }
+              : { value: 'approve', label: 'Approve' },
+            { value: 'refuse', label: 'Refuse' },
+          ]}
+          {...form.field('choice')}
+        />
+        <TextAreaField
+          label="Reason"
+          hint="One or two sentences. They stay in the record and in the activity log."
+          maxLength={2000}
+          {...form.field('reason')}
+        />
+        {choice === 'override' && (
+          <>
+            <TextField
+              label="Who answers for it"
+              hint="The full name of the person."
+              maxLength={200}
+              {...form.field('approver')}
+            />
+            <TextField
+              label="Last day"
+              hint="At most 90 days from today."
+              type="date"
+              min={localDate(new Date().toISOString())}
+              max={latest}
+              {...form.field('ends')}
+            />
+          </>
+        )}
+      </Form>
+    </Card>
+  );
+}
+
+const SUBMIT: Record<Choice, string> = {
+  approve: 'Save the decision',
+  override: 'Allow it until this day',
+  refuse: 'Refuse',
+};
+
+/** The day of a moment in the time zone of the computer, as a date field wants it. */
+function localDate(moment: string, addDays = 0): string {
+  const day = new Date(moment);
+  day.setDate(day.getDate() + addDays);
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+}

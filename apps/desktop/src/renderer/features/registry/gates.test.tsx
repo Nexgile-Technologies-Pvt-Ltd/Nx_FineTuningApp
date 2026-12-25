@@ -1,0 +1,205 @@
+import type { Schemas } from '@nexgile/api-client';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { GateScreen } from './GateScreen';
+import { GatesScreen } from './GatesScreen';
+
+const ID = '01900000-0000-7000-8017-000000000001';
+const PROJECT = '01900000-0000-7000-8000-000000000001';
+
+const gate: Schemas['GateView'] = {
+  id: ID,
+  kind: 'promotion',
+  state: 'open',
+  title: 'Release Sample line, v3',
+  project_id: PROJECT,
+  project_name: 'Sample project',
+  problem_count: 0,
+  opened_by: 'Local user',
+  opened_at: '2026-12-01T09:00:00Z',
+  changed_at: '2026-12-01T09:00:00Z',
+  decision: null,
+  line_id: null,
+  subjects: [{ type: 'version', id: 'v', name: 'Sample line, v3', version: 'ab'.repeat(32) }],
+  changes: [{ what: 'May answer real users', before: 'No', after: 'Yes' }],
+  evidence: [
+    { label: 'Tests', value: 'Every rule passed.', is_ok: true, ref: null, screen_path: null },
+  ],
+  problems: [],
+  screen_path: '/registry/versions/v',
+  seen: 'digest-1',
+  override_ends_before: '2027-03-01T09:00:00Z',
+};
+
+const decision: Schemas['DecisionView'] = {
+  id: 'd1',
+  gate_id: ID,
+  title: gate.title,
+  is_approved: true,
+  is_valid: true,
+  reason: 'Better on claims.',
+  requested_by: 'Local user',
+  decided_by: 'Local user',
+  same_person: true,
+  decided_at: '2026-12-01T10:00:00Z',
+  is_automatic: false,
+  override_by: null,
+  override_ends_at: null,
+  ended_at: null,
+  end_reason: null,
+};
+
+const failed: Schemas['GateView'] = {
+  ...gate,
+  problem_count: 1,
+  problems: [{ id: 'evaluation.critical_cases', reason: '1 of 8 critical cases failed.' }],
+};
+
+type Bridge = NonNullable<Window['nx']>;
+
+/** Plays the engine. A list of answers is given one after the other. */
+function playEngine(answers: Record<string, [number, unknown][]>) {
+  const request = vi.fn<Bridge['request']>(async ({ method, path }) => {
+    const [address = ''] = path.replace('/api/v1/registry', '').split('?');
+    const left = answers[`${method} ${address}`] ?? [[404, {}]];
+    const [status, body] = (left.length > 1 ? left.shift() : left[0]) ?? [404, {}];
+    return { status, contentType: 'application/json', body: JSON.stringify(body) };
+  });
+  window.nx = { request } as Bridge;
+  return request;
+}
+
+const sent = (request: ReturnType<typeof playEngine>, method: string) =>
+  request.mock.calls
+    .map(([call]) => call)
+    .filter((call) => call.method === method)
+    .map((call) => JSON.parse(call.body ?? '{}'));
+
+const showGate = () =>
+  render(
+    <MemoryRouter>
+      <GateScreen params={{ id: ID }} query={new URLSearchParams()} />
+    </MemoryRouter>,
+  );
+
+const fill = (label: string | RegExp, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function showModal() {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function close() {
+    this.open = false;
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  window.nx = undefined;
+});
+
+it('approves only with a reason, and says that it is the same person', async () => {
+  const done = { ...gate, state: 'approved', decision };
+  const request = playEngine({
+    [`GET /gates/${ID}`]: [[200, gate]],
+    [`POST /gates/${ID}/decision`]: [[200, done]],
+  });
+  showGate();
+  await screen.findByRole('heading', { name: gate.title });
+  expect(screen.getByText(/You asked for this step and decide about it yourself/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Save the decision' }));
+  await screen.findByText('Write a reason.');
+  expect(sent(request, 'POST')).toEqual([]);
+  fireEvent.click(screen.getByLabelText('Approve'));
+  fill('Reason', ' Better on claims. ');
+  fireEvent.click(screen.getByRole('button', { name: 'Save the decision' }));
+  await screen.findByText(/The same person asked and decided/);
+  expect(sent(request, 'POST')).toEqual([
+    { seen: 'digest-1', approve: true, reason: 'Better on claims.' },
+  ]);
+  expect(screen.getByRole('link', { name: 'Go on with this step' })).toBeTruthy();
+});
+
+it('offers no normal approval when there are problems, only a named person and a last day', async () => {
+  const request = playEngine({
+    [`GET /gates/${ID}`]: [[200, failed]],
+    [`POST /gates/${ID}/decision`]: [
+      [200, { ...failed, state: 'approved', decision: { ...decision, override_by: 'Dana' } }],
+    ],
+  });
+  showGate();
+  await screen.findByText('It cannot be approved in the normal way');
+  expect(screen.getByText('1 of 8 critical cases failed.')).toBeTruthy();
+  expect(screen.queryByLabelText('Approve')).toBeNull();
+  fireEvent.click(screen.getByLabelText(/Allow it for a limited time/));
+  fill('Reason', 'The old one is broken.');
+  fireEvent.click(screen.getByRole('button', { name: 'Allow it until this day' }));
+  await screen.findByText('Write the name.');
+  expect(screen.getByText('Choose the last day.')).toBeTruthy();
+  fill('Who answers for it', 'Dana Sample');
+  fill('Last day', '2027-01-15');
+  fireEvent.click(screen.getByRole('button', { name: 'Allow it until this day' }));
+  await screen.findByText(/Dana answers for it, until/);
+  const [body] = sent(request, 'POST');
+  expect(body.override.approver_name).toBe('Dana Sample');
+  expect(new Date(body.override.ends_at).getTime()).toBe(new Date('2027-01-15T23:59:59').getTime());
+});
+
+it('shows the new evidence when it changed, and decides nothing', async () => {
+  const changed = {
+    code: 'registry.gate_changed',
+    detail: 'Something on this page changed.',
+    next_step: 'Look at the changed page, then decide again.',
+  };
+  playEngine({
+    [`GET /gates/${ID}`]: [
+      [200, gate],
+      [200, { ...failed, seen: 'digest-2' }],
+    ],
+    [`POST /gates/${ID}/decision`]: [[409, changed]],
+  });
+  showGate();
+  fireEvent.click(await screen.findByLabelText('Approve'));
+  fill('Reason', 'Better.');
+  fireEvent.click(screen.getByRole('button', { name: 'Save the decision' }));
+  await screen.findByText('Something on this page changed, so nothing was decided');
+  expect(screen.getByText('1 of 8 critical cases failed.')).toBeTruthy();
+});
+
+it('turns a gate off only with a reason', async () => {
+  const setting = (kind: string, more: object = {}) => ({
+    kind,
+    is_on: true,
+    is_used: kind !== 'refresh',
+    reason: null,
+    changed_by: null,
+    changed_at: null,
+    ...more,
+  });
+  const off = { is_on: false, reason: 'Only my files.', changed_by: 'Local user' };
+  const request = playEngine({
+    'GET /gates': [[200, { items: [gate], next_cursor: null }]],
+    [`GET /projects/${PROJECT}/gates`]: [[200, [setting('source'), setting('refresh')]]],
+    [`PUT /projects/${PROJECT}/gates/source`]: [
+      [200, setting('source', { ...off, changed_at: '2026-12-01T09:00:00Z' })],
+    ],
+  });
+  render(
+    <MemoryRouter>
+      <GatesScreen params={{}} query={new URLSearchParams()} projectId={PROJECT} />
+    </MemoryRouter>,
+  );
+  await screen.findByText(gate.title);
+  const lists = request.mock.calls
+    .map(([call]) => call.path)
+    .filter((it) => it.includes('/gates?'));
+  expect(lists[0]).toContain(`project_id=${PROJECT}`);
+  expect(await screen.findByText(/Nothing asks for this one yet/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off: New source' }));
+  fill('Reason', 'Only my files.');
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
+  await screen.findByText(/Only my files\. \(Local user/);
+  expect(sent(request, 'PUT')).toEqual([{ is_on: false, reason: 'Only my files.' }]);
+});

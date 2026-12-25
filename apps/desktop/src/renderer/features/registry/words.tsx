@@ -85,3 +85,38 @@ export const scoreWords = (score: Score) =>
 export function Digest({ value }: { value: string }) {
   return <code title={value}>{value.slice(0, 8)}</code>;
 }
+
+export type Decision = Schemas['DecisionView'];
+export type GateKind = Schemas['GateKind'];
+
+const KINDS: Record<GateKind, string> = {
+  source: 'New source',
+  teacher: 'Choice of a teacher',
+  dataset: 'Release of a dataset',
+  promotion: 'Release of a model version',
+  routing: 'Change of the routing',
+  refresh: 'Automatic refresh',
+};
+
+export const GATE_KINDS = Object.keys(KINDS) as readonly GateKind[];
+
+export const gateKindWords = (kind: GateKind) => KINDS[kind];
+
+export function GateStateLabel({ gate }: { gate: Schemas['GateSummary'] }) {
+  const { state, decision, problem_count } = gate;
+  if (state === 'open') {
+    return (
+      <StatusLabel tone="warn">
+        Waits for a decision{problem_count > 0 && ', with problems'}
+      </StatusLabel>
+    );
+  }
+  if (state === 'withdrawn') return <StatusLabel tone="quiet">Withdrawn</StatusLabel>;
+  if (state === 'refused') return <StatusLabel tone="bad">Refused</StatusLabel>;
+  if (!decision?.is_valid) return <StatusLabel tone="quiet">Approved, has ended</StatusLabel>;
+  if (decision.is_automatic) return <StatusLabel tone="info">Not asked, gate off</StatusLabel>;
+  if (decision.override_by) {
+    return <StatusLabel tone="warn">Allowed for a limited time</StatusLabel>;
+  }
+  return <StatusLabel tone="good">Approved</StatusLabel>;
+}

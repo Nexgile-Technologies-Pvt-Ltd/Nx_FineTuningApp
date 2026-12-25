@@ -20,9 +20,10 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { Fragment, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { DecisionFacts } from './GateScreen';
 import { ReasonDialog } from './ReasonDialog';
 import { tracePath } from './TraceScreen';
 import {
@@ -56,7 +57,7 @@ export function VersionScreen({ params }: ScreenProps) {
   );
 }
 
-type Open = 'retire' | 'reopen' | 'sign' | 'accept' | null;
+type Open = 'retire' | 'reopen' | 'sign' | 'accept' | 'end' | null;
 
 function Version({ loaded }: { loaded: VersionDetail }) {
   const [version, setVersion] = useState(loaded);
@@ -65,6 +66,8 @@ function Version({ loaded }: { loaded: VersionDetail }) {
   const [problem, setProblem] = useState<Problem>();
   const path = { version_id: version.id };
   const close = () => setOpen(null);
+  const navigate = useNavigate();
+  const release = version.decisions.find((it) => it.is_valid);
 
   /** Every change answers with the version as it is now. */
   function show(changed: VersionDetail) {
@@ -96,6 +99,18 @@ function Version({ loaded }: { loaded: VersionDetail }) {
       setProblem(toProblem(error));
     } finally {
       setChecking(false);
+    }
+  }
+
+  async function askRelease() {
+    setProblem(undefined);
+    try {
+      const gate = await unwrap(
+        engine.POST('/api/v1/registry/versions/{version_id}/release', { params: { path } }),
+      );
+      navigate(`/registry/gates/${gate.id}`);
+    } catch (error) {
+      setProblem(toProblem(error));
     }
   }
 
@@ -132,11 +147,13 @@ function Version({ loaded }: { loaded: VersionDetail }) {
         version={version}
         onSign={() => setOpen('sign')}
         onAccept={() => setOpen('accept')}
+        onRelease={release ? undefined : askRelease}
       />
       <MadeOf version={version} />
       <Card title="Scores">
         <Scores scores={version.scores} />
       </Card>
+      <Release version={version} onEnd={() => setOpen('end')} />
       <Files version={version} />
       <History version={version} />
 
@@ -161,6 +178,31 @@ function Version({ loaded }: { loaded: VersionDetail }) {
           onClose={close}
         >
           <p>It takes no traffic until it passes the promotion gate again.</p>
+        </ReasonDialog>
+      )}
+      {open === 'end' && release && (
+        <ReasonDialog
+          title={`End the release of ${version.name}`}
+          submitLabel="End the release"
+          onSubmit={async (reason) => {
+            await unwrap(
+              engine.POST('/api/v1/registry/decisions/{decision_id}/end', {
+                params: { path: { decision_id: release.id } },
+                body: { reason },
+              }),
+            );
+            show(
+              await unwrap(
+                engine.GET('/api/v1/registry/versions/{version_id}', { params: { path } }),
+              ),
+            );
+          }}
+          onClose={close}
+        >
+          <p>
+            It is not loaded for real users any more, from its next start. A running server is not
+            stopped here. The record of the decision stays.
+          </p>
         </ReasonDialog>
       )}
       {open === 'sign' && (
@@ -211,9 +253,19 @@ function Version({ loaded }: { loaded: VersionDetail }) {
   );
 }
 
-function Warnings(props: { version: VersionDetail; onSign: () => void; onAccept: () => void }) {
-  const { version, onSign, onAccept } = props;
+function Warnings(props: {
+  version: VersionDetail;
+  onSign: () => void;
+  onAccept: () => void;
+  onRelease: (() => Promise<void>) | undefined;
+}) {
+  const { version, onSign, onAccept, onRelease } = props;
   const { signature } = version;
+  const canAsk =
+    onRelease &&
+    version.health === 'ok' &&
+    signature.state === 'signed' &&
+    version.status !== 'retired';
   return (
     <>
       {version.health === 'damaged' && (
@@ -263,6 +315,9 @@ function Warnings(props: { version: VersionDetail; onSign: () => void; onAccept:
               ? 'It takes traffic, but it may not answer real users any more'
               : 'It cannot answer real users yet'
           }
+          {...(canAsk
+            ? { action: <Button onClick={onRelease}>Look at the evidence and decide</Button> }
+            : {})}
         >
           <ul>
             {version.serve_reasons.map((reason) => (
@@ -344,6 +399,35 @@ function MadeOf({ version }: { version: VersionDetail }) {
               value: value === null ? 'Not set' : String(value),
             }))}
           />
+        </details>
+      )}
+    </Card>
+  );
+}
+
+function Release({ version, onEnd }: { version: VersionDetail; onEnd: () => void }) {
+  const [newest, ...earlier] = version.decisions;
+  return (
+    <Card
+      title="Release"
+      actions={newest?.is_valid && <Button onClick={onEnd}>End the release</Button>}
+    >
+      {newest ? (
+        <>
+          <DecisionFacts decision={newest} />
+          <p>
+            <Link to={`/registry/gates/${newest.gate_id}`}>What was seen at this decision</Link>
+          </p>
+        </>
+      ) : (
+        <p>Nobody has decided about this version yet.</p>
+      )}
+      {earlier.length > 0 && (
+        <details>
+          <summary>Earlier decisions</summary>
+          {earlier.map((decision) => (
+            <DecisionFacts key={decision.id} decision={decision} />
+          ))}
         </details>
       )}
     </Card>

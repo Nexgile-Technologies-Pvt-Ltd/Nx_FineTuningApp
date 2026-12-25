@@ -99,6 +99,14 @@ def test_lines_with_a_version_are_offered_as_a_filter(client: TestClient, versio
     ]
 
 
+def test_the_filter_offers_only_lines_of_the_open_project(
+    client: TestClient, version: Version
+) -> None:
+    lines = "/api/v1/registry/lines"
+    assert len(client.get(lines, params={"project_id": version.project_id}).json()) == 1
+    assert client.get(lines, params={"project_id": new_id()}).json() == []
+
+
 def test_the_detail_has_base_method_datasets_owner_and_history(
     client: TestClient, version: Version
 ) -> None:
