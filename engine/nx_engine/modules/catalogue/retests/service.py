@@ -74,6 +74,11 @@ class Plan:
     models: list[RetestModel]
     cost: RetestCost
 
+    @property
+    def can_say_something(self) -> bool:
+        """At least one model can be tested, or a candidate of it can."""
+        return any(one.step is not RetestStep.DONE for one in self.models)
+
 
 class Retests:
     """Also the `LineParticipant` of the catalogue."""
@@ -159,6 +164,7 @@ class Retests:
                     next_step="Wait until it has ended, or cancel it.",
                 )
             plan = self.plan(line_id, model_ids, tune=tune)
+            _refuse_nothing(plan)
             _refuse_dearer(plan.cost, seen)
             test = self._new(plan, tune, RetestTrigger.PERSON, RetestState.RUNNING)
             self._begin(test)
@@ -177,6 +183,7 @@ class Retests:
             self._projects.require_writable(asked.line_id)
             chosen = [one.model_id for one in asked.models]
             plan = self.plan(asked.line_id, chosen, tune=asked.tune)
+            _refuse_nothing(plan)
             _refuse_dearer(plan.cost, seen)
             new = self._new(plan, asked.tune, asked.trigger, RetestState.RUNNING)
             test = new.model_copy(update={"id": asked.id, "created_at": asked.created_at})
@@ -348,7 +355,11 @@ class Retests:
         if not chosen:
             return "There was no new model that runs on this computer."
         plan = self.plan(line_id, chosen, tune=schedule.tune)
-        alone = schedule.starts_alone and _is_within(plan.cost, schedule.most_cost)
+        alone = (
+            schedule.starts_alone
+            and plan.can_say_something
+            and _is_within(plan.cost, schedule.most_cost)
+        )
         state = RetestState.RUNNING if alone else RetestState.ASKS
         self._begin(self._new(plan, schedule.tune, RetestTrigger.SCHEDULE, state))
         if alone:
@@ -532,6 +543,16 @@ def _spared(models: list[RetestModel]) -> list[RetestModel]:
         else one
         for one in models
     ]
+
+
+def _refuse_nothing(plan: Plan) -> None:
+    if plan.can_say_something:
+        return
+    reasons = dict.fromkeys(one.not_tested or "" for one in plan.models)
+    raise RetestNotPossibleError(
+        f"None of these models can be tested now. {' '.join(reasons)}".strip(),
+        next_step="Change what stands in the way, or choose other models.",
+    )
 
 
 def _refuse_dearer(now: RetestCost, seen: Money | None) -> None:

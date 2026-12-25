@@ -21,6 +21,7 @@ import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { ChangesNotice } from './ChangesNotice';
+import { RetestsNotice } from './RetestsNotice';
 import {
   countryName,
   FilesLabel,
@@ -175,12 +176,14 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
             <Button onClick={() => navigate('/catalogue/connections')}>Connections</Button>
             <Button onClick={() => navigate('/catalogue/rules')}>Rules for models</Button>
             <Button onClick={() => navigate('/catalogue/changes')}>Changes</Button>
+            <Button onClick={() => navigate('/catalogue/retests')}>Tests of new models</Button>
           </>
         }
       >
         The models you can tune, distil from or use as a judge, and what their terms allow.
       </PageHeader>
       <ChangesNotice />
+      <RetestsNotice />
       <Toolbar label="Filters">
         <SearchField
           label="Search models"

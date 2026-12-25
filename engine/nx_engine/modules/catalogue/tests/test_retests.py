@@ -287,9 +287,34 @@ def test_a_training_that_does_not_fit_is_not_started(world: LineWorld) -> None:
     assert test.models[0].untuned and test.models[0].tuned is None
 
 
-def test_only_models_that_cannot_be_tested_give_no_answer(world: LineWorld) -> None:
+def test_a_test_that_can_say_nothing_does_not_start(world: LineWorld) -> None:
     world.compute.machine = small_gpu()
-    test = world.follow(world.start("granite-4.2-30b"))
+    with pytest.raises(RetestNotPossibleError) as refused:
+        world.start("granite-4.2-30b")
+    assert refused.value.detail.startswith("None of these models can be tested now. ")
+    assert world.retests.of_line(LINE) == []
+
+
+def test_a_model_that_cannot_be_loaded_says_so_before_the_start(
+    world: LineWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as nobody_allowed_it:
+        nobody_allowed_it.setattr(world.files.addresses, "is_allowed", lambda _: False)
+        [found] = world.retests.plan(LINE, [NEW], tune=True).models
+        with pytest.raises(RetestNotPossibleError):
+            world.start(NEW)
+    assert found.step is RetestStep.DONE
+    assert found.not_tested == found.not_tuned
+    assert "may not load models from" in (found.not_tested or "")
+    assert world.retests.plan(LINE, [NEW], tune=False).models[0].not_tested is None
+
+
+def test_only_models_that_could_not_be_tested_give_no_answer(
+    world: LineWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test = world.start(NEW)
+    monkeypatch.setattr(world.files.addresses, "is_allowed", lambda _: False)
+    test = world.follow(test)
     assert (test.state, test.outcome) == (RetestState.FAILED, None)
     assert test.headline == "No new model could be tested."
     assert test.detail
@@ -706,12 +731,13 @@ def test_a_schedule_takes_models_close_in_size(world: LineWorld) -> None:
 def test_a_schedule_starts_alone_only_within_the_limit(world: LineWorld) -> None:
     with pytest.raises(RetestNotPossibleError, match="needs a limit"):
         world.retests.set_schedule(LINE, RetestSchedule(starts_alone=True))
+    planner = world.retests.planner
+    for entry in planner.offered(planner.subject(LINE))[0]:
+        world.offer(entry.id)
     values = {"starts_alone": True, "tune": True}
     [test] = _due(world, **values, most_cost=usd(1 * DOLLAR))
     assert test.state is RetestState.ASKS, "three trainings cost up to six"
     world.retests.cancel(test.id)
-    for one in test.models:
-        world.offer(one.model_id)
     world.retests.set_schedule(
         LINE,
         RetestSchedule(
@@ -724,6 +750,15 @@ def test_a_schedule_starts_alone_only_within_the_limit(world: LineWorld) -> None
     assert newest.id != test.id
     assert newest.state in (RetestState.RUNNING, RetestState.WAITING)
     assert not set(ids(newest.models)) & set(ids(test.models)), "nobody wanted those"
+
+
+def test_a_schedule_asks_when_its_models_cannot_be_loaded(
+    world: LineWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(world.files.addresses, "is_allowed", lambda _: False)
+    [test] = _due(world, starts_alone=True, most_cost=usd(1_000 * DOLLAR))
+    assert test.state is RetestState.ASKS
+    assert all(one.not_tested for one in test.models)
 
 
 def test_an_unknown_cost_never_starts_alone(world: LineWorld) -> None:

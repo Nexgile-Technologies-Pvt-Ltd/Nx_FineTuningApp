@@ -25,6 +25,7 @@ def service(client: TestClient) -> Iterator[CatalogueService]:
     found = registry.get(Catalogue)
     assert isinstance(found, CatalogueService)
     found.retests.wake = lambda: None
+    found.files.addresses.allow(found.files.addresses.get(None))
     yield found
 
 

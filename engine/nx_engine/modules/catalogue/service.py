@@ -622,6 +622,10 @@ class CatalogueService:
             is_cancelled=is_cancelled,
         )
 
+    def check_download(self, model_id: str) -> None:
+        """Raise what `start_download` would raise. Fine when the files are here."""
+        self.files.check_download(self.get_model(model_id))
+
     def start_download(self, model_id: str) -> Load:
         """In the background, where the screens show it."""
         return self.files.download(self.get_model(model_id))

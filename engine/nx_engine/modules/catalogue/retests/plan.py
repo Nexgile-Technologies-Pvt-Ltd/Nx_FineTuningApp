@@ -33,7 +33,7 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.registry import Registry, Version
 from nx_engine.contracts.training import RunSpec, Training
-from nx_engine.core.errors import ConflictError, NotFoundError
+from nx_engine.core.errors import AppError, ConflictError, NotFoundError
 from nx_engine.core.types import Money
 from nx_engine.modules.catalogue.weights.loads import Load
 
@@ -78,6 +78,8 @@ class Models(Protocol):
     def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel: ...
 
     def fetch_estimate(self, model_id: str) -> FetchEstimate: ...
+
+    def check_download(self, model_id: str) -> None: ...
 
     def start_download(self, model_id: str) -> Load: ...
 
@@ -195,19 +197,29 @@ class Planner:
                 f"The model “{model_id}” is not offered for this model line.",
                 next_step="Choose models from the list. It leaves out what the terms do not allow.",
             )
-        here = self._models.runs_here(entry.id)
-        if here.result is RunsHere.NO:
+        if reason := self._why_not_here(entry):
             return RetestModel(
                 model_id=entry.id,
                 model_name=entry.name,
                 step=RetestStep.DONE,
-                not_tested=here.reason,
-                not_tuned=here.reason if tune else None,
+                not_tested=reason,
+                not_tuned=reason if tune else None,
             )
         found = RetestModel(model_id=entry.id, model_name=entry.name)
         if entry.use is ModelUse.PRETRAINED:
             found = found.model_copy(update={"not_tested": NOT_FOR_CHAT})
         return self.with_training(subject, found) if tune else found
+
+    def _why_not_here(self, entry: ModelEntry) -> str | None:
+        """Too large for this computer, or its files cannot be loaded now."""
+        here = self._models.runs_here(entry.id)
+        if here.result is RunsHere.NO:
+            return here.reason
+        try:
+            self._models.check_download(entry.id)
+        except (CatalogueError, AppError) as error:
+            return f"{error.detail} {error.next_step}".strip()
+        return None
 
     # --- the training ------------------------------------------------------------
 

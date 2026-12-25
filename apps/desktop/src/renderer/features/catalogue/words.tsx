@@ -47,6 +47,14 @@ export type Updates = Answer<paths['/api/v1/catalogue/updates']['get']>;
 export type ModelChange = Updates['changes'][number];
 export type ChangeItem = ModelChange['items'][number];
 export type TakenList = Answer<paths['/api/v1/catalogue/updates']['post']>;
+export type RetestLine = Answer<paths['/api/v1/catalogue/retests/lines']['get']>['items'][number];
+export type RetestPage = Answer<paths['/api/v1/catalogue/retests/lines/{line_id}']['get']>;
+export type RetestOffer = RetestPage['offers'][number];
+export type Retest = RetestPage['tests'][number];
+export type RetestModel = Retest['models'][number];
+export type RetestSchedule = RetestPage['schedule'];
+export type RetestPlan = Answer<paths['/api/v1/catalogue/retests/lines/{line_id}/plan']['post']>;
+export type Money = NonNullable<RetestPlan['cost']['high']>;
 type RunsHere = ModelRow['runs_here']['result'];
 
 export const PURPOSES: Record<Purpose, { title: string; hint: string }> = {

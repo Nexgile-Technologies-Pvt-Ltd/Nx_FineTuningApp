@@ -400,6 +400,13 @@ class ModelFiles:
         self._refuse_blocked(entry)
         return self._start(self._download_of(entry, address_id))
 
+    def check_download(self, entry: ModelEntry) -> None:
+        """Raise what a download would raise now, and start nothing. Fine when the files are here."""
+        if self.status(entry).state is FilesState.HERE:
+            return
+        self._refuse_blocked(entry)
+        self._need_space(self._download_of(entry))
+
     def _refuse_blocked(self, entry: ModelEntry) -> None:
         """A model with open conditions may come here, but not one that a rule forbids."""
         decision = self._judge(entry)
@@ -454,10 +461,12 @@ class ModelFiles:
             )
         )
 
+    def _need_space(self, task: Task) -> None:
+        disks.need_space(self.shelf.folder, self.loads.missing(task) + disks.NEEDED_FREE)
+
     def _start(self, task: Task) -> Load:
         if task.kind is not LoadKind.CHECK and task.revision:
-            missing = self.loads.missing(task)
-            disks.need_space(self.shelf.folder, missing + disks.NEEDED_FREE)
+            self._need_space(task)
         return self.loads.start(task)
 
     def fetch(

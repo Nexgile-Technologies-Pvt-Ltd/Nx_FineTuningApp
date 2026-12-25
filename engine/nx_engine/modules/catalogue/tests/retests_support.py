@@ -145,6 +145,7 @@ class LineWorld(FilesWorld):
         self.fit: FakeFit = Fit()
         self.told: list[dict[str, object]] = []
         super().__init__(hub, place)
+        self.offer(NEW)
         self.live = self.go_live(self.trained(self.spec()))
 
     def options(self) -> dict[str, Any]:
@@ -168,9 +169,7 @@ class LineWorld(FilesWorld):
     def open(self) -> CatalogueService:
         service = super().open()
         address = self.address  # Hugging Face stays out of the tests.
-        service.start_download = lambda model_id: service.files.download(  # type: ignore[method-assign]
-            service.get_model(model_id), address_id=address().id
-        )
+        service.files.address_of = lambda _: address()  # type: ignore[method-assign, assignment]
         return service
 
     @property
