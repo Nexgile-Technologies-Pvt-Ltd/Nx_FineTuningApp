@@ -275,6 +275,7 @@ def test_read_again_in_another_language(desk: Desk) -> None:
     assert desk.review.read_again(document.id, GERMAN)
     assert desk.document("low").state is DocumentState.STORED
     assert desk.review.look_at(document.id).is_reading
+    assert desk.review.queue(PROJECT).reading == 1
     with pytest.raises(DecisionError, match="read right now"):
         desk.review.accept(document.id, desk.text_id("low"))
     desk.world.work()

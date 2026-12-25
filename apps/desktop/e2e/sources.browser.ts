@@ -1,0 +1,268 @@
+/**
+ * The screens for documents that a person has to check, with an engine of their own. Everything in
+ * it is real, but a small stand-in reads the PDF files, so that some come out with low confidence.
+ * engine/nx_engine/modules/sources/tests/review_server.py starts it. All documents are made up.
+ */
+import { type ChildProcess, spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
+import { createServer as createWebServer, type ViteDevServer } from 'vite';
+
+const ENGINE = resolve(import.meta.dirname, '../../../engine');
+
+let engine: ChildProcess;
+let web: ViteDevServer;
+let folder: string;
+let address: string;
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((ready) => probe.listen(0, '127.0.0.1', ready));
+  const found = probe.address();
+  await new Promise((closed) => probe.close(closed));
+  if (found === null || typeof found === 'string') throw new Error('no port');
+  return found.port;
+}
+
+test.beforeAll(async () => {
+  folder = mkdtempSync(join(tmpdir(), 'nx sources é '));
+  // `uv run nx e2e` puts the Python of the engine first on the path.
+  engine = spawn(
+    'python',
+    ['-m', 'nx_engine.modules.sources.tests.review_server', '--data-dir', join(folder, 'data')],
+    {
+      cwd: ENGINE,
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: {
+        ...process.env,
+        NX_SAMPLE_FILES: join(folder, 'files'),
+        NX_TEST_SECRET_STORE: `file:${join(folder, 'test-secrets.json')}`,
+      },
+    },
+  );
+  const token = 'only-for-this-test-0123456789abcdef';
+  engine.stdin?.write(`${JSON.stringify({ protocol: 1, token })}\n`);
+  if (!engine.stdout) throw new Error('the engine has no output');
+  let port = 0;
+  for await (const line of createInterface({ input: engine.stdout })) {
+    const message = JSON.parse(line) as { event: string; port?: number; detail?: string };
+    if (message.event !== 'ready') throw new Error(message.detail ?? line);
+    port = message.port ?? 0;
+    break;
+  }
+  const webPort = await freePort();
+  web = await createWebServer({
+    configFile: resolve(import.meta.dirname, '../vite.web.config.ts'),
+    cacheDir: join(folder, 'vite'),
+    logLevel: 'error',
+    server: {
+      port: webPort,
+      proxy: {
+        '/api': {
+          target: `http://127.0.0.1:${port}`,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      },
+    },
+  });
+  await web.listen();
+  address = `http://127.0.0.1:${webPort}`;
+});
+
+test.afterAll(async () => {
+  await web?.close();
+  if (engine) {
+    engine.stdin?.end(); // asks for a clean stop
+    await new Promise((ended) =>
+      engine.exitCode === null ? engine.once('exit', ended) : ended(0),
+    );
+  }
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+});
+
+async function post<T>(request: APIRequestContext, path: string, data = {}): Promise<T> {
+  const answer = await request.post(`${address}/api/v1${path}`, {
+    data,
+    headers: { Origin: address },
+  });
+  expect(answer.ok(), await answer.text()).toBe(true);
+  return (await answer.json()) as T;
+}
+
+/** Each test has a project of its own, with the files that it needs. */
+async function openQueue(page: Page, title: string, names: readonly string[]): Promise<string> {
+  const { request } = page;
+  const project = await post<{ id: string }>(request, '/projects', {
+    name: title,
+    business_unit: 'Claims',
+    owner_name: 'Sample Person',
+  });
+  const batch = await post<{ source_id: string; batch_id: string }>(request, '/sources/uploads', {
+    project_id: project.id,
+  });
+  const uploads = `/sources/uploads/${batch.source_id}/${batch.batch_id}`;
+  for (const name of names) {
+    const sent = await request.put(`${address}/api/v1${uploads}/file?path=${name}`, {
+      data: readFileSync(join(folder, 'files', name)),
+      headers: { Origin: address, 'Content-Type': 'application/octet-stream' },
+    });
+    expect(sent.ok()).toBe(true);
+  }
+  await post(request, `${uploads}/finish`);
+  await page.goto(`${address}/#/sources/review?project=${project.id}`);
+  return project.id;
+}
+
+const waiting = (page: Page, words: string) => page.getByRole('heading', { name: words });
+const rowOf = (page: Page, name: string) =>
+  page.getByRole('grid', { name: 'Documents that wait' }).getByRole('row', { name });
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+
+/** What a model line gets: only documents that are ready. */
+async function readyNames(page: Page, projectId: string): Promise<string[]> {
+  const answer = await page.request.get(
+    `${address}/api/v1/sources/documents?project_id=${projectId}&state=ready`,
+  );
+  const { items } = (await answer.json()) as { items: { name: string }[] };
+  return items.map(({ name }) => name).sort();
+}
+
+test('accept: the text is used as it is, and the next document comes', async ({ page }) => {
+  const project = await openQueue(page, 'Accept', ['travel.pdf', 'fax.pdf', 'opening-hours.txt']);
+  await expect(waiting(page, '2 documents wait for you')).toBeVisible();
+  expect(await readyNames(page, project)).toEqual(['opening-hours.txt']);
+
+  await rowOf(page, 'travel.pdf').click();
+  await expect(page.getByText('A cancelled trip is paid back once.')).toBeVisible();
+  await expect(page.getByText(/read with a confidence of 0\.74/)).toBeVisible();
+  await button(page, 'Accept the text').click();
+
+  await expect(page.getByRole('heading', { name: 'fax.pdf' })).toBeVisible();
+  await expect(page.getByText(/did not say how sure/)).toBeVisible();
+  expect(await readyNames(page, project)).toEqual(['opening-hours.txt', 'travel.pdf']);
+  await button(page, 'Accept the text').click();
+  await expect(page.getByText('No document waits for you')).toBeVisible();
+});
+
+test('correct: words, a cell, a passage that goes and one that is added', async ({ page }) => {
+  const project = await openQueue(page, 'Correct', ['claims.pdf']);
+  await rowOf(page, 'claims.pdf').click();
+  await button(page, 'Correct the text').click();
+  await expect(button(page, 'Save')).toHaveAttribute('aria-disabled', 'true');
+  await page.getByLabel('Passage 2, Paragraph').fill('Send the claim within 14 days.');
+  await page.getByLabel('Row 2, column 2').fill('5000 EUR');
+  await button(page, 'Add text below passage 2').click();
+  await page.getByLabel('Added text').fill('Weekends count.');
+
+  // The corrections stay while the person looks at another page.
+  await button(page, 'Next page').click();
+  await button(page, 'Take passage 4 out').click();
+  await expect(page.getByText('This passage is taken out:')).toBeVisible();
+  await button(page, 'Previous page').click();
+  await expect(page.getByLabel('Row 2, column 2')).toHaveValue('5000 EUR');
+
+  // Leaving asks first.
+  await page.getByRole('link', { name: 'Sources', exact: true }).click();
+  const ask = page.getByRole('alertdialog').or(page.getByRole('dialog'));
+  await expect(ask).toContainText('Discard your changes?');
+  await page.keyboard.press('Escape');
+  await button(page, 'Save 4 corrections').click();
+  await expect(page.getByText('No document waits for you')).toBeVisible();
+  expect(await readyNames(page, project)).toEqual(['claims.pdf']);
+
+  // The history has the old and the new words.
+  await page.goBack();
+  await expect(page.getByText('A person corrected this text.')).toBeVisible();
+  await expect(page.getByText('Weekends count.')).toBeVisible();
+  await button(page, 'Show the old and new words').click();
+  await expect(page.getByText('Send the claim within l4 days.')).toBeVisible();
+  await expect(page.getByText('(taken out)')).toBeVisible();
+});
+
+test('read again: with every page as a picture, and an earlier correction', async ({ page }) => {
+  const project = await openQueue(page, 'Read again', ['fax.pdf', 'claims.pdf']);
+  await rowOf(page, 'fax.pdf').click();
+  await expect(page.getByText('C1ose tne ma1n va1ve first.')).toBeVisible();
+  await button(page, 'Read again').click();
+  const form = page.getByRole('dialog', { name: 'Read “fax.pdf” again' });
+  await form.getByLabel('Read every page as a picture').check();
+  await form.getByLabel('Longest time for one document').selectOption('30 minutes');
+  await form.getByRole('button', { name: 'Read again' }).click();
+  await expect(page.getByRole('heading', { name: 'claims.pdf' })).toBeVisible();
+  await expect.poll(() => readyNames(page, project)).toEqual(['fax.pdf']);
+
+  // A correction whose words are not in the new text is not lost. The person decides about it.
+  await button(page, 'Correct the text').click();
+  await page.getByLabel('Passage 2, Paragraph').fill('Send the claim within two weeks.');
+  await button(page, 'Save 1 correction').click();
+  await expect(page.getByText('No document waits for you')).toBeVisible();
+  await page.goBack();
+  await button(page, 'Read again').click();
+  await page.getByRole('dialog').getByLabel('Read every page as a picture').check();
+  await page.getByRole('dialog').getByRole('button', { name: 'Read again' }).click();
+  await expect(waiting(page, '1 document waits for you')).toBeVisible();
+  await rowOf(page, 'claims.pdf').click();
+  await expect(page.getByText('Corrections of the text before this one')).toBeVisible();
+  await expect(page.getByText('Send the claim within two weeks.')).toBeVisible();
+  expect(await readyNames(page, project)).toEqual(['fax.pdf']);
+});
+
+test('leave out with a reason, and take back', async ({ page }) => {
+  const project = await openQueue(page, 'Leave out', ['tariff-2009.pdf', 'opening-hours.txt']);
+  await rowOf(page, 'tariff-2009.pdf').click();
+  await button(page, 'Leave out').click();
+  const form = page.getByRole('dialog', { name: 'Leave “tariff-2009.pdf” out' });
+  await form.getByRole('button', { name: 'Leave out' }).click();
+  await expect(form.getByText('Write in a few words why it is left out.')).toBeVisible();
+  await form.getByLabel('Reason').fill('This tariff is not sold any more.');
+  await form.getByRole('button', { name: 'Leave out' }).click();
+  await expect(page.getByText('No document waits for you')).toBeVisible();
+
+  await page.goBack();
+  await expect(page.getByText('Left out', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Reason: This tariff is not sold any more.')).toBeVisible();
+  await button(page, 'Take it back').click();
+  // The doubt about its text is the same as before.
+  await expect(page).toHaveURL(/sources\/review/);
+  await expect(waiting(page, '1 document waits for you')).toBeVisible();
+  expect(await readyNames(page, project)).toEqual(['opening-hours.txt']);
+});
+
+test('several documents at once, and the limit', async ({ page }) => {
+  const letters = readdirSync(join(folder, 'files')).filter((name) => name.startsWith('letter-'));
+  const project = await openQueue(page, 'Groups', [...letters, 'letter.pdf', 'travel.pdf']);
+  await expect(waiting(page, '8 documents wait for you')).toBeVisible();
+
+  // Two that were chosen.
+  await rowOf(page, 'letter-1.pdf').getByRole('checkbox').check();
+  await rowOf(page, 'letter-2.pdf').getByRole('checkbox').check();
+  await button(page, 'Leave out: 2 documents that you chose').click();
+  await page.getByRole('textbox', { name: 'Reason' }).fill('Only thanks.');
+  await page.getByRole('button', { name: 'Leave 2 documents out' }).click();
+  await expect(page.getByText('2 documents left out.', { exact: true })).toBeVisible();
+  await expect(waiting(page, '6 documents wait for you')).toBeVisible();
+
+  // A lower limit lets one document through.
+  await button(page, 'Change the limit').click();
+  await page.getByLabel(/when its confidence is below/).fill('70');
+  await button(page, 'Save the limit').click();
+  await expect(waiting(page, '5 documents wait for you')).toBeVisible();
+  expect(await readyNames(page, project)).toEqual(['travel.pdf']);
+
+  // A whole group. The damaged file is another one.
+  await button(page, 'Accept: 4 documents in “Read with low confidence”').click();
+  await page.getByRole('button', { name: 'Accept 4 documents' }).click();
+  await expect(waiting(page, '1 document waits for you')).toBeVisible();
+  await expect(rowOf(page, 'letter.pdf')).toBeVisible();
+  expect((await readyNames(page, project)).length).toBe(5);
+
+  // A file without text shows its first page, and can only be read again or left out.
+  await rowOf(page, 'letter.pdf').click();
+  await expect(page.getByAltText('Page 1 of letter.pdf')).toBeVisible();
+  await expect(button(page, 'Accept the text')).toHaveCount(0);
+  await expect(button(page, 'Correct the text')).toHaveCount(0);
+});

@@ -37,6 +37,11 @@ def pdf(pages: Sequence[str] = ("Made-up text.",), *, password: str | None = Non
     return _pdf([line.encode() for line in lines], password)
 
 
+def pdf_of(contents: Sequence[bytes]) -> bytes:
+    """A PDF whose pages are drawn with these commands. The letters are in the font `F1`."""
+    return _pdf(contents)
+
+
 def scan(pages: int = 1) -> bytes:
     """A PDF whose pages are one grey picture each, with no text behind it."""
     return _pdf([b"q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q"] * pages)

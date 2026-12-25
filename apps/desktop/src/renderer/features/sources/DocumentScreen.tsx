@@ -11,14 +11,35 @@ import {
   parseNumber,
   SelectField,
   Toolbar,
+  type Problem,
+  ErrorState,
+  announce,
+  toProblem,
   useRequest,
+  useUnsavedChanges,
 } from '@nexgile/ui';
-import { type FormEvent, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
-import { PagePicture } from './PagePicture';
+import { Decide } from './Decide';
+import { EarlierCorrections } from './EarlierCorrections';
+import { EditPassages } from './EditPassages';
+import { History } from './History';
+import { FirstPage, PagePicture } from './PagePicture';
 import { Passages } from './Passages';
+import {
+  asCorrection,
+  changeCount,
+  changesWords,
+  type Draft,
+  NO_CHANGES,
+  nextWaiting,
+  queueAddress,
+  type Review,
+  reviewAddress,
+  withEarlier,
+} from './review';
 import { DocumentStateLabel, methodWords } from './words';
 import './sources.css';
 
@@ -35,7 +56,12 @@ interface Wanted {
   /** Characters in the text of the document, as `positions` count them. */
   start: number | null;
   end: number | null;
+  /** The group of the queue that this document was opened from. Empty means all of them. */
+  queue: string | null;
 }
+
+/** How often to look while a document is read. */
+const LOOK_EVERY_MS = 1000;
 
 function numberOf(query: URLSearchParams, name: string): number | null {
   const value = Number.parseInt(query.get(name) ?? '', 10);
@@ -57,6 +83,7 @@ export function DocumentScreen({ params, query }: ScreenProps) {
     passage: query.get('passage'),
     start: numberOf(query, 'start'),
     end: numberOf(query, 'end'),
+    queue: query.get('queue'),
   };
   const { version } = wanted;
   const needsPlace = wanted.page === null && (wanted.passage !== null || wanted.start !== null);
@@ -66,40 +93,81 @@ export function DocumentScreen({ params, query }: ScreenProps) {
         params: { path: { document_id: documentId }, query: version === null ? {} : { version } },
         signal,
       };
-      const document = await unwrap(engine.GET('/api/v1/sources/documents/{document_id}', options));
-      if (!needsPlace) return { document, firstPage: 1 };
+      // An older version is only there to look at. Decisions are about the newest one.
+      const [document, review] = await Promise.all([
+        unwrap(engine.GET('/api/v1/sources/documents/{document_id}', options)),
+        version === null
+          ? unwrap(
+              engine.GET('/api/v1/sources/documents/{document_id}/review', {
+                params: { path: { document_id: documentId } },
+                signal,
+              }),
+            )
+          : null,
+      ]);
+      if (!needsPlace) return { document, review, firstPage: 1 };
       const text = await unwrap(
         engine.GET('/api/v1/sources/documents/{document_id}/text', options),
       );
       const found = text.passages.find((passage) => isWanted(passage, wanted));
-      return { document, firstPage: found?.positions[0]?.page ?? 1 };
+      return { document, review, firstPage: found?.positions[0]?.page ?? 1 };
     },
     [documentId, version],
   );
+  const reloadNow = state.reload;
+  const reload = useCallback(() => reloadNow(), [reloadNow]);
+  const isReading = state.status === 'ready' && state.data.review?.is_reading === true;
+  useEffect(() => {
+    if (!isReading) return undefined;
+    const timer = setInterval(reload, LOOK_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [isReading, reload]);
   return (
     <Load state={state} loadingLabel="Loading the document">
-      {({ document, firstPage }) => (
-        <Reader document={document} wanted={wanted} number={wanted.page || firstPage} />
+      {({ document, review, firstPage }) => (
+        <Reader
+          key={`${document.id} ${review?.text_id}`}
+          document={document}
+          review={review}
+          wanted={wanted}
+          number={wanted.page || firstPage}
+          reload={reload}
+        />
       )}
     </Load>
   );
 }
 
-function Reader(props: { document: Document; wanted: Wanted; number: number }) {
-  const { document, wanted, number } = props;
+function Reader(props: {
+  document: Document;
+  review: Review | null;
+  wanted: Wanted;
+  number: number;
+  reload: () => void;
+}) {
+  const { document, review, wanted, number, reload } = props;
+  const { queue } = wanted;
+  const navigate = useNavigate();
   const [, setQuery] = useSearchParams();
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [isGoing, setGoing] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  useUnsavedChanges(draft !== null && changeCount(draft) > 0);
+  const hasText = review === null || review.text_id !== null;
   const state = useRequest(
-    (signal) =>
-      unwrap(
-        engine.GET('/api/v1/sources/documents/{document_id}/pages/{number}', {
-          params: {
-            path: { document_id: document.id, number },
-            query: wanted.version === null ? {} : { version: wanted.version },
-          },
-          signal,
-        }),
-      ),
-    [document.id, wanted.version, number],
+    async (signal) =>
+      hasText
+        ? unwrap(
+            engine.GET('/api/v1/sources/documents/{document_id}/pages/{number}', {
+              params: {
+                path: { document_id: document.id, number },
+                query: wanted.version === null ? {} : { version: wanted.version },
+              },
+              signal,
+            }),
+          )
+        : null,
+    [document.id, wanted.version, number, review?.text_id],
   );
 
   /** The address keeps the place, so a reload or a copied link shows the same. */
@@ -116,6 +184,25 @@ function Reader(props: { document: Document; wanted: Wanted; number: number }) {
       { replace: true },
     );
   }
+  async function goOn() {
+    if (queue === null) {
+      reload();
+      return;
+    }
+    const next = await nextWaiting(document, queue);
+    void navigate(next ? reviewAddress(next, queue) : queueAddress(document.project_id));
+  }
+  async function skip() {
+    setGoing(true);
+    setProblem(null);
+    try {
+      await goOn();
+    } catch (error) {
+      setProblem(toProblem(error));
+    } finally {
+      setGoing(false);
+    }
+  }
   const project = `project=${encodeURIComponent(document.project_id)}`;
   const goTo = (page: number) =>
     show({ page: String(page), passage: null, start: null, end: null });
@@ -124,11 +211,26 @@ function Reader(props: { document: Document; wanted: Wanted; number: number }) {
     <div className="nx-stack">
       <PageHeader
         title={document.name}
-        trail={<Link to={`/sources/documents?${project}`}>Documents</Link>}
+        trail={
+          queue === null ? (
+            <Link to={`/sources/documents?${project}`}>Documents</Link>
+          ) : (
+            <Link to={queueAddress(document.project_id, queue)}>Documents to check</Link>
+          )
+        }
         actions={
-          <Link to={`/registry/trace?kind=document&id=${document.id}&direction=forward&${project}`}>
-            What was made from it
-          </Link>
+          <>
+            <Link
+              to={`/registry/trace?kind=document&id=${document.id}&direction=forward&${project}`}
+            >
+              What was made from it
+            </Link>
+            {queue !== null && (
+              <Button icon="chevronRight" busy={isGoing} onClick={() => void skip()}>
+                Next document
+              </Button>
+            )}
+          </>
         }
       >
         From {document.source_name}
@@ -137,30 +239,119 @@ function Reader(props: { document: Document; wanted: Wanted; number: number }) {
       <div className="nx-row">
         <DocumentStateLabel state={document.state} />
         {wanted.version !== null && <span>Version {wanted.version}</span>}
+        {document.corrected && <span>A person corrected this text.</span>}
       </div>
-      {document.state_reason && (
-        <Notice tone="warn" title={document.state_reason}>
-          {document.state_next_step}
-        </Notice>
+      {problem && <ErrorState problem={problem} compact />}
+      {review ? (
+        <Decide
+          document={document}
+          review={review}
+          isEditing={draft !== null}
+          onEdit={() => setDraft(NO_CHANGES)}
+          onDecided={goOn}
+        />
+      ) : (
+        document.state_reason && (
+          <Notice tone="warn" title={document.state_reason}>
+            {document.state_next_step}
+          </Notice>
+        )
+      )}
+      {review && review.earlier.length > 0 && (
+        <EarlierCorrections
+          key={review.text_id}
+          items={review.earlier}
+          goTo={goTo}
+          onUse={(item) => setDraft((old) => withEarlier(old ?? NO_CHANGES, item))}
+        />
+      )}
+      {review?.text_id && draft !== null && (
+        <SaveCorrection
+          document={document}
+          textId={review.text_id}
+          draft={draft}
+          onSaved={async () => {
+            setDraft(null);
+            await goOn();
+          }}
+          onDrop={() => setDraft(null)}
+        />
       )}
       <Load
         state={state}
         loadingLabel={`Loading page ${formatNumber(number)}`}
-        isEmpty={(page) => page.page_count === 0}
+        isEmpty={(page) => page?.page_count === 0}
         whenEmpty={<EmptyState title="This document has no text" />}
       >
-        {(page) => (
-          <OnePage
-            document={document}
-            page={page}
-            chosen={page.passages.filter((passage) => isWanted(passage, wanted))}
-            goTo={goTo}
-            onChoose={(passage) =>
-              show({ page: String(page.number), passage: passage.id, start: null, end: null })
-            }
-          />
-        )}
+        {(page) =>
+          page ? (
+            <OnePage
+              document={document}
+              page={page}
+              chosen={page.passages.filter((passage) => isWanted(passage, wanted))}
+              goTo={goTo}
+              onChoose={(passage) =>
+                show({ page: String(page.number), passage: passage.id, start: null, end: null })
+              }
+              draft={draft}
+              change={(change) => setDraft((old) => change(old ?? NO_CHANGES))}
+            />
+          ) : (
+            <FirstPage document={document} />
+          )
+        }
       </Load>
+      {review && <History documentId={document.id} change={review} />}
+    </div>
+  );
+}
+
+/** Stays in sight while a person types, on every page of the document. */
+function SaveCorrection(props: {
+  document: Document;
+  textId: string;
+  draft: Draft;
+  onSaved: () => Promise<void>;
+  onDrop: () => void;
+}) {
+  const { document, textId, draft, onSaved, onDrop } = props;
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const count = changeCount(draft);
+
+  async function save() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await unwrap(
+        engine.POST('/api/v1/sources/documents/{document_id}/correct', {
+          params: { path: { document_id: document.id } },
+          body: asCorrection(draft, textId),
+        }),
+      );
+      announce(`“${document.name}” is corrected.`);
+      await onSaved();
+    } catch (error) {
+      setProblem(toProblem(error));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="sources-save">
+      <Toolbar label="Your correction">
+        <Button
+          variant="primary"
+          busy={busy}
+          onClick={() => void save()}
+          blockedReason={count === 0 ? 'Change the text below first.' : null}
+        >
+          {count === 0 ? 'Save' : `Save ${changesWords(count)}`}
+        </Button>
+        <Button onClick={onDrop}>{count === 0 ? 'Stop correcting' : 'Drop them'}</Button>
+        <p>The corrected text is used from then on. The old one is kept in the history.</p>
+      </Toolbar>
+      {problem && <ErrorState problem={problem} compact />}
     </div>
   );
 }
@@ -171,15 +362,27 @@ function OnePage(props: {
   chosen: readonly Passage[];
   goTo: (page: number) => void;
   onChoose: (passage: Passage) => void;
+  /** A correction that is being typed, or null while a person only reads. */
+  draft: Draft | null;
+  change: (change: (draft: Draft) => Draft) => void;
 }) {
-  const { document, page, chosen, goTo, onChoose } = props;
+  const { document, page, chosen, goTo, onChoose, draft, change } = props;
   const [size, setSize] = useState('100');
   // HTML, Word and similar files have no pages, so there is nothing to put beside the text.
   const hasPlaces = page.passages.some(({ positions }) => positions.some(({ box }) => box));
   const hasPicture = hasPlaces || page.width > 0;
   const text = (
     <Card title={page.page_count > 1 ? `Text of page ${formatNumber(page.number)}` : 'Text'}>
-      <Passages page={page} chosen={chosen} onChoose={hasPlaces ? onChoose : null} goTo={goTo} />
+      {draft ? (
+        <EditPassages
+          page={page}
+          draft={draft}
+          change={change}
+          onChoose={hasPlaces ? onChoose : null}
+        />
+      ) : (
+        <Passages page={page} chosen={chosen} onChoose={hasPlaces ? onChoose : null} goTo={goTo} />
+      )}
     </Card>
   );
   return (

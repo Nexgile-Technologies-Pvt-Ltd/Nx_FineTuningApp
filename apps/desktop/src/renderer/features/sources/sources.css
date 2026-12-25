@@ -17,8 +17,9 @@
 
 .sources-paper-frame {
   position: sticky;
-  top: 0;
-  max-height: 85vh;
+  /* Under the bar at the top of the app, and under the buttons for saving. */
+  top: 7rem;
+  max-height: calc(100vh - 8rem);
   overflow: auto;
   border: var(--nx-line-width) solid var(--nx-line);
   border-radius: var(--nx-radius-s);
@@ -143,4 +144,39 @@
 .sources-table th {
   background: var(--nx-sunken);
   font-weight: 600;
+}
+
+.sources-first-page {
+  width: 100%;
+  max-width: 48rem;
+  border: var(--nx-line-width) solid var(--nx-line);
+}
+
+/* The buttons for saving stay in sight on a long page. */
+.sources-save {
+  position: sticky;
+  top: 3.5rem;
+  z-index: 1;
+  padding: var(--nx-2) 0;
+  background: var(--nx-page);
+}
+
+.sources-change {
+  padding: var(--nx-3) 0;
+  border-block-end: var(--nx-line-width) solid var(--nx-line);
+}
+
+.sources-before-after {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: var(--nx-1) var(--nx-3);
+}
+
+.sources-before-after dt {
+  color: var(--nx-text-2);
+}
+
+.sources-before-after dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

@@ -1,6 +1,6 @@
 import type { Schemas } from '@nexgile/api-client';
 import { unwrap } from '@nexgile/api-client';
-import { ErrorState, LoadingState, useRequest } from '@nexgile/ui';
+import { Card, EmptyState, ErrorState, LoadingState, useRequest } from '@nexgile/ui';
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '../../app/engine';
 
@@ -19,24 +19,7 @@ export function PagePicture(props: {
   zoom: number;
 }) {
   const { document, page, chosen, onChoose, zoom } = props;
-  const state = useRequest(
-    async (signal) => {
-      const answer = await unwrap(
-        engine.GET('/api/v1/sources/documents/{document_id}/pages/{number}/image', {
-          params: {
-            path: { document_id: page.document_id, number: page.number },
-            query: { version: page.version, width: PIXELS },
-          },
-          parseAs: 'blob',
-          signal,
-        }),
-      );
-      // An empty answer means that this type of file has no picture, for example slides.
-      const picture = answer as Blob | undefined;
-      return picture?.size ? picture : null;
-    },
-    [page.document_id, page.version, page.number],
-  );
+  const state = usePicture(page.document_id, page.version, page.number);
   const picture = state.status === 'ready' ? state.data : null;
   const address = useObjectUrl(picture);
   const first = useRef<HTMLButtonElement>(null);
@@ -95,6 +78,47 @@ export function PagePicture(props: {
         </div>
       </div>
     </section>
+  );
+}
+
+function usePicture(documentId: string, version: number, page: number) {
+  return useRequest(
+    async (signal) => {
+      const answer = await unwrap(
+        engine.GET('/api/v1/sources/documents/{document_id}/pages/{number}/image', {
+          params: {
+            path: { document_id: documentId, number: page },
+            query: { version, width: PIXELS },
+          },
+          parseAs: 'blob',
+          signal,
+        }),
+      );
+      // An empty answer means that this type of file has no picture, for example slides.
+      const picture = answer as Blob | undefined;
+      return picture?.size ? picture : null;
+    },
+    [documentId, version, page],
+  );
+}
+
+/** For a document that could not be read: what a person sees when they open the file. */
+export function FirstPage({ document }: { document: Schemas['Document'] }) {
+  const state = usePicture(document.id, document.version, 1);
+  const address = useObjectUrl(state.status === 'ready' ? state.data : null);
+  if (state.status === 'loading') return <LoadingState label="Drawing the first page" />;
+  if (!address) {
+    return (
+      <EmptyState title="This document has no text">
+        The app cannot show a picture of it either. Open the file at its source.
+      </EmptyState>
+    );
+  }
+  return (
+    <Card title="First page">
+      <p>The app has no text of this document. This is its first page.</p>
+      <img className="sources-first-page" src={address} alt={`Page 1 of ${document.name}`} />
+    </Card>
   );
 }
 

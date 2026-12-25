@@ -46,6 +46,8 @@ class ReviewQueue(ContractModel):
     waiting: int
     ready: int
     """Documents of the project that can be used."""
+    reading: int
+    """Documents that wait to be read, or are read now."""
     groups: list[ReviewGroup]
     limit: float
     """Below this confidence, a person has to look at a text."""
@@ -329,6 +331,7 @@ def _queue(found: Queue) -> ReviewQueue:
     return ReviewQueue(
         waiting=found.waiting,
         ready=found.ready,
+        reading=found.reading,
         groups=[
             ReviewGroup(
                 code=group.code,

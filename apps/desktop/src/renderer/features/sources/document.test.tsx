@@ -83,9 +83,21 @@ function page(number: number, more = {}) {
   };
 }
 
+const review = {
+  text_id: 'text-1',
+  code: null,
+  can: ['correct', 'read_again', 'exclude'],
+  earlier: [],
+  how: { languages: ['en'], force_ocr: false, seconds: 600 },
+  is_reading: false,
+};
+
 function engineWith(more = {}) {
   return play({
     [`GET /documents/${DOCUMENT}`]: () => [200, document],
+    [`GET /documents/${DOCUMENT}/review`]: () => [200, review],
+    [`GET /documents/${DOCUMENT}/decisions`]: () => [200, []],
+    'GET /languages': () => [200, [{ code: 'en', name: 'English' }]],
     [`GET /documents/${DOCUMENT}/text`]: () => [200, { passages: all }],
     [`GET /documents/${DOCUMENT}/pages/1`]: () => [200, page(1)],
     [`GET /documents/${DOCUMENT}/pages/2`]: () => [200, page(2)],
@@ -243,4 +255,136 @@ it('says why a page cannot be shown', async () => {
   open();
   await screen.findByText('Wait until it was read.', { exact: false });
   expect(screen.getByRole('heading', { name: 'report.pdf' })).toBeTruthy();
+});
+
+const doubt = {
+  ...document,
+  state: 'needs_review',
+  state_reason: 'The text was read with a confidence of 0.62.',
+  state_next_step: 'Compare the text with the page.',
+};
+
+it('sends a correction with only what was changed', async () => {
+  let isDone = false;
+  const { calls } = engineWith({
+    [`GET /documents/${DOCUMENT}`]: () => [200, isDone ? document : doubt],
+    [`GET /documents/${DOCUMENT}/review`]: () => [
+      200,
+      { ...review, code: 'low_confidence', can: ['accept', 'correct'] },
+    ],
+    [`POST /documents/${DOCUMENT}/correct`]: () => {
+      isDone = true;
+      return [200, document];
+    },
+  });
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: 'Correct the text' }));
+  expect(screen.queryByRole('button', { name: 'Accept the text' })).toBeNull();
+  const second = screen.getByLabelText('Passage 2, Paragraph');
+  fireEvent.change(second, { target: { value: 'The pipe burst at night.' } });
+  // Words that are the same again are not a correction.
+  const first = screen.getByLabelText('Passage 1, Heading');
+  fireEvent.change(first, { target: { value: 'My claim' } });
+  fireEvent.change(first, { target: { value: 'Your claim' } });
+  fireEvent.change(screen.getByLabelText('Row 2, column 2'), { target: { value: '8' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add text at the top of the page' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save 2 corrections' }));
+  await screen.findByText('Ready');
+  expect(calls.find(({ call }) => call.endsWith('/correct'))?.body).toEqual({
+    text_id: 'text-1',
+    texts: [{ passage_id: 'p1', text: 'The pipe burst at night.' }],
+    tables: [{ passage_id: 'p2', cells: [{ row: 1, column: 1, text: '8' }] }],
+    removed: [],
+    added: [],
+  });
+  expect(screen.queryByLabelText('Passage 2, Paragraph')).toBeNull();
+});
+
+it('keeps what was typed when another person was faster', async () => {
+  engineWith({
+    [`POST /documents/${DOCUMENT}/correct`]: () => [
+      409,
+      {
+        code: 'sources.text_changed',
+        status: 409,
+        title: 'The text changed',
+        detail: 'Another person changed this text.',
+        next_step: 'Load the page again.',
+      },
+    ],
+  });
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: 'Correct the text' }));
+  fireEvent.change(screen.getByLabelText('Passage 2, Paragraph'), {
+    target: { value: 'The pipe burst at night.' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save 1 correction' }));
+  await screen.findByText(/Another person changed this text/);
+  expect(screen.getByDisplayValue('The pipe burst at night.')).toBeTruthy();
+});
+
+it('offers earlier corrections, and uses one only when asked', async () => {
+  const earlier = (more: object) => ({
+    kind: 'text',
+    page: 1,
+    before: 'The pipe burst.',
+    after: 'The old pipe burst.',
+    passage_id: 'p1',
+    fits: true,
+    is_done: false,
+    cells: [],
+    ...more,
+  });
+  engineWith({
+    [`GET /documents/${DOCUMENT}`]: () => [200, doubt],
+    [`GET /documents/${DOCUMENT}/review`]: () => [
+      200,
+      {
+        ...review,
+        code: 'corrections_to_check',
+        can: ['accept', 'correct'],
+        earlier: [
+          earlier({}),
+          earlier({ before: 'Other words', after: 'New words', passage_id: null, fits: false }),
+          earlier({ is_done: true }),
+        ],
+      },
+    ],
+  });
+  open();
+  await screen.findByText('Corrections of the text before this one');
+  expect(screen.queryByLabelText('Passage 2, Paragraph')).toBeNull();
+  expect(screen.getByText(/has other words here/)).toBeTruthy();
+  expect(screen.getByText(/right here already/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Use correction 1 again' }));
+  expect(await screen.findByDisplayValue('The old pipe burst.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Save 1 correction' })).toBeTruthy();
+});
+
+it('waits while a document is read, and shows its first page when it has no text', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let isReading = true;
+  engineWith({
+    [`GET /documents/${DOCUMENT}`]: () => [200, { ...doubt, state_reason: 'It has no text.' }],
+    [`GET /documents/${DOCUMENT}/review`]: () => [
+      200,
+      { ...review, text_id: null, can: isReading ? [] : ['read_again'], is_reading: isReading },
+    ],
+  });
+  open();
+  await screen.findByText('This document is being read now.');
+  expect(await screen.findByRole('img', { name: 'Page 1 of report.pdf' })).toBeTruthy();
+  isReading = false;
+  await vi.advanceTimersByTimeAsync(1100);
+  await screen.findByRole('button', { name: 'Read again' });
+  expect(screen.queryByText('This document is being read now.')).toBeNull();
+  vi.useRealTimers();
+});
+
+it('shows an older version without any decision', async () => {
+  const { calls } = engineWith({ [`GET /documents/${DOCUMENT}`]: () => [200, doubt] });
+  open('?version=1');
+  await screen.findByText('Text of page 1');
+  expect(screen.queryByRole('button', { name: 'Correct the text' })).toBeNull();
+  expect(calls.some(({ call }) => call.endsWith('/review'))).toBe(false);
 });

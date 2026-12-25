@@ -2,6 +2,7 @@ import { defineFeature } from '../../app/feature';
 import { DocumentScreen } from './DocumentScreen';
 import { DocumentsScreen } from './DocumentsScreen';
 import { PlaceScreen } from './PlaceScreen';
+import { ReviewScreen } from './ReviewScreen';
 import { ScopeScreen } from './ScopeScreen';
 import { SourceScreen } from './SourceScreen';
 import { SourcesScreen } from './SourcesScreen';
@@ -11,10 +12,18 @@ export default defineFeature({
   menu: [
     { label: 'Sources', icon: 'folder', path: '/sources', group: 'data', order: 10 },
     { label: 'Documents', icon: 'document', path: '/sources/documents', group: 'data', order: 11 },
+    {
+      label: 'Documents to check',
+      icon: 'edit',
+      path: '/sources/review',
+      group: 'data',
+      order: 12,
+    },
   ],
   routes: [
     { path: '/sources', title: 'Sources', screen: SourcesScreen },
     { path: '/sources/documents', title: 'Documents', screen: DocumentsScreen },
+    { path: '/sources/review', title: 'Documents to check', screen: ReviewScreen },
     { path: '/sources/documents/:documentId', title: 'Document', screen: DocumentScreen },
     { path: '/sources/connections/:sourceId', title: 'Source', screen: SourceScreen },
     { path: '/sources/connections/:sourceId/place', title: 'Place', screen: PlaceScreen },

@@ -124,6 +124,7 @@ class Queue:
     groups: tuple[Group, ...]
     waiting: int
     ready: int
+    reading: int
     limit: float
     lines: tuple[str, ...]
     """The model lines that go on without these documents."""
@@ -173,21 +174,21 @@ class Review:
                 .group_by(code)
                 .order_by(func.count().desc(), code)
             ).all()
-            ready = session.scalar(
-                select(func.count())
-                .select_from(DocumentRow)
-                .where(
-                    DocumentRow.project_id == project_id,
-                    DocumentRow.state == DocumentState.READY,
-                    DocumentRow.is_archive.is_(False),
+            others = {
+                state: count
+                for state, count in session.execute(
+                    select(DocumentRow.state, func.count())
+                    .where(DocumentRow.project_id == project_id, DocumentRow.is_archive.is_(False))
+                    .group_by(DocumentRow.state)
                 )
-            )
+            }
             limit = confidence_limit(session, project_id)
         groups = tuple(Group(code or "", count, code in _HAVE_TEXT) for code, count in rows)
         return Queue(
             groups=groups,
             waiting=sum(group.count for group in groups),
-            ready=ready or 0,
+            ready=others.get(DocumentState.READY, 0),
+            reading=others.get(DocumentState.STORED, 0),
             limit=limit,
             lines=self._lines(project_id) if groups else (),
             as_of=as_of,
