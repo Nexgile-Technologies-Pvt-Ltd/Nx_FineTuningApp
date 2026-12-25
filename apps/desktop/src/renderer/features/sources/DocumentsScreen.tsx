@@ -194,7 +194,20 @@ function Details({ document }: { document: Document }) {
       <div>
         <DocumentStateLabel state={document.state} />
       </div>
-      {document.state_reason && <Notice tone="warn">{document.state_reason}</Notice>}
+      {document.state_reason && (
+        <Notice tone="warn" title={document.state_reason}>
+          {document.state_next_step}
+        </Notice>
+      )}
+      {document.page_count !== null && (
+        <p>
+          <Link
+            to={`/sources/documents/${document.id}?project=${encodeURIComponent(document.project_id)}`}
+          >
+            Read the text beside its pages
+          </Link>
+        </p>
+      )}
       <KeyValueList
         items={[
           { label: 'Source', value: document.source_name },

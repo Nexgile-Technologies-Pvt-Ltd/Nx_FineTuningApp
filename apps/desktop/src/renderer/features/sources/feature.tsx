@@ -1,4 +1,5 @@
 import { defineFeature } from '../../app/feature';
+import { DocumentScreen } from './DocumentScreen';
 import { DocumentsScreen } from './DocumentsScreen';
 import { SourceScreen } from './SourceScreen';
 import { SourcesScreen } from './SourcesScreen';
@@ -12,6 +13,7 @@ export default defineFeature({
   routes: [
     { path: '/sources', title: 'Sources', screen: SourcesScreen },
     { path: '/sources/documents', title: 'Documents', screen: DocumentsScreen },
+    { path: '/sources/documents/:documentId', title: 'Document', screen: DocumentScreen },
     { path: '/sources/connections/:sourceId', title: 'Source', screen: SourceScreen },
   ],
 });

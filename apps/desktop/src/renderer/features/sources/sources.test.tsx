@@ -6,6 +6,7 @@ import type { ScreenProps } from '../../app/feature';
 import { DocumentsScreen } from './DocumentsScreen';
 import { SourceScreen } from './SourceScreen';
 import { SourcesScreen } from './SourcesScreen';
+import { list, play } from './testing';
 
 const PROJECT = '01900000-0000-7000-8000-0000000000aa';
 const SOURCE = '01900000-0000-7000-8000-000000000001';
@@ -30,31 +31,12 @@ const source = {
   kind_label: 'Folder on this computer',
   settings: { folder: '/made up/share', download_online_files: false },
   rules: { include: [], exclude: ['drafts/**'], media_types: [] },
+  reading: { languages: ['en'] },
   created_at: '2026-12-25T08:00:00Z',
   updated_at: '2026-12-25T08:00:00Z',
   documents_by_state: { ready: 980, skipped: 20 },
   last_sync: report as object | null,
 };
-
-type Answer = (path: URL, body: unknown) => [status: number, body: unknown] | undefined;
-
-/** Plays the engine and the desktop shell. `answers` has the method and the path without `/api/v1/sources`. */
-function play(answers: Record<string, Answer>) {
-  const calls: { call: string; query: URLSearchParams; body: unknown }[] = [];
-  const request: NxBridge['request'] = async ({ method, path, body }) => {
-    const url = new URL(path, 'http://engine.invalid');
-    const call = `${method} ${url.pathname.replace('/api/v1/sources', '')}`;
-    const sent: unknown = body ? JSON.parse(body) : null;
-    calls.push({ call, query: url.searchParams, body: sent });
-    const [status, answer] = answers[call]?.(url, sent) ?? [404, {}];
-    return { status, contentType: 'application/json', body: JSON.stringify(answer) };
-  };
-  const bridge = { request } as NxBridge;
-  window.nx = bridge;
-  return { calls, bridge };
-}
-
-const list = (...items: unknown[]) => ({ items, next_cursor: null });
 
 function open(Screen: (props: ScreenProps) => React.ReactNode, params = {}, query = '') {
   render(
@@ -89,9 +71,15 @@ it('asks for a project when none is open', () => {
   expect(screen.getByText('No project is open')).toBeTruthy();
 });
 
+const languages = [
+  { code: 'ar', name: 'Arabic' },
+  { code: 'en', name: 'English' },
+];
+
 it('connects a folder, then syncs it at once', async () => {
   const saved: unknown[] = [];
   const { calls } = play({
+    'GET /languages': () => [200, languages],
     'GET /connections': () => [200, list(...saved)],
     'POST /connections': () => {
       saved.push({ ...source, last_sync: null });
@@ -110,6 +98,9 @@ it('connects a folder, then syncs it at once', async () => {
   fireEvent.change(screen.getByLabelText(/Leave these files out/), {
     target: { value: 'drafts/**\n\n*.tmp\n' },
   });
+  await screen.findAllByRole('option', { name: 'Arabic' });
+  fireEvent.change(screen.getByLabelText('Language of scanned pages'), { target: { value: 'ar' } });
+  fireEvent.change(screen.getByLabelText(/Second language/), { target: { value: 'en' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect folder' }));
   await screen.findByRole('grid', { name: 'Sources' });
   expect(calls.find(({ call }) => call === 'POST /connections')?.body).toMatchObject({
@@ -117,6 +108,7 @@ it('connects a folder, then syncs it at once', async () => {
     kind: 'local_folder',
     settings: { folder: '/made up/share', download_online_files: false },
     rules: { include: [], exclude: ['drafts/**', '*.tmp'] },
+    reading: { languages: ['ar', 'en'] },
   });
   await waitFor(() =>
     expect(calls.some(({ call }) => call === `POST /connections/${SOURCE}/syncs`)).toBe(true),
@@ -223,6 +215,28 @@ it('asks before it downloads files that are only online', async () => {
   await waitFor(() =>
     expect(calls.find(({ call }) => call.startsWith('PATCH'))?.body).toMatchObject({
       settings: { folder: '/made up/share', download_online_files: true },
+    }),
+  );
+});
+
+it('changes the languages of uploads, and nothing else of them', async () => {
+  const uploads = { ...source, kind: 'uploads', name: 'Uploads', settings: {}, last_sync: null };
+  const { calls } = play({
+    'GET /languages': () => [200, languages],
+    [`GET /connections/${SOURCE}`]: () => [200, uploads],
+    [`GET /connections/${SOURCE}/syncs`]: () => [200, list()],
+    [`PATCH /connections/${SOURCE}`]: () => [200, uploads],
+  });
+  open(SourceScreen, { sourceId: SOURCE });
+  fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
+  expect(screen.queryByRole('button', { name: 'Sync now' })).toBeNull();
+  await screen.findAllByRole('option', { name: 'Arabic' });
+  fireEvent.change(screen.getByLabelText('Language of scanned pages'), { target: { value: 'ar' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() =>
+    expect(calls.find(({ call }) => call.startsWith('PATCH'))?.body).toEqual({
+      reading: { languages: ['ar'] },
+      session_only: false,
     }),
   );
 });

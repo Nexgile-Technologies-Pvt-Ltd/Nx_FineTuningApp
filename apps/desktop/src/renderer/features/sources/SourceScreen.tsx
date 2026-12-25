@@ -27,6 +27,7 @@ import { useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { LanguagesForm } from './Languages';
 import { asPage, changeSource, startSync } from './requests';
 import { FolderForm } from './SourceForm';
 import { useSyncWatch } from './useSyncWatch';
@@ -73,6 +74,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
   const watch = useSyncWatch([source], reload);
   const running = watch.isRunning(source);
   const canSync = source.kind !== 'uploads';
+  const Change = canSync ? FolderForm : LanguagesForm;
   const project = `project=${encodeURIComponent(source.project_id)}`;
 
   async function sync(change?: () => Promise<unknown>) {
@@ -92,19 +94,21 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
         title={source.name}
         trail={<Link to={`/sources?${project}`}>Sources</Link>}
         actions={
-          canSync && (
-            <>
+          <>
+            {canSync && (
               <Button icon="trash" onClick={() => setRemoving(true)}>
                 Disconnect
               </Button>
-              <Button icon="edit" onClick={() => setChanging(true)}>
-                Change
-              </Button>
+            )}
+            <Button icon="edit" onClick={() => setChanging(true)}>
+              Change
+            </Button>
+            {canSync && (
               <Button variant="primary" icon="refresh" busy={running} onClick={() => void sync()}>
                 Sync now
               </Button>
-            </>
-          )
+            )}
+          </>
         }
       />
       {problem && <ErrorState problem={problem} compact />}
@@ -149,7 +153,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
         {open && <Report sync={open} />}
       </SidePanel>
       <Dialog open={changing} title={`Change “${source.name}”`} onClose={() => setChanging(false)}>
-        <FolderForm
+        <Change
           projectId={source.project_id}
           source={source}
           onCancel={() => setChanging(false)}

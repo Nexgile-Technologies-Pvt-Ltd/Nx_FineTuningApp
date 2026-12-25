@@ -1,6 +1,7 @@
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import { CheckboxField, Form, TextAreaField, TextField, useForm } from '@nexgile/ui';
 import { engine } from '../../app/engine';
+import { chosenLanguages, LanguageFields, languageValues } from './Languages';
 import { changeSource } from './requests';
 
 type Source = Schemas['SourceInfo'];
@@ -27,6 +28,7 @@ export function FolderForm(props: {
       download: source?.settings['download_online_files'] === true,
       include: source?.rules.include?.join('\n') ?? '',
       exclude: source?.rules.exclude?.join('\n') ?? '',
+      ...languageValues(source),
     },
     validate: (values) => ({
       name: values.name.trim() ? null : 'Enter a name, for example “Claims 2026”.',
@@ -39,9 +41,10 @@ export function FolderForm(props: {
         exclude: lines(values.exclude),
         media_types: source?.rules.media_types ?? [],
       };
+      const reading = { languages: chosenLanguages(values) };
       const name = values.name.trim();
       const saved = source
-        ? await changeSource(source.id, { name, settings, rules })
+        ? await changeSource(source.id, { name, settings, rules, reading })
         : await unwrap(
             engine.POST('/api/v1/sources/connections', {
               body: {
@@ -50,6 +53,7 @@ export function FolderForm(props: {
                 kind: 'local_folder',
                 settings,
                 rules,
+                reading,
                 session_only: false,
               },
             }),
@@ -91,6 +95,7 @@ export function FolderForm(props: {
         spellCheck={false}
         {...form.field('exclude')}
       />
+      <LanguageFields values={form.values} set={form.set} />
     </Form>
   );
 }

@@ -1,6 +1,13 @@
 /** The words and symbols for each state, in one place. */
 import type { Schemas } from '@nexgile/api-client';
-import { formatNumber, type IconName, plural, StatusLabel, type Tone } from '@nexgile/ui';
+import {
+  formatNumber,
+  formatShare,
+  type IconName,
+  plural,
+  StatusLabel,
+  type Tone,
+} from '@nexgile/ui';
 
 type State = { tone: Tone; words: string; icon?: IconName };
 
@@ -113,3 +120,46 @@ export const MEDIA_TYPES: Record<string, string> = {
   'image/tiff': 'Picture (TIFF)',
   'image/webp': 'Picture (WebP)',
 };
+
+const PASSAGE_KINDS: Record<Schemas['PassageKind'], string> = {
+  title: 'Title',
+  heading: 'Heading',
+  paragraph: 'Paragraph',
+  list_item: 'List item',
+  table: 'Table',
+  form_field: 'Form field',
+  caption: 'Caption',
+  code: 'Code',
+  formula: 'Formula',
+  footnote: 'Footnote',
+  page_header: 'Header of the page',
+  page_footer: 'Footer of the page',
+  other: 'Text',
+};
+
+export function passageWords({
+  kind,
+  repeated,
+}: Schemas['DocumentPage']['passages'][number]): string {
+  const words = PASSAGE_KINDS[kind];
+  return repeated ? `${words}, repeats on other pages and stays out of training pairs` : words;
+}
+
+/** Text that came from the file itself is certain, so nothing is said about it. */
+export function confidenceWords(confidence: number | null | undefined): string | null {
+  return confidence == null || confidence === 1 ? null : `confidence ${formatShare(confidence)}`;
+}
+
+export function methodWords({ method, confidence }: Schemas['DocumentPage']): string {
+  const sure = confidence === null ? '' : `, with a confidence of ${formatShare(confidence)}`;
+  switch (method) {
+    case 'ocr':
+      return `Read from the picture of the page with OCR${sure}.`;
+    case 'mixed':
+      return `Read from the text in the file and from its pictures with OCR${sure}.`;
+    case 'text_layer':
+      return 'Read from the text in the file.';
+    default:
+      return 'No text was read here.';
+  }
+}

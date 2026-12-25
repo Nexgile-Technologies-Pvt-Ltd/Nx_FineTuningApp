@@ -1,0 +1,146 @@
+/* The page beside its text. Only what the shared components do not cover. */
+.sources-reader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--nx-5);
+  align-items: start;
+}
+
+.sources-reader > * {
+  min-width: 0;
+}
+
+.sources-page-number {
+  width: 9rem;
+  white-space: nowrap;
+}
+
+.sources-paper-frame {
+  position: sticky;
+  top: 0;
+  max-height: 85vh;
+  overflow: auto;
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius-s);
+  background: var(--nx-sunken);
+}
+
+@media (width < 60rem) {
+  .sources-reader {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sources-paper-frame {
+    position: static;
+    max-height: 60vh;
+  }
+}
+
+/* A page is white paper with dark ink, in the dark theme as well. */
+.sources-paper {
+  position: relative;
+  background: #ffffff;
+  color: #191919;
+}
+
+.sources-paper > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.sources-place {
+  position: absolute;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font-size: var(--nx-text-s);
+  text-align: start;
+  cursor: pointer;
+}
+
+.sources-place:hover {
+  border-color: #1f6bc9;
+}
+
+.sources-place > span {
+  display: block;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* A thick frame and a mark at its side, so that colour is not the only sign. */
+.sources-place[data-chosen] {
+  outline: 3px solid #1f6bc9;
+  outline-offset: 2px;
+  background: rgb(31 107 201 / 14%);
+}
+
+.sources-place[data-chosen]::before {
+  content: '';
+  position: absolute;
+  inset-block: -5px;
+  inset-inline-start: -14px;
+  width: 6px;
+  background: #1f6bc9;
+}
+
+.sources-passages {
+  display: grid;
+  gap: var(--nx-2);
+  padding: 0;
+  list-style: none;
+}
+
+.sources-passage {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  gap: var(--nx-3);
+  align-items: start;
+  padding: var(--nx-2);
+  border-inline-start: 4px solid transparent;
+  border-radius: var(--nx-radius-s);
+}
+
+.sources-passage[data-chosen] {
+  border-inline-start-color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+}
+
+.sources-passage-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sources-passage[data-kind='heading'] .sources-passage-text {
+  font-weight: 600;
+}
+
+.sources-passage-note {
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+}
+
+.sources-table {
+  overflow-x: auto;
+}
+
+.sources-table table {
+  border-collapse: collapse;
+}
+
+.sources-table :is(th, td) {
+  padding: var(--nx-1) var(--nx-2);
+  border: var(--nx-line-width) solid var(--nx-line);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.sources-table th {
+  background: var(--nx-sunken);
+  font-weight: 600;
+}
