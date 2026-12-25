@@ -21,6 +21,12 @@ def render(kind: str, item: Any, autogen: AutogenContext) -> str | Literal[False
     return False
 
 
+def ended(ctx: Any, step: Any, heads: Any, run_args: Any) -> None:
+    """Tell `steps.py` that a step has ended."""
+    if tell := config.attributes.get("on_step"):
+        tell(module.name, step.up_revision_id)
+
+
 context.configure(
     connection=connection,
     target_metadata=metadata,
@@ -29,6 +35,7 @@ context.configure(
     render_as_batch=True,
     render_item=render,
     transaction_per_migration=False,
+    on_version_apply=ended,
     include_name=lambda name, kind, _parents: (
         kind != "table" or (name or "").startswith(f"{module.name}_")
     ),

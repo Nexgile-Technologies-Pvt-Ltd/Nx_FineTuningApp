@@ -13,7 +13,7 @@ STEPS = {
 
 [hello] = [module for module in enabled_modules() if module.name == "hello"]
 assert hello.migrations
-[newest] = db._newest(hello)
+[newest] = db.newest_steps(hello)
 (hello.migrations / "hello_9999_next.py").write_text(
     f"""from alembic import op
 

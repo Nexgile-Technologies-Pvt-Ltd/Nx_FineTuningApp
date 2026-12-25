@@ -78,6 +78,11 @@ def main(argv: list[str] | None = None) -> int:
     migration.add_argument("module")
     migration.add_argument("message", help='what changes, for example "add a colour to greetings"')
 
+    release = commands.add_parser(
+        "mark-release", help="remember the tables of a release, so that later ones work with it"
+    )
+    release.add_argument("version", help="for example 1.0.0")
+
     args = parser.parse_args(argv)
     try:
         return _run(args)
@@ -129,6 +134,10 @@ def _run(args: argparse.Namespace) -> int:
 
         build_client()
         return 0
+    if args.command == "mark-release":
+        from .release import mark_release
+
+        return mark_release(args.version)
     from .migration import new_migration
 
     return new_migration(args.module, args.message)

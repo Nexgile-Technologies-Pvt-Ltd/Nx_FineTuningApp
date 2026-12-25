@@ -11,6 +11,7 @@ import pytest
 import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from nx_engine.core import db
 from nx_engine.core.db import TYPES, Database, UtcDateTime, metadata_for
 from nx_engine.core.modules import CORE, ModuleInfo, all_modules
 
@@ -78,6 +79,44 @@ def test_the_shared_types_come_back_as_they_were(database: Database) -> None:
         session.execute(table.insert(), values)
     with database.read_session() as session:
         assert dict(session.execute(sa.select(table)).one()._mapping) == values
+
+
+def test_a_row_that_is_there_already_can_be_skipped_or_changed(database: Database) -> None:
+    metadata = metadata_for("test")
+    table = sa.Table(
+        "test_words",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("word", sa.Text),
+    )
+    metadata.create_all(database.engine)
+    db.use(database)
+    try:
+        with db.session() as session:
+            session.execute(db.insert(table), [{"id": 1, "word": "one"}])
+            session.execute(db.insert(table).on_conflict_do_nothing(), [{"id": 1, "word": "two"}])
+            assert session.scalars(sa.select(table.c.word)).all() == ["one"]
+            new = db.insert(table).values(id=1, word="three")
+            change = {"word": new.excluded.word}
+            session.execute(new.on_conflict_do_update(index_elements=["id"], set_=change))
+            assert session.scalars(sa.select(table.c.word)).all() == ["three"]
+    finally:
+        db.use(None)
+
+
+ONLY_SQLITE = {"curation", "router"}
+"""Their owners know (#10, #19). Take a module out when it is done."""
+
+
+def test_no_module_works_only_with_sqlite() -> None:
+    found = {
+        module.name
+        for module in all_modules()
+        for file in module.migrations.parent.rglob("*.py")
+        if not {"tests", "migrations"} & set(file.parts)
+        and "sqlalchemy.dialects" in file.read_text(encoding="utf-8")
+    }
+    assert found <= ONLY_SQLITE, "use `insert` of `nx_engine.core.db`, it works with both"
 
 
 def test_the_example_module_passes_its_own_tests_on_postgres(empty_postgres: str) -> None:
