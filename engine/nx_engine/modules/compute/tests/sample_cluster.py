@@ -318,7 +318,8 @@ class SampleCluster:
             name = node["metadata"]["name"]
             if node["status"]["conditions"][0]["status"] != "True":
                 continue
-            taken = sum(pod.gpus for pod in self.pods.values() if pod.node == name)
+            on_it = [pod for pod in self.pods.values() if pod.node == name]
+            taken = sum(pod.gpus for pod in on_it if not pod.is_over)
             if int(node["status"]["allocatable"][GPU]) - taken >= _gpus(job):
                 break
         else:

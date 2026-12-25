@@ -8,9 +8,10 @@ library. These are five kinds of requests with JSON
 from __future__ import annotations
 
 import ssl
-import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, suppress
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -28,6 +29,8 @@ from nx_engine.modules.compute.cluster.settings import ClusterSettings
 MANAGER = "nx-finetuning"
 """The name under which Kubernetes keeps who set which field."""
 _SECONDS = 15.0
+_LOOK_AGAIN_SECONDS = 60.0
+"""When nobody answers, the app looks the address up again after this long (proposed)."""
 
 Thing = dict[str, Any]
 
@@ -63,7 +66,8 @@ KUEUE = "/apis/kueue.x-k8s.io/v1beta2"
 
 
 class Kube:
-    """For all threads."""
+    """For all threads. A thread of its own does the work, because `security.egress` allows a
+    connection only to the thread that asked for it."""
 
     def __init__(
         self,
@@ -76,18 +80,23 @@ class Kube:
         self._settings = settings
         self._security = security
         self._transport = transport
-        self._lock = threading.Lock()
+        self._thread = ThreadPoolExecutor(1, "cluster-api")
+        self._opened_at = 0.0
         self._http: httpx.Client | None = None
         self._entrance: AbstractContextManager[OpenConnection] | None = None
         self._connection: OpenConnection | None = None
 
     def close(self) -> None:
-        with self._lock:
-            if self._http is not None:
-                self._http.close()
-            if self._entrance is not None:
-                self._entrance.__exit__(None, None, None)
-            self._http = self._entrance = self._connection = None
+        with suppress(RuntimeError):  # It was closed before.
+            self._thread.submit(self._close).result()
+        self._thread.shutdown()
+
+    def _close(self) -> None:
+        if self._http is not None:
+            self._http.close()
+        if self._entrance is not None:
+            self._entrance.__exit__(None, None, None)
+        self._http = self._entrance = self._connection = None
 
     # --- requests ---
 
@@ -147,20 +156,29 @@ class Kube:
         content_type: str = "application/json",
         missing_is_fine: bool = False,
     ) -> Thing | None:
-        http, connection = self._opened()
+        def ask() -> httpx.Response:
+            http, connection = self._opened()
+            token = self._token()
+            headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type}
+            try:
+                answer = http.request(method, path, json=body, params=query, headers=headers)
+            except httpx.ConnectError:
+                if time.monotonic() - self._opened_at > _LOOK_AGAIN_SECONDS:
+                    self._close()
+                raise
+            connection.count(sent=len(answer.request.content), received=len(answer.content))
+            return answer
+
         try:
-            answer = http.request(
-                method,
-                path,
-                json=body,
-                params=query,
-                headers={"Authorization": f"Bearer {self._token()}", "Content-Type": content_type},
-            )
+            asked = self._thread.submit(ask)
+        except RuntimeError:
+            raise ClusterUnreachableError("The app is closing.") from None
+        try:
+            answer = asked.result()
         except httpx.HTTPError as error:
             raise ClusterUnreachableError(
                 f"The cluster does not answer ({type(error).__name__})."
             ) from None
-        connection.count(sent=len(answer.request.content), received=len(answer.content))
         if answer.is_success:
             return dict(answer.json())
         _refused(answer, path, missing_is_fine)
@@ -176,20 +194,22 @@ class Kube:
             ) from None
 
     def _opened(self) -> tuple[httpx.Client, OpenConnection]:
-        with self._lock:
-            if self._http is None or self._connection is None:
-                self._entrance = self._allowed()
-                self._connection = self._entrance.__enter__()
-                # egress: allowed, noted and counted by the connection above. The shared client
-                # does not know the certificates of the cluster.
-                self._http = httpx.Client(  # egress: see above
-                    base_url=self._settings.api,
-                    timeout=_SECONDS,
-                    transport=self._transport,
-                    trust_env=False,
-                    verify=self._certificates() if self._transport is None else True,
-                )
-            return self._http, self._connection
+        if self._http is None or self._connection is None:
+            certificates = self._certificates() if self._transport is None else True
+            entrance = self._allowed()
+            self._opened_at = time.monotonic()
+            self._connection = entrance.__enter__()
+            self._entrance = entrance
+            # egress: allowed, noted and counted by the connection above. The shared client
+            # does not know the certificates of the cluster.
+            self._http = httpx.Client(  # egress: see above
+                base_url=self._settings.api,
+                timeout=_SECONDS,
+                transport=self._transport,
+                trust_env=False,
+                verify=certificates,
+            )
+        return self._http, self._connection
 
     def _allowed(self) -> AbstractContextManager[OpenConnection]:
         """The administrator named this cluster in the settings of the installation."""

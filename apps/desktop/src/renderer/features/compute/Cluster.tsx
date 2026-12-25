@@ -27,6 +27,7 @@ import { useEffect, useState } from 'react';
 import { engine } from '../../app/engine';
 import { useLiveReload } from '../../app/live';
 import { useRights } from '../../app/rights';
+import { ClusterSoftware } from './ClusterSoftware';
 import {
   type ClusterOverview,
   type ClusterRun,
@@ -110,11 +111,17 @@ function Shared(props: { overview: ClusterOverview; onChanged: () => void }) {
               value: `${formatNumber(overview.gpus)}${overview.gpu_name ? ` × ${overview.gpu_name}` : ''}`,
             },
             { label: 'In use', value: formatNumber(overview.in_use) },
-            { label: 'Without an owner', value: `${formatNumber(overview.shared)}, for everybody` },
+            {
+              label: 'Without an owner',
+              value: overview.shared ? `${formatNumber(overview.shared)}, for everybody` : 'None',
+            },
             { label: 'Waiting', value: plural(waiting, 'run', 'runs') },
           ]}
         />
       </Card>
+      {overview.software && (
+        <ClusterSoftware software={overview.software} mayLoad={mayGive} onChanged={onChanged} />
+      )}
       <Card
         title="Shares"
         actions={

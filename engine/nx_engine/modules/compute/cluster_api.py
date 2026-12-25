@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated
 
@@ -55,6 +56,20 @@ class ClusterRun(ContractModel):
     may_change: bool = Field(description="You may change its priority.")
 
 
+class ClusterSoftware(ContractModel):
+    """The training software. The app has it once, and sends a copy to each run."""
+
+    version: str
+    size_bytes: int
+    missing_bytes: int = Field(description="0 when all of it is here.")
+    hosts: list[str] = Field(
+        description="Where the rest comes from. Empty when the installation has it in a file."
+    )
+    step: str | None = Field(description="What it does now, while it loads.")
+    problem: str | None = Field(description="Why the last try failed.")
+    next_step: str | None
+
+
 class ClusterOverview(ContractModel):
     """The GPUs of the cluster: whose they are, and which runs use them."""
 
@@ -67,6 +82,9 @@ class ClusterOverview(ContractModel):
         description="Those at work first, then those that wait, in the order of the queue."
     )
     note: str | None = Field(description="Something that an admin should know.")
+    software: ClusterSoftware | None = Field(
+        description="Empty when the app has none for these GPUs."
+    )
 
 
 class ClusterState(ContractModel):
@@ -126,6 +144,22 @@ def set_cluster_share(body: NewClusterShare) -> ClusterOverview:
     return _shown(cluster.overview())
 
 
+@router.post(
+    "/cluster/software",
+    openapi_extra={
+        "x-right": "manage everywhere",
+        "x-audit": ["compute.cluster_software_loaded"],
+        "x-no-training-content": NAMES,
+    },
+)
+def load_cluster_software() -> ClusterOverview:
+    """Allow the addresses that the training software comes from, and load it in the
+    background. The first run needs it."""
+    cluster = service().cluster.require()
+    cluster.load_software()
+    return _shown(cluster.overview())
+
+
 @router.put(
     "/cluster/runs/{run_id}/priority",
     openapi_extra={
@@ -162,6 +196,9 @@ def _shown(overview: Overview) -> ClusterOverview:
         ],
         runs=[_run(run) for run in overview.runs],
         note=overview.note,
+        software=ClusterSoftware.model_validate(asdict(overview.software))
+        if overview.software
+        else None,
     )
 
 

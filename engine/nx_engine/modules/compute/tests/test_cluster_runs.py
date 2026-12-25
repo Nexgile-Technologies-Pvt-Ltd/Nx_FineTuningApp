@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -67,6 +68,9 @@ class CareWithoutPacks(Cluster):
 
     def python(self, link: Link) -> str:
         return "packs/python"
+
+    def stock(self) -> None:
+        return None
 
 
 class Bench:
@@ -194,6 +198,10 @@ class Bench:
             unit=unit,
             priority=priority,
         )
+        there = self.there
+        if self.transport and there.has_kueue and not (there.is_away or there.forbidden):
+            # The order in the queue is that of the jobs, so the next run comes after this one.
+            wait_for(lambda: there.job(run_id))
         return run_dir
 
     def overview(self) -> Overview:
@@ -296,7 +304,8 @@ def test_an_urgent_run_interrupts_and_the_other_goes_on_from_its_checkpoint(benc
     """The second acceptance criterion."""
     runs = bench.start()
     bench.cluster.give(CLAIMS, 4)
-    dirs = {name: bench.submit(runs, name, speed=STEADY) for name in ("a", "b", "c", "d")}
+    speeds = {"a": SLOW, "b": SLOW, "c": SLOW, "d": STEADY}
+    dirs = {name: bench.submit(runs, name, speed=speed) for name, speed in speeds.items()}
     wait_for(lambda: works(runs, *dirs), 60)
     wait_for(lambda: count(dirs["d"], "checkpoint") >= 1, 60)
     bench.submit(runs, "later")
@@ -435,14 +444,13 @@ def test_a_place_that_is_lost_again_and_again(bench: Bench) -> None:
         is_new = works(runs, "run-1") and bench.there.pod("run-1") not in seen
         return is_new or runs.get("run-1").state is RunState.FAILED
 
-    # A pod that was replaced before the app looked again does not count.
-    for _ in range(6):
+    until = time.monotonic() + 60
+    while runs.get("run-1").state is not RunState.FAILED and time.monotonic() < until:
+        # A pod that was replaced before the app looked again does not count.
         wait_for(is_there)
-        pod = bench.there.pod("run-1")
-        if pod is None or runs.get("run-1").state is RunState.FAILED:
-            break
-        seen.append(pod)
-        pod.kill()
+        if pod := bench.there.pod("run-1"):
+            seen.append(pod)
+            pod.kill()
     run = runs.join("run-1", 60)
     assert run.state is RunState.FAILED
     assert run.reason and "was lost 3 times before the run could save a checkpoint" in run.reason

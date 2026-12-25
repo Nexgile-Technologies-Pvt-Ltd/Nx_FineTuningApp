@@ -37,6 +37,9 @@ class ClusterSettings(BaseModel):
     image: str
     """Any image with Python 3.9 or later. The training software comes from this app."""
     pull_secrets: tuple[str, ...] = ()
+    software: Path | None = None
+    """A file with the training software, for a server without a way outside. None: an
+    administrator lets the app load it from the makers."""
     installation: str = "nx"
     """Two installations can share one cluster. Their queues have different names."""
 

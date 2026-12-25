@@ -9,16 +9,19 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx
 import pytest
 from cryptography import x509
-from nx_engine.contracts.compute import ComputeError, RunPriority, TargetUnreachableError
+from nx_engine.contracts.compute import ComputeError, PackKind, RunPriority, TargetUnreachableError
 from nx_engine.contracts.security import EgressPurpose
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.compute.cluster import manifests, reasons
@@ -31,9 +34,11 @@ from nx_engine.modules.compute.cluster.kube import (
     RefusedByClusterError,
 )
 from nx_engine.modules.compute.cluster.line import Identity, LineClosedError, Lines
+from nx_engine.modules.compute.cluster.place import UNKNOWN_SECONDS, OnCluster
 from nx_engine.modules.compute.cluster.queues import Names, Queues, Share, settle, unit_key
 from nx_engine.modules.compute.cluster.settings import ClusterSettings, ClusterSettingsError
 from nx_engine.modules.compute.cluster.view import Picture, Pod, RunView, View
+from nx_engine.modules.compute.runs.places import Job, Waiting
 
 from .sample_cluster import SampleCluster
 from .test_runs import wait_for
@@ -269,6 +274,63 @@ def test_protection_only_while_it_works() -> None:
     assert reasons.wanted_class(replace(works, interruptions=2), RunPriority.LOW) == "low"
 
 
+# --- one run ---------------------------------------------------------------
+
+
+class SampleCare:
+    """The cluster as one run sees it, a moment ago."""
+
+    address = "nx.example:8443"
+
+    def __init__(self) -> None:
+        self.pods: tuple[Pod, ...] = ()
+        self.connected = {"pod-1"}
+        self.away: list[str] = []
+
+    def make(self, job: Job, start: str) -> None:
+        self.start = start
+
+    def look(self, run_id: str) -> RunView:
+        return replace(run(run_id, "claims"), start=self.start, has_gpus=True, pods=self.pods)
+
+    def why(self, run: RunView) -> Waiting:
+        return Waiting("It waits.")
+
+    def connected_pods(self, run_id: str) -> set[str]:
+        return self.connected
+
+    def send_away(self, run_id: str, pod: str) -> None:
+        self.away.append(pod)
+
+
+def test_a_pod_that_the_app_has_not_seen_yet(tmp_path: Path) -> None:
+    """The app looks every few seconds, and a pod can connect before that."""
+    care, now = SampleCare(), [0.0]
+    job = Job(
+        run_id="run-1",
+        run_dir=tmp_path,
+        model_dir=tmp_path,
+        pack_kind=PackKind.TRAINER,
+        pack_version="1.0.0",
+    )
+    worker = OnCluster(cast(Any, care), dict, clock=lambda: now[0]).start(job)
+    assert worker.is_running()
+    now[0] = UNKNOWN_SECONDS
+    assert worker.is_running() and care.away == []
+
+    # One that Kubernetes has given up, and nobody looks after it.
+    now[0] = 2 * UNKNOWN_SECONDS
+    assert worker.is_running() and care.away == ["pod-1"]
+
+    # And one that was replaced.
+    care.away.clear()
+    care.connected = {"pod-2"}
+    care.pods = tuple(
+        Pod(uid=uid, name=uid, created_at="", phase="Running") for uid in ("pod-3", "pod-2")
+    )
+    assert worker.is_running() and care.away == ["pod-2"]
+
+
 # --- the API of Kubernetes -------------------------------------------------
 
 
@@ -326,6 +388,37 @@ def test_the_connection_is_allowed_and_counted(token: Path) -> None:
     last = SECURITY.egress.connections[-1]
     assert last.purpose is EgressPurpose.TRAINING_SERVER
     assert last.bytes_received > 0
+
+
+def test_only_the_thread_that_may_connect_does_so(
+    token: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`security.egress` allows a connection to one thread, and this app has many."""
+    where = []
+
+    @contextmanager
+    def connection(url: str, purpose: EgressPurpose) -> Iterator[Any]:
+        where.append(threading.get_ident())
+        yield SimpleNamespace(count=lambda **_: None)
+        where.append(threading.get_ident())
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        where.append(threading.get_ident())
+        return httpx.Response(200, json={"items": []})
+
+    monkeypatch.setattr(SECURITY.egress, "connection", connection)
+    settings = SETTINGS.model_copy(update={"token_file": token})
+    client = Kube(settings, lambda: SECURITY, transport=httpx.MockTransport(handle))
+    threads = [threading.Thread(target=client.list, args=("/api/v1/nodes",)) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    client.close()
+    client.close()  # A second time does nothing.
+    assert len(where) == 5 and len(set(where)) == 1
+    with pytest.raises(ClusterUnreachableError, match="closing"):
+        client.list("/api/v1/nodes")
 
 
 def test_servers_and_their_gpus(tmp_path: Path, token: Path) -> None:

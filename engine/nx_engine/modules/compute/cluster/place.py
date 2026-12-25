@@ -49,6 +49,9 @@ MOST_LOST = 3
 with the run or with the cluster, and trying again only costs time (proposed)."""
 SILENT_SECONDS = 60.0
 """A pod should be connected this long after it has started (proposed)."""
+UNKNOWN_SECONDS = 30.0
+"""A pod can connect before the app has seen it in the cluster, because the app looks every few
+seconds. After this long, it is one that Kubernetes has given up (proposed)."""
 POD_PACE = Pace(longest_wait=5.0)
 """The pod comes back by itself, so there is no reason to wait long."""
 
@@ -189,6 +192,8 @@ class ClusterWorker:
         self._lost = 0
         self._saved = self._checkpoints()
         self._running_since: tuple[str, float] | None = None
+        self._unknown: dict[str, float] = {}
+        """Pods that have connected and that the cluster does not list, with the time."""
         self._comes_back = False
         """The app was closed. The pod works on, and has not connected again yet."""
         self._waiting = (
@@ -301,8 +306,7 @@ class ClusterWorker:
         connected, self._comes_back = self._care.connected_pods(self._job.run_id), False
         newest = run.pods[0] if run.pods else None
         for uid in connected:
-            # For example from a server of the cluster that was away and has come back.
-            if newest is None or uid != newest.uid or uid in self._done_with:
+            if uid in self._done_with or self._is_old(uid, run):
                 self._care.send_away(self._job.run_id, uid)
         if newest is None or newest.uid in self._done_with:
             self._waiting = self._care.why(replace(run, pods=()))
@@ -317,6 +321,13 @@ class ClusterWorker:
             self._waiting, self._comes_back = None, True
         else:
             self._waiting = self._care.why(run)
+
+    def _is_old(self, uid: str, run: RunView) -> bool:
+        """For example on a server of the cluster that was away and has come back."""
+        if any(pod.uid == uid for pod in run.pods):
+            return uid != run.pods[0].uid
+        now = self._clock()
+        return now - self._unknown.setdefault(uid, now) > UNKNOWN_SECONDS
 
     def _is_silent(self, pod: Pod) -> bool:
         if self._running_since is None or self._running_since[0] != pod.uid:

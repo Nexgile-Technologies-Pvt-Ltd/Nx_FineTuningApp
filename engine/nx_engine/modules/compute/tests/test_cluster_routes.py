@@ -36,6 +36,7 @@ from nx_engine.modules.compute.cluster.kube import Kube
 from nx_engine.modules.compute.cluster.place import OnCluster
 from nx_engine.modules.compute.cluster.service import TARGET_ID, Cluster
 from nx_engine.modules.compute.cluster.settings import VARIABLE
+from nx_engine.modules.compute.cluster.supply import Supply
 from nx_engine.modules.compute.runs.places import Job
 from nx_engine.modules.compute.service import ComputeService
 
@@ -149,6 +150,21 @@ def test_wrong_settings_say_what_is_wrong(
     (cluster,) = [t for t in found.targets() if t.kind is TargetKind.CLUSTER]
     assert not cluster.is_reachable and cluster.problem == answer["problem"]
     found.stop()
+
+
+def test_an_admin_loads_the_training_software(
+    app: App, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = client.get(API).json()["overview"]["software"]
+    assert before["missing_bytes"] == before["size_bytes"] > 10**8
+    assert "files.pythonhosted.org" in before["hosts"] and before["problem"] is None
+    loaded = []
+    monkeypatch.setattr(Supply, "load", lambda self, signed: loaded.append(signed))
+    answer = client.post(f"{API}/software")
+    assert answer.status_code == 200 and len(loaded) == 1
+    wanted = AuditFilter(action="compute.cluster_software_loaded")
+    (entry,) = registry.get(Security).audit.search(wanted).entries
+    assert entry.details == {"version": before["version"]}
 
 
 @NEEDS_LINUX

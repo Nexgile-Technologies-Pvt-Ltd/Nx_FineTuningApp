@@ -37,13 +37,13 @@ from nx_engine.modules.compute.cluster.queues import (
     unit_key,
 )
 from nx_engine.modules.compute.cluster.settings import ClusterSettings
+from nx_engine.modules.compute.cluster.supply import Stock, Supply
 from nx_engine.modules.compute.cluster.view import Picture, RunView, Servers, View
 from nx_engine.modules.compute.memory import text
 from nx_engine.modules.compute.models import ShareRow
 from nx_engine.modules.compute.packs.download import Downloader
 from nx_engine.modules.compute.packs.lists import PackLists
-from nx_engine.modules.compute.packs.manifest import Part, SignedManifest
-from nx_engine.modules.compute.packs.progress import Work
+from nx_engine.modules.compute.packs.manifest import SignedManifest
 from nx_engine.modules.compute.runs.places import Job, Waiting
 from nx_engine.modules.compute.servers import software
 from nx_engine.modules.compute.servers.link import Link
@@ -113,6 +113,7 @@ class Overview:
     shares: Sequence[UnitShare]
     runs: Sequence[QueuedRun]
     note: str | None
+    software: Stock | None
 
 
 class ShareError(ComputeError):
@@ -145,7 +146,7 @@ class Cluster:
         self._read_session = read_session
         self._security = security
         self._lists = lists
-        self._downloads = _Loads(downloads)
+        self._supply = Supply(security, downloads, lists, settings.software)
         self._notes = notes
         self._view = view or View(settings, kube)
         self._queues = Queues(settings)
@@ -161,7 +162,7 @@ class Cluster:
 
     def close(self) -> None:
         self._closing.set()
-        self._downloads.close()
+        self._supply.close()
         self._lines.close()
         self._kube.close()
 
@@ -214,12 +215,33 @@ class Cluster:
         )
 
     def pack(self) -> InstalledPack:
-        """The software that comes with each start of a run. Raises PackError."""
-        version = self._offered().manifest.version
-        return InstalledPack(kind=PackKind.TRAINER, version=version, root=Path())
+        """The software that comes with each start of a run. Raises PackError, or
+        PackMissingError when an administrator has to load it first."""
+        signed = self._offered()
+        self._supply.require(signed)
+        return InstalledPack(kind=PackKind.TRAINER, version=signed.manifest.version, root=Path())
 
     def _offered(self) -> SignedManifest:
         return software.offered(self._lists, self.machine())
+
+    def stock(self) -> Stock | None:
+        """The software for the runs, as far as it is here. None when nothing fits the
+        cluster. Then `target` or the start of a run says why."""
+        try:
+            return self._supply.stock(self._offered())
+        except ComputeError:
+            return None
+
+    def load_software(self) -> None:
+        """An administrator allows the addresses that it comes from."""
+        signed = self._offered()
+        self._supply.load(signed)
+        self._security().audit.record(
+            "compute.cluster_software_loaded",
+            "cluster",
+            TARGET_ID,
+            {"version": signed.manifest.version},
+        )
 
     # --- the shares ---
 
@@ -281,6 +303,7 @@ class Cluster:
             shares=sorted(shares, key=lambda share: unit_key(share.unit)),
             runs=runs,
             note=servers.note,
+            software=self.stock(),
         )
 
     def give(self, unit: str, gpus: int) -> None:
@@ -480,12 +503,13 @@ class Cluster:
 
     def install(self, link: Link) -> Iterator[str]:
         """The training software comes from this app, so the cluster needs no way outside."""
-        manifest = self._offered().manifest
+        signed = self._offered()
+        manifest = signed.manifest
         if any(pack.version == manifest.version for pack in software.installed(link)):
             return
         size = text(manifest.download_size)
-        yield from self._downloads.bring(manifest.parts)
-        for done in software.sending(link, manifest, self._downloads.loader):
+        yield from self._supply.bring(signed)
+        for done in software.sending(link, manifest, self._supply.loader):
             yield f"Sending the training software to the cluster: {text(done)} of {size}"
         for done in software.unpacking(link, manifest, software.Unpacked()):
             yield f"Unpacking the training software in the cluster: {text(done)} of {size}"
@@ -536,50 +560,6 @@ class _BusyError(TargetUnreachableError):
     """Not an end of the run: the next look tries again."""
 
     code = "compute.cluster_tidies_up"
-
-
-class _Loads:
-    """Loads the training software once for all runs that wait for it."""
-
-    def __init__(self, loader: Downloader) -> None:
-        self.loader = loader
-        self._lock = threading.Lock()
-        self._work: threading.Thread | None = None
-        self._words = ""
-        self._error: ComputeError | None = None
-        self._closing = threading.Event()
-
-    def close(self) -> None:
-        self._closing.set()
-
-    def bring(self, parts: Sequence[Part]) -> Iterator[str]:
-        """Says about once a second how far it is."""
-        while self.loader.missing_bytes(parts) and not self._closing.is_set():
-            with self._lock:
-                if self._error is not None:
-                    error, self._error = self._error, None
-                    raise error
-                if self._work is None or not self._work.is_alive():
-                    self._words = "Loading the training software"
-                    self._work = threading.Thread(
-                        target=self._load, args=(parts,), name="cluster-software", daemon=True
-                    )
-                    self._work.start()
-            yield self._words
-            self._work.join(1.0)
-
-    def _load(self, parts: Sequence[Part]) -> None:
-        def report(words: str, done: int, total: int) -> None:
-            self._words = f"Loading the training software: {text(done)} of {text(total)}"
-
-        try:
-            self.loader.fetch(parts, Work(report, self._closing.is_set))
-        except ComputeError as error:
-            self._error = error
-        except Exception:
-            if not self._closing.is_set():
-                log.exception("The training software for the cluster could not be loaded")
-                self._error = ComputeError("The training software could not be loaded.")
 
 
 def _start_of(job: Thing) -> str | None:

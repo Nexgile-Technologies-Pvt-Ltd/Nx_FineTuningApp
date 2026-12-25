@@ -7,6 +7,9 @@ docs/decisions/E15.9.md. Then:
     NX_CLUSTER_TESTS=<kubeconfig> uv run pytest -p no:xdist -m slow \\
         engine/nx_engine/modules/compute/tests/test_real_cluster.py
 
+With `NX_PACK_TESTS=1`, one test sends the real training software (0.4 GB) and really trains a tiny
+model, on the processor. With `NX_CLUSTER_GPU=1` it does so on a real GPU of the cluster.
+
 `NX_CLUSTER_HOST` is the address of this computer as the pods see it. The tests make two
 namespaces and remove them. The app gets an account with the rights of `rights.yaml` and no more.
 """
@@ -19,22 +22,31 @@ import shutil
 import ssl
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 import yaml
-from nx_engine.contracts.compute import RunPriority, RunState
-from nx_engine.contracts.training import CHECKPOINT_FILE, RunFolder
+from nx_engine.contracts.compute import Machine, RunPriority, RunState
+from nx_engine.contracts.security import EgressPurpose, Security
+from nx_engine.contracts.training import CHECKPOINT_FILE, RunFolder, TargetKind, read_record
+from nx_engine.core import registry
 from nx_engine.core.db import Database
 from nx_engine.modules.compute.cluster import manifests, place
 from nx_engine.modules.compute.cluster.kube import Kube
+from nx_engine.modules.compute.cluster.line import Identity, Lines
+from nx_engine.modules.compute.cluster.service import Cluster, RunNote
 from nx_engine.modules.compute.cluster.settings import ClusterSettings
 from nx_engine.modules.compute.cluster.view import View
-from nx_engine.modules.compute.runs.places import Job
+from nx_engine.modules.compute.packs.lists import PackLists
+from nx_engine.modules.compute.packs.store import PackStore
+from nx_engine.modules.compute.runs.manager import Runs
+from nx_engine.modules.compute.runs.places import LOG, Job
 
+from .sample_run import prepare
 from .sample_server import free_port
 from .test_cluster_runs import CLAIMS, SALES, Bench, works
 from .test_runs import wait_for
@@ -202,6 +214,9 @@ class RealBench(Bench):
         rbac = "/apis/rbac.authorization.k8s.io/v1"
         for kind in ("clusterroles", "clusterrolebindings"):
             self.admin.ask("DELETE", f"{rbac}/{kind}/{self.prefix}-runs")
+        # Its pods hold the GPUs that the next test needs, until they have ended.
+        path = f"/api/v1/namespaces/{self.runs_in}"
+        wait_for(lambda: self.admin.http.get(path).status_code == 404, 150)
 
 
 @pytest.fixture
@@ -384,3 +399,107 @@ def test_a_pod_that_cannot_reach_the_app(bench: RealBench, monkeypatch: pytest.M
     wait_for(lambda: "does not reach the app" in str(runs.get("run-1").reason), 90)
     runs.cancel("run-1")
     assert runs.join("run-1", 60).state is RunState.CANCELLED
+
+
+# --- with the real training software ---------------------------------------
+
+
+class OnProcessors(Cluster):
+    """The pretended GPUs cannot train, so the software for processors comes along."""
+
+    def machine(self) -> Machine:
+        return replace(super().machine(), gpus=())
+
+
+def train_a_tiny_model(bench: RealBench, kind: type[Cluster], folder: Path) -> None:
+    security = registry.get(Security)
+    # With the real rules for connections, and not over 127.0.0.1, where they allow everything.
+    places = bench.admin.ask("GET", "/api/v1/namespaces/default/endpoints/kubernetes")
+    there = places["subsets"][0]
+    api = f"https://{there['addresses'][0]['ip']}:{there['ports'][0]['port']}"
+    more = {"api": api, "memory": "8Gi", "disk": "20Gi", "cpu": "1"}
+    settings = bench.settings.model_copy(update=more)
+    lists = PackLists(development_key=folder / "development.key")
+    store = PackStore(
+        folder / "packs", lambda: security.egress.client(EgressPurpose.PACK_DOWNLOAD), lists.keys
+    )
+
+    def notes(run_ids: Sequence[str]) -> Mapping[str, RunNote]:
+        return {
+            run_id: RunNote(name=name, unit=unit or "", priority=priority, seconds_left=None)
+            for run_id, name, unit, priority in runs.in_queue(run_ids)
+        }
+
+    cluster = kind(
+        settings,
+        Kube(settings, lambda: security),
+        Lines(settings.port, lambda: Identity.saved(security)),
+        bench.database.session,
+        bench.database.read_session,
+        lambda: security,
+        lists,
+        store.downloads,
+        notes,
+    )
+    runs: Runs = Runs(
+        bench.database.session,
+        bench.database.read_session,
+        lambda target: place.OnCluster(cluster, security.egress.worker_environment),
+        lambda: security,
+    )
+    bench.opened.append((runs, cluster))
+    # The base model is made with the software of the pack, on this computer.
+    model = folder / "Mini"
+    make = Path(__file__).with_name("make_mini_model.py")
+    subprocess.run([MODEL_PYTHON, "-I", str(make), str(model)], check=True, timeout=300)
+    run_dir = folder / "Lauf 1"
+    if kind is OnProcessors:
+        spec = prepare(run_dir, kind=TargetKind.LOCAL_CPU)
+    else:
+        spec = prepare(run_dir, kind=TargetKind.SSH, target_id="cluster")
+    cluster.load_software()
+    pack = cluster.pack()
+    runs.submit(
+        run_id="run-1",
+        name=spec.name,
+        target_id="cluster",
+        run_dir=run_dir,
+        model_dir=model,
+        pack=pack,
+        unit=CLAIMS,
+    )
+    seen: list[str] = []
+    until = time.monotonic() + 1500
+    while not (run := runs.get("run-1")).state.is_final and time.monotonic() < until:
+        words = run.step or run.reason or run.state.value
+        if words.split(":")[0] not in {one.split(":")[0] for one in seen}:
+            seen.append(words)
+            print(f"{time.strftime('%X')} {words}")
+        time.sleep(0.5)
+    log = run_dir / LOG
+    said = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.exists() else ""
+    assert run.state is RunState.SUCCEEDED, (run, said)
+    events = runs.events("run-1")
+    assert [event.data["type"] for event in events].count("step") == 4
+    result = RunFolder(run_dir).resolve(str(events[-1].data["adapter"]))
+    assert (result / "adapter_model.safetensors").stat().st_size > 0
+    assert read_record(RunFolder(run_dir)) is not None
+
+
+MODEL_PYTHON = os.environ.get("NX_MODEL_PYTHON", "python3")
+"""One with `torch` and `transformers`, for example that of an installed training pack."""
+
+
+@pytest.mark.skipif(os.environ.get("NX_PACK_TESTS") != "1", reason="set NX_PACK_TESTS=1")
+@pytest.mark.timeout(1800)
+def test_a_tiny_model_trains_in_the_cluster(bench: RealBench, tmp_path: Path) -> None:
+    train_a_tiny_model(bench, OnProcessors, tmp_path)
+
+
+@pytest.mark.needs_gpu
+@pytest.mark.skipif(
+    os.environ.get("NX_CLUSTER_GPU") != "1", reason="not run: needs a cluster with a real GPU"
+)
+@pytest.mark.timeout(1800)
+def test_a_tiny_model_trains_on_a_gpu_of_the_cluster(bench: RealBench, tmp_path: Path) -> None:
+    train_a_tiny_model(bench, Cluster, tmp_path)

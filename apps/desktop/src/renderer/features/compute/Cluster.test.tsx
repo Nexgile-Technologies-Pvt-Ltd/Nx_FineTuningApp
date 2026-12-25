@@ -67,6 +67,17 @@ const overview: ClusterOverview = {
     }),
   ],
   note: null,
+  software: null,
+};
+
+const software = {
+  version: '2026.12.1',
+  size_bytes: 3_000_000_000,
+  missing_bytes: 3_000_000_000,
+  hosts: ['download.sample.example', 'files.sample.example'],
+  step: null,
+  problem: null,
+  next_step: null,
 };
 
 const PATH = '/api/v1/compute/cluster';
@@ -149,6 +160,32 @@ it('leaves the shares to those who manage the server', async () => {
   show({ everywhere: ['look'], projects: [], people_sign_in: true });
   await screen.findByRole('grid', { name: 'Shares of the business units' });
   expect(screen.queryByRole('button', { name: /share/i })).toBeNull();
+});
+
+it('loads the training software after the addresses were seen', async () => {
+  const loading = { ...software, missing_bytes: 1e9, step: 'Loading the training software' };
+  const state = { ...ready, overview: { ...overview, software } };
+  const request = playEngine(state, { [`POST ${PATH}/software`]: overview });
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Load version 2026.12.1' }));
+  const dialog = screen.getByRole('alertdialog');
+  expect(within(dialog).getByText('download.sample.example, files.sample.example')).toBeTruthy();
+  expect(within(dialog).getByText(/NVIDIA/)).toBeTruthy();
+  expect(request.mock.calls.some(([it]) => it.method === 'POST')).toBe(false);
+  state.overview = { ...overview, software: loading as never };
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Allow and load' }));
+  expect(await screen.findByRole('progressbar')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Load version/ })).toBeNull();
+});
+
+it('says why the training software is not there', async () => {
+  const problem = 'The app works offline, so it did not connect to download.sample.example.';
+  const failed = { ...software, problem, next_step: 'Switch the offline mode off.' };
+  playEngine({ ...ready, overview: { ...overview, software: failed } });
+  show({ everywhere: ['look'], projects: [], people_sign_in: true });
+  expect(await screen.findByText(problem)).toBeTruthy();
+  expect(screen.getByText(/Ask an admin to load it/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Load version/ })).toBeNull();
 });
 
 it('says what is wrong with the cluster', async () => {
