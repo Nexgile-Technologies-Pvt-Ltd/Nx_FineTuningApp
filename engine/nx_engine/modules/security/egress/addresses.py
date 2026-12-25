@@ -26,6 +26,9 @@ NOT_ENCRYPTED = frozenset({"http", "ws", "tcp"})
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
 
+CLOUD_HOST = "169.254.169.254"
+"""Here a cloud tells a computer who it is. Behind a proxy, that would be the identity of the proxy."""
+
 type Ip = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 # Addresses in these ranges carry an IPv4 address inside.

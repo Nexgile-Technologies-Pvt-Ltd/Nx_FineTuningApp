@@ -87,6 +87,8 @@ class SecretRow(Base):
     version: Mapped[str | None]
     parts: Mapped[int]
     updated_at: Mapped[datetime]
+    reference: Mapped[str | None]
+    """Where the value lies in a vault of the customer. Then the app has no value (SRC-3)."""
 
 
 class ServerSecretRow(Base):
@@ -96,6 +98,28 @@ class ServerSecretRow(Base):
 
     key: Mapped[str] = mapped_column(primary_key=True)
     box: Mapped[bytes]
+
+
+class VaultRow(Base):
+    """A vault of the customer. What the app needs to open it is one more secret, or comes from the
+    computer on which the app runs."""
+
+    __tablename__ = "security_vaults"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    """The part of a reference behind "vault:". It never changes, and neither do the next two."""
+    kind: Mapped[str]
+    project_id: Mapped[str | None]
+    """Who may write references to it: whoever builds in this project. None: in any project."""
+    settings: Mapped[str]
+    """JSON, without any secret."""
+    added_at: Mapped[datetime]
+    answered_at: Mapped[datetime]
+    failing_since: Mapped[datetime | None]
+    problem: Mapped[str | None]
+    """Why the last try did not work."""
+    next_step: Mapped[str | None]
 
 
 class EgressRuleRow(Base):

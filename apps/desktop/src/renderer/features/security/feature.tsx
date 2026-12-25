@@ -8,7 +8,7 @@ import { LogExportScreen } from './LogExportScreen';
 import { PeopleScreen } from './PeopleScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { ServiceAccountsScreen } from './ServiceAccountsScreen';
-import { SignInScreen } from './SignInScreen';
+import { SignInScreen, SignInSettings } from './SignInScreen';
 import { TimeLimitsScreen } from './TimeLimitsScreen';
 import { WorkspaceLockedScreen } from './WorkspaceKey';
 
@@ -32,5 +32,9 @@ export default defineFeature({
     { path: '/security/emergency', title: 'Emergency access', screen: EmergencyScreen },
   ],
   about: LicencesCard,
-  problemScreens: { 'security.workspace_locked': WorkspaceLockedScreen },
+  problemScreens: {
+    'security.workspace_locked': WorkspaceLockedScreen,
+    // The team server has no login service yet. The part “desktop” shows this inside its own page (#44).
+    'security.sign_in_setup': SignInSettings,
+  },
 });

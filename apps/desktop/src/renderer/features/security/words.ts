@@ -52,6 +52,7 @@ const MORE_PURPOSES: Record<string, string> = {
   team_server: 'Work on a team server',
   tickets: 'Ask for approvals in a ticket tool',
   vault: 'Read secrets from your vault',
+  document_reading: 'Send documents to your own reader',
 };
 
 export const purposeWords = (purpose: string) =>
@@ -84,6 +85,7 @@ export const SECRET_STATES: Record<SecretItem['state'], { tone: Tone; words: str
   saved: { tone: 'good', words: 'Saved' },
   session_only: { tone: 'info', words: 'Until the app closes' },
   needs_entry: { tone: 'warn', words: 'Enter it again' },
+  in_vault: { tone: 'good', words: 'In your vault' },
 };
 
 /** "datasets.version_frozen" becomes "Version frozen". */

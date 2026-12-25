@@ -41,6 +41,7 @@ from urllib.parse import urlsplit
 from nx_engine.contracts.security import (
     LOCAL_USER,
     MASK,
+    VAULT_REFERENCE,
     Actor,
     AuditCategory,
     AuditCheck,
@@ -72,6 +73,7 @@ from nx_engine.contracts.security import (
     SecretInfo,
     SecretNeedsEntryError,
     SecretNotFoundError,
+    SecretNotInVaultError,
     SecretState,
     SecretStoreLockedError,
     SecretStoreState,
@@ -332,6 +334,8 @@ class FakeSecrets:
         self._values: dict[str, Secret] = {}
         self._info: dict[str, SecretInfo] = {}
         self._seen: set[str] = set()
+        self.vault: dict[str, str] = {}
+        """For your tests: what the vault of the customer has, by reference."""
 
     def lose(self, name: str) -> None:
         """For your tests: the value is gone, as after a move to a new computer."""
@@ -348,15 +352,21 @@ class FakeSecrets:
         session_only: bool = False,
     ) -> SecretInfo:
         secret = check_secret(name, value)
-        self._seen.add(secret.reveal())
-        if not session_only:
+        reference = secret.reveal() if secret.reveal().startswith(VAULT_REFERENCE) else None
+        if reference:
+            self._in_vault(reference)
+        else:
+            self._seen.add(secret.reveal())
+        if not session_only and not reference:
             self._require_ready()
+        saved = SecretState.SESSION_ONLY if session_only else SecretState.SAVED
         info = SecretInfo(
             name=name,
             label=label or name,
-            state=SecretState.SESSION_ONLY if session_only else SecretState.SAVED,
+            state=SecretState.IN_VAULT if reference else saved,
             updated_at=datetime.now(UTC),
             screen_path=screen_path,
+            reference=reference,
         )
         self._values[name] = secret
         self._info[name] = info
@@ -366,11 +376,19 @@ class FakeSecrets:
         info = self._info.get(name)
         if info is None:
             raise SecretNotFoundError(f"There is no secret with the name {name}.")
+        if info.reference:
+            return self._in_vault(info.reference)
         if info.state is SecretState.SAVED and self.state is SecretStoreState.LOCKED:
             raise SecretStoreLockedError("The secret store is locked.")
         if name not in self._values:
             raise SecretNeedsEntryError(f"“{info.label}” is not on this computer.")
         return self._values[name]
+
+    def _in_vault(self, reference: str) -> Secret:
+        if reference not in self.vault:
+            raise SecretNotInVaultError(f"The vault does not have {reference}.")
+        self._seen.add(self.vault[reference])
+        return Secret(self.vault[reference])
 
     def delete(self, name: str) -> None:
         self._values.pop(name, None)

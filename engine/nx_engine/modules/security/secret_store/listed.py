@@ -33,6 +33,7 @@ class DatabaseList:
                     version=secret.version,
                     parts=secret.parts,
                     updated_at=secret.updated_at,
+                    reference=secret.reference,
                 )
             )
 
@@ -51,4 +52,5 @@ def _listed(row: SecretRow) -> ListedSecret:
         version=row.version,
         parts=row.parts,
         updated_at=row.updated_at,
+        reference=row.reference,
     )

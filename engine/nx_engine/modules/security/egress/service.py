@@ -12,8 +12,9 @@ import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
+from nx_engine.contracts.desktop import Desktop, ManagedSettings
 from nx_engine.contracts.security import (
     Audit,
     AuditCategory,
@@ -25,8 +26,12 @@ from nx_engine.contracts.security import (
     EgressRule,
     EgressState,
 )
+from nx_engine.core import registry
+from nx_engine.core.registry import ModuleNotAvailableError
+from nx_engine.core.types import utc_now
 from nx_engine.modules.security.egress import guard, network, rules, tracking
 from nx_engine.modules.security.egress.addresses import (
+    CLOUD_HOST,
     LOOPBACK_HOSTS,
     NOT_ENCRYPTED,
     BadAddressError,
@@ -132,7 +137,12 @@ class EgressService:
                 EgressRefusal.OFFLINE_MODE,
                 f"The app works offline, so it did not connect to {host}.",
             )
-        rule = self._rules.find(purpose, host, port)
+        if not self._organisation_lets(host, port):
+            raise _No(
+                EgressRefusal.BLOCKED_BY_POLICY,
+                f"Your company does not allow the app to connect to {host}.",
+            )
+        rule = self._managed(purpose, host, port) or self._rules.find(purpose, host, port)
         if rule is None:
             raise _No(
                 EgressRefusal.NOT_ALLOWED,
@@ -162,6 +172,19 @@ class EgressService:
         )
         return Route(permit, proxy)
 
+    @staticmethod
+    def _organisation_lets(host: str, port: int) -> bool:
+        """The list of the organisation is about other computers, so this one stays free. A rule of the user
+        for a forbidden host stays too, and counts again when the organisation takes its list back."""
+        return host in LOOPBACK_HOSTS or _organisation().may_connect(host, port)
+
+    @staticmethod
+    def _managed(purpose: EgressPurpose, host: str, port: int) -> EgressRule | None:
+        fitting = (
+            it for it in _managed_rules() if (it.purpose, it.host, it.port) == (purpose, host, port)
+        )
+        return next(fitting, None)
+
     def _find_addresses(self, host: str, port: int, *, needed: bool) -> Sequence[str]:
         try:
             addresses = self._look_up(host, port)
@@ -177,7 +200,7 @@ class EgressService:
         if target.scheme not in {"http", "https"}:
             return None
         choice = self.proxy_setting
-        if choice == network.NO_PROXY or target.host in LOOPBACK_HOSTS:
+        if choice == network.NO_PROXY or target.host in {*LOOPBACK_HOSTS, CLOUD_HOST}:
             return None
         if choice == network.SYSTEM_PROXY:
             return network.system_proxy(target.scheme, target.host)
@@ -267,7 +290,8 @@ class EgressService:
     # -- what the user allows ---------------------------------------------------- #
 
     def rules(self) -> Sequence[EgressRule]:
-        return sorted(self._rules.all(), key=lambda rule: (rule.purpose, rule.host, rule.port))
+        rules = [*_managed_rules(), *self._rules.all()]
+        return sorted(rules, key=lambda rule: (rule.purpose, rule.host, rule.port))
 
     def allow(
         self,
@@ -292,6 +316,12 @@ class EgressService:
                 refusal=EgressRefusal.NOT_ALLOWED,
                 purpose=purpose,
             )
+        if not self._organisation_lets(host, port):
+            raise EgressRefusedError(
+                f"Your company does not allow the app to connect to {host}.",
+                refusal=EgressRefusal.BLOCKED_BY_POLICY, purpose=purpose, host=host, port=port,
+                next_step=_NEXT_STEPS[EgressRefusal.BLOCKED_BY_POLICY],
+            )  # fmt: skip
         details: Details = {
             "host": host,
             "port": port,
@@ -302,7 +332,8 @@ class EgressService:
         return self._rules.save(purpose, host, port, internal=internal, note=note.strip()[:200])
 
     def take_back(self, rule_id: str) -> None:
-        rule = self._rules.get(rule_id)
+        managed = {it.id: it for it in _managed_rules()}
+        rule = managed.get(rule_id) or self._rules.get(rule_id)
         if rule is None:
             return
         if rule.managed:
@@ -310,7 +341,7 @@ class EgressService:
                 f"Your company allowed {rule.host}, so you cannot take it back.",
                 refusal=EgressRefusal.BLOCKED_BY_POLICY,
                 purpose=rule.purpose,
-                next_step="Ask the person who manages this app in your company.",
+                next_step=_NEXT_STEPS[EgressRefusal.BLOCKED_BY_POLICY],
             )
         if rule.purpose in (EgressPurpose.EXPORT, EgressPurpose.NOTIFICATION):
             who.not_in_an_emergency()
@@ -391,6 +422,28 @@ class EgressService:
         )
 
 
+def _organisation() -> ManagedSettings:
+    """What an administrator has set on this computer (DSK-17)."""
+    try:
+        return registry.get(Desktop).managed
+    except ModuleNotAvailableError:  # an engine without the part that reads it, such as a tool
+        return ManagedSettings()
+
+
+def _managed_rules() -> Sequence[EgressRule]:
+    """The connections that the organisation wants. They are in no table, so they end with its settings."""
+    return [
+        EgressRule(
+            id=f"organisation:{it.purpose}:{it.host}:{it.port}", purpose=it.purpose, host=it.host,
+            port=it.port, internal=True, managed=True, note="Set by your organisation", added_at=_STARTED,
+        )
+        for it in _organisation().connections
+    ]  # fmt: skip
+
+
+_STARTED: Final = utc_now()
+
+
 class _No(Exception):
     def __init__(self, refusal: EgressRefusal, detail: str) -> None:
         super().__init__(detail)
@@ -402,6 +455,7 @@ _NEXT_STEPS: Mapping[EgressRefusal, str] = {
     EgressRefusal.INTERNAL_ADDRESS: (
         "If this is a computer of your company that you trust, allow it as an internal address."
     ),
+    EgressRefusal.BLOCKED_BY_POLICY: "Ask the person who manages this app in your company.",
     EgressRefusal.NOT_ENCRYPTED: "Use an address that starts with https.",
     EgressRefusal.BAD_ADDRESS: "Check the address for a typing mistake.",
     EgressRefusal.NAME_NOT_FOUND: "Check the name and your connection to the network.",

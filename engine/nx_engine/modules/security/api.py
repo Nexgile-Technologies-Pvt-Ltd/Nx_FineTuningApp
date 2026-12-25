@@ -49,12 +49,14 @@ from nx_engine.modules.security.identity.scim import routes as scim_routes
 from nx_engine.modules.security.log_export import routes as log_export_routes
 from nx_engine.modules.security.retention import routes as retention_routes
 from nx_engine.modules.security.service import SecurityService, for_workspace, keeper
+from nx_engine.modules.security.vault import routes as vault_routes
 
 router = APIRouter()
 router.include_router(identity_routes.router)
 router.include_router(scim_routes.router)
 router.include_router(people_routes.router)
 router.include_router(service_account_routes.router)
+router.include_router(vault_routes.router)
 router.include_router(console_routes.router)
 router.include_router(emergency_routes.router)
 router.include_router(alert_routes.router)
@@ -63,6 +65,7 @@ router.include_router(retention_routes.router)
 
 
 _NOT_IN_THE_TABLE = {
+    EgressPurpose.DOCUMENT_READING,
     EgressPurpose.IDENTITY_PROVIDER,
     EgressPurpose.TEAM_SERVER,
     EgressPurpose.TICKETS,
@@ -239,6 +242,8 @@ class SecretView(ContractModel):
     state: SecretState
     updated_at: UtcDatetime
     screen_path: str | None
+    reference: str | None
+    """Where it lies in a vault of the customer. Then the app has no value."""
 
     @classmethod
     def of(cls, info: SecretInfo) -> Self:
@@ -248,6 +253,7 @@ class SecretView(ContractModel):
             state=info.state,
             updated_at=info.updated_at,
             screen_path=info.screen_path,
+            reference=info.reference,
         )
 
 
@@ -261,11 +267,15 @@ class SecretEntry(ContractModel):
 
     name: str = Field(max_length=200)
     value: SecretStr
+    """Or a reference to a vault, such as "vault:claims/crm/login#password"."""
     session_only: bool = False
     """The user chose to keep it in memory only, because there is no safe store."""
 
 
-@router.get("/secrets")
+NO_CONTENT = {"x-no-training-content": "a reference says where a password lies in a vault"}
+
+
+@router.get("/secrets", openapi_extra=NO_CONTENT)
 def list_secrets() -> SecretsView:
     """The secrets of this workspace by name, and the state of the store. Never a value."""
     secrets = _service().secrets
@@ -285,7 +295,8 @@ def unlock_secret_store() -> SecretStoreView:
 
 
 @router.put(
-    "/secrets", openapi_extra=leaves("security.secret_saved", "security.secret_kept_for_session")
+    "/secrets",
+    openapi_extra=leaves("security.secret_saved", "security.secret_kept_for_session") | NO_CONTENT,
 )
 def enter_secret_again(body: SecretEntry) -> SecretView:
     """Enter the value of a secret again, for example on a new computer."""

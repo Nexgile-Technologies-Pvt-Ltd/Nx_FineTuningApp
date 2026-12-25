@@ -151,6 +151,7 @@ KNOWN: Final[Mapping[str, str]] = {
     "security_synced_people": _ADMIN,
     "security_syncs": _ADMIN,
     "security_time_limits": _ADMIN,
+    "security_vaults": "shared: every project can have references to it, and only admins see its settings",
     # serving
     "serving_model_files": _WHOLE,
     "serving_processes": _WHOLE,

@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
 
@@ -233,6 +235,41 @@ const PLAYED: Record<string, unknown> = {
     limit_mb: 1000,
   },
   alerts: { place: { host: 'chat.example.com', port: 443 }, not_arrived: 1 },
+  'service-accounts': {
+    accounts: [
+      {
+        id: ANA,
+        name: 'Night upload',
+        what_for: 'Brings the claims of the day',
+        role: 'builder',
+        role_title: 'Builder',
+        project_id: LOGIN,
+        project: 'Claims',
+        ends_at: '2027-06-30T21:59:59Z',
+        has_ended: false,
+        owner_id: ANA,
+        owner: 'Ben Osei',
+        stops_at: '2027-01-08T10:00:00Z',
+        made_by: 'Ana Diaz',
+        made_at: '2026-12-01T10:00:00Z',
+        used_at: '2026-11-01T10:00:00Z',
+        is_unused: true,
+        is_mine: true,
+        keys: [
+          {
+            id: LOGIN,
+            ending: 'w3Xq',
+            made_by: 'Ben Osei',
+            made_at: '2026-12-01T10:00:00Z',
+            ends_at: '2027-03-01T10:00:00Z',
+            taken_back: false,
+            used_at: null,
+            works: true,
+          },
+        ],
+      },
+    ],
+  },
   retention: {
     limits: [
       LIMIT,
@@ -403,4 +440,63 @@ test('a project under a legal hold cannot be deleted, and a time limit can be se
   const limits = page.getByRole('grid', { name: 'How long data stays' });
   await expect(limits.getByText('400 days')).toBeVisible();
   await expect(limits.getByText(/^From /)).toBeVisible(); // after a week
+});
+
+test('the page for service accounts works with a screen reader', async ({ page }) => {
+  await playServer(page);
+  await page.goto('/#/security/service-accounts');
+  await expect(page.getByRole('grid', { name: 'Service accounts' })).toBeVisible();
+  await expect(page.getByText('Night upload').first()).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Open Night upload' }).press('Enter');
+  await expect(page.getByRole('grid', { name: 'Keys' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('a password can stay in a vault, from the form to the reference', async ({ page }) => {
+  // It plays a HashiCorp Vault on this computer. The engine behind the page is the real one.
+  const asked: string[] = [];
+  const vault = createServer((request, answer) => {
+    asked.push(`${request.method} ${request.url}`);
+    const isLogin = request.url === '/v1/auth/approle/login';
+    const knows = isLogin || request.headers['x-vault-token'] === 'made-up-session';
+    const body = isLogin
+      ? { auth: { client_token: 'made-up-session', lease_duration: 3600 } }
+      : { data: { data: { user: 'nx', password: 'made-up-password' } } };
+    answer.writeHead(knows ? 200 : 403, { 'content-type': 'application/json' });
+    answer.end(JSON.stringify(knows ? body : { errors: ['permission denied'] }));
+  });
+  await new Promise<void>((done) => vault.listen(0, '127.0.0.1', done));
+  try {
+    const { port } = vault.address() as AddressInfo;
+    await page.goto('/#/security/secrets');
+    await expect(page.getByText('No vault yet')).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole('button', { name: 'Add a vault' }).press('Enter');
+    const form = page.getByRole('dialog', { name: 'Add a vault' });
+    await expectAccessible(page);
+    await form.getByLabel('Name', { exact: true }).fill('claims');
+    await form.getByLabel('Address').fill(`http://127.0.0.1:${port}`);
+    await form.getByLabel('Role ID').fill('made-up-role');
+    await form.getByLabel('Secret ID').fill('made-up-login');
+    await form.getByLabel('Only what begins with').fill('claims');
+    await form.getByLabel('A secret to test with').fill('claims/crm#password');
+    await form.getByLabel('A secret to test with').press('Enter');
+    const row = page.getByRole('row', { name: /^claims HashiCorp Vault/ });
+    await expect(row.getByText('vault:claims/claims/crm#password')).toBeVisible();
+    await expect(row.getByText('Works')).toBeVisible();
+    expect(asked).toEqual(['POST /v1/auth/approle/login', 'GET /v1/secret/data/claims/crm']);
+    await expectAccessible(page);
+
+    await page.getByRole('button', { name: 'Test claims' }).click();
+    await expect(page.getByRole('dialog', { name: 'The vault works' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('made-up-password')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Remove claims' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+    await expect(page.getByText('No vault yet')).toBeVisible();
+  } finally {
+    vault.close();
+  }
 });

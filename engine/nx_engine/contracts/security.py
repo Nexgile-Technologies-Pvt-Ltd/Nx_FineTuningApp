@@ -330,6 +330,10 @@ MAX_SECRET_BYTES: Final = 32_768
 """Enough for a private SSH key or a service account file."""
 
 
+VAULT_REFERENCE: Final = "vault:"
+"""What a reference to a secret in a vault begins with."""
+
+
 @final
 class Secret:
     """A value that does not show itself.
@@ -385,6 +389,8 @@ class SecretState(StrEnum):
     """Kept in memory. It is gone when the app closes."""
     NEEDS_ENTRY = "needs_entry"
     """It is not on this computer, or it is damaged. The user has to enter it again."""
+    IN_VAULT = "in_vault"
+    """The app has only a reference, and reads the value from the customer's vault (SRC-3)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -397,6 +403,8 @@ class SecretInfo:
     updated_at: datetime
     screen_path: str | None = None
     """Where the user can enter it again, for example "/sources/<id>/settings"."""
+    reference: str | None = None
+    """Where the value lies in a vault: "vault:claims/crm/login#password". This is not secret."""
 
 
 class SecretNameError(SecurityError):
@@ -435,6 +443,36 @@ class SecretStoreLockedError(SecurityError):
     next_step = "Unlock the secret store, then try again."
 
 
+class VaultUnavailableError(SecretStoreLockedError):
+    """The vault of the customer does not answer. The value is still there, so wait and try again."""
+
+    code = "security.vault_unavailable"
+    status = 503
+    title = "The vault does not answer"
+    next_step = "Try again in a few minutes. If it stays like this, ask an admin of the vault."
+
+
+class VaultRefusedError(SecretNeedsEntryError):
+    """The vault of the customer answers, and says no. To try again does not help."""
+
+    code = "security.vault_refused"
+    title = "The vault says no"
+    next_step = "Ask an admin of the vault whether this app may read it."
+
+
+class SecretNotInVaultError(SecretNeedsEntryError):
+    code = "security.secret_not_in_vault"
+    title = "This is not in the vault"
+    next_step = "Check the reference, or ask an admin of the vault."
+
+
+class VaultReferenceError(SecurityError):
+    code = "security.vault_reference_not_valid"
+    status = 422
+    title = "The app cannot use this reference"
+    next_step = f"Write it like this: {VAULT_REFERENCE}<name of the vault>/<path>#<field>"
+
+
 def check_secret(name: str, value: str | Secret) -> Secret:
     """Refuse a name or a value that cannot be saved. The real store and the fake
     both call this."""
@@ -470,13 +508,22 @@ class Secrets(Protocol):
         `name` is "<module>/<object id>/<field>". `label` is what the user reads
         when it has to be entered again: "Client secret of “Claims share”".
 
+        A value that begins with "vault:" is a reference to a vault of the customer. The
+        app reads it once now, and keeps only the reference. `get` then gives the value
+        from the vault, so your module does nothing for it.
+
         Raises SecretStoreUnavailableError when there is no safe store. Then offer
         the user `session_only=True`, and never choose it for them.
-        Raises SecretStoreLockedError when the store waits for the user."""
+        Raises SecretStoreLockedError when the store waits for the user.
+        For a reference: VaultReferenceError, VaultRefusedError, SecretNotInVaultError or
+        VaultUnavailableError."""
         ...
 
     def get(self, name: str) -> Secret:
-        """Raises SecretNotFoundError, SecretNeedsEntryError or SecretStoreLockedError."""
+        """Ask for it each time you use it, because it can change in a vault.
+
+        Raises SecretNotFoundError, SecretNeedsEntryError (also when a vault does not have it
+        any more) or SecretStoreLockedError (also when a vault does not answer)."""
         ...
 
     def delete(self, name: str) -> None:
@@ -524,6 +571,8 @@ class EgressPurpose(StrEnum):
     """Work on a team server from the desktop app."""
     TICKETS = "tickets"
     """Ask for an approval in ServiceNow or Jira, and read the answer."""
+    DOCUMENT_READING = "document_reading"
+    """Send documents to a reader that the company runs."""
     VAULT = "vault"
     """Read a password or a key from the vault of the customer (SRC-3)."""
     EXPORT = "export"
@@ -1181,6 +1230,7 @@ __all__ = [
     "LOCAL_USER",
     "MASK",
     "THE_APP",
+    "VAULT_REFERENCE",
     "Actor",
     "ActorKind",
     "Audit",
@@ -1229,6 +1279,7 @@ __all__ = [
     "SecretNameError",
     "SecretNeedsEntryError",
     "SecretNotFoundError",
+    "SecretNotInVaultError",
     "SecretState",
     "SecretStoreLockedError",
     "SecretStoreState",
@@ -1241,6 +1292,9 @@ __all__ = [
     "StillInUseError",
     "StoredItem",
     "UnderHoldError",
+    "VaultReferenceError",
+    "VaultRefusedError",
+    "VaultUnavailableError",
     "WorkspaceDamagedError",
     "WorkspaceFiles",
     "WorkspaceLock",

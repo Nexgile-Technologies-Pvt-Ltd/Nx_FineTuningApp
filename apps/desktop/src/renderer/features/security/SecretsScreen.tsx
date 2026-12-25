@@ -22,6 +22,7 @@ import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import { useMe } from './rights';
 import { SecurityFrame } from './SecurityFrame';
+import { VaultsCard } from './Vaults';
 import { WorkspaceKeyCard } from './WorkspaceKey';
 import { SECRET_STATES, type SecretItem } from './words';
 
@@ -38,8 +39,8 @@ export function SecretsScreen() {
   return (
     <SecurityFrame active="/security/secrets" me={me}>
       <p>
-        The app keeps passwords and keys in the secret store of your operating system, and never in
-        the workspace, a log or a file. No screen can show one.
+        The app keeps passwords and keys in its secret store, and never readable in the workspace, a
+        log or a file. They can also stay in a vault of your company. No screen can show one.
       </p>
       <Load state={state} loadingLabel="Asking the secret store">
         {(loaded) => (
@@ -49,6 +50,7 @@ export function SecretsScreen() {
           </>
         )}
       </Load>
+      <VaultsCard onChanged={reload} />
       <WorkspaceKeyCard />
     </SecurityFrame>
   );
@@ -119,8 +121,17 @@ function SecretList(props: { store: Store; secrets: SecretItem[]; onChanged: () 
           {
             id: 'label',
             header: 'What it is for',
-            cell: (row) =>
-              row.screen_path ? <Link to={row.screen_path}>{row.label}</Link> : row.label,
+            cell: (row) => (
+              <>
+                {row.screen_path ? <Link to={row.screen_path}>{row.label}</Link> : row.label}
+                {row.reference && (
+                  <>
+                    <br />
+                    <code>{row.reference}</code>
+                  </>
+                )}
+              </>
+            ),
             minWidth: 14,
             grow: 3,
             sortValue: (row) => row.label,
@@ -197,8 +208,10 @@ function SecretList(props: { store: Store; secrets: SecretItem[]; onChanged: () 
           props.onChanged();
         }}
       >
-        It is removed from the secret store of this computer. What uses it stops working until you
-        enter a new one.
+        {deleting?.reference
+          ? 'The app forgets the reference. In the vault nothing changes.'
+          : 'It is removed from the secret store.'}{' '}
+        What uses it stops working until you enter a new one.
       </ConfirmDialog>
     </>
   );
@@ -233,6 +246,7 @@ function EnterForm(props: {
     <Form form={form} submitLabel="Save the new value" onCancel={props.onCancel}>
       <TextField
         label="New password or key"
+        hint="Or a reference to one of your vaults, such as vault:claims/crm#password"
         type="password"
         autoComplete="off"
         {...form.field('value')}

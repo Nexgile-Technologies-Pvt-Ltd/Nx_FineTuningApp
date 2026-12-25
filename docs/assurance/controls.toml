@@ -74,8 +74,18 @@ id = "ACC-6"
 says = "Programs have accounts of their own, with a role, a project and an end date."
 soc2 = ["CC6.1", "CC6.3"]
 iso = ["A.5.16", "A.5.17"]
-missing = "Service accounts come after the roles."
-issue = 192
+tests = ["engine/nx_engine/modules/security/tests/test_service_accounts.py"]
+files = ["docs/decisions/E20.8.md"]
+limits = "A program can never approve anything. Whoever holds a key can use it from anywhere that reaches the server, until it ends or an admin ends it."
+
+[[control]]
+id = "ACC-9"
+says = "Passwords and keys can stay in the vault of the customer. The app then keeps only a reference."
+soc2 = ["CC6.1"]
+iso = ["A.5.17", "A.8.24"]
+tests = ["engine/nx_engine/modules/security/tests/test_vaults.py"]
+files = ["docs/decisions/E20.8.md"]
+limits = "Tried with an OpenBao server of our own and with stand-ins for Azure, AWS and Google, and with no account there. While a vault is down, the app goes on with the last value for up to one hour, in memory only."
 
 [[control]]
 id = "ACC-7"

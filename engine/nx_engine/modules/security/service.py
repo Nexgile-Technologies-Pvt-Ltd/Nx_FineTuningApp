@@ -56,6 +56,7 @@ from nx_engine.modules.security.secret_store.masking import Masker, mask_logs
 from nx_engine.modules.security.secret_store.select import choose_store
 from nx_engine.modules.security.secret_store.server import NoServerStore, ServerStore
 from nx_engine.modules.security.secret_store.service import SecretService
+from nx_engine.modules.security.vault.service import Vaults
 
 _log = logging.getLogger(__name__)
 
@@ -92,6 +93,8 @@ class SecurityService:
             notes_folder / "activity-log-last-seen.json", self.workspace_id, self.audit
         )
         self.alerts = Alerts(sessions, self.audit, self.secrets, self.egress)
+        self.vaults = Vaults(sessions, self.audit, self.secrets, self.egress, self.alerts)
+        self.secrets.vaults = self.vaults
         self.identity = IdentityService(
             sessions, self.audit, self.secrets, self.egress, self.alerts
         )
@@ -246,11 +249,12 @@ def start() -> None:
         del _keeper.news[0]
     console.start()
     retention = service.retention
-    accounts = service.identity.service_accounts
+    accounts, vaults = service.identity.service_accounts, service.vaults
 
     def forget_project(project_id: str) -> None:
         retention.forget_project(project_id)
         accounts.forget_project(project_id)
+        vaults.forget_project(project_id)
 
     registry.get(Projects).register(Blocks(retention.holds, forget_project))
     _start_couriers(service)
