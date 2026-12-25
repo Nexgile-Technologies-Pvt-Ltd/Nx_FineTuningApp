@@ -268,12 +268,15 @@ class _Cutter:
                 path,
                 shown,
             )
-            if whole.tokens <= self._size and block.kind is not BlockKind.TEXT:
+            # Leave room for the heading, or it would end up in a chunk of its own.
+            is_heading = block.kind is BlockKind.HEADING
+            room = self._size - (0 if is_heading else self._count(shown))
+            if whole.tokens <= room and block.kind is not BlockKind.TEXT:
                 yield whole
             elif block.kind is BlockKind.TABLE:
                 yield from self._rows(block, whole)
             else:
-                yield from self._pieces(whole, self._size)
+                yield from self._pieces(whole, room)
 
     def _rows(self, block: Block, whole: _Unit) -> Iterator[_Unit]:
         lines = _lines(self._text, block.start, block.end)
@@ -303,7 +306,8 @@ class _Cutter:
             if sentence.tokens <= room:
                 yield sentence
             else:
-                yield from self._word_pieces(sentence, room)
+                # Leave room for the overlap too, because nothing else can be repeated here.
+                yield from self._word_pieces(sentence, max(room - self._overlap, room // 4))
 
     def _word_pieces(self, unit: _Unit, room: int) -> Iterator[_Unit]:
         words = [

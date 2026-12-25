@@ -17,7 +17,7 @@ import hashlib
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import batched
 from typing import Any
@@ -41,6 +41,7 @@ from nx_engine.contracts.curation import (
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import (
     MAX_LIMIT,
+    Document,
     DocumentFilter,
     Sources,
     SourcesError,
@@ -88,12 +89,17 @@ class ChunkSettingsNotValidError(InvalidError):
 class Standing:
     """What a document would give when it was cut now."""
 
-    version: int
+    #: As the list of this project gives it.
+    document: Document
     redaction_version: str
     category_id: str | None
     category_name: str | None
     #: `None` when it may be cut.
     waiting: Waiting | None = None
+
+    @property
+    def version(self) -> int:
+        return self.document.version
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +121,8 @@ class Sizes:
 class PreviewDocument:
     id: str
     name: str
-    chunks: int
+    #: The size of each chunk in tokens.
+    sizes: tuple[int, ...]
     fell_back_to_window: bool
 
 
@@ -283,7 +290,11 @@ class Chunks:
                 elif category_name is None:
                     waiting = Waiting.NOT_SORTED
                 found[document.id] = Standing(
-                    document.version, redaction, category_id, category_name, waiting
+                    replace(document, project_id=project_id),
+                    redaction,
+                    category_id,
+                    category_name,
+                    waiting,
                 )
         return found
 
@@ -346,7 +357,7 @@ class Chunks:
         self, chunk_set: ChunkSetRow, chosen: ChunkSettings, document_id: str, standing: Standing
     ) -> str:
         try:
-            clean = self._screening.clean(document_id, version=standing.version)
+            clean = self._screening.clean_document(standing.document)
         except DocumentHeldError:
             return Waiting.HELD
         except SourcesError:
@@ -395,14 +406,13 @@ class Chunks:
         now = self.standings(project_id, sample)
         for key in sample:
             try:
-                clean = self._screening.clean(key, version=now[key].version)
+                clean = self._screening.clean_document(now[key].document)
             except (DocumentHeldError, SourcesError, KeyError):
                 continue
             result = cut(to_cut(clean), chosen)
-            sizes.update(item.tokens for item in result.cuts)
-            documents.append(
-                PreviewDocument(key, clean.name, len(result.cuts), result.fell_back_to_window)
-            )
+            tokens = tuple(item.tokens for item in result.cuts)
+            sizes.update(tokens)
+            documents.append(PreviewDocument(key, clean.name, tokens, result.fell_back_to_window))
             if key == document_id or (document_id is None and shown is None and result.cuts):
                 shown = key
                 row, rows = _rows("preview", chosen.version, clean, now[key], result)
@@ -411,7 +421,18 @@ class Chunks:
 
     # ---- Read --------------------------------------------------------------------------
 
-    def list_chunks(self, filter: ChunkFilter) -> ChunkPage:
+    def list_chunks(
+        self,
+        filter: ChunkFilter,
+        *,
+        only: ChunkFlag | None = None,
+        sizes: tuple[int, int] | None = None,
+    ) -> ChunkPage:
+        """See `contracts/curation.py`.
+
+        A person can also look at the chunks with one flag, or with a size in tokens
+        between two numbers.
+        """
         if not 1 <= filter.limit <= MAX_PAGE_SIZE:
             raise InvalidFilterError(
                 f"The page size is {filter.limit}, but it must be from 1 to {MAX_PAGE_SIZE}.",
@@ -423,6 +444,8 @@ class Chunks:
             return ChunkPage(())
         found: list[Chunk] = []
         for cuts in self._listed_cuts(chunk_set.id, filter, after[0] if after else ""):
+            if only is ChunkFlag.NO_HEADINGS:
+                cuts = [row for row in cuts if row.no_headings]
             clusters = self._duplicates.cluster_of([row.document_id for row in cuts])
             by_id = {row.id: row for row in cuts}
             query = (
@@ -437,7 +460,7 @@ class Chunks:
                     sa.or_(CutRow.document_id > after[0], ChunkRow.ordinal > after[1])
                 )
             with db.read_session() as session:
-                for row in session.scalars(_narrow(query, filter)):
+                for row in session.scalars(_narrow(query, filter, only, sizes)):
                     cut_row = by_id[row.cut_id]
                     found.append(_chunk(row, cut_row, clusters.get(cut_row.document_id)))
             if len(found) > filter.limit:
@@ -484,7 +507,7 @@ class Chunks:
         clusters = self._duplicates.cluster_of([cut_row.document_id])
         return _chunk(row, cut_row, clusters.get(cut_row.document_id))
 
-    def state(self, project_id: str) -> SetState | None:
+    def state(self, project_id: str) -> SetState:
         """Compare the set in use with what a run would make now."""
         chunk_set = self._set(project_id, None)
         now = self.standings(project_id)
@@ -520,7 +543,10 @@ class Chunks:
         Raises `DocumentHeldError` when the document is on hold by now.
         """
         chunk = self.get_chunk(chunk_id)
-        clean = self._screening.clean(chunk.document_id, version=int(chunk.document_version))
+        document = registry.get(Sources).get_document(
+            chunk.document_id, version=int(chunk.document_version)
+        )
+        clean = self._screening.clean_document(replace(document, project_id=chunk.project_id))
         start = clean.redacted.from_source(chunk.position.start)
         end = clean.redacted.from_source(chunk.position.end)
         before = clean.text[max(0, start - around) : start]
@@ -763,7 +789,18 @@ def _chunk(row: ChunkRow, cut_row: CutRow, cluster_id: str | None) -> Chunk:
     )
 
 
-def _narrow(query: sa.Select[ChunkRow], filter: ChunkFilter) -> sa.Select[ChunkRow]:
+def _narrow(
+    query: sa.Select[ChunkRow],
+    filter: ChunkFilter,
+    only: ChunkFlag | None,
+    sizes: tuple[int, int] | None,
+) -> sa.Select[ChunkRow]:
+    if sizes is not None:
+        query = query.where(ChunkRow.token_count.between(*sizes))
+    if only is ChunkFlag.REDACTION_HARMS_TEXT:
+        query = query.where(ChunkRow.harmed)
+    if only is ChunkFlag.PERSONAL_DATA_NOT_CHECKED:
+        query = query.where(ChunkRow.unchecked)
     if filter.languages:
         query = query.where(ChunkRow.language.in_(filter.languages))
     if filter.kinds:

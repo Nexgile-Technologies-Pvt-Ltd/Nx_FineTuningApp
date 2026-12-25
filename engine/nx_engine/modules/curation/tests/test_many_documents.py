@@ -120,7 +120,6 @@ def test_time_and_completeness(service: CurationService) -> None:
         print(f"{again}: {run.result['chunks']:,} chunks in {time.monotonic() - started:.0f} s")
     started = time.monotonic()
     state = service.chunks.state(PROJECT)
-    assert state is not None
     assert (state.documents, state.to_cut) == (COUNT - copies, 0)
     print(f"Compared all chunks with today in {time.monotonic() - started:.1f} s")
     started = time.monotonic()

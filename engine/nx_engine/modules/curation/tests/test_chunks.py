@@ -18,7 +18,7 @@ from nx_engine.contracts.curation import (
 )
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.security import Security
-from nx_engine.contracts.sources import DocumentState, PassageKind
+from nx_engine.contracts.sources import DocumentState, PassageKind, Sources
 from nx_engine.core import registry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources, Line
@@ -198,7 +198,7 @@ def test_says_which_datasets_are_out_of_date_and_why(
     assert service.get_stale_chunks(guide) == dict.fromkeys(guide, (StaleReason.CATEGORY_CHANGED,))
     assert chunks_of(service) == []
     state = service.chunks.state(PROJECT)
-    assert state is not None and (state.to_cut, state.documents) == (3, 0)
+    assert (state.to_cut, state.documents) == (3, 0)
     cut_all(service)
     assert {chunk.category_name for chunk in chunks_of(service)} == {"House rules"}
     service.categories.change(category.id, "Rules", "")
@@ -273,11 +273,11 @@ def test_preview_stores_nothing(service: CurationService, add: AddDocument) -> N
     sort_all(service, ids)
     preview = service.chunks.preview(PROJECT, ChunkSettings(size=100, overlap=10))
     assert (len(preview.documents), preview.usable) == (20, 30)
-    assert preview.sizes.chunks == sum(document.chunks for document in preview.documents)
+    assert preview.sizes.chunks == sum(len(row.sizes) for row in preview.documents)
     assert sum(count for _, _, count in preview.sizes.bars) == preview.sizes.chunks
     assert preview.sizes.smallest <= preview.sizes.median <= preview.sizes.largest
     assert preview.shown_document_id == preview.documents[0].id
-    assert len(preview.chunks) == preview.documents[0].chunks
+    assert len(preview.chunks) == len(preview.documents[0].sizes)
     other = service.chunks.preview(PROJECT, ChunkSettings(), document_id=ids[-1])
     assert other.shown_document_id == ids[-1]
     assert service.chunks.sets(PROJECT) == []
@@ -298,3 +298,16 @@ def test_the_activity_log_has_no_text(service: CurationService, three: list[str]
     actions = {entry.action for entry in security.audit.entries}
     assert {"curation.chunks_cut", "curation.chunks_used"} <= actions
     assert "Claims up to" not in str(security.audit.entries)
+
+
+def test_the_samples_belong_to_the_project_that_is_open(service: CurationService) -> None:
+    """The made-up documents of `sources` appear in every project, with one name of their own."""
+    registry.current().provide(Sources, FakeSources())
+    project_id = "01900000-0000-7000-8000-0000000000bb"
+    (category,) = service.categories.add(project_id, [NewCategory("Everything")])
+    service.categories.set_folder_rules(project_id, [("", category.id)])
+    service.runs.wait(service.start_classification(project_id).id)
+    service.runs.wait(service.start_chunks(project_id).id)
+    chunks = read_all(service, ChunkFilter(project_id))
+    assert chunks and {chunk.project_id for chunk in chunks} == {project_id}
+    assert service.get_stale_chunks([chunk.id for chunk in chunks]) == {}

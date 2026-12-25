@@ -305,3 +305,19 @@ def test_no_text_is_lost(document: CutDocument, method: CutMethod, size: int, ov
             assert not any(start < edge < end for r in piece.ranges for edge in r)
     longest = max((estimate_tokens(document.text[a:b]) for a, b in document.whole), default=0)
     assert all(piece.tokens <= size + chosen.smallest_size + longest for piece in result.cuts)
+
+
+def test_a_sentence_without_an_end_leaves_room_for_heading_and_overlap() -> None:
+    heading, body = "Limits", " ".join(f"word{letter}" for letter in "abcdefghij" * 40)
+    text = f"{heading}\n\n{body}"
+    blocks = (
+        Block(BlockKind.HEADING, 0, len(heading)),
+        Block(BlockKind.TEXT, len(heading) + 2, len(text), (heading,)),
+    )
+    first, *others = cut(CutDocument(text, blocks), ChunkSettings(size=100, overlap=20)).cuts
+    assert first.text.startswith("Limits\n\nworda wordb")
+    assert others
+    for chunk in others:
+        assert chunk.tokens <= 110
+        assert chunk.text.startswith("Limits\n\nword")
+        assert chunk.repeated_chars > len("Limits\n\n")

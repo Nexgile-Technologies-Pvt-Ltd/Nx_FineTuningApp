@@ -33,6 +33,13 @@ export function show(element: ReactElement) {
   return render(<MemoryRouter>{element}</MemoryRouter>);
 }
 
+// jsdom has no layout, so nothing ever changes its size. Charts are drawn in packages/ui.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
 // jsdom has no dialogs. The real ones are tested in a browser, in packages/ui.
 HTMLDialogElement.prototype.showModal = function showModal() {
   this.open = true;
