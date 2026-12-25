@@ -20,6 +20,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useUnusual } from './advice';
 import { ENDED, type Launch, type Run, type RunState, placeOf, useRefresh } from './data';
 import { WithLine } from './WithLine';
 import './training.css';
@@ -83,18 +84,29 @@ const runColumns: ReadonlyArray<Column<Run>> = [
 
 function FromFile(props: { projectId: string; lineId: string; onCancel: () => void }) {
   const navigate = useNavigate();
+  const unusual = useUnusual();
   const form = useForm({
     initial: { run_file: '' },
     validate: ({ run_file }) => ({
       run_file: run_file.trim() ? null : 'Paste the text of a run file.',
     }),
     onSubmit: async ({ run_file }) => {
-      const run = await unwrap(
-        engine.POST('/api/v1/training/runs/from-file', {
-          body: { project_id: props.projectId, line_id: props.lineId, run_file },
-        }),
-      );
-      await navigate(`/training/runs/${run.id}`);
+      try {
+        const run = await unwrap(
+          engine.POST('/api/v1/training/runs/from-file', {
+            body: {
+              project_id: props.projectId,
+              line_id: props.lineId,
+              run_file,
+              confirmed_unusual: unusual.confirmed,
+            },
+          }),
+        );
+        await navigate(`/training/runs/${run.id}`);
+      } catch (error) {
+        unusual.notice(error);
+        throw error;
+      }
     },
   });
   return (
@@ -106,6 +118,7 @@ function FromFile(props: { projectId: string; lineId: string; onCancel: () => vo
         spellCheck={false}
         {...form.field('run_file')}
       />
+      {unusual.question}
     </Form>
   );
 }

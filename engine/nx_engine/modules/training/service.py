@@ -87,6 +87,7 @@ from .line import RUN_FILES, TrainingOfALine
 from .models import LaunchRow, RunRow
 from .plan import Planner, check_target, problem_of, upper_amount
 from .prepare import check_dataset, prepare_run_folder
+from .rules import require_confirmed, unusual
 
 log = logging.getLogger(__name__)
 
@@ -190,13 +191,27 @@ class TrainingService:
             raise problem
         return self.get_run(run_id)
 
-    def launch_file(self, run_file: str, *, project_id: str, line_id: str) -> Run:
+    def launch_file(
+        self,
+        run_file: str,
+        *,
+        project_id: str,
+        line_id: str,
+        confirmed_unusual: Sequence[str] = (),
+    ) -> Run:
         """Start one run from the text of a run file. When an earlier run used the same file,
         the new one points to it, so that differences between the two can be listed."""
-        return self.launch(load_run_file(run_file), project_id=project_id, line_id=line_id)
+        spec = load_run_file(run_file)
+        require_confirmed(unusual(spec), confirmed_unusual)
+        return self.launch(spec, project_id=project_id, line_id=line_id)
 
     def launch_candidates(
-        self, choices: LaunchChoices, confirmed: Sequence[str], *, actor: str
+        self,
+        choices: LaunchChoices,
+        confirmed: Sequence[str],
+        *,
+        actor: str,
+        confirmed_unusual: Sequence[str] = (),
     ) -> tuple[str, list[Run]]:
         """Start the candidates whose run files were confirmed. `confirmed` holds the digests
         that the plan showed. One that cannot start does not stop the others."""
@@ -235,6 +250,7 @@ class TrainingService:
                 code="training.nothing_to_start",
                 next_step="Look at the plan. It says for each candidate what is in the way.",
             )
+        require_confirmed([one for _, plan in chosen for one in plan.unusual], confirmed_unusual)
         with db.session() as session:
             session.add(
                 LaunchRow(
@@ -292,6 +308,7 @@ class TrainingService:
         step: int,
         changes: Mapping[str, Any],
         override: Override | None = None,
+        confirmed_unusual: Sequence[str] = (),
     ) -> Run:
         """Start a new run that goes on from a checkpoint of this one. `changes` maps fields of
         the run file, such as `stages[0].settings.epochs`, to their new values."""
@@ -313,6 +330,7 @@ class TrainingService:
         changed.pop("name", None)
         require_fit(changed, stage)
         require_steps_left(spec, stage, step, self.events(run_id))
+        require_confirmed(unusual(spec, only=list(changed)), confirmed_unusual)
         if read_checkpoint(source) is None:
             raise TrainingError(
                 f"The checkpoint of step {step} is damaged, so no run can go on from it.",
@@ -373,6 +391,7 @@ class TrainingService:
             if problem_of(error) is None:
                 raise
             model_name = spec.base_model.id
+        strange = [one.field for one in unusual(spec)]
         with db.session() as session:
             if repeats_run_id is None and begin is None:
                 repeats_run_id = session.scalar(
@@ -413,7 +432,8 @@ class TrainingService:
                     "run_file_digest": spec.digest,
                     "dataset_version": spec.stages[0].dataset.version_id,
                 }
-                | ({"parent_run_id": begin.run_id} if begin else {}),
+                | ({"parent_run_id": begin.run_id} if begin else {})
+                | ({"unusual_values": ", ".join(strange)} if strange else {}),
                 category=AuditCategory.JOB,
                 result=AuditResult.STARTED,
                 project_id=project_id,

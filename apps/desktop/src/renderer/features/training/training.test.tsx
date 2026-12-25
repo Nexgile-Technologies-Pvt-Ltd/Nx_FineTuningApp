@@ -15,13 +15,16 @@ import {
   type LaunchDetail,
   type Options,
   type Plan,
+  type Recommendation,
   type Run,
+  type Settings,
   stagesOf,
 } from './data';
 import feature from './feature';
 
 // Made-up data. The options are what the engine answers for its stand-ins.
 const options = optionsFile as unknown as Options;
+const sft = options.recommendation.stages[0] as Settings;
 const PROJECT = '01900000-0000-7000-8000-000000000001';
 const LINE = '01900000-0000-7000-8000-000000000011';
 const LAUNCH = '01900000-0000-7000-8000-0000000000e1';
@@ -60,7 +63,11 @@ type Answers = Record<string, (body: unknown, query: URLSearchParams) => Answer>
 function playEngine(answers: Answers) {
   const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
     const [place = '', query] = path.replace(BASE, '').split('?');
-    const known: Answers = { 'GET /lines': () => [200, lines], ...answers };
+    const known: Answers = {
+      'GET /lines': () => [200, lines],
+      'POST /recommendation': () => [200, options.recommendation],
+      ...answers,
+    };
     const answer = known[`${method} ${place}`];
     const [status, result] = answer?.(
       body ? JSON.parse(body) : null,
@@ -112,6 +119,7 @@ function candidate(values: Partial<CandidatePlan> = {}): CandidatePlan {
     can_override: false,
     problems: [],
     warnings: [],
+    unusual: [],
     run_file: 'schema: nx.run/v1\n',
     digest: 'sha256:one',
     weights: sizes,
@@ -397,6 +405,165 @@ it('offers no version when this app has no registry, and no resume when a run ne
   expect(screen.queryByRole('button', { name: 'Resume run' })).toBeNull();
 });
 
+/** The recommendation of the options, with some values of its own. */
+function advice(
+  values: Record<string, string | number>,
+  more: Partial<Recommendation> = {},
+): Recommendation {
+  const { recommendation } = options;
+  return {
+    ...recommendation,
+    settings: recommendation.settings.map((it) =>
+      it.field in values ? { ...it, value: values[it.field] ?? '', why: 'A sample reason.' } : it,
+    ),
+    ...more,
+  };
+}
+
+const openSettings = () => {
+  for (const part of document.querySelectorAll('details')) part.open = true;
+};
+
+const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
+
+it('says for each setting what it does, why this value, and where it comes from', async () => {
+  playEngine({ 'GET /options': () => [200, options] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  const fits = await screen.findByRole('region', { name: 'What fits this data' });
+  expect(within(fits).getByText(/conversations with an answer/)).toBeTruthy();
+  expect(screen.getByText('How often the model sees each row.')).toBeTruthy();
+  const guide = screen.getAllByRole('link', { name: /^QLoRA paper/ })[0];
+  expect(guide?.getAttribute('href')).toBe('https://arxiv.org/abs/2305.14314');
+  expect(screen.getAllByText('Our own choice.').length).toBeGreaterThan(1);
+  openSettings();
+  expect(screen.queryByRole('button', { name: /^Use / })).toBeNull();
+});
+
+it('offers a new alpha after a change of the rank, and changes nothing by itself', async () => {
+  const asked = vi.fn((_body: unknown): Answer => [200, advice({ 'adapter.alpha': 128 })]);
+  playEngine({ 'GET /options': () => [200, options], 'POST /recommendation': asked });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  await screen.findByRole('button', { name: 'Show the plan' });
+  openSettings();
+  type('Rank', '64');
+  const use = await screen.findByRole('button', { name: 'Use 128 for Alpha' });
+  expect(asked.mock.calls[0]?.[0]).toMatchObject({ changed: { 'adapter.rank': 64 } });
+  expect(field('Alpha').value).toBe('32');
+  fireEvent.click(use);
+  expect(field('Alpha').value).toBe('128');
+  expect(field('Rank').value).toBe('64');
+  fireEvent.click(screen.getByRole('button', { name: 'Use 16 for Rank' }));
+  expect(field('Rank').value).toBe('16');
+});
+
+it('follows other data with the settings that nobody touched, and says which', async () => {
+  const other = advice({
+    'stages[0].settings.epochs': 1,
+    'stages[0].settings.learning_rate': 1e-4,
+  });
+  const asked = vi.fn((_body: unknown): Answer => [200, other]);
+  playEngine({ 'GET /options': () => [200, options], 'POST /recommendation': asked });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  await screen.findByRole('button', { name: 'Show the plan' });
+  openSettings();
+  type('Learning rate', '3e-4');
+  fireEvent.click(screen.getByLabelText('Sample Tiny Student'));
+  expect(
+    await screen.findByText('Your new choices changed these settings: Epochs from 3 to 1.'),
+  ).toBeTruthy();
+  expect(field('Epochs').value).toBe('1');
+  expect(field('Learning rate').value).toBe('3e-4');
+  expect(screen.getByRole('button', { name: 'Use 1e-4 for Learning rate' })).toBeTruthy();
+});
+
+it('says what is missing when the data fits no method', async () => {
+  const missing = {
+    code: 'training.only_preferences',
+    detail: 'Conversations with an answer are missing.',
+    next_step: 'Choose another dataset version.',
+  };
+  const none = { ...options, recommendation: advice({}, { methods: [], missing }) };
+  playEngine({ 'GET /options': () => [200, none] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  expect(await screen.findByText(missing.detail)).toBeTruthy();
+  expect(screen.getByText(missing.next_step)).toBeTruthy();
+});
+
+it('starts with an unusual value only after a confirmation', async () => {
+  const strange = {
+    field: 'stages[0].settings.epochs',
+    value: 12,
+    safe_low: 1,
+    safe_high: 5,
+    why: 'The model probably learns the rows by heart.',
+  };
+  const started = vi.fn((_body: unknown): Answer => [201, launch()]);
+  playEngine({
+    'GET /options': () => [200, options],
+    'POST /plan': () => [200, plan({ candidates: [candidate({ unusual: [strange] })] })],
+    'POST /launches': started,
+    [`GET /launches/${LAUNCH}`]: () => [200, launch()],
+  });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  await screen.findByRole('button', { name: 'Show the plan' });
+  type('Epochs', '12');
+  expect(screen.getByText(/Outside the safe range, 1 to 5/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  expect(await screen.findByText(/learns the rows by heart/)).toBeTruthy();
+  const button = screen.getByRole('button', { name: 'Start 1 run' });
+  expect(button.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(button);
+  expect(started).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText('Start with these values anyway'));
+  fireEvent.click(button);
+  await waitFor(() => expect(started).toHaveBeenCalled());
+  expect(started.mock.calls[0]?.[0]).toMatchObject({ confirmed_unusual: [strange.field] });
+});
+
+it('asks for unusual values of a run file, and sends the names that were confirmed', async () => {
+  const id = run().id;
+  const sent = vi.fn((body: unknown): Answer => {
+    const { confirmed_unusual: names } = body as { confirmed_unusual: string[] };
+    if (names.length > 0) return [201, run()];
+    const detail = 'Some values are outside their safe range: Rank (`adapter.rank`) is 512.';
+    return [409, { code: 'training.unusual_value', detail, next_step: 'Confirm them.' }];
+  });
+  playEngine({
+    'GET /launches': () => [200, []],
+    'GET /runs': () => [200, []],
+    'POST /runs/from-file': sent,
+    [`GET /runs/${id}`]: () => [200, run()],
+    [`GET /runs/${id}/events`]: () => [200, { state: 'running', events: [], more: false }],
+  });
+  const router = open(`/training?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Start from a run file' }));
+  type('Run file', 'schema: nx.run/v1');
+  fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+  fireEvent.click(await screen.findByLabelText('Start with these values anyway'));
+  fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe(`/training/runs/${id}`));
+  expect(sent.mock.calls[1]?.[0]).toMatchObject({ confirmed_unusual: ['adapter.rank'] });
+});
+
+it('shows the settings of an old run as they were', async () => {
+  const old = run({ state: 'succeeded' });
+  const { adapter, precision, validation, checkpoints, seed } = options.recommendation;
+  const parts = [{ method: 'sft', dataset_version_id: 'v', settings: { ...sft, epochs: 7 } }];
+  playEngine({
+    [`GET /runs/${old.id}`]: () => [200, old],
+    [`GET /runs/${old.id}/events`]: () => [200, { state: 'succeeded', events: [], more: false }],
+    [`GET /runs/${old.id}/settings`]: () => [
+      200,
+      { parts, adapter, precision, validation, checkpoints, seed },
+    ],
+  });
+  open(`/training/runs/${old.id}`);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Settings' }));
+  const part = await screen.findByRole('region', { name: 'Learn from answers (SFT)' });
+  expect(within(part).getByText('7')).toBeTruthy();
+  expect(within(part).getByText('5%')).toBeTruthy();
+});
+
 it('asks for a new plan after a change, so that nobody confirms old numbers', async () => {
   playEngine({ 'GET /options': () => [200, options], 'POST /plan': () => [200, plan()] });
   open(`/training/new?project=${PROJECT}&line=${LINE}`);
@@ -539,7 +706,14 @@ it('switches off what a Mac cannot do, with the reason, before the launch', asyn
   expect(screen.queryByText('What does not work on Sample Mac')).toBeNull();
   expect(blocked()).toHaveLength(0);
   fireEvent.click(screen.getByLabelText(model?.name ?? ''));
-  const values = { ...startValues(mac, 'today'), models: [model?.id ?? ''], preferences: 'one' };
+  const values = {
+    ...startValues(mac, 'today'),
+    models: [model?.id ?? ''],
+    preferences: 'one',
+    dpo_epochs: '1',
+    dpo_learning_rate: '5e-6',
+    dpo_beta: '0.1',
+  };
   expect(problemsOf({ ...values, target: options.targets[1]?.id ?? '' }, mac)).toEqual({});
   const wrong = problemsOf(values, mac);
   expect(wrong.models).toContain('MLX does not support');
@@ -549,11 +723,23 @@ it('switches off what a Mac cannot do, with the reason, before the launch', asyn
 it('writes a share as a person would, and adds the second part only when it was chosen', () => {
   const place = { projectId: PROJECT, lineId: LINE };
   const values = { ...startValues(options, 'today'), warmup: '7', dropout: '5' };
-  const plain = toChoices(values, {}, options, place);
+  const plain = toChoices(values, {}, options.recommendation, place);
   expect(plain.stages).toHaveLength(1);
   expect(plain.stages[0]?.settings?.warmup_ratio).toBe(0.07);
   expect(plain.adapter.dropout).toBe(0.05);
-  const both = toChoices({ ...values, preferences: 'pairs' }, {}, options, place);
+  const second = { ...sft, beta: 0.1, epochs: 1, learning_rate: 5e-6 };
+  const both = toChoices(
+    {
+      ...values,
+      preferences: 'pairs',
+      dpo_epochs: '1',
+      dpo_learning_rate: '5e-6',
+      dpo_beta: '0.1',
+    },
+    {},
+    { ...options.recommendation, stages: [sft, second] },
+    place,
+  );
   expect(both.stages[1]).toMatchObject({ method: 'dpo', settings: { beta: 0.1, epochs: 1 } });
 });
 
@@ -764,8 +950,6 @@ it('starts a run from the text of a run file, and shows what is wrong in it', as
 });
 
 function forkOptions(values: Partial<ForkOptions> = {}): ForkOptions {
-  const sft = options.default_settings.sft;
-  if (!sft) throw new Error('no settings');
   const kept = (stage: number, step: number, loss: number, best = false) => ({
     stage,
     step,
@@ -778,7 +962,7 @@ function forkOptions(values: Partial<ForkOptions> = {}): ForkOptions {
     checkpoints: [kept(0, 60, 0.75), kept(0, 42, 0.7235, true)],
     stages: [sft],
     dropout: 0,
-    validation: options.default_validation,
+    validation: options.recommendation.validation,
     ...values,
   };
 }
@@ -816,6 +1000,7 @@ it('forks from the best checkpoint, and sends only what was changed', async () =
       'stages[0].settings.epochs': 5,
       'adapter.dropout': 0.07,
     },
+    confirmed_unusual: [],
   });
 });
 

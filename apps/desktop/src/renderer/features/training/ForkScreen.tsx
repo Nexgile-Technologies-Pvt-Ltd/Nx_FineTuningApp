@@ -22,6 +22,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useUnusual } from './advice';
 import { toNumber } from './choices';
 import type { ForkOptions, Run } from './data';
 import './training.css';
@@ -128,6 +129,7 @@ function words(it: Checkpoint, stages: number): string {
 function ForkForm({ run, options }: { run: Run; options: ForkOptions }) {
   const navigate = useNavigate();
   const [tooLarge, setTooLarge] = useState(false);
+  const unusual = useUnusual();
   const form = useForm<ForkValues>({
     initial: startOfFork(options),
     validate: problemsOfFork,
@@ -143,6 +145,7 @@ function ForkForm({ run, options }: { run: Run; options: ForkOptions }) {
               stage: chosen.stage,
               step: chosen.step,
               changes: changesOf(values, options),
+              confirmed_unusual: unusual.confirmed,
               ...(tooLarge && reason && { override_reason: reason }),
             },
           }),
@@ -150,6 +153,7 @@ function ForkForm({ run, options }: { run: Run; options: ForkOptions }) {
         await navigate(`/training/runs/${fork.id}`);
       } catch (error) {
         setTooLarge(toProblem(error).code === 'compute.does_not_fit');
+        unusual.notice(error);
         throw error;
       }
     },
@@ -211,6 +215,7 @@ function ForkForm({ run, options }: { run: Run; options: ForkOptions }) {
           The base model, the rank, the dataset, the batch size and the seed stay as they are,
           because the checkpoint was made with them. To change one of them, start a new training.
         </Notice>
+        {unusual.question}
         {tooLarge && (
           <TextField
             label="Start it anyway, because"

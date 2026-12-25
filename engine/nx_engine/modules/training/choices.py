@@ -7,7 +7,7 @@ The screen sends its choices to the API, and a program can send the same ones. B
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -32,7 +32,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.types import Id
 
-from .defaults import default_settings
+from .rules import Recommendation
 
 MAX_CANDIDATES = 5
 
@@ -47,7 +47,7 @@ class StageChoice(Choices):
     method: Method = Method.SFT
     dataset_version_id: str
     settings: Settings | None = None
-    """Left out, the defaults of the method apply."""
+    """What is left out comes from the recommendation for this data, also a single setting."""
 
 
 class CandidateChoice(Choices):
@@ -56,13 +56,30 @@ class CandidateChoice(Choices):
     model_id: str
     precision: Precision | None = None
     settings: tuple[Settings, ...] | None = None
-    """One for each stage."""
+    """One for each stage. What is left out comes from the launch."""
     override_reason: Annotated[str, Field(min_length=3, max_length=300)] | None = None
     """Starts this candidate although the estimate says that it does not fit."""
 
 
+class Wish(Choices):
+    """What a recommendation is asked for."""
+
+    project_id: Id
+    line_id: Id
+    dataset_version_id: str | None = None
+    """Conversations, for the first part."""
+    preference_version_id: str | None = None
+    """Pairs of answers, for the second part."""
+    model_ids: Annotated[list[str], Field(max_length=MAX_CANDIDATES)] = []
+    target_id: str = "local"
+    changed: dict[str, float | str] = {}
+    """What the user has set already, as fields of the run file such as `adapter.rank`. The
+    settings that depend on them follow."""
+
+
 class LaunchChoices(Choices):
-    """One to five candidates that train on the same data (TRN-1)."""
+    """One to five candidates that train on the same data (TRN-1). Every setting that is left out
+    comes from the recommendation for this data (TRN-3)."""
 
     project_id: Id
     line_id: Id
@@ -97,6 +114,55 @@ class LaunchChoices(Choices):
         return self
 
 
+def fill(choices: LaunchChoices, advice: Recommendation) -> LaunchChoices:
+    """The same choices with a value for every setting. What was given stays as it is."""
+    dpo = next((one for one in advice.stages if one.beta is not None), None)
+    stages = []
+    for stage in choices.stages:
+        base = dpo if stage.method is Method.DPO and dpo else advice.stages[0]
+        stages.append(stage.model_copy(update={"settings": _over(base, stage.settings)}))
+    candidates = [
+        one.model_copy(
+            update={
+                "settings": tuple(
+                    _over(stage.settings or Settings(), own)
+                    for stage, own in zip(stages, one.settings, strict=True)
+                )
+            }
+        )
+        if one.settings
+        else one
+        for one in choices.candidates
+    ]
+    return choices.model_copy(
+        update={
+            "stages": tuple(stages),
+            "candidates": tuple(candidates),
+            "adapter": _over(advice.adapter, choices.adapter),
+            "precision": _over(advice.precision, choices.precision),
+            "validation": _over(advice.validation, choices.validation),
+        }
+    )
+
+
+def given(choices: LaunchChoices) -> dict[str, Any]:
+    """What was set by hand, as fields of the run file. Other settings depend on some of them."""
+    found: dict[str, Any] = {}
+    parts: list[tuple[str, BaseModel | None]] = [("adapter.", choices.adapter)]
+    parts += [(f"stages[{n}].settings.", stage.settings) for n, stage in enumerate(choices.stages)]
+    for start, part in parts:
+        if part is not None:
+            found |= {f"{start}{name}": getattr(part, name) for name in part.model_fields_set}
+    return found
+
+
+def _over[Part: BaseModel](base: Part, own: Part | None) -> Part:
+    """`base` with the values that were given in `own`."""
+    if own is None:
+        return base
+    return base.model_copy(update={name: getattr(own, name) for name in own.model_fields_set})
+
+
 def build_spec(
     choices: LaunchChoices,
     candidate: CandidateChoice,
@@ -122,7 +188,7 @@ def build_spec(
                 next_step="Freeze the dataset version, then start the run.",
             )
         own = candidate.settings[number] if candidate.settings else None
-        settings = own or stage.settings or default_settings(stage.method)
+        settings = own or stage.settings or Settings()
         stages.append(
             _checked(
                 Stage,

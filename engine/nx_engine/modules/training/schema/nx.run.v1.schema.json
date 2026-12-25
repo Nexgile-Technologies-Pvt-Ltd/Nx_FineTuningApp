@@ -224,7 +224,7 @@
           "default": "linear"
         },
         "warmup_ratio": {
-          "default": 0.03,
+          "default": 0.05,
           "ge": 0,
           "lt": 1,
           "title": "Warmup Ratio",
@@ -303,7 +303,7 @@
             "max_steps": null,
             "learning_rate": 0.0002,
             "scheduler": "linear",
-            "warmup_ratio": 0.03,
+            "warmup_ratio": 0.05,
             "batch_size": 2,
             "gradient_accumulation": 8,
             "max_length": 2048,

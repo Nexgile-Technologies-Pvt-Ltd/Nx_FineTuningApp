@@ -305,7 +305,7 @@ class Settings(_Choices):
     """Stops after this many steps, whatever `epochs` says."""
     learning_rate: Annotated[Number, Field(gt=0, le=1)] = 2e-4
     scheduler: Scheduler = Scheduler.LINEAR
-    warmup_ratio: Annotated[Number, Field(ge=0, lt=1)] = 0.03
+    warmup_ratio: Annotated[Number, Field(ge=0, lt=1)] = 0.05
     batch_size: Annotated[StrictInt, Field(ge=1, le=4096)] = 2
     """Rows that are on the GPU at the same moment."""
     gradient_accumulation: Annotated[StrictInt, Field(ge=1, le=4096)] = 8

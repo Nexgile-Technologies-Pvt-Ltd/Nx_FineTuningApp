@@ -23,10 +23,10 @@ stages:
     max_steps: null
     learning_rate: 0.0001
     scheduler: linear
-    warmup_ratio: 0.03
+    warmup_ratio: 0.05
     batch_size: 2
-    gradient_accumulation: 8
-    max_length: 2048
+    gradient_accumulation: 2
+    max_length: 512
     weight_decay: 0.0
     max_grad_norm: 1.0
     gradient_checkpointing: true

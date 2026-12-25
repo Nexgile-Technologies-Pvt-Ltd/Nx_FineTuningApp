@@ -42,9 +42,9 @@ import {
 import { ModelDownload } from './ModelDownload';
 import { RunActions } from './RunActions';
 import './training.css';
-import { fieldName, gpuUse, PHASE, sentence, settingValue } from './words';
+import { fieldName, gpuUse, METHOD, PHASE, sentence, settingValue } from './words';
 
-type TabId = 'events' | 'file' | 'result' | 'repeat';
+type TabId = 'events' | 'settings' | 'file' | 'result' | 'repeat';
 
 export function RunScreen({ params }: ScreenProps) {
   const id = params.id ?? '';
@@ -133,12 +133,14 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         onChange={setTab}
         tabs={[
           { id: 'events', label: 'Events' },
+          { id: 'settings', label: 'Settings' },
           { id: 'file', label: 'Run file' },
           { id: 'result', label: 'Result' },
           ...(run.repeats_run_id ? [{ id: 'repeat' as const, label: 'Differences' }] : []),
         ]}
       >
         {tab === 'events' && <Events events={live.events} />}
+        {tab === 'settings' && <RunSettings runId={run.id} />}
         {tab === 'file' && <RunFile runId={run.id} />}
         {tab === 'result' && <Result key={run.state} run={run} />}
         {tab === 'repeat' && <DifferencesTab run={run} />}
@@ -307,6 +309,69 @@ function Events({ events }: { events: readonly Event[] }) {
         ))}
       </ul>
     </>
+  );
+}
+
+/** `{adapter: {rank: 16}}` as `adapter.rank` and 16. Lists of parts get their number. */
+function settingsIn(value: unknown, field = ''): [string, unknown][] {
+  if (Array.isArray(value) && value.some((it) => typeof it === 'object'))
+    return value.flatMap((it, number) => settingsIn(it, `${field}[${number}]`));
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return [[field, value]];
+  return Object.entries(value).flatMap(([name, it]) =>
+    settingsIn(it, field ? `${field}.${name}` : name),
+  );
+}
+
+function RunSettings({ runId }: { runId: string }) {
+  const settings = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/training/runs/{run_id}/settings', {
+          params: { path: { run_id: runId } },
+          signal,
+        }),
+      ),
+    [runId],
+  );
+  return (
+    <Load state={settings} loadingLabel="Loading the settings">
+      {({ adapter, precision, parts, validation, checkpoints, seed }) => (
+        <div className="nx-stack">
+          <p className="nx-hint">
+            As they were when this run started. The app may recommend other ones today.
+          </p>
+          {parts.map((part, number) => (
+            <SettingsPart
+              key={part.method}
+              title={
+                (METHOD[part.method] ?? part.method) +
+                (parts.length > 1 ? `, part ${number + 1}` : '')
+              }
+              values={part.settings}
+            />
+          ))}
+          <SettingsPart title="Adapter" values={{ ...adapter, ...precision, seed }} />
+          <SettingsPart title="Validation" values={validation} />
+          <SettingsPart title="Checkpoints" values={checkpoints} />
+        </div>
+      )}
+    </Load>
+  );
+}
+
+function SettingsPart({ title, values }: { title: string; values: object | undefined }) {
+  return (
+    <section aria-label={title}>
+      <h3>{title}</h3>
+      <KeyValueList
+        items={settingsIn(values ?? {})
+          .filter(([, value]) => value !== null)
+          .map(([field, value]) => ({
+            label: fieldName(field),
+            value: settingValue(field, value),
+          }))}
+      />
+    </section>
   );
 }
 

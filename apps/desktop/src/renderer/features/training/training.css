@@ -51,6 +51,25 @@
   margin-block: var(--nx-4);
 }
 
+.tr-setting,
+.tr-method {
+  display: grid;
+  gap: var(--nx-2);
+  align-content: start;
+}
+
+.tr-setting p,
+.tr-method p,
+.tr-method h3 {
+  margin: 0;
+}
+
+.tr-unusual {
+  display: flex;
+  gap: var(--nx-2);
+  align-items: baseline;
+}
+
 .tr-more > summary {
   cursor: pointer;
   font-weight: 600;

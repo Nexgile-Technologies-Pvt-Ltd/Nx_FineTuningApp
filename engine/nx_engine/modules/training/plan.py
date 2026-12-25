@@ -10,8 +10,9 @@ from __future__ import annotations
 import heapq
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict
 
@@ -36,7 +37,14 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
 from nx_engine.contracts.cost import Activity, Cost, CostScope
-from nx_engine.contracts.datasets import Datasets, DatasetsError, DatasetVersion, Split
+from nx_engine.contracts.datasets import (
+    Datasets,
+    DatasetsError,
+    DatasetVersion,
+    RowKind,
+    Split,
+    VersionState,
+)
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
@@ -50,9 +58,18 @@ from nx_engine.contracts.training import (
 from nx_engine.core.types import BigInt
 
 from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
-from .choices import CandidateChoice, LaunchChoices, build_spec
+from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
 from .downloads import with_downloads
 from .prepare import check_dataset
+from .rules import (
+    DataShape,
+    ModelShape,
+    Recommendation,
+    UnusualSetting,
+    recommend,
+    tokens_of,
+    unusual,
+)
 
 _SMALL = 200_000_000
 """Parameters. Above this, training without a GPU would take days (proposed)."""
@@ -112,6 +129,8 @@ class CandidatePlan(Answer):
     """True when only the memory estimate stands in the way."""
     problems: list[PlanProblem]
     warnings: list[str]
+    unusual: list[UnusualSetting] = []
+    """Values outside their safe range. The start needs a confirmation of each."""
     run_file: str | None
     digest: str | None
     """Send it back to start exactly this."""
@@ -192,6 +211,57 @@ class Options:
     datasets: list[tuple[DatasetVersion, str | None]]
     """With the reason why a version cannot be trained on."""
 
+    @property
+    def dataset_version_id(self) -> str | None:
+        """The one to begin with: the newest that has conversations and can be used."""
+        for version, reason in self.datasets:
+            if reason is None and RowKind.CHAT in version.kinds:
+                return version.id
+        return None
+
+
+class Shapes:
+    """Looks at the rows of a dataset once. A frozen version never changes."""
+
+    MOST = 2_000
+    """Rows to look at for the longest one."""
+    _known: ClassVar[dict[tuple[str, RowKind], DataShape]] = {}
+
+    def __init__(self, datasets: Datasets) -> None:
+        self._datasets = datasets
+
+    def of(self, version: DatasetVersion, kind: RowKind) -> DataShape:
+        key = (f"{version.id} {version.digest}", kind)
+        if version.digest is None or key not in self._known:
+            shape = self._look(version, kind)
+            if version.digest is None:
+                return shape
+            while len(self._known) >= 100:
+                self._known.pop(next(iter(self._known)), None)
+            self._known[key] = shape
+        return self._known[key]
+
+    def _look(self, version: DatasetVersion, kind: RowKind) -> DataShape:
+        count, longest = version.rows_by_split.get(Split.TRAIN, 0), 0
+        mixed = len(version.kinds) > 1
+        if kind in version.kinds:
+            rows = self._datasets.iter_rows(version.id, split=Split.TRAIN)
+            wanted = (row for row in rows if row.kind is kind)
+            for row in islice(wanted, self.MOST):
+                longest = max(longest, tokens_of(row))
+            if mixed:
+                every = self._datasets.iter_rows(version.id, split=Split.TRAIN)
+                count = sum(row.kind is kind for row in every)
+        else:
+            count = 0
+        return DataShape(
+            version_id=version.id,
+            name=f"{version.dataset_name}, version {version.number}",
+            kinds=tuple(version.kinds),
+            train_rows=count,
+            longest_tokens=longest,
+        )
+
 
 class Planner:
     def __init__(
@@ -202,6 +272,7 @@ class Planner:
         self._cost = cost
         self._datasets = datasets
         self._fit = fit
+        self._shapes = Shapes(datasets)
 
     def plan(self, choices: LaunchChoices) -> LaunchPlan:
         """Raises only for what stops every candidate, such as a dataset that is a draft."""
@@ -209,6 +280,7 @@ class Planner:
             self._datasets.require_trainable(stage.dataset_version_id) for stage in choices.stages
         ]
         target = self.target(choices.target_id)
+        choices = fill(choices, self._advice(choices, versions, target))
         plans = [
             self._candidate(choices, candidate, versions, target)
             for candidate in choices.candidates
@@ -266,6 +338,76 @@ class Planner:
             validation_rows=sum(v.rows_by_split.get(Split.VALIDATION, 0) for v in versions),
             warnings=warnings,
             sample=any(version.sample_data for version in versions),
+        )
+
+    def _advice(
+        self, choices: LaunchChoices, versions: Sequence[DatasetVersion], target: ComputeTarget
+    ) -> Recommendation:
+        stages = list(zip(choices.stages, versions, strict=True))
+        chat = next((version for stage, version in stages if stage.method is Method.SFT), None)
+        pairs = next((version for stage, version in stages if stage.method is Method.DPO), None)
+        return self._recommend(
+            chat, pairs, [one.model_id for one in choices.candidates], target, given(choices)
+        )
+
+    def recommend(self, wish: Wish) -> Recommendation:
+        """The method and the settings that fit this data, these models and this computer."""
+        chat, pairs = (
+            self._datasets.get_version(version_id) if version_id else None
+            for version_id in (wish.dataset_version_id, wish.preference_version_id)
+        )
+        target = self.target(wish.target_id)
+        advice = self._recommend(chat, pairs, wish.model_ids, target, wish.changed)
+        if pairs is not None or is_apple(target):
+            return advice
+        pairs = next(
+            (
+                version
+                for version in self._datasets.list_versions(project_id=wish.project_id)
+                if RowKind.PREFERENCE in version.kinds
+                and version.state is VersionState.FROZEN
+                and version.line_id in (None, wish.line_id)
+            ),
+            None,
+        )
+        if pairs is None or advice.missing is not None:
+            return advice
+        note = (
+            f"“{pairs.dataset_name}, version {pairs.number}” has pairs of a better and a worse "
+            "answer. A second part can learn from them, and it often makes the answers better."
+        )
+        return advice.model_copy(update={"notes": [*advice.notes, note]})
+
+    def _recommend(
+        self,
+        chat: DatasetVersion | None,
+        pairs: DatasetVersion | None,
+        model_ids: Sequence[str],
+        target: ComputeTarget,
+        changed: Mapping[str, Any],
+    ) -> Recommendation:
+        models = []
+        for model_id in model_ids:
+            try:
+                model = self._catalogue.get_model(model_id)
+            except CatalogueError:
+                continue  # The plan says it, for this candidate.
+            models.append(
+                ModelShape(
+                    name=model.name,
+                    parameters=model.parameters.value,
+                    context_length=model.context_length.value,
+                    weights_bytes=model.weights_bytes(16),
+                )
+            )
+        gpu = _best(target.gpus)
+        return recommend(
+            self._shapes.of(chat, RowKind.CHAT) if chat else None,
+            self._shapes.of(pairs, RowKind.PREFERENCE) if pairs else None,
+            models,
+            # Not the free memory, because that is another one every minute.
+            gpu_bytes=(gpu.memory_total_bytes or 0) if gpu else None,
+            changed=changed,
         )
 
     def options(self, project_id: str, line_id: str) -> Options:
@@ -386,6 +528,7 @@ class Planner:
                 )
             spec, _ = self.spec(choices, candidate, versions, target)
             check_target(spec, model, folder)
+            check_length(spec, model)
             estimate = self._compute.estimate(
                 spec.model_dump(mode="json", by_alias=True), choices.target_id
             )
@@ -412,6 +555,7 @@ class Planner:
             can_override=can_override,
             problems=problems,
             warnings=warnings,
+            unusual=unusual(spec) if spec else [],
             run_file=dump_run_file(spec) if spec else None,
             digest=spec.digest if spec else None,
             weights=weights_choices(model, target),
@@ -507,6 +651,19 @@ def check_target(spec: RunSpec, model: ModelEntry, folder: Path | None) -> None:
             problem,
             code="training.model_not_for_mlx",
             next_step="Choose another base model, or a GPU server as the target.",
+        )
+
+
+def check_length(spec: RunSpec, model: ModelEntry) -> None:
+    """Raises when a row could be longer than what the model can read."""
+    most = model.context_length.value
+    longest = max(stage.settings.max_length for stage in spec.stages)
+    if most is not None and longest > most:
+        raise TrainingError(
+            f"The longest row may have {longest:,} tokens, and {model.name} reads at most "
+            f"{most:,} at once.",
+            code="training.longer_than_the_model",
+            next_step=f"Set the longest row to {most:,} tokens or less, or choose another model.",
         )
 
 

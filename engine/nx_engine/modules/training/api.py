@@ -32,13 +32,13 @@ from nx_engine.core import registry
 from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
 from .apple import Limit, is_apple, limits_of
-from .choices import Choices, LaunchChoices
+from .choices import Choices, LaunchChoices, Wish
 from .compare import CandidateResult, common_cause, result_of
-from .defaults import DEFAULTS
 from .downloads import ModelLoading
 from .forks import KeptCheckpoint
 from .models import LaunchRow, RunRow
 from .plan import LaunchPlan, PlanProblem, WeightsChoice
+from .rules import Recommendation
 from .service import changes_of, service
 
 router = APIRouter()
@@ -106,10 +106,16 @@ class LaunchDetail(LaunchView):
     common_cause: PlanProblem | None
 
 
+type Unusuals = Annotated[list[str], Field(max_length=100)]
+"""Fields of the run file, such as `adapter.rank`, whose value is outside its safe range and
+that the user confirmed all the same."""
+
+
 class NewLaunch(Choices):
     choices: LaunchChoices
     confirmed: Annotated[list[str], Field(min_length=1, max_length=5)]
     """The digests of the run files that the plan showed and the user confirmed."""
+    confirmed_unusual: Unusuals = Field(default_factory=list)
 
 
 class NewRunFromFile(Choices):
@@ -117,6 +123,7 @@ class NewRunFromFile(Choices):
     line_id: Id
     run_file: str
     """The text of a run file, as YAML."""
+    confirmed_unusual: Unusuals = Field(default_factory=list)
 
 
 class EventList(ContractModel):
@@ -125,6 +132,22 @@ class EventList(ContractModel):
     """In the order in which they were written."""
     more: bool
     """True when there are more after these. Ask again with the last `seq`."""
+
+
+class RunPart(ContractModel):
+    method: Method
+    dataset_version_id: str
+    settings: Settings
+
+
+class RunSettings(ContractModel):
+    parts: list[RunPart]
+    """In the order in which they run, for example answers and then preferences."""
+    adapter: Adapter
+    precision: Precision
+    validation: Validation
+    checkpoints: Checkpoints
+    seed: int
 
 
 class ForkOptions(ContractModel):
@@ -144,6 +167,7 @@ class NewFork(Choices):
     new values."""
     override_reason: Annotated[str, Field(min_length=3, max_length=300)] | None = None
     """Why the run should start although it probably does not fit on the GPU."""
+    confirmed_unusual: Unusuals = Field(default_factory=list)
 
 
 class Differences(ContractModel):
@@ -204,12 +228,8 @@ class LaunchOptions(ContractModel):
     """The candidates to begin with. Three, when there are that many."""
     datasets: list[DatasetOption]
     targets: list[TargetView]
-    default_settings: dict[Method, Settings]
-    default_precision: Precision
-    default_adapter: Adapter
-    default_validation: Validation
-    default_checkpoints: Checkpoints
-    default_seed: int
+    recommendation: Recommendation
+    """For the first dataset that can be used, the suggested models and the first target."""
 
 
 @router.get("/lines")
@@ -262,13 +282,25 @@ def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
             )
             for target in registry.get(Compute).targets()
         ],
-        default_settings=dict(DEFAULTS),
-        default_precision=Precision(),
-        default_adapter=Adapter(),
-        default_validation=Validation(),
-        default_checkpoints=Checkpoints(),
-        default_seed=LaunchChoices.model_fields["seed"].default,
+        recommendation=training.planner.recommend(
+            Wish(
+                project_id=project_id,
+                line_id=line_id,
+                dataset_version_id=found.dataset_version_id,
+                model_ids=found.suggested,
+            )
+        ),
     )
+
+
+@router.post(
+    "/recommendation",
+    openapi_extra={"x-audit": "Changes nothing: it works out which settings fit."},
+)
+def recommend_settings(body: Wish) -> Recommendation:
+    """Say which method and which settings fit this data, with the reason and the source of each.
+    The same data always gives the same answer. Nothing is started or saved."""
+    return service().planner.recommend(body)
 
 
 @router.post("/plan")
@@ -280,7 +312,12 @@ def make_plan(body: LaunchChoices) -> LaunchPlan:
 @router.post("/launches", status_code=201)
 def create_launch(body: NewLaunch) -> LaunchDetail:
     """Start the candidates that the user confirmed after the plan was shown."""
-    launch_id, _ = service().launch_candidates(body.choices, body.confirmed, actor=LOCAL_USER.name)
+    launch_id, _ = service().launch_candidates(
+        body.choices,
+        body.confirmed,
+        confirmed_unusual=body.confirmed_unusual,
+        actor=LOCAL_USER.name,
+    )
     return get_launch(launch_id)
 
 
@@ -324,7 +361,12 @@ def list_runs(line_id: Id) -> list[RunView]:
 def create_run_from_file(body: NewRunFromFile) -> RunView:
     """Start one run from the text of a run file."""
     training = service()
-    run = training.launch_file(body.run_file, project_id=body.project_id, line_id=body.line_id)
+    run = training.launch_file(
+        body.run_file,
+        project_id=body.project_id,
+        line_id=body.line_id,
+        confirmed_unusual=body.confirmed_unusual,
+    )
     return _view_of(run)
 
 
@@ -351,6 +393,27 @@ def list_events(
 def get_run_file(run_id: Id) -> str:
     """Return the run file as YAML. Start a run from it to repeat this one."""
     return service().run_file(run_id)
+
+
+@router.get("/runs/{run_id}/settings")
+def get_run_settings(run_id: Id) -> RunSettings:
+    """Return the choices of this run, as they were when it started."""
+    spec = load_run_file(service().run_file(run_id))
+    return RunSettings(
+        parts=[
+            RunPart(
+                method=stage.method,
+                dataset_version_id=stage.dataset.version_id,
+                settings=stage.settings,
+            )
+            for stage in spec.stages
+        ],
+        adapter=spec.adapter,
+        precision=spec.precision,
+        validation=spec.validation,
+        checkpoints=spec.checkpoints,
+        seed=spec.seed,
+    )
 
 
 @router.get("/runs/{run_id}/record")
@@ -405,7 +468,12 @@ def fork_run(run_id: Id, body: NewFork) -> RunView:
         else None
     )
     run = service().fork(
-        run_id, stage=body.stage, step=body.step, changes=body.changes, override=override
+        run_id,
+        stage=body.stage,
+        step=body.step,
+        changes=body.changes,
+        override=override,
+        confirmed_unusual=body.confirmed_unusual,
     )
     return _view_of(run)
 

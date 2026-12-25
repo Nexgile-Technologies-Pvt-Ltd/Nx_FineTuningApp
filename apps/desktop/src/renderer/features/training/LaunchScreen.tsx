@@ -23,10 +23,12 @@ import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { MethodCard, Setting, UseAll, useAdvice } from './advice';
 import {
   type Bits,
   type OwnChoices,
   problemsOf,
+  type SchedulerName,
   startValues,
   toChoices,
   type LaunchValues,
@@ -35,6 +37,7 @@ import { type Choices, type Options, type Plan, placeOf, useAction } from './dat
 import { ModelChoice } from './ModelChoice';
 import { PlanView } from './PlanView';
 import { WithLine } from './WithLine';
+import { fieldName, settingValue } from './words';
 import './training.css';
 
 type DatasetOption = Options['datasets'][number];
@@ -49,6 +52,12 @@ function datasetOptions(options: Options, kind: DatasetOption['kinds'][number]) 
       ...(it.blocked_reason !== null && { blockedReason: it.blocked_reason }),
     }));
 }
+
+const SCHEDULERS: ReadonlyArray<{ value: SchedulerName; label: string }> = [
+  { value: 'linear', label: 'Falls evenly' },
+  { value: 'cosine', label: 'Falls along a curve' },
+  { value: 'constant', label: 'Stays the same' },
+];
 
 /** What the chosen computer cannot do, with the reason for each (DSK-7). */
 function Limits({ target }: { target: TargetOption }) {
@@ -72,15 +81,14 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
   const [own, setOwn] = useState<Readonly<Record<string, OwnChoices>>>({});
   const [planned, setPlanned] = useState<{ choices: Choices; plan: Plan } | null>(null);
   const result = useRef<HTMLHeadingElement>(null);
+  const [unusualIsFine, setUnusualIsFine] = useState(false);
   const start = useAction();
   const again = useAction();
-
-  const choicesOf = (values: LaunchValues, mine = own) =>
-    toChoices(values, mine, options, { projectId, lineId });
 
   async function makePlan(choices: Choices) {
     const plan = await unwrap(engine.POST('/api/v1/training/plan', { body: choices }));
     setPlanned({ choices, plan });
+    setUnusualIsFine(false);
   }
 
   const form = useForm<LaunchValues>({
@@ -92,6 +100,10 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
     },
   });
   const { values } = form;
+  const advice = useAdvice(options, form, { projectId, lineId });
+  const choicesOf = (now: LaunchValues, mine = own) =>
+    toChoices(now, mine, advice.now, { projectId, lineId });
+  const about = { advice, form };
 
   /** A change for one candidate gives a new plan at once. */
   const changeOwn = (modelId: string, change: OwnChoices) => {
@@ -105,6 +117,16 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
   const outdated =
     planned !== null &&
     (wrong || JSON.stringify(choicesOf(values)) !== JSON.stringify(planned.choices));
+
+  // All candidates share the settings, so each value is asked about once.
+  const unusual = [
+    ...new Map(
+      (planned?.plan.candidates ?? [])
+        .filter((it) => it.can_start)
+        .flatMap((it) => it.unusual)
+        .map((one) => [one.field, one]),
+    ).values(),
+  ];
 
   const chats = datasetOptions(options, 'chat');
   const target = options.targets.find((it) => it.id === values.target);
@@ -136,17 +158,6 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
             options={chats}
             {...form.field('dataset')}
           />
-          <RadioField<Bits>
-            label="Weights"
-            hint="Fewer bits need less memory, and the answers can get a little worse. The plan shows the size for each model."
-            options={[
-              { value: '16', label: '16 bits (LoRA)' },
-              { value: '8', label: '8 bits (QLoRA)' },
-              { value: '4', label: '4 bits (QLoRA)' },
-            ]}
-            inline
-            {...form.field('bits')}
-          />
           <SelectField label="Train on" options={targets} {...form.field('target')} />
           {target && <Limits target={target} />}
           {pairs.length > 0 && (
@@ -160,74 +171,110 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
               onChange={(value) => form.set('preferences', value === 'none' ? '' : value)}
             />
           )}
+          <MethodCard advice={advice} />
+          <Setting name="bits" {...about}>
+            {(what) => (
+              <RadioField<Bits>
+                label="Weights"
+                hint={`${what} The plan shows the size for each model.`}
+                options={[
+                  { value: '16', label: '16 bits (LoRA)' },
+                  { value: '8', label: '8 bits (QLoRA)' },
+                  { value: '4', label: '4 bits (QLoRA)' },
+                ]}
+                inline
+                {...form.field('bits')}
+              />
+            )}
+          </Setting>
           <details className="tr-more">
             <summary>Settings</summary>
+            <UseAll {...about} />
             <div className="tr-settings">
-              <NumberField
-                label="Epochs"
-                hint="How often the model sees each row."
-                {...form.field('epochs')}
-              />
-              <NumberField
-                label="Learning rate"
-                hint="How large each step is, for example 2e-4."
-                {...form.field('learning_rate')}
-              />
-              <NumberField
-                label="Batch size"
-                hint="Rows on the GPU at the same moment. Fewer need less memory."
-                {...form.field('batch_size')}
-              />
-              <NumberField
-                label="Batches per step"
-                hint="Added up before the model changes."
-                {...form.field('gradient_accumulation')}
-              />
-              <NumberField
-                label="Longest row"
-                unit="tokens"
-                hint="Longer rows are cut. The run page says how many."
-                {...form.field('max_length')}
-              />
-              <NumberField
-                label="Warm-up"
-                unit="%"
-                hint="The part of the steps in which the learning rate rises."
-                {...form.field('warmup')}
-              />
-              <NumberField
-                label="Rank"
-                hint="The size of the adapter. A higher one can learn more, and needs more memory."
-                {...form.field('rank')}
-              />
-              <NumberField
-                label="Alpha"
-                hint="How strongly the adapter counts, usually twice the rank."
-                {...form.field('alpha')}
-              />
-              <NumberField
-                label="Dropout"
-                unit="%"
-                hint="Leaves out parts by chance, against learning by heart."
-                {...form.field('dropout')}
-              />
-              <NumberField
-                label="Seed"
-                hint="The same seed gives the same order of rows."
-                {...form.field('seed')}
-              />
+              <Setting name="epochs" {...about}>
+                {(what) => <NumberField label="Epochs" hint={what} {...form.field('epochs')} />}
+              </Setting>
+              <Setting name="learning_rate" {...about}>
+                {(what) => (
+                  <NumberField label="Learning rate" hint={what} {...form.field('learning_rate')} />
+                )}
+              </Setting>
+              <Setting name="scheduler" {...about}>
+                {(what) => (
+                  <SelectField<SchedulerName>
+                    label="Course of the learning rate"
+                    hint={what}
+                    options={SCHEDULERS}
+                    {...form.field('scheduler')}
+                  />
+                )}
+              </Setting>
+              <Setting name="warmup" {...about}>
+                {(what) => (
+                  <NumberField label="Warm-up" unit="%" hint={what} {...form.field('warmup')} />
+                )}
+              </Setting>
+              <Setting name="batch_size" {...about}>
+                {(what) => (
+                  <NumberField label="Batch size" hint={what} {...form.field('batch_size')} />
+                )}
+              </Setting>
+              <Setting name="gradient_accumulation" {...about}>
+                {(what) => (
+                  <NumberField
+                    label="Batches per step"
+                    hint={what}
+                    {...form.field('gradient_accumulation')}
+                  />
+                )}
+              </Setting>
+              <Setting name="max_length" {...about}>
+                {(what) => (
+                  <NumberField
+                    label="Longest row"
+                    unit="tokens"
+                    hint={what}
+                    {...form.field('max_length')}
+                  />
+                )}
+              </Setting>
+              <Setting name="rank" {...about}>
+                {(what) => <NumberField label="Rank" hint={what} {...form.field('rank')} />}
+              </Setting>
+              <Setting name="alpha" {...about}>
+                {(what) => <NumberField label="Alpha" hint={what} {...form.field('alpha')} />}
+              </Setting>
+              <Setting name="dropout" {...about}>
+                {(what) => (
+                  <NumberField label="Dropout" unit="%" hint={what} {...form.field('dropout')} />
+                )}
+              </Setting>
+              <Setting name="seed" {...about}>
+                {(what) => <NumberField label="Seed" hint={what} {...form.field('seed')} />}
+              </Setting>
               {values.preferences && (
                 <>
-                  <NumberField label="Epochs for preferences" {...form.field('dpo_epochs')} />
-                  <NumberField
-                    label="Learning rate for preferences"
-                    {...form.field('dpo_learning_rate')}
-                  />
-                  <NumberField
-                    label="Beta"
-                    hint="A higher one keeps the model closer to where it started."
-                    {...form.field('dpo_beta')}
-                  />
+                  <Setting name="dpo_epochs" {...about}>
+                    {(what) => (
+                      <NumberField
+                        label="Epochs for preferences"
+                        hint={what}
+                        {...form.field('dpo_epochs')}
+                      />
+                    )}
+                  </Setting>
+                  <Setting name="dpo_learning_rate" {...about}>
+                    {(what) => (
+                      <NumberField
+                        label="Learning rate for preferences"
+                        hint={what}
+                        {...form.field('dpo_learning_rate')}
+                      />
+                    )}
+                  </Setting>
+                  <Setting name="dpo_beta" {...about}>
+                    {(what) => <NumberField label="Beta" hint={what} {...form.field('dpo_beta')} />}
+                  </Setting>
                 </>
               )}
             </div>
@@ -237,10 +284,15 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
               {...form.check('early_stopping')}
             />
             {values.early_stopping && (
-              <NumberField
-                label="Checks without a lower loss before it stops"
-                {...form.field('patience')}
-              />
+              <Setting name="patience" {...about}>
+                {(what) => (
+                  <NumberField
+                    label="Checks without a lower loss before it stops"
+                    hint={what}
+                    {...form.field('patience')}
+                  />
+                )}
+              </Setting>
             )}
           </details>
         </Form>
@@ -258,11 +310,32 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
             outdated={outdated}
             onChangeOwn={changeOwn}
           />
+          {unusual.length > 0 && (
+            <Notice tone="warn" title="Some values are outside their safe range">
+              <ul className="tr-limits">
+                {unusual.map((one) => (
+                  <li key={one.field}>
+                    <strong>
+                      {fieldName(one.field)}: {settingValue(one.field, one.value)}.
+                    </strong>{' '}
+                    Safe is {settingValue(one.field, one.safe_low)} to{' '}
+                    {settingValue(one.field, one.safe_high)}. {one.why}
+                  </li>
+                ))}
+              </ul>
+              <CheckboxField
+                label="Start with these values anyway"
+                checked={unusualIsFine}
+                onChange={setUnusualIsFine}
+              />
+            </Notice>
+          )}
           {start.problem && <ErrorState problem={start.problem} compact />}
           <StartButton
             plan={planned.plan}
             busy={start.busy}
             outdated={outdated || again.busy}
+            unconfirmed={unusual.length > 0 && !unusualIsFine}
             onStart={() =>
               void start.run(async () => {
                 const launch = await unwrap(
@@ -272,6 +345,7 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
                       confirmed: planned.plan.candidates
                         .filter((it) => it.can_start)
                         .map((it) => it.digest ?? ''),
+                      confirmed_unusual: unusual.map((one) => one.field),
                     },
                   }),
                 );
@@ -285,13 +359,20 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
   );
 }
 
-function StartButton(props: { plan: Plan; busy: boolean; outdated: boolean; onStart: () => void }) {
+function StartButton(props: {
+  plan: Plan;
+  busy: boolean;
+  outdated: boolean;
+  unconfirmed: boolean;
+  onStart: () => void;
+}) {
   const ready = props.plan.candidates.filter((it) => it.can_start).length;
   const all = props.plan.candidates.length;
   let reason: string | null = null;
   if (props.outdated) reason = 'You changed something. Show the new plan first.';
   else if (!props.plan.can_start)
     reason = 'No candidate can start. The plan says what is in the way.';
+  else if (props.unconfirmed) reason = 'Confirm the values outside their safe range first.';
   const what = ready === 1 ? '1 run' : `${ready} runs`;
   return (
     <div className="tr-start">

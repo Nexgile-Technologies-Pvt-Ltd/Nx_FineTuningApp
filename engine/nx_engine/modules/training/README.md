@@ -23,18 +23,22 @@ The fake worker writes `/tmp/run-1/events.jsonl` as the real one does. Scenarios
 ## Plan and start
 
 ```
-GET  /api/v1/training/options?project_id=…&line_id=…   what can be chosen, and the settings to begin with
+GET  /api/v1/training/options?project_id=…&line_id=…   what can be chosen, and the recommendation for it
+POST /api/v1/training/recommendation                   method and settings for other data, models or changes, each with its reason
 POST /api/v1/training/plan                             estimate, order, time, budget and run file. Starts nothing
 POST /api/v1/training/launches                         {"choices": …, "confirmed": [digests from the plan]}
 GET  /api/v1/training/launches/{id}                    the candidates side by side
 GET  /api/v1/training/runs/{id}/events?after=<seq>     what the worker wrote since then
 POST /api/v1/training/runs/{id}/pause, resume, cancel, repeat
+GET  /api/v1/training/runs/{id}/settings               the settings that the run began with
 GET  /api/v1/training/runs/{id}/checkpoints            what a fork can begin with, and which settings it can change
 POST /api/v1/training/runs/{id}/fork                   {"stage": 0, "step": 40, "changes": {"stages[0].settings.epochs": 5}}
 POST /api/v1/training/runs/from-file                   start one run from the text of a run file
 ```
 
-A program can leave out every setting that it does not change. It gets the same run file as the screen for the same choices.
+A program can leave out every setting that it does not change. What it leaves out comes from the recommendation, so it gets the same run file as the screen for the same choices.
+
+A value outside its safe range stops a start with the code `training.unusual_value` (409). The answer names each field. Send the same request again with `"confirmed_unusual": ["adapter.rank"]` to start in spite of it. This holds for `launches`, `runs/from-file` and `fork`. [E14.6](../../../../docs/decisions/E14.6.md) has the ranges, and the source of each value.
 
 ## Tests with real workers
 

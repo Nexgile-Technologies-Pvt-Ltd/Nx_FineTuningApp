@@ -3,11 +3,12 @@
  * run file, for the screen and for every other program, so that both get the same file (TRN-8).
  */
 import { type FormErrors, parseNumber } from '@nexgile/ui';
-import type { Choices, Options, Settings } from './data';
+import type { Choices, Options, Recommendation, Settings } from './data';
 
 export const MOST_CANDIDATES = 5;
 
 export type Bits = '16' | '8' | '4';
+export type SchedulerName = Settings['scheduler'] & string;
 
 export interface LaunchValues {
   name: string;
@@ -18,6 +19,7 @@ export interface LaunchValues {
   target: string;
   epochs: string;
   learning_rate: string;
+  scheduler: SchedulerName;
   batch_size: string;
   gradient_accumulation: string;
   max_length: string;
@@ -40,14 +42,58 @@ export interface OwnChoices {
   reason?: string;
 }
 
-const text = (value: number) => String(value);
-
 /** Moves the point without leaving 0.07000000000000001 in the run file. */
 const times = (value: number, factor: number) => Number((value * factor).toPrecision(12));
 
+/** Settings that the engine has a recommendation for, and their fields in the run file. */
+export const FIELD = {
+  bits: 'precision.weights_bits',
+  epochs: 'stages[0].settings.epochs',
+  learning_rate: 'stages[0].settings.learning_rate',
+  scheduler: 'stages[0].settings.scheduler',
+  warmup: 'stages[0].settings.warmup_ratio',
+  batch_size: 'stages[0].settings.batch_size',
+  gradient_accumulation: 'stages[0].settings.gradient_accumulation',
+  max_length: 'stages[0].settings.max_length',
+  rank: 'adapter.rank',
+  alpha: 'adapter.alpha',
+  dropout: 'adapter.dropout',
+  dpo_epochs: 'stages[1].settings.epochs',
+  dpo_learning_rate: 'stages[1].settings.learning_rate',
+  dpo_beta: 'stages[1].settings.beta',
+  patience: 'validation.patience',
+  seed: 'seed',
+} as const satisfies Partial<Record<keyof LaunchValues, string>>;
+
+export type SettingName = keyof typeof FIELD;
+
+/** The recommended values as they stand in the form. Those of a part that is left out are missing. */
+export function suggestedValues(advice: Recommendation): Partial<Record<SettingName, string>> {
+  const values = new Map(advice.settings.map((it) => [it.field, it.value]));
+  const found: Partial<Record<SettingName, string>> = {};
+  for (const [name, field] of Object.entries(FIELD) as [SettingName, string][]) {
+    const value = values.get(field);
+    if (value === undefined) continue;
+    const isShare = name === 'warmup' || name === 'dropout';
+    found[name] = String(isShare && typeof value === 'number' ? times(value, 100) : value);
+  }
+  return found;
+}
+
+/** What changes when the recommendation does: the settings that nobody has touched. */
+export function follow(
+  values: LaunchValues,
+  before: Partial<Record<SettingName, string>>,
+  after: Partial<Record<SettingName, string>>,
+): { name: SettingName; from: string; to: string }[] {
+  return (Object.entries(after) as [SettingName, string][])
+    .map(([name, to]) => ({ name, from: String(values[name]), to }))
+    .filter(({ name, from, to }) => from !== to && (from === '' || from === before[name]));
+}
+
+const EMPTY = Object.fromEntries(Object.keys(FIELD).map((name) => [name, '']));
+
 export function startValues(options: Options, today: string): LaunchValues {
-  const sft = options.default_settings.sft as Settings;
-  const dpo = options.default_settings.dpo as Settings;
   const free = options.datasets.filter(
     (it) => it.blocked_reason === null && it.kinds.includes('chat'),
   );
@@ -56,24 +102,12 @@ export function startValues(options: Options, today: string): LaunchValues {
     models: options.suggested,
     dataset: free[0]?.version_id ?? '',
     preferences: '',
-    bits: text(options.default_precision.weights_bits) as Bits,
     target: options.targets[0]?.id ?? 'local',
-    epochs: text(sft.epochs),
-    learning_rate: text(sft.learning_rate),
-    batch_size: text(sft.batch_size),
-    gradient_accumulation: text(sft.gradient_accumulation),
-    max_length: text(sft.max_length),
-    warmup: text(times(sft.warmup_ratio, 100)),
-    rank: text(options.default_adapter.rank),
-    alpha: text(options.default_adapter.alpha),
-    dropout: text(times(options.default_adapter.dropout, 100)),
-    early_stopping: options.default_validation.early_stopping,
-    patience: text(options.default_validation.patience),
-    seed: text(options.default_seed),
-    dpo_epochs: text(dpo.epochs),
-    dpo_learning_rate: text(dpo.learning_rate),
-    dpo_beta: text(dpo.beta ?? 0),
-  };
+    early_stopping: options.recommendation.validation.early_stopping,
+    // Those of the second part come when preferences are chosen.
+    ...EMPTY,
+    ...suggestedValues(options.recommendation),
+  } as LaunchValues;
 }
 
 type NumberName = {
@@ -138,22 +172,23 @@ export function problemsOf(
 export function toChoices(
   values: LaunchValues,
   own: Readonly<Record<string, OwnChoices>>,
-  options: Options,
+  advice: Recommendation,
   place: { projectId: string; lineId: string },
 ): Choices {
   const number = (name: NumberName) => toNumber(values[name]) ?? 0;
   const share = (name: NumberName) => times(number(name), 0.01);
   const sft: Settings = {
-    ...(options.default_settings.sft as Settings),
+    ...(advice.stages[0] as Settings),
     epochs: number('epochs'),
     learning_rate: number('learning_rate'),
     batch_size: number('batch_size'),
     gradient_accumulation: number('gradient_accumulation'),
     max_length: number('max_length'),
     warmup_ratio: share('warmup'),
+    scheduler: values.scheduler,
   };
   const dpo: Settings = {
-    ...(options.default_settings.dpo as Settings),
+    ...(advice.stages[1] as Settings),
     epochs: number('dpo_epochs'),
     learning_rate: number('dpo_learning_rate'),
     beta: number('dpo_beta'),
@@ -162,7 +197,7 @@ export function toChoices(
     max_length: sft.max_length,
   };
   const precision = (bits: Bits) => ({
-    ...options.default_precision,
+    ...advice.precision,
     weights_bits: Number(bits) as 16 | 8 | 4,
   });
   return {
@@ -184,18 +219,18 @@ export function toChoices(
         : []),
     ],
     adapter: {
-      ...options.default_adapter,
+      ...advice.adapter,
       rank: number('rank'),
       alpha: number('alpha'),
       dropout: share('dropout'),
     },
     precision: precision(values.bits),
     validation: {
-      ...options.default_validation,
+      ...advice.validation,
       early_stopping: values.early_stopping,
       patience: number('patience'),
     },
-    checkpoints: options.default_checkpoints,
+    checkpoints: advice.checkpoints,
     seed: number('seed'),
     target_id: values.target,
   };

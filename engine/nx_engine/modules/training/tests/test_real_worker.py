@@ -75,7 +75,18 @@ def test_three_tiny_models(
     plan = lab.post("/plan", body)
     assert plan["can_start"], plan
     digests = [candidate["digest"] for candidate in plan["candidates"]]
-    launch = lab.post("/launches", {"choices": body, "confirmed": digests}, status=201)
+    launch = lab.post(
+        "/launches",
+        {
+            "choices": body,
+            "confirmed": digests,
+            "confirmed_unusual": [
+                "stages[0].settings.max_length",
+                "stages[0].settings.learning_rate",
+            ],
+        },
+        status=201,
+    )
     ended = [lab.wait(run["id"]) for run in launch["runs"]]
     assert [run["state"] for run in ended] == ["succeeded"] * 3, ended
     assert all(run["sample"] and run["has_result"] for run in ended)
@@ -101,7 +112,7 @@ def test_three_tiny_models(
     step = kept[-1]["step"]
     assert 0 < step < 6
     changes = {"stages[0].settings.learning_rate": 0.002}
-    body = {"step": step, "changes": changes}
+    body = {"step": step, "changes": changes, "confirmed_unusual": list(changes)}
     fork = lab.wait(lab.post(f"/runs/{parent['id']}/fork", body, status=201)["id"])
     assert fork["state"] == "succeeded", fork
     events = lab.get(f"/runs/{fork['id']}/events")["events"]

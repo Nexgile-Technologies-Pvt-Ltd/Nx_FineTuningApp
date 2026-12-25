@@ -213,7 +213,7 @@ def test_a_cancelled_run_can_go_on_as_a_fork(lab: Lab, choices: Make) -> None:
         ("precision.weights_bits", 4, "the weights in the checkpoint"),
         ("base_model.id", OPEN_STUDENT_ID, "the weights in the checkpoint"),
         ("stages[0].settings.batch_size", 4, "in the middle of the rows"),
-        ("stages[0].settings.max_length", 512, "in the middle of the rows"),
+        ("stages[0].settings.max_length", 1024, "in the middle of the rows"),
         ("stages[0].dataset.version_id", PREFERENCE_VERSION_ID, "in the middle of the rows"),
         ("seed", 7, "in the middle of the rows"),
         ("target.kind", "local_cpu", "a fork runs where its checkpoint is"),

@@ -297,57 +297,210 @@
       "limits": []
     }
   ],
-  "default_settings": {
-    "sft": {
-      "epochs": 3.0,
-      "max_steps": null,
-      "learning_rate": 0.0002,
-      "scheduler": "linear",
-      "warmup_ratio": 0.03,
-      "batch_size": 2,
-      "gradient_accumulation": 8,
-      "max_length": 2048,
-      "weight_decay": 0.0,
-      "max_grad_norm": 1.0,
-      "gradient_checkpointing": true,
-      "beta": null
+  "recommendation": {
+    "methods": [
+      {
+        "method": "sft",
+        "dataset_version_id": "01900000-0000-7000-8000-000000000101",
+        "name": "Learn from answers (SFT)",
+        "why": "“Sample: Claims questions, version 1” has 100 conversations with an answer. That is what this method learns from, and guides say to begin with it.",
+        "source": {
+          "name": "Axolotl, Which fine-tuning method should I use",
+          "url": "https://docs.axolotl.ai/docs/choosing_method.html"
+        }
+      }
+    ],
+    "missing": null,
+    "settings": [
+      {
+        "field": "precision.weights_bits",
+        "value": 16,
+        "what": "Fewer bits need less memory, and the answers can get a little worse.",
+        "why": "16 bits, because the weights of Sample Open Student 4B alone would take 8.0 GB of 24 GB in 16 bits. That leaves half of the memory for the training itself.",
+        "source": {
+          "name": "Axolotl, Which fine-tuning method should I use",
+          "url": "https://docs.axolotl.ai/docs/choosing_method.html"
+        },
+        "safe_low": null,
+        "safe_high": null
+      },
+      {
+        "field": "stages[0].settings.epochs",
+        "value": 3.0,
+        "what": "How often the model sees each row.",
+        "why": "3, because there are only 100 rows. The guide says 1 to 3. That fewer rows get more epochs is our choice.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 1.0,
+        "safe_high": 5.0
+      },
+      {
+        "field": "stages[0].settings.learning_rate",
+        "value": 0.0002,
+        "what": "How large each step is.",
+        "why": "2e-4 is where this paper and most guides begin with adapters.",
+        "source": {
+          "name": "QLoRA paper, table 9",
+          "url": "https://arxiv.org/abs/2305.14314"
+        },
+        "safe_low": 1e-05,
+        "safe_high": 0.001
+      },
+      {
+        "field": "stages[0].settings.scheduler",
+        "value": "linear",
+        "what": "How the learning rate changes after the warm-up.",
+        "why": "It falls evenly to zero, so that the last steps are small.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": null,
+        "safe_high": null
+      },
+      {
+        "field": "stages[0].settings.warmup_ratio",
+        "value": 0.05,
+        "what": "The part of the steps in which the learning rate rises.",
+        "why": "5%, the lower end of what the guide says (5 to 10%).",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 0.0,
+        "safe_high": 0.2
+      },
+      {
+        "field": "stages[0].settings.batch_size",
+        "value": 2,
+        "what": "Rows on the GPU at the same moment. Fewer need less memory.",
+        "why": "2 needs little memory. The next setting makes up for it.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 1.0,
+        "safe_high": 32.0
+      },
+      {
+        "field": "stages[0].settings.gradient_accumulation",
+        "value": 2,
+        "what": "Batches that are added up before the model changes.",
+        "why": "2, so that 4 rows make one step. The guide says 16, and with 100 rows that would be very few steps.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 1.0,
+        "safe_high": 16.0
+      },
+      {
+        "field": "stages[0].settings.max_length",
+        "value": 512,
+        "what": "Longer rows are cut at their end. A lower number needs less memory.",
+        "why": "512, because the longest row has about 50 tokens.",
+        "source": null,
+        "safe_low": 128.0,
+        "safe_high": 32768.0
+      },
+      {
+        "field": "adapter.rank",
+        "value": 16,
+        "what": "The size of the adapter. A higher one can learn more, and needs more memory.",
+        "why": "16, because there are fewer than 10,000 rows. The guide says 16 or 32.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 4.0,
+        "safe_high": 128.0
+      },
+      {
+        "field": "adapter.alpha",
+        "value": 32,
+        "what": "How strongly the adapter counts, compared with its rank.",
+        "why": "32, twice the rank of 16. The guide says once or twice the rank. With twice, the learning rate can stay the same for every rank.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 8.0,
+        "safe_high": 32.0
+      },
+      {
+        "field": "adapter.dropout",
+        "value": 0.0,
+        "what": "Leaves out parts by chance, against learning by heart.",
+        "why": "0%, because the early stop already guards against that.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 0.0,
+        "safe_high": 0.1
+      },
+      {
+        "field": "validation.patience",
+        "value": 3,
+        "what": "How many checks without a lower loss end the run early.",
+        "why": "3, because the loss goes up and down a little from check to check.",
+        "source": null,
+        "safe_low": 1.0,
+        "safe_high": 10.0
+      },
+      {
+        "field": "seed",
+        "value": 42,
+        "what": "The same seed gives the same order of rows.",
+        "why": "42, because any number does. It only has to stay the same.",
+        "source": null,
+        "safe_low": null,
+        "safe_high": null
+      }
+    ],
+    "stages": [
+      {
+        "epochs": 3.0,
+        "max_steps": null,
+        "learning_rate": 0.0002,
+        "scheduler": "linear",
+        "warmup_ratio": 0.05,
+        "batch_size": 2,
+        "gradient_accumulation": 2,
+        "max_length": 512,
+        "weight_decay": 0.0,
+        "max_grad_norm": 1.0,
+        "gradient_checkpointing": true,
+        "beta": null
+      }
+    ],
+    "adapter": {
+      "type": "lora",
+      "rank": 16,
+      "alpha": 32,
+      "dropout": 0.0,
+      "target_modules": "all-linear"
     },
-    "dpo": {
-      "epochs": 1.0,
-      "max_steps": null,
-      "learning_rate": 5e-06,
-      "scheduler": "linear",
-      "warmup_ratio": 0.1,
-      "batch_size": 2,
-      "gradient_accumulation": 8,
-      "max_length": 2048,
-      "weight_decay": 0.0,
-      "max_grad_norm": 1.0,
-      "gradient_checkpointing": true,
-      "beta": 0.1
-    }
-  },
-  "default_precision": {
-    "weights_bits": 16,
-    "compute": "auto"
-  },
-  "default_adapter": {
-    "type": "lora",
-    "rank": 16,
-    "alpha": 32,
-    "dropout": 0.0,
-    "target_modules": "all-linear"
-  },
-  "default_validation": {
-    "every_steps": null,
-    "early_stopping": true,
-    "patience": 3,
-    "min_change": 0.0
-  },
-  "default_checkpoints": {
-    "every_steps": null,
-    "every_minutes": null,
-    "keep": 2
-  },
-  "default_seed": 42
+    "precision": {
+      "weights_bits": 16,
+      "compute": "auto"
+    },
+    "validation": {
+      "every_steps": null,
+      "early_stopping": true,
+      "patience": 3,
+      "min_change": 0.0
+    },
+    "checkpoints": {
+      "every_steps": null,
+      "every_minutes": null,
+      "keep": 2
+    },
+    "seed": 42,
+    "notes": [
+      "“Sample: Claims preferences, version 1” has pairs of a better and a worse answer. A second part can learn from them, and it often makes the answers better."
+    ]
+  }
 }

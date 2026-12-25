@@ -125,6 +125,19 @@ export function weightsWords(choice: {
 }
 
 const FIELDS: Record<string, string> = {
+  weights_bits: 'Bits of the weights',
+  compute: 'Number format of the calculation',
+  rank: 'Rank',
+  alpha: 'Alpha',
+  target_modules: 'Trained layers',
+  batch_size: 'Batch size',
+  gradient_accumulation: 'Batches per step',
+  max_length: 'Longest row',
+  seed: 'Seed',
+  every_steps: 'Steps between two of them',
+  every_minutes: 'Minutes between two of them',
+  min_change: 'Smallest improvement that counts',
+  keep: 'Checkpoints to keep',
   epochs: 'Epochs',
   max_steps: 'Most steps',
   learning_rate: 'Learning rate',

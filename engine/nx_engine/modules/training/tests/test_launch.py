@@ -232,7 +232,7 @@ def test_the_options_say_what_can_be_chosen_and_why_not(lab: Lab) -> None:
     versions = {version["version_id"]: version for version in options["datasets"]}
     assert versions[CHAT_VERSION_ID]["blocked_reason"] is None
     assert "draft" in versions[DRAFT_VERSION_ID]["blocked_reason"]
-    assert options["default_settings"]["sft"]["epochs"] == 3
+    assert options["recommendation"]["stages"][0]["epochs"] == 3
     assert options["targets"][0]["id"] == "local"
 
 
