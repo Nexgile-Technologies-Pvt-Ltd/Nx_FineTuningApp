@@ -27,6 +27,7 @@ RULES_FOR_EVERY_MODULE = (
     "engine/tests/test_contracts.py",
     f"{ENGINE}/modules/security/tests/test_architecture.py",  # no connection without the check
     f"{ENGINE}/modules/security/tests/test_routes.py",  # an entry in the activity log for each change
+    f"{ENGINE}/modules/security/tests/test_rights.py::test_each_route_says_who_may_call_it",
     f"{ENGINE}/modules/llm/tests/test_architecture.py",  # no model is called past the `llm` module
 )
 SUPPLY_CHECK = python_module("nx_engine.modules.security.supply", "check")
@@ -145,7 +146,7 @@ def _test_paths(scope: Scope) -> list[str]:
     if scope.modules or "gateway" in scope.packages:
         # Small tests that look at every module, such as "each stand-in fits its contract".
         paths += RULES_FOR_EVERY_MODULE
-    paths = [path for path in [*paths, *packages] if (ROOT / path).exists()]
+    paths = [path for path in [*paths, *packages] if (ROOT / path.partition("::")[0]).exists()]
     return list(dict.fromkeys(paths))
 
 
