@@ -26,9 +26,6 @@ const python = path.resolve(
   process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
 );
 
-/** The route that asks an update address. The main process has no network of its own. */
-const engineHalf = path.resolve(appFolder, '../../engine/nx_engine/modules/desktop/module.toml');
-
 /** A folder of its own for each test. */
 let place: string;
 let installed: string;
@@ -105,7 +102,6 @@ const newVersion = (): Made => publisher.make('9.9.9', { [NAME]: PROGRAM });
 test('an update comes from an address that the user allowed, is checked, and is installed', async ({
   launch,
 }) => {
-  test.skip(!existsSync(engineHalf), 'waits for the engine half of updates (#40)');
   const release = path.join(place, 'release');
   write(release, newVersion());
   const { address, asked } = await serve(release);

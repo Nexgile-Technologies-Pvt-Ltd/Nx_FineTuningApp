@@ -64,15 +64,6 @@ export const brokenOff = (): Problem =>
     503,
   );
 
-/** The engine half that asks an address comes later than this one (#40). */
-export const onlyFromFile = (): Problem =>
-  problem(
-    'only_from_file',
-    'This version of the app cannot ask an update address yet.',
-    'Use “Update from a file” instead.',
-    501,
-  );
-
 export const engineAway = (): Problem =>
   problem(
     'engine_away',

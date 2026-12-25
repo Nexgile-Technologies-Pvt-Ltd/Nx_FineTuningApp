@@ -6,7 +6,7 @@ import { IncomingMessage } from 'node:http';
 
 import type { Problem } from '../../preload/contract';
 import type { EngineClient } from '../engine/client';
-import { brokenOff, engineAway, onlyFromFile, UpdateFailed } from './problems';
+import { brokenOff, engineAway, UpdateFailed } from './problems';
 import type { Loading } from './updater';
 
 const FILE = '/api/v1/desktop/updates/file';
@@ -35,7 +35,6 @@ async function* whole(answer: IncomingMessage): AsyncGenerator<Uint8Array> {
 function problemIn(body: Uint8Array): Problem {
   try {
     const value = JSON.parse(new TextDecoder().decode(body)) as Problem;
-    if (value.code === 'core.not_found') return onlyFromFile();
     if (value.code !== 'engine_not_ready' && value.detail && value.next_step) return value;
   } catch {
     // The engine always sends a problem, unless it ends in this moment.

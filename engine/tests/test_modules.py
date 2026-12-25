@@ -38,6 +38,7 @@ OWNERS = {
     "router": "dev149",
     "security": "dev200",
     "hello": "dev209",
+    "desktop": "dev39",
 }
 
 

@@ -60,12 +60,6 @@ it('passes on what the engine says', async () => {
   expect(await codeOf(load())).toBe('desktop.any');
 });
 
-it('says that an engine without this route takes updates only from a file', async () => {
-  const problem = { status: 404, code: 'core.not_found', detail: 'No.', next_step: 'Look.' };
-  answer = (_, response) => response.writeHead(404).end(JSON.stringify(problem));
-  expect(await codeOf(load())).toBe('update.only_from_file');
-});
-
 it('says when the engine is not there', async () => {
   answer = (_, response) => response.writeHead(500).end('oh');
   expect(await codeOf(load())).toBe('update.engine_away');
