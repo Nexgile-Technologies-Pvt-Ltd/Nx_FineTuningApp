@@ -5,6 +5,7 @@ import { LogScreen } from './LogScreen';
 import { ModelsScreen } from './ModelsScreen';
 import { MovesScreen } from './MovesScreen';
 import { PolicyScreen } from './PolicyScreen';
+import { PricesScreen } from './PricesScreen';
 
 export default defineFeature({
   module: 'router',
@@ -15,6 +16,7 @@ export default defineFeature({
     { path: '/router/policy', title: 'Router: policy', screen: PolicyScreen },
     { path: '/router/policy/draft', title: 'Router: draft of the policy', screen: DraftScreen },
     { path: '/router/moves', title: 'Router: moves in steps', screen: MovesScreen },
+    { path: '/router/prices', title: 'Router: prices', screen: PricesScreen },
     { path: '/router/log', title: 'Router: decision log', screen: LogScreen },
   ],
 });

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts import catalogue
+from nx_engine.contracts.cost import THIS_COMPUTER
 from nx_engine.contracts.pricing import PathKind, PricingError, PurchasePath, TokenPrice
 from nx_engine.contracts.router import (
     LOCAL_REGION,
@@ -35,6 +36,12 @@ from nx_engine.contracts.security import (
 from nx_engine.contracts.serving import Endpoint, EndpointState, Purpose
 from nx_engine.core.ids import new_id
 from nx_engine.modules.router.models import TargetRow
+from nx_engine.modules.router.own_gpus import (
+    THIS_COMPUTERS_GPUS,
+    OwnGpuPrice,
+    OwnGpus,
+    is_own_gpu,
+)
 from nx_engine.modules.router.parts import Parts
 
 log = logging.getLogger(__name__)
@@ -70,6 +77,7 @@ class Targets:
     def __init__(self, parts: Parts) -> None:
         self._parts = parts
         self._checked: dict[tuple[str, str], tuple[float, Any]] = {}
+        self.gpus = OwnGpus(parts)
 
     def forget_checks(self) -> None:
         self._checked.clear()
@@ -243,6 +251,8 @@ class Targets:
         name, line_id, model_id = self._version_name(version_id)
         line_id = endpoint.line_id or line_id
         secret = f"serving/{endpoint.id}"
+        is_here = _region_of(endpoint.base_url) == LOCAL_REGION
+        own = self._own_gpu_prices(THIS_COMPUTERS_GPUS, THIS_COMPUTER) if is_here else None
         target = gateway.Target(
             id=version_id,
             name=name,
@@ -253,8 +263,9 @@ class Targets:
             line_id=line_id,
             version_id=version_id,
             endpoint_id=endpoint.id,
-            region=_region_of(endpoint.base_url),
-            is_free=_region_of(endpoint.base_url) == LOCAL_REGION,
+            region=LOCAL_REGION if is_here else None,
+            is_free=is_here and own is None,
+            prices=own or (),
             refusal=self._no_release(version_id) or _not_ready(endpoint),
             secret=secret,
         )
@@ -313,6 +324,14 @@ class Targets:
                 refusal = refusal or found
             else:
                 secret = found
+        is_free = False
+        if is_own_gpu(row.price_path):
+            is_here = row.price_path == THIS_COMPUTER
+            plan_id = THIS_COMPUTERS_GPUS if is_here else row.id
+            own = self._own_gpu_prices(plan_id, row.price_path or "")
+            is_free, prices = is_here and own is None, own or ()
+        else:
+            prices = self.ask("price", row.id, lambda: self._prices(row))
         target = gateway.Target(
             id=row.id,
             name=row.name,
@@ -322,7 +341,8 @@ class Targets:
             model_id=row.model_id,
             region=row.region,
             refusal=refusal,
-            prices=self.ask("price", row.id, lambda: self._prices(row)),
+            prices=prices,
+            is_free=is_free,
             secret=row.secret_name,
         )
         return Resolved(target, secret)
@@ -380,14 +400,28 @@ class Targets:
             reason = error.detail
         return gateway.Refusal(code="router.model_key_missing", reason=reason)
 
+    def _own_gpu_prices(self, plan_id: str, path: str) -> tuple[gateway.Price, ...] | None:
+        """None means that nobody entered what these GPUs cost."""
+
+        def look_up() -> tuple[gateway.Price, ...] | None:
+            found = [self.gpus.price(plan_id, path, at) for at in self._now_and_tomorrow()]
+            known = {own.hourly.id: _own_gpu_rate(own) for own in found if own and own.hourly}
+            return None if None in found else tuple(known.values())
+
+        prices: tuple[gateway.Price, ...] | None = self.ask("own_gpu", plan_id, look_up)
+        return prices
+
+    def _now_and_tomorrow(self) -> tuple[datetime, datetime]:
+        """The gateway gets both, so a price changes at midnight without the engine."""
+        now = self._parts.clock().astimezone(UTC)
+        return now, datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), UTC)
+
     def _prices(self, row: TargetRow) -> tuple[gateway.Price, ...]:
         """The price of today, and the one of tomorrow if it is another one."""
         if row.price_path is None:
             return ()
-        now = self._parts.clock()
-        tomorrow = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), UTC)
         found: dict[str, gateway.Price] = {}
-        for at in (now, tomorrow):
+        for at in self._now_and_tomorrow():
             try:
                 answer = self._parts.pricing.price(row.model_id, row.price_path, at)
             except PricingError:
@@ -411,6 +445,19 @@ def as_gateway_price(price: TokenPrice) -> gateway.Price:
             )
             for rate in price.rates
         ),
+    )
+
+
+def _own_gpu_rate(own: OwnGpuPrice) -> gateway.Price:
+    """The same for each token that goes in or comes out, because both take time."""
+    assert own.hourly is not None
+    assert own.rate is not None
+    micros = own.rate.per_million.micros
+    return gateway.Price(
+        id=own.hourly.id,
+        currency=own.rate.currency,
+        starts_on=own.hourly.starts_on,
+        rates=(gateway.Rates(input_micros=micros, output_micros=micros),),
     )
 
 

@@ -73,8 +73,10 @@ from nx_engine.modules.router.link import (
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
 from nx_engine.modules.router.models import GATEWAY_ROW, GatewayRow
+from nx_engine.modules.router.own_gpus import GpuPlan
 from nx_engine.modules.router.parts import Parts, later
 from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
+from nx_engine.modules.router.price_paths import PricePaths
 from nx_engine.modules.router.rollout_store import RolloutStore
 from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
@@ -157,6 +159,7 @@ class RouterService:
         )
         self.log = DecisionLog(parts, self.rollout_store.count)
         self.ledger = LedgerLink(parts)
+        self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
         self._stopping = threading.Event()
         self._new_entries = threading.Event()
@@ -454,6 +457,16 @@ class RouterService:
         target = self.targets.register(spec, target_id)
         self.changed()
         return target
+
+    def set_own_gpus(self, plan_id: str, plan: GpuPlan | None) -> None:
+        """What GPUs cost that are paid by the hour. ``plan_id`` is ``local`` for this
+        computer, or the ID of a model with a way of buying that starts with own_gpu."""
+        if plan is None:
+            self.targets.gpus.remove(plan_id)
+        else:
+            self.targets.gpus.save(plan_id, plan)
+        self.targets.forget_checks()
+        self.changed()
 
     def set_target_key(self, target_id: str, key: str, *, session_only: bool = False) -> None:
         """The key of the service. It goes into the store of the operating system."""

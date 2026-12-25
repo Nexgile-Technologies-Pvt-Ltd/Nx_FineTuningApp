@@ -244,6 +244,19 @@ class LogHourRow(Base):
     cost_picos: Mapped[int]
 
 
+class GpuPlanRow(Base):
+    """What a person pays for GPUs by the hour, to work out a price for tokens."""
+
+    __tablename__ = "router_gpu_plans"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """The ID of a model that the app does not run itself, or ``local`` for this computer."""
+    gpu: Mapped[str]
+    gpu_count: Mapped[int]
+    hours_per_day: Mapped[int]
+    tokens_per_day: Mapped[int]
+
+
 class RolloutRow(Base):
     """One task on its way from one model to another, in steps."""
 
