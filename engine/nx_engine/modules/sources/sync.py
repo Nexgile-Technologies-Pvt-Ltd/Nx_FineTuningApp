@@ -1,0 +1,662 @@
+"""Brings one source up to date: list, compare, read only what is new, report.
+
+The order keeps the data right when anything stops halfway:
+
+1. List every file. Nothing is changed while the list is incomplete.
+2. Read new and changed files, one after the other, each saved on its own.
+3. Only then decide which files were moved and which are gone.
+
+A sync that is stopped or fails never marks a file as deleted. The next one
+continues, because the files that were already saved are unchanged by then.
+"""
+
+from __future__ import annotations
+
+import errno
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, cast
+
+from nx_engine.contracts.security import THE_APP, Actor, AuditCategory, AuditResult
+from nx_engine.contracts.sources import (
+    TOPIC_DOCUMENT_CHANGED,
+    TOPIC_SYNC_FINISHED,
+    ChangeKind,
+    DocumentChange,
+    DocumentState,
+)
+from nx_engine.modules.sources import problems
+from nx_engine.modules.sources.archives import ArchiveLimits, read_archive
+from nx_engine.modules.sources.connectors.base import (
+    ConnectionProblemError,
+    Connector,
+    ItemProblemError,
+    RemovedItem,
+    SourceItem,
+    match_key,
+)
+from nx_engine.modules.sources.filetypes import guess_from_name
+from nx_engine.modules.sources.ids import new_id
+from nx_engine.modules.sources.intake import Content, fetch, read_content
+from nx_engine.modules.sources.models import (
+    DocumentRow,
+    SourceRow,
+    SyncEntryRow,
+    SyncRow,
+    VersionRow,
+)
+from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, Ports
+from nx_engine.modules.sources.problems import Problem, ProblemCode
+from nx_engine.modules.sources.rules import Rules
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+#: These are never documents, so they appear in the report but not in the list.
+_NOT_DOCUMENTS = frozenset(
+    {
+        ProblemCode.LINK,
+        ProblemCode.LINK_OUTSIDE,
+        ProblemCode.SYSTEM_FILE,
+        ProblemCode.NOT_A_FILE,
+    }
+)
+
+
+class SyncState(StrEnum):
+    RUNNING = "running"
+    FINISHED = "finished"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class EntryKind(StrEnum):
+    ADDED = "added"
+    CHANGED = "changed"
+    MOVED = "moved"
+    DELETED = "deleted"
+    RESTORED = "restored"
+    SKIPPED = "skipped"
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    file_bytes: int = 500 * 1000**2
+    """The largest file that is read (proposed)."""
+    archive: ArchiveLimits = field(default_factory=ArchiveLimits)
+
+
+@dataclass(frozen=True, slots=True)
+class Progress:
+    done: int
+    total: int | None
+    """``None`` while the files are still being listed."""
+
+
+@dataclass(slots=True)
+class _Known:
+    """What the database holds about one file, in a few small fields."""
+
+    id: str
+    path: str
+    path_key: str
+    item_id: str
+    source_version: str | None
+    digest: str | None
+    state: str
+    state_code: str | None
+    size: int
+    is_archive: bool
+
+
+class Syncer:
+    """Runs one sync. Make a new one for each run."""
+
+    def __init__(
+        self,
+        ports: Ports,
+        source: SourceRow,
+        connector: Connector,
+        *,
+        limits: Limits | None = None,
+        progress: Callable[[Progress], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        actor: Actor = THE_APP,
+    ) -> None:
+        self._ports = ports
+        self._source = source
+        self._connector = connector
+        self._limits = limits or Limits()
+        self._progress = progress or (lambda _: None)
+        self._should_stop = should_stop or (lambda: False)
+        self._actor = actor
+        self._rules = Rules.from_dict(source.rules)
+        self._sync_id = new_id()
+        self._counts: Counter[str] = Counter()
+        self._skipped: Counter[str] = Counter()
+        self._changes: list[DocumentChange] = []
+
+    def run(self, trigger: str = "manual") -> str:
+        """Returns the ID of the report. A failure is in the report, not an exception."""
+        self._start(trigger)
+        try:
+            finished = self._sync()
+        except ConnectionProblemError as error:
+            self._finish(SyncState.FAILED, error.message, error.next_step)
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                self._finish(SyncState.FAILED, *_UNEXPECTED)
+                raise
+            self._finish(
+                SyncState.FAILED,
+                "The disk of this computer is full.",
+                "Free some space, then sync again. Files that were already read are kept.",
+            )
+        except Exception:
+            self._finish(SyncState.FAILED, *_UNEXPECTED)
+            raise
+        else:
+            self._finish(SyncState.FINISHED if finished else SyncState.CANCELLED)
+        return self._sync_id
+
+    # The three steps
+
+    def _sync(self) -> bool:
+        self._connector.check()
+        known = self._load_known(archive_id=None)
+        by_item = {entry.item_id: entry for entry in known}
+        by_key = {entry.path_key: entry for entry in known}
+        unseen = {entry.id: entry for entry in known}
+        used_keys: set[str] = set()
+        pending: list[tuple[SourceItem, str, _Known | None]] = []
+        removed: list[str] = []
+
+        scan = self._connector.list_changes(self._source.marker)
+        for entry in scan:
+            if self._should_stop():
+                return False
+            if isinstance(entry, RemovedItem):
+                removed.append(entry.id)
+                continue
+            if not self._rules.wants(entry.path):
+                self._counts["left_out"] += 1
+                excluded = by_item.get(entry.id)
+                if excluded is not None:
+                    unseen.pop(excluded.id, None)
+                continue
+            self._counts["found"] += 1
+            key = match_key(entry.path)
+            if key in used_keys:
+                # Two names that look the same but are different files on this system.
+                key = f"{key}\0{entry.id}"
+            used_keys.add(key)
+            match = by_item.get(entry.id) or by_key.get(key)
+            if match is not None:
+                unseen.pop(match.id, None)
+            if match is not None and self._is_unchanged(entry, match):
+                self._note_unchanged(entry, key, match)
+            elif entry.problem is not None:
+                self._save_problem(entry, key, match, entry.problem)
+            else:
+                pending.append((entry, key, match))
+            self._progress(Progress(self._counts["found"], None))
+
+        gone = unseen if scan.full else {}
+        movable = _by_digest([*unseen.values()] if scan.full else [])
+        for done, (item, key, match) in enumerate(pending):
+            self._progress(Progress(done, len(pending)))
+            if self._should_stop():
+                return False
+            moved = self._read(item, key, match, movable)
+            if moved is not None:
+                gone.pop(moved, None)
+        self._progress(Progress(len(pending), len(pending)))
+
+        if not scan.full:
+            gone = {by_item[id_].id: by_item[id_] for id_ in removed if id_ in by_item}
+        self._mark_deleted([entry for entry in gone.values() if entry.state != _DELETED])
+        with self._ports.open_session() as session:
+            session.execute(
+                update(DocumentRow)
+                .where(DocumentRow.source_id == self._source.id, DocumentRow.state != _DELETED)
+                .values(last_seen_at=self._ports.now())
+            )
+            session.execute(
+                update(SourceRow).where(SourceRow.id == self._source.id).values(marker=scan.marker)
+            )
+        return True
+
+    def _is_unchanged(self, item: SourceItem, known: _Known) -> bool:
+        if known.state == _DELETED:
+            return False
+        if item.problem is not None and known.digest is None:
+            return known.state_code == item.problem.code
+        if item.version is None or item.version != known.source_version:
+            return False
+        if known.state_code == ProblemCode.TOO_LARGE:
+            return known.size > self._limits.file_bytes
+        return known.state_code not in problems.RETRY_CODES
+
+    def _note_unchanged(self, item: SourceItem, key: str, known: _Known) -> None:
+        if known.digest is None and known.state_code is not None:
+            self._skipped[known.state_code] += 1
+        else:
+            self._counts["unchanged"] += 1
+        if item.path != known.path:
+            # The source has its own IDs, so a move is visible without reading.
+            with self._ports.open_session() as session:
+                row = session.get_one(DocumentRow, known.id)
+                self._move(session, row, item, key)
+
+    # One file
+
+    def _read(
+        self,
+        item: SourceItem,
+        key: str,
+        known: _Known | None,
+        movable: dict[str, list[_Known]],
+    ) -> str | None:
+        """Returns the ID of the earlier document when this file turns out to be moved."""
+        try:
+            with fetch(self._connector, item, max_bytes=self._limits.file_bytes) as content:
+                if content.detected.problem is not None:
+                    self._save_problem(content.item, key, known, content.detected.problem)
+                    return None
+                origin = known or _take_moved(movable, content)
+                if content.detected.is_archive:
+                    self._save_archive(content, key, origin)
+                else:
+                    self._ports.artifacts.put(content.file, ARTIFACT_DOCUMENT)
+                    with self._ports.open_session() as session:
+                        self._save(session, content, key, origin)
+                return origin.id if origin is not None and known is None else None
+        except ItemProblemError as error:
+            self._save_problem(item, key, known, error.problem)
+            return None
+
+    def _save(
+        self,
+        session: Session,
+        content: Content,
+        key: str,
+        known: _Known | None,
+        archive_id: str | None = None,
+    ) -> DocumentRow:
+        """Saves the record of a file whose content is already in the store."""
+        now = self._ports.now()
+        item = content.item
+        row = session.get(DocumentRow, known.id) if known is not None else None
+        if row is None:
+            row = self._new_row(item, key, archive_id, now)
+            session.add(row)
+            kind = EntryKind.ADDED
+        elif row.state == _DELETED:
+            kind = EntryKind.RESTORED
+        elif row.digest is None:
+            # It was skipped before, so its content is new to us.
+            kind = EntryKind.ADDED
+        else:
+            kind = EntryKind.CHANGED
+        same_content = row.digest == content.digest
+        previous = row.version if row.digest is not None else None
+        moved = row.path != item.path
+        if moved:
+            self._move(session, row, item, key)
+        self._describe(row, item)
+        row.path_key = key
+        row.is_archive = content.detected.is_archive
+        row.size_bytes = content.size
+        row.media_type = content.detected.media_type
+        if same_content and kind is not EntryKind.RESTORED:
+            if not moved:
+                self._counts["unchanged"] += 1
+            return row
+        if not same_content:
+            row.version = row.version + 1 if row.digest is not None else 1
+            row.digest = content.digest
+            row.page_count = row.confidence = None
+            row.corrected = False
+            if not row.is_archive:
+                session.add(_version_row(row, now))
+        self._set_state(row, DocumentState.STORED, None, now)
+        if not row.is_archive:
+            self._report(session, kind, row)
+            self._announce(row, _CHANGE_OF[kind], previous)
+        return row
+
+    def _save_archive(self, content: Content, key: str, known: _Known | None) -> None:
+        with self._ports.open_session() as session:
+            row = self._save(session, content, key, known)
+            archive_id, archive_path, item_id = row.id, row.path, row.item_id
+        members = self._load_known(archive_id=archive_id)
+        by_key = {entry.path_key: entry for entry in members}
+        unseen = {entry.id: entry for entry in members}
+        movable: dict[str, list[_Known]] | None = None
+        used: set[str] = set()
+        media_type = content.detected.media_type
+        for member in read_archive(content.file, media_type, self._limits.archive):
+            if self._should_stop():
+                return
+            path = f"{archive_path}/{member.path}" if member.path else archive_path
+            item = SourceItem(
+                id=f"{item_id}!/{member.path}",
+                path=path,
+                size=member.size,
+                modified_at=member.modified_at,
+            )
+            member_key = match_key(path)
+            while member_key in used:
+                member_key += "\0"
+            used.add(member_key)
+            match = by_key.get(member_key)
+            if match is not None:
+                unseen.pop(match.id, None)
+            self._counts["in_archives"] += 1
+            if member.problem is not None or member.file is None:
+                problem = member.problem or problems.damaged()
+                self._save_problem(item, member_key, match, problem, archive_id)
+                continue
+            with read_content(member.file, item, max_bytes=self._limits.file_bytes) as copy:
+                if match is None:
+                    if movable is None:
+                        movable = _by_digest(
+                            [entry for entry in members if entry.path_key not in used]
+                        )
+                    match = _take_moved(movable, copy)
+                    if match is not None:
+                        unseen.pop(match.id, None)
+                self._ports.artifacts.put(copy.file, ARTIFACT_DOCUMENT)
+                with self._ports.open_session() as session:
+                    self._save(session, copy, member_key, match, archive_id)
+        self._mark_deleted([entry for entry in unseen.values() if entry.state != _DELETED])
+
+    def _save_problem(
+        self,
+        item: SourceItem,
+        key: str,
+        known: _Known | None,
+        problem: Problem,
+        archive_id: str | None = None,
+    ) -> None:
+        self._count_skipped(problem)
+        now = self._ports.now()
+        with self._ports.open_session() as session:
+            row = session.get(DocumentRow, known.id) if known is not None else None
+            if row is None and problem.code not in _NOT_DOCUMENTS:
+                row = self._new_row(item, key, archive_id, now)
+                session.add(row)
+            if row is not None:
+                if row.path != item.path:
+                    self._move(session, row, item, key)
+                if row.digest is None or row.state == _DELETED:
+                    self._describe(row, item)
+                    self._set_state(row, DocumentState.SKIPPED, problem, now)
+                elif not problem.retry:
+                    # The last readable version stays in use. Do not read this one again.
+                    row.source_version = item.version
+            entry = self._entry(EntryKind.SKIPPED, item.path, row)
+            entry.code = problem.code
+            entry.message = problem.message
+            entry.next_step = problem.next_step
+            if row is not None and row.digest is not None:
+                entry.message += " The last version that could be read stays in use."
+            session.add(entry)
+
+    def _mark_deleted(self, entries: Iterable[_Known]) -> None:
+        now = self._ports.now()
+        waiting = [entry.id for entry in entries]
+        while waiting:
+            row_id = waiting.pop()
+            with self._ports.open_session() as session:
+                row = session.get_one(DocumentRow, row_id)
+                if row.is_archive:
+                    members = select(DocumentRow.id).where(
+                        DocumentRow.archive_id == row.id, DocumentRow.state != _DELETED
+                    )
+                    waiting.extend(session.scalars(members))
+                had_content = row.digest is not None and not row.is_archive
+                self._set_state(row, DocumentState.DELETED, _GONE_AT_SOURCE, now)
+                if had_content:
+                    self._report(session, EntryKind.DELETED, row)
+                    self._announce(row, ChangeKind.DELETED, row.version)
+
+    # Rows
+
+    def _new_row(
+        self, item: SourceItem, key: str, archive_id: str | None, now: datetime
+    ) -> DocumentRow:
+        row = DocumentRow(
+            id=new_id(),
+            project_id=self._source.project_id,
+            source_id=self._source.id,
+            archive_id=archive_id,
+            is_archive=False,
+            path=item.path,
+            path_key=key,
+            media_type=guess_from_name(item.path),
+            size_bytes=item.size or 0,
+            version=0,
+            first_seen_at=now,
+            changed_at=now,
+            state=DocumentState.LISTED,
+            corrected=False,
+        )
+        self._describe(row, item)
+        return row
+
+    def _describe(self, row: DocumentRow, item: SourceItem) -> None:
+        row.item_id = item.id
+        row.path = item.path
+        row.folder, _, row.name = item.path.rpartition("/")
+        row.source_version = item.version
+        row.source_version_label = item.version_label
+        row.url = item.url
+        row.author = item.author
+        row.created_at = item.created_at
+        row.modified_at = item.modified_at
+        row.last_seen_at = self._ports.now()
+        if item.size is not None:
+            row.size_bytes = item.size
+
+    def _move(self, session: Session, row: DocumentRow, item: SourceItem, key: str) -> None:
+        previous = row.path
+        self._describe(row, item)
+        row.path_key = key
+        row.changed_at = self._ports.now()
+        if row.is_archive:
+            members = select(DocumentRow).where(DocumentRow.archive_id == row.id)
+            for member in session.scalars(members):
+                inner = member.path[len(previous) :]
+                member.path = row.path + inner
+                member.path_key = match_key(member.path)
+                member.folder = member.path.rpartition("/")[0]
+                member.item_id = f"{row.item_id}!{inner}"
+                member.changed_at = row.changed_at
+                self._announce(member, ChangeKind.MOVED, member.version)
+            return
+        self._report(session, EntryKind.MOVED, row, previous)
+        self._announce(row, ChangeKind.MOVED, row.version)
+
+    @staticmethod
+    def _set_state(
+        row: DocumentRow, state: DocumentState, problem: Problem | None, now: datetime
+    ) -> None:
+        row.state = state
+        row.state_code = problem.code if problem else None
+        row.state_reason = problem.message if problem else None
+        row.state_next_step = problem.next_step if problem else None
+        row.changed_at = now
+
+    def _load_known(self, archive_id: str | None) -> list[_Known]:
+        found = select(
+            DocumentRow.id,
+            DocumentRow.path,
+            DocumentRow.path_key,
+            DocumentRow.item_id,
+            DocumentRow.source_version,
+            DocumentRow.digest,
+            DocumentRow.state,
+            DocumentRow.state_code,
+            DocumentRow.size_bytes,
+            DocumentRow.is_archive,
+        ).where(DocumentRow.source_id == self._source.id, DocumentRow.archive_id == archive_id)
+        with self._ports.open_session() as session:
+            return [_Known(*cast("Any", row)) for row in session.execute(found)]
+
+    # Report
+
+    def _start(self, trigger: str) -> None:
+        with self._ports.open_session() as session:
+            session.add(
+                SyncRow(
+                    id=self._sync_id,
+                    source_id=self._source.id,
+                    project_id=self._source.project_id,
+                    trigger=trigger,
+                    state=SyncState.RUNNING,
+                    started_at=self._ports.now(),
+                    counts={},
+                )
+            )
+            self._audit(session, "sources.sync_started", AuditResult.STARTED)
+
+    def _finish(
+        self, state: SyncState, error: str | None = None, next_step: str | None = None
+    ) -> None:
+        counts: dict[str, object] = dict(self._counts)
+        counts["skipped"] = self._skipped.total()
+        counts["skipped_by_reason"] = dict(self._skipped)
+        with self._ports.open_session() as session:
+            row = session.get_one(SyncRow, self._sync_id)
+            row.state = state
+            row.finished_at = self._ports.now()
+            row.counts = counts
+            row.error = error
+            row.error_next_step = next_step
+            self._audit(session, "sources.sync_finished", _AUDIT_RESULT[state])
+        for change in self._changes:
+            self._ports.events.publish(TOPIC_DOCUMENT_CHANGED, change.as_dict())
+        self._ports.events.publish(
+            TOPIC_SYNC_FINISHED,
+            {
+                "sync_id": self._sync_id,
+                "source_id": self._source.id,
+                "project_id": self._source.project_id,
+                "state": state.value,
+                "counts": counts,
+            },
+        )
+
+    def _audit(self, session: Session, action: str, result: AuditResult) -> None:
+        details: dict[str, str | int | bool | None] = {"sync_id": self._sync_id}
+        for name in ("found", "added", "changed", "moved", "deleted", "restored"):
+            details[f"{name}_count"] = self._counts[name]
+        details["skipped_count"] = self._skipped.total()
+        self._ports.security.audit.record(
+            action,
+            "source",
+            self._source.id,
+            details if result is not AuditResult.STARTED else {"sync_id": self._sync_id},
+            category=AuditCategory.JOB,
+            result=result,
+            project_id=self._source.project_id,
+            actor=self._actor,
+            session=session,
+        )
+
+    def _count_skipped(self, problem: Problem) -> None:
+        self._skipped[problem.code.value] += 1
+
+    def _report(
+        self, session: Session, kind: EntryKind, row: DocumentRow, previous: str | None = None
+    ) -> None:
+        self._counts[kind.value] += 1
+        entry = self._entry(kind, row.path, row)
+        entry.previous_path = previous
+        session.add(entry)
+
+    def _entry(self, kind: EntryKind, path: str, row: DocumentRow | None) -> SyncEntryRow:
+        return SyncEntryRow(
+            id=new_id(),
+            sync_id=self._sync_id,
+            document_id=row.id if row is not None else None,
+            kind=kind,
+            path=path,
+        )
+
+    def _announce(self, row: DocumentRow, kind: ChangeKind, previous: int | None) -> None:
+        self._changes.append(
+            DocumentChange(
+                document_id=row.id,
+                project_id=row.project_id,
+                source_id=row.source_id,
+                kind=kind,
+                version=row.version,
+                at=row.changed_at,
+                previous_version=previous,
+                reason=row.state_reason,
+            )
+        )
+
+
+_DELETED = DocumentState.DELETED.value
+_GONE_AT_SOURCE = Problem(
+    ProblemCode.GONE,
+    "The file is no longer at the source.",
+    "Nothing to do. Its earlier versions stay readable.",
+)
+_UNEXPECTED = (
+    "The sync stopped because of an unexpected error in the app.",
+    "Sync again. If it stops again, open Diagnostics and send the file to support.",
+)
+_AUDIT_RESULT = {
+    SyncState.FINISHED: AuditResult.SUCCEEDED,
+    SyncState.FAILED: AuditResult.FAILED,
+    SyncState.CANCELLED: AuditResult.CANCELLED,
+}
+_CHANGE_OF = {
+    EntryKind.ADDED: ChangeKind.ADDED,
+    EntryKind.CHANGED: ChangeKind.CHANGED,
+    EntryKind.RESTORED: ChangeKind.RESTORED,
+}
+
+
+def _version_row(row: DocumentRow, now: datetime) -> VersionRow:
+    if row.digest is None:
+        raise ValueError("a version needs content")
+    return VersionRow(
+        document_id=row.id,
+        version=row.version,
+        digest=row.digest,
+        media_type=row.media_type,
+        size_bytes=row.size_bytes,
+        path=row.path,
+        source_version_label=row.source_version_label,
+        modified_at=row.modified_at,
+        stored_at=now,
+    )
+
+
+def _by_digest(entries: Iterable[_Known]) -> dict[str, list[_Known]]:
+    found: dict[str, list[_Known]] = defaultdict(list)
+    for entry in entries:
+        if entry.digest is not None:
+            found[entry.digest].append(entry)
+    return found
+
+
+def _take_moved(movable: dict[str, list[_Known]], content: Content) -> _Known | None:
+    """The missing document with this content. The one with the same name comes first."""
+    candidates = movable.get(content.digest)
+    if not candidates:
+        return None
+    name = content.item.name
+    best = min(candidates, key=lambda entry: entry.path.rpartition("/")[2] != name)
+    candidates.remove(best)
+    return best
+
+
+__all__ = ["EntryKind", "Limits", "Progress", "SyncState", "Syncer"]
