@@ -50,9 +50,8 @@ def list_files(entry: ModelEntry, hub: Hub) -> dict[str, Any]:
 
 
 def main() -> int:
-    hub = Hub(
-        url=HUGGING_FACE, client=httpx.Client
-    )  # egress: a tool for developers. The app never runs it
+    connect = httpx.Client  # egress: a tool for developers. The app never runs it
+    hub = Hub(url=HUGGING_FACE, client=connect)
     entries = [
         entry for entry in load_installed().entries.values() if entry.kind is ModelKind.OPEN_WEIGHTS
     ]
