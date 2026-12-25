@@ -126,6 +126,7 @@ def prepare_run_folder(
     start_adapter: str | None = None,
     start_checkpoint: str | None = None,
     base_weights_digest: str | None = None,
+    max_seconds: float | None = None,
 ) -> RunInputs:
     """Check the datasets, then write the rows, `run.yaml` and `inputs.json`.
 
@@ -162,6 +163,7 @@ def prepare_run_folder(
         parent=parent,
         code_version=code_version,
         base_weights_digest=base_weights_digest,
+        max_seconds=max_seconds,
         sample=sample,
     )
     write_atomic(folder.run_file, dump_run_file(spec))

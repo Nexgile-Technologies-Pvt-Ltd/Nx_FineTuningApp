@@ -75,6 +75,8 @@ The adapter keeps its rank, alpha and layers, and fits only its own base model. 
 | `start/` | engine | The adapter to start from, when the run file names one |
 | `adapter/stage-0/` | worker | The result of each stage, as safetensors. The record names the one to use |
 
+`inputs.json` can hold `max_seconds`. The worker then ends by itself before that much working time is over, with a last check and a result. If it cannot, for example while it loads the model, it ends without a result at the limit. The code is `time_limit`. A search uses this for its budget.
+
 The base model is not in the folder. The worker gets it with `--model-dir`.
 
 ## The run file

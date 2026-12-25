@@ -21,7 +21,11 @@ from nx_trainer.testing import make_run_folder, sample_texts
 
 from .mini_model import build
 
-pytest.register_assert_rewrite("nx_trainer.testing.checkpoints", "nx_trainer.testing.early_stop")
+pytest.register_assert_rewrite(
+    "nx_trainer.testing.checkpoints",
+    "nx_trainer.testing.early_stop",
+    "nx_trainer.testing.time_limit",
+)
 
 
 @pytest.fixture(scope="session")

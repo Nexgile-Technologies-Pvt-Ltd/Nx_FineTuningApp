@@ -60,8 +60,11 @@ from nx_trainer.rows import (
     padding_token,
     read_rows,
 )
-from nx_trainer.session import STAGE_DONE, Result, RunCancelled, Session
+from nx_trainer.session import OUT_OF_TIME, STAGE_DONE, Result, RunCancelled, Session
 from nx_trainer.stopping import BestTracker, RewardWatch
+
+SPARE = 1.25
+"""How much more time than so far the last steps could need, before a time limit (proposed)."""
 
 
 @dataclass(slots=True)
@@ -253,6 +256,7 @@ class StageRun:
         backend sets it."""
         self._saves_anyway = False
         self._pace = Pace()
+        self._slowest_step = self._slowest_check = 0.0
         self._step_started = self._step_ended = 0.0
         self._tokens_before = 0
         self._last_save = time.monotonic()
@@ -400,8 +404,28 @@ class StageRun:
             self.pause(RunPaused("pause", "The run is paused. Resume goes on from this step."))
         if self.paused:
             after.save = after.stop = True
+        elif not last and not self._has_time_for_another(after):
+            after.check, after.save, after.stop = bool(every), True, True
+            self.save_reason = CheckpointReason.END
+            self.session.out_of_time = True
         self._saves_anyway = after.save
         return after
+
+    def _has_time_for_another(self, planned: Next) -> bool:
+        """Whether one more step fits before the time limit, with the last check and the last
+        save after it. The last step of a run is always checked, so that its result counts."""
+        left = self.session.seconds_left
+        self._slowest_step = max(self._slowest_step, time.monotonic() - self._step_started)
+        if left == math.inf:
+            return True
+        settings = self.stage.settings
+        batches = math.ceil(len(self.rows.validation) / settings.batch_size)
+        # Before the first check: a batch to check takes no longer than one to learn from.
+        check = self._slowest_check or (
+            self._slowest_step * batches / settings.gradient_accumulation
+        )
+        ends = 2 if planned.check or planned.save else 1
+        return left >= SPARE * (self._slowest_step + ends * check)
 
     def pause(self, paused: RunPaused) -> None:
         """Save after this step, and stop."""
@@ -532,7 +556,9 @@ class StageRun:
 
     def report_save(self, step: int) -> None:
         if self._step_ended:
-            self._pace.check(time.monotonic() - self._step_ended)
+            seconds = time.monotonic() - self._step_ended
+            self._pace.check(seconds)
+            self._slowest_check = max(self._slowest_check, seconds)
         self._last_save = time.monotonic()
         folder = self.checkpoint_folder(step)
         if not folder.is_dir():
@@ -597,6 +623,12 @@ class StageRun:
                 f"checks in a row, so the run stopped at step {step}. The result is "
                 f"{'the best checkpoint, from' if used == lowest else 'the checkpoint of'} "
                 f"step {used}."
+            )
+        elif session.out_of_time:
+            code = OUT_OF_TIME
+            message = (
+                f"The time for this run was up, so it stopped at step {step} of "
+                f"{self.rows.total_steps}. The result is the checkpoint of step {used}."
             )
         else:
             code = "finished"
@@ -690,6 +722,12 @@ def run_stages(session: Session, one_stage: Callable[[int], Result]) -> Result:
             result = _finished(session, number)
             continue
         session.stop_if_told()
+        if session.out_of_time:
+            raise WorkerFailure(
+                OUT_OF_TIME,
+                f"The time for this run was up before part {number + 1} could begin.",
+                "Give it more time. The adapter of the part before can be used.",
+            )
         result = one_stage(number)
     assert result is not None
     return result

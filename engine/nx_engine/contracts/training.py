@@ -30,6 +30,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -672,6 +673,9 @@ class RunInputs(_Report):
     container_digest: Digest | None = None
     base_weights_digest: Digest | None = None
     """`registry.weights_digest` of the model files, from the catalogue."""
+    max_seconds: Annotated[float, Field(gt=0)] | None = None
+    """The most working time of this run, over all its processes. The worker ends by itself
+    before it is up, also when no engine is there to stop it."""
     sample: bool = False
     """True when the rows are made up."""
 
@@ -954,7 +958,7 @@ class StageOutcome(_Report):
 
     stage: int
     code: str
-    """`finished` or `stopped_early`."""
+    """`finished`, `stopped_early` or `time_limit`."""
     message: str
     steps: int
     """The last step that was trained."""
@@ -977,7 +981,8 @@ class EndEvent(_Event):
     type: Literal["end"] = "end"
     state: EndState
     code: str
-    """A stable name for the reason, such as `finished`, `stopped_early` or `out_of_memory`."""
+    """A stable name for the reason, such as `finished`, `stopped_early`, `time_limit` or
+    `out_of_memory`."""
     message: str
     next_step: str | None = None
     stage: int | None = None
@@ -1047,7 +1052,8 @@ class EventReader:
 
 
 class EventWriter:
-    """Used by the workers. Adds events to `events.jsonl`, also after a crash or a resume."""
+    """Used by the workers. Adds events to `events.jsonl`, also after a crash or a resume.
+    More than one thread can write."""
 
     def __init__(
         self,
@@ -1064,6 +1070,7 @@ class EventWriter:
         self._sample = sample
         self._elapsed_before = elapsed_before
         self._waiting: list[str] = []
+        self._lock = threading.Lock()
         self._file = path.open("ab", buffering=0)
         data = path.read_bytes()
         if data and not data.endswith(b"\n"):
@@ -1081,17 +1088,18 @@ class EventWriter:
         return self._elapsed_before + self._clock() - self._started
 
     def write(self, event_class: type[_Event], **values: Any) -> _Event:
-        self._seq += 1
-        event = event_class(
-            seq=self._seq,
-            at=self._now(),
-            elapsed_s=round(self.elapsed_s, 3),
-            sample=self._sample,
-            **values,
-        )
-        self._waiting.append(event.model_dump_json(by_alias=True) + "\n")
-        self._flush()
-        return event
+        with self._lock:
+            self._seq += 1
+            event = event_class(
+                seq=self._seq,
+                at=self._now(),
+                elapsed_s=round(self.elapsed_s, 3),
+                sample=self._sample,
+                **values,
+            )
+            self._waiting.append(event.model_dump_json(by_alias=True) + "\n")
+            self._flush()
+            return event
 
     def _flush(self) -> None:
         """A full disk must not end a run that could still save itself. The lines wait."""

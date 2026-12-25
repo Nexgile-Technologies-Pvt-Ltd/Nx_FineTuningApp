@@ -1,4 +1,4 @@
-"""Pausing, resuming and forking with TRL. The tests are those that both workers share."""
+"""Pausing, resuming, forking and time limits with TRL. The tests are those that both workers share."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from nx_trainer.testing.checkpoints import *  # noqa: F403
 from nx_trainer.testing.checkpoints import Rows, Worker
+from nx_trainer.testing.time_limit import *  # noqa: F403
 
 
 @pytest.fixture

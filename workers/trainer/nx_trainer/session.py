@@ -5,7 +5,10 @@ The parts that need a training library are in a `Backend`.
 
 from __future__ import annotations
 
+import math
+import os
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -110,11 +113,19 @@ class Session:
         """The app, a package or the GPU is another one than when the checkpoint was written."""
         self.outcomes: dict[int, StageOutcome] = {}
         """Of the stages that have a result, also from before a pause."""
+        self.out_of_time = False
+        """The run stopped because of `RunInputs.max_seconds`."""
         self._writer = writer
         self._cancelled = False
 
     def event(self, event_class: type, **values: Any) -> None:
         self._writer.write(event_class, **values)
+
+    @property
+    def seconds_left(self) -> float:
+        """Until the time limit of this run. Without a limit there is no end."""
+        most = self.inputs.max_seconds
+        return math.inf if most is None else most - self._writer.elapsed_s
 
     def stage_end(self, outcome: StageOutcome) -> None:
         self.outcomes[outcome.stage] = outcome
@@ -218,6 +229,54 @@ class RunCancelled(Exception):
     pass
 
 
+OUT_OF_TIME = "time_limit"
+"""The code of a run or a part that ended because of its time limit."""
+
+
+class Deadline:
+    """Ends this process when the time of the run is up, whatever it is doing.
+
+    A run stops by itself a little earlier, with a result. This is for what cannot be planned,
+    such as a model that takes very long to load. The limit is a promise about money.
+    """
+
+    def __init__(self, writer: EventWriter, max_seconds: float | None) -> None:
+        self.session: Session | None = None
+        """Set as soon as there is one."""
+        self._writer = writer
+        self._lock = threading.Lock()
+        self._timer: threading.Timer | None = None
+        if max_seconds is not None:
+            left = max(0.0, max_seconds - writer.elapsed_s)
+            self._timer = threading.Timer(left, self._end_now)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def lift(self) -> None:
+        """The run has ended by itself. If the time is up at this very moment, this waits for
+        the end of the process."""
+        self._lock.acquire()
+        if self._timer:
+            self._timer.cancel()
+
+    def _end_now(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            return
+        session = self.session
+        self._writer.write(
+            EndEvent,
+            state=EndState.FAILED,
+            code=OUT_OF_TIME,
+            message="The time for this run was up before it could stop by itself.",
+            next_step="Give it more time, or make the run shorter.",
+            stage=session.stage if session else None,
+            step=session.step if session else None,
+            best_step=session.best_step if session else None,
+            adapter=_finished_adapter(session),
+        )
+        os._exit(ExitCode.FAILED)
+
+
 def run_worker(
     run_dir: Path,
     model_dir: Path,
@@ -237,9 +296,11 @@ def run_worker(
     started_at = before[0].at if before else datetime.now(UTC)
     state, code, message, next_step = EndState.FAILED, "unexpected", "", None
     result: Result | None = None
+    deadline: Deadline | None = None
     try:
         spec, inputs = _read_folder(folder)
         writer.mark_sample(inputs.sample)
+        deadline = Deadline(writer, inputs.max_seconds)
         old_record = read_record(folder)
         backend = make_backend()
         devices = backend.devices()
@@ -270,6 +331,7 @@ def run_worker(
             resumed_from_step=found.state.step if found.state else None,
             environment=now,
         )
+        deadline.session = session
         session.phase(PhaseName.CHECKING)
         if changed:
             session.warn("other_number_format", changed)
@@ -304,6 +366,8 @@ def run_worker(
                 "Look at the log of the run. If it happens again, send a diagnostics file to "
                 "support."
             )
+    if deadline:
+        deadline.lift()
     stage = session.stage if session else None
     step = session.step if session else None
     best = result.best_step if result else session.best_step if session else None

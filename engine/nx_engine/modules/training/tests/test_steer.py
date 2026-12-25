@@ -177,7 +177,7 @@ def test_a_fork_records_its_parent_and_what_changed(lab: Lab, parent: dict[str, 
     assert fork["repeats_run_id"] is None
     ended = lab.wait(fork["id"])
     assert ended["state"] == "succeeded"
-    assert steps(lab, fork["id"]) == list(range(31, 61))
+    assert steps(lab, fork["id"]) == list(range(31, 101)), "more epochs, more steps"
     record = lab.get(f"/runs/{fork['id']}/record")
     assert record["parent"]["run_id"] == parent["id"]
     assert record["parent"]["checkpoint_step"] == 30

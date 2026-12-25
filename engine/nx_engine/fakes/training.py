@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from nx_engine.contracts.training import (
@@ -151,8 +152,10 @@ def sample_events(
     steps: int = 60,
     seconds_per_step: float = 5.0,
     seed: int = 0,
+    worse_by: float = 0.0,
 ) -> list[Event]:
-    """All events of a made-up run. The same arguments always give the same events."""
+    """All events of a made-up run. The same arguments always give the same events. `worse_by`
+    is added to each validation loss of the first stage."""
     noise = random.Random(seed)
     events: list[Event] = []
     elapsed = 0.0
@@ -294,7 +297,7 @@ def sample_events(
                 return events
             if step % check_every == 0:
                 # Lowest at two thirds, then it rises: the model learns the rows by heart.
-                value = 0.72 + 1.8 * (part - 0.66) ** 2 + noise.gauss(0, 0.004)
+                value = 0.72 + 1.8 * (part - 0.66) ** 2 + noise.gauss(0, 0.004) + worse_by
                 if preference:
                     value = 0.68 - 0.25 * part + noise.gauss(0, 0.004)
                 elapsed += 4
@@ -540,6 +543,7 @@ def replay(
     marked as sample data, even when the recording comes from a real run."""
     before = EventReader(folder.events).read()
     writes = _CheckpointFiles(folder)
+    most_seconds = writes.max_seconds
     passed = 0.0
 
     def clock() -> float:
@@ -584,6 +588,8 @@ def replay(
                     step=step,
                 )
                 return ExitCode.PAUSED if pausing else ExitCode.CANCELLED
+            if elapsed_before + passed + wait > most_seconds:
+                return _out_of_time(folder, writer, writes, written, run_id)
             sleep(wait / speed)
             passed += wait
             values = {
@@ -602,14 +608,50 @@ def replay(
                 writes.add_adapter(event.stage, event.result_step)
             new = writer.write(type(event), **values)
             written.append(new)  # type: ignore[arg-type]
-    if folder.run_file.exists():
-        record = sample_record(load_run_file(folder.run_file), run_id, written)
-        if record is not None:
-            record = record.model_copy(update={"parent": writes.parent})
-            write_atomic(folder.record, record.model_dump_json(by_alias=True, indent=2) + "\n")
+    _write_record(folder, writes, run_id, written)
     if not todo or not isinstance(todo[-1], EndEvent):
         return 1  # a crash
     return ExitCode.SUCCEEDED if todo[-1].state is EndState.SUCCEEDED else ExitCode.FAILED
+
+
+def _write_record(
+    folder: RunFolder, writes: _CheckpointFiles, run_id: str, written: Sequence[Event]
+) -> None:
+    if not folder.run_file.exists():
+        return
+    record = sample_record(load_run_file(folder.run_file), run_id, written)
+    if record is not None:
+        record = record.model_copy(update={"parent": writes.parent})
+        write_atomic(folder.record, record.model_dump_json(by_alias=True, indent=2) + "\n")
+
+
+def _out_of_time(
+    folder: RunFolder,
+    writer: EventWriter,
+    writes: _CheckpointFiles,
+    written: list[Event],
+    run_id: str,
+) -> int:
+    """What the real worker does when `RunInputs.max_seconds` is nearly up."""
+    checks = [event for event in written if isinstance(event, ValidationEvent) and event.best]
+    steps = [event for event in written if isinstance(event, StepEvent)]
+    if not checks:
+        message = "Sample: the time was up before the first check."
+        writer.write(EndEvent, state=EndState.FAILED, code="time_limit", message=message)
+        return ExitCode.FAILED
+    best, last = checks[-1], steps[-1]
+    message = f"Sample: the time was up, so the run stopped at step {last.step}."
+    values: dict[str, Any] = {"stage": last.stage, "code": "time_limit", "message": message}
+    writes.add_adapter(last.stage, best.step)
+    end = writer.write(
+        StageEndEvent, steps=last.step, best_step=best.step, result_step=best.step, **values
+    )
+    written.append(end)  # type: ignore[arg-type]
+    values |= {"step": last.step, "best_step": best.step}
+    end = writer.write(EndEvent, state=EndState.SUCCEEDED, **values)
+    written.append(end)  # type: ignore[arg-type]
+    _write_record(folder, writes, run_id, written)
+    return ExitCode.SUCCEEDED
 
 
 def _last_checkpoint(events: Sequence[Event]) -> tuple[int, int]:
@@ -636,6 +678,11 @@ class _CheckpointFiles:
             return 0, 0
         state = read_checkpoint(self._folder.resolve(self._inputs.start_checkpoint))
         return (state.stage, state.step) if state else (0, 0)
+
+    @property
+    def max_seconds(self) -> float:
+        most = self._inputs.max_seconds if self._inputs else None
+        return math.inf if most is None else most
 
     @property
     def parent(self) -> Parent | None:
@@ -713,6 +760,21 @@ def _after_checkpoint(
                 yield event
 
 
+def _made_up_result(folder: RunFolder) -> dict[str, Any]:
+    """Some settings are better than others, so that a search has something to find. The best
+    learning rate is 8e-5, and the best rank is 16. This is made up, and true for no model."""
+    if not folder.run_file.exists():
+        return {}
+    spec = load_run_file(folder.run_file)
+    settings = spec.stages[0].settings
+    away = math.log10(settings.learning_rate / 8e-5)
+    usual = math.log10(2e-4 / 8e-5)
+    worse = 0.12 * (away**2 - usual**2) + 0.01 * abs(math.log2(spec.adapter.rank / 16))
+    if spec.seed != RunSpec.model_fields["seed"].default:
+        worse += random.Random(spec.seed).gauss(0, 0.004)
+    return {"steps": max(10, round(20 * settings.epochs)), "worse_by": worse}
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m nx_engine.fakes.training",
@@ -734,7 +796,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if not recorded:
             parser.error(f"There are no events in {options.events}")
     else:
-        recorded = sample_events(options.scenario, run_id=folder.path.name)
+        recorded = sample_events(
+            options.scenario, run_id=folder.path.name, **_made_up_result(folder)
+        )
     return replay(folder, recorded, speed=options.speed)
 
 

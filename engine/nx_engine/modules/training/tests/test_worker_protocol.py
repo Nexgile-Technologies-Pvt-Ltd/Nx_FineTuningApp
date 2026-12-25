@@ -27,10 +27,13 @@ from nx_engine.contracts.training import (
     MemoryEvent,
     PhaseEvent,
     PhaseName,
+    RowsFile,
     RunFolder,
+    RunInputs,
     RunNotFoundError,
     RunState,
     RunStateError,
+    StageInputs,
     StartEvent,
     StepEvent,
     Training,
@@ -361,6 +364,30 @@ def test_the_fake_worker_can_be_cancelled(tmp_path: Path) -> None:
     folder = prepared(tmp_path)
     write_control(folder, ControlCommand.CANCEL)
     assert replay(folder, sample_events(), speed=1, sleep=lambda _: None) == ExitCode.CANCELLED
+
+
+@pytest.mark.parametrize(
+    ("most", "code"), [(200.0, ExitCode.SUCCEEDED), (30.0, ExitCode.FAILED), (0.5, ExitCode.FAILED)]
+)
+def test_the_fake_worker_ends_before_its_time_limit(
+    tmp_path: Path, most: float, code: ExitCode
+) -> None:
+    folder = prepared(tmp_path)
+    rows = RowsFile(path="data/stage-0/train.jsonl", sha256="sha256:" + "0" * 64, rows=1)
+    inputs = RunInputs(
+        run_id="run 1",
+        run_file_digest=sample_spec().digest,
+        stages=(StageInputs(train=rows),),
+        max_seconds=most,
+    )
+    write_atomic(folder.inputs, inputs.model_dump_json(by_alias=True))
+    assert replay(folder, sample_events(), speed=1, sleep=lambda _: None) == code
+    events = EventReader(folder.events).read()
+    assert isinstance(events[-1], EndEvent)
+    assert events[-1].code == "time_limit"
+    assert events[-1].elapsed_s <= most
+    record = read_record(folder)
+    assert (record is not None) == (code == ExitCode.SUCCEEDED), "a result, or none"
 
 
 # The fake module
