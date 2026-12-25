@@ -120,7 +120,8 @@ def test_the_policy_from_a_draft_to_the_return(client: TestClient) -> None:
     trial = {"agent_id": agent_id, "task": "Claims triage", "data_class": "personal"}
     now = client.post(f"{URL}/policy/try", json=trial).json()
     then = client.post(f"{URL}/policy/try", json=trial | {"use_draft": True}).json()
-    assert (now["decision"]["target_id"], then["decision"]["target_id"]) == (model_id, None)
+    assert (now["target_id"], then["target_id"]) == (model_id, None)
+    assert [c["verdict"] for c in then["candidates"]] == ["refused"]
     assert then["limit_names"] == ["Personal data stays here"]
 
     refused = client.post(f"{URL}/policy/draft/activate", json={"revision": 7, "reason": "No"})

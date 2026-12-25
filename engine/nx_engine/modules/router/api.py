@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import Field
 
+from nx_engine.contracts import pricing
 from nx_engine.contracts.router import (
     Agent,
+    Candidate,
     GatewayStatus,
     ModelKind,
     RouteRequest,
@@ -16,7 +18,7 @@ from nx_engine.contracts.router import (
     Target,
     TargetSpec,
 )
-from nx_engine.core.types import ContractModel, UtcDatetime
+from nx_engine.core.types import ContractModel, Money, UtcDatetime
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
 from nx_engine.modules.router.policy import RoutingPolicy
@@ -25,7 +27,6 @@ from nx_engine.modules.router.routing import (
     DraftReview,
     PolicyComparison,
     TaskTraffic,
-    TriedRequest,
 )
 from nx_engine.modules.router.service import RouterService, current
 from nx_engine.modules.router.targets import LINE
@@ -305,6 +306,30 @@ class RouteTrial(ContractModel):
     use_draft: bool = Field(default=False, description="Decide with the draft.")
 
 
+class CandidateView(ContractModel):
+    target_id: str
+    name: str
+    kind: ModelKind
+    verdict: Literal["chosen", "not_needed", "refused", "failed"]
+    reason_code: str
+    reason: str
+    evaluation_id: str | None = Field(description="The test run that this model passed.")
+    estimated_cost: Money | None = Field(description="For this request. None: not known.")
+
+
+class RouteTrialResult(ContractModel):
+    """What would happen to a request. The same candidates stand in the decision log."""
+
+    target_id: str | None = Field(description="None when no model is allowed.")
+    reason: str
+    task: str | None
+    unknown_task: bool
+    policy_number: int = Field(description="0 for the draft.")
+    rule_names: list[str] = Field(description="All rules that fit. The first one decided.")
+    limit_names: list[str] = Field(description="The hard limits that counted.")
+    candidates: list[CandidateView]
+
+
 @router.get("/policy")
 def get_policy(service: Service) -> PolicyOverview:
     """Return the active policy, the draft, and the version that one button returns to."""
@@ -366,10 +391,10 @@ def compare_policies(service: Service, before: str, after: str) -> PolicyCompari
 
 
 @router.post("/policy/try", openapi_extra={"x-audit": "It only answers what would happen."})
-def try_request(body: RouteTrial, service: Service) -> TriedRequest:
+def try_request(body: RouteTrial, service: Service) -> RouteTrialResult:
     """Say which model would get a request, and why. Nothing is sent and nothing is logged."""
     draft = service.routing.policies.draft() if body.use_draft else None
-    return service.routing.try_out(
+    tried = service.routing.try_out(
         RouteRequest(
             agent_id=body.agent_id,
             task=body.task or None,
@@ -383,6 +408,38 @@ def try_request(body: RouteTrial, service: Service) -> TriedRequest:
         has_tools=body.has_tools,
         key_id=body.key_id,
     )
+    decision = tried.decision
+    return RouteTrialResult(
+        target_id=decision.target_id,
+        reason=decision.reason,
+        task=decision.task,
+        unknown_task=tried.unknown_task,
+        policy_number=decision.policy_number,
+        rule_names=list(tried.rule_names),
+        limit_names=list(tried.limit_names),
+        candidates=[candidate_view(candidate) for candidate in decision.candidates],
+    )
+
+
+def candidate_view(candidate: Candidate) -> CandidateView:
+    return CandidateView(
+        target_id=candidate.target_id,
+        name=candidate.target_name,
+        kind=candidate.kind,
+        verdict=candidate.verdict.value,
+        reason_code=candidate.reason_code,
+        reason=candidate.reason,
+        evaluation_id=candidate.evidence.evaluation_id if candidate.evidence else None,
+        estimated_cost=money_view(candidate.estimated_cost),
+    )
+
+
+def money_view(amount: pricing.Money | None) -> Money | None:
+    """Rounded to one millionth of the currency, for the screen only."""
+    if amount is None:
+        return None
+    micros = amount.micros + (2 * amount.picos >= pricing.PICOS_PER_MICRO)
+    return Money(amount_micros=micros, currency=amount.currency)
 
 
 def _policy_overview(service: RouterService) -> PolicyOverview:

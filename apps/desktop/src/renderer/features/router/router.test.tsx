@@ -78,6 +78,7 @@ const key = {
   agent_id: 'a1',
   ending: 'wxyz',
   is_test: false,
+  tasks: null,
   created_at: '2026-12-25T09:00:00Z',
   expires_at: null,
   revoked_at: null,
