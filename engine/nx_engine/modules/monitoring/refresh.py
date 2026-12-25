@@ -24,9 +24,11 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Activity, BudgetRefusedError, Cost, CostScope
+from nx_engine.contracts.curation import CurationWork, WorkNotFoundError
 from nx_engine.contracts.datasets import (
     DatasetsError,
     DatasetVersion,
+    DatasetWork,
     NewRow,
     RowKind,
     VersionNotReadyError,
@@ -109,6 +111,7 @@ from nx_engine.contracts.training import (
     TrainingError,
 )
 from nx_engine.core.ids import new_id
+from nx_engine.core.jobs import JobState
 from nx_engine.modules.monitoring.alerts import Alerts, Problem
 from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import RefreshLineRow, RefreshNoteRow, RefreshRow
@@ -622,26 +625,29 @@ class Refreshes:
         if not choice.uncut or row.may_go_on:
             return Go(said)
         curation = self._parts.data.curation
-        bring_up_to_date = getattr(curation, "bring_up_to_date", None)
-        if bring_up_to_date is None:
-            count = len(choice.uncut)
-            return Wait(
-                reason=f"{amount(count, 'changed document')} {_have(count)} no new passages yet.",
-                next_step="Open “Curation”, and cut the documents again. The refresh goes on by "
-                "itself.",
-                path="/curation",
-                can_go_on=True,
-                again_in=PERSON_AGAIN,
-            )
         if row.work_id is None:
-            row.work_id = str(bring_up_to_date(row.project_id))
+            row.work_id = curation.bring_up_to_date(row.project_id)
             self._keep(row.id, work_id=row.work_id)
-        busy = self._follow_work(row, curation.work(row.work_id), "The changed documents are cut")  # type: ignore[attr-defined]
-        if busy is not None:
-            return busy
-        raise _StepFailedError(
-            f"{amount(len(choice.uncut), 'changed document')} could not be cut.",
-            "Open “Curation”, and look at what is wrong with them.",
+        path = f"/curation?tab=chunks&project={row.project_id}"
+        try:
+            work = curation.work(row.work_id)
+        except WorkNotFoundError:  # it ended long ago
+            work = None
+        if work and (pause := self._follow_work(row, work, "The changed documents are cut", path)):
+            return pause
+        left = len(self._choose(row).uncut)
+        if not left:
+            return self._passages(row)
+        one, them = ("it", "it") if left == 1 else ("they", "them")
+        return Wait(
+            reason=f"{amount(left, 'changed document')} {_have(left)} no new passages yet, although "
+            f"the documents were cut. Perhaps {one} {_verb(left, 'waits', 'wait')} for a decision, "
+            "for example about personal data.",
+            next_step=f"Open “Curation”, decide about {them}, and cut the documents again. The "
+            f"refresh goes on by itself. With “Go on” it does without {them}.",
+            path=path,
+            can_go_on=True,
+            again_in=PERSON_AGAIN,
         )
 
     def _pairs(self, row: RefreshRow) -> _Outcome:
@@ -671,15 +677,28 @@ class Refreshes:
                     again_in=PERSON_AGAIN,
                 )
             self._keep(row.id, work_id=row.work_id)
-        busy = self._follow_work(row, datasets.work(row.work_id), "A teacher writes pairs")
-        return busy or Go(f"{amount(count, 'new passage')} got new rows.")
+        path = f"/datasets/versions/{row.dataset_version_id}"
+        pause = self._follow_work(row, datasets.work(row.work_id), "A teacher writes pairs", path)
+        return pause or Go(f"{amount(count, 'new passage')} got new rows.")
 
-    def _follow_work(self, row: RefreshRow, work: Any, says: str) -> Busy | None:
+    def _follow_work(
+        self, row: RefreshRow, work: CurationWork | DatasetWork, says: str, path: str
+    ) -> Busy | Wait | None:
         """A job of another module. None when it is done."""
-        if work.state in ("queued", "running"):
-            return Busy(f"{says} ({work.done:,} of {work.total:,}).")
-        if work.state == "succeeded":
+        if work.state is JobState.SUCCEEDED:
             return None
+        if work.state in (JobState.QUEUED, JobState.RUNNING):
+            count = f" ({work.done:,} of {work.total:,})" if work.total else ""
+            return Busy(" ".join(filter(None, [f"{says}{count}.", work.problem])))
+        if work.state is JobState.PAUSED:  # a new one would do, and pay for, the same work again
+            return Wait(
+                reason=f"{says}, but this is paused. {work.problem or ''}".strip(),
+                next_step=work.next_step
+                or "Let it go on there. The refresh then goes on by itself.",
+                path=path,
+                can_go_on=True,
+                again_in=PERSON_AGAIN,
+            )
         self._keep(row.id, work_id=None)
         raise _StepFailedError(work.problem or "The job did not end well.", work.next_step)
 
