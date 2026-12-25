@@ -25,7 +25,8 @@ from nx_engine.fakes.fit import BLOCKED_LINE_ID
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
-from .conftest import HOSTED_ID, Bench, Make, codes, made_up_price
+from .conftest import Bench, Make, codes
+from .stand_ins import HOSTED_ID, made_up_price
 
 DOLLAR = 1_000_000
 

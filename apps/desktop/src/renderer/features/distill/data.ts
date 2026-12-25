@@ -1,0 +1,62 @@
+/** The calls of this feature and the names of their data. */
+import type { Schemas } from '@nexgile/api-client';
+import { type Problem, toProblem } from '@nexgile/ui';
+import { useCallback, useRef, useState } from 'react';
+
+export type Options = Schemas['DistilOptions'];
+export type ModelOption = Schemas['DistilModelOption'];
+export type PromptSet = Schemas['PromptSetView'];
+export type Choices = Schemas['DistilChoices'];
+export type Plan = Schemas['DistilPlan'];
+export type Estimate = Schemas['DistilEstimate'];
+export type Cost = Schemas['CostRange'];
+export type Run = Schemas['DistilRunView'];
+
+/** The part of an address that names the model line. The project is in it too, so that a link
+ * works from another project. */
+export function placeOf(projectId: string, lineId: string): string {
+  return `project=${projectId}&line=${lineId}`;
+}
+
+/** Large whole numbers travel as text. Null stays null, never 0. */
+export function big(value: string | null | undefined): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+export interface Action {
+  busy: boolean;
+  problem: Problem | null;
+  run: (change: () => Promise<unknown>) => Promise<void>;
+}
+
+/** A button that changes something: busy while it runs, and what the engine said when it refused. */
+export function useAction(): Action {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const running = useRef(false);
+  const run = useCallback(async (change: () => Promise<unknown>) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setProblem(null);
+    try {
+      await change();
+    } catch (error) {
+      setProblem(toProblem(error));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }, []);
+  return { busy, problem, run };
+}
+
+/** A file as the engine takes it. */
+export async function toBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const parts: string[] = [];
+  // In pieces, because a call cannot take millions of arguments.
+  for (let start = 0; start < bytes.length; start += 0x8000)
+    parts.push(String.fromCharCode(...bytes.subarray(start, start + 0x8000)));
+  return btoa(parts.join(''));
+}

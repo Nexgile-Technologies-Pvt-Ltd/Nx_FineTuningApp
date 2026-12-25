@@ -1,0 +1,17 @@
+# Sample data for the screens of a distillation and their tests
+
+Everything here is made up: the models, the prompts and the numbers. Nothing is a result.
+
+| File | What it is | Who reads it |
+| --- | --- | --- |
+| `start-options.json` | What `GET /distill/options` answers for the stand-ins | The test of the start screen. The engine's test checks that the API still answers this |
+| `start-choices.json` | What the start screen sends after somebody chose prompts, a budget, a sample and three settings | The test of the start screen compares its request with it. The engine's test sends it to the API |
+| `start-run-file.yaml` | The run file that the engine makes from those choices | The engine's test compares it with the file from the screen's choices and with the file from a program that sends only what it changed (DST-1, TRN-15) |
+
+The ID of the prompts is a new one at each start, so the files hold a made-up one.
+
+After a change on purpose, write the first and the last file again:
+
+```
+NX_UPDATE_FIXTURES=1 uv run pytest engine/nx_engine/modules/distill/tests/test_same_file.py
+```

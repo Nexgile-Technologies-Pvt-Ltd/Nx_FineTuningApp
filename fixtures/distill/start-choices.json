@@ -1,0 +1,48 @@
+{
+  "project_id": "01900000-0000-7000-8000-000000000001",
+  "line_id": "01900000-0000-7000-8000-000000000011",
+  "name": "Distillation",
+  "teacher_id": "sample-open-teacher",
+  "student_id": "sample-open-student",
+  "prompt_set_id": "01900000-0000-7000-8000-0000000d5e70",
+  "budget": { "amount": "25.00", "currency": "USD" },
+  "use_prompts": 200,
+  "accept_part": false,
+  "answers_per_prompt": 1,
+  "longest_answer": 1024,
+  "temperature": null,
+  "keep_reasoning": false,
+  "show_passages": true,
+  "adapter": {
+    "type": "lora",
+    "rank": 16,
+    "alpha": 32,
+    "dropout": 0.0,
+    "target_modules": "all-linear"
+  },
+  "precision": { "weights_bits": 4, "compute": "auto" },
+  "settings": {
+    "epochs": 2,
+    "max_steps": null,
+    "learning_rate": 0.0001,
+    "scheduler": "linear",
+    "warmup_ratio": 0.05,
+    "weight_decay": 0.0,
+    "batch_size": 2,
+    "gradient_accumulation": 8,
+    "max_length": 2048,
+    "max_grad_norm": 1.0,
+    "gradient_checkpointing": true,
+    "beta": null
+  },
+  "validation": {
+    "every_steps": null,
+    "early_stopping": true,
+    "patience": 3,
+    "min_change": 0.0
+  },
+  "checkpoints": { "every_steps": null, "every_minutes": null, "keep": 2 },
+  "seed": 42,
+  "target_id": "local",
+  "override_reason": null
+}

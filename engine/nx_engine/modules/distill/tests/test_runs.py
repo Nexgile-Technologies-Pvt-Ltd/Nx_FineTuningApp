@@ -9,7 +9,8 @@ from nx_engine.contracts.distill import load_distil_file
 from nx_engine.core import events
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, SERVICE_PROJECT_ID
 
-from .conftest import HOSTED_ID, Bench, Make
+from .conftest import Bench, Make
+from .stand_ins import HOSTED_ID
 
 FILE = {"project_id": CLAIMS_PROJECT_ID, "line_id": CLAIMS_LINE_ID}
 

@@ -1,0 +1,100 @@
+/* Only what the shared components do not cover. */
+.ds-ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ds-way {
+  display: grid;
+  gap: var(--nx-1);
+  block-size: 100%;
+  padding: var(--nx-4);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius);
+  color: inherit;
+  text-decoration: none;
+}
+
+.ds-way strong {
+  display: flex;
+  gap: var(--nx-2);
+  align-items: center;
+}
+
+a.ds-way:hover {
+  border-color: var(--nx-accent);
+}
+
+.ds-way[aria-current] {
+  border-color: var(--nx-accent);
+  box-shadow: inset 0 0 0 1px var(--nx-accent);
+}
+
+/* A catalogue can hold a hundred models. The list scrolls, and the form stays in reach. */
+.ds-models .nx-radios {
+  max-block-size: 22rem;
+  overflow-y: auto;
+  padding: var(--nx-3);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius);
+}
+
+.ds-model-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-1) var(--nx-3);
+  align-items: center;
+}
+
+.ds-budget,
+.ds-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--nx-4);
+}
+
+.ds-settings {
+  margin-block: var(--nx-4);
+}
+
+.ds-more > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ds-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+  align-items: center;
+}
+
+.ds-steps,
+.ds-prompts {
+  display: grid;
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ds-steps > li {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  gap: var(--nx-3);
+}
+
+.ds-prompts > li {
+  padding-block-start: var(--nx-3);
+  border-block-start: 1px solid var(--nx-line);
+}
+
+.ds-prompts p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

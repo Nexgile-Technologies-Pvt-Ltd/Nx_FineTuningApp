@@ -1,0 +1,61 @@
+schema: nx.run/v1
+name: 'Distillation: Sample Open Student 4B from Sample Open Teacher 30B'
+base_model:
+  id: sample-open-student
+  commit: '0000000000000000000000000000000000000000'
+start_from: null
+adapter:
+  type: lora
+  rank: 16
+  alpha: 32
+  dropout: 0.0
+  target_modules: all-linear
+precision:
+  weights_bits: 4
+  compute: auto
+stages:
+- method: sft
+  dataset: null
+  settings:
+    epochs: 2.0
+    max_steps: null
+    learning_rate: 0.0001
+    scheduler: linear
+    warmup_ratio: 0.05
+    batch_size: 2
+    gradient_accumulation: 8
+    max_length: 2048
+    weight_decay: 0.0
+    max_grad_norm: 1.0
+    gradient_checkpointing: true
+    beta: null
+validation:
+  every_steps: null
+  early_stopping: true
+  patience: 3
+  min_change: 0.0
+checkpoints:
+  every_steps: null
+  every_minutes: null
+  keep: 2
+seed: 42
+target:
+  kind: local_nvidia
+  id: null
+distillation:
+  method: written_answers
+  teacher:
+    id: sample-open-teacher
+    commit: '0000000000000000000000000000000000000000'
+  prompts:
+    set_id: 01900000-0000-7000-8000-0000000d5e70
+    digest: sha256:9dd43bb1c5cc8fb0406ee0ec4d90297d7bc4ad78629efc0bb4021dfaecb995a3
+    use: 200
+  budget:
+    amount: '25.00'
+    currency: USD
+  answers_per_prompt: 1
+  longest_answer: 1024
+  temperature: 0.0
+  keep_reasoning: false
+  show_passages: true

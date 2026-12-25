@@ -6,7 +6,6 @@ from __future__ import annotations
 import base64
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -16,25 +15,24 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Cost
-from nx_engine.contracts.curation import Chunk, Curation
+from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.llm import Llm
-from nx_engine.contracts.pricing import Pricing, PurchasePath, TokenPrice, TokenRates
+from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Sources
 from nx_engine.core import registry
 from nx_engine.fakes.catalogue import (
-    LOCKED_TEACHER_ID,
     OPEN_STUDENT_ID,
     OPEN_TEACHER_ID,
     FakeCatalogue,
 )
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.cost import FakeCost
-from nx_engine.fakes.curation import FakeCuration, make_chunk
+from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.fit import FakeFit
@@ -44,42 +42,7 @@ from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FakeProj
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
 
-#: A hosted teacher. In these tests it has a made-up approval and a made-up price.
-HOSTED_ID = LOCKED_TEACHER_ID
-_READ_ON = date(2026, 12, 1)
-
-
-def made_up_price(
-    model_id: str = HOSTED_ID, *, path: str = "direct:sample-provider", currency: str = "USD"
-) -> TokenPrice:
-    """1.00 for a million tokens in, 10.00 for a million tokens out."""
-    return TokenPrice(
-        id="01900000-0000-7000-8000-0000000006d1",
-        path=PurchasePath.parse(path),
-        currency=currency,
-        starts_on=_READ_ON,
-        read_on=_READ_ON,
-        source_url="https://example.com/made-up-prices",
-        source_note="Made-up sample price",
-        model=model_id,
-        rates=(TokenRates(1_000_000, 10_000_000),),
-    )
-
-
-def sample_passages(count: int = 6) -> list[Chunk]:
-    return [
-        make_chunk(
-            f"Sample passage {number}: a claim of kind {number} is checked in {number + 2} days.",
-            project_id=CLAIMS_PROJECT_ID,
-            document_id=f"sample-document-{number % 2}",
-            document_name=f"Sample guide {number % 2}.pdf",
-            ordinal=number,
-            category_id="sample-motor" if number % 2 else None,
-            category_name="Sample: Motor" if number % 2 else None,
-            heading_path=("Sample rules", f"Kind {number}"),
-        )
-        for number in range(count)
-    ]
+from .stand_ins import catalogue_with_files, made_up_price, sample_passages
 
 
 @dataclass
@@ -143,12 +106,7 @@ class Bench:
 
 @pytest.fixture
 def bench(client: TestClient, tmp_path: Path) -> Bench:
-    catalogue = FakeCatalogue()
-    for model in catalogue.models.values():
-        folder = tmp_path / "models" / model.id
-        folder.mkdir(parents=True)
-        (folder / "model.safetensors").write_bytes(b"sample")
-        catalogue.put_local_files(model.id, folder)
+    catalogue = catalogue_with_files(tmp_path / "models")
     pricing = FakePricing(token_prices=[made_up_price()])
     made = Bench(
         client=client,

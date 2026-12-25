@@ -1,0 +1,139 @@
+/**
+ * The screens of a distillation with an engine of their own: `distill` and `training` are real, and
+ * every other module is a stand-in. engine/nx_engine/modules/distill/tests/lab_server.py starts it.
+ */
+import { type ChildProcess, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { expect, test } from '@playwright/test';
+import { createServer as createWebServer, type ViteDevServer } from 'vite';
+
+const ENGINE = resolve(import.meta.dirname, '../../../engine');
+const LINE =
+  'project=01900000-0000-7000-8000-000000000001&line=01900000-0000-7000-8000-000000000011';
+
+let engine: ChildProcess;
+let web: ViteDevServer;
+let folder: string;
+let url: string;
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((ready) => probe.listen(0, '127.0.0.1', ready));
+  const address = probe.address();
+  await new Promise((closed) => probe.close(closed));
+  if (address === null || typeof address === 'string') throw new Error('no port');
+  return address.port;
+}
+
+test.beforeAll(async () => {
+  folder = mkdtempSync(join(tmpdir(), 'nx distill é '));
+  // `uv run nx e2e` puts the Python of the engine first on the path.
+  engine = spawn(
+    'python',
+    ['-m', 'nx_engine.modules.distill.tests.lab_server', '--data-dir', folder],
+    { cwd: ENGINE, stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  const token = 'only-for-this-test-0123456789abcdef';
+  engine.stdin?.write(`${JSON.stringify({ protocol: 1, token })}\n`);
+  if (!engine.stdout) throw new Error('the engine has no output');
+  let port = 0;
+  for await (const line of createInterface({ input: engine.stdout })) {
+    const message = JSON.parse(line) as { event: string; port?: number; detail?: string };
+    if (message.event !== 'ready') throw new Error(message.detail ?? line);
+    port = message.port ?? 0;
+    break;
+  }
+  const webPort = await freePort();
+  web = await createWebServer({
+    configFile: resolve(import.meta.dirname, '../vite.web.config.ts'),
+    cacheDir: join(folder, 'vite'),
+    logLevel: 'error',
+    server: {
+      port: webPort,
+      proxy: {
+        '/api': {
+          target: `http://127.0.0.1:${port}`,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      },
+    },
+  });
+  await web.listen();
+  url = `http://127.0.0.1:${webPort}/#`;
+});
+
+test.afterAll(async () => {
+  await web?.close();
+  if (engine) {
+    engine.stdin?.end(); // asks for a clean stop
+    await new Promise((ended) =>
+      engine.exitCode === null ? engine.once('exit', ended) : ended(0),
+    );
+  }
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+});
+
+const questions = (count: number) =>
+  Array.from({ length: count }, (_, number) => `Sample question ${number} about a claim?`);
+
+test('a teacher, a student, prompts and a budget: plan, one confirmation and the run', async ({
+  page,
+}) => {
+  await page.goto(`${url}/distill?${LINE}`);
+  await page.getByRole('button', { name: 'Start a distillation' }).press('Enter');
+
+  // Both ways to a small model are on the same screen.
+  const ways = page.getByRole('navigation', { name: 'What the model learns from' });
+  await expect(ways.getByRole('link', { name: 'Tune on my answers' })).toBeVisible();
+  await expect(ways.getByRole('link', { name: 'Learn from a teacher' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+
+  // A model with unknown terms cannot be the teacher, and the reason is there.
+  const teachers = page.getByRole('group', { name: 'Teacher' });
+  await expect(teachers.getByLabel('Sample Unknown Terms 7B')).toBeDisabled();
+  await expect(
+    teachers.getByText('The terms of Sample Unknown Terms 7B are unknown.'),
+  ).toBeVisible();
+
+  // Prompts from a file. One repeats.
+  await page.getByRole('button', { name: 'Add prompts' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add prompts' });
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: 'Sample questions.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from([...questions(400), questions(1)[0]].join('\n')),
+  });
+  await dialog.getByRole('button', { name: 'Add prompts' }).press('Enter');
+  await expect(page.getByText('400 prompts. 1 left out: 1 repeated.')).toBeVisible();
+
+  // The budget covers a part of them, and the plan offers the ways out.
+  await teachers.getByLabel('Sample Locked Teacher').press('Space');
+  await page.getByLabel('Budget', { exact: true }).fill('3');
+  await page.getByLabel('Budget', { exact: true }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Plan', exact: true })).toBeFocused();
+  await expect(page.getByText(/covers 97 of 400 prompts and the training/)).toBeVisible();
+  await page.getByRole('button', { name: 'Use a sample of 97' }).press('Enter');
+  await expect(page.getByText(/^97 prompts are few/)).toBeVisible();
+  await expect(page.getByText('$1.13 to $2.99')).toBeVisible();
+  await page.getByRole('button', { name: 'Show the run file' }).press('Enter');
+  await expect(page.getByText('schema: nx.run/v1')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Start the distillation' }).press('Enter');
+  await expect(
+    page.getByRole('heading', { name: 'Distillation: Sample Open Student 4B' }),
+  ).toBeVisible();
+  await expect(page.getByText('Test both models')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Cancel the distillation' }).press('Enter');
+  await expect(page.getByText('Somebody cancelled it.')).toBeVisible();
+  await page.getByRole('link', { name: 'Distillation', exact: true }).last().press('Enter');
+  await expect(page.getByRole('grid', { name: 'Distillations' })).toBeVisible();
+});
