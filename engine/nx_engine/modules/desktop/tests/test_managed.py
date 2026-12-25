@@ -19,7 +19,6 @@ from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.core import db, registry
 from nx_engine.modules.desktop.managed import NOTHING_ALLOWED, VARIABLE, from_environment
 from nx_engine.modules.desktop.models import ServerRow
-from nx_engine.modules.desktop.servers import calls
 from nx_engine.modules.desktop.servers.service import TeamServersService
 from sqlalchemy import select
 
@@ -58,7 +57,9 @@ def test_reads_what_the_app_hands_over(monkeypatch: pytest.MonkeyPatch) -> None:
             ManagedConnection(
                 host="models.example.com", port=443, purpose=EgressPurpose.MODEL_DOWNLOAD
             ),
-            ManagedConnection(host="other.example.com", port=8443, purpose=calls.PURPOSE),
+            ManagedConnection(
+                host="other.example.com", port=8443, purpose=EgressPurpose.TEAM_SERVER
+            ),
         ),
     )
 
@@ -130,7 +131,7 @@ def test_the_team_server_of_the_organisation_is_there_by_itself(
     assert server["is_managed"] is True
     assert client.get(BASE).json()["items"] == [server]  # once
     (rule,) = [it for it in registry.get(Security).egress.rules() if it.host == "nx.example.com"]
-    assert (rule.purpose, rule.internal) == (calls.PURPOSE, True)
+    assert (rule.purpose, rule.internal) == (EgressPurpose.TEAM_SERVER, True)
 
     refused = client.delete(f"{BASE}/{server['id']}")
     assert (refused.status_code, refused.json()["code"]) == (403, "desktop.set_by_organisation")

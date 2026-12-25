@@ -41,6 +41,7 @@ from nx_engine.contracts.desktop import (
 )
 from nx_engine.contracts.security import (
     AuditResult,
+    EgressPurpose,
     EgressRule,
     Secret,
     SecretNeedsEntryError,
@@ -256,14 +257,16 @@ class TeamServersService:
             (
                 rule
                 for rule in egress.rules()
-                if (rule.purpose, rule.host, rule.port) == (calls.PURPOSE, host, port)
+                if (rule.purpose, rule.host, rule.port) == (EgressPurpose.TEAM_SERVER, host, port)
             ),
             None,
         )
         if before is not None and (before.internal or before.managed or not internal):
             yield None
             return
-        rule = egress.allow(host, port, calls.PURPOSE, internal=internal, note="Team server")
+        rule = egress.allow(
+            host, port, EgressPurpose.TEAM_SERVER, internal=internal, note="Team server"
+        )
         done = False
         try:
             yield rule
@@ -272,7 +275,7 @@ class TeamServersService:
             if not done and before is None:
                 egress.take_back(rule.id)
             elif not done and before is not None:
-                egress.allow(host, port, calls.PURPOSE, note=before.note)
+                egress.allow(host, port, EgressPurpose.TEAM_SERVER, note=before.note)
 
     def _ask_about(self, address: str) -> ServerFound:
         """Before anybody has signed in, a server says only its version and how to sign in."""
@@ -517,7 +520,7 @@ class TeamServersService:
         if token is None or not server.is_signed_in:
             raise ServerSignedOutError(server.name)
         return _security().egress.client(
-            calls.PURPOSE,
+            EgressPurpose.TEAM_SERVER,
             base_url=server.address,
             headers={"authorization": f"Bearer {token}"},
             timeout=calls.TIMEOUT,

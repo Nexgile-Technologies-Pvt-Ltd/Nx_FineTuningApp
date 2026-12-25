@@ -238,10 +238,8 @@ def test_look_first_and_then_add(client: TestClient, team: Played) -> None:
 
 
 def test_a_permission_of_the_user_stays(client: TestClient, other: Played) -> None:
-    from nx_engine.modules.desktop.servers.calls import PURPOSE
-
     egress, port = registry.get(Security).egress, int(other.address.rpartition(":")[2])
-    mine = egress.allow("localhost", port, PURPOSE, internal=True, note="Mine")
+    mine = egress.allow("localhost", port, EgressPurpose.TEAM_SERVER, internal=True, note="Mine")
     client.post(f"{BASE}/look", json={"address": other.address})
     client.delete(f"{BASE}/{add(client, other)}")
     assert mine.id in {rule.id for rule in egress.rules()}
@@ -611,12 +609,6 @@ def test_an_unknown_server(client: TestClient) -> None:
     ]
     for call in calls:
         problem(call(), 404, "desktop.server_not_found")
-
-
-def test_the_purpose_is_known() -> None:
-    from nx_engine.modules.desktop.servers.calls import PURPOSE
-
-    assert PURPOSE in EgressPurpose
 
 
 def test_the_stand_in_fits() -> None:

@@ -15,7 +15,6 @@ from urllib.parse import urlsplit
 from nx_engine.contracts.desktop import ManagedConnection, ManagedSettings
 from nx_engine.contracts.security import EgressPurpose
 from nx_engine.modules.desktop.servers.address import host_of, port_of
-from nx_engine.modules.desktop.servers.calls import PURPOSE as TEAM_SERVER
 
 VARIABLE = "NX_MANAGED_SETTINGS"
 """JSON. The app removes a variable of this name that comes from the user."""
@@ -43,7 +42,7 @@ def _read(said: dict[str, Any]) -> ManagedSettings:
     wanted = (
         (updates, EgressPurpose.APP_UPDATE),
         (store, EgressPurpose.MODEL_DOWNLOAD),
-        (server, TEAM_SERVER),
+        (server, EgressPurpose.TEAM_SERVER),
     )
     return ManagedSettings(
         allowed_hosts=None if hosts is None else tuple(str(host) for host in hosts),

@@ -10,11 +10,16 @@ export interface Step {
   offline: string;
 }
 
+/** On this computer, or not known. They are no reason to connect. */
+type NoStep = 'local_process' | 'not_declared';
+/** The engine has them already, and its description of the API follows (#20). */
+type Announced = 'identity_provider' | 'team_server' | 'tickets' | 'vault' | 'document_reading';
+
 /**
  * Every outgoing connection has one of these purposes, because the engine refuses any
  * other. So the list is complete, and the types fail when a purpose is added.
  */
-export const STEPS: Record<Exclude<Purpose, 'local_process' | 'not_declared'>, Step> = {
+export const STEPS: Record<Exclude<Purpose, NoStep> | Announced, Step> = {
   source_sync: {
     step: 'Read documents or traces from an online source',
     why: 'They are kept there.',
@@ -59,6 +64,31 @@ export const STEPS: Record<Exclude<Purpose, 'local_process' | 'not_declared'>, S
     step: 'Send results to another system, such as MLflow',
     why: 'That system keeps them.',
     offline: 'Save the results as a file.',
+  },
+  document_reading: {
+    step: 'Read documents with a server of your company',
+    why: 'That server turns them into text.',
+    offline: 'The readers that are built into the app.',
+  },
+  team_server: {
+    step: 'Work on a team server',
+    why: 'The projects of the team are there.',
+    offline: 'Workspaces on this computer, and the pages of the server that you opened last.',
+  },
+  identity_provider: {
+    step: 'Sign people in to a team server',
+    why: 'The login service of the company knows who they are.',
+    offline: 'The app on this computer needs no login.',
+  },
+  tickets: {
+    step: 'Ask for an approval in ServiceNow or Jira',
+    why: 'The request goes through that system.',
+    offline: 'Approvals in the app.',
+  },
+  vault: {
+    step: 'Read a password from the vault of your company',
+    why: 'The app keeps only the place of it, never the value.',
+    offline: 'Passwords that you save in the app.',
   },
 };
 

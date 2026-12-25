@@ -20,7 +20,7 @@ from nx_engine.contracts.desktop import (
     ServerSignIn,
     TeamServer,
 )
-from nx_engine.contracts.security import Egress, Security
+from nx_engine.contracts.security import Egress, EgressPurpose, Security
 from nx_engine.core import registry
 from nx_engine.modules.desktop.servers import calls
 from nx_engine.modules.desktop.servers.address import host_of
@@ -154,7 +154,7 @@ class Passing:
         if self._client is not None and self._client[0] is not egress:
             self._forget_client()
         if self._client is None:
-            self._client = egress, egress.async_client(calls.PURPOSE, timeout=TIMEOUT)
+            self._client = egress, egress.async_client(EgressPurpose.TEAM_SERVER, timeout=TIMEOUT)
         return self._client[1]
 
     def _forget_client(self) -> None:
