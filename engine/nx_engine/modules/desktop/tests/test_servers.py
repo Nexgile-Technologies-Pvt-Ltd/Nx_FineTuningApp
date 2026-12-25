@@ -552,6 +552,17 @@ def test_two_servers_stay_apart(client: TestClient, team: Played, other: Played)
     assert names(client, second) is not None
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a list that a test can change")
+def test_the_list_of_the_system_counts(
+    client: TestClient, one_team: Played, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    address = {"address": one_team.address}
+    problem(client.post(f"{BASE}/look", json=address), 503, "desktop.server_certificate")
+    # OpenSSL reads the list of the system from here, https://docs.openssl.org/3.5/man7/openssl-env/
+    monkeypatch.setenv("SSL_CERT_FILE", one_team.certificate_file)
+    assert client.post(f"{BASE}/look", json=address).status_code == 200
+
+
 def test_an_authority_that_was_added_later_counts_at_once(
     client: TestClient, team: Played, other: Played
 ) -> None:
