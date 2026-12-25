@@ -35,11 +35,11 @@
 </path>
 <path d="M770.6 407.8L788.4 407.8A3.1 3.1 0 0 1 791.5 410.9L791.5 414L767.5 414L767.5 410.9A3.1 3.1 0 0 1 770.6 407.8Z" fill="#257de0">
 </path>
-<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="233.61666666666667" y="239.52316666666664" fill="#191919">4,010</text>
-<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="506.56999999999994" y="369.546" fill="#191919">840</text>
-<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="779.5233333333333" y="397.84749999999997" fill="#191919">150</text>
 <path d="M643 161.9L643 414" fill="#000" stroke="#5a5a57" stroke-width="1.5" stroke-dasharray="6,4">
 </path>
 <text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" x="643.0466666666666" y="153.89999999999998" fill="#191919">Cut-off 2,048</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="233.61666666666667" y="239.52316666666664" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-miterlimit="2">4,010</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="506.56999999999994" y="369.546" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-miterlimit="2">840</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="779.5233333333333" y="397.84749999999997" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-miterlimit="2">150</text>
 
 </svg>

@@ -41,12 +41,12 @@
 </path>
 <path d="M235.2 258L433.1 258A2 2 0 0 1 435.1 260L435.1 280A2 2 0 0 1 433.1 282L235.2 282A2 2 0 0 1 233.2 280L233.2 260A2 2 0 0 1 235.2 258Z" fill="#e76624">
 </path>
+<path d="M745.1 179.9L745.1 298" fill="#000" stroke="#adadab" stroke-width="1.5" stroke-dasharray="6,4">
+</path>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" x="745.128" y="171.89999999999998" fill="#efefef">Card limit 24 GB</text>
 <text dominant-baseline="central" text-anchor="start" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="98.52" y="213.92499999999998" fill="#0b0b0b">5</text>
 <text dominant-baseline="central" text-anchor="start" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="98.52" y="269.975" fill="#0b0b0b">5.1</text>
 <text dominant-baseline="central" text-anchor="start" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="236.47999999999996" y="213.92499999999998" fill="#0b0b0b">8</text>
 <text dominant-baseline="central" text-anchor="start" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="239.19919999999996" y="269.975" fill="#0b0b0b">7.5</text>
-<path d="M745.1 179.9L745.1 298" fill="#000" stroke="#adadab" stroke-width="1.5" stroke-dasharray="6,4">
-</path>
-<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" x="745.128" y="171.89999999999998" fill="#efefef">Card limit 24 GB</text>
 
 </svg>

@@ -313,12 +313,21 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
         ];
       }),
     );
+  } else if (plot.kind === 'bar') {
+    const draw = (words: boolean) => (params: RenderParams, api: RenderApi) => {
+      measureBand(params);
+      const placed = placeMarks(layout, toPixel(api));
+      return bars(placed, layout, params, palette, formatY, wordsOf).filter(
+        (element) => (element['type'] === 'text') === words,
+      );
+    };
+    // A reference line crosses the bars, but not the words beside them.
+    series.push(custom(3, draw(false)), custom(5, draw(true)));
   } else {
     series.push(
       custom(3, (params, api) => {
         measureBand(params);
         const placed = placeMarks(layout, toPixel(api));
-        if (plot.kind === 'bar') return bars(placed, layout, params, palette, formatY, wordsOf);
         if (plot.kind === 'interval') return intervals(placed, layout, params, palette, wordsOf);
         return [
           ...placed.flatMap((item) => range(item, palette)),
@@ -670,6 +679,8 @@ function bars(
   const elements: Element[] = [];
   const horizontal = Boolean(plot.horizontal);
   const roomPerLabel = horizontal ? Number.POSITIVE_INFINITY : layout.band / plot.series.length;
+  // Keeps a label readable where a reference line passes behind it.
+  const halo = { stroke: palette.surface, lineWidth: 4 };
   for (const item of placed) {
     const { bar, point } = item;
     if (!bar) continue;
@@ -715,11 +726,13 @@ function bars(
       horizontal
         ? text(words, point.x + (negative ? -6 : 6), point.y, {
             fill: palette.text,
+            ...halo,
             align: negative ? 'right' : 'left',
             verticalAlign: 'middle',
           })
         : text(words, point.x, point.y + (negative ? 4 : -4), {
             fill: palette.text,
+            ...halo,
             align: 'center',
             verticalAlign: negative ? 'top' : 'bottom',
           }),
@@ -727,21 +740,23 @@ function bars(
   }
   // A missing bar and a bar of zero look the same, so the missing one says so.
   if (!plot.stacked) {
-    for (const [name, y] of missingBars(layout)) {
+    for (const [name, words] of missingBars(layout)) {
       const at = layout.names.indexOf(name);
-      if (at < 0 || y > 0) continue;
+      if (at < 0) continue;
       const { x, y: top, height } = params.coordSys;
       const middle = layout.band * (at + 0.5);
-      if (textWidth('no data') > roomPerLabel + 8) continue;
+      if (textWidth(words) > roomPerLabel + 8) continue;
       elements.push(
         horizontal
-          ? text('no data', x + 6, top + middle, {
+          ? text(words, x + 6, top + middle, {
               fill: palette.text2,
+              ...halo,
               align: 'left',
               verticalAlign: 'middle',
             })
-          : text('no data', x + middle, top + height - 4, {
+          : text(words, x + middle, top + height - 4, {
               fill: palette.text2,
+              ...halo,
               align: 'center',
               verticalAlign: 'bottom',
             }),
@@ -751,17 +766,12 @@ function bars(
   return elements;
 }
 
-/** The names without any value, with how many series do have one. */
-function missingBars(layout: Layout): Map<string, number> {
-  const found = new Map<string, number>(layout.names.map((name) => [name, 0]));
-  for (const marks of layout.drawn) {
-    for (const { mark } of marks) {
-      if (value(mark) !== null) {
-        const name = String(mark.x);
-        found.set(name, (found.get(name) ?? 0) + 1);
-      }
-    }
-  }
+/** The names without any value, with what is written there: the label of the mark, or "no data". */
+function missingBars(layout: Layout): Map<string, string> {
+  const found = new Map<string, string>(layout.names.map((name) => [name, 'no data']));
+  const marks = layout.drawn.flat().map(({ mark }) => mark);
+  for (const mark of marks) if (mark.label) found.set(String(mark.x), mark.label);
+  for (const mark of marks) if (value(mark) !== null) found.delete(String(mark.x));
   return found;
 }
 

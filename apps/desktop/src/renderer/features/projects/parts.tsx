@@ -15,6 +15,12 @@ interface Part {
 
 const PARTS: readonly Part[] = [
   {
+    title: 'Fit check',
+    words: 'Whether training is the right way for this task. No run starts without an answer.',
+    link: 'Open the fit check',
+    paths: ['/fit'],
+  },
+  {
     title: 'Data',
     words: 'The versions of the dataset that this model learns from.',
     link: 'Open the datasets',

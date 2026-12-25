@@ -284,6 +284,29 @@ describe('the table, the CSV file and the picture', () => {
   });
 });
 
+it('a bar without a value says "no data", or the words of its mark', () => {
+  const plot: Plot = {
+    kind: 'bar',
+    horizontal: true,
+    x: { kind: 'category', label: 'Model' },
+    y: { kind: 'number', label: 'Requests a day' },
+    series: [
+      {
+        id: 'a',
+        name: 'Break-even',
+        marks: [
+          { x: 'Small', y: 400 },
+          { x: 'Large', y: null, label: 'never' },
+          { x: 'Other', y: null },
+        ],
+      },
+    ],
+  };
+  const svg = svgOf(plot);
+  expect(svg).toContain('>never<');
+  expect(svg.match(/>no data</g)).toHaveLength(1);
+});
+
 describe('an export that is opened without the app', () => {
   const needed = [
     'What does the sample show?',

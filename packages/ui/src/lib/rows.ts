@@ -17,6 +17,8 @@ export interface RowSource<Row> {
   /** The first rows are not there yet. */
   loading: boolean;
   problem: Problem | null;
+  /** After a problem it goes on where it stopped. Without one, it asks for the list as it is now,
+   * and the old rows stay until the new ones are there. */
   reload: () => void;
 }
 
@@ -54,34 +56,46 @@ export function useCursorRows<Row>(
   const fetchRef = useRef(fetchPage);
   fetchRef.current = fetchPage;
   const active = useRef<AbortController | null>(null);
+  /** The rows on the screen are from before a change. */
+  const old = useRef(false);
 
+  /** One more page, or with `again` the list from its start, with at least that many rows. */
   const next = useCallback(
-    (fresh: boolean) => {
+    (again?: number) => {
+      const fresh = again !== undefined;
       if (active.current && !fresh) return;
       active.current?.abort();
       const controller = new AbortController();
       active.current = controller;
       const { signal } = controller;
-      const cursor = fresh ? null : stateRef.current.cursor;
-      fetchRef.current({ cursor, limit, signal }).then(
-        (page) => {
+      const load = async () => {
+        let items = fresh ? [] : stateRef.current.items;
+        let cursor = fresh ? null : stateRef.current.cursor;
+        let page: Page<Row>;
+        do {
+          page = await fetchRef.current({ cursor, limit, signal });
+          items = [...items, ...page.items];
+          cursor = page.nextCursor;
+        } while (fresh && cursor !== null && items.length < again && !signal.aborted);
+        return { items, cursor, total: page.total };
+      };
+      load().then(
+        ({ items, cursor, total }) => {
           if (signal.aborted) return;
           active.current = null;
-          setState((old) => {
-            const items = fresh ? page.items : [...old.items, ...page.items];
-            return {
-              items,
-              cursor: page.nextCursor,
-              done: page.nextCursor === null,
-              total: page.total ?? (page.nextCursor === null ? items.length : null),
-              problem: null,
-            };
+          old.current = false;
+          setState({
+            items,
+            cursor,
+            done: cursor === null,
+            total: total ?? (cursor === null ? items.length : null),
+            problem: null,
           });
         },
         (error: unknown) => {
           if (signal.aborted) return;
           active.current = null;
-          setState((old) => ({ ...old, problem: toProblem(error) }));
+          setState((now) => ({ ...now, problem: toProblem(error) }));
         },
       );
     },
@@ -90,7 +104,7 @@ export function useCursorRows<Row>(
 
   useEffect(() => {
     setState(start);
-    next(true);
+    next(0);
     return () => {
       active.current?.abort();
       active.current = null;
@@ -102,14 +116,16 @@ export function useCursorRows<Row>(
   const onVisible = useCallback(
     (_first: number, last: number) => {
       const now = stateRef.current;
-      if (!now.done && !now.problem && last >= now.items.length - Math.floor(limit / 2))
-        next(false);
+      if (!now.done && !now.problem && last >= now.items.length - Math.floor(limit / 2)) next();
     },
     [limit, next],
   );
   const reload = useCallback(() => {
-    setState((old) => ({ ...old, problem: null }));
-    next(stateRef.current.items.length === 0);
+    const { items: shown, problem: failed } = stateRef.current;
+    if (!failed) old.current = true;
+    setState((now) => ({ ...now, problem: null }));
+    if (old.current || shown.length === 0) next(shown.length);
+    else next();
   }, [next]);
 
   return useMemo(
@@ -143,6 +159,8 @@ export function useIndexedRows<Row>(
 ): RowSource<Row> {
   const pages = useRef(new Map<number, readonly Row[]>());
   const pending = useRef(new Map<number, AbortController>());
+  /** Pages from before a change. They stay on the screen until they have come again. */
+  const old = useRef(new Set<number>());
   const [version, setVersion] = useState(0);
   const [problem, setProblem] = useState<Problem | null>(null);
   const fetchRef = useRef(fetchRange);
@@ -151,7 +169,8 @@ export function useIndexedRows<Row>(
 
   const ask = useCallback(
     (page: number) => {
-      if (pages.current.has(page) || pending.current.has(page)) return;
+      if (pending.current.has(page)) return;
+      if (pages.current.has(page) && !old.current.has(page)) return;
       const controller = new AbortController();
       pending.current.set(page, controller);
       fetchRef.current({ start: page * limit, limit, signal: controller.signal }).then(
@@ -159,6 +178,7 @@ export function useIndexedRows<Row>(
           if (controller.signal.aborted) return;
           pending.current.delete(page);
           pages.current.set(page, items);
+          old.current.delete(page);
           setVersion((v) => v + 1);
         },
         (error: unknown) => {
@@ -193,6 +213,7 @@ export function useIndexedRows<Row>(
     for (const controller of pending.current.values()) controller.abort();
     pending.current.clear();
     pages.current.clear();
+    old.current.clear();
     setProblem(null);
     setVersion((v) => v + 1);
   }, []);
@@ -210,9 +231,14 @@ export function useIndexedRows<Row>(
   }, [count, ...deps]);
 
   const reload = useCallback(() => {
+    if (!problem) {
+      for (const controller of pending.current.values()) controller.abort();
+      pending.current.clear();
+      old.current = new Set(pages.current.keys());
+    }
     setProblem(null);
     onVisible(visible.current[0], visible.current[1]);
-  }, [onVisible]);
+  }, [onVisible, problem]);
 
   return useMemo(
     () => ({

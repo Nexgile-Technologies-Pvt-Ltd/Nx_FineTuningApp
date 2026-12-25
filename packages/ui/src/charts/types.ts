@@ -36,7 +36,8 @@ export interface Mark {
   high?: number | null;
   /** The name of the thing, for a scatter chart. */
   name?: string;
-  /** Printed beside the mark in place of its value. Keep it short. */
+  /** Printed beside the mark in place of its value. Keep it short. A bar without a value says
+   * this in place of "no data", for example "never". */
   label?: string;
   tone?: MarkTone;
   /** A few words that belong to the mark: "not enough cases", "best checkpoint". */

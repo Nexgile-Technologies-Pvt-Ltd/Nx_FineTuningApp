@@ -120,6 +120,38 @@ describe('useCursorRows', () => {
     await waitFor(() => expect(result.current.at(1)).toBe('second'));
     expect(result.current.problem).toBeNull();
   });
+
+  it('shows the list as it is now after a change, with as many rows as before', async () => {
+    let all = Array.from({ length: 25 }, (_, i) => `row ${i}`);
+    const { result } = renderHook(() =>
+      useCursorRows(
+        async ({ cursor, limit }) => {
+          const start = Number(cursor ?? 0);
+          const end = start + limit;
+          return { items: all.slice(start, end), nextCursor: end < all.length ? `${end}` : null };
+        },
+        [],
+        10,
+      ),
+    );
+    await waitFor(() => expect(result.current.count).toBe(11));
+    act(() => result.current.onVisible(0, 10));
+    await waitFor(() => expect(result.current.at(19)).toBe('row 19'));
+    all = all.filter((row) => row !== 'row 3');
+    act(() => result.current.reload());
+    // the old rows stay until the new ones are there
+    expect(result.current.at(3)).toBe('row 3');
+    await waitFor(() => expect(result.current.at(3)).toBe('row 4'));
+    expect(result.current.at(19)).toBe('row 20');
+    act(() => result.current.onVisible(10, 20));
+    await waitFor(() => expect(result.current.total).toBe(24));
+    // after the last page there is no cursor, and the first page must not come once more
+    all = all.filter((row) => row !== 'row 0');
+    act(() => result.current.reload());
+    await waitFor(() => expect(result.current.total).toBe(23));
+    const rows = Array.from({ length: result.current.count }, (_, i) => result.current.at(i));
+    expect(rows).toEqual(all);
+  });
 });
 
 describe('useIndexedRows', () => {
@@ -140,6 +172,28 @@ describe('useIndexedRows', () => {
     await waitFor(() => expect(result.current.at(99_999)).toBe(99_999));
     expect(result.current.at(50_000)).toBeUndefined();
     expect(new Set(asked)).toEqual(new Set([0, 99_900]));
+  });
+
+  it('asks again for what it had after a change, and keeps the old rows until then', async () => {
+    let state = 'old';
+    const { result } = renderHook(() =>
+      useIndexedRows(
+        30,
+        async ({ start, limit }) =>
+          Array.from({ length: limit }, (_, i) => `${state} ${start + i}`),
+        [],
+        10,
+      ),
+    );
+    act(() => result.current.onVisible(0, 19));
+    await waitFor(() => expect(result.current.at(19)).toBe('old 19'));
+    act(() => result.current.onVisible(0, 9));
+    state = 'new';
+    act(() => result.current.reload());
+    expect(result.current.at(0)).toBe('old 0');
+    await waitFor(() => expect(result.current.at(0)).toBe('new 0'));
+    act(() => result.current.onVisible(10, 19));
+    await waitFor(() => expect(result.current.at(10)).toBe('new 10'));
   });
 });
 
