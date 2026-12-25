@@ -1,0 +1,51 @@
+<svg width="960" height="601" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" baseProfile="full" viewBox="0 0 960 601">
+<rect width="960" height="601" x="0" y="0" fill="#191919">
+</rect>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 14px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="7" transform="translate(28 28)" fill="#adadab">What does the sample show?</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 600 20px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="10" transform="translate(28 50.3)" fill="#efefef">The sample shows a finding</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 14px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="7" transform="translate(28 79.3)" fill="#efefef">To do: Look at it.</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 600 14px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="7" transform="translate(28 99.6)" fill="#efefef">Sample data. These numbers are made up.</text>
+<path d="M-6 0A6 6 0 0 0 6 0A6 6 0 0 0 -6 0Z" transform="translate(34 139.9)" fill="#338ced">
+</path>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 13px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" y="6.5" transform="translate(46 131.9)" fill="#efefef">Candidates</text>
+<path d="M-5.3 -5.3L5.3 -5.3L5.3 5.3L-5.3 5.3Z" transform="translate(152.08 139.18)" fill="#83837d">
+</path>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 13px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" y="6.5" transform="translate(164.8 131.9)" fill="#efefef">References</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 493.9)" fill="#adadab">Source: Made-up numbers</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 511.3)" fill="#adadab">Dataset version: Sample version 3</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 528.7)" fill="#adadab">Time range: ...</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 546.1)" fill="#adadab">Sample size: 5,000 rows</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 563.5)" fill="#adadab">Created 2026-12-25T09:00:00.000Z with Nx FineTuningApp</text>
+<path d="M91 438.5L909.6 438.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<path d="M91 352.5L909.6 352.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<path d="M91 266.5L909.6 266.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<path d="M91 180.5L909.6 180.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="-6" transform="matrix(0,-1,1,0,48,308.95)" fill="#adadab">Score</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="6" transform="translate(500.33 458.9)" fill="#adadab">Cost</text>
+<path d="M91 438.5L909.6 438.5" fill="none" pointer-events="visible" stroke="#5c5c5a" stroke-linecap="round">
+</path>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(83.02 438)" fill="#adadab">93%</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(83.02 351.9667)" fill="#adadab">94%</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(83.02 265.9333)" fill="#adadab">95%</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(83.02 179.9)" fill="#adadab">96%</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="6" transform="translate(91.02 446)" fill="#adadab">0</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="6" transform="translate(254.744 446)" fill="#adadab">1</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="6" transform="translate(418.468 446)" fill="#adadab">2</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="6" transform="translate(582.192 446)" fill="#adadab">3</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="6" transform="translate(745.916 446)" fill="#adadab">4</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="6" transform="translate(909.64 446)" fill="#adadab">5</text>
+<path d="M-5 0A5 5 0 0 0 5 0A5 5 0 0 0 -5 0Z" transform="translate(156.5096 438)" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke">
+</path>
+<path d="M-5 0A5 5 0 0 0 5 0A5 5 0 0 0 -5 0Z" transform="translate(238.3716 351.9667)" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke">
+</path>
+<path d="M-4.4 -4.4L4.4 -4.4L4.4 4.4L-4.4 4.4Z" transform="translate(778.6608 179.9)" fill="#83837d" stroke="#191919" stroke-width="2" paint-order="stroke">
+</path>
+<text dominant-baseline="central" text-anchor="start" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="166.5096" y="438.0000000000009" fill="#efefef" stroke="#191919" stroke-width="3" paint-order="stroke" stroke-miterlimit="2">A</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="248.3716" y="351.96666666666806" fill="#efefef" stroke="#191919" stroke-width="3" paint-order="stroke" stroke-miterlimit="2">B</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="788.6608" y="179.90000000000146" fill="#efefef" stroke="#191919" stroke-width="3" paint-order="stroke" stroke-miterlimit="2">Large</text>
+
+</svg>

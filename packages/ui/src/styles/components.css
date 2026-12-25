@@ -996,3 +996,212 @@ input[type='radio'] {
     border-inline-end-color: Canvas;
   }
 }
+
+/* Menus --------------------------------------------------------------------- */
+
+.nx-menu {
+  position: relative;
+  display: inline-block;
+}
+
+.nx-menu-list {
+  position: absolute;
+  z-index: 10;
+  inset-block-start: calc(100% + 0.25rem);
+  inset-inline-end: 0;
+  display: grid;
+  min-inline-size: 13rem;
+  max-inline-size: min(20rem, 90vw);
+  padding: var(--nx-1);
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius-s);
+  background: var(--nx-raised);
+  box-shadow: var(--nx-shadow);
+}
+
+.nx-menu-list [role='menuitem'] {
+  display: flex;
+  align-items: start;
+  gap: var(--nx-2);
+  padding: var(--nx-2);
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.nx-menu-list [role='menuitem'] .nx-icon {
+  margin-block-start: 0.15em;
+}
+
+.nx-menu-list [role='menuitem'] .nx-hint {
+  display: block;
+}
+
+.nx-menu-list [role='menuitem']:hover,
+.nx-menu-list [role='menuitem']:focus {
+  background: var(--nx-hover);
+}
+
+.nx-menu-list [role='menuitem']:focus-visible {
+  outline-offset: calc(-1 * var(--nx-focus-width));
+}
+
+.nx-menu-list [aria-disabled='true'] {
+  color: var(--nx-text-2);
+  cursor: not-allowed;
+}
+
+/* Charts -------------------------------------------------------------------- */
+
+.nx-chart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--nx-3);
+  align-content: start;
+  padding: var(--nx-4);
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius);
+  background: var(--nx-surface);
+}
+
+.nx-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--nx-2) var(--nx-4);
+}
+
+.nx-chart-words {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+
+.nx-chart-question {
+  color: var(--nx-text-2);
+}
+
+.nx-chart-words h3 {
+  display: flex;
+  gap: var(--nx-2);
+  font-size: var(--nx-text-l);
+}
+
+.nx-chart-words h3 .nx-icon {
+  color: var(--tone);
+  margin-block-start: 0.12em;
+}
+
+.nx-chart-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-2);
+}
+
+.nx-chart-plot {
+  position: relative;
+  border-radius: 0.25rem;
+  /* The picture runs from left to right in every language. */
+  direction: ltr;
+}
+
+.nx-chart-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.nx-chart-nothing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--nx-text-2);
+}
+
+.nx-chart-ring {
+  position: absolute;
+  border: 2px solid var(--nx-text);
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+.nx-chart-ring-dot {
+  border-radius: 50%;
+}
+
+.nx-chart-tip {
+  position: absolute;
+  z-index: 5;
+  display: grid;
+  gap: 0.15rem;
+  max-inline-size: 18rem;
+  padding: var(--nx-2) var(--nx-3);
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius-s);
+  background: var(--nx-raised);
+  box-shadow: var(--nx-shadow);
+  font-size: var(--nx-text-s);
+  pointer-events: none;
+}
+
+.nx-chart-tip-place {
+  display: grid;
+}
+
+.nx-chart-tip-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.4rem;
+}
+
+.nx-chart-swatch {
+  inline-size: 0.8rem;
+  block-size: 0.8rem;
+  flex: none;
+}
+
+.nx-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-1) var(--nx-4);
+  padding: 0;
+  list-style: none;
+}
+
+.nx-chart-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.nx-chart-legend svg {
+  inline-size: 1.75rem;
+  block-size: 0.75rem;
+  flex: none;
+}
+
+.nx-chart-note {
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+}
+
+.nx-chart-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--nx-4);
+  padding: var(--nx-2) 0 0;
+  border-block-start: var(--nx-line-width) solid var(--nx-line);
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+  list-style: none;
+}
+
+@media (forced-colors: active) {
+  .nx-chart-canvas {
+    forced-color-adjust: none;
+    background: Canvas;
+  }
+}

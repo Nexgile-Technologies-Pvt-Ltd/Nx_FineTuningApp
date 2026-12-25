@@ -8,6 +8,7 @@ export * from './components/Form';
 export * from './components/Icon';
 export * from './components/layout';
 export * from './components/Load';
+export * from './components/MenuButton';
 export * from './components/states';
 export * from './components/StatusLabel';
 export { announce } from './lib/announce';

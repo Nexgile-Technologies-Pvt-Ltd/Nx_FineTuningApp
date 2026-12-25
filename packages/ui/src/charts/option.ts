@@ -1,0 +1,699 @@
+import type { EChartsCoreOption } from 'echarts/core';
+
+import {
+  clampValue,
+  placeMarks,
+  placeOf,
+  type Layout,
+  type Placed,
+  type ToPixel,
+} from './geometry';
+import { DASHES, SHAPE_PATHS, SHAPES, TONE_SHAPES, type Palette, type Shape } from './palette';
+import { reduceMarks, value } from './reduce';
+import { valueScale } from './scale';
+import { axisFormat } from './table';
+import type { Mark, Plot, Series } from './types';
+
+// Single quotes: ECharts writes the name into a double-quoted attribute of the SVG file as it is.
+export const FONT = "system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif";
+const FONT_SIZE = 12;
+
+export interface Drawing {
+  option: EChartsCoreOption;
+  layout: Layout;
+  /** Said below the chart: what the picture leaves out, and how the axis differs. */
+  notes: string[];
+}
+
+/** A rough width, on the safe side. Real measuring needs a canvas, and the SVG export has none. */
+export function textWidth(text: string, size = FONT_SIZE): number {
+  let width = 0;
+  for (const char of text) width += /[\u0020-\u024f]/.test(char) ? 0.56 : 1;
+  return width * size;
+}
+
+export function shorten(text: string, most: number, size = FONT_SIZE): string {
+  if (textWidth(text, size) <= most) return text;
+  const chars = [...text];
+  while (chars.length > 1 && textWidth(`${chars.join('')}…`, size) > most) chars.pop();
+  return `${chars.join('').trimEnd()}…`;
+}
+
+export function seriesColour(series: Series, index: number, palette: Palette): string {
+  if (series.muted) return palette.muted;
+  return palette.series[(series.colour ?? index) % palette.series.length] as string;
+}
+
+export function markColour(mark: Mark, series: Series, index: number, palette: Palette): string {
+  if (mark.tone === 'muted') return palette.muted;
+  if (mark.tone && mark.tone !== 'normal') return palette.tones[mark.tone];
+  return seriesColour(series, index, palette);
+}
+
+export function markShape(mark: Mark, series: Series, index: number): Shape {
+  if (mark.tone && mark.tone !== 'normal' && mark.tone !== 'muted') return TONE_SHAPES[mark.tone];
+  return SHAPES[(series.colour ?? index) % SHAPES.length] as Shape;
+}
+
+export function seriesDash(series: Series, index: number): 'solid' | number[] {
+  const dash = DASHES[(series.colour ?? index) % DASHES.length];
+  return dash === undefined || dash === 'solid' ? 'solid' : [...dash];
+}
+
+/** Black or white, whichever can be read on the colour. */
+function inkOn(colour: string): string {
+  const part = (at: number) => {
+    const c = Number.parseInt(colour.slice(at, at + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const light = 0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5);
+  return light > 0.19 ? '#0b0b0b' : '#ffffff';
+}
+
+/**
+ * Turns values into pixels with the chart library's own function. On an axis of
+ * names the library knows whole positions only, so 3.5 is put in the middle of
+ * 3 and 4 here.
+ */
+export function pixels(
+  plot: Pick<Plot, 'horizontal' | 'x'>,
+  coord: (point: [number, number]) => [number, number],
+): ToPixel {
+  const whole = (x: number, y: number) => {
+    const [px, py] = coord(plot.horizontal ? [y, x] : [x, y]);
+    return { x: px, y: py };
+  };
+  return (x, y) => {
+    if (plot.x.kind !== 'category' || Number.isInteger(x)) return whole(x, y);
+    const a = whole(Math.floor(x), y);
+    const b = whole(Math.ceil(x), y);
+    const part = x - Math.floor(x);
+    return { x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part };
+  };
+}
+
+interface RenderApi {
+  coord: (point: [number, number]) => [number, number];
+}
+
+interface RenderParams {
+  coordSys: { x: number; y: number; width: number; height: number };
+}
+
+type Element = Record<string, unknown>;
+
+/** Turns a plot into an option for Apache ECharts. It has no state and needs no page. */
+export function drawPlot(plot: Plot, palette: Palette, size: { width: number }): Drawing {
+  const horizontal = Boolean(plot.horizontal);
+  const reduced = reduceMarks(plot);
+  const names: string[] = [];
+  if (plot.x.kind === 'category') {
+    const seen = new Set<string>();
+    for (const marks of reduced.drawn) {
+      for (const { mark } of marks) {
+        const name = String(mark.x);
+        if (!seen.has(name)) {
+          seen.add(name);
+          names.push(name);
+        }
+      }
+    }
+  }
+
+  const values: number[] = [];
+  const stackTotals = new Map<string, number>();
+  for (const marks of reduced.drawn) {
+    for (const { mark } of marks) {
+      const y = value(mark);
+      if (y === null) continue;
+      if (plot.stacked) {
+        const key = `${mark.x}:${y < 0}`;
+        stackTotals.set(key, (stackTotals.get(key) ?? 0) + y);
+        continue;
+      }
+      values.push(y);
+      if (typeof mark.low === 'number' && Number.isFinite(mark.low)) values.push(mark.low);
+      if (typeof mark.high === 'number' && Number.isFinite(mark.high)) values.push(mark.high);
+    }
+  }
+  values.push(...stackTotals.values());
+  const references = plot.references ?? [];
+  const hasValues = values.length > 0;
+  for (const reference of references) {
+    if (reference.axis === 'y' && hasValues) values.push(Number(reference.at));
+  }
+  const scale = valueScale(values, plot.y, plot.kind);
+  const formatY = axisFormat(plot.y);
+  const formatX = axisFormat(plot.x);
+
+  const layout: Layout = { plot, scale, names, drawn: reduced.drawn, band: 0 };
+
+  const axisText = { color: palette.text2, fontSize: FONT_SIZE, fontFamily: FONT };
+  const nameSpace = Math.max(80, Math.min(240, size.width * 0.32));
+  const valueAxis = {
+    type: scale.kind === 'log' ? 'log' : 'value',
+    min: scale.min,
+    max: scale.max,
+    ...(scale.kind === 'log' ? {} : { interval: scale.step }),
+    name: scale.kind === 'log' ? `${plot.y.label} (log axis)` : plot.y.label,
+    nameLocation: 'middle',
+    nameGap: horizontal ? 10 : 14,
+    nameTextStyle: axisText,
+    axisLine: { show: false },
+    axisTick: { show: false },
+    splitLine: { show: true, lineStyle: { color: palette.grid, width: 1, type: 'solid' } },
+    axisLabel: { ...axisText, hideOverlap: true, formatter: (v: number) => formatY(v) },
+  };
+  const line = { show: true, lineStyle: { color: palette.axis, width: 1 } };
+  const firstAxis =
+    plot.x.kind === 'category'
+      ? {
+          type: 'category',
+          data: names,
+          inverse: horizontal,
+          name: horizontal ? undefined : plot.x.label,
+          nameLocation: 'middle',
+          nameGap: 10,
+          nameTextStyle: axisText,
+          axisLine: line,
+          axisTick: { show: false },
+          axisLabel: {
+            ...axisText,
+            color: horizontal ? palette.text : palette.text2,
+            ...(horizontal || names.length <= 12 ? { interval: 0 } : { hideOverlap: true }),
+            // A few names below the chart may wrap. Many of them are thinned out.
+            ...(!horizontal && names.length <= 12
+              ? { width: Math.max(30, size.width / names.length - 14), overflow: 'break' }
+              : {}),
+            formatter: (name: string) => shorten(name, horizontal ? nameSpace : 140),
+          },
+        }
+      : {
+          type: plot.x.kind === 'time' ? 'time' : 'value',
+          ...firstRange(
+            plot,
+            reduced.drawn.flat().map((item) => Number(item.mark.x)),
+          ),
+          name: plot.x.label,
+          nameLocation: 'middle',
+          nameGap: 10,
+          nameTextStyle: axisText,
+          axisLine: line,
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: {
+            ...axisText,
+            hideOverlap: true,
+            ...(plot.x.kind === 'number' ? { formatter: (v: number) => formatX(v) } : {}),
+          },
+        };
+
+  const toPixel = (api: RenderApi) => pixels(plot, (point) => api.coord(point));
+
+  /** One series that draws everything that is not a line. Its places come from `placeMarks`. */
+  const custom = (z: number, draw: (params: RenderParams, api: RenderApi) => Element[]) => ({
+    type: 'custom',
+    silent: true,
+    clip: false,
+    z,
+    animation: false,
+    coordinateSystem: 'cartesian2d',
+    data: [[0, 0]],
+    renderItem: (params: RenderParams, api: RenderApi) => ({
+      type: 'group',
+      children: draw(params, api),
+    }),
+  });
+
+  const measureBand = (params: RenderParams) => {
+    layout.band = bandWidth(layout, params.coordSys);
+  };
+
+  const ends = endLabels(plot);
+  const series: unknown[] = [
+    custom(4, (params, api) =>
+      references
+        .filter((reference) => hasValues || reference.axis === 'x')
+        .flatMap((reference) => referenceLine(reference, layout, params, palette, toPixel(api))),
+    ),
+  ];
+
+  if (plot.kind === 'line') {
+    plot.series.forEach((one, index) => {
+      const marks = reduced.drawn[index] ?? [];
+      const colour = seriesColour(one, index, palette);
+      series.push({
+        type: 'line',
+        silent: true,
+        animation: false,
+        connectNulls: false,
+        showSymbol: false,
+        z: one.muted ? 5 : 6,
+        data: marks.map(({ mark }) => {
+          const y = value(mark);
+          return [
+            plot.x.kind === 'category' ? String(mark.x) : mark.x,
+            y === null || (scale.kind === 'log' && y <= 0) ? null : clampValue(scale, y),
+          ];
+        }),
+        lineStyle: {
+          color: colour,
+          width: 2,
+          type: seriesDash(one, index),
+          cap: 'round',
+          join: 'round',
+        },
+      });
+    });
+    series.push(
+      custom(7, (params, api) => {
+        measureBand(params);
+        const placed = placeMarks(layout, toPixel(api));
+        return [
+          ...placed.filter(needsDot).flatMap((item) => dot(item, palette, params.coordSys)),
+          ...(ends ? lineNames(plot, placed, params, palette) : []),
+        ];
+      }),
+    );
+  } else {
+    series.push(
+      custom(3, (params, api) => {
+        measureBand(params);
+        const placed = placeMarks(layout, toPixel(api));
+        if (plot.kind === 'bar') return bars(placed, layout, params, palette, formatY);
+        if (plot.kind === 'interval') return intervals(placed, layout, params, palette, formatY);
+        return [...placed.flatMap((item) => dot(item, palette, params.coordSys, 'name'))];
+      }),
+    );
+  }
+
+  const longestName = ends ? Math.max(...plot.series.map((one) => textWidth(one.name))) : 0;
+  const right = ends
+    ? Math.min(size.width * 0.3, longestName + 16)
+    : horizontal
+      ? rightSpace(plot, formatY)
+      : 16;
+  const above = references.some((reference) => reference.axis === (horizontal ? 'y' : 'x'));
+
+  return {
+    layout,
+    notes: [...(reduced.note ? [reduced.note] : []), ...(scale.note ? [scale.note] : [])],
+    option: {
+      animation: false,
+      backgroundColor: 'transparent',
+      textStyle: { fontFamily: FONT, color: palette.text },
+      grid: {
+        left: 4,
+        right,
+        top: above ? 26 : 14,
+        bottom: 4,
+        outerBoundsMode: 'same',
+        outerBoundsContain: 'all',
+      },
+      xAxis: horizontal ? valueAxis : firstAxis,
+      yAxis: horizontal ? firstAxis : valueAxis,
+      series,
+    },
+  };
+}
+
+/** The range of a number or time axis. One place, or the same place twice, sits in the middle. */
+function firstRange(plot: Plot, places: number[]): Element {
+  for (const reference of plot.references ?? []) {
+    if (reference.axis === 'x') places.push(Number(reference.at));
+  }
+  if (plot.x.domain) places.push(...plot.x.domain);
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const place of places) {
+    if (place < min) min = place;
+    if (place > max) max = place;
+  }
+  if (min > max) return { min: 0, max: 1 };
+  if (min === max) {
+    const room = plot.x.kind === 'time' ? 1_800_000 : 1;
+    return { min: min - room, max: max + room };
+  }
+  if (plot.kind === 'line' || plot.x.kind === 'time') return { min, max };
+  const nice = valueScale([min, max], { ...plot.x, scale: 'linear' }, 'scatter');
+  return { min: nice.min, max: nice.max };
+}
+
+function bandWidth(layout: Layout, area: RenderParams['coordSys']): number {
+  const length = layout.plot.horizontal ? area.height : area.width;
+  if (layout.plot.x.kind === 'category') return length / Math.max(1, layout.names.length);
+  const places = new Set(layout.drawn.flat().map((item) => Number(item.mark.x)));
+  return length / Math.max(1, places.size);
+}
+
+/** Up to four lines are named at their ends. More would only cover each other. */
+function endLabels(plot: Plot): boolean {
+  return plot.kind === 'line' && plot.series.length > 1 && plot.series.length <= 4;
+}
+
+function rightSpace(plot: Plot, format: (value: number) => string): number {
+  let longest = 0;
+  for (const series of plot.series) {
+    for (const mark of series.marks) {
+      longest = Math.max(longest, textWidth(markText(mark, plot, format)));
+    }
+  }
+  return Math.min(180, longest + 14);
+}
+
+export function markText(mark: Mark, plot: Plot, format: (value: number) => string): string {
+  if (plot.stacked) return '';
+  if (plot.kind === 'interval') return mark.label ?? mark.note ?? '';
+  const y = value(mark);
+  return mark.label ?? (y === null ? 'no data' : format(y));
+}
+
+function text(content: string, x: number, y: number, style: Element, z2 = 10): Element {
+  return {
+    type: 'text',
+    z2,
+    style: { text: content, x, y, fontSize: FONT_SIZE, fontFamily: FONT, ...style },
+  };
+}
+
+/** Any place on the first axis will do, as long as the axis has it. */
+function firstPlace(layout: Layout): number {
+  if (layout.plot.x.kind === 'category') return 0;
+  for (const marks of layout.drawn) if (marks[0]) return Number(marks[0].mark.x);
+  return 0;
+}
+
+function referenceLine(
+  reference: NonNullable<Plot['references']>[number],
+  layout: Layout,
+  params: RenderParams,
+  palette: Palette,
+  toPixel: ToPixel,
+): Element[] {
+  const { x, y, width, height } = params.coordSys;
+  const { plot, scale, names } = layout;
+  const onValue = reference.axis === 'y';
+  const at = onValue
+    ? toPixel(firstPlace(layout), clampValue(scale, Number(reference.at)))
+    : toPixel(placeOf({ plot, names }, reference.at), scale.min);
+  const upright = onValue === Boolean(plot.horizontal);
+  const shape = upright
+    ? { x1: at.x, y1: y - 6, x2: at.x, y2: y + height }
+    : { x1: x, y1: at.y, x2: x + width, y2: at.y };
+  const lineElement = {
+    type: 'line',
+    z2: 1,
+    shape,
+    style: { stroke: palette.text2, lineWidth: 1.5, lineDash: [6, 4] },
+  };
+  const wide = textWidth(reference.label);
+  const label = upright
+    ? text(reference.label, Math.min(Math.max(at.x, x + wide / 2), x + width - wide / 2), y - 8, {
+        fill: palette.text,
+        align: 'center',
+        verticalAlign: 'bottom',
+      })
+    : text(reference.label, x + 4, at.y - 4, {
+        fill: palette.text,
+        align: 'left',
+        verticalAlign: 'bottom',
+        stroke: palette.surface,
+        lineWidth: 3,
+      });
+  return [lineElement, label];
+}
+
+/** A point between two gaps would be invisible, and a point with a meaning needs its shape. */
+function needsDot(item: Placed): boolean {
+  const { mark, index, series } = item.drawn;
+  if (mark.tone && mark.tone !== 'normal') return true;
+  if (mark.label || mark.note) return true;
+  if (series.marks.length <= 12) return true;
+  const before = series.marks[index - 1];
+  const after = series.marks[index + 1];
+  return (!before || value(before) === null) && (!after || value(after) === null);
+}
+
+/** A dot with its shape. On a line the words go above it, and beside it elsewhere. */
+function dot(
+  item: Placed,
+  palette: Palette,
+  area: RenderParams['coordSys'],
+  words: 'note' | 'name' | 'none' = 'note',
+): Element[] {
+  const { mark, series, seriesIndex } = item.drawn;
+  const { x, y } = item.point;
+  const radius = words === 'note' && !mark.tone && !mark.label && !mark.note ? 3.5 : 5;
+  const elements: Element[] = [
+    {
+      type: 'path',
+      z2: mark.tone && mark.tone !== 'normal' ? 6 : 5,
+      x,
+      y,
+      shape: { pathData: scalePath(SHAPE_PATHS[markShape(mark, series, seriesIndex)], radius) },
+      style: {
+        fill: markColour(mark, series, seriesIndex, palette),
+        stroke: palette.surface,
+        lineWidth: 2,
+        // The ring in the colour of the surface must not eat into the shape.
+        strokeFirst: true,
+      },
+    },
+  ];
+  const label = words === 'none' ? undefined : (mark.label ?? mark[words]);
+  if (!label) return elements;
+  const wide = textWidth(label);
+  const ink = { fill: palette.text, stroke: palette.surface, lineWidth: 3 };
+  if (words === 'note') {
+    const middle = Math.min(Math.max(x, area.x + wide / 2), area.x + area.width - wide / 2);
+    elements.push(
+      text(label, middle, y - radius - 5, { ...ink, align: 'center', verticalAlign: 'bottom' }),
+    );
+  } else {
+    const left = x + radius + 5 + wide > area.x + area.width;
+    elements.push(
+      text(label, left ? x - radius - 5 : x + radius + 5, y, {
+        ...ink,
+        align: left ? 'right' : 'left',
+        verticalAlign: 'middle',
+      }),
+    );
+  }
+  return elements;
+}
+
+export function scalePath(path: string, factor: number): string {
+  // Flags of an arc are 0 or 1 and must not be scaled, so arcs are handled apart.
+  return path.replace(/([MLHVA])([^MLHVAZ]*)/g, (_, command: string, numbers: string) => {
+    const parts = numbers
+      .trim()
+      .split(/[\s,]+|(?<=\d)(?=-)/)
+      .map(Number);
+    const scaled =
+      command === 'A'
+        ? parts.map((n, i) => (i % 7 >= 2 && i % 7 <= 4 ? n : n * factor))
+        : parts.map((n) => n * factor);
+    return `${command}${scaled.join(' ')}`;
+  });
+}
+
+function lineNames(
+  plot: Plot,
+  placed: readonly Placed[],
+  params: RenderParams,
+  palette: Palette,
+): Element[] {
+  const lasts = plot.series.flatMap((_, index) => {
+    const last = placed.filter((item) => item.drawn.seriesIndex === index).at(-1);
+    return last ? [last] : [];
+  });
+  const sorted = [...lasts].sort((a, b) => a.point.y - b.point.y);
+  // Names that would cover each other are left to the legend.
+  for (let i = 1; i < sorted.length; i += 1) {
+    const gap = (sorted[i] as Placed).point.y - (sorted[i - 1] as Placed).point.y;
+    if (gap < FONT_SIZE + 2) return [];
+  }
+  const { x, width } = params.coordSys;
+  return lasts.map((item) =>
+    text(item.drawn.series.name, Math.min(item.point.x, x + width) + 10, item.point.y, {
+      fill: palette.text,
+      align: 'left',
+      verticalAlign: 'middle',
+      stroke: palette.surface,
+      lineWidth: 3,
+    }),
+  );
+}
+
+function bars(
+  placed: readonly Placed[],
+  layout: Layout,
+  params: RenderParams,
+  palette: Palette,
+  format: (value: number) => string,
+): Element[] {
+  const { plot, scale } = layout;
+  const elements: Element[] = [];
+  const horizontal = Boolean(plot.horizontal);
+  const roomPerLabel = horizontal ? Number.POSITIVE_INFINITY : layout.band / plot.series.length;
+  for (const item of placed) {
+    const { bar, point } = item;
+    if (!bar) continue;
+    const { mark, series, seriesIndex } = item.drawn;
+    const y = value(mark) as number;
+    const colour = markColour(mark, series, seriesIndex, palette);
+    const round = Math.min(4, bar.width / 2, bar.height / 2);
+    const negative = y < 0;
+    const radius = plot.stacked
+      ? Math.min(2, round)
+      : horizontal
+        ? negative
+          ? [round, 0, 0, round]
+          : [0, round, round, 0]
+        : negative
+          ? [0, 0, round, round]
+          : [round, round, 0, 0];
+    elements.push({
+      type: 'rect',
+      z2: 2,
+      shape: { ...bar, r: radius },
+      style: { fill: colour },
+    });
+    const isCut = scale.cutAt !== null && Math.abs(y) > scale.cutAt;
+    if (isCut) elements.push(...cutSign(bar, horizontal, negative, palette));
+
+    if (plot.stacked) {
+      const words = mark.label ?? format(y);
+      if (horizontal && textWidth(words) + 12 <= bar.width && bar.height >= 14) {
+        elements.push(
+          text(words, bar.x + 6, bar.y + bar.height / 2, {
+            fill: inkOn(colour),
+            align: 'left',
+            verticalAlign: 'middle',
+          }),
+        );
+      }
+      continue;
+    }
+    const words = `${markText(mark, plot, format)}${isCut ? ' (cut)' : ''}`;
+    if (textWidth(words) > roomPerLabel + 8) continue;
+    elements.push(
+      horizontal
+        ? text(words, point.x + (negative ? -6 : 6), point.y, {
+            fill: palette.text,
+            align: negative ? 'right' : 'left',
+            verticalAlign: 'middle',
+          })
+        : text(words, point.x, point.y + (negative ? 4 : -4), {
+            fill: palette.text,
+            align: 'center',
+            verticalAlign: negative ? 'top' : 'bottom',
+          }),
+    );
+  }
+  // A missing bar and a bar of zero look the same, so the missing one says so.
+  if (!plot.stacked) {
+    for (const [name, y] of missingBars(layout)) {
+      const at = layout.names.indexOf(name);
+      if (at < 0 || y > 0) continue;
+      const { x, y: top, height } = params.coordSys;
+      const middle = layout.band * (at + 0.5);
+      if (textWidth('no data') > roomPerLabel + 8) continue;
+      elements.push(
+        horizontal
+          ? text('no data', x + 6, top + middle, {
+              fill: palette.text2,
+              align: 'left',
+              verticalAlign: 'middle',
+            })
+          : text('no data', x + middle, top + height - 4, {
+              fill: palette.text2,
+              align: 'center',
+              verticalAlign: 'bottom',
+            }),
+      );
+    }
+  }
+  return elements;
+}
+
+/** The names without any value, with how many series do have one. */
+function missingBars(layout: Layout): Map<string, number> {
+  const found = new Map<string, number>(layout.names.map((name) => [name, 0]));
+  for (const marks of layout.drawn) {
+    for (const { mark } of marks) {
+      if (value(mark) !== null) {
+        const name = String(mark.x);
+        found.set(name, (found.get(name) ?? 0) + 1);
+      }
+    }
+  }
+  return found;
+}
+
+/** Two slashes across a bar that is longer than the axis. */
+function cutSign(
+  bar: Placed['bar'] & object,
+  horizontal: boolean,
+  negative: boolean,
+  palette: Palette,
+): Element[] {
+  return [10, 16].map((back) => {
+    const x = negative ? bar.x + back : bar.x + bar.width - back;
+    const y = negative ? bar.y + bar.height - back : bar.y + back;
+    return {
+      type: 'line',
+      z2: 3,
+      shape: horizontal
+        ? { x1: x - 3, y1: bar.y + bar.height + 2, x2: x + 3, y2: bar.y - 2 }
+        : { x1: bar.x - 2, y1: y + 3, x2: bar.x + bar.width + 2, y2: y - 3 },
+      style: { stroke: palette.surface, lineWidth: 2.5 },
+    };
+  });
+}
+
+function intervals(
+  placed: readonly Placed[],
+  layout: Layout,
+  params: RenderParams,
+  palette: Palette,
+  format: (value: number) => string,
+): Element[] {
+  const elements: Element[] = [];
+  const horizontal = Boolean(layout.plot.horizontal);
+  const area = params.coordSys;
+  for (const item of placed) {
+    const { mark, series, seriesIndex } = item.drawn;
+    const colour = markColour(mark, series, seriesIndex, palette);
+    if (item.ends) {
+      const { low, high } = item.ends;
+      const stroke = { stroke: colour, lineWidth: 2, lineCap: 'round' };
+      const bar = (x1: number, y1: number, x2: number, y2: number) => ({
+        type: 'line',
+        z2: 2,
+        shape: { x1, y1, x2, y2 },
+        style: stroke,
+      });
+      elements.push(bar(low.x, low.y, high.x, high.y));
+      for (const end of [low, high]) {
+        elements.push(
+          horizontal
+            ? bar(end.x, end.y - 4, end.x, end.y + 4)
+            : bar(end.x - 4, end.y, end.x + 4, end.y),
+        );
+      }
+    }
+    elements.push(...dot(item, palette, area, 'none'));
+    const words = markText(mark, layout.plot, format);
+    if (words && horizontal) {
+      elements.push(
+        text(words, area.x + area.width + 10, item.point.y, {
+          fill: palette.text,
+          align: 'left',
+          verticalAlign: 'middle',
+        }),
+      );
+    }
+  }
+  return elements;
+}

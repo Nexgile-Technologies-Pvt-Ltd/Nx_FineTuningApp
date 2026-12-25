@@ -1,0 +1,45 @@
+<svg width="960" height="577" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" baseProfile="full" viewBox="0 0 960 577">
+<rect width="960" height="577" x="0" y="0" fill="#191919">
+</rect>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 14px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="7" transform="translate(28 28)" fill="#adadab">What does the sample show?</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 600 20px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="10" transform="translate(28 50.3)" fill="#efefef">The sample shows a finding</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 14px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="7" transform="translate(28 79.3)" fill="#efefef">To do: Look at it.</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 600 14px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="7" transform="translate(28 99.6)" fill="#efefef">Sample data. These numbers are made up.</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 469.9)" fill="#adadab">Source: Made-up numbers</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 487.3)" fill="#adadab">Dataset version: Sample version 3</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 504.7)" fill="#adadab">Time range: ...</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 522.1)" fill="#adadab">Sample size: 5,000 rows</text>
+<text dominant-baseline="central" text-anchor="start" style="font: 400 12px system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" xml:space="preserve" y="6" transform="translate(28 539.5)" fill="#adadab">Created 2026-12-25T09:00:00.000Z with Nx FineTuningApp</text>
+<path d="M97.1 414.5L916 414.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<path d="M97.1 332.5L916 332.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<path d="M97.1 250.5L916 250.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<path d="M97.1 168.5L916 168.5" fill="none" pointer-events="visible" stroke="#353535">
+</path>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" y="-6" transform="matrix(0,-1,1,0,48,290.95)" fill="#adadab">Rows</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" y="6" transform="translate(506.57 434.9)" fill="#adadab">Tokens per row</text>
+<path d="M97.1 414.5L916 414.5" fill="none" pointer-events="visible" stroke="#5c5c5a" stroke-linecap="round">
+</path>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(89.14 414)" fill="#adadab">0</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(89.14 331.9667)" fill="#adadab">2,000</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(89.14 249.9333)" fill="#adadab">4,000</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" transform="translate(89.14 167.9)" fill="#adadab">6,000</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" y="6" transform="translate(233.6167 422)" fill="#adadab">up to 1K</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" y="6" transform="translate(506.57 422)" fill="#adadab">up to 2K</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" y="6" transform="translate(779.5233 422)" fill="#adadab">up to 4K</text>
+<path d="M225.6 249.5L241.6 249.5A4 4 0 0 1 245.6 253.5L245.6 414L221.6 414L221.6 253.5A4 4 0 0 1 225.6 249.5Z" fill="#83837d">
+</path>
+<path d="M498.6 379.5L514.6 379.5A4 4 0 0 1 518.6 383.5L518.6 414L494.6 414L494.6 383.5A4 4 0 0 1 498.6 379.5Z" fill="#83837d">
+</path>
+<path d="M770.6 407.8L788.4 407.8A3.1 3.1 0 0 1 791.5 410.9L791.5 414L767.5 414L767.5 410.9A3.1 3.1 0 0 1 770.6 407.8Z" fill="#338ced">
+</path>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="233.61666666666667" y="239.52316666666664" fill="#efefef">4,010</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="506.56999999999994" y="369.546" fill="#efefef">840</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" x="779.5233333333333" y="397.84749999999997" fill="#efefef">150</text>
+<path d="M643 161.9L643 414" fill="#000" stroke="#adadab" stroke-width="1.5" stroke-dasharray="6,4">
+</path>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;" xml:space="preserve" x="643.0466666666666" y="153.89999999999998" fill="#efefef">Cut-off 2,048</text>
+
+</svg>

@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import { ChartCorners, ChartKinds } from './Charts';
 import { ListScreen } from './examples/ListScreen';
 import { sampleRow, sampleRows, wait, type SampleRow } from './data';
 import {
@@ -771,6 +772,18 @@ const SECTIONS: Array<{ id: string; title: string; note: string; Body: () => Rea
     Body: Code,
   },
   { id: 'page-parts', title: 'Page parts', note: 'The frame of a normal screen.', Body: PageParts },
+  {
+    id: 'charts',
+    title: 'Charts',
+    note: 'Each one states its finding and opens the rows behind every mark.',
+    Body: ChartKinds,
+  },
+  {
+    id: 'chart-corners',
+    title: 'Charts with difficult data',
+    note: 'Nothing, one value, gaps, one huge value, and a sample that is too small.',
+    Body: ChartCorners,
+  },
   { id: 'icons', title: 'Icons', note: 'Always with words.', Body: Icons },
   {
     id: 'list-screen',
