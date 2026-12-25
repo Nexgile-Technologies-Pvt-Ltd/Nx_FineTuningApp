@@ -1,0 +1,9 @@
+=== baja
+⟦person|Fuensanta Robledo Pinto⟧
+⟦address|Paseo del Prado 18, 28014 Madrid⟧
+
+Doy de baja mi contrato número 4481-22 el 30 de septiembre de 2026. Confirme a ⟦email|f.robledo@example.org⟧ o al ⟦phone|612 34 56 78⟧. Mi asesor era el ⟦person|señor Etxeberria⟧.
+=== aviso
+El comedor cierra el jueves. Las llaves las tiene ⟦person|Maite Goñi⟧ en la entrada. Para compartir coche, hablen con ⟦person|Rubén⟧. El taladro Bosch está en el almacén.
+=== peritaje
+La víctima, ⟦person|Dr. Eleuterio Pascual⟧, nacido el ⟦date_of_birth|17 de julio de 1953⟧, fue examinado el 2 de febrero. NIE ⟦id_number|X1234567L⟧. Pago a ⟦bank_account|ES79 2100 0813 6101 2345 6789⟧.

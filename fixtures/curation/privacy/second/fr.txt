@@ -1,0 +1,9 @@
+=== résiliation
+⟦person|Apolline Verdier⟧
+⟦address|18, impasse des Lilas, 44000 Nantes⟧
+
+Je résilie mon contrat numéro 4481-22 au 30 septembre 2026. Merci de confirmer à ⟦email|apolline.verdier@example.org⟧ ou au ⟦phone|06 39 98 04 56⟧. Mon conseiller était ⟦person|M. Traoré⟧.
+=== note de service
+La cantine est fermée jeudi. Les clés sont chez ⟦person|Bérénice Castel⟧ à l'accueil. Pour le covoiturage, voyez ⟦person|Youssef⟧. La perceuse Bosch est au dépôt.
+=== expertise
+La victime, ⟦person|Dr Hyacinthe Mbaye⟧, née le ⟦date_of_birth|17 juillet 1953⟧, a été examinée le 2 février. Facture à régler sur ⟦bank_account|BE68 5390 0754 7034⟧.

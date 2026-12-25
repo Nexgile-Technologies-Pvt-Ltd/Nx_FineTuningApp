@@ -1,0 +1,26 @@
+=== carta siniestro
+Estimada ⟦person|señora Quintanilla⟧:
+
+Gracias por su carta del 12 de marzo de 2026. ⟦person|Íñigo Barrenechea⟧ visitó la casa en la ⟦address|Calle de los Tilos 24, 28013 Madrid⟧. El suelo de la cocina está dañado.
+
+Pagamos en la cuenta ⟦bank_account|ES91 2100 0418 4502 0005 1332⟧. Para preguntas, llame al ⟦phone|+34 91 496 01 12⟧ o escriba a ⟦email|i.barrenechea@example.es⟧.
+
+Saludos,
+⟦person|Rocío Villalobos⟧
+=== ficha empleado
+Nombre: ⟦person|Joaquín Salcedo⟧
+Fecha de nacimiento: ⟦date_of_birth|04/11/1988⟧
+DNI: ⟦id_number|12345678Z⟧
+Domicilio: ⟦address|Avenida de la Constitución 7, 41001 Sevilla⟧
+Móvil: ⟦phone|600 12 34 56⟧
+Departamento: Compras
+=== norma de viajes
+Los empleados reservan trenes en segunda clase. La primera clase necesita el permiso del responsable. Los recibos se entregan en 30 días. En mayo el límite sube a 75 euros. Vea la sección 3.2.1 y la tabla de la página 12.
+=== acta
+Presentes: ⟦person|Encarnación Rueda⟧, ⟦person|Pablo Iturbe⟧, ⟦person|M. Zurita⟧
+Ausente: ⟦person|Leire⟧
+⟦person|Pablo⟧ presenta el presupuesto. El comité aprueba 1.250.000 euros. ⟦person|Doña Encarnación⟧ pregunta al banco. La próxima reunión es el 14/09/2026 en la sala Cervantes.
+=== técnica
+La contraseña es ⟦password|Verano!2025⟧ hasta el viernes. El servidor ⟦ip_address|192.168.17.4⟧ usa la versión 4.2.0.17. Una contraseña debe tener 12 caracteres.
+=== informe
+El guardia de noche, ⟦person|Kowalczyk⟧, vio humo en la nave 4. ⟦person|Don Leandro Fuentes⟧ llamó a los bomberos. Un trabajador, nacido el ⟦date_of_birth|3 de febrero de 1991⟧, volvió a casa. La empresa García Bombas entrega las piezas.

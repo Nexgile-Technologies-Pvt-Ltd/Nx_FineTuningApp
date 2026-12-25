@@ -1,0 +1,20 @@
+=== underwriting note
+Applicant: ⟦person|Theodora Lindqvist⟧
+The applicant owns a bakery at ⟦address|501 Harbor Boulevard, Suite 12, Tampa, FL 33602⟧. She has traded there since 2011. ⟦person|Ms. Lindqvist⟧ can be reached at ⟦phone|813-555-0126⟧ or ⟦email|theodora@bakery.example⟧. Her tax ID is ⟦id_number|912-70-1234⟧. The building has a sprinkler system. We recommend a premium of 3,400 dollars.
+=== complaint
+I spoke with ⟦person|Gavin⟧ on Tuesday and with ⟦person|Mr. Osei-Bonsu⟧ on Thursday. Neither of them could tell me when the refund arrives. My card ending in 4242 was charged twice. My full number is ⟦payment_card|4242 4242 4242 4242⟧. Please write to ⟦address|3 Orchard Close, Norwich NR2 4SF⟧.
+⟦person|Farida Hosseini⟧
+=== hr letter
+Dear ⟦person|Zbigniew⟧,
+we are happy to offer you the post of Senior Analyst from 1 October 2026. Your manager will be ⟦person|Caroline Mbeki⟧. Please bring your passport (we have number ⟦id_number|533401372⟧ on file) and your bank card. Your first login is zbig and your first password is ⟦password|Tulip-77-Rain⟧.
+Yours sincerely,
+⟦person|Anneliese van der Merwe⟧
+Head of People
+=== shift plan
+Early shift: ⟦person|Rasheeda⟧, ⟦person|Colm⟧ and ⟦person|Patrick Nwosu⟧. Late shift: ⟦person|Tatiana Kuznetsova⟧. If the machine stops, press the red button and call the service line on ⟦phone|1-800-555-0199⟧. The Allen key is in the second drawer.
+=== api notes
+Use the header X-Api-Key: ⟦access_key|@random⟧ for the test system at ⟦ip_address|172.16.4.18⟧. The production system uses OAuth. Tokens last 60 minutes. Slack posts go through ⟦access_key|@slack⟧. The build number is 7.11.0.2.
+=== rules for gifts
+Staff may accept gifts up to 40 dollars. Christian holidays, Eid and Diwali are the usual times. A gift from Baker Hughes or from Morgan Stanley must be reported whatever its value. Ask Legal when in doubt.
+=== death claim
+The insured, ⟦person|Reginald Thorne-Baptiste⟧ (born ⟦date_of_birth|12 Sept 1942⟧), died on 8 January 2026. The claim was filed by his widow, ⟦person|Marguerite⟧. Pay to IBAN ⟦bank_account|IE29 AIBK 9311 5212 3456 78⟧.

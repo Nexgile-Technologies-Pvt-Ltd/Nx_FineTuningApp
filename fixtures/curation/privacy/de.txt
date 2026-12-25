@@ -1,0 +1,31 @@
+=== schadenmeldung
+Sehr geehrter ⟦person|Herr Brandstätter⟧,
+
+vielen Dank für Ihre Meldung vom 12. März 2026. ⟦person|Frau Dr. Sieglinde Achenbach⟧ hat das Haus in der ⟦address|Lindenstraße 24b, 50674 Köln⟧ besichtigt. Der Boden in der Küche ist nass und muss erneuert werden.
+
+Bitte überweisen Sie nichts selbst. Wir zahlen auf Ihr Konto ⟦bank_account|DE89 3704 0044 0532 0130 00⟧. Fragen beantwortet ⟦person|Thorsten Wieland⟧ unter ⟦phone|0221 / 471 08-15⟧ oder ⟦email|t.wieland@example.de⟧.
+
+Mit freundlichen Grüßen
+⟦person|Hannelore Pfister⟧
+=== personalbogen
+Name: ⟦person|Yusuf Demirel⟧
+Geburtsdatum: ⟦date_of_birth|04.11.1988⟧
+Anschrift: ⟦address|Am Alten Markt 7, 01067 Dresden⟧
+Steuer-ID: ⟦id_number|86095742719⟧
+Telefon: ⟦phone|+49 351 4960 112⟧
+Personalausweis Nr. ⟦id_number|L01X00T47⟧
+Abteilung: Einkauf
+Eintritt: 1. Juni 2019
+=== reiserichtlinie
+Die Mitarbeiter buchen Bahnfahrten in der zweiten Klasse. Für die erste Klasse braucht es die Freigabe durch den Vorgesetzten. Belege sind innerhalb von 30 Tagen einzureichen. Im Mai steigt die Grenze auf 75 Euro. Der Weg zum Bahnhof wird nicht erstattet. Siehe Abschnitt 3.2.1 und die Tabelle auf Seite 12.
+=== protokoll
+Anwesend: ⟦person|Jörg Neumann⟧, ⟦person|Mareike Tiedemann⟧, ⟦person|K. Osterloh⟧
+Entschuldigt: ⟦person|Ilse⟧
+⟦person|Neumann⟧ stellt den Haushalt vor. Der Ausschuss genehmigt 1.250.000 Euro. ⟦person|Frau Tiedemann⟧ klärt die Frage mit der Bank. Nächste Sitzung am 14.09.2026 im Saal Goethe.
+=== technik
+Das Passwort lautet ⟦password|Sommer!2025⟧ und gilt bis Freitag. Der Server ⟦ip_address|192.168.17.4⟧ läuft mit Version 4.2.0.17. Ein Passwort muss mindestens 12 Zeichen haben. Zugangsdaten nie per E-Mail senden.
+API-Schlüssel: ⟦access_key|@random⟧
+=== vermerk
+Der Nachtwächter ⟦person|Kowalczyk⟧ sah um 21:40 Uhr Rauch in Halle 4. ⟦person|Rosemarie Buchholz⟧ rief die Feuerwehr. Ein Arbeiter, geb. ⟦date_of_birth|3.2.1991⟧, ging nach Hause. Die Firma Wagner Maschinenbau liefert die Ersatzteile. Rosa Papier liegt im Schrank.
+=== vertrag
+Zwischen der Nordtor Immobilien GmbH und ⟦person|Leopold Freiherr von Rautenberg⟧ wird ein Mietvertrag geschlossen. Die Wohnung liegt in der ⟦address|Bahnhofstr. 88, 28195 Bremen⟧. Die Miete beträgt 1.140 Euro im Monat.

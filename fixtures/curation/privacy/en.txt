@@ -1,0 +1,75 @@
+=== claims letter
+Dear ⟦person|Mr Hargreaves⟧,
+
+Thank you for your letter of 12 March 2026 about the water damage at ⟦address|14 Willow Lane, Leeds LS1 4AP⟧. ⟦person|Priya Raman⟧ from our claims team visited the house on Monday. She found damage to the kitchen floor and to two walls.
+
+Please send the invoice to ⟦email|priya.raman@example.co.uk⟧ or call ⟦phone|+44 113 496 0123⟧. We will pay within 10 days to the account ⟦bank_account|GB82 WEST 1234 5698 7654 32⟧.
+
+Kind regards,
+⟦person|Oliver Stanton⟧
+Claims Manager
+=== staff record
+Employee: ⟦person|Danielle Okafor⟧
+Date of birth: ⟦date_of_birth|07/19/1984⟧
+Social Security Number: ⟦id_number|219-09-9999⟧
+Home address: ⟦address|2207 Maple Avenue, Springfield, IL 62704⟧
+Mobile: ⟦phone|(217) 555-0143⟧
+Passport no. ⟦id_number|X4820117⟧
+Department: Field Service
+Start date: 1 June 2019
+=== travel policy
+Employees book trains in second class. First class needs approval by a manager. The Grace Period for receipts is 30 days. Will the company pay for a taxi? Yes, up to 60 euros a day. Mark the invoice with your cost centre. In May, the limit rises to 75 euros. Rooms in Paris and Virginia Beach cost more, so see the table in section 3.2.1.
+=== help desk ticket
+Ticket 4471 opened on 2026-02-11 08:14 by ⟦person|jason⟧ (⟦email|jason_w@example.org⟧).
+Laptop cannot reach the file server ⟦ip_address|10.20.30.41⟧. The firmware is version 4.2.0.17.
+He says the password is ⟦password|Winter#2025⟧ and that it worked yesterday.
+Assigned to ⟦person|Mei-Ling Chou⟧. ⟦person|Mei-Ling⟧ reset the account and closed the ticket.
+=== meeting notes
+Present: ⟦person|Tom Becker⟧, ⟦person|Aisha Rahman⟧, ⟦person|Siobhán O'Leary⟧, ⟦person|J. Whitfield⟧
+Absent: ⟦person|Nkechi⟧
+1. ⟦person|Aisha⟧ presented the budget. The committee approved 1,250,000 dollars.
+2. ⟦person|O'Leary⟧ will ask the bank about the Chase Mortgage plan.
+3. The next meeting is on 14/09/2026 in the Lincoln Room.
+=== payment form
+Card number: ⟦payment_card|4111 1111 1111 1111⟧
+Expiry: 09/28
+Routing number: ⟦bank_account|021000021⟧
+Account no: ⟦bank_account|000123456789⟧
+Reference: 20260311-000482
+=== developer guide
+Set the variable before you start the service:
+
+export GITHUB_TOKEN=⟦access_key|@github⟧
+AWS_ACCESS_KEY_ID=⟦access_key|@aws_access_key_id⟧
+db_url = "postgres://⟦password|report:Tr0ub4dor⟧@db.example.com:5432/claims"
+curl -H "Authorization: Bearer ⟦access_key|@random⟧" https://api.example.com/v1/items
+
+A password must have at least 12 characters. The token expires after one hour. Never commit a secret to git.
+=== product sheet
+The Baxter Pump 300 delivers 45 litres a minute at 3.5 bar. Order it with part number 300-4410-22. The Jordan valve fits models built from 2018. Keep the pump away from heat above 60 degrees. Our Georgia plant ships within five days.
+=== incident report
+At 21:40 the night guard, ⟦person|Kowalczyk⟧, saw smoke in hall 4. ⟦person|Mrs. Eleanor Vance-Price⟧ called the fire brigade. ⟦person|Dr. Samuel Adeyemi⟧ treated one worker for a burn on the left hand. The worker, born on ⟦date_of_birth|3 February 1991⟧, went home the same night. The report was sent to ⟦email|safety [at] example [dot] com⟧.
+=== lease
+This agreement is between Northgate Properties Ltd and ⟦person|Rosalind Achterberg⟧ ("the tenant"). The tenant rents the flat at ⟦address|88 Station Road, Flat 6, Bristol BS1 6QF⟧ from 1 July 2026. The rent is 1,140 pounds a month. National Insurance number of the tenant: ⟦id_number|QQ 12 34 56 C⟧.
+=== email thread
+From: ⟦person|Laura Pietersen⟧ <⟦email|l.pietersen@example.com⟧>
+To: ⟦person|Desmond Yates⟧ <⟦email|desmond.yates@example.net⟧>
+Subject: Renewal of the service contract
+
+Hi ⟦person|Desmond⟧,
+
+can you check clause 7 before Friday? ⟦person|Bea⟧ thinks the notice period is too long. You can reach me on ⟦phone|020 7946 0958⟧ until six.
+
+Thanks,
+⟦person|Laura⟧
+=== purchase rules
+Orders above 5,000 euros need two signatures. Send the order to Accounts Payable, not to the supplier. Use form B-12 for services and form B-14 for goods. The Purchasing Manager answers questions. A Smith Chart is not needed for cable orders under 100 metres.
+=== clinic note
+Patient: ⟦person|Harold Finch⟧, DOB ⟦date_of_birth|1957-11-02⟧. Patient number: ⟦id_number|HN-448210⟧. Mr ⟦person|Finch⟧ reports pain in the right knee since April. Next visit in six weeks. Contact his daughter ⟦person|Joanna⟧ at ⟦phone|555-0172⟧.
+=== broken lines
+The address of the new office manager is wilhelmina.
+Please write to ⟦email|wilhelmina.ostrow@exam-
+ple.com⟧ and send a copy of the key ⟦access_key|@stripe⟧ to nobody. The card ⟦payment_card|5555-5555-
+5555-4444⟧ was blocked.
+=== glossary
+Bond: a loan that an investor gives to a company. Grant: money that need not be paid back. Bill: a request for payment. Frank: to mark a letter as paid. Rose: past form of rise. A Lance is a weapon, and a Miles card collects points.
