@@ -3,9 +3,10 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
 
 /**
- * The home screen with the real engine. Until the router is switched on, its stand-in delivers
- * invented requests, and the screen says so. So this test compares figures with each other and
- * not with fixed amounts.
+ * The home screen with the real engine. The figures need traffic, and a new workspace has none. So
+ * the first two tests are skipped, except against an engine without the module `router`
+ * (`uv run nx dev --web --disable router`). Its stand-in delivers invented requests, and the screen
+ * says so. The tests compare figures with each other and not with fixed amounts.
  */
 
 test.beforeEach(async ({ request }) => {
@@ -103,4 +104,53 @@ test('a period without requests says "no data"', async ({ page }) => {
   await expectAccessible(page);
   const wide = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(wide).toBeLessThanOrEqual(400);
+});
+
+test('the whole state of each line is seen in a small window, and any stage is two clicks away', async ({
+  page,
+}) => {
+  const post = async (path: string, data: object) =>
+    (await page.request.post(`/api/v1/${path}`, { data })).json();
+  const owner_name = 'Dana (made up)';
+  const project = await post('projects', {
+    name: `Sample: Home ${Date.now()}`,
+    business_unit: 'Sample: Insurance',
+    owner_name,
+  });
+  await post(`projects/${project.id}/lines`, {
+    name: 'Claims triage',
+    task_description: 'Sort claims by urgency.',
+    owner_name,
+  });
+  // The longest words that a stage can have.
+  const long = { title: 'Build dataset', state: 'needs_attention' };
+  await page.route('**/api/v1/projects/home/lines*', async (route) => {
+    const response = await route.fetch();
+    const { items, ...rest } = await response.json();
+    const played = items.map((line: { now: object }) => ({
+      ...line,
+      now: { ...line.now, ...long },
+      attention: [{ ...line.now, ...long, state: 'failed' }, line.now, line.now],
+    }));
+    await route.fulfill({ response, json: { items: played, ...rest } });
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/#/?all=1');
+  const lines = page.getByRole('grid', { name: 'Model lines' });
+  const row = lines.getByRole('row').filter({ hasText: project.name });
+  await expect(row).toContainText('Build dataset failed, 2 more');
+  const cut = await row.getByRole('gridcell').evaluateAll((cells) =>
+    cells
+      .filter((cell) => cell.scrollWidth > cell.clientWidth)
+      .map((cell) => cell.textContent)
+      .filter((text) => text?.includes('Build')),
+  );
+  expect(cut).toEqual([]);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+
+  await row.click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Claims triage' })).toBeVisible();
+  // The module does not say yet how far it is. Its screen is there all the same.
+  await page.getByRole('list', { name: 'Steps' }).getByRole('link', { name: 'Connect' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Sources' })).toBeVisible();
 });
