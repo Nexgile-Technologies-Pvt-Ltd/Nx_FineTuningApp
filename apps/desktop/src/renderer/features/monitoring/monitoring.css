@@ -92,3 +92,17 @@
   color: var(--nx-text);
   font-weight: 600;
 }
+
+/* A list of things to choose from, which can be long. */
+.monitoring-choices {
+  display: grid;
+  gap: var(--nx-2);
+  max-block-size: 24rem;
+  overflow-y: auto;
+}
+
+.monitoring-example {
+  display: block;
+  color: var(--nx-text);
+  overflow-wrap: anywhere;
+}

@@ -9,7 +9,7 @@ import {
   PageHeader,
   useRequest,
 } from '@nexgile/ui';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
@@ -68,7 +68,7 @@ export function MonitoringScreen({ projectId }: Partial<ScreenProps>) {
   useLiveReload(TOPICS, state.reload);
   return (
     <div className="nx-stack">
-      <PageHeader title="Live checks">
+      <PageHeader title="Live checks" actions={<Link to="/monitoring/removals">Removals</Link>}>
         The versions that answer real users are tested again and again, and compared with the test
         at release. The app has to be open at that time. A check that was missed runs once at the
         next start.

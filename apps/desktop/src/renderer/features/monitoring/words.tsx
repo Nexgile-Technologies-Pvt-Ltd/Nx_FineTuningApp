@@ -135,6 +135,7 @@ export function alertPath(alert: Alert): string {
     return `/registry/versions/${alert.version_id}`;
   }
   if (alert.kind === 'broken_links') return '/registry/trace';
+  if (alert.removal_id) return `/monitoring/removals/${alert.removal_id}`;
   if (isAboutTraffic(alert)) return `/monitoring/lines/${alert.line_id}/traffic`;
   if (alert.kind === 'refresh_failed') return `/monitoring/lines/${alert.line_id}/refresh`;
   if (alert.check_id) return `/monitoring/checks/${alert.check_id}`;
