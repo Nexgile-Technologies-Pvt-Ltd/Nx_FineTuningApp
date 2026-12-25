@@ -3,6 +3,7 @@ the screens need besides that."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -29,8 +30,6 @@ from nx_engine.contracts.datasets import (
     ExportFormat,
     Message,
     NewRow,
-    Overlap,
-    OverlapCause,
     OverlapReport,
     ReviewState,
     RowKind,
@@ -57,13 +56,19 @@ from nx_engine.modules.datasets.models import (
     ComparisonRecord,
     DatasetRecord,
     MemberRecord,
+    OverlapCheckRecord,
     PassageRow,
     RowPassage,
     RowRecord,
+    SketchRecord,
+    SplitRecord,
     TeacherRow,
+    TextKeyRecord,
     UseRecord,
     VersionRecord,
 )
+from nx_engine.modules.datasets.overlap_service import NEXT_STEP, OverlapService
+from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
 from nx_engine.modules.datasets.validate import require_valid
 
 type SessionFactory = Callable[[], AbstractContextManager[Session]]
@@ -201,19 +206,21 @@ class DatasetsService:
         user: Callable[[], str] = lambda: LOCAL_USER.name,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._session = session
-        self._audit = audit
+        self.session = session
+        self.audit = audit
         self._artifacts = artifacts
-        self._curation = curation
+        self.curation = curation
         self._sources = sources
-        self._user = user
-        self._now = now
+        self.user = user
+        self.now = now
+        self.overlaps = OverlapService(self)
+        self.splits = SplitService(self)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
 
     # Versions
 
-    def _find(self, session: Session, version_id: str) -> tuple[VersionRecord, DatasetRecord]:
+    def find(self, session: Session, version_id: str) -> tuple[VersionRecord, DatasetRecord]:
         found = session.execute(
             select(VersionRecord, DatasetRecord)
             .join(DatasetRecord, DatasetRecord.id == VersionRecord.dataset_id)
@@ -226,8 +233,8 @@ class DatasetsService:
             )
         return found[0], found[1]
 
-    def _find_draft(self, session: Session, version_id: str) -> tuple[VersionRecord, DatasetRecord]:
-        version, dataset = self._find(session, version_id)
+    def find_draft(self, session: Session, version_id: str) -> tuple[VersionRecord, DatasetRecord]:
+        version, dataset = self.find(session, version_id)
         if version.state != VersionState.DRAFT:
             raise VersionFrozenError(
                 f"Version {version.number} of “{dataset.name}” is frozen, so it cannot be changed.",
@@ -301,11 +308,16 @@ class DatasetsService:
             rows_by_category=counted["rows_by_category"],
             synthetic_count=counted["synthetic_count"],
             teachers=tuple(TeacherRecord(**t) for t in counted["teachers"]),
+            accepted_overlaps=self.overlaps.kept_reasons(session, version.key),
         )
 
+    def count_rows(self, session: Session, version: VersionRecord) -> int:
+        count: int = self._count(session, version)["row_count"]
+        return count
+
     def get_version(self, version_id: str) -> DatasetVersion:
-        with self._session() as session:
-            return self._version(session, *self._find(session, version_id))
+        with self.session() as session:
+            return self._version(session, *self.find(session, version_id))
 
     def list_versions(
         self, *, project_id: str | None = None, line_id: str | None = None
@@ -320,7 +332,7 @@ class DatasetsService:
             query = query.where(DatasetRecord.project_id == project_id)
         if line_id is not None:
             query = query.where(DatasetRecord.line_id == line_id)
-        with self._session() as session:
+        with self.session() as session:
             return tuple(self._version(session, v, d) for v, d in session.execute(query).all())
 
     def create_draft(
@@ -331,8 +343,8 @@ class DatasetsService:
         line_id: str | None = None,
         parent_version_id: str | None = None,
     ) -> DatasetVersion:
-        now = self._now()
-        with self._session() as session:
+        now = self.now()
+        with self.session() as session:
             parent: VersionRecord | None = None
             if parent_version_id is None:
                 if name is None or not name.strip():
@@ -350,7 +362,7 @@ class DatasetsService:
                 session.flush()
                 number = 1
             else:
-                parent, dataset = self._find(session, parent_version_id)
+                parent, dataset = self.find(session, parent_version_id)
                 number = 1 + (
                     session.scalar(
                         select(func.max(VersionRecord.number)).where(
@@ -366,7 +378,7 @@ class DatasetsService:
                 state=VersionState.DRAFT.value,
                 parent_version_id=parent_version_id,
                 created_at=now,
-                created_by=self._user(),
+                created_by=self.user(),
                 changes=0,
             )
             session.add(version)
@@ -379,6 +391,7 @@ class DatasetsService:
                     m.rev,
                     m.row_key,
                     m.split,
+                    m.placed,
                     m.check,
                     m.review,
                     m.left_out,
@@ -391,6 +404,7 @@ class DatasetsService:
                             "rev",
                             "row_key",
                             "split",
+                            "placed",
                             "check_result",
                             "review",
                             "left_out",
@@ -398,7 +412,19 @@ class DatasetsService:
                         copied,
                     )
                 )
-            self._audit.record(
+                divided = session.get(SplitRecord, parent.key)
+                if divided is not None:
+                    session.add(
+                        SplitRecord(
+                            version_key=version.key,
+                            seed=divided.seed,
+                            train=divided.train,
+                            validation=divided.validation,
+                            test=divided.test,
+                            made_at=divided.made_at,
+                        )
+                    )
+            self.audit.record(
                 "datasets.draft_created",
                 "dataset_version",
                 version.id,
@@ -422,6 +448,17 @@ class DatasetsService:
                     next_step="Add rows, then freeze it.",
                 )
             )
+        last = session.get(OverlapCheckRecord, version.key)
+        if last is not None and (
+            count := self.overlaps.open_count(session, version.key, last.found)
+        ):
+            found.append(
+                Blocker(
+                    code="datasets.overlap_open",
+                    detail=self.overlaps.sentence(count),
+                    next_step=NEXT_STEP,
+                )
+            )
         return found
 
     def freeze_or_find(self, version_id: str) -> FreezeResult:
@@ -430,8 +467,9 @@ class DatasetsService:
         The slow part only reads. The change itself is one short write at the end, so a
         stop at any moment leaves a draft.
         """
-        with self._session() as session:
-            version, dataset = self._find_draft(session, version_id)
+        self.overlaps.check(version_id)
+        with self.session() as session:
+            version, dataset = self.find_draft(session, version_id)
             blockers = self.blockers(session, version)
             if blockers:
                 raise VersionNotReadyError(
@@ -459,7 +497,7 @@ class DatasetsService:
             chunk_ids = self._chunk_ids(session, key)
             name = f"{dataset.name} v{version.number}"
         self._tell_curation(version_id, name, chunk_ids)
-        with self._session() as session:
+        with self.session() as session:
             result = session.execute(
                 update(VersionRecord)
                 .where(
@@ -470,8 +508,8 @@ class DatasetsService:
                 .values(
                     state=VersionState.FROZEN.value,
                     digest=digest,
-                    frozen_at=self._now(),
-                    frozen_by=self._user(),
+                    frozen_at=self.now(),
+                    frozen_by=self.user(),
                     summary=json.dumps(summary, ensure_ascii=False),
                 )
                 .execution_options(synchronize_session=False)
@@ -481,8 +519,8 @@ class DatasetsService:
                     "The draft was changed while it was being frozen, so it stays a draft.",
                     next_step="Wait until nothing changes it any more, then freeze it again.",
                 )
-            version, dataset = self._find(session, version_id)
-            self._audit.record(
+            version, dataset = self.find(session, version_id)
+            self.audit.record(
                 "datasets.version_frozen",
                 "dataset_version",
                 version_id,
@@ -518,26 +556,26 @@ class DatasetsService:
         known = []
         for chunk_id in chunk_ids:
             try:
-                self._curation.get_chunk(chunk_id)
+                self.curation.get_chunk(chunk_id)
             except ChunkNotFoundError:
                 continue
             known.append(chunk_id)
         if known:
-            self._curation.record_use(
+            self.curation.record_use(
                 DatasetUse(dataset_version_id=version_id, dataset_name=name, chunk_ids=tuple(known))
             )
 
     def verify(self, version_id: str) -> bool:
         """Calculate the digest again. False means that the database was changed from outside."""
-        with self._session() as session:
-            version, _ = self._find(session, version_id)
+        with self.session() as session:
+            version, _ = self.find(session, version_id)
             if version.digest is None:
                 return True
             return version_digest(store.digests(session, version.key)) == version.digest
 
     def record_use(self, version_id: str, *, user_kind: str, user_id: str, user_name: str) -> None:
-        with self._session() as session:
-            version, dataset = self._find(session, version_id)
+        with self.session() as session:
+            version, dataset = self.find(session, version_id)
             if version.state != VersionState.FROZEN:
                 raise VersionNotReadyError(
                     f"Version {version.number} of “{dataset.name}” is still a draft, so nothing "
@@ -558,10 +596,10 @@ class DatasetsService:
                     user_kind=user_kind,
                     user_id=user_id,
                     user_name=user_name,
-                    recorded_at=self._now(),
+                    recorded_at=self.now(),
                 )
             )
-            self._audit.record(
+            self.audit.record(
                 "datasets.use_recorded",
                 "dataset_version",
                 version_id,
@@ -571,8 +609,8 @@ class DatasetsService:
             )
 
     def delete_version(self, version_id: str) -> None:
-        with self._session() as session:
-            version, dataset = self._find(session, version_id)
+        with self.session() as session:
+            version, dataset = self.find(session, version_id)
             names = session.scalars(
                 select(UseRecord.user_name)
                 .where(UseRecord.version_key == version.key)
@@ -585,8 +623,8 @@ class DatasetsService:
                     next_step="Keep the version, or delete what uses it first.",
                 )
             version.state = _DELETED
-            version.deleted_at = self._now()
-            self._audit.record(
+            version.deleted_at = self.now()
+            self.audit.record(
                 "datasets.version_deleted",
                 "dataset_version",
                 version_id,
@@ -605,7 +643,7 @@ class DatasetsService:
 
         It works in small steps. After a stop, the next start or the next deletion goes on.
         """
-        with self._session() as session:
+        with self.session() as session:
             keys = session.scalars(
                 select(VersionRecord.key).where(
                     VersionRecord.state == _DELETED,
@@ -618,7 +656,7 @@ class DatasetsService:
 
     def _clean_step(self, version_key: int) -> bool:
         m = MemberRecord
-        with self._session() as session:
+        with self.session() as session:
             found = session.execute(
                 select(m.position, m.rev)
                 .where(m.version_key == version_key)
@@ -641,7 +679,8 @@ class DatasetsService:
                     )
                 ).all()
                 revs = [g.rev for g in gone]
-                session.execute(delete(RowPassage).where(RowPassage.rev.in_(revs)))
+                for table in (RowPassage, SketchRecord, TextKeyRecord):
+                    session.execute(delete(table).where(table.rev.in_(revs)))
                 session.execute(delete(RowRecord).where(RowRecord.rev.in_(revs)))
                 candidates = {g.previous_rev for g in gone if g.previous_rev is not None}
             return True
@@ -649,8 +688,8 @@ class DatasetsService:
     # Rows
 
     def iter_rows(self, version_id: str, *, split: Split | None = None) -> Iterator[DatasetRow]:
-        with self._session() as session:
-            key = self._find(session, version_id)[0].key
+        with self.session() as session:
+            key = self.find(session, version_id)[0].key
         return self._rows(key, split)
 
     def _rows(self, version_key: int, split: Split | None) -> Iterator[DatasetRow]:
@@ -661,7 +700,7 @@ class DatasetsService:
         position = -1
         while True:
             # A session for each batch, so that a slow reader never blocks the database.
-            with self._session() as session:
+            with self.session() as session:
                 rows = store.load(
                     session,
                     session.execute(
@@ -711,8 +750,8 @@ class DatasetsService:
                     r.rejected.icontains(part, autoescape=True),
                 )
             )
-        with self._session() as session:
-            version, _ = self._find(session, version_id)
+        with self.session() as session:
+            version, _ = self.find(session, version_id)
             found = session.execute(
                 query.where(m.version_key == version.key).order_by(m.position).limit(limit)
             ).all()
@@ -722,13 +761,13 @@ class DatasetsService:
             ]
 
     def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
-        with self._session() as session:
-            version, dataset = self._find_draft(session, version_id)
+        with self.session() as session:
+            version, dataset = self.find_draft(session, version_id)
             key, project_id = version.key, dataset.project_id
         total = 0
 
         def note(session: Session | None, result: AuditResult) -> None:
-            self._audit.record(
+            self.audit.record(
                 "datasets.rows_added",
                 "dataset_version",
                 version_id,
@@ -745,9 +784,9 @@ class DatasetsService:
                 for row in batch:
                     require_valid(row)
                 following = next(batches, None)
-                with self._session() as session:
-                    self._find_draft(session, version_id)
-                    written = store.write_rows(session, batch, now=self._now())
+                with self.session() as session:
+                    self.find_draft(session, version_id)
+                    written = store.write_rows(session, batch, now=self.now())
                     store.add_members(session, key, batch, written)
                     store.touch(session, key)
                     first = total == 0
@@ -762,7 +801,19 @@ class DatasetsService:
             if total:
                 note(None, AuditResult.FAILED)
             raise
+        self._after_change(version_id)
         return total
+
+    def _after_change(self, version_id: str) -> None:
+        """Give new rows a side, and look for overlap (DAT-8, DAT-9).
+
+        A split that is not possible any more is not an error here: the rows stay on the
+        training side, and the overlap check then says what is wrong.
+        """
+        if self.splits.settings(version_id) is not None:
+            with contextlib.suppress(SplitNotPossibleError):
+                self.splits.split(version_id)
+        self.overlaps.check(version_id)
 
     def _member(self, session: Session, version_key: int, row_id: str) -> Any:
         found = session.execute(
@@ -799,7 +850,7 @@ class DatasetsService:
                     origin=RowOrigin.PERSON,
                     category=category,
                     split=split,
-                    written_by=self._user(),
+                    written_by=self.user(),
                 )
             ],
         )
@@ -818,8 +869,8 @@ class DatasetsService:
 
         The check and the review start again, because they were about the old text.
         """
-        with self._session() as session:
-            version, dataset = self._find_draft(session, version_id)
+        with self.session() as session:
+            version, dataset = self.find_draft(session, version_id)
             found = self._member(session, version.key, row_id)
             row = store.load(session, [found])[0]
             changed = NewRow(
@@ -835,7 +886,7 @@ class DatasetsService:
                 synthetic=row.synthetic,
                 citations=row.citations,
                 teacher=row.teacher,
-                written_by=self._user(),
+                written_by=self.user(),
             )
             require_valid(changed)
             if (changed.messages, changed.chosen, changed.rejected, changed.category) == (
@@ -848,7 +899,7 @@ class DatasetsService:
             ((rev, _),) = store.write_rows(
                 session,
                 [changed],
-                now=self._now(),
+                now=self.now(),
                 row_ids=[row.row_id],
                 row_keys=[found.row_key],
                 previous=[found.rev],
@@ -866,7 +917,7 @@ class DatasetsService:
                 )
             )
             store.touch(session, version.key)
-            self._audit.record(
+            self.audit.record(
                 "datasets.row_edited",
                 "dataset_row",
                 row_id,
@@ -874,7 +925,9 @@ class DatasetsService:
                 project_id=dataset.project_id,
                 session=session,
             )
-            return store.load(session, [self._member(session, version.key, row_id)])[0]
+            edited = store.load(session, [self._member(session, version.key, row_id)])[0]
+        self._after_change(version_id)
+        return edited
 
     def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOut) -> int:
         """Keep rows out of the version. They stay in the draft and can be put back."""
@@ -886,8 +939,8 @@ class DatasetsService:
     def _set_left_out(
         self, version_id: str, row_ids: Sequence[str], reason: str | None, action: str
     ) -> int:
-        with self._session() as session:
-            version, dataset = self._find_draft(session, version_id)
+        with self.session() as session:
+            version, dataset = self.find_draft(session, version_id)
             changed = 0
             for batch in batched(row_ids, store.BATCH):
                 result = session.execute(
@@ -904,7 +957,7 @@ class DatasetsService:
                 changed += store.rowcount(result)
             if changed:
                 store.touch(session, version.key)
-                self._audit.record(
+                self.audit.record(
                     action,
                     "dataset_version",
                     version_id,
@@ -912,14 +965,16 @@ class DatasetsService:
                     project_id=dataset.project_id,
                     session=session,
                 )
-            return changed
+        if changed:
+            self._after_change(version_id)
+        return changed
 
     # The trail of a row
 
     def row_details(self, version_id: str, row_id: str) -> RowDetails:
         """One row with its trail: row, chunk, document, folder."""
-        with self._session() as session:
-            version, _ = self._find(session, version_id)
+        with self.session() as session:
+            version, _ = self.find(session, version_id)
             found = self._member(session, version.key, row_id)
             row = store.load(session, [found])[0]
             original = None
@@ -975,7 +1030,7 @@ class DatasetsService:
         steps = []
         for citation in row.citations:
             try:
-                text: str | None = self._curation.get_chunk(citation.chunk_id).text
+                text: str | None = self.curation.get_chunk(citation.chunk_id).text
             except ChunkNotFoundError:
                 text = None
             document = documents.get(citation.document_id)
@@ -999,7 +1054,7 @@ class DatasetsService:
 
     def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:
         m, v = MemberRecord, VersionRecord
-        with self._session() as session:
+        with self.session() as session:
             found = session.execute(
                 select(v.id, DatasetRecord.name, v.number, func.count(m.rev.distinct()))
                 .join(m, m.version_key == v.key)
@@ -1024,9 +1079,9 @@ class DatasetsService:
     def compare(self, old_version_id: str, new_version_id: str) -> Comparison:
         """Compare two versions and save the result, so that its pages open at once."""
         watch = Stopwatch()
-        with self._session() as session:
-            old, _ = self._find(session, old_version_id)
-            new, _ = self._find(session, new_version_id)
+        with self.session() as session:
+            old, _ = self.find(session, old_version_id)
+            new, _ = self.find(session, new_version_id)
             known = session.scalar(
                 select(ComparisonRecord).where(
                     ComparisonRecord.old_key == old.key,
@@ -1045,7 +1100,7 @@ class DatasetsService:
                 old_changes=old.changes,
                 new_changes=new.changes,
                 state="running",
-                created_at=self._now(),
+                created_at=self.now(),
             )
             session.add(record)
             session.flush()
@@ -1053,7 +1108,7 @@ class DatasetsService:
             old_key, new_key = old.key, new.key
             old_count = self._count(session, old)["row_count"]
         counts = Counts()
-        with self._session() as reading:
+        with self.session() as reading:
             for batch in batched(differences(reading, old_key, new_key), 10_000):
                 items = []
                 for change, old_position, new_position in batch:
@@ -1068,13 +1123,13 @@ class DatasetsService:
                             "new_position": new_position,
                         }
                     )
-                with self._session() as session:
+                with self.session() as session:
                     session.execute(insert(ComparisonItem), items)
             order_changed = not (counts.added or counts.removed or counts.changed) and (
                 version_digest(store.digests(reading, old_key))
                 != version_digest(store.digests(reading, new_key))
             )
-        with self._session() as session:
+        with self.session() as session:
             session.execute(
                 update(ComparisonRecord)
                 .where(ComparisonRecord.key == key)
@@ -1146,14 +1201,14 @@ class DatasetsService:
         return record
 
     def get_comparison(self, comparison_id: str) -> Comparison:
-        with self._session() as session:
+        with self.session() as session:
             return self._comparison(session, self._find_comparison(session, comparison_id))
 
     def comparison_rows(
         self, comparison_id: str, change: Change, *, after: int = 0, limit: int = 50
     ) -> list[RowChange]:
         """One page of the rows that differ. `after` is the number of the last one before it."""
-        with self._session() as session:
+        with self.session() as session:
             record = self._find_comparison(session, comparison_id)
             items = session.execute(
                 select(ComparisonItem.old_position, ComparisonItem.new_position)
@@ -1188,49 +1243,16 @@ class DatasetsService:
 
     # Overlap
 
-    def check_overlap(self, line_id: str, cases: Iterable[TestCase]) -> OverlapReport:
-        wanted = list(cases)
-        by_text: dict[str, list[str]] = {}
-        by_passage: dict[str, list[str]] = {}
-        for case in wanted:
-            by_text.setdefault(case.question, []).append(case.case_id)
-            for digest in case.chunk_digests:
-                by_passage.setdefault(digest, []).append(case.case_id)
-        found: dict[tuple[str, str], Overlap] = {}
-        checked = 0
-        for version in self.list_versions(line_id=line_id):
-            for row in self.iter_rows(version.id):
-                if row.split is Split.TEST:
-                    continue
-                checked += 1
-                hits = [
-                    (case_id, OverlapCause.SAME_TEXT)
-                    for m in row.messages
-                    if m.role == "user" and m.content is not None
-                    for case_id in by_text.get(m.content, ())
-                ]
-                hits += [
-                    (case_id, OverlapCause.SAME_PASSAGE)
-                    for c in row.citations
-                    for case_id in by_passage.get(c.chunk_digest, ())
-                ]
-                for case_id, cause in hits:
-                    found.setdefault(
-                        (case_id, row.row_id),
-                        Overlap(
-                            case_id=case_id,
-                            row_id=row.row_id,
-                            version_id=version.id,
-                            cause=cause,
-                            similarity=1.0,
-                        ),
-                    )
-        return OverlapReport(
-            overlaps=tuple(found.values()),
-            cases_checked=len(wanted),
-            rows_checked=checked,
-            checked_at=self._now(),
-        )
+    def check_overlap(
+        self, line_id: str, cases: Iterable[TestCase], *, test_set_id: str | None = None
+    ) -> OverlapReport:
+        return self.overlaps.check_cases(line_id, cases, test_set_id)
+
+    def forget_test_set(self, test_set_id: str) -> None:
+        self.overlaps.forget_test_set(test_set_id)
+
+    def require_trainable(self, version_id: str) -> DatasetVersion:
+        return self.overlaps.require_trainable(version_id)
 
     # Export and audience
 
@@ -1259,7 +1281,7 @@ class DatasetsService:
                     row_count=count,
                 )
             )
-        self._audit.record(
+        self.audit.record(
             "datasets.version_exported",
             "dataset_version",
             version_id,
@@ -1289,8 +1311,8 @@ class DatasetsService:
     def audience(self, version_id: str) -> Audience:
         """R1 records no permissions, so every document counts as restricted (E11.10, R2)."""
         m = MemberRecord
-        with self._session() as session:
-            version, _ = self._find(session, version_id)
+        with self.session() as session:
+            version, _ = self.find(session, version_id)
             names = session.scalars(
                 select(PassageRow.document_name)
                 .distinct()
@@ -1307,7 +1329,7 @@ class DatasetsService:
             groups=(),
             people=(),
             limited_by=tuple(names),
-            computed_at=self._now(),
+            computed_at=self.now(),
         )
 
 

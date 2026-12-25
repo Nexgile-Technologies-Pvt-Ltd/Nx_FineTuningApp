@@ -23,9 +23,11 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Text,
@@ -42,11 +44,15 @@ class Base(DeclarativeBase):
 
 
 class CounterRecord(Base):
-    """The last `rev` given out. Numbers of deleted rows are never used again."""
+    """Numbers that only go up.
+
+    `row` is the last `rev` given out, so that numbers of deleted rows are never used again.
+    `tests <line ID>` counts the changes to the test sets of a model line.
+    """
 
     __tablename__ = "datasets_counter"
 
-    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[int] = mapped_column(BigInt)
 
 
@@ -153,6 +159,112 @@ class RowPassage(Base):
     passage_key: Mapped[int] = mapped_column(ForeignKey("datasets_passage.key"))
 
 
+class SketchRecord(Base):
+    """Marks of the question of a row, to find copies. See `similar.py`."""
+
+    __tablename__ = "datasets_sketch"
+
+    rev: Mapped[int] = mapped_column(
+        ForeignKey("datasets_row.rev"), primary_key=True, autoincrement=False
+    )
+    numbers: Mapped[bytes] = mapped_column(LargeBinary(8))
+    words: Mapped[bytes] = mapped_column(LargeBinary)
+    sketch: Mapped[bytes] = mapped_column(LargeBinary(128))
+
+
+class TextKeyRecord(Base):
+    """A key for each question in a row. Rows with the same key ask the same."""
+
+    __tablename__ = "datasets_text_key"
+    __table_args__ = (Index("ix_datasets_text_key_rev", "rev"), {"sqlite_with_rowid": False})
+
+    key: Mapped[bytes] = mapped_column(LargeBinary(16), primary_key=True)
+    rev: Mapped[int] = mapped_column(ForeignKey("datasets_row.rev"), primary_key=True)
+
+
+class TestCaseRecord(Base):
+    """Marks of the test cases of a model line, to check each dataset change against them.
+
+    The text itself is not kept here, because a test case can be blind.
+    """
+
+    __tablename__ = "datasets_test_case"
+    __table_args__ = (Index("ix_datasets_test_case_line_id", "line_id"),)
+
+    test_set_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    case_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    line_id: Mapped[str] = mapped_column(String(36))
+    text_key: Mapped[bytes] = mapped_column(LargeBinary(16))
+    numbers: Mapped[bytes] = mapped_column(LargeBinary(8))
+    words: Mapped[bytes] = mapped_column(LargeBinary)
+    sketch: Mapped[bytes] = mapped_column(LargeBinary(128))
+    # JSON list
+    chunk_digests: Mapped[str] = mapped_column(Text)
+
+
+class SplitRecord(Base):
+    """How the rows of a version were divided."""
+
+    __tablename__ = "datasets_split"
+
+    version_key: Mapped[int] = mapped_column(
+        ForeignKey("datasets_version.key"), primary_key=True, autoincrement=False
+    )
+    seed: Mapped[int] = mapped_column(Integer)
+    # Shares in percent.
+    train: Mapped[int] = mapped_column(Integer)
+    validation: Mapped[int] = mapped_column(Integer)
+    test: Mapped[int] = mapped_column(Integer)
+    made_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OverlapCheckRecord(Base):
+    """The last overlap check of a version."""
+
+    __tablename__ = "datasets_overlap_check"
+
+    version_key: Mapped[int] = mapped_column(
+        ForeignKey("datasets_version.key"), primary_key=True, autoincrement=False
+    )
+    # `changes` of the version, and the counter of the test sets, when it ran.
+    changes: Mapped[int] = mapped_column(Integer)
+    test_changes: Mapped[int] = mapped_column(BigInt)
+    rows_checked: Mapped[int] = mapped_column(Integer)
+    cases_checked: Mapped[int] = mapped_column(Integer)
+    # All overlaps that were found. The table below keeps the first 10,000.
+    found: Mapped[int] = mapped_column(Integer)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OverlapRecord(Base):
+    __tablename__ = "datasets_overlap"
+
+    version_key: Mapped[int] = mapped_column(
+        ForeignKey("datasets_version.key"), primary_key=True, autoincrement=False
+    )
+    number: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    cause: Mapped[str] = mapped_column(String(16))
+    similarity: Mapped[float] = mapped_column(Float)
+    row_key: Mapped[int] = mapped_column(BigInt)
+    # The test side: a row of this version, or a case of a test set.
+    test_row_key: Mapped[int | None] = mapped_column(BigInt)
+    test_set_id: Mapped[str | None] = mapped_column(Text)
+    case_id: Mapped[str | None] = mapped_column(Text)
+    # Names both texts. A decision for this pair ends when one of them changes.
+    pair: Mapped[str] = mapped_column(String(64), index=True)
+
+
+class OverlapDecisionRecord(Base):
+    """The user wants to keep an overlap, and said why."""
+
+    __tablename__ = "datasets_overlap_decision"
+
+    pair: Mapped[str] = mapped_column(String(64), primary_key=True)
+    reason: Mapped[str] = mapped_column(Text)
+    decided_by: Mapped[str] = mapped_column(Text)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class MemberRecord(Base):
     __tablename__ = "datasets_member"
     __table_args__ = (
@@ -166,6 +278,8 @@ class MemberRecord(Base):
     rev: Mapped[int] = mapped_column(ForeignKey("datasets_row.rev"))
     row_key: Mapped[int] = mapped_column(BigInt)
     split: Mapped[str] = mapped_column(String(16))
+    # True when the split put this row on its side, or when it came with a side.
+    placed: Mapped[bool] = mapped_column(Boolean)
     check: Mapped[str] = mapped_column("check_result", String(16))
     review: Mapped[str] = mapped_column(String(16))
     # Why this row is not part of the version. None for a row that is.

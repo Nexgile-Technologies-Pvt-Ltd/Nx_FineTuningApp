@@ -37,6 +37,7 @@ from nx_engine.contracts.datasets import (
     NewRow,
     Overlap,
     OverlapCause,
+    OverlapOpenError,
     OverlapReport,
     RowKind,
     RowOrigin,
@@ -166,6 +167,8 @@ class FakeDatasets:
         self.rows: dict[str, list[DatasetRow]] = {}
         self.uses: dict[str, list[tuple[str, str, str]]] = {}
         self.files: dict[str, bytes] = {}
+        # For your tests: add a version ID here, and `require_trainable` refuses it.
+        self.overlapping: set[str] = set()
         for version_id, name, rows in (
             (CHAT_VERSION_ID, "Sample: Claims questions", _chat_rows(12, 10)),
             (PREFERENCE_VERSION_ID, "Sample: Claims preferences", _preference_rows()),
@@ -416,7 +419,28 @@ class FakeDatasets:
                 )
         return tuple(found)
 
-    def check_overlap(self, line_id: str, cases: Iterable[TestCase]) -> OverlapReport:
+    def forget_test_set(self, test_set_id: str) -> None:
+        """The fake keeps no test sets."""
+
+    def require_trainable(self, version_id: str) -> DatasetVersion:
+        version = self.get_version(version_id)
+        if version.state is not VersionState.FROZEN:
+            raise VersionNotReadyError(
+                f"Version {version.number} of “{version.dataset_name}” is still a draft, so no "
+                "model can be trained on it.",
+                next_step="Freeze it first.",
+            )
+        if version_id in self.overlapping:
+            raise OverlapOpenError(
+                "The training and the test data have 1 overlap, so the test score would look "
+                "better than it is.",
+                next_step="Open the overlap report.",
+            )
+        return version
+
+    def check_overlap(
+        self, line_id: str, cases: Iterable[TestCase], *, test_set_id: str | None = None
+    ) -> OverlapReport:
         """Finds the same question text and the same passage. It does not find near copies."""
         rows = [
             (version.id, row)

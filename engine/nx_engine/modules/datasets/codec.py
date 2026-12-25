@@ -46,3 +46,8 @@ def decode(text: str | None) -> tuple[Message, ...]:
         )
         for m in json.loads(text)
     )
+
+
+def questions(messages: Sequence[Message]) -> list[str]:
+    """What the user asks, one text for each turn."""
+    return [m.content for m in messages if m.role == "user" and m.content]

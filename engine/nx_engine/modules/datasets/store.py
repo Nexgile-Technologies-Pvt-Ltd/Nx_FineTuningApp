@@ -24,7 +24,8 @@ from nx_engine.contracts.datasets import (
     Split,
     TeacherRecord,
 )
-from nx_engine.modules.datasets.codec import decode, encode
+from nx_engine.modules.datasets import similar
+from nx_engine.modules.datasets.codec import decode, encode, questions
 from nx_engine.modules.datasets.digest import content_digest
 from nx_engine.modules.datasets.ids import new_id
 from nx_engine.modules.datasets.models import (
@@ -33,7 +34,9 @@ from nx_engine.modules.datasets.models import (
     PassageRow,
     RowPassage,
     RowRecord,
+    SketchRecord,
     TeacherRow,
+    TextKeyRecord,
     VersionRecord,
 )
 
@@ -50,20 +53,20 @@ def _fingerprint(values: Sequence[object]) -> str:
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
-def _reserve_revs(session: Session, count: int) -> int:
-    """Reserve numbers for new rows and return the first."""
+def count_up(session: Session, name: str, by: int = 1) -> int:
+    """Add to a counter and return its new value."""
     statement = (
         update(CounterRecord)
-        .where(CounterRecord.name == "row")
-        .values(value=CounterRecord.value + count)
+        .where(CounterRecord.name == name)
+        .values(value=CounterRecord.value + by)
         .returning(CounterRecord.value)
         .execution_options(synchronize_session=False)
     )
-    last = session.execute(statement).scalar_one_or_none()
-    if last is None:
-        session.execute(insert(CounterRecord).values(name="row", value=count))
-        last = count
-    return last - count + 1
+    value = session.execute(statement).scalar_one_or_none()
+    if value is None:
+        session.execute(insert(CounterRecord).values(name=name, value=by))
+        return by
+    return value
 
 
 def _keys(
@@ -111,7 +114,7 @@ def write_rows(
     for start in range(0, len(items), BATCH):
         passage_keys |= _keys(session, PassageRow, dict(items[start : start + BATCH]))
 
-    first = _reserve_revs(session, len(rows))
+    first = count_up(session, "row", len(rows)) - len(rows) + 1
     out: list[tuple[int, int]] = []
     records = []
     links: list[dict[str, int]] = []
@@ -148,9 +151,34 @@ def write_rows(
             for i, c in enumerate(row.citations)
         )
     session.execute(insert(RowRecord), records)
+    _write_marks(session, first, rows)
     if links:
         session.execute(insert(RowPassage), links)
     return out
+
+
+def _write_marks(session: Session, first: int, rows: Sequence[NewRow]) -> None:
+    """Keep what is needed to find copies of these rows later."""
+    asked = [questions(row.messages) for row in rows]
+    whole = ["\n".join(turns) for turns in asked]
+    session.execute(
+        insert(SketchRecord),
+        [
+            {
+                "rev": first + index,
+                "numbers": similar.numbers_key(text),
+                "words": similar.words_mark(text),
+                "sketch": similar.to_bytes(mark),
+            }
+            for index, (text, mark) in enumerate(zip(whole, similar.sketch(whole), strict=True))
+        ],
+    )
+    keys = [
+        {"key": key, "rev": first + index}
+        for index, turns in enumerate(asked)
+        for key in sorted({similar.text_key(t) for t in (*turns, whole[index])})
+    ]
+    session.execute(insert(TextKeyRecord), keys)
 
 
 def add_members(
@@ -173,6 +201,7 @@ def add_members(
                 "rev": rev,
                 "row_key": row_key,
                 "split": row.split.value,
+                "placed": row.split is not Split.TRAIN,
                 "check": CheckResult.NOT_CHECKED.value,
                 "review": ReviewState.UNREVIEWED.value,
                 "left_out": None,

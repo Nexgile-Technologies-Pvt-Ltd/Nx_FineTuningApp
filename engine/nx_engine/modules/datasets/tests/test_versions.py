@@ -95,7 +95,7 @@ def row_ids(world: World, version_id: str) -> list[str]:
         "UPDATE datasets_member SET check_result = 'passed'",
         "UPDATE datasets_member SET left_out = 'by_user'",
         "DELETE FROM datasets_member",
-        "INSERT INTO datasets_member SELECT version_key, 99, rev, 99, split, check_result, "
+        "INSERT INTO datasets_member SELECT version_key, 99, rev, 99, split, placed, check_result, "
         "review, left_out FROM datasets_member LIMIT 1",
         "UPDATE datasets_version SET state = 'draft'",
         "UPDATE datasets_version SET digest = 'x'",

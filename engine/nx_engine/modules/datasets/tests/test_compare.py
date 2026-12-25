@@ -6,7 +6,6 @@ The property test compares the database's answer with a simple version in Python
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
@@ -106,8 +105,9 @@ def expected(old: list[DatasetRow], new: list[DatasetRow]) -> tuple[int, int, in
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 @given(plan=plans)
-def test_the_comparison_matches_a_simple_one(make_world: Callable[[], World], plan: Plan) -> None:
-    service = make_world().service
+def test_the_comparison_matches_a_simple_one(world: World, plan: Plan) -> None:
+    # All examples share one database, so other versions are always around.
+    service = world.service
     old_id = service.create_draft(name="Old", project_id=PROJECT).id
     service.add_rows(old_id, map(row, plan.old))
     if plan.from_parent:

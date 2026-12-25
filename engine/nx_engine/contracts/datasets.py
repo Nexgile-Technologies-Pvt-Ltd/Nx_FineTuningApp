@@ -79,6 +79,8 @@ class OverlapCause(StrEnum):
     SAME_TEXT = "same_text"
     NEAR_COPY = "near_copy"
     SAME_PASSAGE = "same_passage"
+    # Only between the training and the test rows of one dataset version (DAT-8).
+    SAME_DOCUMENT = "same_document"
 
 
 class DatasetsError(Exception):
@@ -112,6 +114,12 @@ class VersionNotReadyError(DatasetsError):
     """The draft cannot be frozen yet, for example because of an overlap."""
 
     code = "datasets.version_not_ready"
+
+
+class OverlapOpenError(VersionNotReadyError):
+    """Training and test data overlap, and nobody decided to keep that."""
+
+    code = "datasets.overlap_open"
 
 
 class RowNotFoundError(DatasetsError):
@@ -158,6 +166,7 @@ class Citation:
     """
 
     chunk_id: str
+    # SHA-256 of `Chunk.text` as UTF-8.
     chunk_digest: str
     document_id: str
     document_name: str
@@ -425,6 +434,26 @@ class Datasets(Protocol):
         """Return every version with rows made from this document (REG-3)."""
         ...
 
-    def check_overlap(self, line_id: str, cases: Iterable[TestCase]) -> OverlapReport:
-        """Compare test cases with all training rows of a model line (DAT-9)."""
+    def check_overlap(
+        self, line_id: str, cases: Iterable[TestCase], *, test_set_id: str | None = None
+    ) -> OverlapReport:
+        """Compare test cases with all training rows of a model line (DAT-9).
+
+        With a `test_set_id`, marks of the cases are kept in place of the ones from the last
+        call for that test set. Each later change to a dataset is then checked against them.
+        The marks are hashes, so nobody can read a blind case here.
+        """
+        ...
+
+    def forget_test_set(self, test_set_id: str) -> None:
+        """Call this when a test set is deleted."""
+        ...
+
+    def require_trainable(self, version_id: str) -> DatasetVersion:
+        """Return the version when training may start on it.
+
+        Raises `VersionNotReadyError` for a draft, and `OverlapOpenError` while the version
+        overlaps with the test data and nobody gave a reason to keep that. Call it right
+        before a run starts, because a test set can change after a version was frozen.
+        """
         ...
