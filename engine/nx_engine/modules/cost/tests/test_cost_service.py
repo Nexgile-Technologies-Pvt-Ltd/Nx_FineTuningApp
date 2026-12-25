@@ -16,9 +16,8 @@ from typing import Any
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError, OperationalError
-from sqlalchemy.orm import Session, sessionmaker
 
 from nx_engine.contracts.cost import (
     BUDGET_ALERT,
@@ -39,6 +38,8 @@ from nx_engine.contracts.cost import (
 )
 from nx_engine.contracts.pricing import GpuUsage, Money, TokenUsage
 from nx_engine.contracts.security import AuditUnavailableError
+from nx_engine.core import db
+from nx_engine.core.modules import all_modules
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.pricing import (
     SAMPLE_DIRECT,
@@ -53,8 +54,6 @@ from nx_engine.fakes.pricing import (
 )
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FakeProjects
 from nx_engine.fakes.security import FakeAudit
-from nx_engine.modules.cost.ledger import Sessions
-from nx_engine.modules.cost.models import Base
 from nx_engine.modules.cost.service import CostService
 from nx_engine.modules.cost.tests.contract_suite import (
     SERVING,
@@ -66,50 +65,50 @@ from nx_engine.modules.cost.tests.contract_suite import (
 )
 
 
-def open_database(file: Path) -> Sessions:
-    engine = create_engine(f"sqlite:///{file}", connect_args={"timeout": 30})
+@contextmanager
+def workspace_at(file: Path) -> Iterator[None]:
+    """Open a workspace in this file, with the tables that the migrations make."""
+    database = db.Database(file)
 
-    @event.listens_for(engine, "connect")
+    @event.listens_for(database.engine, "connect")
     def fast(connection: Any, _: Any) -> None:
         connection.execute("PRAGMA synchronous = OFF")  # no test here cuts the power
 
-    Base.metadata.create_all(engine)
-    maker = sessionmaker(engine, expire_on_commit=False)
-
-    @contextmanager
-    def open_session() -> Iterator[Session]:
-        with maker() as session:
-            yield session
-
-    return open_session
+    database.migrate([module for module in all_modules() if module.name == "cost"])
+    db.use(database)
+    try:
+        yield
+    finally:
+        db.use(None)
+        database.close()
 
 
 @dataclass
 class World:
-    """The real service with stand-ins around it."""
+    """The real service in the open workspace, with stand-ins around it."""
 
-    sessions: Sessions
     pricing: FakePricing = field(default_factory=FakePricing)
     audit: FakeAudit = field(default_factory=FakeAudit)
     events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     now: datetime = SAMPLE_NOW
+    name: str = "id"
 
     def __post_init__(self) -> None:
         numbers = itertools.count(1)
         self.cost = CostService(
-            self.sessions,
             self.pricing,
             FakeProjects(),
             self.audit,
             now=lambda: self.now,
-            new_id=lambda: f"id-{next(numbers):06d}",
+            new_id=lambda: f"{self.name}-{next(numbers):06d}",
             publish=lambda topic, data: self.events.append((topic, data)),
         )
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> World:
-    return World(open_database(tmp_path / "kosten é.db"))
+def world(tmp_path: Path) -> Iterator[World]:
+    with workspace_at(tmp_path / "kosten é.db"):
+        yield World()
 
 
 class TestCostService(CostContractSuite):
@@ -124,7 +123,7 @@ class TestCostService(CostContractSuite):
 def test_the_database_refuses_to_change_or_delete_an_entry(world: World) -> None:
     world.cost.record(request("r1"))
     for statement in ("UPDATE cost_entries SET amount_micros = 1", "DELETE FROM cost_entries"):
-        with world.sessions() as session, pytest.raises(DBAPIError, match="never changes"):
+        with pytest.raises(DBAPIError, match="never changes"), db.session() as session:
             session.execute(text(statement))
     assert world.cost.totals(GroupBy.NOTHING).total.amounts == (usd("4"),)
 
@@ -269,50 +268,51 @@ def test_any_split_of_the_entries_gives_the_same_total(
     rows: list[tuple[Any, ...]],
     chance: random.Random,
 ) -> None:
-    world = World(open_database(tmp_path_factory.mktemp("split") / "w.db"))
-    fake = FakeCost(now=lambda: SAMPLE_NOW)
-    added: list[LedgerEntry] = []
-    for number, (activity, line, job, agent, centre, t_in, t_out, item, day) in enumerate(rows):
-        sent = CostEntry(
-            key=f"e{number}",
-            occurred_at=datetime(2026, 11, 20, tzinfo=UTC) + timedelta(days=day),
-            scope=CostScope(
-                activity=activity,
-                project_id="p1",
-                line_id=line,
-                job_id=job,
-                agent_id=agent,
-                cost_centre=centre,
-            ),
-            source=CostSource(SourceKind.REQUEST, f"e{number}"),
-            item=item,
-            path=SAMPLE_DIRECT,
-            usage=TokenUsage(t_in, t_out),
-        )
-        added.append(world.cost.record(sent).entry)
-        fake.record(sent)
-    for place, entry in enumerate(added):
-        if chance.random() < 0.3:
-            amount = Money(chance.randrange(10**7), "USD", chance.randrange(10**6))
-            world.cost.correct(entry.id, amount, "Test")
-            fake.correct(fake.entries(limit=200).items[place].id, amount, "Test")
+    with workspace_at(tmp_path_factory.mktemp("split") / "w.db"):
+        world = World()
+        fake = FakeCost(now=lambda: SAMPLE_NOW)
+        added: list[LedgerEntry] = []
+        for number, (activity, line, job, agent, centre, t_in, t_out, item, day) in enumerate(rows):
+            sent = CostEntry(
+                key=f"e{number}",
+                occurred_at=datetime(2026, 11, 20, tzinfo=UTC) + timedelta(days=day),
+                scope=CostScope(
+                    activity=activity,
+                    project_id="p1",
+                    line_id=line,
+                    job_id=job,
+                    agent_id=agent,
+                    cost_centre=centre,
+                ),
+                source=CostSource(SourceKind.REQUEST, f"e{number}"),
+                item=item,
+                path=SAMPLE_DIRECT,
+                usage=TokenUsage(t_in, t_out),
+            )
+            added.append(world.cost.record(sent).entry)
+            fake.record(sent)
+        for place, entry in enumerate(added):
+            if chance.random() < 0.3:
+                amount = Money(chance.randrange(10**7), "USD", chance.randrange(10**6))
+                world.cost.correct(entry.id, amount, "Test")
+                fake.correct(fake.entries(limit=200).items[place].id, amount, "Test")
 
-    whole = world.cost.totals(GroupBy.NOTHING).total
-    split = datetime(2026, 12, 1, tzinfo=UTC)
-    for group_by in GroupBy:
-        totals = world.cost.totals(group_by)
-        # the database and the plain rules agree
-        assert totals == fake.totals(group_by)
-        assert totals.total == whole
-        for name in ("entries", "open_entries", "input_tokens", "output_tokens"):
-            assert sum(getattr(row, name) for row in totals.rows) == getattr(whole, name)
-        parts = [row.amount("USD").total_picos for row in totals.rows]
-        assert sum(parts) == whole.amount("USD").total_picos
-        halves = [
-            world.cost.totals(group_by, CostFilter(end=split)).total,
-            world.cost.totals(group_by, CostFilter(start=split)).total,
-        ]
-        assert halves[0].amount("USD") + halves[1].amount("USD") == whole.amount("USD")
+        whole = world.cost.totals(GroupBy.NOTHING).total
+        split = datetime(2026, 12, 1, tzinfo=UTC)
+        for group_by in GroupBy:
+            totals = world.cost.totals(group_by)
+            # the database and the plain rules agree
+            assert totals == fake.totals(group_by)
+            assert totals.total == whole
+            for name in ("entries", "open_entries", "input_tokens", "output_tokens"):
+                assert sum(getattr(row, name) for row in totals.rows) == getattr(whole, name)
+            parts = [row.amount("USD").total_picos for row in totals.rows]
+            assert sum(parts) == whole.amount("USD").total_picos
+            halves = [
+                world.cost.totals(group_by, CostFilter(end=split)).total,
+                world.cost.totals(group_by, CostFilter(start=split)).total,
+            ]
+            assert halves[0].amount("USD") + halves[1].amount("USD") == whole.amount("USD")
 
 
 # the budgets
@@ -384,20 +384,31 @@ def test_paid_work_is_refused_when_the_ledger_cannot_be_read(
     def broken() -> Any:
         raise OperationalError("SELECT", {}, Exception("disk I/O error"))
 
-    monkeypatch.setattr(world.cost, "_sessions", broken)
-    assert world.cost.check_budget(SERVING, usd("1")).code == "ledger_unreadable"
-    assert not world.cost.reserve(SERVING, usd("1"), key="r1").decision.allowed
+    def refuses_paid_work() -> bool:
+        decision = world.cost.check_budget(SERVING, usd("1"))
+        held = world.cost.reserve(SERVING, usd("1"), key="r1").decision
+        return (decision.code, held.code) == ("ledger_unreadable", "ledger_unreadable")
+
+    monkeypatch.setattr(db, "read_session", broken)
+    monkeypatch.setattr(db, "session", broken)
+    assert refuses_paid_work()
     assert world.cost.check_budget(SERVING, usd("0")).allowed
+    monkeypatch.undo()
+    assert world.cost.check_budget(SERVING, usd("1")).allowed
+    db.use(None)  # the workspace is closed
+    assert refuses_paid_work()
 
 
 def test_money_held_before_a_restart_is_free_afterwards(world: World) -> None:
     world.cost.set_budget(budget("10"))
     held = world.cost.reserve(SERVING, usd("9"), key="r1")
-    assert world.cost.release_after_restart() == 1
-    assert world.cost.check_budget(SERVING, usd("9")).allowed
+    assert not world.cost.check_budget(SERVING, usd("9")).allowed
+    after = World(name="second")
+    assert after.cost.check_budget(SERVING, usd("9")).allowed
+    assert after.cost.reserve(SERVING, usd("2"), key="r1").amount == usd("2")
     assert held.id is not None
-    world.cost.settle(held.id, request("r1"))  # the call had survived, and its cost still counts
-    ((_, state),) = world.cost.budgets(BudgetScope.PROJECT, "p1")
+    after.cost.settle(held.id, request("r1"))  # the call had survived, and its cost still counts
+    ((_, state),) = after.cost.budgets(BudgetScope.PROJECT, "p1")
     assert (state.spent, state.held) == (usd("4"), usd("0"))
 
 
@@ -457,37 +468,37 @@ def test_fifty_parallel_jobs_cannot_pass_one_small_budget(world: World) -> None:
 def test_the_running_sums_always_match_the_ledger(
     tmp_path_factory: pytest.TempPathFactory, steps: list[tuple[str, int, int, int]]
 ) -> None:
-    world = World(open_database(tmp_path_factory.mktemp("sums") / "w.db"))
-    ids: list[str] = []
-    for number, (step, which, day, size) in enumerate(steps):
-        if step == "record":
-            entry = replace(
-                request(f"r{number}", size),
-                occurred_at=datetime(2026, 11, 1, tzinfo=UTC) + timedelta(days=day),
-                item=SAMPLE_UNPRICED if which == 0 else SAMPLE_LARGE,
+    with workspace_at(tmp_path_factory.mktemp("sums") / "w.db"):
+        world = World()
+        ids: list[str] = []
+        for number, (step, which, day, size) in enumerate(steps):
+            if step == "record":
+                entry = replace(
+                    request(f"r{number}", size),
+                    occurred_at=datetime(2026, 11, 1, tzinfo=UTC) + timedelta(days=day),
+                    item=SAMPLE_UNPRICED if which == 0 else SAMPLE_LARGE,
+                )
+                ids.append(world.cost.record(entry).entry.id)
+            elif step == "correct" and ids:
+                world.cost.correct(ids[which % len(ids)], Money(size, "USD", day), "Test")
+            elif step == "budget":
+                world.cost.set_budget(budget(str(size), name=f"b{which}"), reason="Test")
+        for found, state in world.cost.budgets(BudgetScope.PROJECT, "p1"):
+            assert isinstance(found, Budget)
+            month = CostFilter(
+                start=datetime(2026, 12, 1, tzinfo=UTC), end=datetime(2027, 1, 1, tzinfo=UTC)
             )
-            ids.append(world.cost.record(entry).entry.id)
-        elif step == "correct" and ids:
-            world.cost.correct(ids[which % len(ids)], Money(size, "USD", day), "Test")
-        elif step == "budget":
-            world.cost.set_budget(budget(str(size), name=f"b{which}"), reason="Test")
-    for found, state in world.cost.budgets(BudgetScope.PROJECT, "p1"):
-        assert isinstance(found, Budget)
-        month = CostFilter(
-            start=datetime(2026, 12, 1, tzinfo=UTC), end=datetime(2027, 1, 1, tzinfo=UTC)
-        )
-        total = world.cost.totals(GroupBy.NOTHING, month).total
-        assert (state.spent, state.open_entries) == (total.amount("USD"), total.open_entries)
+            total = world.cost.totals(GroupBy.NOTHING, month).total
+            assert (state.spent, state.open_entries) == (total.amount("USD"), total.open_entries)
 
 
 def test_a_restart_keeps_everything(tmp_path: Path) -> None:
-    def make() -> World:
-        return World(open_database(tmp_path / "w.db"))
-
-    first = make()
-    first.cost.set_budget(budget("10"))
-    saved = first.cost.record(request("r1")).entry
-    again = make()
-    assert again.cost.get(saved.id) == saved
-    ((_, state),) = again.cost.budgets(BudgetScope.PROJECT, "p1")
-    assert state.spent == usd("4")
+    with workspace_at(tmp_path / "w.db"):
+        first = World()
+        first.cost.set_budget(budget("10"))
+        saved = first.cost.record(request("r1")).entry
+    with workspace_at(tmp_path / "w.db"):
+        again = World(name="second")
+        assert again.cost.get(saved.id) == saved
+        ((_, state),) = again.cost.budgets(BudgetScope.PROJECT, "p1")
+        assert state.spent == usd("4")

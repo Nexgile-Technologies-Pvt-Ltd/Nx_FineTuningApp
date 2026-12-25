@@ -14,7 +14,8 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 
 from nx_engine.contracts.pricing import GpuPrice, PricingError, TokenRates, decimal_to_micros
-from nx_engine.modules.pricing.service import (
+
+from .service import (
     AnyPrice,
     NewPrice,
     PriceBook,

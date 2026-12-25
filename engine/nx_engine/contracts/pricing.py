@@ -23,6 +23,8 @@ from enum import StrEnum
 from fractions import Fraction
 from typing import Protocol, runtime_checkable
 
+from nx_engine.core.errors import InvalidError
+
 MICROS_PER_UNIT = 1_000_000
 PICOS_PER_MICRO = 1_000_000
 TOKENS_PER_MILLION = 1_000_000
@@ -38,14 +40,14 @@ _CURRENCY = re.compile(r"[A-Z]{3}")
 _PATH_PART = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 
-class PricingError(ValueError):
+class PricingError(InvalidError):
     """A refusal a person can act on: a stable code, a plain sentence and a next step."""
 
-    def __init__(self, code: str, detail: str, next_step: str) -> None:
-        super().__init__(detail)
-        self.code = code
-        self.detail = detail
-        self.next_step = next_step
+    title = "This price cannot be used"
+
+    def __init__(self, code: str, detail: str, next_step: str, *, status: int = 422) -> None:
+        super().__init__(detail, next_step=next_step, code=f"pricing.{code}")
+        self.status = status
 
 
 # --------------------------------------------------------------------------- money

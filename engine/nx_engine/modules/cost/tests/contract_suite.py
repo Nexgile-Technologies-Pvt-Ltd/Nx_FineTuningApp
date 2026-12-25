@@ -93,7 +93,7 @@ class CostContractSuite:
         ledger.record(request("r1"))
         with pytest.raises(CostError) as refused:
             ledger.record(request("r1", 5))
-        assert refused.value.code == "entry_key_reused"
+        assert refused.value.code == "cost.entry_key_reused"
 
     def test_an_unknown_price_leaves_the_amount_open(self, ledger: Cost) -> None:
         entry = ledger.record(replace(request("r1"), item=SAMPLE_UNPRICED)).entry
@@ -165,7 +165,7 @@ class CostContractSuite:
         first = ledger.record(request("r1")).entry
         with pytest.raises(CostError) as refused:
             ledger.correct(first.id, usd("3"), " ")
-        assert refused.value.code == "correction_needs_reason"
+        assert refused.value.code == "cost.correction_needs_reason"
 
     def test_every_grouping_gives_the_same_total(self, ledger: Cost) -> None:
         ledger.record(request("r1", 1, 1))
@@ -213,7 +213,7 @@ class CostContractSuite:
         ):
             with pytest.raises(CostError) as refused:
                 ledger.record(wrong)
-            assert refused.value.code == code
+            assert refused.value.code == f"cost.{code}"
 
     # the budgets
 
@@ -274,7 +274,7 @@ class CostContractSuite:
         ):
             with pytest.raises(CostError) as refused:
                 call()
-            assert refused.value.code == "reservation_not_found"
+            assert refused.value.code == "cost.reservation_not_found"
 
     def test_an_unknown_price_is_refused_where_a_budget_applies(self, ledger: Cost) -> None:
         ledger.set_budget(budget("10"))
@@ -321,7 +321,7 @@ class CostContractSuite:
         first = ledger.set_budget(budget("10"))
         with pytest.raises(CostError) as refused:
             ledger.set_budget(budget("11"))
-        assert refused.value.code == "budget_raise_needs_reason"
+        assert refused.value.code == "cost.budget_raise_needs_reason"
         assert ledger.set_budget(budget("11"), reason="More claims in winter").id == first.id
         assert ledger.set_budget(budget("9")).id == first.id
         assert len(ledger.budgets(BudgetScope.PROJECT, "p1")) == 1

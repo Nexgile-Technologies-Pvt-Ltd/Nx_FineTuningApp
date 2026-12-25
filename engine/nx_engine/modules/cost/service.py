@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -35,39 +34,49 @@ from nx_engine.contracts.cost import (
 )
 from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.security import Audit, AuditCategory
-from nx_engine.modules.cost import budgets, ledger, rules
-from nx_engine.modules.cost.ledger import Sessions
-from nx_engine.modules.cost.models import BudgetRow, EntryRow, ReservationRow
+from nx_engine.contracts.security import Audit, AuditCategory, Security
+from nx_engine.core import db, registry
+from nx_engine.core.errors import NotAvailableError
+from nx_engine.core.ids import new_id
+from nx_engine.core.types import utc_now
+
+from . import budgets, ledger, rules
+from .models import BudgetRow, EntryRow, ReservationRow
 
 type Publish = Callable[[str, dict[str, Any]], None]
 
 log = logging.getLogger(__name__)
 
 
+CANNOT_READ = (SQLAlchemyError, NotAvailableError)
+
+
+def create() -> CostService:
+    """Return the implementation of this module's contract. The registry calls this once."""
+    return CostService(registry.get(Pricing), registry.get(Projects), registry.get(Security).audit)
+
+
 class CostService:
+    """Every change is one database transaction. Asking for money and holding it is one too."""
+
     is_sample_data = False
 
     def __init__(
         self,
-        sessions: Sessions,
         pricing: Pricing,
         projects: Projects,
         audit: Audit,
-        now: Callable[[], datetime],
-        new_id: Callable[[], str],
+        now: Callable[[], datetime] = utc_now,
+        new_id: Callable[[], str] = new_id,
         publish: Publish = lambda topic, data: None,
     ) -> None:
-        self._sessions = sessions
         self._pricing = pricing
         self._projects = projects
         self._audit = audit
         self._now = now
         self._new_id = new_id
         self._publish = publish
-        # Asking and holding must be one step. In the desktop app only this process writes. On
-        # PostgreSQL the budget rows are locked as well.
-        self._one_writer = threading.RLock()
+        self._engine_run = new_id()
 
     # the ledger
 
@@ -141,18 +150,18 @@ class CostService:
             self.reprice(item, str(price.path))
 
     def get(self, entry_id: str) -> LedgerEntry | None:
-        with self._sessions() as session:
+        with db.read_session() as session:
             row = session.scalar(select(EntryRow).where(EntryRow.id == entry_id))
             return ledger.read_row(row) if row else None
 
     def entries(
         self, filter: CostFilter | None = None, *, cursor: str | None = None, limit: int = 50
     ) -> EntryPage:
-        with self._sessions() as session:
+        with db.read_session() as session:
             return ledger.read_page(session, filter, cursor, limit)
 
     def totals(self, group_by: GroupBy, filter: CostFilter | None = None) -> Totals:
-        with self._sessions() as session:
+        with db.read_session() as session:
             return ledger.read_totals(session, group_by, filter)
 
     # the budgets
@@ -166,9 +175,9 @@ class CostService:
         running: bool = False,
     ) -> BudgetDecision:
         try:
-            with self._sessions() as session:
+            with db.read_session() as session:
                 return self._decide(session, scope, amount, model, running)
-        except SQLAlchemyError:
+        except CANNOT_READ:
             return self._unreadable(amount, model, running)
 
     def reserve(
@@ -183,30 +192,19 @@ class CostService:
         try:
             with self._changes() as change:
                 return self._reserve(change.session, scope, amount, key, model, running)
-        except SQLAlchemyError:
+        except CANNOT_READ:
             return Reservation(self._unreadable(amount, model, running))
 
     def settle(self, reservation_id: str, entry: CostEntry) -> Receipt:
         with self._changes() as change:
             held = self._reservation(change.session, reservation_id)
             receipt = self._record(change, entry)
-            budgets.free([held], self._now())
+            _free(held, self._now())
             return receipt
 
     def release(self, reservation_id: str) -> None:
         with self._changes() as change:
-            budgets.free([self._reservation(change.session, reservation_id)], self._now())
-
-    def release_after_restart(self) -> int:
-        """Free what was held when the engine stopped.
-
-        Work that survived the stop still settles its real cost afterwards.
-        """
-        with self._changes() as change:
-            held = change.session.scalars(
-                select(ReservationRow).where(ReservationRow.freed_at.is_(None))
-            )
-            return budgets.free(held.all(), self._now())
+            _free(self._reservation(change.session, reservation_id), self._now())
 
     def set_budget(self, budget: Budget, *, reason: str = "") -> Budget:
         now = self._now()
@@ -224,7 +222,7 @@ class CostService:
             session.flush()
             saved = budgets.read_budget(row)
             row.lowered_below_spent = old is not None and rules.is_below_spent(
-                budgets.state(session, row, now)
+                budgets.state(session, row, now, self._engine_run)
             )
             self._audit.record(
                 "cost.budget_changed" if old else "cost.budget_created",
@@ -249,9 +247,12 @@ class CostService:
             .where(BudgetRow.scope == scope.value, BudgetRow.scope_id == scope_id)
             .order_by(BudgetRow.id)
         )
-        with self._sessions() as session:
+        with db.read_session() as session:
             return tuple(
-                (budgets.read_budget(row), budgets.state(session, row, self._now()))
+                (
+                    budgets.read_budget(row),
+                    budgets.state(session, row, self._now(), self._engine_run),
+                )
                 for row in session.scalars(query).all()
             )
 
@@ -260,10 +261,9 @@ class CostService:
     @contextmanager
     def _changes(self) -> Iterator[_Change]:
         """One transaction. Events go out after it is saved, and never when it failed."""
-        with self._one_writer, self._sessions() as session:
+        with db.session() as session:
             change = _Change(session)
             yield change
-            session.commit()
         for entry_id in change.recorded:
             self._publish(ENTRY_RECORDED, {"entry_id": entry_id})
         for alert in change.alerts:
@@ -325,7 +325,7 @@ class CostService:
         now = self._now()
         scope = ledger.with_owner(scope, self._projects)
         standings = [
-            budgets.standing(session, row, now)
+            budgets.standing(session, row, now, self._engine_run)
             for row in budgets.budgets_for(session, scope, lock=lock)
         ]
         return rules.decide(standings, amount, model, running)
@@ -340,7 +340,7 @@ class CostService:
         running: bool,
     ) -> Reservation:
         row = session.scalar(select(ReservationRow).where(ReservationRow.key == key))
-        if row is not None and row.freed_at is None:
+        if row is not None and row.freed_at is None and row.engine_run == self._engine_run:
             held = Money(row.amount_micros, row.currency, row.amount_picos)
             return Reservation(BudgetDecision(action=BudgetAction.GO_ON), row.id, held)
         scope = ledger.with_owner(scope, self._projects)
@@ -352,7 +352,7 @@ class CostService:
         if row is None:
             row = ReservationRow(id=self._new_id(), key=key)
             session.add(row)
-        budgets.fill_reservation(row, scope, held, self._now())
+        budgets.fill_reservation(row, scope, held, self._now(), self._engine_run)
         return Reservation(decision, row.id, held)
 
     def _reservation(self, session: Session, reservation_id: str) -> ReservationRow:
@@ -379,3 +379,8 @@ class _Change:
 
 def _known(row: EntryRow, corrections: Any) -> bool:
     return row.amount_micros is not None or any(c.amount_micros is not None for c in corrections)
+
+
+def _free(row: ReservationRow, now: datetime) -> None:
+    if row.freed_at is None:
+        row.freed_at = now

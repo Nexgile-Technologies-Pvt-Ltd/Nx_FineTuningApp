@@ -19,19 +19,21 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from nx_engine.core.errors import AppError
+
 #: Topics on ``core.events``. The data holds line_id and verdict_id or override_id.
 VERDICT_DECIDED = "fit.verdict_decided"
 OVERRIDE_CHANGED = "fit.override_changed"
 
 
-class FitError(Exception):
+class FitError(AppError):
     """A refusal a person can act on: a stable code, a plain sentence and a next step."""
 
-    def __init__(self, code: str, detail: str, next_step: str) -> None:
-        super().__init__(detail)
-        self.code = code
-        self.detail = detail
-        self.next_step = next_step
+    title = "The fit check refused this"
+
+    def __init__(self, code: str, detail: str, next_step: str, *, status: int = 422) -> None:
+        super().__init__(detail, next_step=next_step, code=f"fit.{code}")
+        self.status = status
 
 
 class Verdict(StrEnum):
@@ -162,7 +164,7 @@ class StartDecision:
 
 class RunBlockedError(FitError):
     def __init__(self, decision: StartDecision) -> None:
-        super().__init__(f"fit_{decision.code}", decision.reason, decision.next_step)
+        super().__init__(decision.code, decision.reason, decision.next_step, status=403)
         self.decision = decision
 
 

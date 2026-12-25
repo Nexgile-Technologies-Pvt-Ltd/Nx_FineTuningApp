@@ -92,7 +92,7 @@ def test_shares_that_miss_100_percent_are_refused_with_the_sum(
 ) -> None:
     with pytest.raises(PricingError) as refused:
         TokenMix(*shares)
-    assert refused.value.code == "shares_not_100"
+    assert refused.value.code == "pricing.shares_not_100"
     assert total in refused.value.detail
 
 
@@ -105,7 +105,7 @@ def test_thirds_do_not_pass_as_100_percent() -> None:
 def test_a_share_outside_0_to_100_percent_is_refused(share: str) -> None:
     with pytest.raises(PricingError) as refused:
         TokenMix(share, "0.2")
-    assert refused.value.code == "share_invalid"
+    assert refused.value.code == "pricing.share_invalid"
 
 
 def test_floating_point_is_refused() -> None:
@@ -184,7 +184,7 @@ def test_cached_tokens_without_a_cached_price_count_in_full() -> None:
 def test_more_cached_than_input_tokens_is_refused() -> None:
     with pytest.raises(PricingError) as refused:
         TokenUsage(100, 0, 101)
-    assert refused.value.code == "cached_more_than_input"
+    assert refused.value.code == "pricing.cached_more_than_input"
 
 
 def test_several_requests_use_their_average_length_and_say_so() -> None:
@@ -214,7 +214,7 @@ def test_the_price_of_own_gpus_shows_its_assumptions() -> None:
 def test_idle_gpus_have_no_token_price() -> None:
     with pytest.raises(PricingError) as refused:
         own_gpu_rate(gpu_price(4_290_000), 2, "730", 0)
-    assert refused.value.code == "tokens_missing"
+    assert refused.value.code == "pricing.tokens_missing"
 
 
 def test_own_gpus_cannot_have_a_typed_token_price() -> None:
@@ -229,7 +229,7 @@ def test_own_gpus_cannot_have_a_typed_token_price() -> None:
             model="m",
             rates=(TokenRates(1, 1),),
         )
-    assert refused.value.code == "own_gpu_needs_hours"
+    assert refused.value.code == "pricing.own_gpu_needs_hours"
 
 
 # Choosing
@@ -290,7 +290,7 @@ def test_currencies_never_mix() -> None:
     for combine in (operator.add, operator.sub, operator.lt):
         with pytest.raises(PricingError) as refused:
             combine(Money(1, "USD"), Money(1, "EUR"))
-        assert refused.value.code == "currency_mismatch"
+        assert refused.value.code == "pricing.currency_mismatch"
 
 
 def test_very_large_amounts_stay_exact() -> None:
@@ -309,14 +309,14 @@ def test_an_amount_with_a_decimal_point_is_read_exactly(text: str, micros: int) 
 def test_a_seventh_decimal_place_is_refused_and_not_cut() -> None:
     with pytest.raises(PricingError) as refused:
         Money.from_decimal("0.0046875", "USD")
-    assert refused.value.code == "amount_too_fine"
+    assert refused.value.code == "pricing.amount_too_fine"
 
 
 @pytest.mark.parametrize("text", ["", "4,29", "about 4", "NaN"])
 def test_text_that_is_not_an_amount_is_refused(text: str) -> None:
     with pytest.raises(PricingError) as refused:
         Money.from_decimal(text, "USD")
-    assert refused.value.code == "amount_invalid"
+    assert refused.value.code == "pricing.amount_invalid"
 
 
 @pytest.mark.parametrize("currency", ["usd", "US", "$", "DOLLAR", ""])
@@ -344,10 +344,10 @@ def test_a_way_of_buying_survives_the_round_trip(path: str) -> None:
 def test_a_wrong_way_of_buying_is_refused(path: str) -> None:
     with pytest.raises(PricingError) as refused:
         PurchasePath.parse(path)
-    assert refused.value.code == "path_invalid"
+    assert refused.value.code == "pricing.path_invalid"
 
 
 def test_a_cloud_region_needs_its_region() -> None:
     with pytest.raises(PricingError) as refused:
         PurchasePath.parse("cloud_region:aws-bedrock")
-    assert refused.value.code == "path_needs_region"
+    assert refused.value.code == "pricing.path_needs_region"

@@ -2,56 +2,43 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, Dialect, Index, String, Text, text
+from sqlalchemy import JSON, Index, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy.types import TypeDecorator
+
+from nx_engine.core import db
 
 
 class Base(DeclarativeBase):
-    pass
+    """The tables of this module. Every table name starts with `pricing_`."""
 
-
-class UtcDateTime(TypeDecorator[datetime]):
-    """A time that always goes in and comes out in UTC. SQLite itself forgets the time zone."""
-
-    impl = DateTime(timezone=True)
-    cache_ok = True
-
-    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            raise ValueError("a time without a time zone cannot be stored")
-        return value.astimezone(UTC)
-
-    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
-        if value is None:
-            return None
-        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    metadata = db.metadata_for("pricing")
+    type_annotation_map = db.TYPES
 
 
 class PriceRow(Base):
+    """One price. A built-in price has a row only after somebody confirmed or withdrew it."""
+
     __tablename__ = "pricing_prices"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    kind: Mapped[str] = mapped_column(String(8))  # "token" or "gpu"
-    item: Mapped[str] = mapped_column(String(300))  # the model ID or the GPU
-    path: Mapped[str] = mapped_column(String(200))
-    currency: Mapped[str] = mapped_column(String(3))
-    starts_on: Mapped[date] = mapped_column(Date)
-    read_on: Mapped[date] = mapped_column(Date)
-    source_url: Mapped[str | None] = mapped_column(Text)
-    source_note: Mapped[str] = mapped_column(Text, default="")
-    built_in: Mapped[bool] = mapped_column(Boolean, default=False)
-    replaces: Mapped[str | None] = mapped_column(String(36))
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]  # "token" or "gpu"
+    item: Mapped[str]  # the model ID or the GPU
+    path: Mapped[str]
+    currency: Mapped[str]
+    starts_on: Mapped[date]
+    read_on: Mapped[date]
+    source_url: Mapped[str | None]
+    source_note: Mapped[str]
+    built_in: Mapped[bool]
+    replaces: Mapped[str | None]
     rates: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)  # whole micro-units
-    hourly_micros: Mapped[int | None] = mapped_column(BigInteger)
-    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
-    withdrawn_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
-    withdrawn_because: Mapped[str | None] = mapped_column(Text)
+    hourly_micros: Mapped[int | None]
+    created_at: Mapped[datetime]
+    withdrawn_at: Mapped[datetime | None]
+    withdrawn_because: Mapped[str | None]
 
     __table_args__ = (
         # two prices that count cannot start on the same day

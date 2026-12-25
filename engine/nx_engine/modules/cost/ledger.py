@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any
@@ -29,10 +28,9 @@ from nx_engine.contracts.cost import (
 )
 from nx_engine.contracts.pricing import GpuUsage, Money, Pricing, TokenUsage
 from nx_engine.contracts.projects import Projects, ProjectsError
-from nx_engine.modules.cost import rules
-from nx_engine.modules.cost.models import EntryRow
 
-type Sessions = Callable[[], AbstractContextManager[Session]]
+from . import rules
+from .models import EntryRow
 
 BATCH = 500
 

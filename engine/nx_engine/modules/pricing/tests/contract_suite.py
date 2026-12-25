@@ -61,7 +61,7 @@ class PricingContractSuite:
         assert answer.reason and answer.next_step
         with pytest.raises(PricingError) as refused:
             answer.require()
-        assert refused.value.code == "price_unknown"
+        assert refused.value.code == "pricing.price_unknown"
 
     def test_blended_with_an_unknown_price_gives_no_number(self, book: Pricing) -> None:
         answer, blended = book.blended(SAMPLE_UNPRICED, SAMPLE_DIRECT, NOW, MIX)
@@ -108,9 +108,9 @@ class PricingContractSuite:
     def test_a_time_needs_a_time_zone(self, book: Pricing) -> None:
         with pytest.raises(PricingError) as refused:
             book.price(SAMPLE_LARGE, SAMPLE_DIRECT, datetime(2026, 12, 25))
-        assert refused.value.code == "time_without_zone"
+        assert refused.value.code == "pricing.time_without_zone"
 
     def test_an_unknown_way_of_buying_is_refused(self, book: Pricing) -> None:
         with pytest.raises(PricingError) as refused:
             book.price(SAMPLE_LARGE, "from a friend", NOW)
-        assert refused.value.code == "path_invalid"
+        assert refused.value.code == "pricing.path_invalid"

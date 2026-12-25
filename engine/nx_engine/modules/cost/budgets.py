@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -21,9 +21,10 @@ from nx_engine.contracts.cost import (
     WhenReached,
 )
 from nx_engine.contracts.pricing import Money
-from nx_engine.modules.cost import rules
-from nx_engine.modules.cost.ledger import read_row
-from nx_engine.modules.cost.models import BudgetRow, EntryRow, ReservationRow, SpentRow
+
+from . import rules
+from .ledger import read_row
+from .models import BudgetRow, EntryRow, ReservationRow, SpentRow
 
 ENTRY_COLUMN = {
     BudgetScope.PROJECT: EntryRow.project_id,
@@ -102,7 +103,7 @@ def budgets_for(session: Session, scope: CostScope, *, lock: bool = False) -> li
     return [row for row in session.scalars(query) if rules.applies(read_budget(row), scope)]
 
 
-def state(session: Session, row: BudgetRow, now: datetime) -> BudgetState:
+def state(session: Session, row: BudgetRow, now: datetime, engine_run: str) -> BudgetState:
     budget = read_budget(row)
     spent = session.get(SpentRow, (row.id, period_name(budget.period, now)))
     return BudgetState(
@@ -110,13 +111,13 @@ def state(session: Session, row: BudgetRow, now: datetime) -> BudgetState:
         name=row.name,
         limit=budget.limit,
         spent=_money(spent, row.currency),
-        held=_held(session, budget, now),
+        held=_held(session, budget, now, engine_run),
         open_entries=spent.open_entries if spent else 0,
     )
 
 
-def standing(session: Session, row: BudgetRow, now: datetime) -> rules.Standing:
-    where = state(session, row, now)
+def standing(session: Session, row: BudgetRow, now: datetime, engine_run: str) -> rules.Standing:
+    where = state(session, row, now, engine_run)
     lowered = row.lowered_below_spent and rules.is_below_spent(where)
     return rules.Standing(read_budget(row), where, lowered)
 
@@ -125,9 +126,11 @@ def _money(spent: SpentRow | None, currency: str) -> Money:
     return Money(spent.micros, currency, spent.picos) if spent else Money.zero(currency)
 
 
-def _held(session: Session, budget: Budget, now: datetime) -> Money:
+def _held(session: Session, budget: Budget, now: datetime, engine_run: str) -> Money:
     query = select(ReservationRow).where(
-        ReservationRow.freed_at.is_(None), ReservationRow.currency == budget.limit.currency
+        ReservationRow.freed_at.is_(None),
+        ReservationRow.engine_run == engine_run,
+        ReservationRow.currency == budget.limit.currency,
     )
     start = rules.period_start(budget.period, now)
     if start is not None:
@@ -149,7 +152,9 @@ def reserved_scope(row: ReservationRow) -> CostScope:
     )
 
 
-def fill_reservation(row: ReservationRow, scope: CostScope, held: Money, now: datetime) -> None:
+def fill_reservation(
+    row: ReservationRow, scope: CostScope, held: Money, now: datetime, engine_run: str
+) -> None:
     row.activity = scope.activity.value
     row.project_id = scope.project_id
     row.line_id = scope.line_id
@@ -160,6 +165,7 @@ def fill_reservation(row: ReservationRow, scope: CostScope, held: Money, now: da
     row.currency = held.currency
     row.created_at = now
     row.freed_at = None
+    row.engine_run = engine_run
 
 
 # --------------------------------------------------------------------------- spending
@@ -239,12 +245,3 @@ def recount(session: Session, row: BudgetRow) -> list[Alert]:
         session.add(spent)
         alerts += _new_alerts(row, spent)
     return alerts
-
-
-def free(rows: Iterable[ReservationRow], now: datetime) -> int:
-    count = 0
-    for row in rows:
-        if row.freed_at is None:
-            row.freed_at = now
-            count += 1
-    return count

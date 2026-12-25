@@ -214,6 +214,7 @@ def key_reused(key: str) -> CostError:
         "entry_key_reused",
         f"The key “{key}” already belongs to another cost, so this one was not added.",
         "Use a new key for each request or part of a job, or correct the first entry.",
+        status=409,
     )
 
 
@@ -222,6 +223,7 @@ def entry_not_found(entry_id: str) -> CostError:
         "entry_not_found",
         f"There is no cost entry “{entry_id}” that can be corrected.",
         "Open the ledger and choose the first entry of this cost.",
+        status=404,
     )
 
 
@@ -230,6 +232,7 @@ def reservation_not_found(reservation_id: str) -> CostError:
         "reservation_not_found",
         f"No money is held under “{reservation_id}”.",
         "Reserve the amount first, then settle or release it.",
+        status=404,
     )
 
 
