@@ -61,6 +61,8 @@ LARGEST_CALL = 1_000_000
 _FROM_BROWSER = ("origin", "sec-fetch-site", "sec-fetch-mode")
 """Browsers add these themselves: https://fetch.spec.whatwg.org/#origin-header and
 https://w3c.github.io/webappsec-fetch-metadata/#framework. No script can set them on a page."""
+_KEY_ID = b"x-nx-key-id"
+"""Tells the app which key a call came with, for example for a limit of each key. It never comes from outside."""
 
 
 _answering: ContextVar[Door | None] = ContextVar("api_answering", default=None)
@@ -254,8 +256,9 @@ class Door:
         inside = {
             **scope,
             "headers": [
-                *(pair for pair in scope["headers"] if pair[0] != b"authorization"),
+                *(pair for pair in scope["headers"] if pair[0] not in (b"authorization", _KEY_ID)),
                 (b"authorization", f"Bearer {self._token}".encode()),
+                (_KEY_ID, key.id.encode()),
             ],
         }
         _answering.set(self)  # only in the task of this call

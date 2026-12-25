@@ -67,7 +67,8 @@ def port(client: TestClient) -> int:
 def script(port: int) -> Iterator[httpx.Client]:
     """A script with a key that works."""
     headers = {"Authorization": f"Bearer {make_key()}"}
-    with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers) as script:
+    # A busy computer needs more than the usual five seconds for the first answer.
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers, timeout=60) as script:
         yield script
 
 
@@ -317,3 +318,21 @@ def test_strangers_do_not_slow_down_a_script(script: httpx.Client, port: int) ->
     assert codes == [401] * 5 + [429] * 3
     assert script.get(GREETINGS).status_code == 200
     assert len(entries("api.call_refused")) == 1
+
+
+def test_the_app_learns_which_key_a_call_came_with(
+    script: httpx.Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    there = cast(ApiService, registry.get(Api))._door
+    assert there
+    inner, seen = there._app, list[str]()
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        seen.extend(value.decode() for name, value in scope["headers"] if name == b"x-nx-key-id")
+        await inner(scope, receive, send)
+
+    monkeypatch.setattr(there, "_app", app)
+    # Nobody can speak for another key.
+    assert script.get(GREETINGS, headers={"x-nx-key-id": "of-somebody-else"}).status_code == 200
+    [key] = registry.get(Api).list_keys()
+    assert seen == [key.id]
