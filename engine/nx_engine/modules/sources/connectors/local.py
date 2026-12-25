@@ -71,7 +71,7 @@ class LocalFolderConnector:
         while waiting:
             folder, prefix = waiting.pop()
             try:
-                info = os.stat(folder)  # noqa: PTH116
+                info = os.stat(folder)
                 # The same folder can be mounted twice without being a link.
                 if info.st_ino and (info.st_dev, info.st_ino) in visited:
                     continue
@@ -121,7 +121,7 @@ class LocalFolderConnector:
             if not stat.S_ISREG(before.st_mode):
                 # It was a file when it was listed. Opening a pipe would wait forever.
                 raise ItemChangedError(item.path)
-            with open(path, "rb") as file:  # noqa: PTH123
+            with open(path, "rb") as file:
                 opened = os.fstat(file.fileno())
                 yield file
                 after = os.fstat(file.fileno())
@@ -165,7 +165,7 @@ class LocalFolderConnector:
         parts = decode_id(item.id).split("/")
         if any(part in ("", ".", "..") for part in parts):
             raise ItemProblemError(problems.gone())
-        return os.path.join(self._root(), *parts)  # noqa: PTH118 - keeps undecodable names
+        return os.path.join(self._root(), *parts)
 
     @staticmethod
     def _is_folder(entry: os.DirEntry[str]) -> bool:

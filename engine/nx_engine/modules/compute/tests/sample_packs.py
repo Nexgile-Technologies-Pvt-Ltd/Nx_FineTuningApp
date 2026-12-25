@@ -14,7 +14,6 @@ from pathlib import Path
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from nx_engine.contracts.compute import GpuVendor, OperatingSystem, PackKind
 from nx_engine.modules.compute.packs.manifest import (
     GpuNeeds,

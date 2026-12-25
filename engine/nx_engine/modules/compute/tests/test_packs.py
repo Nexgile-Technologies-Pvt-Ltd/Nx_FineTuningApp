@@ -11,7 +11,6 @@ import zipfile
 from pathlib import Path
 
 import pytest
-
 from nx_engine.contracts.compute import (
     PackError,
     PackKind,

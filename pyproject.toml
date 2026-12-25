@@ -51,12 +51,10 @@ target-version = "py312"
 extend-exclude = ["node_modules", "packages/api-client/generated"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "PTH", "DTZ", "S", "T20"]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "DTZ", "S", "T20"]
 ignore = [
     "E501",   # the formatter wraps code. Long sentences in text may stay on one line
-    "PTH105", # os.replace is the documented way to replace a file in one step
     "RUF007",
-    "PTH207",
     "C416",
     "S105",   # flags every constant with "password" in its name
     "S106",

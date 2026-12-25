@@ -127,7 +127,7 @@ def test_long_paths_and_unusual_names(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux allows names that are no text")
 def test_name_that_is_not_valid_text(tmp_path: Path) -> None:
-    with open(os.fsencode(tmp_path) + b"/caf\xe9.txt", "wb") as file:  # noqa: PTH123
+    with open(os.fsencode(tmp_path) + b"/caf\xe9.txt", "wb") as file:
         file.write(b"found")
     connector = LocalFolderConnector(tmp_path)
     [item] = connector.list_items()
