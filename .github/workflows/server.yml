@@ -51,3 +51,26 @@ jobs:
         run: |
           kubectl get pods --all-namespaces
           kubectl get events --all-namespaces --sort-by=.lastTimestamp | tail -60
+
+  closed-network:
+    name: Team server without internet
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --all-packages --all-groups --locked
+      - run: python3 server/tests/build.py
+      - run: uv run pytest -q server/tests/test_closed_network.py
+        env:
+          NX_TEST_CLOSED_NETWORK: "1"
+          NX_CONNECTION_LOG: connections.jsonl
+      - name: Everything that tried to leave the network
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: connections
+          path: connections.jsonl
+          if-no-files-found: ignore
