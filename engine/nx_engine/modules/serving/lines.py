@@ -67,6 +67,7 @@ from nx_engine.modules.serving.models import (
     GuardHitRow,
     GuardrailsRow,
     LineRow,
+    OutsideRow,
     ScalingRow,
     SwitchRow,
 )
@@ -154,6 +155,7 @@ class Lines:
         check: Callable[[Endpoint], None],
         clock: Callable[[], datetime],
         builds: Callable[[str], Sequence[Build]] = lambda line_id: (),
+        outside: Callable[[str], tuple[int, int]] = lambda line_id: (0, 0),
         keep: timedelta = KEEP,
         hand_over: timedelta = HAND_OVER,
         look_every: float = 1.0,
@@ -168,6 +170,8 @@ class Lines:
         self._check = check
         self._clock = clock
         self._builds = builds
+        self._outside = outside
+        """How many copies at other places are in the list, and how many of them are still there."""
         self._keep = keep
         self._hand_over = hand_over
         self._look_every = look_every
@@ -381,7 +385,7 @@ class Lines:
             LineEvent(
                 stage=Stage.SERVE,
                 summary=f"{version.name} does not answer real users any more.",
-                trigger=_trigger(actor),
+                trigger=trigger_of(actor),
                 reason=reason,
             ),
         )
@@ -736,7 +740,7 @@ class Lines:
         return LineEvent(
             stage=Stage.SERVE,
             summary=f"{what} {words or after[outcome]}.",
-            trigger=_trigger(job.actor),
+            trigger=trigger_of(job.actor),
             outcome=outcome,
             run_id=job.id,
             result_path=f"/serving/live/{job.line_id}",
@@ -814,6 +818,16 @@ class Lines:
                     next_step="Take the line down on the screen “Live versions” first.",
                 )
             ]
+        if there := self._outside(line_id)[1]:
+            count = "One copy" if there == 1 else f"{there} copies"
+            return [
+                LineBlocker(
+                    reason=f"{count} of its versions can still be at another place.",
+                    next_step="Remove it on the screen “Other places” first."
+                    if there == 1
+                    else "Remove them on the screen “Other places” first.",
+                )
+            ]
         return []
 
     def builds(self, line_id: str) -> Sequence[Build]:
@@ -824,13 +838,17 @@ class Lines:
             count = session.scalar(
                 select(func.count()).select_from(SwitchRow).where(SwitchRow.line_id == line_id)
             )
-        return [LineHolding(kind="entries about switched versions", count=count)] if count else []
+        counts = {
+            "entries about switched versions": count or 0,
+            "entries about copies at other places": self._outside(line_id)[0],
+        }
+        return [LineHolding(kind=kind, count=n) for kind, n in counts.items() if n]
 
     def delete_line(self, line_id: str) -> None:
         """The entries in the activity log stay."""
         with self._session() as session:
             session.execute(delete(SwitchRow).where(SwitchRow.line_id == line_id))
-            for table in (LineRow, ScalingRow, GuardrailsRow, GuardHitRow, FormRow):
+            for table in (LineRow, ScalingRow, GuardrailsRow, GuardHitRow, FormRow, OutsideRow):
                 session.execute(delete(table).where(table.line_id == line_id))
 
     def wait(self, line_id: str, seconds: float) -> bool:
@@ -867,7 +885,7 @@ def _as_serving_error(error: Exception) -> ServingError:
     return ServingError("Something went wrong.")
 
 
-def _trigger(actor: Actor) -> Trigger:
+def trigger_of(actor: Actor) -> Trigger:
     kind = TriggerKind.USER if actor.kind is ActorKind.USER else TriggerKind.API
     return Trigger(kind=kind, name="The app" if actor == THE_APP else actor.name)
 

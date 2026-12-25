@@ -144,14 +144,15 @@ class World:
             self.folder / "served",
             self.forms.of,
         )
+        self.door = Door(
+            lambda: httpx.AsyncClient(trust_env=False),
+            hold_seconds=20,
+            watch=lambda *request: self.watch(*request),
+        )
         self.controller = Controller(
             lambda plan, gpu, bound: engines[bound or engine],
             self.sources,
-            Door(
-                lambda: httpx.AsyncClient(trust_env=False),
-                hold_seconds=20,
-                watch=lambda *request: self.watch(*request),
-            ),
+            self.door,
             lambda: self.compute,
             utc_now,
             idle=timedelta(seconds=idle),

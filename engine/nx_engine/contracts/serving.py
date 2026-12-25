@@ -28,6 +28,8 @@ from typing import Protocol, runtime_checkable
 
 ROUTE_CHANGED_TOPIC = "serving.route_changed"
 ENDPOINT_CHANGED_TOPIC = "serving.endpoint_changed"
+OUTSIDE_CHANGED_TOPIC = "serving.outside_changed"
+"""With the `line_id` whose copies at other places have changed: ask `outside_copies` again."""
 SCALING_TOPIC = "serving.scaling"
 """Data: `line_id`, `project_id`, `state`, `blocked_by`, `servers`. The `state` is `added`,
 `removed`, `lost`, `blocked` or `enough`. With `blocked`, the live model needs one more server and
@@ -49,6 +51,8 @@ class Engine(StrEnum):
     LLAMA_CPP = "llama_cpp"
     MLX_LM = "mlx_lm"
     VLLM = "vllm"
+    OTHER = "other"
+    """Another place runs it with a server of its own, and does not say which one."""
 
 
 class EndpointState(StrEnum):
@@ -61,6 +65,15 @@ class EndpointState(StrEnum):
     its address starts it. A model that answers real users never sleeps."""
     STOPPED = "stopped"
     FAILED = "failed"
+
+
+class PlaceKind(StrEnum):
+    """Where a copy of a version can run, beside this app (SRV-9)."""
+
+    BEDROCK = "bedrock"
+    SAGEMAKER = "sagemaker"
+    KUBERNETES = "kubernetes"
+    """A cluster of the customer."""
 
 
 class SwitchState(StrEnum):
@@ -286,6 +299,29 @@ class Switch:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class OutsideCopy:
+    """A released version that also answers at another place (SRV-9).
+
+    Its questions go to `endpoint.base_url` like those of every model server here, so the
+    guardrails of the line count, and no key of the place leaves this module. But the text of a
+    question then goes to `region`, and that costs money there."""
+
+    id: str
+    """The same as `endpoint.id`. It stays the same after a restart of the app."""
+    endpoint: Endpoint
+    """With the state `ready`, or `stopped` with the reason in `reason`."""
+    place: PlaceKind
+    place_name: str
+    """As a person has called it."""
+    region: str
+    """Such as "eu-central-1". For a cluster, what a person has entered."""
+    gpu: str
+    """What stands in the price book for an hour, such as "ml.g6.2xlarge"."""
+    price_path: str
+    """The way of buying in the price book, such as "own_gpu:aws-sagemaker:eu-central-1"."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RequestRecord:
     """One finished request. It never holds the text of a question or an answer."""
 
@@ -417,6 +453,12 @@ class Serving(Protocol):
 
     def routes(self) -> Sequence[Route]:
         """The routes of all lines that are served now."""
+        ...
+
+    def outside_copies(self, *, line_id: str | None = None) -> Sequence[OutsideCopy]:
+        """The copies at other places that a person has sent there and not removed. They are not
+        in `routes` or `endpoints`, because they are not on this computer: whoever uses one looks
+        at its region and its price."""
         ...
 
     def record_request(self, record: RequestRecord) -> None:

@@ -50,17 +50,17 @@ def check(client: Callable[[], httpx.Client], endpoint: Endpoint) -> None:
             f"The new version answered a short question with the error {answer.status_code}.",
             next_step=_NEXT_STEP,
         )
-    if not _is_sound(answer):
+    if not is_sound(answer.content):
         raise StartFailedError(
             "The new version calculates with broken numbers, so its answers are worthless.",
             next_step=_NEXT_STEP,
         )
 
 
-def _is_sound(answer: httpx.Response) -> bool:
+def is_sound(answer: bytes) -> bool:
     """Weights with broken numbers still load, and then every probability is "not a number"."""
     try:
-        choice: Any = answer.json()["choices"][0]
+        choice: Any = json.loads(answer)["choices"][0]
         words = (choice.get("logprobs") or {}).get("content") or []
         chances = [word["logprob"] for word in words]
     except (ValueError, LookupError, TypeError, AttributeError):

@@ -184,6 +184,13 @@ class TargetUnreachableError(ComputeError):
     next_step = "Check the network and the server, then try again."
 
 
+class ClusterRightsError(ComputeError):
+    """The account of the app may not do this in the cluster."""
+
+    code = "compute.cluster_rights"
+    next_step = "Ask the administrator of the cluster to give this server the rights for runs."
+
+
 class RunNotFoundError(ComputeError):
     code = "compute.run_not_found"
     next_step = "Go back to the list of runs and choose one that is there."

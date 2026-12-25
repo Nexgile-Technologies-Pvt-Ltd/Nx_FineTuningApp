@@ -24,6 +24,7 @@ export const ENGINES: Record<Server['engine'], string> = {
   llama_cpp: 'llama.cpp',
   mlx_lm: 'MLX',
   vllm: 'vLLM',
+  other: 'A server of its own',
 };
 
 /** The mark of everything that no gate has released (DSK-9). */

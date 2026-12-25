@@ -20,7 +20,12 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from nx_engine.contracts.compute import ClusterAddress, ComputeError, TargetUnreachableError
+from nx_engine.contracts.compute import (
+    ClusterAddress,
+    ClusterRightsError,
+    ComputeError,
+    TargetUnreachableError,
+)
 from nx_engine.contracts.security import (
     EgressPurpose,
     EgressRefusedError,
@@ -41,11 +46,6 @@ Thing = dict[str, Any]
 class ClusterUnreachableError(TargetUnreachableError):
     code = "compute.cluster_unreachable"
     next_step = "Ask the administrator whether the Kubernetes API of the cluster works."
-
-
-class ClusterRightsError(ComputeError):
-    code = "compute.cluster_rights"
-    next_step = "Ask the administrator of the cluster to give this server the rights for runs."
 
 
 class QueueMissingError(ComputeError):

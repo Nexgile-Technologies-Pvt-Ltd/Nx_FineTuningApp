@@ -11,7 +11,8 @@ import shutil
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
@@ -30,10 +31,15 @@ from nx_engine.contracts.serving import (
 )
 from nx_engine.core.errors import AppError
 from nx_engine.modules.serving import from_mlx
-from nx_engine.modules.serving.conversion import AdapterSource, TrainedModel
+from nx_engine.modules.serving.conversion import (
+    READ_BY_THE_CONVERTER,
+    AdapterSource,
+    TrainedModel,
+)
 from nx_engine.modules.serving.engines import Weights
 from nx_engine.modules.serving.forms import Form
 from nx_engine.modules.serving.sizes import Shape, count_parameters, read_shape
+from nx_engine.modules.serving.tensor_files import open_binary
 
 OpenFile = Callable[[str], BinaryIO]
 type FormOf = Callable[[versions.Version], Form | None]
@@ -63,6 +69,16 @@ class Source:
     adapter_bytes: int = 0
     form: Form | None = None
     """Set when this version has a form already. Then it runs in this one or not at all."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NamedFile:
+    """One file, under the name that a model server expects."""
+
+    name: str
+    sha256: str
+    size: int
+    open: Callable[[], BinaryIO] = field(repr=False)
 
 
 class Sources:
@@ -167,6 +183,48 @@ class Sources:
                 "A file of this version is missing.",
                 next_step="Restore it from a backup, or choose another version.",
             ) from error
+
+    def adapter_settings(self, version: versions.Version) -> Mapping[str, object] | None:
+        """As PEFT writes them, whichever program has trained it. None for merged weights."""
+        config = next((it for it in version.files if it.role is FileRole.ADAPTER_CONFIG), None)
+        if config is None:
+            return None
+        settings = self._json(config.digest)
+        return from_mlx.as_peft(settings) if from_mlx.is_from_mlx(settings) else settings
+
+    def files_of(self, version: versions.Version) -> tuple[NamedFile, ...]:
+        """The files that a model server reads: of merged weights, or of the base model of an
+        adapter. Nothing here is checked: `find` does that, and who reads a file compares its
+        digest."""
+        if version.is_adapter:
+            base = self._local(version.base.model_id)
+            try:
+                return tuple(
+                    NamedFile(
+                        name=name,
+                        sha256=digest,
+                        size=(base.folder / name).stat().st_size,
+                        open=partial(open_binary, base.folder / name),
+                    )
+                    for name, digest in base.files.items()
+                    if Path(name).suffix.lower() in READ_BY_THE_CONVERTER
+                )
+            except OSError:
+                raise NotTrustedError(
+                    "A file of this model is missing.",
+                    next_step="Load the model again in the model catalogue.",
+                ) from None
+        return tuple(
+            NamedFile(
+                name=file.name,
+                sha256=file.digest,
+                size=file.size_bytes,
+                open=partial(self._open_file, file.digest),
+            )
+            for file in version.files
+            if file.role in (FileRole.WEIGHTS, FileRole.CONFIG, FileRole.TOKENIZER)
+            and Path(file.name).suffix.lower() in READ_BY_THE_CONVERTER
+        )
 
     def _shape(self, weights: list[versions.VersionFile], config: versions.VersionFile) -> Shape:
         parameters = 0

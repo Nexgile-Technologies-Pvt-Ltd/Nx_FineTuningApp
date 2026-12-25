@@ -49,7 +49,10 @@ from nx_engine.modules.serving.guard.keeper import Keeper, Watch
 from nx_engine.modules.serving.guard.rules import GuardRule
 from nx_engine.modules.serving.guard.saved import SavedGuardrails
 from nx_engine.modules.serving.lines import Lines
-from nx_engine.modules.serving.models import LineRow, SwitchRow
+from nx_engine.modules.serving.models import LineRow, OutsideRow, SwitchRow
+from nx_engine.modules.serving.outside.base import Target
+from nx_engine.modules.serving.outside.places import Place, Places
+from nx_engine.modules.serving.outside.service import OutsideCopies, What
 from nx_engine.modules.serving.scale_rules import ScaleRules
 from nx_engine.modules.serving.service import ServingService
 from sqlalchemy import select
@@ -135,6 +138,7 @@ class Town(World):
 
     def open(self) -> ServingService:
         """The app starts. The table rows stay from one start to the next."""
+        self.outside = outside = self.copies_elsewhere()
 
         def lines(servers: ServingService) -> Lines:
             return Lines(
@@ -150,6 +154,7 @@ class Town(World):
                 ),
                 clock=self.now,
                 builds=self.forms.builds,
+                outside=outside.count,
                 look_every=0.02,
             )
 
@@ -159,7 +164,9 @@ class Town(World):
             busy=self.controller.gpus_at_work,
             gpu_use=self.compute.gpu_use,
             clock=self.now,
+            elsewhere=lambda: outside.live().keys(),
         )
+        self.served = figures.served
 
         def guardrails(servers: ServingService) -> Keeper:
             saved = SavedGuardrails(
@@ -178,6 +185,7 @@ class Town(World):
                 write_every=0.05,
                 look_every=tenth,
                 linger=tenth,
+                elsewhere=lambda: outside.live().values(),
             )
 
         return ServingService(
@@ -193,7 +201,45 @@ class Town(World):
             meter=self.meter,
             forms=self.forms,
             builds=self.builds,
+            outside=outside,
         )
+
+    def copies_elsewhere(self) -> OutsideCopies:
+        return OutsideCopies(
+            self.door,
+            self.sources,
+            self.forms,
+            Places(
+                self.database.session,
+                self.database.read_session,
+                lambda: self.security,
+                self.now,
+            ),
+            self.open_target,
+            self.folder / "outside",
+            session=self.database.session,
+            read_session=self.database.read_session,
+            versions=lambda: self.registry,
+            catalogue=lambda: self.catalogue,
+            projects=lambda: self.projects,
+            security=lambda: self.security,
+            pricing=lambda: self.prices,
+            cost=lambda: self.cost,
+            guardrails=lambda: self.serving.guardrails,
+            served=lambda endpoint: self.served(endpoint),
+            submit=self.submit_outside,
+            publish=self.publish,
+            clock=self.now,
+            pause=lambda _: time.sleep(0.001),
+        )
+
+    def open_target(self, place: Place) -> Target:
+        """`test_outside.py` has some."""
+        raise AssertionError("There is no place in this test.")
+
+    def submit_outside(self, row: OutsideRow, project_id: str, what: What, title: str) -> str:
+        """Instead of a job."""
+        raise AssertionError("There is no place in this test.")
 
     def forget(self, digests: Collection[str] | None) -> None:
         if digests is None:
