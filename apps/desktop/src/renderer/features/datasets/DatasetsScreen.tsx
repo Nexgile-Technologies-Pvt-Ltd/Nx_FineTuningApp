@@ -9,16 +9,20 @@ import {
   Form,
   formatDateTime,
   formatNumber,
+  Notice,
   PageHeader,
+  plural,
   TextField,
   useCursorRows,
   useForm,
+  useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { page, type Version } from './api';
+import './datasets.css';
 import { VersionState } from './labels';
 
 const columns: ReadonlyArray<Column<Version>> = [
@@ -73,6 +77,43 @@ function NewDataset(props: {
   );
 }
 
+/** On a team server, several experts judge rows together. These wait for the person who is here. */
+function WaitingForMe({ projectId }: { projectId: string }) {
+  const work = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/datasets/shared-review/mine', {
+          params: { query: { project_id: projectId } },
+          signal,
+        }),
+      ),
+    [projectId],
+  );
+  if (work.status !== 'ready' || work.data.length === 0) return null;
+  return (
+    <Notice tone="info" title="Rows wait for you">
+      <ul className="ds-plain">
+        {work.data.map((it) => (
+          <li key={it.version_id}>
+            <Link to={`/datasets/versions/${it.version_id}/shared-review`}>
+              {it.dataset_name}, version {it.number}
+            </Link>
+            :{' '}
+            {[
+              it.open > 0 && `${plural(it.open, 'row', 'rows')} to judge`,
+              it.late > 0 && `${formatNumber(it.late)} of them late`,
+              it.to_decide > 0 && `${plural(it.to_decide, 'row', 'rows')} to decide about`,
+              it.due_at && `the first until ${formatDateTime(it.due_at)}`,
+            ]
+              .filter(Boolean)
+              .join(', ')}
+          </li>
+        ))}
+      </ul>
+    </Notice>
+  );
+}
+
 export function DatasetsScreen({ query, projectId: opened }: ScreenProps) {
   const navigate = useNavigate();
   const projectId = query.get('project') ?? opened ?? null;
@@ -112,6 +153,7 @@ export function DatasetsScreen({ query, projectId: opened }: ScreenProps) {
         The questions and answers that a model learns from, in versions. A frozen version never
         changes.
       </PageHeader>
+      {projectId && <WaitingForMe projectId={projectId} />}
       <DataTable
         label="Dataset versions"
         columns={columns}

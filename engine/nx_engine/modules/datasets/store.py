@@ -361,6 +361,20 @@ def teacher_of_key(session: Session, key: int | None) -> TeacherRecord | None:
     return None if key is None else teacher(session.get_one(TeacherRow, key))
 
 
+def documents(session: Session, revs: Iterable[int]) -> dict[int, tuple[str, ...]]:
+    """The IDs of the documents that each of these rows cites."""
+    out: dict[int, dict[str, None]] = {}
+    for part in batched(revs, BATCH):
+        for rev, document_id in session.execute(
+            select(RowPassage.rev, PassageRow.document_id)
+            .join(PassageRow, PassageRow.key == RowPassage.passage_key)
+            .where(RowPassage.rev.in_(part))
+            .order_by(RowPassage.rev, RowPassage.ordinal)
+        ):
+            out.setdefault(rev, {})[document_id] = None
+    return {rev: tuple(ids) for rev, ids in out.items()}
+
+
 def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:
     """Turn the result of `member_query` into rows, with their passages and teachers."""
     if not found:

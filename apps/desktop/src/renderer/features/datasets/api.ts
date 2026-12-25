@@ -52,6 +52,13 @@ export type AudienceLimit = Schemas['DatasetAudienceLimit'];
 export type AudienceGap = Schemas['DatasetAudienceGap'];
 export type AudienceCheck = Schemas['DatasetAudienceCheck'];
 export type Callers = Schemas['DatasetCallers'];
+export type SharedPlanView = Schemas['DatasetSharedPlan'];
+export type SharedPlan = Schemas['SharedPlan'];
+export type SharedReview = Schemas['DatasetSharedReview'];
+export type SharedCategory = Schemas['DatasetSharedCategory'];
+export type SharedTask = Schemas['DatasetSharedTask'];
+export type SharedRow = Schemas['DatasetSharedRow'];
+
 export type TokenPreview = Schemas['DatasetTokenPreview'];
 export type TokenSide = Schemas['DatasetTokenSide'];
 export type TokenCount = Schemas['DatasetTokenCount'];

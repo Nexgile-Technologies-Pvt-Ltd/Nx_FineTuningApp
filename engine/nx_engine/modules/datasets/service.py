@@ -80,7 +80,7 @@ from nx_engine.contracts.registry import (
     GateSubject,
     Registry,
 )
-from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Identity, Security
+from nx_engine.contracts.security import Audit, AuditResult, Identity, Security
 from nx_engine.contracts.sources import TOPIC_DOCUMENT_CHANGED, Sources
 from nx_engine.contracts.training import Training
 from nx_engine.core import artifacts, db, events, registry
@@ -136,6 +136,8 @@ from nx_engine.modules.datasets.refusals import Refusals
 from nx_engine.modules.datasets.review import Reviews
 from nx_engine.modules.datasets.runs import ACTIVE as RUN_ACTIVE
 from nx_engine.modules.datasets.runs import RunKind, Runs
+from nx_engine.modules.datasets.shared_results import SharedResults
+from nx_engine.modules.datasets.shared_review import SharedReviews, Watch
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
 from nx_engine.modules.datasets.store import LeftOutReason as LeftOutReason
 from nx_engine.modules.datasets.support import BY_CHECK, Support, SupportSettings
@@ -237,7 +239,7 @@ class DatasetsService:
         llm: Callable[[], Llm],
         gates: Callable[[], Gates],
         compute: Callable[[], Compute],
-        user: Callable[[], str] = lambda: LOCAL_USER.name,
+        user: Callable[[], str] = lambda: registry.get(Identity).current().name,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
         # `session` writes, one at a time. `reading` only reads, any number at once.
@@ -268,6 +270,8 @@ class DatasetsService:
         self.refusals = Refusals(self)
         self.support = Support(self)
         self.reviews = Reviews(self)
+        self.shared = SharedReviews(self)
+        self.shared_results = SharedResults(self)
         self.imports = Imports(self)
         self.documents = Documents(self)
         self.worse = WorseAnswers(self)
@@ -685,7 +689,10 @@ class DatasetsService:
             )
         found += [
             Blocker(code=code, detail=detail, next_step=next_step)
-            for code, detail, next_step in self.mixes.problems(session, version)
+            for code, detail, next_step in (
+                *self.mixes.problems(session, version),
+                *self.shared_results.problems(session, version),
+            )
         ]
         contradictions, unclear = self.copies.open_count(session, version.key)
         if contradictions:
@@ -1008,6 +1015,7 @@ class DatasetsService:
             session.execute(
                 delete(ReviewSampleRecord).where(ReviewSampleRecord.version_key == version_key)
             )
+            self.shared.forget(session, version_key)
             for about in (MadeUpInTestRecord, OverlapRecord, OverlapCheckRecord):
                 session.execute(delete(about).where(about.version_key == version_key))
             c = ComparisonRecord
@@ -1955,11 +1963,12 @@ def create() -> DatasetsService:
 
 
 _stop_listening: Callable[[], None] | None = None
+_watch: Watch | None = None
 
 
 def start() -> None:
     """Called when the app opens. Runs that the last stop interrupted go on."""
-    global _stop_listening
+    global _stop_listening, _watch
     service = registry.get(Datasets)
     if isinstance(service, DatasetsService):
         registry.get(Projects).register(
@@ -1975,11 +1984,16 @@ def start() -> None:
         _stop_listening = events.subscribe(TOPIC_DOCUMENT_CHANGED, service.audiences.on_documents)
         service.clean_up()
         service.runs.go_on()
+        _watch = Watch(service.shared)
+        _watch.start()
 
 
 def stop() -> None:
     """Called before the app closes."""
-    global _stop_listening
+    global _stop_listening, _watch
+    if _watch is not None:
+        _watch.close()
+        _watch = None
     if _stop_listening is not None:
         _stop_listening()
         _stop_listening = None

@@ -26,6 +26,7 @@ from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.refusals import RefusalSettings
 from nx_engine.modules.datasets.review import SampleSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason, RowFilter
+from nx_engine.modules.datasets.shared_plan import NewSharedAnswer
 from nx_engine.modules.datasets.support import SupportSettings
 from nx_engine.modules.datasets.token_service import DEFAULT_LIMIT
 from nx_engine.modules.datasets.worse import WorseSettings
@@ -882,6 +883,108 @@ def review_dataset_row(
 def skip_dataset_row(version_id: Id, sample_id: Id, row_id: Id) -> None:
     """Leave a row of a sample for later."""
     _service().reviews.skip(version_id, sample_id, row_id)
+
+
+# Several experts
+
+
+@router.get("/shared-review/plan", openapi_extra={"x-right": "look"})
+def get_dataset_shared_plan(project_id: Id, line_id: Id | None = None) -> v.DatasetSharedPlan:
+    """Which experts judge which categories, for a model line, or for a project without lines."""
+    return v.shared_plan_view(_service().shared.plan(project_id, line_id))
+
+
+@router.put(
+    "/shared-review/plan",
+    openapi_extra=_logs("datasets.shared_plan_changed", right="set_rules"),
+)
+def set_dataset_shared_plan(body: v.NewDatasetSharedPlan) -> v.DatasetSharedPlan:
+    """Say who judges what, and how much they must agree before a version can be frozen."""
+    return v.shared_plan_view(_service().shared.set_plan(body.project_id, body.line_id, body.plan))
+
+
+@router.get("/shared-review/mine", openapi_extra={"x-right": "review"})
+def list_dataset_shared_work(project_id: Id) -> list[v.DatasetSharedWork]:
+    """The drafts in which rows wait for the person who asks."""
+    return [v.DatasetSharedWork(**asdict(it)) for it in _service().shared.my_work(project_id)]
+
+
+@router.get("/versions/{version_id}/shared-review", openapi_extra={"x-right": "look"})
+def get_dataset_shared_review(version_id: Id) -> v.DatasetSharedReview:
+    """How far the experts are, and how much they agree. It never says what somebody answered."""
+    return v.shared_review_view(_service().shared_results.status(version_id))
+
+
+@router.post(
+    "/versions/{version_id}/shared-review/rounds",
+    status_code=201,
+    openapi_extra=_logs("datasets.shared_review_started", right="build"),
+)
+def start_dataset_shared_round(
+    version_id: Id, body: v.NewDatasetSharedRound
+) -> v.DatasetSharedRound:
+    """Choose rows of each category and give them to the experts."""
+    return v.DatasetSharedRound(**asdict(_service().shared.start(version_id, body.categories)))
+
+
+@router.post(
+    "/versions/{version_id}/shared-review/permits",
+    status_code=204,
+    openapi_extra=_logs("datasets.shared_category_allowed", right="approve"),
+)
+def allow_dataset_shared_category(version_id: Id, body: v.NewDatasetSharedPermit) -> None:
+    """Release a category below the minimum, where the measure misleads."""
+    _service().shared_results.allow(version_id, body.category, body.reason)
+
+
+@router.get("/versions/{version_id}/shared-review/tasks", openapi_extra={"x-right": "review"})
+def list_dataset_shared_tasks(version_id: Id) -> v.DatasetSharedTasks:
+    """The rows of this version that wait for the person who asks."""
+    found = _service().shared.mine(version_id)
+    return v.DatasetSharedTasks(
+        tasks=[v.DatasetSharedTask(**asdict(it)) for it in found.tasks], answered=found.answered
+    )
+
+
+@router.get(
+    "/versions/{version_id}/shared-review/rows/{row_id}", openapi_extra={"x-right": "review"}
+)
+def get_dataset_shared_row(version_id: Id, row_id: Id) -> v.DatasetSharedRow:
+    """A row that waits for the person who asks. Whoever judges it sees no other answer."""
+    service = _service()
+    return v.shared_row_view(service.shared.row(version_id, row_id), service.hidden_rows())
+
+
+@router.put(
+    "/versions/{version_id}/shared-review/rows/{row_id}/answer",
+    status_code=204,
+    openapi_extra=_logs("datasets.shared_answer_sent", "datasets.row_reviewed", right="review"),
+)
+def answer_dataset_shared_row(version_id: Id, row_id: Id, body: NewSharedAnswer) -> None:
+    """Accept or reject a row. The answer stands, and nobody sees it before all others are there."""
+    _service().shared.answer(version_id, row_id, body)
+
+
+@router.put(
+    "/versions/{version_id}/shared-review/rows/{row_id}/decision",
+    openapi_extra=_logs("datasets.row_reviewed", "datasets.run_started", right="review"),
+)
+def decide_dataset_shared_row(
+    version_id: Id, row_id: Id, body: v.NewDatasetDecision
+) -> v.DatasetDecisionResult:
+    """Decide about a row on which the experts disagree."""
+    hint = _service().shared.decide(
+        version_id,
+        row_id,
+        body,
+        messages=v.messages_of(body.messages),
+        chosen=v.messages_of(body.chosen),
+        rejected=v.messages_of(body.rejected),
+        reason=body.reason,
+    )
+    return v.DatasetDecisionResult(
+        hint=None if hint is None else v.DatasetReviewHint(rows=hint.rows, seconds=hint.seconds)
+    )
 
 
 # Who may see the documents, and who can call the models

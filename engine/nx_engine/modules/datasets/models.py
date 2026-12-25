@@ -805,3 +805,99 @@ class OverrideRecord(Base):
     made_at: Mapped[datetime]
     ended_by: Mapped[str | None]
     ended_at: Mapped[datetime | None]
+
+
+class SharedPlanRecord(Base):
+    """Which experts review which categories, for a model line, or for a project without lines.
+
+    Like the rubric, a change writes a new version.
+    """
+
+    __tablename__ = "datasets_shared_plan"
+    __table_args__ = (
+        UniqueConstraint("scope", "version"),
+        {"info": {"projects": "scope or scope in projects_lines.id"}},
+    )
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    # The ID of the line or of the project.
+    scope: Mapped[str] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(Integer)
+    # JSON, see `shared_review.SharedPlan`. None when the review by several experts was switched off.
+    settings: Mapped[str | None]
+    created_by: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class SharedRoundRecord(Base):
+    """One time that several experts looked at a sample of a version."""
+
+    __tablename__ = "datasets_shared_round"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True)
+    version_key: Mapped[int] = mapped_column(ForeignKey("datasets_version.key"), index=True)
+    plan_key: Mapped[int] = mapped_column(ForeignKey("datasets_shared_plan.key"))
+    # The points that the answers of this round speak of.
+    rubric_key: Mapped[int] = mapped_column(ForeignKey("datasets_rubric.key"))
+    started_by: Mapped[str]
+    started_at: Mapped[datetime]
+
+
+class SharedCategoryRecord(Base):
+    """A category of a round."""
+
+    __tablename__ = "datasets_shared_category"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    round_key: Mapped[int] = mapped_column(ForeignKey("datasets_shared_round.key"), index=True)
+    # None for rows without a category.
+    category: Mapped[str | None]
+    # How many rows the version had in it when the round began.
+    rows: Mapped[int] = mapped_column(Integer)
+    # Somebody allowed the release although the agreement is below the minimum.
+    allowed_reason: Mapped[str | None]
+    allowed_by: Mapped[str | None]
+    allowed_at: Mapped[datetime | None]
+
+
+class SharedItemRecord(Base):
+    """A row that several experts judge."""
+
+    __tablename__ = "datasets_shared_item"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    category_key: Mapped[int] = mapped_column(
+        ForeignKey("datasets_shared_category.key"), index=True
+    )
+    row_key: Mapped[int] = mapped_column(BigInt)
+    # The text that they judge. When the row gets another one, their answers do not count for it.
+    rev: Mapped[int] = mapped_column(ForeignKey("datasets_row.rev"), index=True)
+    # See `shared_review.ItemState`
+    state: Mapped[str] = mapped_column(String(10))
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+
+
+class SharedTaskRecord(Base):
+    """One expert and one row."""
+
+    __tablename__ = "datasets_shared_task"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    item_key: Mapped[int] = mapped_column(ForeignKey("datasets_shared_item.key"), index=True)
+    # The ID and the name of the expert. None while there is nobody for it.
+    person_id: Mapped[str | None] = mapped_column(String(100), index=True)
+    person_name: Mapped[str | None]
+    # See `shared_review.TaskState`
+    state: Mapped[str] = mapped_column(String(10))
+    assigned_at: Mapped[datetime]
+    due_at: Mapped[datetime]
+    # accept or reject
+    answer: Mapped[str | None] = mapped_column(String(8))
+    # JSON list: the points of the rubric that are not met, counted from 1.
+    points: Mapped[str | None]
+    comment: Mapped[str | None]
+    # How long the row was on the screen.
+    seconds: Mapped[float | None] = mapped_column(Float)
+    answered_at: Mapped[datetime | None]

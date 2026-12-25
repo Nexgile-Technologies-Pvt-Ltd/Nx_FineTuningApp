@@ -142,6 +142,16 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         ("post", f"/versions/{version}/copies/decisions/{row}/undo"): None,
         ("post", f"/versions/{version}/copies/compare"): {"model_id": "sample-open-teacher"},
         ("post", f"/versions/{version}/refusals/preview"): {},
+        ("post", f"/versions/{version}/shared-review/rounds"): {},
+        ("post", f"/versions/{version}/shared-review/permits"): {"category": "a", "reason": "b"},
+        ("put", f"/versions/{version}/shared-review/rows/{row}/answer"): {
+            "decision": "accept",
+            "seconds": 1,
+        },
+        ("put", f"/versions/{version}/shared-review/rows/{row}/decision"): {
+            "decision": "accept",
+            "seconds": 1,
+        },
     }
     for (method, path), body in changes.items():
         answer = client.request(method, BASE + path, json=body)

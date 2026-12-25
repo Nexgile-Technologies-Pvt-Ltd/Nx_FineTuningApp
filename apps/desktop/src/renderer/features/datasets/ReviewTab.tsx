@@ -32,6 +32,7 @@ import {
   type Version,
   type VersionDetails,
 } from './api';
+import { SharedReview } from './SharedReview';
 
 const METHODS: ReadonlyArray<{ value: ReviewMethod; label: string; hint: string }> = [
   {
@@ -242,8 +243,8 @@ function Results({ review, onShowRejected }: { review: Review; onShowRejected: (
         <WholeSet whole={whole} />
       ) : (
         <Notice tone="info" title="These decisions say nothing about the whole set">
-          They come from a sample of doubtful rows. Start a random sample to know how good all rows
-          are.
+          They come from doubtful rows, or from the rows of several experts. Start a random sample
+          to know how good all rows are.
         </Notice>
       )}
       <KeyValueList
@@ -398,6 +399,7 @@ export function ReviewTab(props: { details: VersionDetails; onShowRejected: () =
               <Results review={found} onShowRejected={props.onShowRejected} />
             </div>
           </Card>
+          <SharedReview version={version} />
           <Rubric version={version} review={found} onSaved={review.reload} />
         </div>
       )}

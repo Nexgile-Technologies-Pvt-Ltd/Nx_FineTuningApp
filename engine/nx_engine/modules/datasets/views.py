@@ -37,6 +37,7 @@ from nx_engine.contracts.datasets import (
 from nx_engine.core.jobs import JobState
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.datasets import answers
+from nx_engine.modules.datasets.agreement import Agreement
 from nx_engine.modules.datasets.audience_service import (
     MOST_CALLERS,
     AudienceReport,
@@ -76,6 +77,13 @@ from nx_engine.modules.datasets.review import (
 from nx_engine.modules.datasets.runs import Run, RunKind, RunState
 from nx_engine.modules.datasets.service import LeftOutReason
 from nx_engine.modules.datasets.shapes import ColumnMap, Shape
+from nx_engine.modules.datasets.shared_plan import (
+    AgreementState,
+    MyRow,
+    PlanView,
+    SharedPlan,
+    SharedStatus,
+)
 from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
 from nx_engine.modules.datasets.support import SampleRow, SupportDetails, SupportStatus
@@ -1532,6 +1540,219 @@ class DatasetDecisionResult(ContractModel):
 
 def messages_of(messages: list[DatasetMessage] | None) -> tuple[Message, ...] | None:
     return None if messages is None else tuple(m.to_contract() for m in messages)
+
+
+# Several experts
+
+
+class DatasetExpert(ContractModel):
+    id: str
+    name: str
+    email: str | None = Field(description="To tell two people with the same name apart")
+
+
+class DatasetSharedPlan(ContractModel):
+    plan: SharedPlan | None = Field(description="Empty while several experts do not review here")
+    version: int
+    created_by: str | None
+    created_at: UtcDatetime | None
+    people: list[DatasetExpert] = Field(
+        description="Everybody who may review in this project. Empty in the desktop app"
+    )
+
+
+class NewDatasetSharedPlan(ContractModel):
+    project_id: Id
+    line_id: Id | None = None
+    plan: SharedPlan | None = Field(description="Empty switches the review by several experts off")
+
+
+class DatasetAgreement(ContractModel):
+    """How much the experts agree, from the rows that all of them have judged."""
+
+    rows: int
+    answers: int
+    same: int = Field(description="Rows about which everybody said the same")
+    alpha: float | None = Field(
+        description="Krippendorff's alpha: 1 means that they always agree, 0 that they agree as "
+        "often as people who guess. Empty when nobody ever gave another answer"
+    )
+    lopsided: bool = Field(description="Nearly all answers are the same one, so alpha can mislead")
+
+
+class DatasetSharedCategory(ContractModel):
+    category: str | None
+    state: AgreementState
+    rows: int
+    sample: int
+    waiting: int = Field(description="Answers that are missing")
+    late: int
+    nobody: int = Field(description="Answers that nobody was found for")
+    disputed: int = Field(description="Rows that wait for a third person")
+    agreement: DatasetAgreement
+    few: bool = Field(description="So few rows that one answer changes alpha a lot")
+    started_at: UtcDatetime | None
+    from_version: int | None = Field(description="The earlier version whose review counts here")
+    earlier: list[DatasetAgreement] = Field(description="Earlier rounds, the oldest first")
+    allowed_reason: str | None
+    allowed_by: str | None
+    allowed_at: UtcDatetime | None
+
+
+class DatasetExpertProgress(ContractModel):
+    name: str
+    open: int
+    late: int
+    answered: int
+    due_at: UtcDatetime | None
+
+
+class DatasetUnclearPoint(ContractModel):
+    """A point of the rubric that experts saw differently in the same row."""
+
+    point: int
+    text: str
+    split: int = Field(description="Rows in which only some of them found it not met")
+    named: int = Field(description="Rows in which somebody found it not met")
+    rows: list[str] = Field(description="Some of these rows")
+
+
+class DatasetSharedReview(ContractModel):
+    plan: SharedPlan | None
+    categories: list[DatasetSharedCategory]
+    without_plan: list[str | None]
+    experts: list[DatasetExpertProgress]
+    unclear: list[DatasetUnclearPoint]
+    old_rubric: bool = Field(description="The rubric was changed after this round")
+
+
+class NewDatasetSharedRound(ContractModel):
+    categories: list[str | None] | None = Field(
+        default=None, max_length=200, description="Empty for all categories of the plan"
+    )
+
+
+class DatasetSharedRound(ContractModel):
+    rows: int
+    passed_over: int = Field(description="Rows that too few experts may judge")
+
+
+class NewDatasetSharedPermit(ContractModel):
+    category: str | None
+    reason: Reason
+
+
+class DatasetSharedTask(ContractModel):
+    row_id: str
+    decides: bool = Field(description="The experts disagree, and this person decides")
+    due_at: UtcDatetime | None
+    late: bool
+
+
+class DatasetSharedTasks(ContractModel):
+    tasks: list[DatasetSharedTask]
+    answered: int
+
+
+class DatasetSharedAnswer(ContractModel):
+    """What one expert said. No name, so that the reasons count."""
+
+    decision: ReviewDecision
+    points: list[str]
+    comment: str
+
+
+class DatasetSharedRow(ContractModel):
+    task: DatasetSharedTask
+    details: DatasetRowDetails
+    rubric: DatasetRubric
+    answers: list[DatasetSharedAnswer] = Field(
+        description="Only for the person who decides, after all experts have answered"
+    )
+
+
+class DatasetSharedWork(ContractModel):
+    """A draft in which rows wait for the person who asks."""
+
+    version_id: str
+    dataset_name: str
+    number: int
+    open: int
+    late: int
+    to_decide: int
+    due_at: UtcDatetime | None
+
+
+def shared_plan_view(view: PlanView) -> DatasetSharedPlan:
+    return DatasetSharedPlan(
+        plan=view.plan,
+        version=view.version,
+        created_by=view.created_by,
+        created_at=view.created_at,
+        people=[DatasetExpert(id=p.id, name=p.name, email=p.email) for p in view.people],
+    )
+
+
+def agreement_view(found: Agreement) -> DatasetAgreement:
+    return DatasetAgreement(
+        rows=found.rows,
+        answers=found.answers,
+        same=found.same,
+        alpha=found.alpha,
+        lopsided=found.lopsided,
+    )
+
+
+def shared_review_view(status: SharedStatus) -> DatasetSharedReview:
+    return DatasetSharedReview(
+        plan=status.plan,
+        categories=[
+            DatasetSharedCategory(
+                category=it.category,
+                state=it.state,
+                rows=it.rows,
+                sample=it.sample,
+                waiting=it.waiting,
+                late=it.late,
+                nobody=it.nobody,
+                disputed=it.disputed,
+                agreement=agreement_view(it.agreement),
+                few=it.few,
+                started_at=it.started_at,
+                from_version=it.from_version,
+                earlier=[agreement_view(one) for one in it.earlier],
+                allowed_reason=it.allowed_reason,
+                allowed_by=it.allowed_by,
+                allowed_at=it.allowed_at,
+            )
+            for it in status.categories
+        ],
+        without_plan=list(status.without_plan),
+        experts=[DatasetExpertProgress(**asdict(it)) for it in status.experts],
+        unclear=[
+            DatasetUnclearPoint(
+                point=it.found.point,
+                text=it.text,
+                split=it.found.split,
+                named=it.found.named,
+                rows=list(it.found.rows),
+            )
+            for it in status.unclear
+        ],
+        old_rubric=status.old_rubric,
+    )
+
+
+def shared_row_view(found: MyRow, hidden: frozenset[str]) -> DatasetSharedRow:
+    return DatasetSharedRow(
+        task=DatasetSharedTask(**asdict(found.task)),
+        details=details_view(found.details, hidden),
+        rubric=rubric_view(found.rubric),
+        answers=[
+            DatasetSharedAnswer(decision=it.decision, points=list(it.points), comment=it.comment)
+            for it in found.answers
+        ],
+    )
 
 
 # Who may see the documents, and who can call the models
