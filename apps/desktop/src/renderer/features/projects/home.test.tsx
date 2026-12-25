@@ -7,7 +7,7 @@ import type { NxBridge } from '../../../preload/contract';
 import type { Bridge, EngineRequest } from '../../../shared/bridge';
 import { App } from '../../app/App';
 import { saveFile } from '../../app/save-file';
-import { pictureNote } from './home-chart';
+import { pictureNotes } from './home-chart';
 import { findingOf, type HomeSums, type HomeValue, micros } from './home-words';
 import { byLine } from './HomeLines';
 import { newestOnly } from './HomeSettings';
@@ -367,7 +367,7 @@ it('is careful with a saving that covers little, or hides a cost', () => {
 });
 
 it('gives the picture everything it needs to stand alone', () => {
-  const note = pictureNote(week);
+  const note = pictureNotes(week).join('\n');
   for (const part of [
     'Tokens: 2,419,000',
     'Cost: €0.01 + $8.05',
@@ -379,5 +379,5 @@ it('gives the picture everything it needs to stand alone', () => {
   }
   const text = 'No hours are recorded for the GPUs.';
   const hidden = { code: 'no_gpu_hours', about: 'cost', text, next_step: null } as const;
-  expect(pictureNote(with_({}, { notes: [hidden] }))).toContain('No hours are recorded');
+  expect(pictureNotes(with_({}, { notes: [hidden] }))).toContain(text);
 });

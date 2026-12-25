@@ -96,8 +96,8 @@ export interface ChartSource {
   unit: readonly [one: string, many: string];
   /** Set it for fixtures and fakes. The chart and every export then say so. */
   madeUp?: boolean;
-  /** Set it when the numbers rest on a part only: "A sample of 50,000 of 5,000,000 rows". */
-  sampleNote?: string;
+  /** What a reader must know besides: "A sample of 50,000 of 5,000,000 rows". One line each. */
+  sampleNote?: string | readonly string[];
 }
 
 export interface Headline {

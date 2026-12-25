@@ -16,8 +16,8 @@ import {
   tokensOf,
 } from './home-words';
 
-/** Everything that the picture needs to stand alone: the figures, the baseline and its price. */
-export function pictureNote(value: HomeValue): string {
+/** What the picture needs to stand alone: the figures, the baseline with its price, the gaps. */
+export function pictureNotes(value: HomeValue): string[] {
   const { total, prices, settings } = value;
   const share =
     value.routed_requests > 0
@@ -35,12 +35,10 @@ export function pictureNote(value: HomeValue): string {
     `Cost: ${paidWords(total)}`,
     share,
     `Baseline: ${settings.baseline?.model ?? 'none'}, ${price}`,
-    ...rateWords(settings),
-    value.includes_tests ? 'Tests are included' : null,
-    ...hiddenCosts(value).map((text) => text.replace(/\.$/, '')),
-  ]
-    .filter(Boolean)
-    .join('. ');
+    ...rateWords(settings).map((words) => `Rate: ${words}`),
+    value.includes_tests ? 'Tests: included' : null,
+    ...hiddenCosts(value),
+  ].filter((line) => line !== null);
 }
 
 function added(value: HomeValue, pick: 'did_cost' | 'would_cost', now: number): Mark[] {
@@ -52,7 +50,7 @@ function added(value: HomeValue, pick: 'did_cost' | 'would_cost', now: number): 
       x: formatDate(last_day),
       // A day that is still ahead has no cost, and not the cost of the day before.
       y: Date.parse(start) > now ? null : sum,
-      count: sums.requests,
+      count: sums.compared,
     };
   });
 }
@@ -82,7 +80,7 @@ export function savingsChart(
       sampleSize: value.total.compared,
       unit: ['compared request', 'compared requests'],
       madeUp: value.is_sample_data,
-      sampleNote: pictureNote(value),
+      sampleNote: pictureNotes(value),
     }),
     plot: (value) => {
       const { saving, did_cost, would_cost } = value.total;

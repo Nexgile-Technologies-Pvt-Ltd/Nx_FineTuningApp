@@ -162,7 +162,7 @@ export function describeSource(source: ChartSource, timeZone?: string): string[]
       ? `Time range: ${time(source.timeRange.from)} to ${time(source.timeRange.to)} (${zone})`
       : 'Time range: does not apply',
     `Sample size: ${count(source)}`,
-    ...(source.sampleNote ? [source.sampleNote] : []),
+    ...[source.sampleNote ?? []].flat(),
     ...(source.madeUp ? ['Sample data. These numbers are made up.'] : []),
   ];
 }

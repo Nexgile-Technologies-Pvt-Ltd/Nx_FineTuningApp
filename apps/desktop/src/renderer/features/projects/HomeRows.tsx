@@ -65,7 +65,7 @@ function amount(
     header,
     cell: ({ sums }) => show(sums),
     align: 'end',
-    minWidth: 7.5,
+    minWidth: 8,
     sortValue: ({ sums }) => read(sums),
   };
 }
