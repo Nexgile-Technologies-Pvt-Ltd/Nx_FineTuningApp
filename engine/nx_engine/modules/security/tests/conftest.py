@@ -1,29 +1,28 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
 
-from nx_engine.modules.security.models import Base, Sessions
+from nx_engine.core.db import Database
+from nx_engine.core.modules import read_module
 
 
-def sessions_for(path: Path) -> Sessions:
-    """What `core.db.session` gives: it commits at the end, and rolls back on an error."""
-    engine = create_engine(f"sqlite:///{path}")
-    Base.metadata.create_all(engine)
-
-    @contextmanager
-    def sessions() -> Iterator[Session]:
-        with Session(engine, expire_on_commit=False) as session, session.begin():
-            yield session
-
-    return sessions
+def open_workspace(path: Path) -> Database:
+    """A workspace file with the tables of this module only, made by its migrations."""
+    database = Database(path)
+    database.migrate([read_module(Path(__file__).resolve().parents[1])])
+    return database
 
 
 @pytest.fixture
-def sessions(tmp_path: Path) -> Sessions:
-    return sessions_for(tmp_path / "workspace.db")
+def workspace_file(tmp_path: Path) -> Path:
+    return tmp_path / "Arbeitsbereich Größe" / "workspace.db"
+
+
+@pytest.fixture
+def sessions(workspace_file: Path) -> Iterator[Database]:
+    database = open_workspace(workspace_file)
+    yield database
+    database.close()

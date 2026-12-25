@@ -165,11 +165,24 @@ def check_details(action: str, details: Details | None) -> dict[str, DetailValue
                 f"The detail “{key}” is a {type(value).__name__}.",
                 next_step="Use text, a whole number, true or false, or nothing.",
             )
-        if isinstance(value, str) and (len(value) > MAX_DETAIL_LENGTH or "\n" in value):
+        if isinstance(value, str) and (
+            len(value) > MAX_DETAIL_LENGTH or "\n" in value or "\r" in value
+        ):
             raise AuditDetailsError(
                 f"The detail “{key}” is longer than one line of {MAX_DETAIL_LENGTH} characters."
             )
     return checked
+
+
+def check_object(object_type: str, object_id: str) -> None:
+    """Refuse a name of an object that could hold text. The real log and the fake both
+    call this."""
+    for value in (object_type, object_id):
+        if len(value) > MAX_DETAIL_LENGTH or "\n" in value or "\r" in value:
+            raise AuditDetailsError(
+                f"The name of an object is longer than one line of {MAX_DETAIL_LENGTH} characters.",
+                next_step="Record the ID of the object.",
+            )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -722,5 +735,6 @@ __all__ = [
     "Security",
     "SecurityError",
     "check_details",
+    "check_object",
     "check_secret",
 ]

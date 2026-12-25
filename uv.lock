@@ -725,6 +725,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "secretstorage", marker = "sys_platform == 'linux'" },
     { name = "sqlalchemy" },
+    { name = "truststore" },
     { name = "uvicorn" },
 ]
 
@@ -748,6 +749,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "secretstorage", marker = "sys_platform == 'linux'", specifier = ">=3.5" },
     { name = "sqlalchemy", specifier = ">=2.1" },
+    { name = "truststore", specifier = ">=0.10" },
     { name = "uvicorn", specifier = ">=0.58" },
 ]
 

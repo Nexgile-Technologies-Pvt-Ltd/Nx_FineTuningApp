@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import logging
-import queue
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import case, delete, func, select, update
-from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import (
     EgressConnection,
@@ -17,7 +16,7 @@ from nx_engine.contracts.security import (
     EgressRefusal,
     EgressState,
 )
-from nx_engine.modules.security.ids import new_id
+from nx_engine.core.ids import new_id
 from nx_engine.modules.security.models import ConnectionRow, Sessions
 
 KEEP_FOR = timedelta(days=90)
@@ -43,21 +42,21 @@ class Destination:
 class Journal:
     def __init__(self, sessions: Sessions) -> None:
         self._sessions = sessions
-        self._later: queue.SimpleQueue[ConnectionRow] = queue.SimpleQueue()
+        self._waiting: deque[ConnectionRow] = deque(maxlen=10_000)
 
     def start(self, purpose: EgressPurpose, host: str, port: int, *, via_proxy: bool) -> str:
         """Raises when it cannot be written. Then the connection must not happen."""
         row = _row(purpose, host, port, EgressState.OPEN, via_proxy=via_proxy)
         connection_id = row.id
-        with self._sessions() as session:
-            self._write_waiting(session)
+        self._save_waiting()
+        with self._sessions.session() as session:
             session.add(row)
         return connection_id
 
     def end(self, connection_id: str, state: EgressState, sent: int, received: int) -> None:
         """Never raises: the connection has happened, and its start is in the list."""
         try:
-            with self._sessions() as session:
+            with self._sessions.session() as session:
                 session.execute(
                     update(ConnectionRow)
                     .where(ConnectionRow.id == connection_id)
@@ -75,24 +74,19 @@ class Journal:
 
     def refused(self, purpose: EgressPurpose, host: str, port: int, refusal: EgressRefusal) -> None:
         """Never raises, because the connection is refused in any case."""
-        row = _row(purpose, host, port, EgressState.REFUSED, refusal=refusal)
-        try:
-            with self._sessions() as session:
-                self._write_waiting(session)
-                session.add(row)
-        except Exception as error:
-            _log.warning("A refused connection was not saved (%s).", type(error).__name__)
+        self.refused_later(purpose, host, port, refusal)
+        self._save_waiting()
 
     def refused_later(
         self, purpose: EgressPurpose, host: str, port: int, refusal: EgressRefusal
     ) -> None:
         """For the guard. It can be called in the middle of anything, also while the
         database writes, so it only makes a note. The next call saves it."""
-        self._later.put(_row(purpose, host, port, EgressState.REFUSED, refusal=refusal))
+        self._waiting.append(_row(purpose, host, port, EgressState.REFUSED, refusal=refusal))
 
     def after_a_stop(self) -> None:
         """Call this when the workspace opens. Connections that were open are not any more."""
-        with self._sessions() as session:
+        with self._sessions.session() as session:
             session.execute(
                 update(ConnectionRow)
                 .where(ConnectionRow.state == EgressState.OPEN.value)
@@ -122,9 +116,8 @@ class Journal:
             wanted = wanted.where(ConnectionRow.state == state.value)
         if host:
             wanted = wanted.where(ConnectionRow.host.contains(host.lower(), autoescape=True))
-        with self._sessions() as session:
-            self._write_waiting(session)
-            session.flush()
+        self._save_waiting()
+        with self._sessions.read_session() as session:
             found = [_connection(row) for row in session.scalars(wanted)]
         return found[:limit], (found[limit - 1].id if len(found) > limit else None)
 
@@ -146,9 +139,8 @@ class Journal:
             .group_by(ConnectionRow.purpose, ConnectionRow.host, ConnectionRow.port)
             .order_by(last.desc())
         )
-        with self._sessions() as session:
-            self._write_waiting(session)
-            session.flush()
+        self._save_waiting()
+        with self._sessions.read_session() as session:
             return [
                 Destination(
                     purpose=EgressPurpose(purpose),
@@ -163,12 +155,19 @@ class Journal:
                 for purpose, host, port, count, no, sent, received, at in session.execute(wanted)
             ]
 
-    def _write_waiting(self, session: Session) -> None:
-        while True:
-            try:
-                session.add(self._later.get_nowait())
-            except queue.Empty:
-                return
+    def _save_waiting(self) -> None:
+        """Never raises. What cannot be saved now is tried again at the next call."""
+        rows: list[ConnectionRow] = []
+        while self._waiting:
+            rows.append(self._waiting.popleft())
+        if not rows:
+            return
+        try:
+            with self._sessions.session() as session:
+                session.add_all(rows)
+        except Exception as error:
+            self._waiting.extendleft(reversed(rows))
+            _log.warning("Refused connections are not saved yet (%s).", type(error).__name__)
 
 
 def _row(

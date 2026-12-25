@@ -65,6 +65,7 @@ from nx_engine.contracts.security import (
     SecretStoreStatus,
     SecretStoreUnavailableError,
     check_details,
+    check_object,
     check_secret,
 )
 
@@ -115,6 +116,7 @@ class FakeAudit:
         session: Any | None = None,
     ) -> AuditEntry:
         checked = check_details(action, details)
+        check_object(object_type, object_id)
         if not self.available:
             raise AuditUnavailableError("The activity log cannot be written.")
         number = len(self.entries) + 1

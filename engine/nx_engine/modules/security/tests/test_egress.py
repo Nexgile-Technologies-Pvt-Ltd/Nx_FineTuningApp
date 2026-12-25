@@ -8,7 +8,7 @@ import subprocess
 import sys
 import textwrap
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import httpx
@@ -164,23 +164,35 @@ def test_a_name_that_nobody_knows(egress: EgressService, internet: Internet) -> 
 def test_when_the_rules_cannot_be_read_the_answer_is_no(
     sessions: Sessions, internet: Internet
 ) -> None:
-    broken = False
+    class Sometimes:
+        broken = False
 
-    @contextmanager
-    def failing() -> Iterator[Session]:
-        if broken:
+        @contextmanager
+        def session(self) -> Iterator[Session]:
+            with self._fail() if self.broken else sessions.session() as session:
+                yield session
+
+        @contextmanager
+        def read_session(self) -> Iterator[Session]:
+            with self._fail() if self.broken else sessions.read_session() as session:
+                yield session
+
+        def _fail(self) -> AbstractContextManager[Session]:
             raise OSError("the database cannot be read")
-        with sessions() as session:
-            yield session
 
-    egress = EgressService(sessions=failing, audit=FakeAudit(), look_up=internet.look_up)
+    database = Sometimes()
+    egress = EgressService(sessions=database, audit=FakeAudit(), look_up=internet.look_up)
     egress.allow("models.example.com", 443, DOWNLOAD)
-    broken = True
+    database.broken = True
     with egress.client(DOWNLOAD) as http, pytest.raises(EgressRefusedError) as error:
         http.get(URL)
     assert error.value.refusal is EgressRefusal.CHECK_FAILED
     assert not error.value.can_be_allowed
     assert internet.connected == []
+
+    database.broken = False  # now the refusal can be saved, and the user sees it
+    (connection,) = egress.journal.page()[0]
+    assert connection.refusal is EgressRefusal.CHECK_FAILED
 
 
 def test_a_connection_that_cannot_be_noted_does_not_open(
@@ -466,9 +478,9 @@ from pathlib import Path
 from nx_engine.contracts.security import EgressPurpose, EgressRefusedError
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.modules.security.egress.service import EgressService
-from nx_engine.modules.security.tests.conftest import sessions_for
+from nx_engine.modules.security.tests.conftest import open_workspace
 
-egress = EgressService(sessions=sessions_for(Path(sys.argv[1])), audit=FakeAudit())
+egress = EgressService(sessions=open_workspace(Path(sys.argv[1])), audit=FakeAudit())
 egress.protect_this_process()
 
 def refused(call):

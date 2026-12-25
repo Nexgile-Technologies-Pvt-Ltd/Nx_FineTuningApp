@@ -15,16 +15,16 @@ class DatabaseList:
         self._sessions = sessions
 
     def all(self) -> Sequence[ListedSecret]:
-        with self._sessions() as session:
+        with self._sessions.read_session() as session:
             return [_listed(row) for row in session.scalars(select(SecretRow))]
 
     def find(self, name: str) -> ListedSecret | None:
-        with self._sessions() as session:
+        with self._sessions.read_session() as session:
             row = session.get(SecretRow, name)
             return _listed(row) if row else None
 
     def save(self, secret: ListedSecret) -> None:
-        with self._sessions() as session:
+        with self._sessions.session() as session:
             session.merge(
                 SecretRow(
                     name=secret.name,
@@ -37,7 +37,7 @@ class DatabaseList:
             )
 
     def remove(self, name: str) -> None:
-        with self._sessions() as session:
+        with self._sessions.session() as session:
             row = session.get(SecretRow, name)
             if row is not None:
                 session.delete(row)
