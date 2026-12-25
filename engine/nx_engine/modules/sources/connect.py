@@ -12,23 +12,34 @@ from pydantic import ValidationError
 
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.sources import SourcesError
-from nx_engine.modules.sources.connectors import azure_blob, sharepoint
+from nx_engine.modules.sources.connectors import azure_blob, google_storage, sharepoint
 from nx_engine.modules.sources.connectors.aws import AwsSignIn, endpoint, sign_in_hosts
 from nx_engine.modules.sources.connectors.azure_blob import AzureBlobConnector
 from nx_engine.modules.sources.connectors.base import Access, Connector
+from nx_engine.modules.sources.connectors.google import (
+    TOKEN_HOST,
+    GoogleApp,
+    GoogleTokens,
+    ask_with_key,
+    ask_with_sign_in,
+    service_account,
+)
+from nx_engine.modules.sources.connectors.google_storage import GoogleStorageConnector
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
 from nx_engine.modules.sources.connectors.microsoft import (
     GRAPH_HOST,
     LOGIN_HOST,
-    BearerAuth,
     MicrosoftApp,
     Tokens,
 )
 from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
+from nx_engine.modules.sources.connectors.web import BearerAuth
 from nx_engine.modules.sources.settings import (
     AzureBlobSettings,
     AzureSignIn,
+    GoogleSignInWith,
+    GoogleStorageSettings,
     LocalFolderSettings,
     S3Settings,
     S3SignIn,
@@ -42,12 +53,14 @@ from nx_engine.modules.sources.settings import (
 UPLOADS = "uploads"
 CLIENT_SECRET = "client_secret"
 SIGN_IN = "sign_in"
-"""What Microsoft gives after a user signed in. The user never types it."""
+"""What Microsoft or Google gives after a user signed in. The user never types it."""
 SECRET_KEY = "secret_key"
 """The secret access key of S3."""
 ACCOUNT_KEY = "account_key"
 SIGNATURE = "signature"
 """The shared access signature of Azure Storage."""
+KEY_FILE = "key_file"
+"""The key file of a service account of Google, which is JSON."""
 _HTTPS = 443
 _HTTP = 80
 
@@ -89,8 +102,8 @@ class SourceKind:
     """What it connects to. The user has to allow each of them."""
     hidden_secrets: tuple[str, ...] = ()
     """Secrets that the app gets by itself, so nobody enters them."""
-    microsoft: Callable[[Any], MicrosoftApp | None] = lambda _: None
-    """The app registration that a person signs in with, if one does."""
+    browser_app: Callable[[Any], MicrosoftApp | GoogleApp | None] = lambda _: None
+    """What a person signs in with in the browser, if one does."""
     is_local: bool = True
     """Works without a connection to another computer, as far as the app can know."""
 
@@ -209,6 +222,48 @@ def _azure_addresses(settings: AzureBlobSettings) -> tuple[Address, ...]:
     return tuple(Address(host, _HTTPS) for host in hosts)
 
 
+def _google_app(settings: GoogleStorageSettings) -> GoogleApp | None:
+    if settings.sign_in is not GoogleSignInWith.USER:
+        return None
+    assert settings.client_id is not None
+    return GoogleApp(settings.client_id, google_storage.SCOPES)
+
+
+def _google_tokens(access: Access, app: GoogleApp | None, scopes: tuple[str, ...]) -> GoogleTokens:
+    security, source_id = access.security, access.source_id
+    if app is None:
+        question = ask_with_key(security, secret_name(source_id, KEY_FILE))
+    else:
+        question = ask_with_sign_in(
+            security,
+            app,
+            sign_in=secret_name(source_id, SIGN_IN),
+            client_secret=secret_name(source_id, CLIENT_SECRET),
+        )
+    return GoogleTokens(security, scopes, question)
+
+
+def _open_google_storage(settings: GoogleStorageSettings, access: Access) -> Connector:
+    app = _google_app(settings)
+
+    def project() -> str | None:
+        if settings.project or app is not None:
+            return settings.project
+        return service_account(access.security, secret_name(access.source_id, KEY_FILE)).project
+
+    return GoogleStorageConnector(
+        access,
+        _google_tokens(access, app, google_storage.SCOPES),
+        project=project,
+        bucket=settings.bucket,
+        prefix=settings.prefix,
+    )
+
+
+def _google_storage_addresses(_: GoogleStorageSettings) -> tuple[Address, ...]:
+    return (Address(google_storage.HOST, _HTTPS), Address(TOKEN_HOST, _HTTPS))
+
+
 KINDS: Mapping[str, SourceKind] = {
     UPLOADS: SourceKind("Uploads", UploadsSettings, (), None),
     LocalFolderConnector.kind: SourceKind(
@@ -221,7 +276,7 @@ KINDS: Mapping[str, SourceKind] = {
         _open_sharepoint,
         _sharepoint_addresses,
         hidden_secrets=(SIGN_IN,),
-        microsoft=_sharepoint_app,
+        browser_app=_sharepoint_app,
         is_local=False,
     ),
     S3Connector.kind: SourceKind(
@@ -239,7 +294,17 @@ KINDS: Mapping[str, SourceKind] = {
         _open_azure,
         _azure_addresses,
         hidden_secrets=(SIGN_IN,),
-        microsoft=_azure_app,
+        browser_app=_azure_app,
+        is_local=False,
+    ),
+    GoogleStorageConnector.kind: SourceKind(
+        "Google Cloud Storage",
+        GoogleStorageSettings,
+        (KEY_FILE, CLIENT_SECRET),
+        _open_google_storage,
+        _google_storage_addresses,
+        hidden_secrets=(SIGN_IN,),
+        browser_app=_google_app,
         is_local=False,
     ),
 }
@@ -286,8 +351,8 @@ def addresses(kind: str, settings: Mapping[str, Any]) -> tuple[Address, ...]:
     return find_kind(kind).addresses(check_settings(kind, settings))
 
 
-def microsoft_app(kind: str, settings: Mapping[str, Any]) -> MicrosoftApp:
-    app = find_kind(kind).microsoft(check_settings(kind, settings))
+def browser_app(kind: str, settings: Mapping[str, Any]) -> MicrosoftApp | GoogleApp:
+    app = find_kind(kind).browser_app(check_settings(kind, settings))
     if app is None:
         raise InvalidInputError("This source needs no sign-in.", "Go on without it.")
     return app

@@ -249,7 +249,7 @@ def _as_object(entry: Element, is_encoded: bool) -> StoredObject:
     return StoredObject(
         key=_name(entry, "Key", is_encoded),
         size=number_of(entry, "Size"),
-        etag=text_of(entry, "ETag"),
+        version=text_of(entry, "ETag"),
         modified_at=_time(text_of(entry, "LastModified")),
         problem=problems.archived() if is_archived else None,
     )

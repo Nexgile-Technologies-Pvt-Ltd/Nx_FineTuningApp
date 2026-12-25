@@ -34,10 +34,9 @@ from nx_engine.modules.sources.connectors.base import (
 from nx_engine.modules.sources.connectors.microsoft import (
     GRAPH_HOST,
     GUIDE,
-    BearerAuth,
     Tokens,
 )
-from nx_engine.modules.sources.connectors.web import Body, Web, read_json
+from nx_engine.modules.sources.connectors.web import BearerAuth, Body, Web, read_json
 from nx_engine.modules.sources.problems import Problem
 
 GRAPH = f"https://{GRAPH_HOST}/v1.0"

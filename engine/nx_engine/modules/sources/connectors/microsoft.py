@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -147,28 +147,6 @@ class Tokens:
         if answer is None:
             raise SignInNeededError("The sign-in to Microsoft is over.")
         return dict(answer)
-
-
-class BearerAuth(httpx.Auth):
-    """Puts the token on requests to one service, and only there."""
-
-    def __init__(self, tokens: Tokens, *, host: str, service: str) -> None:
-        self._tokens = tokens
-        self._host = host
-        self._service = service
-
-    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
-        if request.url.host != self._host or request.url.scheme != "https":
-            raise ConnectionProblemError(
-                f"{self._service} sent the app to an address that is not its own.",
-                "Check whether a proxy of your network changes the answers.",
-                code="answer_not_understood",
-            )
-        request.headers["Authorization"] = f"Bearer {self._tokens.token()}"
-        response = yield request
-        if response.status_code == httpx.codes.UNAUTHORIZED:
-            request.headers["Authorization"] = f"Bearer {self._tokens.token(renew=True)}"
-            yield request
 
 
 class MsalHttp:

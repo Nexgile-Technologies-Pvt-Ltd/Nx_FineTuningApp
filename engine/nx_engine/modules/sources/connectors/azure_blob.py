@@ -332,7 +332,7 @@ def _as_object(entry: Element) -> StoredObject:
         key=_name(entry),
         size=number_of(values, "Content-Length"),
         # The list gives it without the quotes that belong to it.
-        etag=etag if not etag or etag.startswith('"') else f'"{etag}"',
+        version=etag if not etag or etag.startswith('"') else f'"{etag}"',
         modified_at=_time(text_of(values, "Last-Modified")),
         created_at=_time(text_of(values, "Creation-Time")),
         is_folder=text_of(values, "ResourceType") == "directory"

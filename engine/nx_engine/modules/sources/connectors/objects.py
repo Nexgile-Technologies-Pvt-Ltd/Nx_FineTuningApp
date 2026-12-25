@@ -1,5 +1,5 @@
-"""What the stores of objects have in common: Amazon S3 and what speaks its language, and
-Azure Blob Storage.
+"""What the stores of objects have in common: Amazon S3 and what speaks its language, Azure
+Blob Storage and Google Cloud Storage.
 
 Such a store has no folders. It has long names, and people put a ``/`` in them. The list comes
 in pages, and there is no list of changes, so each sync lists every name. That costs one
@@ -48,8 +48,8 @@ class StoredObject:
 
     key: str
     size: int | None
-    etag: str | None
-    """As ``If-Match`` wants it."""
+    version: str | None
+    """As ``_only`` wants it."""
     modified_at: datetime | None = None
     created_at: datetime | None = None
     is_folder: bool = False
@@ -99,6 +99,11 @@ class ObjectStore(ABC):
 
     @abstractmethod
     def _address(self, key: str) -> str: ...
+
+    def _only(self, key: str, version: str) -> tuple[str, dict[str, str]]:
+        """The address and the headers that ask for one version, and get the status 412 when
+        there is another one meanwhile."""
+        return self._address(key), {"If-Match": version}
 
     @abstractmethod
     def _all_places(self) -> list[Place]:
@@ -164,9 +169,11 @@ class ObjectStore(ABC):
     def open_item(self, item: SourceItem) -> Iterator[ReadStream]:
         key = _key_of(item)
         # Only the version from the list. When there is another one meanwhile, ask again.
-        headers = {"If-Match": item.version} if item.version else {}
+        address, headers = (
+            self._only(key, item.version) if item.version else (self._address(key), {})
+        )
         try:
-            with self._web.stream(self._address(key), headers=headers) as response:
+            with self._web.stream(address, headers=headers) as response:
                 if response.status_code == httpx.codes.PRECONDITION_FAILED:
                     raise ItemChangedError(item.path)
                 if response.is_error or response.is_redirect:
@@ -314,7 +321,7 @@ def _describe(item: StoredObject) -> SourceItem:
         id=quote(item.key, safe="/"),
         path=path,
         size=item.size,
-        version=item.etag,
+        version=item.version,
         created_at=item.created_at,
         modified_at=item.modified_at,
         problem=item.problem or _problem(item, path),

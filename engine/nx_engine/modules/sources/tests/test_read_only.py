@@ -18,6 +18,7 @@ from nx_engine.modules.sources.connectors.base import (
     HasPlaces,
     ReadStream,
 )
+from nx_engine.modules.sources.connectors.google_storage import GoogleStorageConnector
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
 from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
@@ -33,6 +34,7 @@ CONNECTORS: list[type[Any]] = [
     SharePointConnector,
     S3Connector,
     AzureBlobConnector,
+    GoogleStorageConnector,
 ]
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -83,8 +85,9 @@ def test_what_a_connector_asks_over_the_internet_only_reads() -> None:
     for path in folder.glob("*.py"):
         text = path.read_text(encoding="utf-8")
         ways_out = text.count("egress.client(")
-        # The other two ask the services for signing in, and never a source.
-        assert ways_out == (1 if path.stem in {"web", "microsoft", "aws"} else 0), path.name
+        # The others ask the services for signing in, and never a source.
+        signs_in = {"microsoft", "aws", "google"}
+        assert ways_out == (1 if path.stem in {"web", *signs_in} else 0), path.name
     assert inspect.getsource(Web).count("build_request(") == 1
     assert 'build_request("GET"' in inspect.getsource(Web)
 

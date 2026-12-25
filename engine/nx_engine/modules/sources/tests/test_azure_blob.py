@@ -21,8 +21,8 @@ from nx_engine.modules.sources.connect import (
     InvalidInputError,
     SettingsError,
     addresses,
+    browser_app,
     check_settings,
-    microsoft_app,
     secret_name,
 )
 from nx_engine.modules.sources.connectors.base import ConnectionProblemError
@@ -138,7 +138,7 @@ def test_a_key_needs_no_sign_in(azure: Azure) -> None:
     with pytest.raises(InvalidInputError):
         azure.world.service.start_sign_in(source.id)
     with pytest.raises(InvalidInputError):
-        microsoft_app("azure_blob", SETTINGS)
+        browser_app("azure_blob", SETTINGS)
 
 
 @pytest.mark.parametrize("key", ["not base64!", base64.b64encode(b"another one").decode()])

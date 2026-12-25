@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 _COMPANY = r"^[A-Za-z0-9][A-Za-z0-9.-]{1,252}$"
 """The tenant ID, or a domain of the company."""
 _CLIENT_ID = r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
+_GOOGLE_CLIENT = r"^[\w-]+\.apps\.googleusercontent\.com$"
 _AZURE_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
 _AZURE_BLOB = ".blob.core.windows.net"
 
@@ -195,6 +196,34 @@ class AzureBlobSettings(Settings):
     @property
     def account_name(self) -> str:
         return self.host.partition(".")[0]
+
+
+class GoogleSignInWith(StrEnum):
+    KEY = "key"
+    """The key file of a service account."""
+    USER = "user"
+
+
+class _GoogleSettings(Settings):
+    sign_in: GoogleSignInWith = GoogleSignInWith.KEY
+    client_id: str | None = Field(default=None, pattern=_GOOGLE_CLIENT)
+
+    @field_validator("client_id", mode="before")
+    @classmethod
+    def _nothing_is_none(cls, value: Any) -> Any:
+        return None if value == "" else value
+
+    def missing(self) -> tuple[str, ...]:
+        by_user = self.sign_in is GoogleSignInWith.USER
+        return ("client_id",) if by_user and not self.client_id else ()
+
+
+class GoogleStorageSettings(_GoogleSettings):
+    project: str = Field(default="", pattern=r"^[a-z0-9.:-]{0,100}$")
+    """Only for the list of buckets. A service account knows its own."""
+    bucket: str = Field(default="", pattern=r"^[a-z0-9._-]{0,222}$")
+    prefix: str = Field(default="", max_length=1024)
+    place: str = Field(default="", max_length=2000)
 
 
 def _only_a_computer(address: str) -> str:

@@ -11,11 +11,11 @@ import json
 import logging
 import random
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -66,10 +66,14 @@ class Web:
         auth: httpx.Auth,
         headers: Mapping[str, str] | None = None,
         follow_redirects: bool = False,
+        is_busy: Callable[[httpx.Response], bool] = lambda _: False,
     ) -> None:
+        """``is_busy`` is for a service that also says “slow down” with the status 403. It gets
+        the whole answer."""
         self._access = access
         self._service = service
         self._auth = auth
+        self._is_busy = is_busy
         self._http = access.security.egress.client(
             EgressPurpose.SOURCE_SYNC,
             timeout=_TIMEOUT,
@@ -127,7 +131,7 @@ class Web:
                 if failures >= TRIES:
                     raise self._no_answer() from error
             else:
-                if response.status_code not in _SLOW_DOWN | _BROKEN:
+                if not self._has_to_wait(response):
                     return response
                 pause = _asked_to_wait(response)
                 if pause is None:
@@ -148,6 +152,15 @@ class Web:
             waited += pause
             self._access.wait(pause)
 
+    def _has_to_wait(self, response: httpx.Response) -> bool:
+        if response.status_code != httpx.codes.FORBIDDEN:
+            return response.status_code in _SLOW_DOWN | _BROKEN
+        try:
+            response.read()
+        except httpx.TransportError:
+            return True
+        return self._is_busy(response)
+
     def _send(
         self, url: str, params: Mapping[str, str] | None, headers: Mapping[str, str] | None
     ) -> httpx.Response:
@@ -164,6 +177,36 @@ class Web:
             "Check your connection, then try again. Files that were already read are kept.",
             code="no_answer",
         )
+
+
+class GivesTokens(Protocol):
+    def token(self, *, renew: bool = False) -> str:
+        """``renew`` asks for another one, because the service refused the last."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class BearerAuth(httpx.Auth):
+    """Puts the token on requests to one service, and only there."""
+
+    def __init__(self, tokens: GivesTokens, *, host: str, service: str) -> None:
+        self._tokens = tokens
+        self._host = host
+        self._service = service
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+        if request.url.host != self._host or request.url.scheme != "https":
+            raise ConnectionProblemError(
+                f"{self._service} sent the app to an address that is not its own.",
+                "Check whether a proxy of your network changes the answers.",
+                code="answer_not_understood",
+            )
+        request.headers["Authorization"] = f"Bearer {self._tokens.token()}"
+        response = yield request
+        if response.status_code == httpx.codes.UNAUTHORIZED:
+            request.headers["Authorization"] = f"Bearer {self._tokens.token(renew=True)}"
+            yield request
 
 
 class Body:

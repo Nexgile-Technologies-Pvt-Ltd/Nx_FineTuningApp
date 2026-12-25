@@ -1,5 +1,6 @@
-"""Amazon S3 and Azure Blob Storage, against made-up ones. Nothing here ran against a real
-account. What only one of them does is in ``test_s3.py`` and ``test_azure_blob.py``."""
+"""Amazon S3, Azure Blob Storage and Google Cloud Storage, against made-up ones. Nothing here ran
+against a real account. What only one of them does is in ``test_s3.py``, ``test_azure_blob.py``
+and ``test_google_storage.py``."""
 
 from __future__ import annotations
 
@@ -15,7 +16,14 @@ import pytest
 from nx_engine.contracts.security import EgressPurpose
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.fakes.security import FakeSecurity
-from nx_engine.modules.sources.connect import ACCOUNT_KEY, SECRET_KEY, open_connector
+from nx_engine.modules.sources.connect import (
+    ACCOUNT_KEY,
+    KEY_FILE,
+    SECRET_KEY,
+    addresses,
+    open_connector,
+    secret_name,
+)
 from nx_engine.modules.sources.connectors.base import (
     Access,
     ConnectionProblemError,
@@ -25,13 +33,40 @@ from nx_engine.modules.sources.connectors.base import (
 )
 from nx_engine.modules.sources.models import SourceRow
 from nx_engine.modules.sources.sync import SyncState
-from nx_engine.modules.sources.tests import standin_azure, standin_s3
+from nx_engine.modules.sources.tests import standin_azure, standin_google, standin_s3
 from nx_engine.modules.sources.tests.company import Company, note_waits
 from nx_engine.modules.sources.tests.standin_azure import StandInAzure
+from nx_engine.modules.sources.tests.standin_google import StandInGoogleStorage
 from nx_engine.modules.sources.tests.standin_s3 import StandInS3
 
 S3: dict[str, Any] = {"region": standin_s3.REGION, "key_id": "AKIAMADEUP"}
 AZURE: dict[str, Any] = {"account": standin_azure.ACCOUNT}
+KINDS = ("s3", "azure_blob", "google_storage")
+PLACES = {
+    "s3": standin_s3.BUCKET,
+    "azure_blob": standin_azure.CONTAINER,
+    "google_storage": standin_google.BUCKET,
+}
+
+
+def settings_of(kind: str, place: str, prefix: str = "") -> dict[str, Any]:
+    if kind == "azure_blob":
+        return {**AZURE, "container": place, "prefix": prefix}
+    return {**(S3 if kind == "s3" else {}), "bucket": place, "prefix": prefix}
+
+
+def secrets_of(kind: str) -> dict[str, str]:
+    return {
+        "s3": {SECRET_KEY: "made-up"},
+        "azure_blob": {ACCOUNT_KEY: standin_azure.KEY},
+        "google_storage": {KEY_FILE: standin_google.key_file()},
+    }[kind]
+
+
+def new_remote(kind: str) -> StandInS3 | StandInAzure | StandInGoogleStorage:
+    if kind == "s3":
+        return StandInS3()
+    return StandInAzure() if kind == "azure_blob" else StandInGoogleStorage()
 
 
 @dataclass
@@ -39,21 +74,15 @@ class Store(Company):
     """A company with a bucket, or with a container."""
 
     kind: str = "s3"
-    remote: StandInS3 | StandInAzure = field(kw_only=True)
+    remote: StandInS3 | StandInAzure | StandInGoogleStorage = field(kw_only=True)
 
     @property
     def place(self) -> str:
-        return standin_s3.BUCKET if self.kind == "s3" else standin_azure.CONTAINER
+        return PLACES[self.kind]
 
     def connect(self, prefix: str = "", place: str | None = None) -> SourceRow:
-        name = self.place if place is None else place
-        if self.kind == "s3":
-            settings = {**S3, "bucket": name, "prefix": prefix}
-            return self.connect_to(self.remote.answer, "s3", settings, {SECRET_KEY: "made-up"})
-        settings = {**AZURE, "container": name, "prefix": prefix}
-        return self.connect_to(
-            self.remote.answer, "azure_blob", settings, {ACCOUNT_KEY: standin_azure.KEY}
-        )
+        settings = settings_of(self.kind, self.place if place is None else place, prefix)
+        return self.connect_to(self.remote.answer, self.kind, settings, secrets_of(self.kind))
 
     def archive(self, key: str) -> None:
         if isinstance(self.remote, StandInS3):
@@ -67,16 +96,20 @@ class Store(Company):
     def denied(self) -> httpx.Response:
         if self.kind == "s3":
             return standin_s3.error(403, "AccessDenied", "Access Denied")
-        return standin_azure.error(403, "AuthorizationPermissionMismatch", "made up")
+        if self.kind == "azure_blob":
+            return standin_azure.error(403, "AuthorizationPermissionMismatch", "made up")
+        return standin_google.error(403, "forbidden", "made up")
 
     def asked_for(self, key: str) -> int:
-        return sum(call.url.path.endswith(f"/{self.place}/{key}") for call in self.remote.calls)
+        between = "o/" if self.kind == "google_storage" else ""
+        end = f"/{self.place}/{between}{key}"
+        return sum(call.url.path.endswith(end) for call in self.remote.calls)
 
 
-@pytest.fixture(params=["s3", "azure_blob"])
+@pytest.fixture(params=KINDS)
 def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     kind = request.param
-    store = Store(kind=kind, remote=StandInS3() if kind == "s3" else StandInAzure())
+    store = Store(kind=kind, remote=new_remote(kind))
     note_waits(store, monkeypatch)
     yield store
 
@@ -148,6 +181,8 @@ def test_a_prefix_cuts_out_a_part(store: Store) -> None:
 
 
 def test_an_archived_file_is_skipped_and_never_asked_for(store: Store) -> None:
+    if store.kind == "google_storage":
+        pytest.skip("Google gives out each file at once, whatever its storage class is")
     store.archive("old.pdf")
     store.remote.put("z.txt", text(1))
     source = store.connect()
@@ -218,8 +253,12 @@ def test_a_right_to_list_alone_is_said_once_and_not_for_each_file(store: Store) 
     store.world.security.egress.respond = answer
     with pytest.raises(ConnectionProblemError, match="may list the files in “claims") as found:
         store.world.service.check_source(source.id)
-    wanted = "“s3:GetObject” on arn:aws:s3:::claims-documents/*"
-    assert (wanted if store.kind == "s3" else "Read (r)") in found.value.next_step
+    wanted = {
+        "s3": "“s3:GetObject” on arn:aws:s3:::claims-documents/*",
+        "azure_blob": "Read (r)",
+        "google_storage": "the role “Storage Object Viewer” on the bucket “claims-documents”",
+    }
+    assert wanted[store.kind] in found.value.next_step
     assert store.sync(source).state == SyncState.FAILED
 
 
@@ -245,8 +284,11 @@ def test_a_list_that_ends_too_early_deletes_nothing(store: Store) -> None:
     cut_off = {
         "s3": "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
         "azure_blob": "<EnumerationResults><Blobs></Blobs></EnumerationResults>",
+        # Google never says that a list is cut off. It can only send the same page again.
+        "google_storage": '{"nextPageToken": "again"}',
     }[store.kind]
-    store.refuse_next(httpx.Response(200, text=cut_off))
+    pages = 3 if store.kind == "google_storage" else 1
+    store.refuse_next(*(httpx.Response(200, text=cut_off) for _ in range(pages)))
     report = store.sync(source)
     assert report.state == SyncState.FAILED
     assert "ended the list of files too early" in str(report.error)
@@ -332,6 +374,7 @@ def test_no_name_and_no_key_goes_into_the_log(
     assert "HTTP Request: GET" in caplog.text
     assert "letters" not in caplog.text
     assert "made-up" not in caplog.text and standin_azure.KEY not in caplog.text
+    assert "PRIVATE" not in caplog.text
 
 
 def test_the_same_document_in_both_stores_is_stored_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -365,6 +408,9 @@ def test_the_same_document_in_both_stores_is_stored_once(monkeypatch: pytest.Mon
 # Many files
 
 
+_NEXT_PAGE = {"s3": "continuation-token", "azure_blob": "marker", "google_storage": "pageToken"}
+
+
 class _Many:
     """100,000 names on pages, made one page at a time, so that the test needs no memory."""
 
@@ -372,11 +418,12 @@ class _Many:
         self.kind, self.count, self.pages = kind, count, 0
 
     def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == standin_google.TOKENS:
+            return httpx.Response(200, json={"access_token": "made-up", "expires_in": 3599})
         self.pages += 1
         asked = request.url.params
-        name = "continuation-token" if self.kind == "s3" else "marker"
-        size = 1000 if self.kind == "s3" else int(asked["maxresults"])
-        start = int(asked.get(name, "0"))
+        size = 2000 if self.kind == "azure_blob" else 1000
+        start = int(asked.get(_NEXT_PAGE[self.kind], "0"))
         numbers = range(start, min(start + size, self.count))
         more = start + size if start + size < self.count else None
         if self.kind == "s3":
@@ -390,6 +437,12 @@ class _Many:
             is_cut = "true" if more else "false"
             body = f"<IsTruncated>{is_cut}</IsTruncated>{token}{lines}"
             return httpx.Response(200, text=f"<ListBucketResult>{body}</ListBucketResult>")
+        if self.kind == "google_storage":
+            items = [
+                {"name": f"claims/{n:06d}.pdf", "size": "1000", "generation": str(n)}
+                for n in numbers
+            ]
+            return httpx.Response(200, json={"items": items, "nextPageToken": str(more or "")})
         lines = "".join(
             f"<Blob><Name>claims/{n:06d}.pdf</Name><Properties><Etag>{n}</Etag>"
             "<Content-Length>1000</Content-Length></Properties></Blob>"
@@ -399,17 +452,17 @@ class _Many:
         return httpx.Response(200, text=f"<EnumerationResults>{end}</EnumerationResults>")
 
 
-@pytest.mark.parametrize("kind", ["s3", "azure_blob"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_100_000_files_are_listed_page_by_page(kind: str) -> None:
     """The first acceptance criterion."""
     security, remote = FakeSecurity(), _Many(kind, 100_000)
     security.egress.respond = remote.answer
-    host = standin_s3.HOST if kind == "s3" else standin_azure.HOST
-    security.egress.allow(host, 443, EgressPurpose.SOURCE_SYNC)
-    security.secrets.put("sources/one/secret_key", "made-up", label="x", screen_path="/x")
-    security.secrets.put("sources/one/account_key", standin_azure.KEY, label="x", screen_path="/x")
+    settings = settings_of(kind, "claims")
+    for address in addresses(kind, settings):
+        security.egress.allow(address.host, 443, EgressPurpose.SOURCE_SYNC)
+    for name, value in secrets_of(kind).items():
+        security.secrets.put(secret_name("one", name), value, label="x", screen_path="/x")
     progress: list[int] = []
-    settings = {**S3, "bucket": "claims"} if kind == "s3" else {**AZURE, "container": "claims"}
     connector = open_connector(kind, settings, Access("one", security, found=progress.append))
     first = connector.list_items()
     next(first)  # Everything that Python loads is there now.
@@ -423,7 +476,7 @@ def test_100_000_files_are_listed_page_by_page(kind: str) -> None:
         tracemalloc.stop()
     assert count == 100_000
     assert progress[-1] == 100_000
-    assert remote.pages == 1 + 100_000 // (1000 if kind == "s3" else 2000)
+    assert remote.pages == 1 + 100_000 // (2000 if kind == "azure_blob" else 1000)
     # One page needs a few megabytes. All files together would need more than fifty.
     assert peak < 16_000_000
 
@@ -440,6 +493,6 @@ def test_a_long_list_can_be_stopped(store: Store) -> None:
     assert remote.pages == 2
 
 
-def test_both_have_places(store: Store) -> None:
+def test_each_has_places(store: Store) -> None:
     source = store.connect()
     assert isinstance(store.world.service.connections.open(source), HasPlaces)

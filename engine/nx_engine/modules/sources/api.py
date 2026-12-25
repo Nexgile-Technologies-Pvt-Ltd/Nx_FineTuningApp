@@ -92,7 +92,7 @@ class PlaceInfo(ContractModel):
 
 
 class SignInInfo(ContractModel):
-    """The sign-in of a person with Microsoft, for a source that needs one."""
+    """The sign-in of a person with Microsoft or Google, for a source that needs one."""
 
     state: SignInState
     account: str | None
@@ -423,7 +423,7 @@ def list_places(
     openapi_extra={"x-audit": ["sources.sign_in_started"]},
 )
 def start_sign_in(source_id: Id, body: NewSignIn | None = None) -> SignInInfo:
-    """Wait for a person who signs in with Microsoft in the browser."""
+    """Wait for a person who signs in with Microsoft or Google in the browser."""
     session_only = body.session_only if body is not None else False
     return _sign_in(_service().start_sign_in(source_id, session_only=session_only))
 
