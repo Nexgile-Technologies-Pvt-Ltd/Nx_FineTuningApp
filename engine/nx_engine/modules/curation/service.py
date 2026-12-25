@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .categories import Categories
 from .classification import Classification
+from .duplicates import Duplicates
 from .models import AssignmentRow, RunRow
 from .runs import RunKind, Runs
 from .samples import Samples
@@ -24,6 +25,7 @@ class CurationService:
         self.samples = Samples(self.screening)
         self.categories = Categories()
         self.classification = Classification(self.screening, self.categories)
+        self.duplicates = Duplicates(self.screening, self.classification)
 
     # ---- Slow work ---------------------------------------------------------------------
 
@@ -49,6 +51,14 @@ class CurationService:
             RunKind.SUGGEST,
             project_id,
             lambda progress: self.classification.suggest(project_id, progress),
+        )
+
+    def start_duplicates(self, project_id: str) -> RunRow:
+        """Look for copies. This removes nothing."""
+        return self.runs.start(
+            RunKind.DUPLICATES,
+            project_id,
+            lambda progress: self.duplicates.find(project_id, progress),
         )
 
     # ---- Views -------------------------------------------------------------------------

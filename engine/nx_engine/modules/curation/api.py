@@ -6,12 +6,13 @@ from fastapi import APIRouter
 
 from nx_engine.core.types import Id
 
-from . import api_categories, api_privacy
+from . import api_categories, api_duplicates, api_privacy
 from .api_shared import CurationRun, run_info, service
 
 router = APIRouter()
 router.include_router(api_privacy.router, prefix="/privacy")
 router.include_router(api_categories.router)
+router.include_router(api_duplicates.router, prefix="/duplicates")
 
 
 @router.get("/runs/{run_id}")

@@ -16,10 +16,10 @@ type TokenCounter = Callable[[str], int]
 ESTIMATE = "estimate-1"
 
 # Scripts without spaces between words: about one token for each character.
-_DENSE = (
+DENSE = (
     "\u0e00-\u0e7f\u1100-\u11ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
 )
-_PIECE = re.compile(rf"([{_DENSE}])|([^\W\d_{_DENSE}]+)|(\d+)|([^\w\s]|_)")
+_PIECE = re.compile(rf"([{DENSE}])|([^\W\d_{DENSE}]+)|(\d+)|([^\w\s]|_)")
 
 
 def estimate_tokens(text: str) -> int:

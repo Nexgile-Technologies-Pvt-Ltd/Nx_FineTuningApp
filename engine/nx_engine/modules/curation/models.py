@@ -236,3 +236,147 @@ class LabelRow(Base):
     category_id: Mapped[str | None]
     created_at: Mapped[datetime]
     labelled_at: Mapped[datetime | None]
+
+
+class FingerprintRow(Base):
+    """What is kept of a document to compare it with others. It holds no text."""
+
+    __tablename__ = "curation_fingerprints"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    document_version: Mapped[int]
+    word_count: Mapped[int]
+    #: The main language, or nothing when it is not known.
+    language: Mapped[str | None]
+    text_digest: Mapped[str]
+    numbers_digest: Mapped[str]
+    negations_digest: Mapped[str]
+    #: 128 numbers with 32 bits, see `copies/fingerprint.py`.
+    signature: Mapped[bytes] = mapped_column(sa.LargeBinary)
+
+
+class VectorRow(Base):
+    """The meaning of a document as numbers. Making it takes long, so it is kept."""
+
+    __tablename__ = "curation_vectors"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: Digest of the text that it stands for, and the model that made it.
+    text_digest: Mapped[str]
+    model: Mapped[str]
+    #: Numbers with 16 bits, with a length of 1 together.
+    data: Mapped[bytes] = mapped_column(sa.LargeBinary)
+
+
+class DuplicatePairRow(Base):
+    """Two documents that are alike enough to be shown at some limit."""
+
+    __tablename__ = "curation_duplicate_pairs"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    #: The smaller ID first.
+    one_id: Mapped[str] = mapped_column(primary_key=True)
+    two_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    same_text: Mapped[bool]
+    #: Share of common word groups.
+    overlap: Mapped[float | None]
+    #: Likeness of the meaning.
+    meaning: Mapped[float | None]
+
+
+class DuplicateClusterRow(Base):
+    """Documents that hang together at the limits of the project."""
+
+    __tablename__ = "curation_duplicate_clusters"
+    __table_args__ = (sa.Index(None, "project_id", "number"),)
+
+    #: A group keeps its ID as long as most of its documents stay together.
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: What a person sees: "Group 12".
+    number: Mapped[int]
+    kept_document_id: Mapped[str]
+    kept_because: Mapped[str]
+    #: The two documents that are least alike, and how much.
+    weakest_one_id: Mapped[str]
+    weakest_two_id: Mapped[str]
+    weakest_likeness: Mapped[float]
+    #: Whether that number is about the `text` or the `meaning`.
+    weakest_scale: Mapped[str]
+    member_count: Mapped[int]
+    suggested_count: Mapped[int]
+    look_count: Mapped[int]
+    removed_count: Mapped[int]
+
+
+class DuplicateMemberRow(Base):
+    """One document of a group, compared with the one to keep."""
+
+    __tablename__ = "curation_duplicate_members"
+    __table_args__ = (sa.Index(None, "cluster_id"), sa.Index(None, "project_id", "state"))
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    cluster_id: Mapped[str]
+    #: `keep`, `suggested`, `look`, `kept_by_hand` or `removed`.
+    state: Mapped[str]
+    #: Why a person has to look, see `LookReason`.
+    look_because: Mapped[str | None]
+    same_text: Mapped[bool]
+    overlap: Mapped[float | None]
+    meaning: Mapped[float | None]
+
+
+class DuplicateKeepRow(Base):
+    """A person decided that this document stays, although it is in a group."""
+
+    __tablename__ = "curation_duplicate_keeps"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class RemovalRow(Base):
+    """A copy that a person removed. The document itself is never touched."""
+
+    __tablename__ = "curation_duplicate_removals"
+    __table_args__ = (
+        sa.Index(None, "project_id", "undone_at"),
+        sa.Index(None, "batch_id"),
+        sa.Index(None, "document_id"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: Everything that was removed with one click.
+    batch_id: Mapped[str]
+    cluster_id: Mapped[str]
+    document_id: Mapped[str]
+    kept_document_id: Mapped[str]
+    created_at: Mapped[datetime]
+    #: Empty while the removal holds.
+    undone_at: Mapped[datetime | None]
+
+
+class TemplatePartRow(Base):
+    """A paragraph that stands in many documents, such as the text of a form."""
+
+    __tablename__ = "curation_template_parts"
+    __table_args__ = (sa.UniqueConstraint("project_id", "digest"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    digest: Mapped[str]
+    #: Redacted.
+    text: Mapped[str]
+    #: How many documents had it in the last run. 0 for a text that a person typed.
+    document_count: Mapped[int]
+    #: Leave it out when documents are compared.
+    ignored: Mapped[bool]

@@ -1,0 +1,117 @@
+[
+ {
+  "kind": "exact",
+  "one": "travel",
+  "two": "travel-copy"
+ },
+ {
+  "kind": "exact",
+  "one": "press",
+  "two": "press-copy"
+ },
+ {
+  "kind": "near",
+  "one": "returns",
+  "two": "returns-2"
+ },
+ {
+  "kind": "near",
+  "one": "visit",
+  "two": "visit-2"
+ },
+ {
+  "kind": "near",
+  "one": "password",
+  "two": "password-2"
+ },
+ {
+  "kind": "number",
+  "one": "travel",
+  "two": "travel-500"
+ },
+ {
+  "kind": "number",
+  "one": "cooling",
+  "two": "cooling-2"
+ },
+ {
+  "kind": "negation",
+  "one": "press",
+  "two": "press-not"
+ },
+ {
+  "kind": "meaning",
+  "one": "stock",
+  "two": "stock-words"
+ },
+ {
+  "kind": "meaning",
+  "one": "training",
+  "two": "training-words"
+ },
+ {
+  "kind": "meaning",
+  "one": "password",
+  "two": "password-words"
+ },
+ {
+  "kind": "meaning",
+  "one": "password-2",
+  "two": "password-words"
+ },
+ {
+  "kind": "translation",
+  "one": "press",
+  "two": "press-de"
+ },
+ {
+  "kind": "template",
+  "one": "form-lift",
+  "two": "form-boiler"
+ },
+ {
+  "kind": "template",
+  "one": "form-lift",
+  "two": "form-gate"
+ },
+ {
+  "kind": "template",
+  "one": "form-lift",
+  "two": "form-fan"
+ },
+ {
+  "kind": "template",
+  "one": "form-lift",
+  "two": "form-lamp"
+ },
+ {
+  "kind": "template",
+  "one": "form-boiler",
+  "two": "form-gate"
+ },
+ {
+  "kind": "template",
+  "one": "form-boiler",
+  "two": "form-fan"
+ },
+ {
+  "kind": "template",
+  "one": "form-boiler",
+  "two": "form-lamp"
+ },
+ {
+  "kind": "template",
+  "one": "form-gate",
+  "two": "form-fan"
+ },
+ {
+  "kind": "template",
+  "one": "form-gate",
+  "two": "form-lamp"
+ },
+ {
+  "kind": "template",
+  "one": "form-fan",
+  "two": "form-lamp"
+ }
+]

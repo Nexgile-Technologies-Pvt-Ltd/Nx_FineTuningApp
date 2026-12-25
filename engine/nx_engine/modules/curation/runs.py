@@ -34,6 +34,8 @@ class RunKind(StrEnum):
     CLASSIFY = "classify"
     #: Ask a model for a list of categories.
     SUGGEST = "suggest"
+    #: Look for copies.
+    DUPLICATES = "duplicates"
 
 
 class RunState(StrEnum):
