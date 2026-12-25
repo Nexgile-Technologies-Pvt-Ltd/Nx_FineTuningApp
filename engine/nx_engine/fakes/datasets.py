@@ -351,7 +351,7 @@ class FakeDatasets:
             raise VersionNotReadyError(
                 "This draft has no rows.", next_step="Add rows, then freeze it."
             )
-        digest = version_digest(r.content_digest for r in self.rows[version_id])
+        digest = version_digest((r.content_digest, r.split) for r in self.rows[version_id])
         for other in self.versions.values():
             if other.digest == digest and other.project_id == version.project_id:
                 return other

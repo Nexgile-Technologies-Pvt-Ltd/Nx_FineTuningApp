@@ -34,22 +34,26 @@ rows = st.builds(
 
 @given(st.lists(rows, max_size=8))
 def test_the_same_rows_in_the_same_order_give_the_same_digest(sample: list[NewRow]) -> None:
-    first = version_digest(content_digest(r) for r in sample)
-    second = version_digest([content_digest(replace(r)) for r in sample])
+    first = version_digest((content_digest(r), r.split) for r in sample)
+    second = version_digest([(content_digest(replace(r)), r.split) for r in sample])
     assert first == second
 
 
-@given(st.lists(rows, min_size=2, max_size=8, unique_by=content_digest), st.randoms())
-def test_another_order_gives_another_digest(sample: list[NewRow], random: object) -> None:
-    turned = [*sample[1:], sample[0]]
-    assert version_digest(map(content_digest, sample)) != version_digest(
-        map(content_digest, turned)
-    )
+@given(st.lists(rows, min_size=2, max_size=8, unique_by=content_digest))
+def test_another_order_gives_another_digest(sample: list[NewRow]) -> None:
+    lines = [(content_digest(r), r.split) for r in sample]
+    assert version_digest(lines) != version_digest([*lines[1:], lines[0]])
 
 
 @given(rows, rows)
 def test_two_rows_share_a_digest_only_when_they_are_equal(a: NewRow, b: NewRow) -> None:
-    assert (content_digest(a) == content_digest(b)) == (a == b)
+    # The split belongs to the version and not to the row.
+    same = replace(a, split=Split.TRAIN) == replace(b, split=Split.TRAIN)
+    assert (content_digest(a) == content_digest(b)) == same
+
+
+def test_the_split_changes_the_version_digest() -> None:
+    assert version_digest([("a", Split.TRAIN)]) != version_digest([("a", Split.TEST)])
 
 
 def test_names_and_ids_of_a_source_are_not_part_of_the_digest() -> None:
@@ -97,8 +101,7 @@ def test_the_digest_does_not_change_between_releases() -> None:
         messages=(Message(role="user", content="Grüße?"),),
         origin=RowOrigin.PERSON,
     )
-    assert content_digest(row) == "787383aa57981064f44832bab09ead530812f1995a18753a177f1ab35d6c806f"
-    assert (
-        version_digest([content_digest(row)])
-        == "294ce92b9eb48ac88d9ef7b10e291aa3862f1e1a57d870df3ff031071506133b"
-    )
+    digest = "e33e59a33a2c06271804bc98cca073ecc7f704c0341c69bdb14ed406bdccdf1c"
+    total = "ae8ac25aa4050f473feb6fb1ca8ca6b8475c10388957186c9c20492143fd1c29"
+    assert content_digest(row) == digest
+    assert version_digest([(digest, row.split)]) == total

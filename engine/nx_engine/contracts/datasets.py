@@ -160,13 +160,20 @@ class Citation:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TeacherRecord:
-    """Which model wrote the row, and under which terms (DAT-11)."""
+    """Which model wrote the row, and under which terms (DAT-11).
+
+    Fill it from `GenerateResult.provenance`. `approver` is None when the licence gate
+    allows the model without an approval.
+    """
 
     model_id: str
     provider: str
-    terms_version: str
-    prompt_version: str
-    approver: str
+    terms_version: str | None
+    prompt_version: str | None
+    approver: str | None = None
+    model_version: str | None = None
+    terms_name: str | None = None
+    approval_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -232,7 +239,7 @@ class DatasetVersion:
     line_id: str | None
     created_at: datetime
     row_count: int
-    # SHA-256 over all rows in order. None while the version is a draft.
+    # SHA-256 over all rows and their split, in order. None while the version is a draft.
     digest: str | None = None
     frozen_at: datetime | None = None
     frozen_by: str | None = None
@@ -375,7 +382,11 @@ class Datasets(Protocol):
         ...
 
     def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
-        """Add rows to a draft and return how many. Raises `VersionFrozenError`."""
+        """Add rows to a draft and return how many. Raises `VersionFrozenError`.
+
+        Rows are saved in batches of 1,000. If `rows` fails halfway, the batches before
+        that point stay in the draft.
+        """
         ...
 
     def freeze(self, version_id: str) -> DatasetVersion:

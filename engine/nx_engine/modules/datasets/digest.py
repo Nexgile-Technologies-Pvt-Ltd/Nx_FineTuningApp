@@ -1,9 +1,12 @@
 """The digest of a row and of a whole version.
 
-A digest covers what a model learns and where that came from. It leaves out row IDs,
+A row digest covers what a model learns and where that came from. It leaves out row IDs,
 times and names of folders, so the same rows give the same digest after a new import.
 The exact rules are in docs/decisions/E11.1.md. Changing them changes every digest, so
 a change needs a new `SCHEMA` value.
+
+The split is not part of the row digest. It belongs to a version, so a new split does not
+rewrite the rows. The version digest covers it.
 """
 
 from __future__ import annotations
@@ -42,7 +45,6 @@ def row_content(row: DatasetRow | NewRow) -> dict[str, object]:
         "rejected": _messages(row.rejected),
         "tools": row.tools,
         "category": row.category,
-        "split": row.split.value,
         "origin": row.origin.value,
         "purpose": row.purpose.value,
         "synthetic": row.synthetic,
@@ -56,6 +58,9 @@ def row_content(row: DatasetRow | NewRow) -> dict[str, object]:
             teacher.terms_version,
             teacher.prompt_version,
             teacher.approver,
+            teacher.model_version,
+            teacher.terms_name,
+            teacher.approval_id,
         ],
     }
 
@@ -68,10 +73,9 @@ def content_digest(row: DatasetRow | NewRow) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def version_digest(content_digests: Iterable[str]) -> str:
-    """SHA-256 over the row digests in order."""
+def version_digest(rows: Iterable[tuple[str, str]]) -> str:
+    """SHA-256 over the digest and the split of each row, in order."""
     total = hashlib.sha256(f"{SCHEMA}\n".encode())
-    for digest in content_digests:
-        total.update(digest.encode("ascii"))
-        total.update(b"\n")
+    for digest, split in rows:
+        total.update(f"{digest} {split}\n".encode("ascii"))
     return total.hexdigest()
