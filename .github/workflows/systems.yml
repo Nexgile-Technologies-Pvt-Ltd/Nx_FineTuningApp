@@ -4,6 +4,10 @@ name: systems
 # and the add-on packs from their real addresses. It never goes to `main`.
 on:
   workflow_dispatch:
+    inputs:
+      parts:
+        description: The jobs to run, such as macOS-packs or Windows-tests
+        default: Windows-tests Windows-packs macOS-tests macOS-packs
 
 permissions:
   contents: read
@@ -12,15 +16,23 @@ concurrency:
   group: compute-and-serving-${{ github.run_id }}
 
 jobs:
+  choose:
+    runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - id: parts
+        env:
+          PARTS: ${{ inputs.parts }}
+        run: jq -nc --arg parts "$PARTS" '$parts | split(" ") | map(split("-") | {system:.[0], part:.[1]}) | "parts=" + tojson' -r >> "$GITHUB_OUTPUT"
   tests:
-    name: compute and serving (${{ matrix.name }})
+    needs: choose
+    name: compute and serving (${{ matrix.it.system }}, ${{ matrix.it.part }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Windows, os: windows-latest }
-          - { name: macOS on Apple Silicon, os: macos-latest }
-    runs-on: ${{ matrix.os }}
+        it: ${{ fromJSON(needs.choose.outputs.parts) }}
+    runs-on: ${{ matrix.it.system }}-latest
     timeout-minutes: 90
     env:
       NX_SKIP_ELECTRON: "1"
@@ -39,22 +51,25 @@ jobs:
         with:
           enable-cache: true
       - run: uv run nx setup --ci
+      - name: How long this computer looks for its own name
+        run: uv run python -c "import socket,time; t=time.time(); print(socket.getfqdn('127.0.0.1'), round(time.time()-t,1), 'seconds')"
       - name: Tests of the engine
+        if: always() && matrix.it.part == 'tests'
         run: |
-          uv run pytest engine/nx_engine/modules/compute -q -n 2 --maxfail=100 -m "not slow" || bad=1
-          uv run pytest engine/nx_engine/modules/serving -q -n 2 --maxfail=100 -m "not slow" || bad=1
+          uv run pytest engine/nx_engine/modules/compute -q -n 2 --maxfail=100 -m "not slow" --durations=15 || bad=1
+          uv run pytest engine/nx_engine/modules/serving -q -n 2 --maxfail=100 -m "not slow" --durations=15 || bad=1
           exit ${bad:-0}
       - name: Tests of the screens
-        if: always()
+        if: always() && matrix.it.part == 'tests'
         working-directory: apps/desktop
         run: node node_modules/vitest/vitest.mjs run src/renderer/features/compute src/renderer/features/serving
       - name: Install the real packs, and train on Windows
-        if: always()
+        if: always() && matrix.it.part == 'packs'
         env:
           NX_PACK_TESTS: "1"
         run: uv run pytest engine/nx_engine/modules/compute/tests/test_real_pack.py -q -rA -p no:xdist ${{ runner.os == 'macOS' && '--deselect engine/nx_engine/modules/compute/tests/test_real_pack.py::test_install_train_and_remove' || '' }}
       - name: Read documents with the installed pack
-        if: always()
+        if: always() && matrix.it.part == 'packs'
         run: |
           pack=$(ls -d "$NX_PACK_FOLDER"/documents/*)
           reader="$RUNNER_TEMP/reader" && mkdir -p "$reader"
@@ -66,7 +81,8 @@ jobs:
           cp -r "$pack/models" "$reader/models"
           NX_DOCUMENT_READER="$reader" uv run pytest engine/nx_engine/modules/sources/tests/test_reader.py -q -rA -p no:xdist
       - name: Convert and answer with llama.cpp
-        if: always()
+        if: always() && matrix.it.part == 'packs'
         env:
           NX_PACK_TESTS: "1"
-        run: uv run pytest engine/nx_engine/modules/serving -q -rA -p no:xdist -k real
+          NX_LOUD: "1"
+        run: uv run pytest engine/nx_engine/modules/serving -q -rA -p no:xdist -k real --durations=15
