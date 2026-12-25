@@ -24,8 +24,8 @@ class HumanLabel:
     at: datetime
 
 
-type FindLabel = Callable[[str], HumanLabel | None]
-"""Takes the ID of a stored answer."""
+type FindLabel = Callable[[str, str], HumanLabel | None]
+"""Takes the ID of a stored answer and the rule, in the words that the person got."""
 
 
 class HumanGrader:
@@ -48,7 +48,7 @@ class HumanGrader:
         self._find = find
 
     def grade(self, item: GraderInput) -> Grade:
-        label = self._find(item.answer_id) if item.answer_id else None
+        label = self._find(item.answer_id, self.instructions) if item.answer_id else None
         if label is None:
             return Grade(
                 status=GradeStatus.WAITING,

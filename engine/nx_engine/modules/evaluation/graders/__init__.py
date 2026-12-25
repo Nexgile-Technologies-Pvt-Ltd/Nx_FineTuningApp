@@ -59,7 +59,7 @@ class Tools:
 
     sandbox: Sandbox
     llm: Llm
-    find_label: FindLabel = field(default=lambda _: None)
+    find_label: FindLabel = field(default=lambda _answer, _rule: None)
     context: CallContext = field(default_factory=CallContext)
     cancel: CancelToken | None = None
     use_cache: bool = True

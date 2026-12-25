@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey, Index
+from sqlalchemy import JSON, ForeignKey, Index, UniqueConstraint, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -151,6 +151,8 @@ class RunRow(Base):
     """The references, fixed at the start. A paused run goes on with the same ones."""
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     """The finished `EvaluationRun`. It holds counts and never a text."""
+    to_count_again: Mapped[bool] = mapped_column(server_default=false())
+    """True while a new label of a person is not yet in the result."""
 
 
 class AnswerRow(Base):
@@ -197,12 +199,15 @@ class GradeRow(Base):
     body: Mapped[str | None]
     """JSON with the reason, the suggestion and the details. NULL for a blind case."""
     sealed: Mapped[bytes | None]
-    judge_key: Mapped[str | None] = mapped_column(index=True)
+    judge_key: Mapped[str | None]
     judge_version: Mapped[str | None]
     """The version that the judge's provider reported."""
     graded_at: Mapped[datetime]
 
-    __table_args__ = (Index("ix_evaluation_grades_answer", "answer_id", "grader_key"),)
+    __table_args__ = (
+        Index("ix_evaluation_grades_answer", "answer_id", "grader_key"),
+        Index("ix_evaluation_grades_judge", "judge_key", "id"),
+    )
 
 
 class RunCaseRow(Base):
@@ -254,3 +259,77 @@ class CaseNoteRow(Base):
     kind: Mapped[str]
     text: Mapped[str]
     created_at: Mapped[datetime]
+
+
+class LabelRow(Base):
+    """An answer that a person should look at, and then what this person says about it."""
+
+    __tablename__ = "evaluation_labels"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    test_set_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_test_sets.id", ondelete="CASCADE")
+    )
+    rule: Mapped[str]
+    """A digest of the rule that the person applies. Graders with the same rule share labels."""
+    answer_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_answers.id", ondelete="CASCADE"), index=True
+    )
+    case_id: Mapped[str] = mapped_column(ForeignKey("evaluation_cases.id", ondelete="CASCADE"))
+    slice: Mapped[str]
+    model_id: Mapped[str]
+    """Who gave the answer. The person does not see it, so that no name can sway them."""
+    run_id: Mapped[str]
+    """The run that the answer was drawn from."""
+    place: Mapped[int]
+    passed: Mapped[bool | None]
+    """NULL while nobody has looked."""
+    reason: Mapped[str | None]
+    by: Mapped[str | None] = mapped_column("labelled_by")
+    labelled_at: Mapped[datetime | None]
+
+    __table_args__ = (
+        Index("ix_evaluation_labels_order", "test_set_id", "rule", "place"),
+        UniqueConstraint("rule", "answer_id"),
+    )
+
+
+class VerdictRow(Base):
+    """What a judge says about a labelled answer, in one of the forms of `judges.Form`."""
+
+    __tablename__ = "evaluation_judge_verdicts"
+
+    label_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_labels.id", ondelete="CASCADE"), primary_key=True
+    )
+    judge_key: Mapped[str] = mapped_column(primary_key=True)
+    """The model, the prompt and the settings of the judge."""
+    judge_version: Mapped[str] = mapped_column(primary_key=True)
+    """What the provider reported, or the digest of a local model."""
+    form: Mapped[str] = mapped_column(primary_key=True)
+    passed: Mapped[bool]
+    reason: Mapped[str]
+    at: Mapped[datetime]
+
+    __table_args__ = (Index("ix_evaluation_judge_verdicts_judge", "judge_key", "at"),)
+
+
+class JudgeCheckRow(Base):
+    """One comparison of a judge with the labels. The numbers are counted when they are shown."""
+
+    __tablename__ = "evaluation_judge_checks"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    test_set_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_test_sets.id", ondelete="CASCADE"), index=True
+    )
+    judge_key: Mapped[str]
+    grader: Mapped[dict[str, Any]] = mapped_column(JSON)
+    project_id: Mapped[str | None]
+    line_id: Mapped[str | None]
+    state: Mapped[str] = mapped_column(index=True)
+    problem: Mapped[str | None]
+    done: Mapped[int]
+    total: Mapped[int]
+    created_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]

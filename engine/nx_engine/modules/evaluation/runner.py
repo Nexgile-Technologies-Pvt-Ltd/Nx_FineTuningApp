@@ -12,23 +12,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import select, update
 
-from nx_engine.contracts.catalogue import (
-    Catalogue,
-    CatalogueError,
-    ModelKind,
-)
-from nx_engine.contracts.catalogue import (
-    Purpose as LicencePurpose,
-)
 from nx_engine.contracts.evaluation import PassageProvider
 from nx_engine.contracts.llm import (
     BudgetRefusedError,
@@ -44,8 +36,6 @@ from nx_engine.contracts.llm import (
     ResultStatus,
     TextTooLongError,
 )
-from nx_engine.contracts.serving import Endpoint, EndpointState, ModelRef, Serving, ServingError
-from nx_engine.contracts.serving import Purpose as ServingPurpose
 from nx_engine.core.types import utc_now
 from nx_engine.modules.evaluation.answers import Answers, AnswerStatus, NewAnswer, StoredAnswer
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, Passage
@@ -59,11 +49,17 @@ from nx_engine.modules.evaluation.graders import (
     combine,
     make_grader,
 )
-from nx_engine.modules.evaluation.graders.human import FindLabel
+from nx_engine.modules.evaluation.graders.human import FindLabel, HumanGrader
 from nx_engine.modules.evaluation.graders.judge import PROMPT_VERSION
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.models import RunCaseRow, RunRow
 from nx_engine.modules.evaluation.plan import PLAN, Plan, Side, SideName
+from nx_engine.modules.evaluation.servers import (
+    LOADING_LIMIT,
+    NotUsableError,
+    PauseError,
+    Servers,
+)
 from nx_engine.modules.evaluation.testsets import SessionFactory, TestSets, batches
 
 GRADING = "1"
@@ -74,8 +70,6 @@ TRIES = 3
 """How often a question or a grade is tried before it counts as an error (proposed)."""
 WAIT_SECONDS = 2.0
 """The wait after the first failure. It doubles each time."""
-LOADING_LIMIT = timedelta(minutes=15)
-"""How long a local model may take to load (proposed)."""
 HOSTED_ANSWERS_LAST = timedelta(days=30)
 """After this, a hosted model is asked again: it can change behind the same name (proposed)."""
 SILENT_CASES = 3
@@ -85,23 +79,6 @@ GRADING_AT_ONCE = 8
 
 class StoppedError(Exception):
     """The run was paused or cancelled, or the app is closing. The state says which."""
-
-
-class PauseError(Exception):
-    """The run cannot go on now, and can later. `reason` says what has to happen."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
-
-
-class NotUsableError(Exception):
-    """This model cannot answer. `later` is True when that may change by itself."""
-
-    def __init__(self, reason: str, *, later: bool = False) -> None:
-        super().__init__(reason)
-        self.reason = reason
-        self.later = later
 
 
 class RunFailedError(Exception):
@@ -149,11 +126,10 @@ class Runner:
         test_sets: TestSets,
         answers: Answers,
         llm: Llm,
-        catalogue: Catalogue,
-        serving: Serving,
+        servers: Servers,
         sandbox: Sandbox,
         providers: Mapping[str, PassageProvider],
-        find_label: FindLabel = lambda _: None,
+        find_label: FindLabel = lambda _answer, _rule: None,
         clock: Callable[[], datetime] = utc_now,
         wait_seconds: float = WAIT_SECONDS,
     ) -> None:
@@ -162,8 +138,7 @@ class Runner:
         self._test_sets = test_sets
         self._answers = answers
         self._llm = llm
-        self._catalogue = catalogue
-        self._serving = serving
+        self._servers = servers
         self._sandbox = sandbox
         self._providers = providers
         self._find_label = find_label
@@ -180,6 +155,7 @@ class Runner:
             try:
                 self._answer(job, side)
             except NotUsableError as problem:
+                job.check()
                 if side.name is not SideName.SUBJECT:
                     self._leave_out(job, side, problem.reason)
                 elif problem.later:
@@ -241,8 +217,12 @@ class Runner:
                 job.check()
                 if job.answered.get(side.name) is None:
                     servers.enter_context(
-                        self._ready(
-                            side.model_id, job, is_version=side.is_version, hosted=side.hosted
+                        self._servers.ready(
+                            side.model_id,
+                            job.context,
+                            job.cancel,
+                            is_version=side.is_version,
+                            hosted=side.hosted,
                         )
                     )
                 job.answered[side.name] = len(job.cases) - len({case.id for case, _ in missing})
@@ -436,56 +416,77 @@ class Runner:
             NewAnswer(status=AnswerStatus.ERROR, problem=problem, asked_at=self._clock()),
         )
 
-    # --- Model servers ---
+    def take_labels(self, run_id: str, case_ids: Mapping[str, Collection[str]]) -> bool:
+        """Put new labels of people into a finished run, and say whether a case changed.
 
-    @contextmanager
-    def _ready(self, model_id: str, job: Job, *, is_version: bool, hosted: bool) -> Iterator[None]:
-        """Make sure that a local model runs, and stop it afterwards if this run started it."""
-        if hosted:
-            yield
-            return
-        decision = self._catalogue.licence_check(
-            model_id,
-            LicencePurpose.BASE,
-            project_id=job.plan.project_id,
-            line_id=job.line_id,
-            job_id=job.run_id,
-        )
-        if not decision.allowed:
-            raise NotUsableError(f"{decision.reason} {decision.next_step}".strip())
-        ref = ModelRef.version(model_id) if is_version else ModelRef.base(model_id)
-        started: str | None = None
+        `case_ids` has the cases with a label, by the ID of the grader.
+        """
+        job = self._load(run_id, CancelToken())
+        with self._read() as db:
+            finished_at = db.get_one(RunRow, run_id).finished_at
+        wanted = {case_id for ids in case_ids.values() for case_id in ids}
+        cases = {case.id: case for case in job.cases if case.id in wanted and not case.blind}
+        graders = [
+            (config, make_grader(config, Tools(sandbox=self._sandbox, llm=self._llm)))
+            for config in job.graders
+        ]
+        people = [
+            (config, HumanGrader(config.settings, self._find_label))
+            for config in job.graders
+            if config.id in case_ids
+        ]
+        changed = False
+        for side in job.plan.sides:
+            for batch in batches(list(cases), BATCH):
+                with self._read() as db:
+                    rows = db.scalars(
+                        select(RunCaseRow).where(
+                            RunCaseRow.run_id == run_id,
+                            RunCaseRow.side == side.name.value,
+                            RunCaseRow.case_id.in_(batch),
+                        )
+                    ).all()
+                answers = self._answers.by_id([a for row in rows for a in row.answers])
+                stored = self._answers.grades(list(answers), run_id=run_id, until=finished_at)
+                for row in rows:
+                    case = cases[row.case_id]
+                    mine = [answers[answer_id] for answer_id in row.answers]
+                    if not self._label_again(job, case, mine, people, stored):
+                        continue
+                    changed = True
+                    grades = {
+                        (answer.id, config.id): grade
+                        for answer in mine
+                        for config, _ in graders
+                        if (grade := stored.get((answer.id, grader_key(config)))) is not None
+                    }
+                    with self._session() as db:
+                        db.merge(self._result(job, side, case, row.position, mine, graders, grades))
+        return changed
 
-        def stop() -> None:
-            if started is not None:
-                # It may have stopped by itself. The result of the run does not depend on it.
-                with suppress(ServingError):
-                    self._serving.stop(started)
-
-        try:
-            endpoint = self._running(ref)
-            if endpoint is None:
-                endpoint = self._serving.start(ref, ServingPurpose.EVALUATION)
-                started = endpoint.id
-            undo = job.cancel.on_cancel(stop)  # A cancel ends the wait for a slow start.
-            try:
-                self._serving.wait_until_ready(endpoint.id, LOADING_LIMIT)
-            finally:
-                undo()
-        except ServingError as problem:
-            stop()
-            job.check()
-            raise NotUsableError(f"{problem.detail} {problem.next_step}".strip()) from None
-        try:
-            yield
-        finally:
-            stop()
-
-    def _running(self, ref: ModelRef) -> Endpoint | None:
-        usable = (EndpointState.STARTING, EndpointState.READY)
-        return next(
-            (e for e in self._serving.endpoints() if e.model == ref and e.state in usable), None
-        )
+    def _label_again(
+        self,
+        job: Job,
+        case: Case,
+        answers: Sequence[StoredAnswer],
+        people: Sequence[tuple[GraderConfig, HumanGrader]],
+        stored: dict[tuple[str, str], Grade],
+    ) -> bool:
+        changed = False
+        for answer in answers:
+            if answer.status is AnswerStatus.ERROR:
+                continue
+            for config, grader in people:
+                key = (answer.id, grader_key(config))
+                grade = grader.grade(item_of(case, answer))
+                if grade.status is GradeStatus.WAITING or stored.get(key) == grade:
+                    continue
+                self._answers.save_grade(
+                    answer.id, key[1], job.run_id, grade, blind=case.blind, at=self._clock()
+                )
+                stored[key] = grade
+                changed = True
+        return changed
 
     # --- Grades ---
 
@@ -499,7 +500,13 @@ class Runner:
             return
         with ExitStack() as servers:
             for model_id in sorted(judges):
-                servers.enter_context(self._judge_ready(job, model_id))
+                try:
+                    servers.enter_context(
+                        self._servers.judge_ready(model_id, job.context, job.cancel)
+                    )
+                except PauseError:
+                    job.check()
+                    raise
             tools = Tools(
                 sandbox=self._sandbox,
                 llm=self._llm,
@@ -515,23 +522,6 @@ class Runner:
                         self._ask_judge_once(job, config, grader, pool, done)
                 for side in job.plan.sides:
                     self._grade_side(job, side, graders, pool, done[side.name])
-
-    @contextmanager
-    def _judge_ready(self, job: Job, model_id: str) -> Iterator[None]:
-        try:
-            kind = self._catalogue.get_model(model_id).kind
-            server = self._ready(
-                model_id,
-                job,
-                is_version=kind is ModelKind.TUNED,
-                hosted=kind is ModelKind.HOSTED,
-            )
-            with server:
-                yield
-        except CatalogueError as problem:
-            raise PauseError(f"The judge cannot be used. {problem.detail}") from None
-        except NotUsableError as problem:
-            raise PauseError(f"The judge cannot be used. {problem.reason}") from None
 
     def _ask_judge_once(
         self,
@@ -654,8 +644,13 @@ class Runner:
             for answer in by_case[case.id]:
                 if answer.status is AnswerStatus.ERROR:
                     continue
-                item = _item(case, answer)
+                item = item_of(case, answer)
                 for config, grader in graders:
+                    if config.kind == "human":
+                        # A person may have changed their mind, so the label decides and not
+                        # an old grade.
+                        keep(case, answer.id, config.id, self._grade(job, grader, item))
+                        continue
                     key = keys[config.id]
                     old = have.get((answer.id, key))
                     if old is not None and _same_judge(old, judges.get(key)):
@@ -829,7 +824,7 @@ def most_say(results: Sequence[GradeStatus]) -> GradeStatus:
     return GradeStatus.FAILED
 
 
-def _item(case: Case, answer: StoredAnswer) -> GraderInput:
+def item_of(case: Case, answer: StoredAnswer) -> GraderInput:
     text = case.text
     return GraderInput(
         question=text.question,

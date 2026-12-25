@@ -78,7 +78,7 @@ def test_the_sample_answers(
 
     grader = make_grader(
         GraderConfig(id="g", kind=kind, settings=settings),
-        Tools(sandbox=sandbox, llm=llm, find_label=label),
+        Tools(sandbox=sandbox, llm=llm, find_label=lambda answer_id, _rule: label(answer_id)),
     )
     grade = grader.grade(
         GraderInput(

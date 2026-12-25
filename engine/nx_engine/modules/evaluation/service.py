@@ -11,6 +11,7 @@ from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import (
     Assessment,
     Evaluation,
+    EvaluationError,
     EvaluationRun,
     GateNotPassedError,
     GateResult,
@@ -19,7 +20,7 @@ from nx_engine.contracts.evaluation import (
     Subject,
     TestSet,
 )
-from nx_engine.contracts.llm import Llm
+from nx_engine.contracts.llm import CallContext, Llm
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import Registry, Version
 from nx_engine.contracts.security import Audit
@@ -39,6 +40,8 @@ from nx_engine.modules.evaluation.graders import (
     make_grader,
 )
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
+from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, JudgeReport, Judges
+from nx_engine.modules.evaluation.labels import Labelling, LabelPage, Labels, LabelTask
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
 from nx_engine.modules.evaluation.plan import LineSettings, Planner
 from nx_engine.modules.evaluation.reports import (
@@ -52,6 +55,7 @@ from nx_engine.modules.evaluation.reports import (
 from nx_engine.modules.evaluation.runner import WAIT_SECONDS, Runner
 from nx_engine.modules.evaluation.runs import RunNotFinishedError, Runs
 from nx_engine.modules.evaluation.sealing import Sealer
+from nx_engine.modules.evaluation.servers import Servers
 from nx_engine.modules.evaluation.testsets import (
     DEFAULT_GRADERS,
     CaseFilter,
@@ -61,6 +65,12 @@ from nx_engine.modules.evaluation.testsets import (
     workspace_sealer,
 )
 from nx_engine.modules.evaluation.worker import Worker
+
+
+class GraderNotFoundError(EvaluationError):
+    code = "evaluation.grader_not_found"
+    status = 404
+    next_step = "Load the test set again. Its graders may have changed."
 
 
 class EvaluationService:
@@ -98,7 +108,29 @@ class EvaluationService:
         self.answers = Answers(session, read, sealer)
         self.notes = Notes(session, audit, read=read, clock=clock)
         self.reports = Reports(read, self.test_sets, self.answers, self.notes)
-        self.worker = Worker(lambda run_id: self.runs.work(run_id))
+        self.labels = Labels(
+            session,
+            audit,
+            read=read,
+            test_sets=self.test_sets,
+            answers=self.answers,
+            clock=clock,
+        )
+        servers = Servers(catalogue, serving)
+        self.worker = Worker("nx-evaluation", lambda run_id: self.runs.work(run_id))
+        self.checker = Worker("nx-judges", lambda check_id: self.judges.work(check_id))
+        self.counter = Worker("nx-labels", lambda run_id: self.runs.count_again(run_id))
+        self.judges = Judges(
+            session=session,
+            read=read,
+            labels=self.labels,
+            servers=servers,
+            llm=llm,
+            audit=audit,
+            submit=self.checker.submit,
+            clock=clock,
+            wait_seconds=wait_seconds,
+        )
         self.runs = Runs(
             session=session,
             read=read,
@@ -111,15 +143,16 @@ class EvaluationService:
                 test_sets=self.test_sets,
                 answers=self.answers,
                 llm=llm,
-                catalogue=catalogue,
-                serving=serving,
+                servers=servers,
                 sandbox=sandbox,
                 providers=self._providers,
+                find_label=self.labels.find,
                 clock=clock,
                 wait_seconds=wait_seconds,
             ),
             registry=registry,
             projects=projects,
+            labels=self.labels,
             audit=audit,
             providers=self._providers,
             submit=self.worker.submit,
@@ -129,10 +162,14 @@ class EvaluationService:
     def start(self) -> None:
         """Go on with the runs that the end of the app interrupted, and take new ones."""
         self.worker.start(self.runs.unfinished())
+        self.checker.start(self.judges.unfinished())
+        self.counter.start(self.runs.to_count_again())
 
     def stop(self) -> None:
         self.runs.stop_all()
-        self.worker.stop()
+        self.judges.stop_all()
+        for worker in (self.worker, self.checker, self.counter):
+            worker.stop()
         self._sandbox.close()
 
     # --- The contract ---
@@ -322,6 +359,66 @@ class EvaluationService:
         self, object_type: str, object_id: str, cases: int, *, action: str = "data.read"
     ) -> None:
         self._audit.record_read(object_type, object_id, {"cases": cases}, action=action)
+
+    # --- People and judges ---
+
+    def grader(self, test_set_id: str, grader_id: str, version: int | None = None) -> GraderConfig:
+        """Left out, `version` is the one in use."""
+        for grader in self.test_sets.info(test_set_id, version).graders:
+            if grader.id == grader_id:
+                return grader
+        raise GraderNotFoundError(f"This test set has no grader with the ID {grader_id}.")
+
+    def judge_reports(self, test_set_id: str) -> Sequence[JudgeReport]:
+        info = self.test_sets.info(test_set_id)
+        return [
+            self.judges.report(test_set_id, grader)
+            for grader in info.graders
+            if grader.kind == "judge"
+        ]
+
+    def judge_mistakes(self, test_set_id: str, grader_id: str) -> Sequence[JudgeMistake]:
+        found = self.judges.mistakes(test_set_id, self.grader(test_set_id, grader_id))
+        self._read("test_set", test_set_id, len(found))
+        return found
+
+    def compare_judge(self, test_set_id: str, grader_id: str) -> JudgeCheckWork:
+        grader = self.grader(test_set_id, grader_id)
+        line = self._projects.require_writable(self.test_sets.get(test_set_id).line_id)
+        return self.judges.start(
+            test_set_id, grader, CallContext(project_id=line.project_id, line_id=line.id)
+        )
+
+    def draw_answers(
+        self, test_set_id: str, grader_id: str, *, count: int, run_id: str | None
+    ) -> Labelling:
+        grader = self.grader(test_set_id, grader_id)
+        self._projects.require_writable(self.test_sets.get(test_set_id).line_id)
+        self.labels.draw(test_set_id, grader, count=count, run_id=run_id)
+        return self.next_answer(test_set_id, grader_id, after=None)
+
+    def next_answer(self, test_set_id: str, grader_id: str, *, after: int | None) -> Labelling:
+        found = self.labels.progress(test_set_id, self.grader(test_set_id, grader_id), after=after)
+        if found.next is not None:
+            self._read("test_case", found.next.case_id, 1)
+        return found
+
+    def labelled_answers(
+        self, test_set_id: str, grader_id: str, *, cursor: str | None, limit: int
+    ) -> LabelPage:
+        grader = self.grader(test_set_id, grader_id)
+        found = self.labels.done(test_set_id, grader, cursor=cursor, limit=limit)
+        self._read("test_set", test_set_id, len(found.items))
+        return found
+
+    def label(self, label_id: str, passed: bool, reason: str) -> LabelTask:
+        """Label an answer or correct its label, and bring finished runs up to date."""
+        change = self.labels.set(label_id, passed, reason)
+        for run_id in self.runs.label_changed(
+            change.test_set_id, change.task.case_id, change.answer_id
+        ):
+            self.counter.submit(run_id)
+        return change.task
 
     # --- Graders ---
 

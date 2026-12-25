@@ -10,7 +10,7 @@ import binascii
 from collections.abc import Iterator
 from typing import Annotated, Literal, cast
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Path, Query
 from fastapi.responses import StreamingResponse
 from pydantic import Field, field_validator
 
@@ -42,6 +42,8 @@ from nx_engine.modules.evaluation.cases import (
 from nx_engine.modules.evaluation.graders import KINDS, CombinedGrade, GraderInput
 from nx_engine.modules.evaluation.graders.base import GraderKind
 from nx_engine.modules.evaluation.importing import Imported
+from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, JudgeReport
+from nx_engine.modules.evaluation.labels import Labelling, LabelPage, LabelTask
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind
 from nx_engine.modules.evaluation.plan import LineSettings
 from nx_engine.modules.evaluation.reports import CaseOrder, CaseView, RunCaseDetail, RunCasePage
@@ -56,6 +58,8 @@ from nx_engine.modules.evaluation.testsets import (
 )
 
 router = APIRouter()
+
+type GraderId = Annotated[str, Path(min_length=1, max_length=100)]
 
 MAX_TEXT = 200_000
 MAX_FILE = 70_000_000
@@ -290,6 +294,17 @@ class NoteBody(ContractModel):
         return text
 
 
+class DrawBody(ContractModel):
+    count: int = Field(default=50, ge=1, le=2_000)
+    run_id: Id | None = None
+    """Only answers of this run. Left out, they come from the newest finished runs."""
+
+
+class LabelBody(ContractModel):
+    passed: bool
+    reason: str = Field(default="", max_length=4_000)
+
+
 class TryGradersBody(ContractModel):
     """Try graders on sample answers before a test set uses them."""
 
@@ -372,6 +387,14 @@ class RunPage(ContractModel):
 
 class NoteList(ContractModel):
     items: list[CaseNote]
+
+
+class JudgeList(ContractModel):
+    items: list[JudgeReport]
+
+
+class JudgeMistakeList(ContractModel):
+    items: list[JudgeMistake]
 
 
 class VersionChoice(ContractModel):
@@ -664,6 +687,75 @@ def list_notes(test_set_id: Id, kind: NoteKind | None = None) -> NoteList:
 def remove_note(note_id: Id) -> None:
     """Remove a note."""
     _service().notes.remove(note_id)
+
+
+# --- People and judges ----------------------------------------------------
+
+
+@router.get("/test-sets/{test_set_id}/judges")
+def list_judges(test_set_id: Id) -> JudgeList:
+    """How far each AI judge of a test set can be trusted, measured against labels of people."""
+    return JudgeList(items=list(_service().judge_reports(test_set_id)))
+
+
+@router.get("/test-sets/{test_set_id}/judges/{grader_id}/mistakes")
+def list_judge_mistakes(test_set_id: Id, grader_id: GraderId) -> JudgeMistakeList:
+    """Where a judge and people disagree. Wrong answers that it passed come first."""
+    return JudgeMistakeList(items=list(_service().judge_mistakes(test_set_id, grader_id)))
+
+
+@router.post(
+    "/test-sets/{test_set_id}/judges/{grader_id}/compare",
+    status_code=202,
+    openapi_extra={"x-audit": ["evaluation.judge_check_started"]},
+)
+def compare_judge(test_set_id: Id, grader_id: GraderId) -> JudgeCheckWork:
+    """Let a judge go through all labelled answers. The answers of people never reach it."""
+    return _service().compare_judge(test_set_id, grader_id)
+
+
+@router.post(
+    "/judge-checks/{check_id}/cancel",
+    openapi_extra={"x-audit": ["evaluation.judge_check_cancelled"]},
+)
+def cancel_judge_check(check_id: Id) -> JudgeCheckWork:
+    """Stop comparing. A new comparison goes on from there."""
+    return _service().judges.cancel(check_id)
+
+
+@router.get("/test-sets/{test_set_id}/labelling/{grader_id}")
+def get_labelling(
+    test_set_id: Id, grader_id: GraderId, after: Annotated[int | None, Query(ge=0)] = None
+) -> Labelling:
+    """The next answer that a person should look at, without the result of any judge.
+
+    `after` is the place of an answer to skip for now.
+    """
+    return _service().next_answer(test_set_id, grader_id, after=after)
+
+
+@router.post(
+    "/test-sets/{test_set_id}/labelling/{grader_id}/draw",
+    openapi_extra={"x-audit": ["evaluation.answers_drawn"]},
+)
+def draw_answers(test_set_id: Id, grader_id: GraderId, body: DrawBody) -> Labelling:
+    """Choose answers of finished runs by chance, from every category in turn."""
+    return _service().draw_answers(test_set_id, grader_id, count=body.count, run_id=body.run_id)
+
+
+@router.get("/test-sets/{test_set_id}/labelling/{grader_id}/done")
+def list_labelled_answers(test_set_id: Id, grader_id: GraderId, page: PageQuery) -> LabelPage:
+    """The answers that have a label, the newest first."""
+    return _service().labelled_answers(test_set_id, grader_id, cursor=page.cursor, limit=page.limit)
+
+
+@router.put(
+    "/labels/{label_id}",
+    openapi_extra={"x-audit": ["evaluation.answer_labelled", "evaluation.label_corrected"]},
+)
+def set_label(label_id: Id, body: LabelBody) -> LabelTask:
+    """Say whether an answer is right, or correct what somebody said before."""
+    return _service().label(label_id, body.passed, body.reason)
 
 
 def _run_info(service: EvaluationService, run: EvaluationRun) -> RunInfo:

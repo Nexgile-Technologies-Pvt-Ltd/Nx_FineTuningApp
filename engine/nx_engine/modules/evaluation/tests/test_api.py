@@ -89,18 +89,21 @@ def test_blind_text_is_in_no_answer_of_any_route(
 ) -> None:
     """Calls every route that reads, and every route that changes, and searches the answers."""
     caplog.set_level(logging.DEBUG)
-    made = make(client)
+    made = make(client, graders=[{"id": "person", "kind": "human"}])
     hidden = _hidden_case_ids(made["id"])
     report = finished_run(client, made["id"], include_blind=True)
     assert report["run"]["blind_score"]["cases"] == 2
+    drawn = client.post(f"{BASE}/test-sets/{made['id']}/labelling/person/draw", json={})
+    assert drawn.json()["drawn"] % len(OPEN) == 0  # Not one answer to a hidden case.
     ids = {
         "test_set_id": made["id"],
         "case_id": hidden[0],
         "run_id": report["run"]["id"],
         "line_id": CLAIMS_LINE_ID,
+        "grader_id": "person",
     }
     called = 0
-    shown = ""
+    shown = drawn.text
     paths = client.get("/api/v1/openapi.json").json()["paths"]
     for path, methods in paths.items():
         if not path.startswith(BASE) or "get" not in methods:
@@ -393,3 +396,53 @@ def test_notes_about_a_case(client: TestClient) -> None:
     assert client.get(all_notes, params={"kind": "note"}).json()["items"] == []
     assert client.delete(f"{BASE}/notes/{note['id']}").status_code == 204
     assert client.delete(f"{BASE}/notes/{note['id']}").status_code == 404
+
+
+def test_a_judge_is_labelled_and_compared(client: TestClient) -> None:
+    judge = {"id": "judge", "kind": "judge", "settings": {"model_id": LOCKED_TEACHER_ID}}
+    made = make(client, graders=[judge, {"id": "person", "kind": "human"}])
+    path = f"{BASE}/test-sets/{made['id']}"
+    early = client.post(f"{path}/labelling/judge/draw", json={"count": 5})
+    assert (early.status_code, early.json()["code"]) == (409, "evaluation.nothing_to_label")
+    finished_run(client, made["id"])
+    waiting = client.post(f"{path}/labelling/judge/draw", json={"count": 2}).json()
+    assert (waiting["drawn"], waiting["labelled"]) == (2, 0)
+    task = waiting["next"]
+    labelled = client.put(f"{BASE}/labels/{task['id']}", json={"passed": False, "reason": "No."})
+    assert labelled.json()["label"]["passed"] is False
+    after = client.get(f"{path}/labelling/judge", params={"after": task["place"]}).json()
+    assert after["labelled"] == 1
+    assert after["next"]["id"] != task["id"]
+    assert len(client.get(f"{path}/labelling/judge/done").json()["items"]) == 1
+    started = client.post(f"{path}/judges/judge/compare")
+    assert started.status_code == 202, started.text
+    for _ in range(400):
+        report = client.get(f"{path}/judges").json()["items"][0]
+        if report["work"]["state"] not in ("queued", "running"):
+            break
+        time.sleep(0.02)
+    assert report["work"]["state"] == "succeeded", report["work"]
+    assert (report["labelled"], report["compared"]) == (1, 1)
+    assert report["status"] in ("not_enough", "failed")
+    assert client.get(f"{path}/judges/judge/mistakes").status_code == 200
+    assert client.post(f"{path}/judges/person/compare").json()["code"] == "evaluation.not_a_judge"
+    assert client.get(f"{path}/labelling/gone").status_code == 404
+    assert client.put(f"{BASE}/labels/{made['id']}", json={"passed": True}).status_code == 404
+
+
+def test_a_label_reaches_a_finished_run(client: TestClient) -> None:
+    made = make(client, graders=[{"id": "person", "kind": "human", "name": "Sample expert"}])
+    path = f"{BASE}/test-sets/{made['id']}"
+    run = finished_run(client, made["id"])["run"]
+    waiting = client.post(f"{path}/labelling/person/draw", json={"run_id": run["id"]}).json()
+    while waiting["next"] is not None:
+        client.put(f"{BASE}/labels/{waiting['next']['id']}", json={"passed": True})
+        waiting = client.get(f"{path}/labelling/person").json()
+    assert run["score"]["errors"] == len(OPEN)
+    for _ in range(400):
+        score = client.get(f"{BASE}/runs/{run['id']}").json()["run"]["score"]
+        if score["errors"] == 0:
+            break
+        time.sleep(0.02)
+    assert score["errors"] == 0
+    assert "evaluation.answer_labelled" in entries()

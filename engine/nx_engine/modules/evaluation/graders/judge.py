@@ -145,7 +145,9 @@ class JudgeGrader:
             settings_digest=hashlib.sha256(settings_text.encode("utf-8")).hexdigest(),
         )
 
-    def request(self, item: GraderInput) -> GenerateRequest:
+    def request(self, item: GraderInput, *, other_order: bool = False) -> GenerateRequest:
+        """`other_order` puts the answer first and the question last. A sound judge does not
+        care, and the check against human labels tries it."""
         data: dict[str, Any] = {"question": item.question}
         if item.history:
             data["earlier_messages"] = [
@@ -156,6 +158,8 @@ class JudgeGrader:
         if self._values["show_passages"] and item.passages:
             data["source_passages"] = [p.text for p in item.passages if p.text]
         data["answer"] = item.answer
+        if other_order:
+            data = dict(reversed(data.items()))
         if item.reference:
             basis = 'The field "right_answer" is correct, even if you know it differently.'
         elif data.get("source_passages"):
@@ -196,12 +200,14 @@ class JudgeGrader:
             use_cache=self._use_cache,
         )
 
-    def grade(self, item: GraderInput) -> Grade:
+    def grade(self, item: GraderInput, *, other_order: bool = False) -> Grade:
         if not item.answer.strip():
             return Grade(status=GradeStatus.FAILED, score=0.0, reason="The answer is empty.")
         try:
             result = self._llm.generate(
-                self.request(item), Purpose.JUDGE_REPORTING, cancel=self._cancel
+                self.request(item, other_order=other_order),
+                Purpose.JUDGE_REPORTING,
+                cancel=self._cancel,
             )
         except ModelNotReadyError as refused:
             return error(f"The judge is not ready. {refused.detail}", can_retry=True)

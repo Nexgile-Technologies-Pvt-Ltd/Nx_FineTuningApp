@@ -229,3 +229,43 @@ def test_how_many_cases_a_claim_needs() -> None:
     assert stats.lowest_pass_rate(0.9 * (needed - 1), needed - 1) < 0.80
     assert stats.cases_needed(0.80, 0.75) is None
     assert stats.cases_needed(0.95, 1.0) == 59
+
+
+# --- Against a floor --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("passed", "cases", "verdict", "missing"),
+    [
+        (0, 0, stats.FloorVerdict.NOT_ENOUGH, 14),
+        (14, 14, stats.FloorVerdict.PASSED, 0),  # 0.8 ** 14 is below 5%, and 0.8 ** 13 is not.
+        (13, 13, stats.FloorVerdict.NOT_ENOUGH, 1),
+        (5, 5, stats.FloorVerdict.NOT_ENOUGH, 9),
+        (1, 2, stats.FloorVerdict.NOT_ENOUGH, 12),  # Below the floor, and by chance perhaps.
+        (0, 2, stats.FloorVerdict.FAILED, None),  # Even the upper limit is below 80%.
+        (15, 20, stats.FloorVerdict.FAILED, None),
+        (17, 20, stats.FloorVerdict.NOT_ENOUGH, None),
+        (90, 100, stats.FloorVerdict.PASSED, 0),
+        (80, 100, stats.FloorVerdict.NOT_ENOUGH, None),  # At the floor itself no number helps.
+    ],
+)
+def test_a_floor_is_reached_only_when_it_is_shown(
+    passed: int, cases: int, verdict: stats.FloorVerdict, missing: int | None
+) -> None:
+    outcomes = [True] * passed + [False] * (cases - passed)
+    found = stats.against_floor(outcomes, 0.8)
+    assert found.verdict is verdict
+    if (passed, cases) == (17, 20):
+        # More cases like these do show it, at the number that `cases_needed` gives.
+        assert found.missing == (stats.cases_needed(0.8, 0.85) or 0) - 20
+    else:
+        assert found.missing == missing
+
+
+def test_related_cases_need_more_for_a_floor() -> None:
+    outcomes = ([True] * 10 + [False] * 0) * 8 + [False] * 5 + [True] * 5
+    groups = [f"document {number // 10}" for number in range(90)]
+    assert stats.against_floor(outcomes, 0.8).verdict is stats.FloorVerdict.PASSED
+    related = stats.against_floor(outcomes, 0.8, groups)
+    assert related.verdict is stats.FloorVerdict.NOT_ENOUGH
+    assert related.missing is not None and related.missing > 0

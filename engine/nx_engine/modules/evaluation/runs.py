@@ -48,9 +48,11 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.evaluation import results
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.graders import GradeStatus
+from nx_engine.modules.evaluation.labels import Labels, rule_of
 from nx_engine.modules.evaluation.models import LineSettingsRow, RunCaseRow, RunRow
 from nx_engine.modules.evaluation.plan import PLAN, LineSettings, Plan, Planner, SideName
-from nx_engine.modules.evaluation.runner import PauseError, RunFailedError, Runner, StoppedError
+from nx_engine.modules.evaluation.runner import RunFailedError, Runner, StoppedError
+from nx_engine.modules.evaluation.servers import PauseError
 from nx_engine.modules.evaluation.testsets import (
     CasesNotValidError,
     SessionFactory,
@@ -93,6 +95,7 @@ class Runs:
         runner: Runner,
         registry: Registry,
         projects: Projects,
+        labels: Labels,
         audit: Audit,
         providers: dict[str, PassageProvider],
         submit: Callable[[str], None],
@@ -107,6 +110,7 @@ class Runs:
         self._runner = runner
         self._registry = registry
         self._projects = projects
+        self._labels = labels
         self._audit = audit
         self._providers = providers
         self._submit = submit
@@ -390,9 +394,44 @@ class Runs:
         self._announce(row)
 
     def _finish(self, run_id: str, plan: Plan) -> None:
-        row = self.row(run_id)
-        info = self._test_sets.info(row.test_set_id, row.test_set_version)
         now = self._clock()
+        row = self.row(run_id)
+        run, body = self._count(row, plan, finished_at=now)
+        with self._session() as db:
+            if not _move(
+                db,
+                run_id,
+                (RunState.RUNNING,),
+                RunState.SUCCEEDED,
+                finished_at=now,
+                cases_done=row.cases_total,
+                result=body,
+            ):
+                raise StoppedError
+            passed = run.score.passed if run.score else 0
+            cases = run.score.cases if run.score else 0
+            self._record(db, "run_finished", row, {"cases": cases, "passed": passed})
+        self._tell_registry(row, run)
+        self._log(
+            row,
+            Outcome.SUCCEEDED,
+            f"Evaluation of {run.subject.label}: {passed} of {cases} cases passed",
+        )
+        self._announce(row, RunState.SUCCEEDED)
+
+    def _tell_registry(self, row: RunRow, run: EvaluationRun) -> None:
+        if row.version_id is not None:
+            try:
+                self._registry.add_scores(row.version_id, results.for_registry(run))
+            except RegistryError as problem:
+                _log.warning("The scores of run %s are not in the registry: %s", row.id, problem)
+
+    def _count(
+        self, row: RunRow, plan: Plan, *, finished_at: datetime
+    ) -> tuple[EvaluationRun, dict[str, Any]]:
+        """Everything that the graded cases say, and what of it is stored."""
+        run_id = row.id
+        info = self._test_sets.info(row.test_set_id, row.test_set_version)
         notes = _notes(info)
         if self._answers.judge_changed(run_id):
             notes.append(
@@ -411,7 +450,7 @@ class Runs:
                 included_blind=row.included_blind,
                 created_at=row.created_at,
                 started_at=row.started_at,
-                finished_at=now,
+                finished_at=finished_at,
                 cases_done=row.cases_total,
                 cases_total=row.cases_total,
             ),
@@ -420,36 +459,62 @@ class Runs:
             blind_is_hidden=info.test_set.blind_state is BlindState.BLIND,
             notes=notes,
         )
-        body: dict[str, Any] = {
+        return run, {
             "run": RUN.dump_python(run, mode="json"),
             "mean_score": MEAN.dump_python(
                 results.mean_score(sides[SideName.SUBJECT].cases), mode="json"
             ),
         }
+
+    # --- Labels of people ---
+
+    def label_changed(self, test_set_id: str, case_id: str, answer_id: str) -> Sequence[str]:
+        """The finished runs with this answer. Their result needs `count_again`."""
         with self._session() as db:
-            if not _move(
+            rows = db.execute(
+                select(RunRow.id, RunCaseRow.answers)
+                .join(RunCaseRow, RunCaseRow.run_id == RunRow.id)
+                .where(
+                    RunRow.test_set_id == test_set_id,
+                    RunRow.state == RunState.SUCCEEDED.value,
+                    RunCaseRow.case_id == case_id,
+                )
+            )
+            found = sorted({row.id for row in rows if answer_id in row.answers})
+            db.execute(update(RunRow).where(RunRow.id.in_(found)).values(to_count_again=True))
+        return found
+
+    def to_count_again(self) -> Sequence[str]:
+        with self._read() as db:
+            return db.scalars(select(RunRow.id).where(RunRow.to_count_again.is_(True))).all()
+
+    def count_again(self, run_id: str) -> None:
+        """Put the labels of people into the result of a finished run."""
+        with self._session() as db:
+            row = db.get(RunRow, run_id)
+            if row is None or not row.to_count_again or row.finished_at is None:
+                return
+            # A label that comes from now on sets it again.
+            row.to_count_again = False
+        info = self._test_sets.info(row.test_set_id, row.test_set_version)
+        cases = {
+            grader.id: self._labels.cases_with_label(row.test_set_id, rule_of(grader))
+            for grader in info.graders
+            if grader.kind == "human"
+        }
+        if not cases or not self._runner.take_labels(run_id, cases):
+            return
+        run, body = self._count(row, PLAN.validate_python(row.plan), finished_at=row.finished_at)
+        with self._session() as db:
+            db.execute(update(RunRow).where(RunRow.id == run_id).values(result=body))
+            score = run.score
+            self._record(
                 db,
-                run_id,
-                (RunState.RUNNING,),
-                RunState.SUCCEEDED,
-                finished_at=now,
-                cases_done=row.cases_total,
-                result=body,
-            ):
-                raise StoppedError
-            passed = run.score.passed if run.score else 0
-            cases = run.score.cases if run.score else 0
-            self._record(db, "run_finished", row, {"cases": cases, "passed": passed})
-        if row.version_id is not None:
-            try:
-                self._registry.add_scores(row.version_id, results.for_registry(run))
-            except RegistryError as problem:
-                _log.warning("The scores of run %s are not in the registry: %s", run_id, problem)
-        self._log(
-            row,
-            Outcome.SUCCEEDED,
-            f"Evaluation of {run.subject.label}: {passed} of {cases} cases passed",
-        )
+                "run_counted_again",
+                row,
+                {"cases": score.cases if score else 0, "passed": score.passed if score else 0},
+            )
+        self._tell_registry(row, run)
         self._announce(row, RunState.SUCCEEDED)
 
     def _side(self, run_id: str, plan: Plan, name: SideName) -> results.SideResult:

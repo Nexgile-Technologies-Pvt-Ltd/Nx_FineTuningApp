@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 from nx_engine.contracts.catalogue import ModelKind
@@ -49,8 +49,12 @@ class ScriptedLlm(FakeLlm):
         self.asked: Counter[str] = Counter()
         self.stop_after: tuple[int, CancelToken] | None = None
         self.on_call = lambda request: None
+        self.reply_to: Callable[[GenerateRequest], str | None] = lambda request: None
+        """Comes first. None leaves the answer to the sample questions below."""
 
     def _reply(self, request: GenerateRequest) -> str:
+        if (reply := self.reply_to(request)) is not None:
+            return reply
         found = re.search(r"(question) (\d+)\?", request.messages[-1].content)
         number = int(found[2]) if found else -1
         hidden = "XYZZY hidden answer" if "XYZZY" in request.messages[-1].content else None

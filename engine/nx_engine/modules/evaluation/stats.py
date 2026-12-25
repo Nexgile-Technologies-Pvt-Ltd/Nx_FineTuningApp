@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import lru_cache
 
 from nx_engine.contracts.evaluation import Difference, Interval, PairedComparison, Score
@@ -400,6 +401,52 @@ def cases_without_failure(floor: float, confidence: float = CONFIDENCE) -> int:
     while lowest_pass_rate(count, count, confidence) < floor:
         count += 1
     return count
+
+
+class FloorVerdict(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    NOT_ENOUGH = "not_enough"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FloorCheck:
+    verdict: FloorVerdict
+    limit: float
+    """With 95% confidence the true rate is not lower."""
+    missing: int | None
+    """How many more cases are needed, if they go like those so far. None when more cases
+    would not help."""
+
+
+def against_floor(
+    outcomes: Sequence[bool], floor: float, groups: Sequence[str | None] | None = None
+) -> FloorCheck:
+    """Whether a rate is shown to be at least `floor`.
+
+    It passes only when the lower limit reaches the floor. A rate below the floor fails, as
+    soon as there are so many cases that a pass was possible, or when even the upper limit
+    is below. Everything else is "not enough".
+    """
+    least = cases_without_failure(floor)
+    if not outcomes:
+        return FloorCheck(verdict=FloorVerdict.NOT_ENOUGH, limit=0.0, missing=least)
+    worth = effective(outcomes, groups)
+    rate = worth.passed / worth.cases
+    limit = lowest_pass_rate(worth.passed, worth.cases)
+    if limit >= floor:
+        return FloorCheck(verdict=FloorVerdict.PASSED, limit=limit, missing=0)
+    highest = 1 - lowest_pass_rate(worth.cases - worth.passed, worth.cases)
+    if highest < floor or (rate < floor and worth.cases >= least):
+        return FloorCheck(verdict=FloorVerdict.FAILED, limit=limit, missing=None)
+    needed = least if rate < floor else cases_needed(floor, rate)
+    if needed is None:
+        return FloorCheck(verdict=FloorVerdict.NOT_ENOUGH, limit=limit, missing=None)
+    # Related cases count for less, so more of them are needed.
+    real = math.ceil(needed * len(outcomes) / worth.cases)
+    return FloorCheck(
+        verdict=FloorVerdict.NOT_ENOUGH, limit=limit, missing=max(1, real - len(outcomes))
+    )
 
 
 def cases_needed(
