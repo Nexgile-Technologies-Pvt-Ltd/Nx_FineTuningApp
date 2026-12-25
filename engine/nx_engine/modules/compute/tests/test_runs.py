@@ -34,7 +34,7 @@ from nx_engine.fakes.training import Scenario
 from nx_engine.modules.compute.runs.events import EventFile
 from nx_engine.modules.compute.runs.failures import explain
 from nx_engine.modules.compute.runs.manager import Limits, Runs
-from nx_engine.modules.compute.runs.places import Job, ThisComputer
+from nx_engine.modules.compute.runs.places import Job, ThisComputer, _command
 from nx_engine.modules.compute.runs.processes import Worker, clean_environment
 
 ENGINE = str(Path(nx_engine.__file__).parents[1])
@@ -130,6 +130,24 @@ def bench(tmp_path: Path, workspace: Database) -> Iterator[Bench]:
         runs.close()
         for run in runs.all():
             runs.join(run.id, 10)
+
+
+def test_the_worker_gets_the_folder_of_each_teacher(bench: Bench) -> None:
+    runs, asked = bench.start(), []
+
+    def command(pack: InstalledPack, job: Job) -> list[str]:
+        asked.append(list(_command(pack, job)))
+        return fake_worker()(pack, job)
+
+    bench.command = command
+    teachers = [bench.folder / "Lehrer 1", bench.folder / "Lehrer 2"]
+    bench.submit(runs, teacher_dirs=teachers)
+    assert runs.join("run-1").state is RunState.SUCCEEDED
+    bench.submit(runs, "run-2")
+    assert runs.join("run-2").state is RunState.SUCCEEDED
+    both, none = asked
+    assert both[-4:] == ["--teacher-dir", str(teachers[0]), "--teacher-dir", str(teachers[1])]
+    assert "--teacher-dir" not in none
 
 
 def _process_of(bench: Bench, run_id: str) -> Worker | None:

@@ -18,6 +18,9 @@ from nx_engine.modules.compute.models import EstimateRow
 from nx_engine.modules.compute.settings import Sessions
 
 PROCESSOR = "processor"
+WITH_TEACHER = ", with a teacher"
+"""At the end of the method of a run that writes its answers itself. That takes far longer for
+each token, so it is never compared with a run that only reads."""
 RUNS_COUNTED = 5
 """Newer runs say more, because drivers and software change."""
 MIN_STEPS = 3
@@ -114,7 +117,7 @@ class Measurements:
                     device=device,
                     model_id=question.model_id or "",
                     parameters=question.shape.parameters,
-                    method=work.method.value,
+                    method=_method(question),
                     weight_bits=work.weight_bits,
                     gradient_checkpointing=work.gradient_checkpointing,
                     parts=json.dumps(parts, ensure_ascii=False),
@@ -169,13 +172,17 @@ class Measurements:
             .order_by(EstimateRow.created_at.desc())
         )
         with self._read_session() as session:
-            rows = list(session.scalars(query))
-        work = question.stages[0].work
+            rows = [
+                row
+                for row in session.scalars(query)
+                if row.method.endswith(WITH_TEACHER) == question.has_teacher
+            ]
+        work, method = question.stages[0].work, _method(question)
         same = [
             row.tokens_per_second or 0.0
             for row in rows
             if (row.model_id, row.weight_bits, row.gradient_checkpointing, row.method)
-            == (question.model_id, work.weight_bits, work.gradient_checkpointing, work.method)
+            == (question.model_id, work.weight_bits, work.gradient_checkpointing, method)
         ][:RUNS_COUNTED]
         if same:
             middle, runs = median(same), "run" if len(same) == 1 else "runs"
@@ -246,7 +253,12 @@ def _own_parts(event: Mapping[str, Any], used_before: int | None) -> dict[str, i
         "optimiser": event["optimizer_bytes"],
         "activations": event["activations_bytes"],
         "overhead": event["cache_bytes"] + driver,
-    }
+    } | ({"teacher": event["teacher_bytes"]} if event.get("teacher_bytes") else {})
+
+
+def _method(question: Question) -> str:
+    method = question.stages[0].work.method.value
+    return method + WITH_TEACHER if question.has_teacher else method
 
 
 def _compare(row: EstimateRow) -> Comparison:

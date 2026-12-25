@@ -326,6 +326,7 @@ class ComputeService:
         run_id: str,
         run_dir: Path,
         model_dir: Path,
+        teacher_dirs: Sequence[Path] = (),
         override: Override | None = None,
     ) -> ComputeRun:
         try:
@@ -343,7 +344,7 @@ class ComputeService:
         else:
             pack = self.servers.pack(target_id)
         # What was free a minute ago can be in use now.
-        question = self._reader.of_run(spec, model_dir)
+        question = self._reader.of_run(spec, model_dir, teacher_dirs)
         estimate = self._answer(question, computer)
         if estimate.is_blocked and override is None:
             raise DoesNotFitError(estimate.headline, estimate=estimate)
@@ -363,6 +364,7 @@ class ComputeService:
             target_id=target_id,
             run_dir=run_dir,
             model_dir=model_dir,
+            teacher_dirs=teacher_dirs,
             pack=pack,
             override=override if estimate.is_blocked else None,
             unit=setup.unit_of(run_id) if in_cluster else None,
