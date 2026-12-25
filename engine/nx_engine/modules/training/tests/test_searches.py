@@ -260,7 +260,14 @@ def test_a_paused_search_goes_on_with_the_same_trials(lab: Lab, wish: Make) -> N
     assert (done["state"], done["code"]) == ("succeeded", "all_trials")
     assert done["table"][1]["run_id"] == before["run_id"]
     assert values(done) == values(through)
-    assert [one["loss"] for one in done["table"]] == [one["loss"] for one in through["table"]]
+    # A weak trial is stopped at the step where the search looks next, which depends on time.
+    steady = [
+        n for n, one in enumerate(done["table"]) if not one["weak"] | through["table"][n]["weak"]
+    ]
+    assert len(steady) >= 2, (done["table"], through["table"])
+    assert [done["table"][n]["loss"] for n in steady] == [
+        through["table"][n]["loss"] for n in steady
+    ]
 
 
 def test_a_search_goes_on_after_a_restart_of_the_engine(lab: Lab, wish: Make) -> None:
