@@ -7,11 +7,13 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.monitoring import AlertKind, FailureCause, FailureRule, Monitoring
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.traces import Traces
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
@@ -143,13 +145,25 @@ def test_what_the_live_traffic_says(client: TestClient) -> None:
     assert client.get(f"{LINE}/traffic/points", params={"kind": "nothing"}).status_code == 422
 
 
-def test_scoring_is_not_turned_on_before_the_app_can_do_it(client: TestClient) -> None:
+def test_scoring_is_not_turned_on_when_no_request_is_stored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reason = "Sample: this project keeps no requests."
+    monkeypatch.setattr(modules.get(Traces), "why_none", lambda _: reason)
     now = client.get(f"{LINE}/traffic").json()
-    assert now["scoring_problem"] == "This app cannot store live requests yet."
+    assert now["scoring_problem"] == reason
     answer = client.put(f"{LINE}/traffic/sample", json=SAMPLE)
     assert answer.status_code == 422
     assert answer.json()["code"] == "monitoring.live_sample_not_valid"
     assert answer.json()["detail"] == now["scoring_problem"]
+
+
+def test_scoring_is_turned_on_with_a_budget(client: TestClient) -> None:
+    before = client.get(f"{LINE}/traffic").json()
+    assert before["scoring_problem"] == "No budget is set for it."
+    assert client.put(f"{LINE}/traffic/sample", json=SAMPLE | {"budget": None}).status_code == 422
+    now = client.put(f"{LINE}/traffic/sample", json=SAMPLE).json()
+    assert (now["sample"]["is_on"], now["scoring_problem"]) == (True, None)
 
 
 def test_the_settings_and_the_budget_of_the_sample(client: TestClient) -> None:

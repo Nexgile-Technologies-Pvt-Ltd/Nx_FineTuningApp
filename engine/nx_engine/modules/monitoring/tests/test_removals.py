@@ -332,7 +332,7 @@ def test_a_stop_of_the_app_in_the_middle_loses_nothing(office: Office) -> None:
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
 
-    def stops(version_id: str) -> None:
+    def stops(version_id: str, *, although_in_use: bool = False) -> None:
         raise KeyboardInterrupt
 
     datasets.delete_version, as_it_was = stops, datasets.delete_version  # type: ignore[method-assign]
