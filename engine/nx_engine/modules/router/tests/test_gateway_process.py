@@ -46,6 +46,7 @@ class Model(BaseHTTPRequestHandler):
         server = self.server
         assert isinstance(server, ModelServer)
         server.asked.append((self.headers.get("authorization"), asked))
+        server.may_answer.wait(timeout=20)
         body = json.dumps(
             {
                 "id": "sample",
@@ -79,6 +80,8 @@ class ModelServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Model)
         self.name = name
         self.asked: list[tuple[str | None, dict[str, Any]]] = []
+        self.may_answer = threading.Event()
+        self.may_answer.set()
         self.base_url = f"http://127.0.0.1:{self.server_address[1]}/v1"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 

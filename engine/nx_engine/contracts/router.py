@@ -561,8 +561,12 @@ class Router(Protocol):
         *,
         reason: str,
         steps: Sequence[RolloutStep] = DEFAULT_STEPS,
+        from_target_id: str | None = None,
     ) -> Rollout:
-        """Raises RolloutConflictError when this task already moves, and
+        """``from_target_id`` is only needed when several models get this task now. A new
+        version of a model line that is not running yet is started first.
+
+        Raises RolloutConflictError when this task already moves, and
         TargetNotAllowedError when the new model has not passed its tests."""
         ...
 
@@ -575,11 +579,14 @@ class Router(Protocol):
     def next_step(
         self, rollout_id: str, *, reason: str | None = None, percent: int | None = None
     ) -> Rollout:
-        """Go one step on. A jump with ``percent``, or a step before its minimum time
-        and requests, needs a reason. Raises RolloutConflictError."""
+        """Go one step on. A jump with ``percent``, a step before its minimum time and
+        requests, or a step after a hold needs a reason. Raises RolloutConflictError."""
         ...
 
-    def hold(self, rollout_id: str, *, reason: str) -> Rollout: ...
+    def hold(self, rollout_id: str, *, reason: str) -> Rollout:
+        """Stay at this step. The share does not change. The router does the same by itself
+        when the new model fails."""
+        ...
 
     def take_back(self, rollout_id: str, *, reason: str) -> Rollout:
         """All traffic of this task returns to the old version at once."""

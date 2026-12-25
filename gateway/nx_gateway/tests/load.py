@@ -16,8 +16,11 @@ import platform
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
+from typing import Any
 
 import httpx2
 
@@ -104,6 +107,49 @@ async def compare(options: argparse.Namespace, model_port: int, gateway_port: in
     return good
 
 
+@contextmanager
+def running(command: Sequence[str], first_line: str = "") -> Iterator[str]:
+    """Run a process and give what it says first. It ends with the block."""
+    process = subprocess.Popen(
+        [sys.executable, "-m", *command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    assert process.stdin and process.stdout
+    try:
+        process.stdin.write(first_line)
+        process.stdin.close()
+        yield process.stdout.readline()
+    finally:
+        process.kill()
+        process.wait()
+        process.stdout.close()
+
+
+@contextmanager
+def running_gateway(folder: Path) -> Iterator[httpx2.Client]:
+    """The gateway as a process of its own, and the way to control it."""
+    first_line = json.dumps({"token": TOKEN, "folder": str(folder)}) + "\n"
+    with (
+        running(["nx_gateway"], first_line) as answer,
+        httpx2.Client(
+            base_url=f"http://127.0.0.1:{json.loads(answer)['control_port']}",
+            headers={"authorization": f"Bearer {TOKEN}"},
+            trust_env=False,
+        ) as control,
+    ):
+        yield control
+
+
+def running_model(wait_ms: float) -> AbstractContextManager[str]:
+    """Gives the port."""
+    options = ["--serve-model", "--model-ms", str(wait_ms)]
+    return running(["nx_gateway.tests.load", *options])
+
+
+def wait_until_it_runs(control: httpx2.Client) -> None:
+    while control.get("/control/status").json()["state"] != "running":
+        sleep(0.01)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--requests", type=int, default=1500, help="each way, for each kind")
@@ -118,63 +164,38 @@ def main() -> int:
 
     print(f"{platform.platform()}, Python {platform.python_version()}, {os.cpu_count()} processors")
     print(f"The stand-in model waits {options.model_ms:g} ms before each answer.")
-    model = subprocess.Popen(
-        [
-            *(sys.executable, "-m", "nx_gateway.tests.load", "--serve-model"),
-            *("--model-ms", str(options.model_ms)),
-        ],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    with tempfile.TemporaryDirectory() as folder:
-        gateway = subprocess.Popen(
-            [sys.executable, "-m", "nx_gateway"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        running_model(options.model_ms) as model_port,
+        running_gateway(Path(folder)) as control,
+    ):
+        port = free_port()
+        bundle = _bundle(port, int(model_port))
+        control.put("/control/settings", json=bundle).raise_for_status()
+        wait_until_it_runs(control)
+        good = asyncio.run(compare(options, int(model_port), port))
+        sent = WARM_UP + 2 * options.rounds * (options.requests // options.rounds)
+        logged = len(entries_of(control))
+        print(f"\n{sent:,} requests, {logged:,} different entries in the log")
+        good = good and sent == logged
+        own = control.get("/control/status").json()
+        print(
+            f"\nThe gateway's own figure: p50 {own['added_ms_p50']:.1f} ms, "
+            f"p95 {own['added_ms_p95']:.1f} ms, from {own['measured_requests']:,} answers"
         )
-        assert model.stdout and gateway.stdin and gateway.stdout
-        try:
-            gateway.stdin.write(json.dumps({"token": TOKEN, "folder": str(Path(folder))}) + "\n")
-            gateway.stdin.close()
-            door = json.loads(gateway.stdout.readline())["control_port"]
-            model_port, port = int(model.stdout.readline()), free_port()
-            control = httpx2.Client(
-                base_url=f"http://127.0.0.1:{door}",
-                headers={"authorization": f"Bearer {TOKEN}"},
-                trust_env=False,
-            )
-            with control:
-                control.put("/control/settings", json=_bundle(port, model_port)).raise_for_status()
-                while control.get("/control/status").json()["state"] != "running":
-                    pass
-                good = asyncio.run(compare(options, model_port, port))
-                sent = WARM_UP + 2 * options.rounds * (options.requests // options.rounds)
-                logged = count_entries(control)
-                print(f"\n{sent:,} requests, {logged:,} different entries in the log")
-                good = good and sent == logged
-                own = control.get("/control/status").json()
-                print(
-                    f"\nThe gateway's own figure: p50 {own['added_ms_p50']:.1f} ms, "
-                    f"p95 {own['added_ms_p95']:.1f} ms, from {own['measured_requests']:,} answers"
-                )
-        finally:
-            for process in (gateway, model):
-                process.kill()
-                process.wait()
     print("Below 100 ms at p95, and nothing is missing." if good else "NOT good enough.")
     return 0 if good else 1
 
 
-def count_entries(control: httpx2.Client) -> int:
-    """Read the log as the engine does, in pages."""
-    ids: set[str] = set()
+def entries_of(control: httpx2.Client) -> dict[str, dict[str, Any]]:
+    """Read the log as the engine does, in pages. The key is the ID of the request."""
+    entries: dict[str, dict[str, Any]] = {}
     query: dict[str, str | int] = {}
     while True:
         found = control.get("/control/entries", params=query).json()
         if not found["entries"]:
-            return len(ids)
-        ids.update(entry["id"] for entry in found["entries"])
+            return entries
+        entries |= {entry["id"]: entry for entry in found["entries"]}
         query = {"instance": found["instance"], "after": found["last"]}
 
 

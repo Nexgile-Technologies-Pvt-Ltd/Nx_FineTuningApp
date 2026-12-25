@@ -67,7 +67,8 @@ def item(number: int, at: datetime = NOW, **values: Any) -> dict[str, Any]:
         "decision": decision(),
         "result": GatewayResult.ANSWERED,
     }
-    entry = Entry(id=new_id(), at=at, operation="chat/completions", **(fields | values))
+    fields |= {"id": new_id(), "operation": "chat/completions"} | values
+    entry = Entry(at=at, **fields)
     return {"number": number} | entry.as_dict()
 
 

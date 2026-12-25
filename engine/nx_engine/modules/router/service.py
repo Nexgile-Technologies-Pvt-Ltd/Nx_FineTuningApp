@@ -79,6 +79,8 @@ from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
 from nx_engine.modules.router.models import GatewayRow
 from nx_engine.modules.router.parts import Parts, later
 from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
+from nx_engine.modules.router.rollout_store import RolloutStore
+from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
 from nx_engine.modules.router.snapshot import Snapshot
 from nx_engine.modules.router.targets import Targets
@@ -88,6 +90,7 @@ log = logging.getLogger(__name__)
 CONTROL_TOKEN = "router/gateway/control_token"
 FIRST_TIDY_SECONDS = 60.0
 TIDY_SECONDS = 3600.0
+LOOK_SECONDS = 2.0
 
 _service: RouterService | None = None
 
@@ -145,8 +148,17 @@ class RouterService:
         self._parts = parts
         self.agents = Agents(parts)
         self.targets = Targets(parts)
-        self.routing = Routing(parts, self.agents, self.targets)
-        self.log = DecisionLog(parts, self._cost_of)
+        self.rollout_store = RolloutStore(parts)
+        self.routing = Routing(parts, self.agents, self.targets, self.rollout_store)
+        self.rollouts = Rollouts(
+            parts,
+            self.rollout_store,
+            self.targets,
+            self.routing,
+            changed=self.changed,
+            in_flight=self._in_flight,
+        )
+        self.log = DecisionLog(parts, self._cost_of, self.rollout_store.count)
         self.history = LogHistory(parts)
         self._stopping = threading.Event()
         self._link: GatewayLink | None = None
@@ -166,6 +178,7 @@ class RouterService:
                 atexit.register(self.stop)
                 self._stopping.clear()
                 threading.Thread(target=self._tidy, name="router_tidy", daemon=True).start()
+                threading.Thread(target=self._look_after, name="router_moves", daemon=True).start()
             self._link.start()
 
     def stop(self) -> None:
@@ -186,6 +199,15 @@ class RouterService:
                 self.history.summarise(may_go_on=lambda: not stopping.is_set())
             except Exception:
                 log.exception("Old entries of the decision log could not be summarised")
+
+    def _look_after(self) -> None:
+        """Moves in steps need a look now and then: the new model is ready, or it failed."""
+        stopping = self._stopping
+        while not stopping.wait(LOOK_SECONDS):
+            try:
+                self.rollouts.look_after()
+            except Exception:
+                log.exception("The moves in steps could not be looked after")
 
     def _link_options(self) -> LinkOptions:
         egress = self._parts.security.egress
@@ -469,19 +491,26 @@ class RouterService:
 
     def target_use(self, target_id: str) -> TargetUse:
         self.targets.get(target_id)
-        in_flight = 0
-        if self._link is not None:
-            try:
-                # First make sure that the gateway knows the latest routes.
-                self._link.push()
-                in_flight = self._link.raw_status()["in_flight"].get(target_id, 0)
-            except (GatewayUnreachableError, SettingsNotTakenError):
-                log.warning("The gateway does not answer, so its open requests are not known")
+        in_flight = self._in_flight(target_id)
+        if in_flight is None:
+            log.warning("The gateway does not answer, so its open requests are not known")
         return TargetUse(
             target_id=target_id,
             gets_new_requests=self.snapshot().gets_requests(target_id),
-            in_flight=in_flight,
+            in_flight=in_flight or 0,
         )
+
+    def _in_flight(self, target_id: str) -> int | None:
+        """The open requests of this model, or None when the gateway does not answer."""
+        if self._link is None:
+            return 0
+        try:
+            # First make sure that the gateway knows the latest routes.
+            self._link.push()
+            found: int = self._link.raw_status()["in_flight"].get(target_id, 0)
+        except (GatewayUnreachableError, SettingsNotTakenError):
+            return None
+        return found
 
     # The contract: decisions
 
@@ -524,29 +553,26 @@ class RouterService:
         *,
         reason: str,
         steps: Sequence[RolloutStep] = DEFAULT_STEPS,
+        from_target_id: str | None = None,
     ) -> Rollout:
-        raise _not_there_yet()
+        return self.rollouts.start(
+            task, to_target_id, reason=reason, steps=steps, from_target_id=from_target_id
+        ).as_rollout()
 
     def get_rollout(self, rollout_id: str) -> Rollout:
-        raise _not_there_yet()
+        return self.rollout_store.get(rollout_id).as_rollout()
 
     def list_rollouts(self, *, active_only: bool = True) -> list[Rollout]:
-        return []
+        store = self.rollout_store
+        return [m.as_rollout() for m in (store.active() if active_only else store.every())]
 
     def next_step(
         self, rollout_id: str, *, reason: str | None = None, percent: int | None = None
     ) -> Rollout:
-        raise _not_there_yet()
+        return self.rollouts.next_step(rollout_id, reason=reason, percent=percent).as_rollout()
 
     def hold(self, rollout_id: str, *, reason: str) -> Rollout:
-        raise _not_there_yet()
+        return self.rollouts.hold(rollout_id, reason=reason).as_rollout()
 
     def take_back(self, rollout_id: str, *, reason: str) -> Rollout:
-        raise _not_there_yet()
-
-
-def _not_there_yet() -> RouterError:
-    return RouterError(
-        "Moving traffic in steps is not built yet (#174).",
-        next_step="Switch the model line on the serving screen.",
-    )
+        return self.rollouts.take_back(rollout_id, reason=reason).as_rollout()

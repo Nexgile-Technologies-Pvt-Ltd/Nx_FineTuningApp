@@ -220,6 +220,18 @@ class Policies:
                 session, row, reason, before, LOCAL_USER, "router.policy_activated"
             )
 
+    def replace_active(
+        self, before: PolicyVersion, policy: RoutingPolicy, *, reason: str
+    ) -> PolicyVersion:
+        """What the app changes by itself, at the end of a move that a person has made. A
+        draft that somebody has open stays, and its check then shows this change."""
+        with self._parts.session() as session:
+            now = _active(session)
+            if now is None or now.id != before.id:
+                raise PolicyChangedError("Another version became active in the meantime.")
+            row = self._add(session, policy, reason, before.id, THE_APP)
+            return self._activate(session, row, reason, before, THE_APP, "router.policy_activated")
+
     def return_to(self, version_id: str, *, reason: str) -> PolicyVersion:
         """Make an older version active again, exactly as it was."""
         reason = _checked_reason(reason)

@@ -10,10 +10,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from nx_gateway import decide as rules
+from nx_gateway import settings as gateway
 from nx_gateway.settings import Key, Listen, Refusal
 
 from nx_engine.contracts.projects import ProjectsError
-from nx_engine.contracts.router import Decision, DecisionFilter, RouteRequest, RouterError
+from nx_engine.contracts.router import (
+    Decision,
+    DecisionFilter,
+    RouteRequest,
+    RouterError,
+    RouterNotFoundError,
+)
 from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.agents import Agents
 from nx_engine.modules.router.decision_log import as_candidate
@@ -25,7 +32,12 @@ from nx_engine.modules.router.policies import (
     PolicyNotAllowedError,
     PolicyVersion,
 )
-from nx_engine.modules.router.policy import RoutingPolicy, RoutingTask, for_gateway
+from nx_engine.modules.router.policy import (
+    RoutingPolicy,
+    RoutingTask,
+    for_gateway,
+    with_task_moved,
+)
 from nx_engine.modules.router.policy_checks import (
     Facts,
     FindingLevel,
@@ -39,12 +51,14 @@ from nx_engine.modules.router.policy_words import (
     PolicyWords,
     TrafficMove,
     changes,
+    first_models,
     moves,
     words_of,
 )
 from nx_engine.modules.router.proofs import Proofs
+from nx_engine.modules.router.rollout_store import Move, RolloutStore
 from nx_engine.modules.router.snapshot import Snapshot, put_together
-from nx_engine.modules.router.targets import LINE, Resolved, Targets
+from nx_engine.modules.router.targets import LINE, NOT_RUNNING, STARTING, Resolved, Targets
 
 DAMAGED = Refusal(
     code="router.policy_damaged",
@@ -99,11 +113,23 @@ class TaskTraffic:
     """The agent named none, and no sign recognised one."""
 
 
+def _counts_now(old: Resolved, new: Resolved) -> bool:
+    """While the new model is not running, the old one gets everything, and no request counts
+    as a mistake of the new one."""
+    refusal = new.target.refusal
+    if refusal is not None and refusal.code in (NOT_RUNNING, STARTING):
+        return False
+    return old.target.id != new.target.id
+
+
 class Routing:
-    def __init__(self, parts: Parts, agents: Agents, targets: Targets) -> None:
+    def __init__(
+        self, parts: Parts, agents: Agents, targets: Targets, rollouts: RolloutStore
+    ) -> None:
         self._parts = parts
         self._agents = agents
         self._targets = targets
+        self._rollouts = rollouts
         self._proofs = Proofs(parts, targets)
         self.policies = Policies(parts)
 
@@ -114,7 +140,8 @@ class Routing:
         any more. Then every request is refused, with that reason."""
         version = self.policies.active()
         if version.policy is not None:
-            return self._snapshot(version.policy, version, listen)
+            moving = self._rollouts.active()
+            return self._snapshot(version.policy, version, listen, moving=moving)
         return self._snapshot(RoutingPolicy(), version, listen, refusal=DAMAGED)
 
     def _snapshot(
@@ -124,9 +151,11 @@ class Routing:
         listen: Listen | None = None,
         *,
         refusal: Refusal | None = None,
+        moving: Sequence[Move] = (),
     ) -> Snapshot:
         agents = self._agents.rows()
         named = {row.model for row in agents if row.model is not None} | policy.model_names()
+        named |= {model for move in moving for model in (move.from_model, move.to_model)}
         models = {name: self._resolve(name, policy.tasks) for name in sorted(named)}
         if refusal is not None:
             models = {
@@ -145,12 +174,78 @@ class Routing:
                 {name: model.target.id for name, model in models.items()},
             ),
             fallback=policy.fallback,
+            moves=[
+                gateway.Move(
+                    id=move.id,
+                    step=move.now.number,
+                    task=move.task,
+                    from_target_id=models[move.from_model].target.id,
+                    to_target_id=models[move.to_model].target.id,
+                    percent=move.percent,
+                )
+                for move in moving
+                if _counts_now(models[move.from_model], models[move.to_model])
+            ],
         )
 
     def _resolve(self, name: str, tasks: Sequence[RoutingTask]) -> Resolved:
         found = self._targets.resolve(name)
         proofs = self._proofs.of(found.target, tasks)
         return replace(found, target=found.target.model_copy(update={"proofs": proofs}))
+
+    # Moving a task in steps
+
+    def may_get(self, model: str, task: str) -> Resolved:
+        """The model with its proof for this task, if it has one."""
+        policy = self.policies.active().intact()
+        return self._resolve(model, [t for t in policy.tasks if t.name == task])
+
+    def without_moves(self) -> Snapshot:
+        version = self.policies.active()
+        return self._snapshot(version.intact(), version)
+
+    def models_of_task(self, task: str, snapshot: Snapshot | None = None) -> list[str]:
+        """The IDs of the models that get this task by the policy alone, the most usual one
+        first. ``snapshot`` saves the time to put it together again."""
+        book = (snapshot or self.without_moves()).book
+        return first_models(book, task, self._parts.clock())
+
+    def tasks_of_line(self, line_id: str) -> list[str]:
+        """The tasks that the live version of this model line may get, if it runs."""
+        policy, line = self.policies.active().intact(), f"{LINE}{line_id}"
+        usual = any(row.model == line for row in self._agents.rows())
+        return [
+            task.name
+            for task in policy.tasks
+            if task.line_id == line_id
+            and (usual or any(line in r.models and r.is_for(task.name) for r in policy.rules))
+        ]
+
+    def named(self, target_id: str) -> tuple[str, Resolved]:
+        """How the policy or an agent names this model now. A model line goes first, because
+        that name stays right after a switch."""
+        named = {row.model for row in self._agents.rows() if row.model is not None}
+        named |= self.policies.active().intact().model_names()
+        for name in sorted(named, key=lambda name: (not name.startswith(LINE), name)):
+            found = self._targets.resolve(name)
+            if found.target.id == target_id:
+                return name, found
+        raise RouterNotFoundError(f"Nothing names a model with the ID {target_id}.")
+
+    def finish_move(self, move: Move, new_model: str) -> PolicyVersion | None:
+        """The new model keeps the task for good. None when the active policy already says
+        so, as it does for a new version of the same model line."""
+        old = self._targets.resolve(move.from_model).target.id
+        new = self._targets.resolve(new_model).target.id
+        if old == new or old not in self.models_of_task(move.task):
+            return None
+        before, names = self.policies.active(), (move.task, move.from_model, new_model)
+        policy = with_task_moved(before.intact(), *names, agents=())
+        if old in self.models_of_task(move.task, self._snapshot(policy, None)):
+            agents = [row.id for row in self._agents.rows() if row.model == move.from_model]
+            policy = with_task_moved(before.intact(), *names, agents=agents)
+        reason = f"The task “{move.task}” has moved from “{move.from_name}” to “{move.to_name}”."
+        return self.policies.replace_active(before, policy, reason=reason)
 
     # Changing the policy
 
@@ -289,11 +384,11 @@ class Routing:
     ) -> TriedRequest:
         """What would happen to this request with the active policy, or with another one."""
         self._agents.get(request.agent_id)
-        active = self.policies.active()
+        active, moving = self.policies.active(), self._rollouts.active()
         if policy is None:
-            snapshot = self._snapshot(active.intact(), active)
+            snapshot = self._snapshot(active.intact(), active, moving=moving)
         else:
-            snapshot = self._snapshot(policy, None)
+            snapshot = self._snapshot(policy, None, moving=moving)
         book = snapshot.book
         try:
             decision = rules.decide(
@@ -301,6 +396,7 @@ class Routing:
                 rules.Request(
                     agent_id=request.agent_id,
                     at=self._parts.clock(),
+                    conversation=request.conversation_id,
                     named_task=request.task,
                     data_class=request.data_class,
                     region=request.region,

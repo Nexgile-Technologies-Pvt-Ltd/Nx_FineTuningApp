@@ -57,6 +57,8 @@ CLIENT_LIMIT_HEADER = "x-stainless-read-timeout"
 
 #: "safe" says that a tool of the model's service may run twice for this request.
 REPEAT_HEADER = "x-nx-repeat"
+#: The agent's own name for a conversation. While a task moves, it stays on one model.
+CONVERSATION_HEADER = "x-nx-conversation"
 
 
 CHECK_FAILED = "router.check_failed"
@@ -87,7 +89,7 @@ class Exchange:
         entry = self.entry
         entry.agent_id, entry.project_id = agent.id, agent.project_id
         entry.key_id, entry.is_test = key.id, key.is_test
-        if conversation := headers.get("x-nx-conversation"):
+        if conversation := headers.get(CONVERSATION_HEADER):
             entry.conversation_digest = self.runtime.digests.conversation(conversation)
         settings = self.runtime.settings
         entry.settings_revision = settings.revision
@@ -163,6 +165,8 @@ class Exchange:
         request = Request(
             agent_id=agent.id,
             at=self.entry.at,
+            id=self.entry.id,
+            conversation=headers.get(CONVERSATION_HEADER) or None,
             named_task=None if name == AUTO else name,
             data_class=headers.get("x-nx-data-class") or None,
             region=headers.get("x-nx-region") or None,
@@ -182,6 +186,9 @@ class Exchange:
                 kind="permission_error",
             ) from None
         self.entry.task, self.entry.decision = decision.task, decision.as_dict(book)
+        if (moving := decision.moving) is not None:
+            self.entry.rollout_id, self.entry.rollout_step = moving.id, moving.step
+            self.entry.rollout_new = moving.to_new
         self.entry.details = {
             **decision.details,
             "has_tools": request.has_tools,

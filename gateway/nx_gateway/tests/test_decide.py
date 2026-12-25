@@ -426,8 +426,21 @@ def cases(draw: st.DrawFn) -> tuple[Book, Request]:
             "rules": rules,
         },
     }
+    if len(ids) > 1 and draw(st.booleans()):
+        old, new = draw(st.permutations(ids))[:2]
+        document["moves"] = [
+            {
+                "id": "move",
+                "step": 1,
+                "task": draw(st.sampled_from(NAMES)),
+                "from_target_id": old,
+                "to_target_id": new,
+                "percent": draw(st.integers(1, 100)),
+            }
+        ]
     request = Request(
         agent_id="agent",
+        conversation="c-1",
         at=NOW,
         named_task=draw(value),
         data_class=draw(value),
@@ -475,6 +488,12 @@ def test_no_random_policy_breaks_a_limit_or_skips_the_tests(case: tuple[Book, Re
     assert sum(c.verdict is Verdict.CHOSEN for c in decision.candidates) == bool(decision.plan)
     assert len(set(decision.plan)) == len(decision.plan)
     last = next((r.last for r in policy.rules if r.id in decision.rule_ids), None)
-    if last in decision.plan:
+    if last in decision.plan and decision.moving is None:
         assert decision.plan[-1] == last
+    if decision.moving is not None:
+        move = book.settings.moves[0]
+        assert task == move.task
+        assert decision.plan[0] in (move.from_target_id, move.to_target_id)
+        without = Book(book.settings.model_copy(update={"moves": ()}))
+        assert {*decide(without, request).plan} | {move.to_target_id} >= {*decision.plan}
     assert decide(book, request) == decision

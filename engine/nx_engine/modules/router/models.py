@@ -233,6 +233,67 @@ class LogHourRow(Base):
     cost_picos: Mapped[int]
 
 
+class RolloutRow(Base):
+    """One task on its way from one model to another, in steps."""
+
+    __tablename__ = "router_rollouts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """Also the seed that decides which conversations go first, so it never changes."""
+    task: Mapped[str]
+    from_model: Mapped[str]
+    """Written like the models in a policy: for a model line, whatever is live there."""
+    from_target_id: Mapped[str]
+    """What was behind it at the start."""
+    from_name: Mapped[str]
+    to_model: Mapped[str]
+    to_target_id: Mapped[str]
+    to_name: Mapped[str]
+    plan: Mapped[str]
+    """The steps, as JSON."""
+    percent: Mapped[int]
+    state: Mapped[str]
+    state_reason: Mapped[str]
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    ready_at: Mapped[datetime | None]
+    """Since when the new model answers. Its share begins then."""
+    switch_id: Mapped[str | None]
+    """The switch of the model line in `serving`, after the last step."""
+    stops_model: Mapped[bool]
+    """The move started the model server of the new version. When the task goes back, nobody
+    needs that server any more."""
+
+    __table_args__ = (
+        Index(
+            "uq_router_rollouts_task", "task", unique=True, sqlite_where=text("ended_at IS NULL")
+        ),
+    )
+
+
+class RolloutStepRow(Base):
+    """One step that a move took, and what was measured in it."""
+
+    __tablename__ = "router_rollout_steps"
+
+    rollout_id: Mapped[str] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    """Counts from 1. The gateway sends it back with each request."""
+    position: Mapped[int]
+    """The place of this step in the plan. A jump leaves some out."""
+    percent: Mapped[int]
+    started_at: Mapped[datetime]
+    reason: Mapped[str]
+    author: Mapped[str]
+    requests: Mapped[int] = mapped_column(server_default="0")
+    """Those that belong to the share of the new model."""
+    errors: Mapped[int] = mapped_column(server_default="0")
+    """Those of them that the new model did not answer."""
+    errors_in_a_row: Mapped[int] = mapped_column(server_default="0")
+    old_requests: Mapped[int] = mapped_column(server_default="0")
+    without_conversation: Mapped[int] = mapped_column(server_default="0")
+
+
 class LogGapRow(Base):
     """A place in the log where entries are missing, or can be missing."""
 

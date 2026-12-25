@@ -320,6 +320,7 @@ class FakeRouter:
         *,
         reason: str,
         steps: Sequence[RolloutStep] = DEFAULT_STEPS,
+        from_target_id: str | None = None,
     ) -> Rollout:
         target = self.get_target(to_target_id)
         if target.version_id is not None and target.version_id not in self.passed:
@@ -335,7 +336,8 @@ class FakeRouter:
         rollout = Rollout(
             id=self._new_id("rollout"),
             task=task,
-            from_target_id=self._routes[self._policy].get(task, FRONTIER_TARGET_ID),
+            from_target_id=from_target_id
+            or self._routes[self._policy].get(task, FRONTIER_TARGET_ID),
             to_target_id=to_target_id,
             steps=tuple(steps),
             step_index=0,

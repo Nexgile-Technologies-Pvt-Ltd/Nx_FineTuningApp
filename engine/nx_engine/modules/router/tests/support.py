@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from nx_engine.contracts.router import ModelKind, TargetSpec
 from nx_engine.contracts.security import EgressPurpose
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
+from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, FakeCatalogue
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.evaluation import FakeEvaluation
@@ -58,6 +60,8 @@ class World:
         # The stand-in never connects. The gateway is our own process on this computer.
         self.security.egress.client = own_process_client  # type: ignore[method-assign]
         self.published: list[str] = []
+        self.now: datetime | None = None
+        """Set it to stop the clock of the router."""
         self.router = self.service()
 
     def service(self) -> RouterService:
@@ -76,6 +80,7 @@ class World:
                 security=self.security,
                 publish=lambda topic, data: self.published.append(topic),
                 folder=lambda: self.folder / "gateway",
+                clock=lambda: self.now or utc_now(),
             )
         )
 

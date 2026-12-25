@@ -266,6 +266,27 @@ class Policy(_Frozen):
     """In the written order. The first one that fits decides."""
 
 
+class Move(_Frozen):
+    """One task on its way from one model to another, in steps. It counts for each request
+    that would go to one of the two, and it never lifts a hard limit."""
+
+    id: Id
+    """Also the seed of the assignment, so a conversation keeps its side."""
+    step: Annotated[int, Field(ge=1)]
+    """Counts the steps, so that each request is counted for the step that chose its model."""
+    task: str
+    from_target_id: Id
+    to_target_id: Id
+    percent: Annotated[int, Field(ge=1, le=100)]
+    """The share of the conversations that goes to the new model."""
+
+    @model_validator(mode="after")
+    def _two_models(self) -> Self:
+        if self.from_target_id == self.to_target_id:
+            raise ValueError("a move needs two different targets")
+        return self
+
+
 class Settings(_Frozen):
     schema_name: Annotated[Literal["nx.gateway/v1"], Field(alias="schema")] = "nx.gateway/v1"
     revision: Annotated[int, Field(ge=0)] = 0
@@ -278,6 +299,8 @@ class Settings(_Frozen):
     keys: tuple[Key, ...] = ()
     policy: Policy | None = None
     """None: every request goes to the model of its agent."""
+    moves: tuple[Move, ...] = ()
+    """One for each task at most."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -297,6 +320,10 @@ class Settings(_Frozen):
         for rule in self.policy.rules if self.policy else ():
             if unknown := set(rule.candidates) - targets:
                 raise ValueError(f"rule {rule.id} names unknown targets {sorted(unknown)}")
+        _unique("moving task", [move.task for move in self.moves])
+        for move in self.moves:
+            if unknown := {move.from_target_id, move.to_target_id} - targets:
+                raise ValueError(f"move {move.id} names unknown targets {sorted(unknown)}")
         return self
 
 

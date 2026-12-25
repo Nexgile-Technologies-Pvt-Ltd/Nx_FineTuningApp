@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
@@ -91,6 +91,9 @@ class RoutingRule(_Part):
         "costs. Without one, the usual model of the agent is the last.",
     )
 
+    def is_for(self, task: str) -> bool:
+        return not self.when.tasks or task in self.when.tasks
+
 
 class RoutingFallback(_Part):
     """What happens when a model gives no answer. Each rule says in which order the other
@@ -145,6 +148,44 @@ class RoutingPolicy(_Part):
         """Always the same text for the same policy."""
         values = self.model_dump(mode="json", by_alias=True)
         return json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def with_task_moved(
+    policy: RoutingPolicy, task: str, old: str, new: str, agents: Collection[str]
+) -> RoutingPolicy:
+    """The policy after a task has moved from the model ``old`` to ``new`` for good. Each rule
+    that gave the task to the old model gives it to the new one first, and the old one stays
+    behind it. Everything else is as before. ``agents`` have the old model as their usual one."""
+    rules: list[RoutingRule] = []
+    names = {rule.name for rule in policy.rules}
+
+    def moved(when: RoutingMatch, models: Iterable[str], last: str | None) -> RoutingRule:
+        rule_id = f"moved-{hashlib.sha256(f'{task} {new} {len(rules)}'.encode()).hexdigest()[:12]}"
+        name, number = f"“{task[:80]}” after its move", 1
+        while name in names:
+            number += 1
+            name = f"“{task[:80]}” after its move ({number})"
+        names.add(name)
+        return RoutingRule(
+            id=rule_id,
+            name=name,
+            when=when.model_copy(update={"tasks": (task,)}),
+            models=tuple(dict.fromkeys([new, old, *models])),
+            choose=RoutingChoice.IN_ORDER,
+            last=last if last != new else None,
+        )
+
+    for rule in policy.rules:
+        if old not in rule.models or not rule.is_for(task):
+            rules.append(rule)
+            continue
+        rules.append(moved(rule.when, rule.models, rule.last))
+        if rule.when.tasks != (task,):
+            rules.append(rule)
+    if agents:
+        when = RoutingMatch(agents=tuple(sorted(agents)))
+        rules.append(moved(when, (), None))
+    return policy.model_copy(update={"rules": tuple(rules)})
 
 
 def digest_of(text: str, number: int, author: str, reason: str) -> str:

@@ -65,6 +65,11 @@ class Entry:
     """What the decision looked at: values that the policy knows, and sizes."""
     user_digest: str | None = None
     conversation_digest: str | None = None
+    rollout_id: str | None = None
+    """The move that counted for this request, see ``settings.Move``."""
+    rollout_step: int | None = None
+    rollout_new: bool | None = None
+    """The request belongs to the share of the new model, whichever model answered."""
     failed_models: list[dict[str, Any]] = field(default_factory=list)
     """Each model that was asked before this one and gave no answer."""
     result: Result = Result.FAILED

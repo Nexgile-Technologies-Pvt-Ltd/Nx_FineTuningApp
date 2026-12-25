@@ -54,9 +54,16 @@ class Priced(Protocol):
     def __call__(self, entry: Mapping[str, Any]) -> tuple[Money, str | None] | None: ...
 
 
+class Count(Protocol):
+    """Counts new entries for somebody else, in the transaction that stores them."""
+
+    def __call__(self, session: Session, entries: Sequence[Mapping[str, Any]]) -> None: ...
+
+
 class DecisionLog:
-    def __init__(self, parts: Parts, cost_of: Priced) -> None:
+    def __init__(self, parts: Parts, cost_of: Priced, count: Count) -> None:
         self._parts = parts
+        self._count = count
         self._cost_of = cost_of
 
     # From the gateway
@@ -107,6 +114,7 @@ class DecisionLog:
             if gaps:
                 session.execute(insert(LogGapRow).on_conflict_do_nothing(), gaps)
             gateway.log_instance, gateway.log_number = instance, before
+            self._count(session, new)
         return new
 
     # Reading

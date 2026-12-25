@@ -43,6 +43,13 @@ LINE = "line:"
 """``line:<ID>`` names the version of this model line that is live now. So a switch or a
 rollback in `serving` moves the traffic, and no policy and no agent has to change."""
 
+VERSION = "version:"
+"""``version:<ID>`` names one version, live or not. Only a move in steps uses it."""
+
+#: The version loads, so a move waits for it. Any other refusal is a problem.
+STARTING = "router.starting"
+NOT_RUNNING = "router.not_running"
+
 #: How long an answer about a licence, an address or a key counts (proposed). A change on
 #: the screen asks again at once.
 CHECKED_SECONDS = 60.0
@@ -174,6 +181,8 @@ class Targets:
         cannot run, the model comes with a refusal."""
         if model.startswith(LINE):
             return self._live_version(model.removeprefix(LINE))
+        if model.startswith(VERSION):
+            return self.version(model.removeprefix(VERSION))
         with self._parts.read_session() as session:
             row = session.get(TargetRow, model)
         if row is None or row.removed_at is not None:
@@ -191,15 +200,23 @@ class Targets:
 
     def version(self, version_id: str) -> Resolved:
         """One tuned version, live or not."""
-        for endpoint in self._production_endpoints():
-            if endpoint.model.version_id == version_id:
-                return self._tuned(endpoint)
+        if (endpoint := self.endpoint_of(version_id)) is not None:
+            return self._tuned(endpoint)
+        name, line_id, _ = self._version_name(version_id)
         return _absent(
             version_id,
-            self._version_name(version_id)[0],
-            "router.not_running",
+            name,
+            NOT_RUNNING,
             "This version is not running.",
             kind=ModelKind.TUNED,
+            line_id=line_id,
+            version_id=version_id,
+        )
+
+    def endpoint_of(self, version_id: str) -> Endpoint | None:
+        """The model server that answers real users with this version."""
+        return next(
+            (e for e in self._production_endpoints() if e.model.version_id == version_id), None
         )
 
     def _live_version(self, line_id: str) -> Resolved:
@@ -214,7 +231,7 @@ class Targets:
         return _absent(
             f"{LINE}{line_id}",
             self.line_name(line_id),
-            "router.not_running",
+            NOT_RUNNING,
             reason,
             kind=ModelKind.TUNED,
             line_id=line_id,
@@ -405,6 +422,7 @@ def _absent(
     *,
     kind: ModelKind = ModelKind.OPEN,
     line_id: str | None = None,
+    version_id: str | None = None,
 ) -> Resolved:
     return Resolved(
         gateway.Target(
@@ -413,6 +431,7 @@ def _absent(
             kind=gateway.ModelKind(kind),
             base_url=None,
             line_id=line_id,
+            version_id=version_id,
             refusal=gateway.Refusal(code=code, reason=reason),
         )
     )
@@ -421,8 +440,10 @@ def _absent(
 def _not_ready(endpoint: Endpoint) -> gateway.Refusal | None:
     if endpoint.state is EndpointState.READY:
         return None
+    if endpoint.state is EndpointState.STARTING:
+        return gateway.Refusal(code=STARTING, reason="The model is starting.")
     return gateway.Refusal(
-        code="router.not_running", reason=endpoint.reason or "The model server is not ready."
+        code=NOT_RUNNING, reason=endpoint.reason or "The model server is not ready."
     )
 
 

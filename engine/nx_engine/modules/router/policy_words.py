@@ -7,6 +7,7 @@ decision for each agent and task before and after, so it also knows the tests an
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -341,6 +342,25 @@ def moves(before: Book, after: Book, names: Names, at: datetime) -> list[Traffic
                 )
             )
     return result
+
+
+def first_models(book: Book, task: str, at: datetime) -> list[str]:
+    """The models that get this task now, by ID. The most usual one comes first."""
+    agents, details = [agent.id for agent in book.settings.agents], _details(book)
+    if len(agents) * len(details) > MAX_COMPARED:
+        details = [(None, None, None)]
+    found: Counter[str] = Counter()
+    for agent_id, (data_class, region, user_group) in itertools.product(agents, details):
+        request = Request(
+            agent_id=agent_id,
+            at=at,
+            named_task=task,
+            data_class=data_class,
+            region=region,
+            user_group=user_group,
+        )
+        found.update(decide(book, request).plan[:1])
+    return [target_id for target_id, _ in found.most_common()]
 
 
 def _tasks(*books: Book) -> list[str | None]:

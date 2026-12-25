@@ -9,6 +9,7 @@ rule fits, or whose task nobody recognises, stays with the model of its agent.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from nx_gateway.settings import (
     Key,
     Match,
     ModelKind,
+    Move,
     Policy,
     Price,
     Proof,
@@ -47,6 +49,10 @@ class Request:
 
     agent_id: str
     at: datetime
+    id: str | None = None
+    """Says which model a request without a conversation gets while its task moves."""
+    conversation: str | None = None
+    """The name that the agent gives it. All its requests get the same model then."""
     named_task: str | None = None
     """What the agent says. The key decides if it may."""
     data_class: str | None = None
@@ -77,6 +83,15 @@ class Candidate:
     price_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Moving:
+    """The side that a request got while its task moves in steps."""
+
+    id: str
+    step: int
+    to_new: bool
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
     policy_version_id: str | None
@@ -97,11 +112,13 @@ class Decision:
     unknown_details: tuple[str, ...]
     """Where the agent said something that the policy does not know. The word itself is not
     kept, because it comes from outside and could be anything."""
+    moving: Moving | None = None
+    """None when no move counted for this request."""
 
     def as_dict(self, book: Book) -> dict[str, Any]:
         """For the log. The names go along, because a model can get another one later."""
         values = asdict(self)
-        del values["details"]
+        del values["details"], values["moving"]
         for candidate in values["candidates"]:
             target = book.targets[candidate["target_id"]]
             candidate["target_name"], candidate["kind"] = target.name, target.kind.value
@@ -170,6 +187,7 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
     if rule is not None and rule.last is not None:
         # Behind every other model, also the usual one of the agent.
         candidates.sort(key=lambda c: c.target_id == rule.last)
+    candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates)
 
     allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
     if allowed:
@@ -184,9 +202,10 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
         limit_ids=tuple(limit.id for limit in limits.limits),
         candidates=tuple(candidates),
         plan=tuple(c.target_id for c in allowed),
-        reason=_summary(book, rule, fitting, task, unknown, allowed, candidates),
+        reason=moving_reason or _summary(book, rule, fitting, task, unknown, allowed, candidates),
         details=known,
         unknown_details=tuple(n for n in said if said[n] is not None and known[n] is None),
+        moving=moving,
     )
 
 
@@ -405,6 +424,79 @@ def _usual(target: Target, request: Request, task: str | None, limits: _Bounds) 
         reason_code="router.usual_model",
         reason="It is the usual model of this agent.",
     )
+
+
+# Moving a task in steps
+
+
+def goes_to_new(move: Move, request: Request) -> bool:
+    """The same answer each time, also after a restart. A larger share keeps every
+    conversation that already goes to the new model."""
+    who = request.conversation or request.id
+    if who is None:
+        return False
+    seed = f"{move.id}\n{request.agent_id}\n{who}".encode()
+    return int.from_bytes(hashlib.sha256(seed).digest()[:8]) % 10_000 < move.percent * 100
+
+
+def _in_steps(
+    book: Book,
+    request: Request,
+    task: str | None,
+    limits: _Bounds,
+    candidates: list[Candidate],
+) -> tuple[list[Candidate], Moving | None, str]:
+    """The candidates in their new order, the side of this request, and the reason. A move
+    counts only where the policy would choose between the same two models without it, and
+    where every hard limit allows the new one."""
+    move = next((m for m in book.settings.moves if m.task == task), None)
+    first = next((c for c in candidates if c.verdict is not Verdict.REFUSED), None)
+    if move is None or first is None:
+        return candidates, None, ""
+    by_id = {c.target_id: c for c in candidates}
+    old, target = by_id.get(move.from_target_id), book.targets[move.to_target_id]
+    if (
+        first.target_id not in (move.from_target_id, move.to_target_id)
+        or old is None
+        or old.verdict is Verdict.REFUSED
+        or _broken_limit(target, limits) is not None
+    ):
+        return candidates, None, ""
+
+    names = {t: f"“{book.targets[t].name}”" for t in (move.from_target_id, move.to_target_id)}
+    old_name, new_name = names[move.from_target_id], names[move.to_target_id]
+    share = (
+        f"The task “{task}” moves from {old_name} to {new_name}, which gets {move.percent}% now."
+    )
+    what = "conversation" if request.conversation is not None else "request"
+    others = [c for c in candidates if c is not old and c.target_id != move.to_target_id]
+    if not goes_to_new(move, request):
+        stays = replace(
+            old,
+            reason_code="router.move_old",
+            reason=f"It keeps {100 - move.percent}% of this task while the task moves.",
+        )
+        # The new model stays a fallback where the policy names it.
+        new = by_id.get(move.to_target_id)
+        order = [stays, *([new] if new is not None else []), *others]
+        moving = Moving(move.id, move.step, to_new=False)
+        return order, moving, f"{share} This {what} stays with {old_name}."
+
+    assert task is not None
+    moving = Moving(move.id, move.step, to_new=True)
+    if target.refusal is not None:
+        gone = _refused(target.id, target.refusal.code, target.refusal.reason)
+    elif (proof := _proof(target, task)) is None:
+        gone = _not_passed(target.id, task)
+    else:
+        gets = replace(
+            _priced(target, request, proof),
+            reason_code="router.move_new",
+            reason=f"It gets {move.percent}% of this task in this step of the move.",
+        )
+        return [gets, old, *others], moving, f"{share} This {what} is part of that share."
+    reason = f"{share} This {what} is part of that share, but {new_name} cannot answer now."
+    return [old, *others, gone], moving, f"{reason} So it stays with {old_name}."
 
 
 # Prices
