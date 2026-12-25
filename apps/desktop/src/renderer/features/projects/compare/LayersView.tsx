@@ -24,6 +24,7 @@ import {
 import { useMemo } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
+import { ChartsOfVersion } from '../../../app/evidence';
 import { useLiveReload } from '../../../app/live';
 import type { Line } from '../words';
 import { type LayerChanges, type LayerVersion, layerData } from './data';
@@ -140,7 +141,11 @@ function Changes(props: { line: Line; versions: LayerVersion[] } & Choice & { ve
   const found = useRequest(readLayers(line.id, query), [line.id, versionId, againstId]);
   return (
     <Load state={found} loadingLabel="Checking and reading the adapter">
-      {(data) => <Shown data={data} versions={versions} onVersion={(id) => onChoose(id, null)} />}
+      {(data) => (
+        <ChartsOfVersion versionId={versionId}>
+          <Shown data={data} versions={versions} onVersion={(id) => onChoose(id, null)} />
+        </ChartsOfVersion>
+      )}
     </Load>
   );
 }

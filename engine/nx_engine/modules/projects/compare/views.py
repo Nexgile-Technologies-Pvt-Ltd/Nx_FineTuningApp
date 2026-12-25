@@ -153,6 +153,7 @@ class StudentAndTeacher(ContractModel):
     runs: list[Distillation] = Field(description="The distillations of the line, newest first.")
     run_id: str | None
     student: str | None
+    student_version_id: str | None
     teacher: str | None
     test: TestUsed | None
     overall: Agreement | None

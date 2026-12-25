@@ -189,9 +189,11 @@ def test_no_build_and_no_module_that_makes_them(client: TestClient, line: Compar
 def test_agreement_by_category_and_the_cases_where_only_one_is_right(
     screen: TestClient, line: ComparedLine
 ) -> None:
-    line.distilled()
+    run = line.distilled()
     found = teachers(screen)
     assert (found["teacher"], found["student"]) == ("Sample Teacher 70B", "v3")
+    # The charts go into the evidence pack of this version.
+    assert found["student_version_id"] == run.version_id is not None
     assert found["overall"] == {
         "cases": 272,
         "both_right": 202,

@@ -72,6 +72,7 @@ def read(service: ProjectsService, line_id: str, run_id: str | None) -> StudentA
         runs=[Distillation(id=it.id, name=it.name, created_at=it.created_at) for it in runs],
         run_id=run.id if run else None,
         student=None,
+        student_version_id=run.version_id if run else None,
         teacher=None,
         test=None,
         overall=None,

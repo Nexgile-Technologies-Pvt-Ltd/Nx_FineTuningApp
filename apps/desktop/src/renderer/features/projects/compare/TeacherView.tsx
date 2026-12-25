@@ -28,6 +28,7 @@ import {
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
+import { ChartsOfVersion } from '../../../app/evidence';
 import { useLiveReload } from '../../../app/live';
 import type { Line } from '../words';
 import { agreementData, partOf, stepsData, type Taught } from './data';
@@ -117,14 +118,18 @@ function Both({ data, onRun }: { data: Taught; onRun: (id: string) => void }) {
       )}
       {agreement ? (
         <>
-          <Chart chart={charts.agreement} data={agreement} />
+          <ChartsOfVersion versionId={data.student_version_id}>
+            <Chart chart={charts.agreement} data={agreement} />
+          </ChartsOfVersion>
           <OnlyStudent data={data} />
         </>
       ) : (
         <Nothing why={data.no_cases} />
       )}
       {data.steps.length > 0 ? (
-        <Chart chart={charts.steps} data={steps} />
+        <ChartsOfVersion versionId={data.student_version_id}>
+          <Chart chart={charts.steps} data={steps} />
+        </ChartsOfVersion>
       ) : (
         data.no_steps?.reason !== data.no_cases?.reason && <Nothing why={data.no_steps} />
       )}

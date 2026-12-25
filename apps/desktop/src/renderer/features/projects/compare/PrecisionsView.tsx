@@ -31,6 +31,7 @@ import {
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
+import { ChartsOfVersion } from '../../../app/evidence';
 import { useLiveReload } from '../../../app/live';
 import { useRights } from '../../../app/rights';
 import type { Line } from '../words';
@@ -177,11 +178,13 @@ function Builds(props: {
         rows={data.builds}
         rowId={(build) => build.version_id}
       />
-      {isAnyTested && <Chart chart={charts.scores} data={chartData} />}
-      <div className="compare-pair">
-        <Chart chart={charts.memory} data={chartData} />
-        <Chart chart={charts.speed} data={chartData} />
-      </div>
+      <ChartsOfVersion versionId={data.version_id}>
+        {isAnyTested && <Chart chart={charts.scores} data={chartData} />}
+        <div className="compare-pair">
+          <Chart chart={charts.memory} data={chartData} />
+          <Chart chart={charts.speed} data={chartData} />
+        </div>
+      </ChartsOfVersion>
       {testing && (
         <TestDialog
           lineId={line.id}

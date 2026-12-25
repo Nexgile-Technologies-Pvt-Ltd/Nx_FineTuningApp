@@ -157,6 +157,34 @@ test('two adapters beside each other, down to the modules of a layer, with the k
   await expect(dialog.getByRole('grid')).toContainText('self_attn.q_proj');
 });
 
+test('a chart goes into the evidence pack of its version, with its picture and its numbers', async ({
+  page,
+}) => {
+  await open(page);
+  const sent: Array<{ url: string; body: Record<string, string> }> = [];
+  await page.route('**/api/v1/registry/versions/*/charts', (route) => {
+    sent.push({ url: route.request().url(), body: route.request().postDataJSON() });
+    return route.fulfill({ status: 201, json: {} });
+  });
+  await page.getByLabel('Version to look at').selectOption({ label: 'v3, an adapter' });
+  for (const id of ['precision-scores', 'teacher-steps', 'layer-changes']) {
+    await chart(page, id).getByRole('button', { name: 'Export' }).click();
+    await page.getByRole('menuitem', { name: 'Attach to evidence pack' }).click();
+    await expect(page.getByText('Attached to the evidence pack.').first()).toBeVisible();
+    await expect.poll(() => sent.at(-1)?.body.chart_id).toBe(id);
+    const { url, body } = sent.at(-1) ?? { url: '', body: {} };
+    expect(url).toContain(`/versions/${BUILDS.version_id}/charts`);
+    expect(
+      Buffer.from(body.png_base64 ?? '', 'base64')
+        .subarray(1, 4)
+        .toString(),
+    ).toBe('PNG');
+    await expect(chart(page, id)).toContainText(body.finding ?? 'no finding');
+    // Whoever reads the pack must see that these numbers are made up.
+    expect(body.table_csv).toContain('made up');
+  }
+});
+
 test('the view follows the rules of WCAG 2.2 AA', async ({ page }) => {
   const [first, second] = LAYERS.changes;
   const address = `${await open(page)}&layers=${first.version_id}&against=${second.version_id}`;

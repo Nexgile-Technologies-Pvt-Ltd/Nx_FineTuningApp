@@ -301,6 +301,22 @@ describe('the view', () => {
     );
   });
 
+  it('offers a chart for the evidence pack only when its model is a version', async () => {
+    answers['/student-and-teacher'] = { ...learned, student_version_id: null };
+    show();
+    const attach = async (id: string) => {
+      fireEvent.click(within(await chart(id)).getByRole('button', { name: 'Export' }));
+      const item = await screen.findByRole('menuitem', { name: /Attach to evidence pack/ });
+      const words = item.closest('[role="menu"]')?.textContent;
+      fireEvent.keyDown(item, { key: 'Escape' });
+      return words;
+    };
+    const blocked = 'Open this chart from a model version to attach it.';
+    expect(await attach('precision-scores')).not.toContain(blocked);
+    await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
+    expect(await attach('teacher-agreement')).toContain(blocked);
+  });
+
   it('says why there is nothing to compare', async () => {
     answers['/precisions'] = {
       ...precisions,
