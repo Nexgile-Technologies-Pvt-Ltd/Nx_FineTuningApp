@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import (
     Budget,
+    BuildParticipant,
     InUseError,
     LineAction,
     LineArchivedError,
@@ -29,6 +30,7 @@ from nx_engine.contracts.projects import (
     ModelLine,
     NameTakenError,
     Outcome,
+    Participant,
     Project,
     ProjectNotFoundError,
     ProjectParticipant,
@@ -59,7 +61,6 @@ from .models import LineRow, LogRow, ProjectRow, RunRow
 
 log = logging.getLogger(__name__)
 
-Participant = LineParticipant | ProjectParticipant | StepParticipant
 
 STAGES = list(Stage)
 
@@ -474,6 +475,10 @@ class ProjectsService:
 
     def _of_steps(self) -> list[StepParticipant]:
         return [one for one in self.participants() if isinstance(one, StepParticipant)]
+
+    def builders(self) -> list[BuildParticipant]:
+        """The modules that make smaller builds of a version."""
+        return [one for one in self.participants() if isinstance(one, BuildParticipant)]
 
     def _record(
         self,

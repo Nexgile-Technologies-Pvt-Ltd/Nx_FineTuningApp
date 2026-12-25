@@ -401,6 +401,54 @@ class StepParticipant(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MeasuredSpeed:
+    """How fast a build answered on one device."""
+
+    tokens_per_second: float
+    """Output tokens of one answer at a time."""
+    device: str
+    """In words that are the same for the same hardware, for example "NVIDIA A10G, 24 GB".
+    Speeds on two devices are shown, and never ranked."""
+    measured_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Build:
+    """A version of a model line in one precision (SRV-8, VIS-4). Its scores come from
+    `evaluation`, so they are not in here."""
+
+    version_id: str
+    original_version_id: str
+    """The version that it was made from. The original names itself."""
+    bits: int
+    """16, 8 or 4."""
+    method: str | None = None
+    """How the weights were made smaller, for example "AWQ" or "GGUF Q4_K_M"."""
+    memory_bytes: int | None = None
+    """What the model needs while it answers. None means not measured."""
+    memory_is_measured: bool = False
+    """False means that it was calculated."""
+    speed: MeasuredSpeed | None = None
+
+
+@runtime_checkable
+class BuildParticipant(Protocol):
+    """Registered by the module that makes smaller builds: `serving`. One class can be this
+    and a `LineParticipant`."""
+
+    @property
+    def module(self) -> str: ...
+
+    def builds(self, line_id: str) -> Sequence[Build]:
+        """Every original that has a smaller build, and those builds, tested or not. Leave out
+        builds that failed to be made. Be quick: a screen waits for it."""
+        ...
+
+
+type Participant = LineParticipant | ProjectParticipant | StepParticipant | BuildParticipant
+
+
 @runtime_checkable
 class Projects(Protocol):
     def get(self, project_id: str) -> Project:
@@ -429,7 +477,7 @@ class Projects(Protocol):
         when the line or its project is archived, and LineNotFoundError."""
         ...
 
-    def register(self, participant: LineParticipant | ProjectParticipant | StepParticipant) -> None:
+    def register(self, participant: Participant) -> None:
         """Call this in `start()` of your `service.py`, once for your module: a second call
-        replaces the first. One object can be all three kinds of participant."""
+        replaces the first. One object can be several kinds of participant."""
         ...
