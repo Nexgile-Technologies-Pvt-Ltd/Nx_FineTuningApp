@@ -125,6 +125,13 @@ def test_a_branch_name_is_not_a_commit() -> None:
     assert "not a branch" in problems(data)["base_model.commit"]
 
 
+def test_a_digest_has_one_spelling() -> None:
+    # `datasets` writes the bare digits.
+    data = choices()
+    data["stages"][0]["dataset"] = {"version_id": "v1", "digest": "0" * 64}  # type: ignore[index]
+    assert parse_run_spec(data) == parse_run_spec(choices())
+
+
 def test_beta_belongs_to_preference_tuning_only() -> None:
     data = choices()
     data["stages"][0]["settings"] = {"beta": 0.1}  # type: ignore[index]

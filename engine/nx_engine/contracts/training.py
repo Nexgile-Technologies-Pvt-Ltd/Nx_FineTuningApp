@@ -181,10 +181,15 @@ def _not_bool(value: object) -> object:
     return value
 
 
-Digest = Annotated[
-    str,
-    AfterValidator(lambda t: _match(_DIGEST, t, "must be 'sha256:' and 64 lowercase hex digits")),
-]
+def _digest(text: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{64}", text):
+        text = f"sha256:{text}"
+    return _match(_DIGEST, text, "must be 'sha256:' and 64 lowercase hex digits")
+
+
+Digest = Annotated[str, AfterValidator(_digest)]
+"""`sha256:` and 64 hex digits. The bare digits, as `datasets` and `registry` write them, are
+accepted and get the prefix, so that one content has one spelling here."""
 Commit = Annotated[
     str,
     AfterValidator(
@@ -568,7 +573,7 @@ class RunFolder:
     events.jsonl    what happens, one line each                     written by the worker
     record.json     what happened, for TRN-9                        written by the worker
     checkpoints/    to resume from                                  written by the worker
-    adapter/        the result                                      written by the worker
+    adapter/        the result of each stage, as stage-0, stage-1   written by the worker
     """
 
     def __init__(self, path: Path) -> None:

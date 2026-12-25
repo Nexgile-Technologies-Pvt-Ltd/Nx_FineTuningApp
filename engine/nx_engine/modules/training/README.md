@@ -31,7 +31,7 @@ The fake worker writes `/tmp/run-1/events.jsonl` as the real one does. Scenarios
 | `events.jsonl` | worker | One event a line |
 | `record.json` | worker | What happened: seed, versions, datasets, GPU hours, estimated compute (TRN-9) |
 | `checkpoints/` | worker | To resume from |
-| `adapter/` | worker | The result, as safetensors |
+| `adapter/stage-0/` | worker | The result of each stage, as safetensors. The record names the one to use |
 
 The base model is not in the folder. The worker gets it with `--model-dir`.
 

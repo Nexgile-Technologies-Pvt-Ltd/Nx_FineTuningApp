@@ -285,7 +285,7 @@ def sample_events(
                     CheckpointEvent,
                     stage=stage,
                     step=step,
-                    path=f"checkpoints/stage-{stage}-step-{step:08d}",
+                    path=f"checkpoints/stage-{stage}/checkpoint-{step}",
                     bytes=300 * 1024**2,
                     reason=CheckpointReason.SCHEDULE,
                     best=better,
@@ -299,7 +299,7 @@ def sample_events(
                         stage=stage,
                         step=step,
                         best_step=best_step,
-                        adapter="adapter",
+                        adapter="adapter/stage-0",
                     )
                     return events
             if scenario is Scenario.CRASHED and step == steps // 2:
@@ -324,7 +324,7 @@ def sample_events(
         stage=stages - 1,
         step=steps,
         best_step=best_step,
-        adapter="adapter",
+        adapter=f"adapter/stage-{stages - 1}",
     )
     return events
 
@@ -521,7 +521,7 @@ def replay(
                         CheckpointEvent,
                         stage=stage,
                         step=step,
-                        path=f"checkpoints/stage-{stage}-step-{step:08d}",
+                        path=f"checkpoints/stage-{stage}/checkpoint-{step}",
                         bytes=300 * 1024**2,
                         reason=CheckpointReason.PAUSE if pausing else CheckpointReason.CANCEL,
                     )
