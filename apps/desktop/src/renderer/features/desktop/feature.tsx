@@ -1,10 +1,11 @@
 import { defineFeature } from '../../app/feature';
 import './desktop.css';
+import { BackgroundCard } from './jobs/BackgroundCard';
 import { TopBar } from './TopBar';
 import { MissingWorkspace, NoWorkspace, UnsafeWorkspace } from './workspaces/NoWorkspace';
 import { WorkspacesScreen } from './workspaces/WorkspacesScreen';
 
-/** The app itself: workspaces and the connection. No module of the engine belongs to it. */
+/** The app itself: workspaces, the connection, and work without a window. No module of the engine belongs to it. */
 export default defineFeature({
   module: 'desktop',
   menu: [
@@ -18,6 +19,7 @@ export default defineFeature({
   ],
   routes: [{ path: '/desktop/workspaces', title: 'Workspaces', screen: WorkspacesScreen }],
   topBar: TopBar,
+  about: BackgroundCard,
   problemScreens: {
     'core.no_workspace': NoWorkspace,
     'core.workspace_not_found': MissingWorkspace,

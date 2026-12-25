@@ -10,6 +10,7 @@ import {
   type ApiRequest,
   type ApiResponse,
   type AppInfo,
+  type BackgroundSettings,
   type ChooseOptions,
   type ChooseSaveOptions,
   type EventBatch,
@@ -87,6 +88,12 @@ export interface HandlerParts {
   openLink(address: string): Promise<OpenLinkResult>;
   info(): AppInfo;
   setTheme(theme: Theme): void;
+  background: {
+    settings(): BackgroundSettings;
+    change(settings: Partial<BackgroundSettings>): void;
+    away(): string | null;
+    seen(): void;
+  };
 }
 
 function fileGone(): ApiResponse {
@@ -300,4 +307,20 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   );
   bridge.handle(CHANNELS.engineState, nothing, () => link.state());
   bridge.handle(CHANNELS.engineRetry, nothing, () => link.retry());
+
+  // Work without a window
+  bridge.handle(CHANNELS.backgroundSettings, nothing, () => parts.background.settings());
+  bridge.handle(
+    CHANNELS.backgroundChange,
+    object({
+      keepAwake: optional(oneOf('always', 'plugged_in', 'never')),
+      startAtLogin: optional(boolean),
+    }),
+    (settings) => {
+      parts.background.change(settings as Partial<BackgroundSettings>);
+      return parts.background.settings();
+    },
+  );
+  bridge.handle(CHANNELS.backgroundAway, nothing, () => parts.background.away());
+  bridge.handle(CHANNELS.backgroundSeen, nothing, () => parts.background.seen());
 }

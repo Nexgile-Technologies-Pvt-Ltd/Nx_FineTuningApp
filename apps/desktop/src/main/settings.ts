@@ -4,18 +4,41 @@
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
-import type { Theme } from '../preload/contract';
+import type { KeepAwake, Theme } from '../preload/contract';
 
 export interface DesktopSettings {
   theme: Theme;
   /** The engine whose files were found to be complete. */
   checkedEngine: string;
+  /** Whether the computer may sleep while a job works. */
+  keepAwake: KeepAwake;
+  /** The user lets the app start when they log in, so that jobs go on after a restart. */
+  startAtLogin: boolean;
+  /** Jobs that the app paused when it quit. They go on at the next start. */
+  goOn: readonly string[];
+  /** When the last window was closed while jobs worked, or empty. The next window tells what happened since. */
+  awaySince: string;
 }
 
-const DEFAULTS: DesktopSettings = { theme: 'system', checkedEngine: '' };
+const DEFAULTS: DesktopSettings = {
+  theme: 'system',
+  checkedEngine: '',
+  keepAwake: 'plugged_in',
+  startAtLogin: false,
+  goOn: [],
+  awaySince: '',
+};
 
-const isTheme = (value: unknown): value is Theme =>
-  value === 'system' || value === 'light' || value === 'dark';
+const text = (value: unknown): value is string => typeof value === 'string';
+/** What a file that somebody edited must look like. Anything else becomes the default. */
+const CHECKS: { [K in keyof DesktopSettings]: (value: unknown) => boolean } = {
+  theme: (value) => value === 'system' || value === 'light' || value === 'dark',
+  checkedEngine: text,
+  keepAwake: (value) => value === 'always' || value === 'plugged_in' || value === 'never',
+  startAtLogin: (value) => typeof value === 'boolean',
+  goOn: (value) => Array.isArray(value) && value.length <= 1000 && value.every(text),
+  awaySince: text,
+};
 
 export class SettingsFile {
   private settings: DesktopSettings;
@@ -37,12 +60,9 @@ export class SettingsFile {
 
   private read(): DesktopSettings {
     try {
-      const value = JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, unknown> | null;
-      const { theme, checkedEngine } = value ?? {};
-      return {
-        theme: isTheme(theme) ? theme : DEFAULTS.theme,
-        checkedEngine: typeof checkedEngine === 'string' ? checkedEngine : DEFAULTS.checkedEngine,
-      };
+      const value = (JSON.parse(readFileSync(this.file, 'utf8')) ?? {}) as Record<string, unknown>;
+      const known = Object.entries(CHECKS).filter(([name, check]) => check(value[name]));
+      return { ...DEFAULTS, ...Object.fromEntries(known.map(([name]) => [name, value[name]])) };
     } catch {
       return { ...DEFAULTS };
     }

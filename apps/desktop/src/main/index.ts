@@ -3,9 +3,26 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { app, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell } from 'electron';
+import {
+  app,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  powerMonitor,
+  powerSaveBlocker,
+  protocol,
+  session,
+  shell,
+} from 'electron';
 
-import { APP_SCHEME, CHANNELS, type AppCommand, type AppInfo } from '../preload/contract';
+import {
+  APP_SCHEME,
+  CHANNELS,
+  type AppCommand,
+  type AppInfo,
+  type NotificationRequest,
+} from '../preload/contract';
 import { createAppProtocol } from './app-protocol';
 import { connectBridge } from './bridge-handlers';
 import { detectCapabilities, type Capabilities } from './capabilities';
@@ -18,6 +35,14 @@ import { mixedVersionProblem } from './engine/problems';
 import { cleanEngineLine } from './engine/stderr';
 import { EngineSupervisor, StartFailure } from './engine/supervisor';
 import { FileHandles } from './file-handles';
+import { Background } from './jobs/background';
+import { readBattery } from './jobs/battery';
+import { setStartAtLogin, startedAtLogin } from './jobs/login';
+import { PowerGuard } from './jobs/power';
+import { SmallWindow } from './jobs/small-window';
+import { AppTray } from './jobs/tray';
+import { isWorking, type Job, JobWatcher } from './jobs/watcher';
+import { jobRoute, lowBattery, pluggedIn } from './jobs/words';
 import { APP_NAME, dataFolderFromArguments, defaultDataFolder } from './folders';
 import { Bridge } from './ipc';
 import { createLinkHandler } from './links';
@@ -27,6 +52,7 @@ import { buildMenu } from './menu';
 import { showNotification } from './notifications';
 import { lockContents, lockSession } from './session-lock';
 import { SettingsFile } from './settings';
+import { screenAddress } from './shell/pages';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const QUIT = '--quit';
@@ -141,6 +167,8 @@ async function main(): Promise<void> {
       if (clean !== null) log.write('engine', clean);
     },
     onNote: note,
+    // Who lets the app start at login wants the jobs to go on after a restart without a question.
+    interruptedJobs: () => (settings.get('startAtLogin') ? 'go_on' : 'ask'),
     diagnose: () => findDamagedFile(engineFolder),
   });
 
@@ -148,23 +176,132 @@ async function main(): Promise<void> {
   const attached = app.isPackaged ? null : AttachedEngine.fromEnvironment(process.env);
   const engine: EngineLink = attached ?? supervisor;
 
+  /** The jobs were asked, and the app is on its way out. */
+  let leaving = false;
+  let stopped = false;
+
   const bridge = new Bridge(ipcMain, (channel, reason) => note(`Refused ${channel}: ${reason}`));
   const mainWindow = new MainWindow({
     preload: preloadPath(here),
     stateFile: path.join(app.getPath('userData'), 'window.json'),
     titleSuffix: testBuild ? ' (unsigned test build)' : '',
     engineReady: () => engine.state().status === 'ready',
-    onCreated: (window) => bridge.trust(window.webContents),
+    onCreated: (window) => {
+      bridge.trust(window.webContents);
+      endWithSession(window);
+      background.windowOpened();
+    },
+    onClosed: () => {
+      if (!stopped && !leaving && !background.windowClosed()) app.quit();
+    },
     onCrash: (reason) => note(`A screen crashed (${reason}) and was loaded again.`),
   });
   const command = (value: AppCommand): void => {
-    mainWindow.show().webContents.send(CHANNELS.appCommand, value);
+    const open = mainWindow.current !== null;
+    const window = mainWindow.show(screenAddress(value.route));
+    // A new window opens on the screen by itself.
+    if (open) window.webContents.send(CHANNELS.appCommand, value);
   };
+  const notify = async (request: NotificationRequest): Promise<boolean> => {
+    if (!capabilities.notifications) return false;
+    const { route } = request;
+    return showNotification(request, () => {
+      if (route) command({ command: 'navigate', route });
+      else mainWindow.show();
+    });
+  };
+
+  // Work without a window
+  const client = new EngineClient(engine);
+  const jobs = new JobWatcher(engine, client);
+  const openJob = (job: Job): void => command({ command: 'navigate', route: jobRoute(job) });
+  const tray = new AppTray({ open: () => mainWindow.show(), openJob, quit: () => app.quit() });
+  const smallWindow = new SmallWindow({
+    preload: preloadPath(here),
+    onCreated: (window) => {
+      bridge.trust(window.webContents);
+      endWithSession(window);
+    },
+    onOpen: (route) => mainWindow.show(route),
+    onQuit: () => app.quit(),
+  });
+  const background = new Background({
+    jobs,
+    settings,
+    hasTray: () => capabilities.tray,
+    showBehind: (active) => {
+      if (active === null) {
+        tray.hide();
+        smallWindow.close();
+        return;
+      }
+      if (capabilities.tray) tray.show(active);
+      smallWindow.open(!capabilities.tray);
+    },
+    hasWindow: () => mainWindow.current !== null,
+    isWatched: () => mainWindow.current?.isFocused() ?? false,
+    closeWindow: () => mainWindow.current?.close(),
+    ask: async (question) => {
+      const options: Electron.MessageBoxOptions = {
+        type: 'question',
+        ...question,
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      };
+      const parent = mainWindow.current;
+      const answer = await (parent
+        ? dialog.showMessageBox(parent, options)
+        : dialog.showMessageBox(options));
+      return answer.response;
+    },
+    showWaiting: () => mainWindow.showClosing(),
+    notify: (title, body, job) =>
+      void notify({ title, body, ...(job ? { route: jobRoute(job) } : {}) }),
+  });
+  const power = new PowerGuard({
+    keepAwake: () => settings.get('keepAwake'),
+    supply: async () => {
+      const page = mainWindow.current ?? smallWindow.current;
+      const battery = await readBattery(page?.webContents ?? null);
+      // Electron cannot tell on Linux, and there the page can.
+      const onBattery =
+        process.platform === 'linux'
+          ? battery?.charging === false
+          : powerMonitor.isOnBatteryPower();
+      return { onBattery, level: battery?.level ?? null };
+    },
+    stayAwake: () => {
+      const blocker = powerSaveBlocker.start('prevent-app-suspension');
+      return () => powerSaveBlocker.stop(blocker);
+    },
+    jobs: () => jobs.active(),
+    act: (id, action) => jobs.act(id, action),
+    onLow: (paused) => {
+      note(`The battery is low, so ${paused.length} job(s) were paused.`);
+      void notify(lowBattery(paused));
+    },
+    onPluggedIn: (resumed) => void notify(pluggedIn(resumed)),
+  });
+  jobs.listen({
+    onActive: (active) => {
+      background.jobsChanged(active);
+      void power.look();
+    },
+    onNews: (job) => background.jobNews(job),
+  });
+  powerMonitor.on('on-battery', () => void power.look());
+  powerMonitor.on('on-ac', () => void power.look());
+  powerMonitor.on('resume', () => {
+    note('The computer woke up.');
+    void jobs.look();
+    void power.look();
+  });
 
   const files = new FileHandles();
   connectBridge(bridge, {
     link: engine,
-    client: new EngineClient(engine),
+    client,
     files,
     chooseFiles: async (options) => {
       const window = mainWindow.current;
@@ -191,14 +328,7 @@ async function main(): Promise<void> {
       });
       return answer.canceled || !answer.filePath ? null : answer.filePath;
     },
-    notify: async (request) => {
-      if (!capabilities.notifications) return false;
-      const { route } = request;
-      return showNotification(request, () => {
-        if (route) command({ command: 'navigate', route });
-        else mainWindow.show();
-      });
-    },
+    notify,
     openLink,
     info: (): AppInfo => ({
       name: APP_NAME,
@@ -213,6 +343,22 @@ async function main(): Promise<void> {
     setTheme: (theme) => {
       settings.set('theme', theme);
       nativeTheme.themeSource = theme;
+    },
+    background: {
+      settings: () => ({
+        keepAwake: settings.get('keepAwake'),
+        startAtLogin: app.isPackaged ? settings.get('startAtLogin') : null,
+      }),
+      change: ({ keepAwake, startAtLogin }) => {
+        if (keepAwake) settings.set('keepAwake', keepAwake);
+        if (typeof startAtLogin === 'boolean' && app.isPackaged) {
+          setStartAtLogin(startAtLogin);
+          settings.set('startAtLogin', startAtLogin);
+        }
+        void power.look();
+      },
+      away: () => settings.get('awaySince') || null,
+      seen: () => settings.set('awaySince', ''),
     },
   });
   engine.onState((state) => {
@@ -237,25 +383,68 @@ async function main(): Promise<void> {
 
   app.on('second-instance', (_event, args) => {
     if (args.includes(QUIT)) app.quit();
-    else mainWindow.show();
+    else if (!startedAtLogin(args)) mainWindow.show();
   });
   app.on('activate', () => mainWindow.show());
-  app.on('window-all-closed', () => app.quit());
+  // The main window decides in `onClosed`. Without this listener, Electron would quit.
+  app.on('window-all-closed', () => {});
 
-  let stopped = false;
-  app.on('before-quit', (event) => {
+  const stopAndQuit = async (): Promise<void> => {
+    power.close();
+    jobs.close();
+    tray.hide();
+    smallWindow.close();
+    await supervisor.stop();
+    stopped = true;
+    note('Stopped.');
+    app.quit();
+  };
+  app.on('before-quit', async (event) => {
     if (stopped) return;
     event.preventDefault();
-    void supervisor.stop().then(() => {
-      stopped = true;
-      note('Stopped.');
-      app.quit();
+    if (leaving || !(await background.mayQuit()) || leaving) return;
+    leaving = true;
+    await stopAndQuit();
+  });
+  /** The user logs out, or the computer shuts down. */
+  const endNow = async (): Promise<void> => {
+    if (leaving) return;
+    leaving = true;
+    note('The session ends.');
+    await background.endNow();
+    await stopAndQuit();
+  };
+  const endWithSession = (window: Electron.BrowserWindow): void => {
+    window.on('session-end', () => void endNow());
+  };
+  powerMonitor.on('shutdown', (event?: Electron.Event) => {
+    event?.preventDefault();
+    void endNow();
+  });
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    process.on(signal, () => void endNow());
+  }
+
+  const ready = new Promise<boolean>((resolve) => {
+    engine.onState(({ status }) => {
+      if (status === 'ready') resolve(true);
+      if (status === 'failed') resolve(false);
     });
   });
-
+  const wentOn = ready.then((works) => (works ? background.goOn() : undefined));
+  jobs.start();
+  power.start();
   if (!attached) supervisor.start();
-  mainWindow.show();
+  const withoutWindow = startedAtLogin(process.argv);
+  if (!withoutWindow) mainWindow.show();
   capabilities = await detectCapabilities();
+  if (!withoutWindow) return;
+  // At login. Without work there is no reason to stay.
+  await wentOn;
+  await jobs.look();
+  if (mainWindow.current || leaving) return;
+  if (jobs.active().some(isWorking)) background.startBehind();
+  else app.quit();
 }
 
 /**

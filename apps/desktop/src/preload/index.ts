@@ -89,6 +89,12 @@ const bridge: NxBridge = {
     onState: (listener) => listen<EngineState>(CHANNELS.engineStateChanged, listener),
     retry: () => ipcRenderer.invoke(CHANNELS.engineRetry),
   },
+  background: {
+    settings: () => ipcRenderer.invoke(CHANNELS.backgroundSettings),
+    change: (settings) => ipcRenderer.invoke(CHANNELS.backgroundChange, settings),
+    away: () => ipcRenderer.invoke(CHANNELS.backgroundAway),
+    seen: () => ipcRenderer.invoke(CHANNELS.backgroundSeen),
+  },
 };
 
 contextBridge.exposeInMainWorld('nx', bridge);

@@ -16,7 +16,14 @@ import {
   spawnProblem,
   type StartProblem,
 } from './problems';
-import { helloLine, lineReader, parseEngineLine, PROTOCOL, shutdownLine } from './protocol';
+import {
+  helloLine,
+  type InterruptedJobs,
+  lineReader,
+  parseEngineLine,
+  PROTOCOL,
+  shutdownLine,
+} from './protocol';
 
 export const HEALTH_PATH = '/api/v1/core/health';
 
@@ -54,6 +61,8 @@ export interface SupervisorOptions {
   /** Called for each start. Throws a `StartFailure` when a start makes no sense. */
   command(): EngineCommand;
   timing?: Partial<Timing>;
+  /** For the first start of the app. When the app starts a crashed engine again, its jobs go on. */
+  interruptedJobs?(): InterruptedJobs;
   /** A line of the engine's standard error. */
   onLog(line: string): void;
   /** Looks for the cause of a failed start, for example a file that a virus scanner took away. */
@@ -87,6 +96,7 @@ export class EngineSupervisor implements EngineLink {
   private run: Run | null = null;
   private failures = 0;
   private stopping = false;
+  private wasReady = false;
   private preparation: 'open' | 'running' | 'done' = 'open';
   private restartTimer: NodeJS.Timeout | null = null;
   private stableTimer: NodeJS.Timeout | null = null;
@@ -227,7 +237,8 @@ export class EngineSupervisor implements EngineLink {
       this.ended(run, run.reported ?? problem, run.reported !== null);
     });
     child.stdin?.on('error', () => {});
-    child.stdin?.write(helloLine(token));
+    const interrupted = this.wasReady ? 'go_on' : this.options.interruptedJobs?.();
+    child.stdin?.write(helloLine(token, interrupted));
     child.stdout?.on(
       'data',
       lineReader((line) => this.receive(run, line)),
@@ -291,6 +302,7 @@ export class EngineSupervisor implements EngineLink {
     if (this.silenceTimer) clearTimeout(this.silenceTimer);
     this.silenceTimer = null;
     this.options.onNote(`The engine is ready (process ${run.child.pid ?? '-'}).`);
+    this.wasReady = true;
     this.setState({ status: 'ready', attempt: 0 });
     this.stableTimer = setTimeout(() => {
       this.failures = 0;

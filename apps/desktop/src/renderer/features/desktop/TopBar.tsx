@@ -3,6 +3,7 @@ import { unwrap } from '@nexgile/api-client';
 import { Icon, useRequest } from '@nexgile/ui';
 import { engine } from '../../app/engine';
 import { ConnectionButton } from './connection/ConnectionPanel';
+import { WhileAway } from './jobs/WhileAway';
 
 export function TopBar() {
   const status = useRequest((signal) => unwrap(engine.GET('/api/v1/core/status', { signal })), []);
@@ -19,6 +20,7 @@ export function TopBar() {
         </a>
       )}
       <ConnectionButton hasSecurity={hasSecurity} />
+      <WhileAway />
     </div>
   );
 }

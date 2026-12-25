@@ -1,6 +1,7 @@
 /**
  * The few pages that have to work without the engine and without the React screens:
- * the start screen, "Something is wrong", and the page after a screen crashed often.
+ * the start screen, "Something is wrong", the page after a screen crashed often, the small
+ * window that shows the jobs, and the page while the app saves the work before it quits.
  *
  * They are plain files in code, so that there is nothing to copy when the app is built.
  */
@@ -9,6 +10,8 @@ import { APP_NAME } from '../folders';
 export const SHELL_PATH = '/_shell/';
 export const START_PAGE = `${SHELL_PATH}start.html`;
 export const CRASHED_PAGE = `${SHELL_PATH}crashed.html`;
+export const JOBS_PAGE = `${SHELL_PATH}jobs.html`;
+export const CLOSING_PAGE = `${SHELL_PATH}closing.html`;
 
 const page = (title: string, body: string, script?: string): string => `<!doctype html>
 <html lang="en">
@@ -78,6 +81,12 @@ button, a.button {
 }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 code { overflow-wrap: anywhere; }
+.small { font-size: .875rem; margin: -1rem -1rem 0; }
+.small h1 { font-size: 1rem; }
+.small ul { list-style: none; margin: 0 0 1rem; padding: 0; max-height: 5rem; overflow: auto; }
+.small li { display: grid; grid-template-columns: 1fr auto; gap: 0 .5rem; }
+.small li a { color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.small li progress { grid-column: 1 / -1; margin: 0 0 .5rem; }
 `;
 
 const startBody = `<section id="starting">
@@ -147,6 +156,65 @@ const crashedBody = `<h1>This screen keeps closing</h1>
 <p>It stopped several times in a row, so the app no longer opens it by itself. Your work and your running jobs are not affected.</p>
 <p><a class="button" href="/">Go to the home screen</a></p>`;
 
+const closingBody = `<h1>Saving the work</h1>
+<progress aria-label="Saving"></progress>
+<p role="status">The app quits when every job has saved where it is. This can take a few minutes for a large model.</p>`;
+
+const jobsBody = `<section class="small">
+<h1>Working in the background</h1>
+<ul id="jobs" aria-label="Jobs"></ul>
+<p id="none" class="quiet" role="status" hidden>No job is working.</p>
+<p><a class="button" href="/">Open the app</a></p>
+</section>`;
+
+/** Runs in the small window. A title may come from a customer's file, so it goes in as text. */
+const jobsScript = `'use strict'
+const byId = (id) => document.getElementById(id)
+const words = { queued: 'Waiting', paused: 'Paused', running: '' }
+
+function row(job) {
+  const item = document.createElement('li')
+  const title = document.createElement('a')
+  title.href = '/#' + (job.screen_path || '/?job=' + encodeURIComponent(job.id))
+  title.textContent = job.title
+  title.dir = 'auto'
+  const state = document.createElement('span')
+  state.className = 'quiet fixed'
+  const total = Number(job.total || 0)
+  const done = Number(job.done || 0)
+  state.textContent = words[job.state] || (total > 0 ? Math.floor((100 * done) / total) + '%' : 'Working')
+  item.append(title, state)
+  if (job.state === 'running') {
+    const bar = document.createElement('progress')
+    bar.setAttribute('aria-label', job.title)
+    if (total > 0) {
+      bar.max = total
+      bar.value = done
+    }
+    item.append(bar)
+  }
+  return item
+}
+
+async function load() {
+  const answer = await window.nx.api.request({ path: '/api/v1/core/jobs', query: { state: 'active', limit: 20 } })
+  if (!answer.ok) return
+  const jobs = JSON.parse(new TextDecoder().decode(answer.body)).items
+  byId('jobs').replaceChildren(...jobs.map(row))
+  byId('none').hidden = jobs.length > 0
+}
+
+let waiting = false
+function loadSoon() {
+  if (waiting) return
+  waiting = true
+  setTimeout(() => { waiting = false; load() }, 1000)
+}
+window.nx.events.subscribe({ topics: ['jobs'] }, loadSoon, loadSoon)
+window.nx.engine.onState(loadSoon)
+load()
+`;
+
 export interface ShellFile {
   type: string;
   content: string;
@@ -157,6 +225,9 @@ const html = 'text/html; charset=utf-8';
 export const shellFiles: Readonly<Record<string, ShellFile>> = {
   [START_PAGE]: { type: html, content: page('Starting', startBody, `${SHELL_PATH}start.js`) },
   [CRASHED_PAGE]: { type: html, content: page('Screen closed', crashedBody) },
+  [JOBS_PAGE]: { type: html, content: page('Jobs', jobsBody, `${SHELL_PATH}jobs.js`) },
+  [CLOSING_PAGE]: { type: html, content: page('Saving', closingBody) },
+  [`${SHELL_PATH}jobs.js`]: { type: 'text/javascript; charset=utf-8', content: jobsScript },
   [`${SHELL_PATH}start.js`]: { type: 'text/javascript; charset=utf-8', content: startScript },
   [`${SHELL_PATH}shell.css`]: { type: 'text/css; charset=utf-8', content: css },
 };
@@ -169,3 +240,6 @@ export function safeRoute(route: string): string {
 export function startPageFor(route: string): string {
   return `${START_PAGE}?then=${encodeURIComponent(safeRoute(route))}`;
 }
+
+/** The screens have their paths after a "#", because the app opens as one page. */
+export const screenAddress = (route: string): string => `/#${safeRoute(route)}`;

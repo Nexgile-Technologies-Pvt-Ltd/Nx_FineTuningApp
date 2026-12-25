@@ -22,3 +22,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.desktop-job {
+  display: grid;
+  gap: var(--nx-1);
+}

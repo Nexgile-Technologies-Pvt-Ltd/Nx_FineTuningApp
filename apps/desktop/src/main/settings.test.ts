@@ -21,3 +21,12 @@ it.each(['', 'null', '{"theme":"pink"}', '[1]'])(
     expect(new SettingsFile(file).get('theme')).toBe('system');
   },
 );
+
+it('takes over what is right, and nothing else', () => {
+  writeFileSync(file, '{"theme":"dark","keepAwake":"sometimes","goOn":[1],"awaySince":"2026"}');
+  const settings = new SettingsFile(file);
+  expect(settings.get('theme')).toBe('dark');
+  expect(settings.get('keepAwake')).toBe('plugged_in');
+  expect(settings.get('goOn')).toEqual([]);
+  expect(settings.get('awaySince')).toBe('2026');
+});

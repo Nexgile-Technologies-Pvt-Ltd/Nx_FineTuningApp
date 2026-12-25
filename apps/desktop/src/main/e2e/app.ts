@@ -85,7 +85,11 @@ export const test = base.extend<{ launch: (options?: LaunchOptions) => Promise<R
       if (options.waitForScreen !== false) await page.waitForURL('nx-app://app/');
       return { app, page, dataFolder };
     });
-    for (const app of running) await app.close().catch(() => {});
+    for (const app of running) {
+      // A job that still works would make the app ask.
+      await answerQuestions(app, 2).catch(() => {});
+      await app.close().catch(() => {});
+    }
     for (const folder of folders) rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
   },
 });

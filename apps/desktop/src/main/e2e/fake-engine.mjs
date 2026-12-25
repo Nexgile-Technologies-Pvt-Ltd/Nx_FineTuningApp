@@ -6,7 +6,7 @@
  *   node fake-engine.mjs [--behaviour=<name>] --mode desktop --data-dir <folder>
  */
 import { spawn } from 'node:child_process'
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -44,6 +44,58 @@ function publish(topic, data) {
   for (const response of streams) writeEvent(response, event)
 }
 
+// Made-up jobs. Each one counts to 1000, ten steps a second, and survives a restart of the engine.
+const jobsFile = path.join(dataFolder, 'jobs.json')
+const jobs = new Map(existsSync(jobsFile) ? JSON.parse(readFileSync(jobsFile, 'utf8')) : [])
+const saveJobs = () => writeFileSync(jobsFile, JSON.stringify([...jobs]))
+
+function addJob(values) {
+  const now = new Date().toISOString()
+  const job = {
+    kind: 'sample.count', state: 'running', project_id: null, screen_path: null, done: '0', total: '1000',
+    note: null, seconds_left: null, seconds: 100, code: null, reason: null, next_step: null, can_pause: true,
+    can_start_again: false, stopping: null, is_saved: true, created_at: now, started_at: now, finished_at: null,
+    changed_at: now, ...values
+  }
+  jobs.set(job.id, job)
+  changeJob(job, {})
+}
+
+function changeJob(job, values) {
+  Object.assign(job, values)
+  saveJobs()
+  publish('jobs.changed', { id: job.id, state: job.state })
+}
+
+setInterval(() => {
+  for (const job of jobs.values()) {
+    if (job.state === 'queued') changeJob(job, { state: 'running' })
+    if (job.state !== 'running') continue
+    job.done = String(Number(job.done) + 1)
+    publish('jobs.progress', { id: job.id, done: Number(job.done), total: 1000 })
+  }
+}, 100)
+
+function answerJobs(request, response, url) {
+  const [id, action] = url.pathname.split('/').slice(5)
+  const active = ['running', 'queued', 'paused']
+  if (!id) {
+    const wanted = url.searchParams.get('state') === 'ended'
+    const items = [...jobs.values()].filter((job) => active.includes(job.state) !== wanted)
+    return send(response, 200, { items, next_cursor: null })
+  }
+  const job = jobs.get(id)
+  if (!job) return problem(response, 404, 'not_found', 'There is no such job.', 'Look at the list.')
+  if (action) {
+    appendFileSync(path.join(dataFolder, 'job-calls.txt'), `${action} ${id}\n`)
+    const code = { code: null, reason: null, next_step: null }
+    if (action === 'pause') changeJob(job, { state: 'paused' })
+    if (action === 'resume') changeJob(job, { state: 'queued', ...code })
+    if (action === 'cancel') changeJob(job, { state: 'cancelled', finished_at: new Date().toISOString() })
+  }
+  return send(response, 200, job)
+}
+
 const readBody = async (request) => {
   const chunks = []
   for await (const chunk of request) chunks.push(chunk)
@@ -57,6 +109,10 @@ async function answer(request, response) {
     return
   }
   const url = new URL(request.url, 'http://engine')
+  if (/^\/api\/v1\/core\/jobs(\/|$)/.test(url.pathname)) {
+    answerJobs(request, response, url)
+    return
+  }
   switch (url.pathname) {
     case '/api/v1/core/health':
       if (behaviour !== 'hangs-later' || Date.now() - startedAt < 500) send(response, 200, { status: 'ok' })
@@ -91,6 +147,13 @@ async function answer(request, response) {
       send(response, 200, {})
       return
     }
+    case '/api/v1/fake/job': {
+      const values = JSON.parse((await readBody(request)).toString())
+      if (jobs.has(values.id)) changeJob(jobs.get(values.id), values)
+      else addJob(values)
+      send(response, 200, {})
+      return
+    }
     case '/api/v1/fake/drop-streams':
       for (const stream of streams) stream.destroy()
       send(response, 200, {})
@@ -122,6 +185,7 @@ async function answer(request, response) {
 async function stop() {
   // Stands for a write that has to finish before the engine may end.
   await new Promise((resolve) => setTimeout(resolve, behaviour === 'slow-stop' ? 700 : 20))
+  if (jobs.size > 0) saveJobs()
   writeFileSync(path.join(dataFolder, 'stopped-cleanly.txt'), String(process.pid))
   process.exit(0)
 }

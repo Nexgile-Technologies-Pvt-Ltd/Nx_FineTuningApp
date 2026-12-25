@@ -10,7 +10,7 @@ export interface Action {
 }
 
 /** Runs one thing at a time, and keeps what went wrong for the screen. */
-export function useAction(onDone: () => void): Action {
+export function useAction(onDone?: () => void): Action {
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   async function run(name: string, work: () => Promise<unknown>) {
@@ -18,7 +18,7 @@ export function useAction(onDone: () => void): Action {
     setBusy(name);
     setProblem(null);
     try {
-      if ((await work()) !== false) onDone();
+      if ((await work()) !== false) onDone?.();
     } catch (error) {
       setProblem(toProblem(error));
     } finally {

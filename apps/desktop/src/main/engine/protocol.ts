@@ -22,8 +22,19 @@ export type EngineMessage =
   | { event: 'ready'; protocol: number; port: number; version: string }
   | { event: 'failed'; problem: Problem };
 
-export const helloLine = (token: string): string =>
-  `${JSON.stringify({ protocol: PROTOCOL, token, first_workspace: 'ask' })}\n`;
+/**
+ * `ask` makes a job wait that a crash or a power cut stopped, so that the user decides whether
+ * it goes on. With `go_on` it goes on by itself.
+ */
+export type InterruptedJobs = 'ask' | 'go_on';
+
+export const helloLine = (token: string, interruptedJobs: InterruptedJobs = 'ask'): string =>
+  `${JSON.stringify({
+    protocol: PROTOCOL,
+    token,
+    first_workspace: 'ask',
+    interrupted_jobs: interruptedJobs,
+  })}\n`;
 export const shutdownLine = `${JSON.stringify({ command: 'shutdown' })}\n`;
 
 /** Null for a line that is not a message, such as a stray `print` of a library. */

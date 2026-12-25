@@ -5,7 +5,7 @@ import { BrowserWindow, dialog, nativeTheme, screen, type Rectangle } from 'elec
 
 import { APP_ORIGIN } from '../preload/contract';
 import { APP_NAME } from './folders';
-import { CRASHED_PAGE, SHELL_PATH, safeRoute, startPageFor } from './shell/pages';
+import { CLOSING_PAGE, CRASHED_PAGE, SHELL_PATH, safeRoute, startPageFor } from './shell/pages';
 import { loadWindowState, MIN_SIZE, placeWindow, saveWindowState } from './window-state';
 
 /** After this many crashes within this time, the same screen is not opened again. */
@@ -19,6 +19,7 @@ export interface MainWindowOptions {
   titleSuffix: string;
   engineReady(): boolean;
   onCreated(window: BrowserWindow): void;
+  onClosed(): void;
   onCrash(reason: string): void;
 }
 
@@ -36,8 +37,8 @@ export class MainWindow {
     return this.window;
   }
 
-  /** Opens the window, or brings it to the front when it is open. */
-  show(): BrowserWindow {
+  /** Opens the window on this screen, or brings it to the front when it is open. */
+  show(route = '/'): BrowserWindow {
     if (this.window) {
       if (this.window.isMinimized()) this.window.restore();
       this.window.show();
@@ -80,12 +81,13 @@ export class MainWindow {
     window.on('close', () => this.remember());
     window.on('closed', () => {
       this.window = null;
+      this.options.onClosed();
     });
     window.webContents.on('render-process-gone', (_event, details) => {
       if (details.reason !== 'clean-exit') this.recover(details.reason);
     });
     window.on('unresponsive', () => void this.askToReload());
-    this.open('/');
+    this.open(route);
     return window;
   }
 
@@ -107,6 +109,13 @@ export class MainWindow {
 
   reload(): void {
     this.open(this.route());
+  }
+
+  /** Says that the app saves the work and quits. Call the returned function when it stays open after all. */
+  showClosing(): () => void {
+    const route = this.route();
+    this.window?.webContents.loadURL(APP_ORIGIN + CLOSING_PAGE).catch(() => {});
+    return () => this.open(route);
   }
 
   private recover(reason: string): void {

@@ -39,6 +39,10 @@ export const CHANNELS = {
   engineState: 'nx:engine:state',
   engineStateChanged: 'nx:engine:state-changed',
   engineRetry: 'nx:engine:retry',
+  backgroundSettings: 'nx:background:settings',
+  backgroundChange: 'nx:background:change',
+  backgroundAway: 'nx:background:away',
+  backgroundSeen: 'nx:background:seen',
 } as const;
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -209,6 +213,16 @@ export interface EngineState {
   problem?: Problem & { steps?: string[] };
 }
 
+/** When the computer stays awake while a job works. */
+export type KeepAwake = 'always' | 'plugged_in' | 'never';
+
+/** How jobs go on without a window. */
+export interface BackgroundSettings {
+  keepAwake: KeepAwake;
+  /** Null in a development build, which cannot start by itself. */
+  startAtLogin: boolean | null;
+}
+
 export type Unsubscribe = () => void;
 
 /** `request` of the shared bridge carries text only. `api` also carries files, bytes and cancelling. */
@@ -263,5 +277,14 @@ export interface NxBridge extends Bridge {
     onState(listener: (state: EngineState) => void): Unsubscribe;
     /** Tries again after `failed`. */
     retry(): Promise<void>;
+  };
+  background: {
+    settings(): Promise<BackgroundSettings>;
+    /** Changes only what is given, and resolves to all settings as they are now. */
+    change(settings: Partial<BackgroundSettings>): Promise<BackgroundSettings>;
+    /** Since when no window was open while jobs worked, as an ISO date, or null. */
+    away(): Promise<string | null>;
+    /** The user has seen what happened in that time. */
+    seen(): Promise<void>;
   };
 }
