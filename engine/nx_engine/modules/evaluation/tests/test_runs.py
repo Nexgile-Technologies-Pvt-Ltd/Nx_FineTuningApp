@@ -34,6 +34,7 @@ from nx_engine.contracts.serving import Purpose as ServingPurpose
 from nx_engine.fakes.registry import DAMAGED_VERSION_ID
 from nx_engine.modules.evaluation.cases import GraderConfig
 from nx_engine.modules.evaluation.models import AnswerRow, GradeRow
+from nx_engine.modules.evaluation.runner import BATCH, TRIES
 from nx_engine.modules.evaluation.tests.helpers import MARKER, blind_case, open_case
 from nx_engine.modules.evaluation.tests.world import (
     CANDIDATE,
@@ -279,6 +280,39 @@ def test_a_case_that_keeps_failing_is_shown_as_an_error(world: World) -> None:
     assert again.score.passed == 10
 
 
+def _away(world: World, model_id: str) -> None:
+    def fail(request: object) -> None:
+        if getattr(request, "model_id", None) == model_id:
+            world.llm.next_results(ResultStatus.ERROR)
+
+    world.llm.on_call = fail
+
+
+@pytest.mark.parametrize("already_answered", [0, 40])
+def test_a_model_that_is_away_is_noticed_after_a_few_questions(
+    world: World, already_answered: int
+) -> None:
+    test_set = world.test_set(60)
+    if already_answered:
+        world.run(world.test_set(already_answered))
+        world.asked()
+    _away(world, CANDIDATE)
+    run_id = world.begin(test_set)
+    world.service.runs.work(run_id)
+    run = world.service.get_run(run_id)
+    assert run.state is RunState.PAUSED
+    assert "does not answer" in (run.failure_reason or "")
+    # Three questions, each tried three times, and at most one more before them.
+    assert world.asked()[CANDIDATE] <= 12
+    # Nothing was counted as an error, so the run goes on as if nothing had happened.
+    world.llm.on_call = lambda request: None
+    world.service.runs.resume(run_id)
+    world.service.runs.work(run_id)
+    score = world.service.get_run(run_id).score
+    assert score is not None
+    assert (score.passed, score.errors) == (60, 0)
+
+
 def test_a_case_without_a_reference_answer_is_left_out_of_that_comparison(world: World) -> None:
     def fail(request: object) -> None:
         if "question 3?" in str(getattr(request, "messages", "")) and (
@@ -319,7 +353,7 @@ def test_a_loading_model_is_waited_for(world: World) -> None:
 def test_the_budget_stops_the_run_and_keeps_what_is_there(world: World) -> None:
     test_set = world.test_set(10)
     world.llm.next_results(
-        ResultStatus.COMPLETE, BudgetRefusedError("The budget is used up.", "Raise it.")
+        *[ResultStatus.COMPLETE] * 4, BudgetRefusedError("The budget is used up.", "Raise it.")
     )
     run_id = world.begin(test_set)
     world.service.runs.work(run_id)
@@ -467,6 +501,35 @@ def test_a_judge_that_may_not_be_asked_pauses_the_run(world: World) -> None:
     assert run.state is RunState.PAUSED
     assert "A sample rule blocks this judge." in (run.failure_reason or "")
     assert run.cases_done == 15  # Three sides have their answers, and no grades.
+
+
+def test_a_judge_that_is_away_pauses_the_run_and_no_case_counts_as_an_error(world: World) -> None:
+    test_set = world.test_set(40, graders=[JUDGED])
+    _away(world, JUDGE)
+    run_id = world.begin(test_set)
+    world.service.runs.work(run_id)
+    run = world.service.get_run(run_id)
+    assert run.state is RunState.PAUSED
+    assert "The judge does not answer." in (run.failure_reason or "")
+    # One question first, then one batch, each tried three times. The other 87 answers wait.
+    assert world.asked()[JUDGE] <= 3 + BATCH * TRIES
+    world.llm.on_call = lambda request: None
+    world.service.runs.resume(run_id)
+    world.service.runs.work(run_id)
+    score = world.service.get_run(run_id).score
+    assert score is not None
+    assert (score.passed, score.errors) == (40, 0)
+
+
+def test_a_judge_that_fails_on_one_case_gives_one_error(world: World) -> None:
+    def fail(request: object) -> None:
+        if getattr(request, "model_id", None) == JUDGE and "question 0?" in str(request):
+            world.llm.next_results(ResultStatus.ERROR)
+
+    world.llm.on_call = fail
+    run = world.run(world.test_set(10, graders=[JUDGED]))
+    assert run.score is not None
+    assert (run.score.passed, run.score.errors) == (9, 1)
 
 
 def test_grades_of_an_older_judge_are_not_mixed_with_new_ones(world: World) -> None:

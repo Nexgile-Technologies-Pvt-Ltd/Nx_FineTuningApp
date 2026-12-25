@@ -225,7 +225,7 @@ function TruthCard({ run, score }: { run: Run; score: Score }) {
   return (
     <Card title="Against the source truth">
       <ScoreText score={score} />
-      {score.failure_limit != null && (
+      {score.failure_limit != null && score.passed > 0 && (
         <p>
           With {casesWords(score.cases)}, the true share of wrong answers can still be up to{' '}
           <strong>{formatShare(score.failure_limit)}</strong>.
@@ -390,7 +390,11 @@ function Slices({ run }: { run: Run }) {
       <DataTable
         label="Results by category"
         layout="fit"
-        columns={SLICES}
+        columns={SLICES.filter(
+          (column) =>
+            (column.id !== 'frontier' || run.against_frontier?.available) &&
+            (column.id !== 'live' || run.against_live?.available),
+        )}
         rows={run.slices}
         rowId={(row) => row.name}
       />

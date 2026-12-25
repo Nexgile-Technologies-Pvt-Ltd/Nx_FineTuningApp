@@ -233,6 +233,9 @@ class Runner:
 
     def _answer(self, job: Job, side: Side) -> None:
         by_id = [case.id for case in job.cases]
+        # Enough questions to tell a service that is away from a question that it cannot answer.
+        few = SILENT_CASES * side.settings.repeats
+        silent = False
         with ExitStack() as servers:
             while missing := self._missing(job, side, by_id):
                 job.check()
@@ -248,7 +251,10 @@ class Runner:
                 # they are still from this version of the model. If not, all are asked again.
                 fresh = self._answers.version_seen(side.asked_key, job.run_id) is not None
                 everything = len(missing) == len(job.cases) * side.settings.repeats
-                self._ask(job, side, missing[: BATCH if fresh or everything else 1])
+                first = few if everything or silent else 1
+                silent = not self._ask(
+                    job, side, missing[: BATCH if fresh else first], more_to_ask=not silent
+                )
         job.answered[side.name] = len(job.cases)
         self._progress(job)
 
@@ -276,8 +282,14 @@ class Runner:
     def _not_before(self, job: Job, side: Side) -> datetime | None:
         return job.created_at - HOSTED_ANSWERS_LAST if side.hosted else None
 
-    def _ask(self, job: Job, side: Side, wanted: Sequence[tuple[Case, int]]) -> None:
-        """Ask until every question has an answer, or an error that is stored in its place."""
+    def _ask(
+        self, job: Job, side: Side, wanted: Sequence[tuple[Case, int]], *, more_to_ask: bool
+    ) -> bool:
+        """Ask until every question has an answer, or an error that is stored in its place.
+
+        Returns False when one question alone got no answer. Nothing is stored then, because
+        `more_to_ask` has to show first whether the service is away or the question is at fault.
+        """
         passages = self._passages(job, side, wanted)
         pending = [pair for pair in wanted if pair[0].id in passages]
         problems: dict[tuple[str, int], str] = {}
@@ -327,11 +339,15 @@ class Runner:
                 job.wait(min(loading, 30.0))
             else:
                 tries += 1
-        if not answered and len({case.id for case, _ in pending}) >= SILENT_CASES:
-            first = problems[pending[0][0].id, pending[0][1]]
-            raise NotUsableError(f"{side.label} does not answer. {first}", later=True)
+        if pending and not answered:
+            if len({case.id for case, _ in pending}) >= SILENT_CASES:
+                first = problems[pending[0][0].id, pending[0][1]]
+                raise NotUsableError(f"{side.label} does not answer. {first}", later=True)
+            if more_to_ask and len(wanted) == 1:
+                return False
         for case, sample in pending:
             self._store_error(job, side, case, sample, problems[case.id, sample])
+        return True
 
     def _passages(
         self, job: Job, side: Side, wanted: Sequence[tuple[Case, int]]
@@ -544,7 +560,7 @@ class Runner:
                 for case, answer in answers:
                     if (answer.id, key) not in have:
                         self._grade_batch(
-                            job, [case], {case.id: [answer]}, [(config, grader)], pool
+                            job, [case], {case.id: [answer]}, [(config, grader)], pool, first=True
                         )
                         return
 
@@ -605,14 +621,35 @@ class Runner:
         by_case: Mapping[str, Sequence[StoredAnswer]],
         graders: Sequence[tuple[GraderConfig, Grader]],
         pool: ThreadPoolExecutor,
+        *,
+        first: bool = False,
     ) -> dict[tuple[str, str], Grade]:
-        """The grades by answer and grader, the stored ones and the new ones."""
+        """The grades by answer and grader, the stored ones and the new ones.
+
+        With `first`, a failure is not kept: the next batch shows whether the judge is away.
+        """
         keys = {config.id: grader_key(config) for config, _ in graders}
         answers = [a for found in by_case.values() for a in found]
         judges = self._answers.judge_versions(job.run_id)
         have = self._answers.grades([a.id for a in answers], run_id=job.run_id)
         grades: dict[tuple[str, str], Grade] = {}
         waiting: dict[Future[Grade], tuple[Case, StoredAnswer, str]] = {}
+        heard = {grader_id for grader_id, key in keys.items() if key in judges}
+        silent: dict[str, dict[str, Grade]] = {}
+        """Failures of a grader that has not given one grade in this run, by answer."""
+        silent_cases: dict[str, set[str]] = {}
+
+        def keep(case: Case, answer_id: str, grader_id: str, grade: Grade) -> None:
+            self._answers.save_grade(
+                answer_id,
+                keys[grader_id],
+                job.run_id,
+                grade,
+                blind=case.blind,
+                at=self._clock(),
+            )
+            grades[answer_id, grader_id] = grade
+
         for case in cases:
             for answer in by_case[case.id]:
                 if answer.status is AnswerStatus.ERROR:
@@ -636,22 +673,26 @@ class Runner:
                 stop = PauseError(grade.reason)
             elif job.cancel.cancelled and grade.status is GradeStatus.ERROR:
                 stop = StoppedError()
+            elif grade.can_retry and grader_id not in heard:
+                silent.setdefault(grader_id, {})[answer.id] = grade
+                silent_cases.setdefault(grader_id, set()).add(case.id)
+                if len(silent_cases[grader_id]) >= SILENT_CASES:
+                    stop = PauseError(f"The judge does not answer. {grade.reason}")
             else:
-                self._answers.save_grade(
-                    answer.id,
-                    keys[grader_id],
-                    job.run_id,
-                    grade,
-                    blind=case.blind,
-                    at=self._clock(),
-                )
-                grades[answer.id, grader_id] = grade
+                heard.add(grader_id)
+                keep(case, answer.id, grader_id, grade)
             if stop is not None:
                 # Those that are running still finish, and their grades are kept.
                 for other in waiting:
                     other.cancel()
         if stop is not None:
             raise stop
+        if not first:
+            for case in cases:
+                for answer in by_case[case.id]:
+                    for grader_id, failures in silent.items():
+                        if answer.id in failures:
+                            keep(case, answer.id, grader_id, failures[answer.id])
         return grades
 
     def _grade(self, job: Job, grader: Grader, item: GraderInput) -> Grade:

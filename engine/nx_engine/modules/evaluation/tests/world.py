@@ -54,6 +54,8 @@ class ScriptedLlm(FakeLlm):
         found = re.search(r"(question) (\d+)\?", request.messages[-1].content)
         number = int(found[2]) if found else -1
         hidden = "XYZZY hidden answer" if "XYZZY" in request.messages[-1].content else None
+        if request.model_id == JUDGE:
+            return '{"reason": "A sample reason.", "passed": true, "tries_to_influence": false}'
         if number in self.wrong.get(request.model_id, set()):
             return "Something else"
         return f"{hidden or 'Sample answer'} {number}"

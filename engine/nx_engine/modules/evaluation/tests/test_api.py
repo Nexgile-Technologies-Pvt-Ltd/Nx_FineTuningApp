@@ -40,13 +40,14 @@ BLIND = [
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    """The catalogue is a stand-in too, because the stand-in for `llm` knows only its models."""
+    """Models are stand-ins here, and the stand-in for `llm` knows only those of the stand-in
+    for the catalogue."""
     return Settings(
         data_dir=tmp_path / "Nx Tést data",
         token="test-token",
         allow_fakes=True,
         enable_modules=frozenset({"evaluation"}),
-        disable_modules=frozenset({"catalogue"}),
+        disable_modules=frozenset({"catalogue", "llm"}),
     )
 
 
