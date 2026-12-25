@@ -17,8 +17,9 @@ GB = 1024**3
 
 CONTEXT_BYTES = GB // 2
 """What the GPU driver keeps for one process (proposed)."""
-SOFTWARE_BYTES = GB
-"""What Python and PyTorch take on a processor, where they share the memory with the model."""
+SOFTWARE_BYTES = GB * 3 // 4
+"""What Python and PyTorch took in four runs on a processor, where they share the memory with
+the model."""
 SPARE_SHARE = 0.05
 """Space lost between blocks of memory (proposed)."""
 UNKNOWN_SHARE = 0.25
@@ -117,8 +118,8 @@ def training(
     `small_scores` is False where TRL has no Triton, which is so on Windows and without an
     NVIDIA GPU. `is_known` is False for a type of model that the formulas were not checked
     with. `has_reference` is False for preference tuning without an earlier adapter, because
-    then the model itself is the reference. The numbers
-    were counted on real training steps (docs/decisions/E15.4.md).
+    then the model itself is the reference. The numbers were counted on real training steps
+    (docs/decisions/E15.4.md).
     """
     s = _known(work.model)
     rank = work.adapter_rank

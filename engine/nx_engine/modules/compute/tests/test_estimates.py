@@ -443,7 +443,7 @@ def test_time_and_cost_are_a_range(name: str) -> None:
     assert "2.00 EUR per hour" in estimate.cost.basis
     # A limit on the steps shortens it: 2,000 rows are 125 steps, and 3 epochs 375.
     short = desk.answer(_apply(file, {"stages.0.settings.max_steps": 75}))
-    assert short.time.low_seconds == pytest.approx(60 + (low - 60) / 5, abs=2)
+    assert short.time.low_seconds == pytest.approx(10 + (low - 10) / 5, abs=2)
 
 
 def test_a_gpu_without_a_price() -> None:

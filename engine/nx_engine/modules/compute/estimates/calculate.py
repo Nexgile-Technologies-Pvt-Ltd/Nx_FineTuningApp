@@ -30,8 +30,8 @@ from nx_engine.modules.compute.memory import text
 
 NEAR = 0.9
 """Above this share of the limit, a run "may not fit" (proposed in the issue)."""
-START_LOW, START_HIGH = 60, 600
-"""Seconds to start the software and load the model."""
+START_LOW, START_HIGH = 10, 600
+"""Seconds to start the software and load the model, from a small one to one of 60 GB (proposed)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
