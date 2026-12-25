@@ -1,0 +1,79 @@
+/** What the decision log is called on the screen. */
+import type { Schemas } from '@nexgile/api-client';
+import { formatDuration, NO_VALUE, type Tone } from '@nexgile/ui';
+import { milliseconds } from './words';
+
+export type LogEntry = Schemas['LogEntryView'];
+export type LogDetails = Schemas['LogEntryDetails'];
+export type LogState = Schemas['LogStateView'];
+export type Outcome = LogEntry['result'];
+
+export const OUTCOMES: Record<Outcome, { tone: Tone; words: string }> = {
+  answered: { tone: 'good', words: 'Answered' },
+  answered_by_fallback: { tone: 'warn', words: 'Answered by another model' },
+  refused: { tone: 'info', words: 'Refused' },
+  failed: { tone: 'bad', words: 'Failed' },
+  interrupted: { tone: 'bad', words: 'Broke off' },
+  cancelled: { tone: 'quiet', words: 'Caller hung up' },
+};
+
+const ERRORS: Record<string, string> = {
+  'router.answer_not_readable': 'The model sent something that is not an answer.',
+  'router.answer_too_large': 'The answer was larger than the limit.',
+  'router.gateway_stopped': 'The gateway stopped while the model was answering.',
+  'router.internal_error': 'The gateway had an error of its own.',
+  'router.model_broke_off': 'The model stopped before its answer was complete.',
+  'router.model_busy': 'The model took no more requests.',
+  'router.model_failed': 'The model answered with an error.',
+  'router.model_key_missing': 'The gateway had no key for the model service.',
+  'router.model_key_refused': 'The model service did not accept our key.',
+  'router.model_missing': 'The request did not name a model.',
+  'router.model_not_found': 'The service does not know this model.',
+  'router.model_refused_request': 'The model did not accept the request.',
+  'router.model_stopped': 'The model sent nothing more.',
+  'router.model_too_slow': 'The model took longer than its limit.',
+  'router.model_unreachable': 'The gateway could not reach the model.',
+  'router.no_model': 'The agent had no model.',
+  'router.no_model_allowed': 'No model was allowed for this request.',
+  'router.request_not_readable': 'The request was not readable.',
+  'router.request_too_large': 'The request was larger than the limit.',
+  'router.request_too_slow': 'The request did not arrive in time.',
+  'router.task_not_allowed': 'The key of the agent was not for this task.',
+};
+
+/** A code that this version of the app does not know is better than nothing. */
+export const errorWords = (code: string) => ERRORS[code] ?? code;
+
+export function taskWords(entry: LogEntry): string {
+  return entry.task ?? (entry.unknown_task ? 'Not known to the policy' : 'Not recognised');
+}
+
+export function timeWords(ms: number | null): string {
+  if (ms === null) return NO_VALUE;
+  return ms < 10_000 ? milliseconds(ms) : formatDuration(ms / 1000);
+}
+
+/** The parts of a decision that come from the request. Texts are never among them. */
+export const DETAILS: Record<string, string> = {
+  data_class: 'Data class',
+  region: 'Region',
+  user_group: 'User group',
+  has_tools: 'Offers tools',
+  request_tokens: 'Length of the request, estimated in tokens',
+  max_output_tokens: 'Longest answer allowed, in tokens',
+};
+
+export const PERIODS = [
+  { value: '1', label: 'Last 24 hours', hours: 24 },
+  { value: '7', label: 'Last 7 days', hours: 7 * 24 },
+  { value: '30', label: 'Last 30 days', hours: 30 * 24 },
+  { value: '', label: 'Any time', hours: null },
+] as const;
+
+export type Period = (typeof PERIODS)[number]['value'];
+
+/** The start of a period, or null for all entries. */
+export function startOf(period: Period, now = new Date()): string | null {
+  const hours = PERIODS.find((entry) => entry.value === period)?.hours ?? null;
+  return hours === null ? null : new Date(now.getTime() - hours * 3_600_000).toISOString();
+}

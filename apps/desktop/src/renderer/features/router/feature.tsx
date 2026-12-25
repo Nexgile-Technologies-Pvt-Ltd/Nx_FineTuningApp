@@ -1,6 +1,7 @@
 import { defineFeature } from '../../app/feature';
 import { AgentsScreen } from './AgentsScreen';
 import { DraftScreen } from './DraftScreen';
+import { LogScreen } from './LogScreen';
 import { ModelsScreen } from './ModelsScreen';
 import { PolicyScreen } from './PolicyScreen';
 
@@ -12,5 +13,6 @@ export default defineFeature({
     { path: '/router/models', title: 'Router: models', screen: ModelsScreen },
     { path: '/router/policy', title: 'Router: policy', screen: PolicyScreen },
     { path: '/router/policy/draft', title: 'Router: draft of the policy', screen: DraftScreen },
+    { path: '/router/log', title: 'Router: decision log', screen: LogScreen },
   ],
 });

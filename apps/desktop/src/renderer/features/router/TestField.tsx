@@ -3,39 +3,26 @@ import { type Schemas, unwrap } from '@nexgile/api-client';
 import {
   Card,
   CheckboxField,
-  DataTable,
   EmptyState,
   Form,
-  formatMoney,
   KeyValueList,
   Load,
-  NO_VALUE,
   NumberField,
   Notice,
   parseNumber,
   SelectField,
-  StatusLabel,
   TextField,
-  type Tone,
   UnsavedProvider,
   useForm,
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
+import { CandidatesTable, decisionFacts } from './CandidatesTable';
 import type { Policy } from './policy';
-import { type Agent, KINDS } from './words';
+import type { Agent } from './words';
 
 type Result = Schemas['RouteTrialResult'];
-type Candidate = Result['candidates'][number];
-
-const VERDICTS: Record<Candidate['verdict'], { tone: Tone; words: string }> = {
-  chosen: { tone: 'good', words: 'Answers' },
-  not_needed: { tone: 'quiet', words: 'Next in line' },
-  refused: { tone: 'bad', words: 'Not allowed' },
-  failed: { tone: 'warn', words: 'Failed' },
-};
-
 /** What stands in this form is only tried. Leaving the screen needs no question. */
 const NOTHING_TO_SAVE = { set: () => {} };
 
@@ -174,59 +161,11 @@ function Trial(props: { agents: Agent[]; policy: Policy; useDraft?: boolean }) {
 }
 
 function DecisionView({ result }: { result: Result }) {
-  const facts = [
-    {
-      label: 'Task',
-      value:
-        result.task ??
-        (result.unknown_task ? 'The policy does not know this task' : 'Not recognised'),
-    },
-    {
-      label: 'Hard limits that count',
-      value: result.limit_names.join(', ') || 'None',
-    },
-    {
-      label: 'Rules that fit',
-      value:
-        result.rule_names.length > 1
-          ? `${result.rule_names.join(', ')}. The first one decided.`
-          : (result.rule_names[0] ?? 'None'),
-    },
-  ];
   return (
     <section aria-label="The decision" className="nx-stack">
       <Notice tone={result.target_id ? 'good' : 'bad'} title={result.reason} />
-      <KeyValueList items={facts} />
-      <DataTable
-        label="Models that were looked at"
-        layout="fit"
-        rows={result.candidates}
-        rowId={(row) => row.target_id}
-        columns={[
-          { id: 'name', header: 'Model', cell: (row) => row.name, grow: 2 },
-          { id: 'kind', header: 'Kind', cell: (row) => KINDS[row.kind] },
-          {
-            id: 'verdict',
-            header: 'Result',
-            cell: (row) => (
-              <StatusLabel tone={VERDICTS[row.verdict].tone}>
-                {VERDICTS[row.verdict].words}
-              </StatusLabel>
-            ),
-          },
-          { id: 'reason', header: 'Why', cell: (row) => row.reason, grow: 3, minWidth: 14 },
-          {
-            id: 'cost',
-            header: 'Expected cost',
-            align: 'end',
-            cell: (row) => expectedCost(row),
-          },
-        ]}
-      />
+      <KeyValueList items={decisionFacts(result)} />
+      <CandidatesTable candidates={result.candidates} />
     </section>
   );
-}
-
-function expectedCost({ estimated_cost: cost }: Candidate): string {
-  return cost ? formatMoney(Number(cost.amount_micros), cost.currency) : NO_VALUE;
 }

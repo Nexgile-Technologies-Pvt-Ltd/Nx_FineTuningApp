@@ -8,6 +8,7 @@ const TABS = [
   { id: '/router', label: 'Agents' },
   { id: '/router/models', label: 'Models' },
   { id: '/router/policy', label: 'Policy' },
+  { id: '/router/log', label: 'Log' },
 ] as const;
 
 export type Place = (typeof TABS)[number]['id'];
