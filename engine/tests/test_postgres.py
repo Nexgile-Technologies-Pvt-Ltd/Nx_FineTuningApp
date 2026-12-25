@@ -106,10 +106,6 @@ def test_a_row_that_is_there_already_can_be_skipped_or_changed(database: Databas
         db.use(None)
 
 
-ONLY_SQLITE = {"curation", "evaluation", "router"}
-"""Their owners know (#10, #16, #19). Take a module out when it is done."""
-
-
 def test_many_rows_go_to_postgres_in_a_few_statements(empty_postgres: str) -> None:
     """The driver sends them one after the other, which made an import four times slower (E02.6)."""
     metadata = metadata_for("test")
@@ -136,14 +132,20 @@ def test_many_rows_go_to_postgres_in_a_few_statements(empty_postgres: str) -> No
     database.close()
 
 
+ONLY_SQLITE = {"curation", "evaluation", "router"}
+"""Their owners know (#10, #16, #19). Take a module out when it is done."""
+
+
 def test_no_module_works_only_with_sqlite() -> None:
+    """A file that asks which database it has, as `curation/rows.py` does, is fine."""
     only_sqlite = r"sqlalchemy\.dialects|strftime\('|func\.(julianday|json_each)"
     found = {
         module.name
         for module in all_modules()
         for file in module.migrations.parent.rglob("*.py")
         if not {"tests", "migrations"} & set(file.parts)
-        and re.search(only_sqlite, file.read_text(encoding="utf-8"))
+        and re.search(only_sqlite, text := file.read_text(encoding="utf-8"))
+        and "postgresql" not in text
     }
     assert found <= ONLY_SQLITE, "use `nx_engine.core.sql`, it works with both"
 
