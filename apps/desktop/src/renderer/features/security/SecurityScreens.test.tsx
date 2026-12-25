@@ -1,0 +1,214 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { Bridge } from '../../../shared/bridge';
+import { ActivityScreen } from './ActivityScreen';
+import { ConnectionsScreen } from './ConnectionsScreen';
+import { SecretsScreen } from './SecretsScreen';
+import { actionWords, addressWords } from './words';
+
+// The simulated browser has no dialogs yet.
+HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
+  this.open = false;
+};
+
+type Answer = [status: number, body: unknown];
+
+/** Play the engine. The key is the method and the path without the query. */
+function playEngine(answers: Record<string, (body: string | null) => Answer>) {
+  const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
+    const plain = path.split('?')[0]?.replace('/api/v1/security', '');
+    const [status, value] = answers[`${method} ${plain}`]?.(body) ?? [404, {}];
+    return { status, contentType: 'application/json', body: JSON.stringify(value) };
+  });
+  window.nx = { request };
+  return request;
+}
+
+function open(screenUnderTest: ReactElement) {
+  render(<MemoryRouter>{screenUnderTest}</MemoryRouter>);
+}
+
+afterEach(() => {
+  cleanup();
+  window.nx = undefined;
+});
+
+const nothing: Answer = [200, { items: [], next_cursor: null }];
+
+// Every name and number in this file is made up.
+const damaged = {
+  intact: false,
+  checked: 41,
+  last_entry: { number: 41, digest: 'a'.repeat(64) },
+  first_damaged: 42,
+  reason: 'It was changed.',
+};
+
+it('says what an intact log proves, and what it does not', async () => {
+  const intact = { ...damaged, intact: true, first_damaged: null, reason: null };
+  playEngine({ 'GET /activity': () => nothing, 'GET /activity/check': () => [200, intact] });
+  open(<ActivityScreen />);
+  await screen.findByText('Nothing has happened yet');
+  fireEvent.click(screen.getByRole('button', { name: 'Check the log' }));
+  await screen.findByText('All 41 entries are intact.');
+  screen.getByText(/owner of this computer could do that/);
+  screen.getByText('a'.repeat(64));
+});
+
+it('names the first damaged entry', async () => {
+  playEngine({ 'GET /activity': () => nothing, 'GET /activity/check': () => [200, damaged] });
+  open(<ActivityScreen />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Check the log' }));
+  await screen.findByText('The log was changed outside the app, at entry 42.');
+});
+
+it('shows why the log cannot be read', async () => {
+  const problem = {
+    type: 'about:blank',
+    title: 'x',
+    status: 503,
+    code: 'security.audit_unavailable',
+    detail: 'The log cannot be read.',
+    next_step: 'Free some disk space.',
+  };
+  playEngine({ 'GET /activity': () => [503, problem] });
+  open(<ActivityScreen />);
+  await screen.findByText(/The log cannot be read\./);
+  screen.getByText(/Free some disk space\./);
+});
+
+const settings = { offline: false, proxy: 'system', certificate_file: null };
+const address = {
+  id: '0193f000-0000-7000-8000-000000000000',
+  purpose: 'source_sync',
+  host: 'sample.sharepoint.com',
+  port: 443,
+  internal: false,
+  note: 'Sample claims',
+  added_at: '2026-12-25T09:00:00Z',
+  managed: false,
+};
+
+it('allows an address, and takes it back after a question', async () => {
+  let allowed: unknown[] = [];
+  const request = playEngine({
+    'GET /allowed-addresses': () => [200, allowed],
+    'GET /destinations': () => [200, []],
+    'GET /connections': () => nothing,
+    'GET /network-settings': () => [200, settings],
+    'POST /allowed-addresses': () => {
+      allowed = [address];
+      return [201, address];
+    },
+    [`DELETE /allowed-addresses/${address.id}`]: () => {
+      allowed = [];
+      return [204, null];
+    },
+  });
+  open(<ConnectionsScreen />);
+  await screen.findByText('No address is allowed');
+  fireEvent.click(screen.getByRole('button', { name: 'Allow an address' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Allow the address' }));
+  await dialog.findByText('Enter the name of the server.');
+  dialog.getByText('Choose what the app may do there.');
+  expect(request.mock.calls.some(([sent]) => sent.method === 'POST')).toBe(false);
+
+  fireEvent.change(dialog.getByLabelText('Address'), { target: { value: address.host } });
+  fireEvent.change(dialog.getByLabelText('Purpose'), { target: { value: 'source_sync' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Allow the address' }));
+  await screen.findByText('sample.sharepoint.com');
+  const post = request.mock.calls.find(([sent]) => sent.method === 'POST')?.[0];
+  expect(JSON.parse(post?.body ?? '')).toMatchObject({ purpose: 'source_sync', internal: false });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back the permission' }));
+  await screen.findByText('No address is allowed');
+});
+
+it('changes only the setting of the network that was changed', async () => {
+  const request = playEngine({
+    'GET /allowed-addresses': () => [200, []],
+    'GET /destinations': () => [200, []],
+    'GET /connections': () => nothing,
+    'GET /network-settings': () => [200, settings],
+    'PATCH /network-settings': () => [200, { ...settings, offline: true }],
+  });
+  open(<ConnectionsScreen />);
+  fireEvent.click(await screen.findByLabelText('Work offline'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save the settings' }));
+  await waitFor(() => {
+    const patch = request.mock.calls.find(([sent]) => sent.method === 'PATCH')?.[0];
+    expect(patch?.body).toBe(JSON.stringify({ offline: true }));
+  });
+  await screen.findByText('The settings were saved.');
+});
+
+const secret = {
+  name: 'sources/sample/client_secret',
+  label: 'Client secret of “Sample claims”',
+  state: 'needs_entry',
+  updated_at: '2026-12-25T09:00:00Z',
+  screen_path: '/sources',
+};
+const noStore = {
+  state: 'unavailable',
+  name: 'No secret store',
+  reason: 'The keyring has no password.',
+  next_step: 'Set one, then try again.',
+};
+
+it('never chooses "for this session only" for the user', async () => {
+  const request = playEngine({
+    'GET /secrets': () => [200, { store: noStore, secrets: [secret] }],
+    'PUT /secrets': () => [200, { ...secret, state: 'session_only' }],
+  });
+  open(<SecretsScreen />);
+  await screen.findByText('There is no safe place to save passwords and keys.');
+  screen.getByText(/The keyring has no password\. Set one, then try again\./);
+  screen.getByText('1 password or key is not on this computer.');
+  fireEvent.click(screen.getByRole('button', { name: 'Enter again' }));
+  const dialog = within(screen.getByRole('dialog'));
+  const field = dialog.getByLabelText('New password or key');
+  expect(field.getAttribute('type')).toBe('password');
+  fireEvent.change(field, { target: { value: 'sample value' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save the new value' }));
+  await dialog.findByText('Choose where to keep it.');
+  fireEvent.click(dialog.getByLabelText('For this session only'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save the new value' }));
+  await waitFor(() => {
+    const put = request.mock.calls.find(([sent]) => sent.method === 'PUT')?.[0];
+    expect(JSON.parse(put?.body ?? '')).toEqual({
+      name: secret.name,
+      value: 'sample value',
+      session_only: true,
+    });
+  });
+});
+
+it('asks to unlock the store, and shows the secrets after that', async () => {
+  let state = 'locked';
+  const store = () => ({ state, name: 'Sample keyring', reason: null, next_step: null });
+  playEngine({
+    'GET /secrets': () => [200, { store: store(), secrets: [] }],
+    'POST /secrets/unlock': () => {
+      state = 'ready';
+      return [200, store()];
+    },
+  });
+  open(<SecretsScreen />);
+  await screen.findByText('Sample keyring is locked.');
+  fireEvent.click(screen.getByRole('button', { name: 'Unlock the store' }));
+  await screen.findByText('Sample keyring is ready.');
+});
+
+it('puts codes into words', () => {
+  expect(actionWords('datasets.version_frozen')).toBe('Version frozen');
+  expect(addressWords({ host: 'gpu1', port: 22 })).toBe('gpu1:22');
+  expect(addressWords({ host: '', port: 0 })).toBe('Not readable');
+});

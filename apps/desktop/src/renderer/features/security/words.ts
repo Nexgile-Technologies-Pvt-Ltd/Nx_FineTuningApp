@@ -1,0 +1,92 @@
+/** The words for what the engine calls by a code. */
+import type { Schemas } from '@nexgile/api-client';
+import type { Tone } from '@nexgile/ui';
+
+export type Entry = Schemas['ActivityEntry'];
+export type Category = Entry['category'];
+export type Result = Entry['result'];
+export type Connection = Schemas['ConnectionView'];
+export type Destination = Schemas['DestinationView'];
+export type Address = Schemas['AllowedAddress'];
+export type Purpose = Address['purpose'];
+export type SecretItem = Schemas['SecretView'];
+
+export const CATEGORIES: Record<Category, string> = {
+  data_read: 'Data read',
+  generation: 'Model call',
+  job: 'Job',
+  test: 'Test',
+  approval: 'Approval',
+  deployment: 'Deployment',
+  policy_change: 'Rule changed',
+  change: 'Other change',
+  security: 'Secrets and encryption',
+  system: 'By the app itself',
+};
+
+export const RESULTS: Record<Result, { tone: Tone; words: string }> = {
+  started: { tone: 'info', words: 'Started' },
+  succeeded: { tone: 'good', words: 'Done' },
+  failed: { tone: 'bad', words: 'Failed' },
+  refused: { tone: 'warn', words: 'Refused' },
+  cancelled: { tone: 'quiet', words: 'Cancelled' },
+};
+
+export const PURPOSES: Record<Purpose, string> = {
+  source_sync: 'Read documents from a source',
+  model_call: 'Send prompts to a model',
+  model_download: 'Download models',
+  training_server: 'Send data to a training server',
+  pack_download: 'Download add-on packs',
+  app_update: 'Update the app',
+  list_update: 'Update price and licence lists',
+  notification: 'Send notifications',
+  export: 'Send results to another system',
+  local_process: 'Talk to a part of this app',
+  not_declared: 'No purpose given',
+};
+
+/** Those that a person can allow an address for. */
+export const CHOICES = (Object.keys(PURPOSES) as Purpose[]).filter(
+  (purpose) => purpose !== 'local_process' && purpose !== 'not_declared',
+);
+
+export const REFUSALS: Record<NonNullable<Connection['refusal']>, string> = {
+  not_allowed: 'Nobody allowed this address',
+  internal_address: 'It leads into your network',
+  not_encrypted: 'Not encrypted',
+  bad_address: 'Not a usable address',
+  name_not_found: 'Name not found',
+  blocked_by_policy: 'Blocked by your company',
+  offline_mode: 'The app works offline',
+  check_failed: 'The check could not run',
+};
+
+export const CONNECTION_STATES: Record<Connection['state'], { tone: Tone; words: string }> = {
+  open: { tone: 'info', words: 'Open' },
+  done: { tone: 'good', words: 'Done' },
+  failed: { tone: 'bad', words: 'Failed' },
+  refused: { tone: 'warn', words: 'Refused' },
+};
+
+export const SECRET_STATES: Record<SecretItem['state'], { tone: Tone; words: string }> = {
+  saved: { tone: 'good', words: 'Saved' },
+  session_only: { tone: 'info', words: 'Until the app closes' },
+  needs_entry: { tone: 'warn', words: 'Enter it again' },
+};
+
+/** "datasets.version_frozen" becomes "Version frozen". */
+export function actionWords(action: string): string {
+  const words = action.slice(action.indexOf('.') + 1).replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** "row_count" becomes "Row count". */
+export function detailWords(key: string): string {
+  return actionWords(`.${key}`);
+}
+
+export function addressWords(item: { host: string; port: number }): string {
+  if (!item.host) return 'Not readable';
+  return item.port === 443 || item.port === 0 ? item.host : `${item.host}:${item.port}`;
+}
