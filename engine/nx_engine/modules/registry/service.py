@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
@@ -21,19 +22,26 @@ from nx_engine.contracts.registry import (
     TOPIC_VERSION_DAMAGED,
     TOPIC_VERSION_REGISTERED,
     BaseModel,
+    BaseModelMismatchError,
     DatasetRef,
     DatasetRole,
+    FileChangedError,
     FileRole,
     Health,
     InvalidCursorError,
     InvalidVersionError,
+    LoadPermit,
+    LoadPurpose,
+    LoadRefusedError,
     Method,
     NewVersion,
     NotReleasedError,
+    RegistryError,
     RunAlreadyRegisteredError,
     Score,
     ScoreAgainst,
     ServeCheck,
+    SignatureMissingError,
     StatusChange,
     StatusChangeRefusedError,
     StatusConflictError,
@@ -49,11 +57,15 @@ from nx_engine.contracts.registry import (
 )
 from nx_engine.contracts.security import (
     LOCAL_USER,
+    THE_APP,
     Actor,
     ActorKind,
     Audit,
     AuditCategory,
+    AuditResult,
     Details,
+    Secrets,
+    SecurityError,
 )
 from nx_engine.modules.registry.models import (
     DatasetLinkRow,
@@ -72,6 +84,9 @@ from nx_engine.modules.registry.ports import (
     new_id,
     now,
 )
+from nx_engine.modules.registry.signing import Signer
+
+_log = logging.getLogger(__name__)
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MOVING_REVISIONS = frozenset({"", "main", "master", "head", "latest"})
@@ -93,6 +108,7 @@ class RegistryService:
         audit: Audit,
         publish: Publish,
         release_check: ReleaseCheck,
+        secrets: Secrets,
         clock: Clock = now,
     ) -> None:
         self._session = session
@@ -102,12 +118,19 @@ class RegistryService:
         self._publish = publish
         self._release_check = release_check
         self._clock = clock
+        self.signer = Signer(
+            session=session,
+            secrets=secrets,
+            audit=audit,
+            load_version=lambda open_session, version_id: _version(_load(open_session, version_id)),
+            clock=clock,
+        )
 
     # Register
 
     def register(self, new: NewVersion) -> Version:
         line = self._projects.require_writable(new.line_id)
-        _validate(new)
+        check_new_version(new)
         content = _content_digest(new)
         for attempt in range(_ATTEMPTS):
             try:
@@ -122,10 +145,20 @@ class RegistryService:
                 # Somebody registered the same run, or used the same number, just now.
                 if attempt == _ATTEMPTS - 1:
                     raise
+        if new.origin is not VersionOrigin.IMPORT:
+            self._sign_new(version)
         self._publish(TOPIC_VERSION_REGISTERED, version.as_dict())
         if version.health is Health.DAMAGED:
             self._publish(TOPIC_VERSION_DAMAGED, version.as_dict())
         return version
+
+    def _sign_new(self, version: Version) -> None:
+        """The version stays when it cannot be signed now, for example because the secret
+        store is locked. Then it cannot be loaded until the user signs it."""
+        try:
+            self.signer.sign_own(version.id, reason="Signed after its run.", actor=THE_APP)
+        except RegistryError as error:
+            _log.warning("%s was registered without a signature: %s", version.id, error.code)
 
     def _insert(
         self, session: Session, new: NewVersion, project_id: str, content: str
@@ -453,11 +486,14 @@ class RegistryService:
         with self._session() as session:
             row = _load(session, version_id)
             reasons = []
+            next_step = None
             if row.health == Health.DAMAGED:
                 reasons.append(f"v{row.number} is damaged: {row.health_reason}")
+            elif not self.signer.is_signed(session, version_id):
+                reasons.append(f"v{row.number} has no signature, so it cannot be loaded.")
+                next_step = SignatureMissingError.next_step
             not_released = self._release_check(session, row)
-            next_step = None
-            if reasons:
+            if row.health == Health.DAMAGED:
                 next_step = VersionDamagedError.next_step
             elif not_released:
                 next_step = NotReleasedError.next_step
@@ -471,9 +507,68 @@ class RegistryService:
     def _require_servable(self, session: Session, row: VersionRow) -> None:
         if row.health == Health.DAMAGED:
             raise VersionDamagedError(f"v{row.number} is damaged: {row.health_reason}")
+        if not self.signer.is_signed(session, row.id):
+            raise SignatureMissingError(f"v{row.number} has no signature, so it cannot be loaded.")
         reasons = self._release_check(session, row)
         if reasons:
             raise NotReleasedError(" ".join(reasons))
+
+    def check_load(
+        self,
+        version_id: str,
+        purpose: LoadPurpose,
+        *,
+        base_digest: str | None = None,
+    ) -> LoadPermit:
+        try:
+            return self._check_load(version_id, purpose, base_digest)
+        except (LoadRefusedError, NotReleasedError, VersionDamagedError) as error:
+            self._note_refusal(version_id, purpose, error)
+            raise
+
+    def _check_load(
+        self, version_id: str, purpose: LoadPurpose, base_digest: str | None
+    ) -> LoadPermit:
+        version = self.get(version_id)
+        if version.health is Health.DAMAGED:
+            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        if version.is_adapter and base_digest != version.base.digest:
+            found = "No base model was named." if base_digest is None else "This is another one."
+            raise BaseModelMismatchError(
+                f"{version.name} was trained on {version.base.name}, revision "
+                f"{version.base.revision}. {found}"
+            )
+        signature = self.signer.check(version)
+        if purpose is LoadPurpose.PRODUCTION:
+            with self._session() as session:
+                self._require_servable(session, _load(session, version_id))
+        # Last, because it reads every byte. Nothing is trusted because it was fine before.
+        checked = self.check_files(version_id)
+        if checked.health is Health.DAMAGED:
+            raise FileChangedError(f"{version.name} is not loaded. {checked.health_reason}")
+        return LoadPermit(
+            version_id=version_id,
+            purpose=purpose,
+            base=version.base,
+            files=version.files,
+            signed_by=signature.signed_by,
+            key_id=signature.key_id,
+            checked_at=self._clock(),
+        )
+
+    def _note_refusal(self, version_id: str, purpose: LoadPurpose, error: RegistryError) -> None:
+        try:
+            self._audit.record(
+                "registry.load_refused",
+                "model_version",
+                version_id,
+                {"purpose": purpose.value, "code": error.code},
+                category=AuditCategory.SECURITY,
+                result=AuditResult.REFUSED,
+            )
+        except SecurityError:
+            # The answer is no either way, so a full log must not hide it.
+            _log.exception("The refusal could not be written to the activity log.")
 
     def check_files(self, version_id: str) -> Version:
         before = self.get(version_id)
@@ -525,7 +620,8 @@ class RegistryService:
 # Checks
 
 
-def _validate(new: NewVersion) -> None:
+def check_new_version(new: NewVersion) -> None:
+    """Raises InvalidVersionError with the name of the wrong field."""
     if not new.run_id.strip():
         raise InvalidVersionError("The field “run_id” is empty.")
     if not new.owner_name.strip():

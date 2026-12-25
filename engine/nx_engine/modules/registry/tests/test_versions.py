@@ -27,13 +27,13 @@ from nx_engine.fakes.projects import ARCHIVED_LINE_ID, SERVICE_LINE_ID
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.modules.registry.ports import new_id
 
-from .contract_suite import DANA, Harness, VersionsSuite
+from .contract_suite import DANA, Harness, LoadSuite, VersionsSuite
 from .support import World
 
 S = VersionStatus
 
 
-class TestRegistryService(VersionsSuite):
+class TestRegistryService(VersionsSuite, LoadSuite):
     @pytest.fixture
     def harness(self, world: World) -> Harness:
         return world.harness()

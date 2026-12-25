@@ -169,3 +169,45 @@ class StatusChangeRow(Base):
     actor_name: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(UtcTime)
+
+
+class KeyRow(Base):
+    """The public part of each key. The private part is only in the secret store."""
+
+    __tablename__ = "registry_keys"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    public_key: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(Text)
+    is_own: Mapped[bool]
+    state: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(UtcTime)
+    decided_at: Mapped[datetime | None] = mapped_column(UtcTime)
+    decided_by: Mapped[str | None] = mapped_column(Text)
+
+
+class SignatureRow(Base):
+    """A signature of this workspace. The newest one of a version counts."""
+
+    __tablename__ = "registry_signatures"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), index=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("registry_keys.id"))
+    source_key_id: Mapped[str | None] = mapped_column(String(64))
+    signed_by: Mapped[str] = mapped_column(String(32))
+    statement: Mapped[str] = mapped_column(Text)
+    signature: Mapped[str] = mapped_column(String(128))
+    reason: Mapped[str] = mapped_column(Text)
+    signed_at: Mapped[datetime] = mapped_column(UtcTime)
+
+
+class StatementRow(Base):
+    """The signature that came with an import, kept as it was."""
+
+    __tablename__ = "registry_received_statements"
+
+    version_id: Mapped[str] = mapped_column(ForeignKey("registry_versions.id"), primary_key=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("registry_keys.id"), index=True)
+    statement: Mapped[str] = mapped_column(Text)
+    signature: Mapped[str] = mapped_column(String(128))

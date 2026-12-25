@@ -140,7 +140,7 @@ class RunRegistrar:
                         name=file.name,
                         digest=plain_digest(file.digest),
                         size_bytes=file.size_bytes,
-                        role=_role(file.name),
+                        role=file_role(file.name),
                     )
                     for file in files
                 ],
@@ -215,7 +215,7 @@ def plain_digest(digest: str) -> str:
     return digest.removeprefix("sha256:")
 
 
-def _role(name: str) -> FileRole:
+def file_role(name: str) -> FileRole:
     if name in _ROLES:
         return _ROLES[name]
     if name.endswith(".safetensors"):

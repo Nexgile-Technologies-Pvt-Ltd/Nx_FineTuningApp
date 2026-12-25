@@ -86,6 +86,7 @@ class World:
             audit=self.security.audit,
             publish=self.publish,
             release_check=self.release_check,
+            secrets=self.security.secrets,
         )
 
     @contextmanager
