@@ -8,7 +8,8 @@ interface Part {
   title: string;
   words: string;
   link: string;
-  /** The first one that this version of the app has. Each takes `?project=` and `?line=`. */
+  /** The first one that this version of the app has. Each takes `?project=` and `?line=`.
+   * `:lineId` stands for the line, as in the route of the screen. */
   paths: readonly string[];
 }
 
@@ -41,7 +42,7 @@ const PARTS: readonly Part[] = [
     title: 'Policy',
     words: 'What a version must reach before it may go live.',
     link: 'Open the policy',
-    paths: ['/evaluation/policy'],
+    paths: ['/evaluation/lines/:lineId/rules'],
   },
   {
     title: 'Endpoint',
@@ -57,7 +58,7 @@ export function LineParts({ line }: { line: Line }) {
   return (
     <ul className="projects-parts">
       {PARTS.map((part) => {
-        const path = firstOpen(...part.paths);
+        const path = firstOpen(...part.paths)?.replace(':lineId', line.id);
         return (
           <li key={part.title}>
             <Card title={part.title}>
