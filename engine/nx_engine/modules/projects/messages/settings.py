@@ -45,7 +45,6 @@ CHANGED = "projects.messages_changed"
 SCREEN = "/projects/messages"
 _EMAIL = re.compile(r"[^\s@<>,;:\"()\[\]\\]+@[^\s@<>,;:\"()\[\]\\]+")
 _NOTE = "Messages by “{}”"
-_INSIDE = "“{}” is an address inside your network. Messages would go there."
 
 
 class ChannelNotFoundError(ProjectsError):
@@ -70,6 +69,16 @@ class AddressNotAllowedError(ProjectsError):
     code = "projects.message_address_not_allowed"
     status = 403
     next_step = "Check the address. If it is right, allow it for messages."
+
+
+class AddressInsideError(AddressNotAllowedError):
+    """It leads to a computer inside the network. That needs a yes of its own."""
+
+    code = "projects.message_address_inside"
+    next_step = "Allow it only if you know the service that runs there."
+
+    def __init__(self, place: str) -> None:
+        super().__init__(f"“{place}” is an address inside your network. Messages would go there.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -271,10 +280,10 @@ class MessageSettings:
             if not can_ask:
                 raise
             if draft.allow != place or (is_inside and not draft.allow_internal):
+                if is_inside:
+                    raise AddressInsideError(place) from None
                 raise AddressNotAllowedError(
-                    _INSIDE.format(place)
-                    if is_inside
-                    else f"Nobody has allowed the app to send messages to “{place}” yet.",
+                    f"Nobody has allowed the app to send messages to “{place}” yet."
                 ) from None
         rule = egress.allow(
             host,
@@ -291,7 +300,7 @@ class MessageSettings:
                 egress.take_back(rule.id)
             if error.refusal is not EgressRefusal.INTERNAL_ADDRESS:
                 raise
-            raise AddressNotAllowedError(_INSIDE.format(place)) from None
+            raise AddressInsideError(place) from None
 
     def _put(
         self, channel_id: str, name: str, draft: ChannelDraft, part: str, value: Secret | None

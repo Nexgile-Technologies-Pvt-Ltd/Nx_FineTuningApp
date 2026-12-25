@@ -9,7 +9,7 @@ import base64
 import hashlib
 import hmac
 import json
-import smtplib
+import smtplib  # egress: only inside egress.connection()
 import socket
 import ssl
 from collections.abc import Sequence
@@ -333,7 +333,9 @@ def _reach(addresses: Sequence[str], port: int) -> socket.socket:
     failure: OSError | None = None
     for address in addresses:
         try:
-            return socket.create_connection((address, port), SECONDS)
+            return socket.create_connection(  # egress: a checked address of egress.connection()
+                (address, port), SECONDS
+            )
         except OSError as error:
             failure = error
     raise failure or OSError("no address")

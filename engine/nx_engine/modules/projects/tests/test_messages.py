@@ -54,6 +54,7 @@ from nx_engine.modules.projects.messages.senders import (
     SetupError,
 )
 from nx_engine.modules.projects.messages.settings import (
+    AddressInsideError,
     AddressNotAllowedError,
     ChannelDraft,
     MessageSettings,
@@ -742,7 +743,7 @@ def test_an_address_inside_the_network_needs_a_second_yes(world: World) -> None:
         "url": Secret("https://inside.example.com/admin"),
         "allow": "inside.example.com:443",
     }
-    with pytest.raises(AddressNotAllowedError, match="inside your network"):
+    with pytest.raises(AddressInsideError, match="inside your network"):
         world.settings.add_channel(ChannelDraft(**draft))
     assert world.security.egress.rules() == []
     made = world.settings.add_channel(ChannelDraft(**draft, allow_internal=True))
