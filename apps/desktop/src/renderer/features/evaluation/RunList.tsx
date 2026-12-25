@@ -69,7 +69,7 @@ const COLUMNS: ReadonlyArray<Column<RunInfo>> = [
   },
 ];
 
-/** A run with a safety set is compared with the model before tuning, and with nothing else. */
+/** A run about safety or general skills is compared only with the model before tuning. */
 function fits(column: string, runs: readonly RunInfo[]): boolean {
   if (column === 'base') return runs.some(({ run }) => run.against_base);
   if (column === 'frontier' || column === 'live')

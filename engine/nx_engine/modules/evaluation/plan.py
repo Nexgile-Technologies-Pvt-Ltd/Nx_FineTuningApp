@@ -131,7 +131,7 @@ class Planner:
     ) -> tuple[Subject, Plan]:
         """`prompt` is the test set's own. Raises SubjectNotUsableError."""
         subject, tested = self._subject(run_id, line_id, subject, prompt, providers)
-        if kind is TestSetKind.SAFETY:
+        if kind is not TestSetKind.QUALITY:
             # The question is what tuning did, so only the model before it counts.
             base = self._base(subject, tested)
             if isinstance(base, str):

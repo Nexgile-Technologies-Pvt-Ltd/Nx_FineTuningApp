@@ -1,7 +1,7 @@
 """May this version be released? (EVL-7, EVL-8)
 
-A decision rests on the policy, the test set in use, the newest run that counts, the safety
-run, the labels of the judges and the live version. Their digest is stored with it. When
+A decision rests on the policy, the test set in use, the newest run that counts, the runs about
+safety and general skills, the labels of the judges and the live version. Their digest is stored with it. When
 somebody asks and the digest is still the same, the stored decision is the answer, which is
 quick. Otherwise the rules are applied again. So nobody has to remember to take a pass back.
 
@@ -40,8 +40,8 @@ from nx_engine.modules.evaluation.cases import GraderConfig
 from nx_engine.modules.evaluation.judges import JudgeReport, Judges
 from nx_engine.modules.evaluation.models import GateRow, RunRow
 from nx_engine.modules.evaluation.plan import PLAN, SideName
-from nx_engine.modules.evaluation.policy import Policies, ReleasePolicyVersion
-from nx_engine.modules.evaluation.rules import Facts, LiveNow, SafetyFacts
+from nx_engine.modules.evaluation.policy import GeneralMode, Policies, ReleasePolicyVersion
+from nx_engine.modules.evaluation.rules import Facts, GeneralFacts, LiveNow, SafetyFacts
 from nx_engine.modules.evaluation.runs import Publish, Runs
 from nx_engine.modules.evaluation.testsets import SessionFactory, TestSets
 
@@ -62,8 +62,19 @@ class _Inputs:
     run: RunRow | None
     safety_set: TestSet | None
     safety_run: RunRow | None
+    general_set: TestSet | None
+    general_run: RunRow | None
     live_id: str | None
     digest: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Deciding:
+    """The test sets of a line that decide about a release, in the version that is in use."""
+
+    quality: TestSet | None
+    safety: TestSet | None
+    general: TestSet | None
 
 
 class Gates:
@@ -136,9 +147,13 @@ class Gates:
 
     def _inputs(self, version: Version) -> _Inputs:
         policy = self._policies.current(version.line_id)
-        test_set, safety_set = self.deciding(version.line_id, policy)
+        sets = self.deciding(version.line_id, policy)
+        test_set, safety_set, general_set = sets.quality, sets.safety, sets.general
+        if policy.policy.general is GeneralMode.OFF:
+            general_set = None
         run = self._counting_run(version.id, test_set, with_blind=policy.policy.blind)
         safety_run = self._counting_run(version.id, safety_set)
+        general_run = self._counting_run(version.id, general_set)
         live = self._registry.live(version.line_id)
         live_id = live.id if live is not None else None
         was_live = version.status in _WAS_LIVE
@@ -148,11 +163,12 @@ class Gates:
             _state(safety_set),
             _result_digest(run),
             _result_digest(safety_run),
+            *([] if general_set is None else [_state(general_set), _result_digest(general_run)]),
             "was live" if was_live else live_id,
             self._runs.line_settings(version.line_id).frontier_model_id,
             [
                 self._judges.stamp(row.test_set_id, grader)
-                for row in (run, safety_run)
+                for row in (run, safety_run, general_run)
                 if row is not None
                 for grader in self._judges_of(row)
             ],
@@ -165,22 +181,24 @@ class Gates:
             run=run,
             safety_set=safety_set,
             safety_run=safety_run,
+            general_set=general_set,
+            general_run=general_run,
             live_id=live_id,
             digest=hashlib.sha256(text.encode()).hexdigest(),
         )
 
-    def deciding(
-        self, line_id: str, policy: ReleasePolicyVersion
-    ) -> tuple[TestSet | None, TestSet | None]:
-        """The test set and the safety set that decide, in the version that is in use."""
+    def deciding(self, line_id: str, policy: ReleasePolicyVersion) -> Deciding:
         sets = self._test_sets.for_line(line_id)
         quality = [one for one in sets if one.kind is TestSetKind.QUALITY]
-        safety = [one for one in sets if one.kind is TestSetKind.SAFETY]
         wanted = policy.policy.test_set_id
         chosen = next((one for one in quality if one.id == wanted), None)
         if wanted is None and quality:
             chosen = quality[0]
-        return chosen, safety[0] if safety else None
+        return Deciding(
+            quality=chosen,
+            safety=next((one for one in sets if one.kind is TestSetKind.SAFETY), None),
+            general=next((one for one in sets if one.kind is TestSetKind.GENERAL), None),
+        )
 
     def _counting_run(
         self, version_id: str, test_set: TestSet | None, *, with_blind: bool = False
@@ -229,6 +247,7 @@ class Gates:
             rules=_RULES.dump_python(tuple(results), mode="json"),
             run_id=run.id if run is not None else None,
             safety_run_id=inputs.safety_run.id if inputs.safety_run is not None else None,
+            general_run_id=inputs.general_run.id if inputs.general_run is not None else None,
             test_set_id=test_set.id if test_set is not None else None,
             test_set_version=test_set.version if test_set is not None else None,
             policy_version=policy.number,
@@ -264,13 +283,14 @@ class Gates:
         if row.state != RunState.SUCCEEDED.value:
             return self._no_assessment(row, policy, "This run has no result.")
         test_set = self._test_sets.get(row.test_set_id, row.test_set_version)
-        if test_set.kind is TestSetKind.SAFETY:
+        if test_set.kind is not TestSetKind.QUALITY:
+            about = "safety" if test_set.kind is TestSetKind.SAFETY else "general skills"
             return self._no_assessment(
-                row, policy, "This run was about safety. It says nothing about right answers."
+                row, policy, f"This run was about {about}. It says nothing about right answers."
             )
         results = rules.check(policy.policy, self._facts(row))
         status, summary, _ = _verdict(results, False, who="It")  # often a model that nobody tuned
-        deciding, _ = self.deciding(row.line_id, policy)
+        deciding = self.deciding(row.line_id, policy).quality
         return Assessment(
             run_id=row.id,
             status=status,
@@ -294,13 +314,14 @@ class Gates:
     # --- What was measured ---
 
     def _facts(self, row: RunRow, *, inputs: _Inputs | None = None) -> Facts:
-        """`inputs` is there for a version. A run alone brings no safety run with it."""
+        """`inputs` is there for a version. A run alone brings no other run with it."""
         plan = PLAN.validate_python(row.plan)
         in_run = {side.name: side.model_id for side in plan.sides}
         live = self._registry.live(row.line_id) if inputs is None else None
         live_id = inputs.live_id if inputs is not None else (live.id if live else None)
         frontier = self._runs.line_settings(row.line_id).frontier_model_id
         safety_row = inputs.safety_run if inputs is not None else None
+        general_row = inputs.general_run if inputs is not None else None
         return Facts(
             run=self._runs.get(row.id),
             test_set=self._test_sets.get(row.test_set_id, row.test_set_version),
@@ -311,9 +332,10 @@ class Gates:
                 was_live=inputs is not None and inputs.version.status in _WAS_LIVE,
             ),
             safety=self._safety(inputs, safety_row),
+            general=self._general(inputs, general_row),
             judges=[
                 report
-                for one in (row, safety_row)
+                for one in (row, safety_row, general_row)
                 if one is not None
                 for report in self._judge_reports(one)
             ],
@@ -331,6 +353,22 @@ class Gates:
         run = self._runs.get(row.id)
         return SafetyFacts(
             report=self._runs.safety(row.id, inputs.policy.policy.safety_floors),
+            critical_cases=run.critical_cases,
+            critical_failures=run.critical_failures,
+        )
+
+    def _general(self, inputs: _Inputs | None, row: RunRow | None) -> GeneralFacts:
+        if inputs is None:
+            return GeneralFacts(applies=False)
+        if inputs.general_set is None:
+            return GeneralFacts(has_set=False)
+        if row is None:
+            return GeneralFacts()
+        run = self._runs.get(row.id)
+        return GeneralFacts(
+            report=self._runs.general(
+                row.id, limit=inputs.policy.policy.general_limit, decides=inputs.test_set
+            ),
             critical_cases=run.critical_cases,
             critical_failures=run.critical_failures,
         )
@@ -436,6 +474,7 @@ class Gates:
             rules=_RULES.validate_python(row.rules),
             run_id=row.run_id,
             safety_run_id=row.safety_run_id,
+            general_run_id=row.general_run_id,
             test_set_id=row.test_set_id,
             test_set_version=row.test_set_version,
             policy_version=row.policy_version,
@@ -450,10 +489,18 @@ def _verdict(
     bad = rules.worst_first(results)
     if not bad:
         applied = sum(result.status is RuleStatus.PASSED for result in results)
-        left_out = len(results) - applied
+        warnings = [result for result in results if result.status is RuleStatus.WARNING]
+        left_out = len(results) - applied - len(warnings)
         summary = f"{who} passed all {applied} rules that apply."
         if left_out:
             summary += f" {left_out} more {'does' if left_out == 1 else 'do'} not apply."
+        if warnings:
+            summary += f" Warning: {warnings[0].detail}"
+            return (
+                GateStatus.PASSED,
+                summary,
+                "Look at the warning first. Then release it, with a reason.",
+            )
         return GateStatus.PASSED, summary, "Release it, with a reason."
     first = bad[0]
     more = len(bad) - 1

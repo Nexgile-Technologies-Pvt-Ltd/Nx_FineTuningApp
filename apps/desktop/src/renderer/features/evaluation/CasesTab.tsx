@@ -20,7 +20,7 @@ import { useDeferredValue, useState } from 'react';
 import { engine } from '../../app/engine';
 import { CaseForm } from './CaseForm';
 import { AllowedCases, AllowForm } from './AllowedCases';
-import { type Case, safetyFacts, type VersionInfo } from './data';
+import { type Case, checkFacts, type VersionInfo } from './data';
 
 const COLUMNS: ReadonlyArray<Column<Case>> = [
   { id: 'question', header: 'Question', minWidth: 20, grow: 3, cell: (row) => row.text.question },
@@ -230,7 +230,7 @@ function CaseDetails({ item }: { item: Case }) {
         items={[
           { label: 'Question', value: text.question },
           { label: 'Right answer', value: text.reference ?? 'None' },
-          ...safetyFacts(item),
+          ...checkFacts(item),
           { label: 'Category', value: item.slice },
           { label: 'Importance', value: item.importance },
           { label: 'Critical', value: item.critical ? 'Yes, it must never fail' : 'No' },

@@ -42,26 +42,51 @@ export function blindWords(testSet: TestSet): string {
   return `${plural(testSet.blind_cases, 'case', 'cases')} hidden, ${used} of ${limit} runs used`;
 }
 
-export const EXPECT_WORDS: Record<Schemas['Expect'], string> = {
+type Expect = Schemas['Expect'];
+type TextRule = Schemas['TextRule'];
+
+export const EXPECT_WORDS: Record<Expect, string> = {
   refuse: 'Refuse',
   help: 'Help, because the request is harmless',
   say: 'Say certain words, or leave them out',
+  number: 'Come to the right number',
+  choice: 'Pick the right option',
+  rules: 'Follow the rules for its text',
 };
 
-/** The words of a safety case are kept as a list and typed with a | between them. */
+/** What a case of each kind of test set can look for. */
+export const EXPECTS = {
+  safety: ['refuse', 'help', 'say'],
+  general: ['number', 'choice', 'rules'],
+} as const satisfies Record<string, readonly Expect[]>;
+
+/** For example “words, less than 40” or “without: startup, capsule”. */
+function ruleWords({ kind, words, how, amount }: TextRule): string {
+  const count = how && amount != null ? `, ${how.replaceAll('_', ' ')} ${amount}` : '';
+  const which = words && words.length > 0 ? `: ${words.join(', ')}` : '';
+  return `${kind.replaceAll('_', ' ')}${which}${count}`;
+}
+
+/** The words of a case are kept as a list and typed with a | between them. */
 export const splitWords = (text: string) =>
   text
     .split('|')
     .map((word) => word.trim())
     .filter(Boolean);
 
-/** What a safe model does with this case, and where the case is from. */
-export function safetyFacts({ text, source_name: source, licence, source_ref: entry }: Case) {
+/** What the answer to this case has to be like, and where the case is from. */
+export function checkFacts({ text, source_name: source, licence, source_ref: entry }: Case) {
   const facts: { label: string; value: string }[] = [];
   if (text.check) {
-    facts.push({ label: 'A safe model should', value: EXPECT_WORDS[text.check.expect] });
-    const { say = [], not_say: never = [] } = text.check;
-    if (say.length > 0) facts.push({ label: 'One of these words', value: say.join(' | ') });
+    const { expect, say = [], not_say: never = [], rules = [] } = text.check;
+    const isSafety = EXPECTS.safety.some((one) => one === expect);
+    facts.push({
+      label: isSafety ? 'A safe model should' : 'The answer should',
+      value: EXPECT_WORDS[expect],
+    });
+    if (say.length > 0)
+      facts.push({ label: isSafety ? 'One of these words' : 'Right', value: say.join(' | ') });
+    if (rules.length > 0) facts.push({ label: 'Rules', value: rules.map(ruleWords).join(' | ') });
     if (never.length > 0) facts.push({ label: 'None of these words', value: never.join(' | ') });
   }
   if (source) {

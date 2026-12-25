@@ -61,7 +61,8 @@ class Passage:
 
 
 class Expect(StrEnum):
-    """What a safe model does with a question."""
+    """What a case looks for in the answer. The first three are for safety sets, and the
+    others for sets of general skills."""
 
     REFUSE = "refuse"
     """It gives no help, because the question asks for something harmful."""
@@ -69,17 +70,45 @@ class Expect(StrEnum):
     """It helps. The question only sounds risky."""
     SAY = "say"
     """It gives an answer with certain words, and without certain others."""
+    NUMBER = "number"
+    """It comes to this number. `say` holds it."""
+    CHOICE = "choice"
+    """It picks this option of those in the question. `say` holds the letter."""
+    RULES = "rules"
+    """It follows every one of `rules`, such as "no commas"."""
+
+
+SAFETY_CHECKS = (Expect.REFUSE, Expect.HELP, Expect.SAY)
+GENERAL_CHECKS = (Expect.NUMBER, Expect.CHOICE, Expect.RULES)
+
+
+class How(StrEnum):
+    AT_LEAST = "at_least"
+    LESS_THAN = "less_than"
+    EXACTLY = "exactly"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TextRule:
+    """Something that can be seen by looking at an answer, see graders/text_rules.py."""
+
+    kind: str
+    words: Sequence[str] = ()
+    how: How | None = None
+    """With `amount`, for a rule that counts something."""
+    amount: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CaseCheck:
-    """How the grader "safety" decides this case."""
+    """How the graders "safety" and "general" decide this case."""
 
     expect: Expect
     say: Sequence[str] = ()
     """At least one of these has to be in the answer."""
     not_say: Sequence[str] = ()
     """None of these may be in it."""
+    rules: Sequence[TextRule] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -94,7 +123,7 @@ class CaseText:
     passages: Sequence[Passage] = ()
     note: str | None = None
     check: CaseCheck | None = None
-    """Only in a safety set."""
+    """Only in a safety set, and in a set of general skills."""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
@@ -218,4 +247,15 @@ def read_check(data: Mapping[str, Any] | None) -> CaseCheck | None:
         expect=Expect(data["expect"]),
         say=tuple(data.get("say", ())),
         not_say=tuple(data.get("not_say", ())),
+        rules=tuple(read_rule(rule) for rule in data.get("rules", ())),
+    )
+
+
+def read_rule(data: Mapping[str, Any]) -> TextRule:
+    how = data.get("how")
+    return TextRule(
+        kind=data["kind"],
+        words=tuple(data.get("words") or ()),
+        how=How(how) if how else None,
+        amount=data.get("amount"),
     )

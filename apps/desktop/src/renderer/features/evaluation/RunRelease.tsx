@@ -7,11 +7,11 @@ import { GateLabel } from './release-words';
 import { RuleTable } from './RuleTable';
 import type { Run } from './run-words';
 
-export function RunRelease({ run, isSafety }: { run: Run; isSafety: boolean }) {
+export function RunRelease({ run, isAboutTuning }: { run: Run; isAboutTuning: boolean }) {
   const version = run.subject.version_id;
   if (version) return <OfVersion run={run} versionId={version} />;
-  // A safety run of a model that nobody tuned here says nothing about a release.
-  return isSafety ? null : <OfModel run={run} />;
+  // Safety or general skills of a model that nobody tuned here say nothing about a release.
+  return isAboutTuning ? null : <OfModel run={run} />;
 }
 
 function OfVersion({ run, versionId }: { run: Run; versionId: string }) {
@@ -34,7 +34,7 @@ function OfVersion({ run, versionId }: { run: Run; versionId: string }) {
               <GateLabel status={gate.status} />
             </p>
             <p dir="auto">{gate.summary}</p>
-            {run.id !== gate.run_id && run.id !== gate.safety_run_id && (
+            {![gate.run_id, gate.safety_run_id, gate.general_run_id].includes(run.id) && (
               <p className="nx-hint">
                 This run does not decide. It is older than another run, it used another version of
                 the test set, or it had instructions of its own.

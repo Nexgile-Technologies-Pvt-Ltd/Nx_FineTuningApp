@@ -119,6 +119,8 @@ const policy = {
   latency_p95_ms: null,
   cost_per_1000_cases_micros: null,
   currency: null,
+  general: 'warn',
+  general_limit: 0.05,
 };
 const first = {
   line_id: LINE,
@@ -139,6 +141,7 @@ const releaseRules = (more: object = {}) => ({
   versions: [first],
   test_set: testSet(SET, 'Sample claims', 'quality'),
   safety_set: null,
+  general_set: null,
   ...more,
 });
 
@@ -296,6 +299,27 @@ it('shows the rules, and what each version of them changed', async () => {
     history.getByText('Other floors for categories: None → Travel: does not decide'),
   ).toBeTruthy();
   expect(screen.getByText(/It has no safety cases yet/)).toBeTruthy();
+  expect(screen.getByText(/It has no tests of general skills yet/)).toBeTruthy();
+  expect(screen.getByText('A warning at a drop of more than 5 points')).toBeTruthy();
+});
+
+it('shows a warning without calling the version blocked', async () => {
+  const gate = {
+    status: 'passed',
+    summary: 'This version passed all 2 rules that apply.',
+    rules: [
+      rule('slice_floor', 'passed', '“Motor” passes at least 80%', { slice: 'Motor' }),
+      rule('general_skills', 'warning', 'General skills drop by at most 5 points'),
+    ],
+    general_run_id: SET,
+  };
+  playEngine({ [`GET ${BASE}/versions/${VERSION}/gate`]: () => [200, gateReport(gate)] });
+  screenOf(ReleaseCheckScreen, { id: VERSION });
+  expect(await screen.findByText('This version may be released.')).toBeTruthy();
+  const table = within(screen.getByRole('grid', { name: 'Rules for a release' }));
+  expect(table.getByText('Warning')).toBeTruthy();
+  const link = screen.getByRole('link', { name: 'Open the run about general skills' });
+  expect(link.getAttribute('href')).toBe(`/evaluation/runs/${SET}`);
 });
 
 it('changes the rules only with a reason', async () => {
@@ -315,6 +339,12 @@ it('changes the rules only with a reason', async () => {
   fireEvent.change(form.getByLabelText('95 of 100 answers take at most (optional)'), {
     target: { value: '1.5' },
   });
+  fireEvent.change(form.getByLabelText('When tuning cost the model general skills'), {
+    target: { value: 'block' },
+  });
+  fireEvent.change(form.getByLabelText('General skills may drop by at most'), {
+    target: { value: '10' },
+  });
   fireEvent.click(form.getByRole('button', { name: 'Save as a new version' }));
   await waitFor(() =>
     expect(request.mock.calls.some(([sent]) => sent.method === 'PUT')).toBe(true),
@@ -323,7 +353,14 @@ it('changes the rules only with a reason', async () => {
   expect(JSON.parse(String(sent?.body))).toEqual({
     base_version: 1,
     reason: 'Sample reason',
-    policy: { ...policy, floor: 0.9, slice_floors: { Travel: 0 }, latency_p95_ms: 1500 },
+    policy: {
+      ...policy,
+      floor: 0.9,
+      slice_floors: { Travel: 0 },
+      latency_p95_ms: 1500,
+      general: 'block',
+      general_limit: 0.1,
+    },
   });
 });
 
@@ -353,7 +390,7 @@ it('says on the page of a run whether the version may be released', async () => 
   playEngine({
     [`GET ${BASE}/versions/${VERSION}/gate`]: () => [200, gateReport({ run_id: SET })],
   });
-  show(<RunRelease run={run({ kind: 'version', version_id: VERSION })} isSafety={false} />);
+  show(<RunRelease run={run({ kind: 'version', version_id: VERSION })} isAboutTuning={false} />);
   expect(await screen.findByText('Not passed')).toBeTruthy();
   expect(screen.getByText(/This run does not decide/)).toBeTruthy();
   expect(screen.getByRole('link', { name: 'See every rule' })).toBeTruthy();
@@ -371,7 +408,7 @@ it('says whether an untuned model would meet the rules', async () => {
   playEngine({
     [`GET ${BASE}/runs/${RUN}/assessment`]: () => [200, { assessment, currency: null }],
   });
-  show(<RunRelease run={run({ kind: 'stock_model', model_id: 'sample' })} isSafety={false} />);
+  show(<RunRelease run={run({ kind: 'stock_model', model_id: 'sample' })} isAboutTuning={false} />);
   expect(await screen.findByText('It does not meet the rules for a release')).toBeTruthy();
   expect(screen.getByText(/This run used another test set/)).toBeTruthy();
 });

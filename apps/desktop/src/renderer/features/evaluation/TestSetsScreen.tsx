@@ -10,15 +10,21 @@ import {
   StatusLabel,
   useRequest,
 } from '@nexgile/ui';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
-import { blindWords, type TestSetEntry } from './data';
+import { blindWords, type TestSet, type TestSetEntry } from './data';
 import { NewTestSetDialog } from './NewTestSetDialog';
-import { SafetySuiteDialog } from './SafetySuiteDialog';
+import { SuiteDialog, type SuiteKind } from './SuiteDialog';
 
 const NEEDS_LINE = 'Open this page from a model line first, because each test set belongs to one.';
+
+const KIND: Record<NonNullable<TestSet['kind']>, ReactNode> = {
+  quality: null,
+  safety: <StatusLabel tone="info">Safety cases</StatusLabel>,
+  general: <StatusLabel tone="info">General skills</StatusLabel>,
+};
 
 const COLUMNS: ReadonlyArray<Column<TestSetEntry>> = [
   {
@@ -27,9 +33,9 @@ const COLUMNS: ReadonlyArray<Column<TestSetEntry>> = [
     minWidth: 14,
     grow: 2,
     cell: ({ test_set: set }) =>
-      set.kind === 'safety' ? (
+      set.kind ? (
         <>
-          {set.name} <StatusLabel tone="info">Safety cases</StatusLabel>
+          {set.name} {KIND[set.kind]}
         </>
       ) : (
         set.name
@@ -87,7 +93,7 @@ const COLUMNS: ReadonlyArray<Column<TestSetEntry>> = [
 export function TestSetsScreen({ query }: ScreenProps) {
   const line = query.get('line');
   const navigate = useNavigate();
-  const [adding, setAdding] = useState<'quality' | 'safety' | null>(null);
+  const [adding, setAdding] = useState<'quality' | SuiteKind | null>(null);
   const sets = useRequest(
     (signal) =>
       unwrap(
@@ -109,16 +115,19 @@ export function TestSetsScreen({ query }: ScreenProps) {
       New test set
     </Button>
   );
-  const hasSafety =
-    sets.status === 'ready' && sets.data.items.some((row) => row.test_set.kind === 'safety');
+  const lacks = (kind: SuiteKind) =>
+    sets.status === 'ready' && !sets.data.items.some((row) => row.test_set.kind === kind);
   return (
     <>
       <PageHeader
         title="Test sets"
         actions={
           <>
-            {line && sets.status === 'ready' && !hasSafety && (
+            {line && lacks('safety') && (
               <Button onClick={() => setAdding('safety')}>Add safety cases</Button>
+            )}
+            {line && lacks('general') && (
+              <Button onClick={() => setAdding('general')}>Add tests of general skills</Button>
             )}
             {add}
           </>
@@ -164,12 +173,16 @@ export function TestSetsScreen({ query }: ScreenProps) {
             onClose={() => setAdding(null)}
             onMade={(made) => open(made.id)}
           />
-          <SafetySuiteDialog
-            open={adding === 'safety'}
-            lineId={line}
-            onClose={() => setAdding(null)}
-            onAdded={(made) => open(made.id)}
-          />
+          {(['safety', 'general'] as const).map((kind) => (
+            <SuiteDialog
+              key={kind}
+              kind={kind}
+              open={adding === kind}
+              lineId={line}
+              onClose={() => setAdding(null)}
+              onAdded={(made) => open(made.id)}
+            />
+          ))}
         </>
       )}
     </>

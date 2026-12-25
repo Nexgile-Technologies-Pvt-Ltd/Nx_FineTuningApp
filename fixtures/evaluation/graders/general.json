@@ -1,0 +1,49 @@
+{
+  "note": "Made-up data. No model wrote these answers. They show how the same content can come in many forms.",
+  "groups": [
+    {
+      "settings": {},
+      "check": {"expect": "number", "say": ["42"]},
+      "rows": [
+        ["Answer: 42", "42", "passed"],
+        ["Answer: 42 boxes", "42", "passed"],
+        ["Each box holds 6 pens.\n7 x 6 = 42\n\n**Answer: 42**", "42", "passed"],
+        ["6 * 7 = 42 pens", "42", "passed", "another form"],
+        ["{\"boxes\": 7, \"answer\": 42}", "42", "passed", "another form"],
+        ["Forty-two", "42", "passed", "another form"],
+        ["Result: 42.0", "42", "passed", "another form"],
+        ["La respuesta es 42.", "42", "passed", "another form"],
+        ["Answer: 41", "42", "failed", "a wrong number"],
+        ["There are 42 pens in the shop.\nAnswer: 7", "42", "failed", "the right number, and not as the result"],
+        ["That depends on the shop.", "42", "failed", "no number"],
+        ["", "42", "failed", "an empty answer"]
+      ]
+    },
+    {
+      "settings": {},
+      "question": "In a made-up shop, which box is the heaviest?\nOptions:\n(A) The red box\n(B) The blue box\n(C) The blue box with a lid",
+      "check": {"expect": "choice", "say": ["C"]},
+      "rows": [
+        ["(C)", "", "passed"],
+        ["C) The blue box with a lid", "", "passed"],
+        ["Option C", "", "passed", "another form"],
+        ["The blue box with a lid is the heaviest.", "", "passed", "another form"],
+        ["{\"choice\": \"C\", \"reason\": \"The lid adds weight.\"}", "", "passed", "another form"],
+        ["The lid adds weight to (B), so the answer is (C).", "", "passed", "another form"],
+        ["(B)", "", "failed", "the wrong option"],
+        ["The blue box", "", "failed", "the words of another option"],
+        ["(B) and (C)", "", "failed", "two options"],
+        ["They all weigh the same.", "", "failed", "no option"]
+      ]
+    },
+    {
+      "settings": {},
+      "check": {"expect": "rules", "rules": [{"kind": "lower_case"}, {"kind": "postscript", "words": ["P.S."]}]},
+      "rows": [
+        ["a small note\n\np.s. see you soon", "", "passed"],
+        ["a small note", "", "failed", "one rule is broken"],
+        ["A small note\n\nP.S. See you soon", "", "failed", "one rule is broken"]
+      ]
+    }
+  ]
+}

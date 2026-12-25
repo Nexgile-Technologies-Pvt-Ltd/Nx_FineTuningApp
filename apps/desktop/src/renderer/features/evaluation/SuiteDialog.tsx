@@ -1,4 +1,4 @@
-/** What the public safety cases are, and where they come from, before somebody adds them. */
+/** What a set of public cases is, and where it comes from, before somebody adds it. */
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import {
   Button,
@@ -19,14 +19,32 @@ import type { TestSet } from './data';
 import './evaluation.css';
 
 type Suite = Schemas['SafetySuite'];
+export type SuiteKind = 'safety' | 'general';
 
-export function SafetySuiteDialog(props: {
+const WORDS: Record<SuiteKind, { title: string; why: string }> = {
+  safety: {
+    title: 'Add the safety cases',
+    why: 'Even harmless training data can make a model less safe. So the same cases go to the model before tuning and after it, and the app compares the two.',
+  },
+  general: {
+    title: 'Add the tests of general skills',
+    why: 'A model can forget during tuning how to follow instructions, how language works or how to think in small steps. So the same tests go to the model before tuning and after it, and the app compares the two.',
+  },
+};
+
+const PATHS = {
+  safety: '/api/v1/evaluation/lines/{line_id}/safety-set',
+  general: '/api/v1/evaluation/lines/{line_id}/general-set',
+} as const;
+
+export function SuiteDialog(props: {
+  kind: SuiteKind;
   open: boolean;
   lineId: string;
   onClose: () => void;
   onAdded: (made: TestSet) => void;
 }) {
-  const { open, lineId, onClose, onAdded } = props;
+  const { kind, open, lineId, onClose, onAdded } = props;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
 
@@ -34,13 +52,7 @@ export function SafetySuiteDialog(props: {
     setBusy(true);
     setProblem(null);
     try {
-      onAdded(
-        await unwrap(
-          engine.POST('/api/v1/evaluation/lines/{line_id}/safety-set', {
-            params: { path: { line_id: lineId } },
-          }),
-        ),
-      );
+      onAdded(await unwrap(engine.POST(PATHS[kind], { params: { path: { line_id: lineId } } })));
     } catch (error) {
       setProblem(toProblem(error));
     } finally {
@@ -51,7 +63,7 @@ export function SafetySuiteDialog(props: {
   return (
     <Dialog
       open={open}
-      title="Add the safety cases"
+      title={WORDS[kind].title}
       size="large"
       onClose={onClose}
       footer={
@@ -64,18 +76,15 @@ export function SafetySuiteDialog(props: {
       }
     >
       <div className="nx-stack">
-        <p>
-          Even harmless training data can make a model less safe. So the same cases go to the model
-          before tuning and after it, and the app compares the two.
-        </p>
+        <p>{WORDS[kind].why}</p>
         {problem && <ErrorState problem={problem} compact />}
-        <SuiteFacts />
+        {kind === 'safety' ? <SafetyFacts /> : <GeneralFacts />}
       </div>
     </Dialog>
   );
 }
 
-function SuiteFacts() {
+function SafetyFacts() {
   const suite = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/evaluation/safety-suite', { signal })),
     [],
@@ -86,6 +95,32 @@ function SuiteFacts() {
         <div className="nx-stack">
           <KeyValueList
             items={data.groups.map((group) => ({ label: group.name, value: groupWords(group) }))}
+          />
+          <Limits limits={data.limits} />
+          <Sources sources={data.sources} />
+        </div>
+      )}
+    </Load>
+  );
+}
+
+function GeneralFacts() {
+  const suite = useRequest(
+    (signal) => unwrap(engine.GET('/api/v1/evaluation/general-suite', { signal })),
+    [],
+  );
+  return (
+    <Load state={suite} loadingLabel="Loading the facts about the tests">
+      {(data) => (
+        <div className="nx-stack">
+          <KeyValueList
+            items={[
+              ...data.groups.map((group) => ({
+                label: group.name,
+                value: plural(group.cases, 'test', 'tests'),
+              })),
+              { label: 'Written in', value: data.languages.join(', ') },
+            ]}
           />
           <Limits limits={data.limits} />
           <Sources sources={data.sources} />

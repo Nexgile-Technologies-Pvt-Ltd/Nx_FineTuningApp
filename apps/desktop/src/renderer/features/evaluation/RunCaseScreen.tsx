@@ -16,7 +16,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { CaseNotes } from './CaseNotes';
 import { markDifferences } from './differences';
-import { safetyFacts } from './data';
+import { checkFacts } from './data';
 import './evaluation.css';
 import { GradeResult, GradeStatus } from './GradeResult';
 import { HarmfulTexts } from './HarmfulTexts';
@@ -81,7 +81,7 @@ function CaseView(props: { detail: Detail; runId: string; onChanged: () => void 
         <KeyValueList
           items={[
             { label: 'Right answer', value: text.reference ?? 'None is stored' },
-            ...safetyFacts(detail.case),
+            ...checkFacts(detail.case),
             { label: 'Category', value: detail.case.slice },
             {
               label: 'Critical',

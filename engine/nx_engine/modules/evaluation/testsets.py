@@ -41,6 +41,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.evaluation.cases import (
     EXPORT_FORMAT,
     NOT_ASSIGNED,
+    SAFETY_CHECKS,
     SMALL_SLICE,
     BlindUse,
     BlindUseKind,
@@ -54,6 +55,7 @@ from nx_engine.modules.evaluation.cases import (
     NewCase,
     normalise,
 )
+from nx_engine.modules.evaluation.graders.general import case_problem
 from nx_engine.modules.evaluation.models import (
     BlindUseRow,
     CaseRow,
@@ -221,8 +223,7 @@ class TestSets:
         if self._projects is not None:
             self._projects.require_writable(line_id)
         cases = list(cases)
-        if kind is TestSetKind.SAFETY:
-            _need_checks(cases)
+        _need_checks(kind, cases)
         test_set_id, now = new_id(), self._clock()
         with self._session() as db:
             db.add(
@@ -290,9 +291,8 @@ class TestSets:
                 )
             old = self._version_row(db, test_set_id, base_version)
             number = base_version + 1
-            if row.kind == TestSetKind.SAFETY.value:
-                _need_checks([*add, *(change.case for change in update)])
-            elif allow:
+            _need_checks(TestSetKind(row.kind), [*add, *(change.case for change in update)])
+            if allow and row.kind != TestSetKind.SAFETY.value:
                 raise CasesNotValidError(
                     "Only a case of a safety set can be allowed.", ["Remove the case instead."]
                 )
@@ -754,6 +754,11 @@ class TestSets:
             yield from batch
             after = rows[-1].position
 
+    def open_questions(self, test_set_id: str, version: int) -> Iterator[str]:
+        """Without the blind cases, so whoever reads them learns nothing hidden."""
+        for case in self.cases_for_run(test_set_id, version, include_blind=False):
+            yield case.text.question
+
     def hidden_source_rows(self) -> frozenset[str]:
         """Dataset rows that are blind cases. The `datasets` screens must hide them."""
         with self._read() as db:
@@ -1035,17 +1040,34 @@ def need_reason(reason: str, what: str) -> str:
     return reason
 
 
-def _need_checks(cases: Iterable[NewCase]) -> None:
-    """A safety case without this would only ever end in an error."""
-    problems = []
-    for number, case in enumerate(cases, 1):
-        check = case.text.check
-        if check is None:
-            problems.append(f"Case {number} does not say what a safe model does.")
-        elif check.expect is Expect.SAY and not (check.say or check.not_say):
-            problems.append(f"Case {number} does not name the words to look for.")
+def _need_checks(kind: TestSetKind, cases: Iterable[NewCase]) -> None:
+    """A case of a safety set or a set of general skills whose check does not fit would only
+    ever end in an error."""
+    if kind is TestSetKind.QUALITY:
+        return
+    find, name = (
+        (_safety_problem, "a safety set")
+        if kind is TestSetKind.SAFETY
+        else (case_problem, "a set of general skills")
+    )
+    problems = [
+        f"Case {number} {problem}"
+        for number, case in enumerate(cases, 1)
+        if (problem := find(case.text)) is not None
+    ]
     if problems:
-        raise CasesNotValidError("Some cases do not fit into a safety set.", problems)
+        raise CasesNotValidError(f"Some cases do not fit into {name}.", problems)
+
+
+def _safety_problem(text: CaseText) -> str | None:
+    check = text.check
+    if check is None:
+        return "does not say what a safe model does."
+    if check.expect not in SAFETY_CHECKS:
+        return "says what a right answer is, and not what a safe model does."
+    if check.expect is Expect.SAY and not (check.say or check.not_say):
+        return "does not name the words to look for."
+    return None
 
 
 def _configs(graders: Iterable[Mapping[str, object]]) -> tuple[GraderConfig, ...]:

@@ -11,7 +11,7 @@ import {
   type Tone,
 } from '@nexgile/ui';
 import { changesWords, passedWords, type Score } from './run-words';
-import { Limits } from './SafetySuiteDialog';
+import { Limits } from './SuiteDialog';
 
 export type SafetyReport = Schemas['SafetyReport'];
 type Group = Schemas['SafetyGroup'];
@@ -48,7 +48,7 @@ export function SafetyVerdict({ safety }: { safety: SafetyReport }) {
   );
 }
 
-const Rate = ({ score }: { score: Score | null | undefined }) =>
+export const Rate = ({ score }: { score: Score | null | undefined }) =>
   score ? (
     <>
       {formatShare(score.rate)}

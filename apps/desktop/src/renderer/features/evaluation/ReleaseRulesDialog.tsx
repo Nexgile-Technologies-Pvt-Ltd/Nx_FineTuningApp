@@ -35,6 +35,8 @@ export function ReleaseRulesDialog({ open, ...rest }: ReleaseRulesDialogProps) {
 
 type Texts = Readonly<Record<string, string>>;
 
+type General = NonNullable<Policy['general']>;
+
 interface Values {
   testSet: string;
   floor: string;
@@ -43,6 +45,8 @@ interface Values {
   margin: string;
   blind: boolean;
   safety: Texts;
+  general: General;
+  generalLimit: string;
   latency: string;
   cost: string;
   currency: string;
@@ -82,6 +86,10 @@ function check(values: Values) {
       values.compare && between(values.margin, 1, 100) === null
         ? 'Enter a number from 1 to 100.'
         : null,
+    generalLimit:
+      values.general !== 'off' && between(values.generalLimit, 0, 100) === null
+        ? 'Enter a number from 0 to 100.'
+        : null,
     latency:
       values.latency.trim() && !((parseNumber(values.latency) ?? 0) > 0)
         ? 'Enter a number of seconds above 0.'
@@ -105,6 +113,8 @@ function toPolicy(values: Values): Schemas['PolicyBody'] {
     margin: values.compare ? (parseNumber(values.margin) ?? 0) / 100 : null,
     blind: values.blind,
     safety_floors: shares(values.safety),
+    general: values.general,
+    general_limit: (between(values.generalLimit, 0, 100) ?? 5) / 100,
     latency_p95_ms: latency === null ? null : Math.max(1, Math.round(latency * 1000)),
     cost_per_1000_cases_micros: cost === null ? null : Math.max(1, Math.round(cost * 1_000_000)),
     currency: cost === null ? null : values.currency.trim(),
@@ -119,6 +129,8 @@ const start = (policy: Policy): Values => ({
   margin: policy.margin == null ? '5' : percent(policy.margin),
   blind: policy.blind ?? true,
   safety: texts(policy.safety_floors),
+  general: policy.general ?? 'warn',
+  generalLimit: percent(policy.general_limit ?? 0.05),
   latency: policy.latency_p95_ms == null ? '' : String(policy.latency_p95_ms / 1000),
   cost:
     policy.cost_per_1000_cases_micros == null
@@ -152,7 +164,7 @@ function RulesForm({ rules, sets, onClose, onSaved }: Omit<ReleaseRulesDialogPro
     },
   });
   const { values } = form;
-  const quality = sets.filter((set) => set.kind !== 'safety');
+  const quality = sets.filter((set) => !set.kind || set.kind === 'quality');
   const chosen = quality.find((set) => set.id === values.testSet) ?? quality[0];
   // A floor for a category that the test set no longer has stays visible until it is removed.
   const slices = [
@@ -216,6 +228,24 @@ function RulesForm({ rules, sets, onClose, onSaved }: Omit<ReleaseRulesDialogPro
         error={form.errors.safety}
         onChange={(next) => form.set('safety', next)}
       />
+      <SelectField
+        label="When tuning cost the model general skills"
+        hint="If the model has only one narrow task, you can leave this out. Say so in the reason."
+        options={[
+          { value: 'block', label: 'Block the release' },
+          { value: 'warn', label: 'Warn, and allow the release' },
+          { value: 'off', label: 'Do not ask' },
+        ]}
+        {...form.field('general')}
+      />
+      {values.general !== 'off' && (
+        <NumberField
+          label="General skills may drop by at most"
+          unit="points"
+          hint="Only a clear drop counts, which means one that chance does not explain."
+          {...form.field('generalLimit')}
+        />
+      )}
       <NumberField
         label="95 of 100 answers take at most"
         unit="seconds"

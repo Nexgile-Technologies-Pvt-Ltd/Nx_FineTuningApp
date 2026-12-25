@@ -31,6 +31,7 @@ export const RULE: Record<RuleResult['status'], { tone: Tone; words: string }> =
   failed: { tone: 'bad', words: 'Not met' },
   not_enough_cases: { tone: 'warn', words: 'Not enough cases' },
   not_measured: { tone: 'warn', words: 'Not measured' },
+  warning: { tone: 'warn', words: 'Warning' },
   passed: { tone: 'good', words: 'Met' },
   skipped: { tone: 'quiet', words: 'Does not apply' },
 };
@@ -40,9 +41,9 @@ export const badness = (rule: RuleResult) => -ORDER.indexOf(rule.status);
 /** The rules that stand in the way come first. */
 export const worstFirst = (rules: readonly RuleResult[]) =>
   [...rules].sort((a, b) => badness(b) - badness(a));
-/** Those that stop a release. */
+/** Those that stop a release. A warning does not. */
 export const notMet = (rules: readonly RuleResult[]) =>
-  worstFirst(rules).filter((rule) => rule.status !== 'passed' && rule.status !== 'skipped');
+  worstFirst(rules).filter((rule) => !['passed', 'skipped', 'warning'].includes(rule.status));
 
 export const milliseconds = (value: number) =>
   value < 1000 ? `${formatNumber(value)} ms` : formatDuration(value / 1000);
@@ -65,6 +66,12 @@ export function amount(
   if (unit === 'ms') return milliseconds(value);
   if (unit === 'micros') return currency ? formatMoney(value, currency) : null;
   return formatNumber(value);
+}
+
+function generalWords({ general, general_limit: limit }: Policy): string {
+  if (general === 'off') return 'Not asked';
+  const drop = `a drop of more than ${pointsWords(limit ?? 0)}`;
+  return general === 'block' ? `Blocked by ${drop}` : `A warning at ${drop}`;
 }
 
 /** The rules in words, one line for each. The history compares two versions line by line. */
@@ -92,6 +99,7 @@ export function policyLines(policy: Policy, testSetName: (id: string) => string)
       value: policy.margin == null ? 'Not asked' : `At most ${pointsWords(policy.margin)} behind`,
     },
     { label: 'Other floors for safety', value: others(policy.safety_floors) || 'None' },
+    { label: 'General skills after tuning', value: generalWords(policy) },
     {
       label: '95 of 100 answers take at most',
       value: policy.latency_p95_ms == null ? 'No limit' : milliseconds(policy.latency_p95_ms),

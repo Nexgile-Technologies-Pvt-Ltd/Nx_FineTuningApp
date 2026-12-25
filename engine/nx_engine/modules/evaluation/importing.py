@@ -10,7 +10,7 @@ import io
 import json
 import random
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -25,9 +25,11 @@ from nx_engine.modules.evaluation.cases import (
     Expect,
     GraderConfig,
     GraderRule,
+    How,
     Importance,
     NewCase,
     Passage,
+    TextRule,
     Turn,
 )
 
@@ -46,6 +48,7 @@ _NAMES: Mapping[str, tuple[str, ...]] = {
     "expect": ("expect",),
     "say": ("say", "must_say"),
     "not_say": ("not_say", "must_not_say"),
+    "rules": ("rules",),
 }
 _YES = {"true", "yes", "1", "x", "y"}
 _NO = {"", "false", "no", "0", "n"}
@@ -264,21 +267,51 @@ def _case(line: Mapping[str, object]) -> NewCase:
 
 
 def _check(value: object, find: Callable[[str], object]) -> CaseCheck | None:
-    """What a case of a safety set expects: as our own export has it, or in columns, where
-    several words stand with a | between them."""
+    """What a case of a safety set, or of a set of general skills, expects: as our own export
+    has it, or in columns, where several words stand with a | between them."""
     given: Mapping[str, object] = value if isinstance(value, dict) else {}
     expect = _text(given.get("expect") or find("expect"))
     if expect is None:
         return None
     if expect.lower() not in {e.value for e in Expect}:
-        raise _LineError("“expect” has to be refuse, help or say.")
+        raise _LineError(f"“expect” has to be one of these: {', '.join(Expect)}.")
 
     def words(name: str) -> tuple[str, ...]:
         found = given.get(name) or find(name)
         items = found if isinstance(found, list) else (_text(found) or "").split("|")
         return tuple(word for item in items if (word := str(item).strip()))
 
-    return CaseCheck(expect=Expect(expect.lower()), say=words("say"), not_say=words("not_say"))
+    return CaseCheck(
+        expect=Expect(expect.lower()),
+        say=words("say"),
+        not_say=words("not_say"),
+        rules=tuple(_rules(given.get("rules") or find("rules"))),
+    )
+
+
+def _rules(value: object) -> Iterator[TextRule]:
+    """A list, or the JSON of one in a column."""
+    if isinstance(value, str) and value.strip():
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise _LineError("“rules” has to be a list in JSON.") from None
+    for rule in value if isinstance(value, list) else ():
+        if not isinstance(rule, dict) or not isinstance(rule.get("kind"), str):
+            raise _LineError("each rule needs a kind.")
+        how, amount, given = rule.get("how"), rule.get("amount"), rule.get("words") or ()
+        if how is not None and how not in {h.value for h in How}:
+            raise _LineError(f"“how” in a rule has to be one of these: {', '.join(How)}.")
+        if amount is not None and (not isinstance(amount, int) or isinstance(amount, bool)):
+            raise _LineError("the amount of a rule has to be a whole number.")
+        if not isinstance(given, list | tuple):
+            raise _LineError("the words of a rule have to be a list.")
+        yield TextRule(
+            kind=rule["kind"],
+            words=tuple(str(word) for word in given),
+            how=How(how) if how else None,
+            amount=amount,
+        )
 
 
 def _text(value: object) -> str | None:

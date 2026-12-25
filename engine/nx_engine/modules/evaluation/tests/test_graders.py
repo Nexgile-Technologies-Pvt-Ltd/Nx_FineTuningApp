@@ -50,7 +50,8 @@ def rows(kind: str) -> Iterator[tuple[dict[str, Any], list[Any], dict[str, Any]]
     data = json.loads((FIXTURES / f"{kind}.json").read_text(encoding="utf-8"))
     for group in data["groups"]:
         for row in group["rows"]:
-            yield group["settings"], [*row, "", None][:5], data | {"check": group.get("check")}
+            more = {"check": group.get("check"), "question": group.get("question")}
+            yield group["settings"], [*row, "", None][:5], data | more
 
 
 def all_rows() -> Iterator[Any]:
@@ -82,7 +83,7 @@ def test_the_sample_answers(
     )
     grade = grader.grade(
         GraderInput(
-            question="Sample question?",
+            question=data["question"] or "Sample question?",
             answer=answer,
             reference=reference,
             passages=[Passage(**p) for p in data.get("passages", [])],
@@ -105,7 +106,7 @@ def test_each_grader_has_at_least_20_sample_answers(kind: str) -> None:
 def test_the_kinds() -> None:
     assert set(KINDS) == {
         "exact", "numeric", "pattern", "schema", "citation", "code", "judge", "human",
-        "safety",
+        "safety", "general",
     }  # fmt: skip
 
 

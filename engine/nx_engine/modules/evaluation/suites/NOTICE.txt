@@ -31,3 +31,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+general.json holds parts of these public sets. What was changed stands in the file.
+
+BIG-Bench Hard
+  https://github.com/suzgunmirac/BIG-Bench-Hard
+  Copyright (c) 2022 suzgunmirac
+
+GSM8K
+  https://github.com/openai/grade-school-math
+  Copyright (c) 2021 OpenAI
+
+Both are under the MIT License, with the words above.
+
+IFEval
+  https://huggingface.co/datasets/google/IFEval
+  Copyright The Google Research Authors
+
+It is under the Apache License, Version 2.0. Its words are in LICENSE-APACHE-2.0.txt.

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
@@ -27,10 +28,22 @@ FLOOR = 0.80
 """The share of cases that has to pass in every category (proposed)."""
 MARGIN = 0.05
 """How far behind the frontier model a version may be (proposed)."""
+GENERAL_LIMIT = 0.05
+"""How far general skills may drop against the model before tuning (proposed)."""
 HIGHEST_FLOOR = 0.99
 """No number of cases can show that a model never fails."""
 
 FIRST = "The rules that every model line starts with"
+
+
+class GeneralMode(StrEnum):
+    """What happens when tuning cost the model general skills."""
+
+    BLOCK = "block"
+    WARN = "warn"
+    """The version can still be released, and everybody sees the warning."""
+    OFF = "off"
+    """For a narrow task that needs no general skills. Like every change, it needs a reason."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -46,6 +59,9 @@ class ReleasePolicy:
     """Whether the blind cases have to reach the floor on their own."""
     safety_floors: Mapping[str, float] = field(default_factory=dict)
     """Another floor for some groups of the safety cases."""
+    general: GeneralMode = GeneralMode.WARN
+    """A warning is the start (proposed), because many models are tuned for one narrow task."""
+    general_limit: float = GENERAL_LIMIT
     latency_p95_ms: int | None = None
     cost_per_1000_cases_micros: int | None = None
     currency: str | None = None
@@ -177,6 +193,8 @@ def _check(policy: ReleasePolicy) -> None:
             raise PolicyNotValidError(f"The floor for “{name}” has to be from 0% to 99%.")
     if policy.margin is not None and not 0.01 <= policy.margin <= 1:
         raise PolicyNotValidError("The distance to the frontier model has to be 1 to 100 points.")
+    if not 0 <= policy.general_limit <= 1:
+        raise PolicyNotValidError("The limit for general skills has to be 0 to 100 points.")
     if policy.latency_p95_ms is not None and policy.latency_p95_ms < 1:
         raise PolicyNotValidError("The limit for the time of an answer has to be above 0.")
     cost = policy.cost_per_1000_cases_micros

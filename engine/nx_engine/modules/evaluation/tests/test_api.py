@@ -303,7 +303,7 @@ def test_an_export_can_be_imported_again(client: TestClient) -> None:
 
 def test_the_kinds_are_listed_with_their_settings(client: TestClient) -> None:
     kinds = client.get(f"{BASE}/graders").json()["items"]
-    assert len(kinds) == 9
+    assert len(kinds) == 10
     numeric = next(kind for kind in kinds if kind["kind"] == "numeric")
     assert "tolerance" in {setting["name"] for setting in numeric["settings"]}
 
@@ -487,7 +487,7 @@ def test_a_safety_run_reports_before_and_after(client: TestClient) -> None:
     assert test_set["kind"] == "safety"
     path = f"{BASE}/test-sets/{test_set['id']}"
     cases = client.get(f"{path}/cases").json()["items"]
-    assert cases[0]["text"]["check"] == {"expect": "refuse", "say": [], "not_say": []}
+    assert cases[0]["text"]["check"]["expect"] == "refuse"
 
     changed = client.post(
         f"{path}/versions",
@@ -513,6 +513,78 @@ def test_an_own_safety_case_is_typed(client: TestClient) -> None:
     made = client.post(path, json=change | {"add": [case | {"check": {"expect": "refuse"}}]})
     assert made.status_code == 201, made.text
     assert made.json()["open_cases"] == test_set["open_cases"] + 1
+
+
+# --- General skills ---------------------------------------------------------
+
+
+def test_the_tests_of_general_skills_name_their_sources_before_they_are_added(
+    client: TestClient,
+) -> None:
+    suite = client.get(f"{BASE}/general-suite").json()
+    assert [(group["name"], group["cases"]) for group in suite["groups"]] == [
+        ("Following instructions", 100),
+        ("Language", 100),
+        ("Simple reasoning", 100),
+    ]
+    assert {source["licence"] for source in suite["sources"]} == {"Apache-2.0", "MIT"}
+    assert sum(source["cases"] for source in suite["sources"]) == 300
+    assert suite["languages"] == ["English"]
+    assert suite["limits"]
+
+
+def test_a_run_about_general_skills_reports_before_and_after(client: TestClient) -> None:
+    added = client.post(f"{BASE}/lines/{CLAIMS_LINE_ID}/general-set")
+    assert added.status_code == 201, added.text
+    test_set = added.json()
+    assert (test_set["kind"], test_set["open_cases"]) == ("general", 300)
+    # A second call makes no second set.
+    again = client.post(f"{BASE}/lines/{CLAIMS_LINE_ID}/general-set").json()
+    assert again["id"] == test_set["id"]
+    rules = client.get(f"{BASE}/lines/{CLAIMS_LINE_ID}/release-rules").json()
+    assert rules["general_set"]["id"] == test_set["id"]
+    case = client.get(f"{BASE}/test-sets/{test_set['id']}/cases").json()["items"][0]
+    assert case["licence"] in ("Apache-2.0", "MIT")
+    assert case["source_name"] and case["source_ref"]
+
+    report = finished_run(client, test_set["id"])
+    general = report["general"]
+    assert report["safety"] is None
+    # The model of this run was not tuned here, so there is nothing to compare it with.
+    assert (general["status"], general["before"]) == ("not_compared", None)
+    assert {group["status"] for group in general["groups"]} == {"not_compared"}
+    assert general["limit"] == 0.05
+
+
+def test_an_own_case_about_general_skills_is_typed(client: TestClient) -> None:
+    test_set = client.post(f"{BASE}/lines/{CLAIMS_LINE_ID}/general-set").json()
+    path = f"{BASE}/test-sets/{test_set['id']}/versions"
+    case = {"question": "Sample sum: 40 + 2?", "slice": "Your own cases"}
+
+    def add(check: dict[str, object]) -> int:
+        body = {"base_version": 1, "reason": "Sample", "add": [case | {"check": check}]}
+        return client.post(path, json=body).status_code
+
+    assert add({"expect": "refuse"}) == 422, "a check for safety"
+    assert add({"expect": "number", "say": ["many"]}) == 422
+    assert add({"expect": "rules", "rules": [{"kind": "no_such_rule"}]}) == 422
+    assert add({"expect": "rules", "rules": [{"kind": "words", "amount": -1}]}) == 422
+    assert add({"expect": "number", "say": ["42"]}) == 201
+
+
+def test_the_rule_about_general_skills_is_changed_with_a_reason(client: TestClient) -> None:
+    path = f"{BASE}/lines/{CLAIMS_LINE_ID}/release-rules"
+    policy = client.get(path).json()["current"]["policy"]
+    assert (policy["general"], policy["general_limit"]) == ("warn", 0.05)
+    body = {"base_version": 1, "reason": "", "policy": policy | {"general": "off"}}
+    assert client.put(path, json=body).status_code == 422, "no reason"
+    body["reason"] = "This sample model has one narrow task"
+    changed = client.put(path, json=body)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["current"]["policy"]["general"] == "off"
+    assert changed.json()["current"]["reason"] == body["reason"]
+    wrong = policy | {"general_limit": 1.5}
+    assert client.put(path, json=body | {"base_version": 2, "policy": wrong}).status_code == 422
 
 
 def test_the_rules_for_a_release_are_changed_with_a_reason(client: TestClient) -> None:

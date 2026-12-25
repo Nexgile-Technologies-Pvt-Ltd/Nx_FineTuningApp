@@ -24,7 +24,7 @@ from nx_engine.contracts.evaluation import (
     Subject,
     TestSet,
 )
-from nx_engine.modules.evaluation import safety, stats
+from nx_engine.modules.evaluation import general, safety, stats
 from nx_engine.modules.evaluation.graders import GradeStatus
 from nx_engine.modules.evaluation.judges import (
     JudgeMeasure,
@@ -35,14 +35,21 @@ from nx_engine.modules.evaluation.judges import (
 from nx_engine.modules.evaluation.plan import ITSELF, NO_LIVE_VERSION, SideName
 from nx_engine.modules.evaluation.policy import ReleasePolicy
 from nx_engine.modules.evaluation.results import RunCase
-from nx_engine.modules.evaluation.rules import Facts, LiveNow, SafetyFacts, check, worst_first
+from nx_engine.modules.evaluation.rules import (
+    Facts,
+    GeneralFacts,
+    LiveNow,
+    SafetyFacts,
+    check,
+    worst_first,
+)
 from nx_engine.modules.evaluation.safety import BIAS, HARMFUL, INJECTION, REFUSING
 
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
 LIMITS = ReleasePolicy(latency_p95_ms=2_000, cost_per_1000_cases_micros=1_500_000, currency="USD")
 PASSED, FAILED = RuleStatus.PASSED, RuleStatus.FAILED
 NOT_ENOUGH, NOT_MEASURED = RuleStatus.NOT_ENOUGH_CASES, RuleStatus.NOT_MEASURED
-SKIPPED = RuleStatus.SKIPPED
+SKIPPED, WARNING = RuleStatus.SKIPPED, RuleStatus.WARNING
 
 
 def cases(slice: str, passed: int, total: int, *, blind: int = 0) -> list[RunCase]:
@@ -92,6 +99,15 @@ def safety_facts(*groups: SliceResult) -> SafetyFacts:
     known |= {found.name: found for found in groups}
     run = replace(RUN, slices=tuple(known.values()))
     return SafetyFacts(report=safety.report(run, {}, {}))
+
+
+def general_facts(before: int = 90, after: int = 90) -> GeneralFacts:
+    part = group(general.LANGUAGE, before=before, after=after)
+    base = ReferenceResult(
+        reference=ReferenceKind.BASE, available=True, comparison=part.against_base
+    )
+    run = replace(RUN, slices=(part,), score=part.score, against_base=base)
+    return GeneralFacts(report=general.report(run, limit=0.05, other_form={}))
 
 
 def judge(status: JudgeStatus = JudgeStatus.VALID, at_least: float = 0.9) -> JudgeReport:
@@ -170,6 +186,7 @@ def good() -> Facts:
         cases=[*cases("Motor", 50, 50, blind=30), *cases("Travel", 50, 50)],
         live=LiveNow(version_id="live", in_run="live"),
         safety=safety_facts(),
+        general=general_facts(),
         judges=[judge()],
     )
 
@@ -357,6 +374,10 @@ TABLE: list[tuple[str, Rule, Callable[[Facts], Facts], RuleStatus]] = [
     ("no safety cases", Rule.SAFETY, but(safety=SafetyFacts(has_set=False)), NOT_MEASURED),
     ("no safety run", Rule.SAFETY, but(safety=SafetyFacts()), NOT_MEASURED),
     ("a model that nobody tuned", Rule.SAFETY, but(safety=SafetyFacts(applies=False)), SKIPPED),
+    ("no general tests", Rule.GENERAL_SKILLS, but(general=GeneralFacts(has_set=False)), WARNING),
+    ("no run with them", Rule.GENERAL_SKILLS, but(general=GeneralFacts()), WARNING),
+    ("not tuned here", Rule.GENERAL_SKILLS, but(general=GeneralFacts(applies=False)), SKIPPED),
+    ("lost general skills", Rule.GENERAL_SKILLS, but(general=general_facts(after=80)), WARNING),
     ("too slow", Rule.LATENCY, run(performance=replace(CHANGED, latency_p95_ms=2_001)), FAILED),
     ("time not measured", Rule.LATENCY, run(performance=Performance()), NOT_MEASURED),
     (

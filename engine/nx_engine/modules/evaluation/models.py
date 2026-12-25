@@ -366,6 +366,7 @@ class GateRow(Base):
     rules: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
     run_id: Mapped[str | None]
     safety_run_id: Mapped[str | None]
+    general_run_id: Mapped[str | None]
     test_set_id: Mapped[str | None]
     test_set_version: Mapped[int | None]
     policy_version: Mapped[int]

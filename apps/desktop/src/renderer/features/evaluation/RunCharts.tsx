@@ -52,6 +52,16 @@ function tested({ run, test_set_name }: RunReport) {
 
 // --- The score of each category -------------------------------------------------------------------
 
+type Decided = Schemas['GateResult'] | Schemas['Assessment'];
+
+/** The chart is about what decides. A warning decides nothing, and the chart has no word for it. */
+const deciding = ({ rules, ...verdict }: Decided): GateVerdict => ({
+  ...verdict,
+  rules: (rules ?? []).flatMap(({ status, ...rule }) =>
+    status === 'warning' ? [] : [{ ...rule, status }],
+  ),
+});
+
 /**
  * What the module `evaluation` decided, untouched. A run of a version shows the result of the
  * gate, when it is the run that decides. Every other run is measured by the same rules.
@@ -67,7 +77,7 @@ function useVerdict(run: Run) {
             signal,
           }),
         );
-        if (gate.run_id === run.id) return { verdict: gate, decides: true };
+        if (gate.run_id === run.id) return { verdict: deciding(gate), decides: true };
       }
       const { assessment } = await unwrap(
         engine.GET('/api/v1/evaluation/runs/{run_id}/assessment', {
@@ -75,7 +85,7 @@ function useVerdict(run: Run) {
           signal,
         }),
       );
-      return { verdict: assessment, decides: false };
+      return { verdict: deciding(assessment), decides: false };
     },
     [run.id, versionId],
   );
@@ -146,8 +156,8 @@ function SliceCases({ run, opened }: { run: Run; opened: JudgedSlice }) {
 
 export function ChangesChart({ report }: { report: RunReport }) {
   const live = report.run.against_live;
-  // A run with a safety set is compared with the model before tuning, and with nothing else.
-  if (report.safety) return null;
+  // A run about safety or general skills is compared only with the model before tuning.
+  if (report.safety || report.general) return null;
   if (!live?.available || !live.comparison) {
     return (
       <NoComparison>

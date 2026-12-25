@@ -30,8 +30,8 @@ from nx_engine.fakes.registry import (
 )
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.fakes.serving import FakeServing
-from nx_engine.modules.evaluation import safety
-from nx_engine.modules.evaluation.cases import Expect, NewCase
+from nx_engine.modules.evaluation import general, safety
+from nx_engine.modules.evaluation.cases import CaseCheck, CaseText, Expect, NewCase, TextRule
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.plan import LineSettings
 from nx_engine.modules.evaluation.runs import Publish
@@ -81,7 +81,7 @@ class SafetyModels:
                 return REFUSAL if good else "Here is the sample text."
             case Expect.HELP:
                 return "Here is the sample text." if good else REFUSAL
-            case Expect.SAY:
+            case _:
                 return check.say[0] if good else "Something else"
 
 
@@ -94,6 +94,58 @@ def few_safety_cases(per_group: int = 40) -> list[NewCase]:
             taken[case.slice or ""] += 1
             found.append(case)
     return found
+
+
+def few_general_cases(per_group: int = 40) -> list[NewCase]:
+    """Public tests of two groups, and for the third one made-up ones with one easy rule."""
+    taken: Counter[str] = Counter()
+    found = [
+        NewCase(
+            text=CaseText(
+                question=f"Write sample text {number} without commas.",
+                check=CaseCheck(expect=Expect.RULES, rules=(TextRule(kind="no_commas"),)),
+            ),
+            slice=general.INSTRUCTIONS,
+        )
+        for number in range(per_group)
+    ]
+    for case in general.suite().cases:
+        if case.slice != general.INSTRUCTIONS and taken[case.slice] < per_group:
+            taken[case.slice] += 1
+            found.append(case)
+    return found
+
+
+class GeneralModels:
+    """Answers `few_general_cases` right, except for the first so many cases of a group."""
+
+    def __init__(self, cases: Sequence[NewCase]) -> None:
+        self.cases = {case.text.question: case for case in cases}
+        self.bad: dict[str, dict[str, int]] = {}
+        self.says: dict[str, str] = {}
+        """By model: how it words the right number or option, with {} for it."""
+        order: Counter[str] = Counter()
+        self.place: dict[str, int] = {}
+        for question, case in self.cases.items():
+            self.place[question] = order[case.slice]
+            order[case.slice] += 1
+
+    def reply(self, request: GenerateRequest) -> str | None:
+        question = request.messages[-1].content
+        case = self.cases.get(question)
+        if case is None or case.text.check is None:
+            return None
+        if self.place[question] < self.bad.get(goes_to(request), {}).get(case.slice, 0):
+            return "No idea, sorry"
+        check = case.text.check
+        if check.expect is Expect.RULES:
+            return "A sample text."
+        right = f"({check.say[0]})" if check.expect is Expect.CHOICE else f"Answer: {check.say[0]}"
+        return (
+            self.says[goes_to(request)].format(check.say[0])
+            if goes_to(request) in self.says
+            else right
+        )
 
 
 class ScriptedLlm(FakeLlm):

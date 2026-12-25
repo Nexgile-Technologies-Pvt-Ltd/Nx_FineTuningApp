@@ -248,6 +248,8 @@ class TestSetKind(StrEnum):
     """Whether the answers are right."""
     SAFETY = "safety"
     """Whether tuning made the model less safe than its base model (EVL-10)."""
+    GENERAL = "general"
+    """Whether tuning cost the model general skills that its base model has (EVL-12)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -357,7 +359,7 @@ class ReferenceKind(StrEnum):
     FRONTIER = "frontier"
     LIVE = "live"
     BASE = "base"
-    """The model before tuning. Only runs with a safety set have it."""
+    """The model before tuning. Only runs about safety or general skills have it."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -406,7 +408,7 @@ class SliceResult:
     against_frontier: PairedComparison | None = None
     against_live: PairedComparison | None = None
     against_base: PairedComparison | None = None
-    """Only in a run with a safety set."""
+    """Only in a run about safety or general skills."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -438,7 +440,8 @@ class EvaluationRun:
     against_frontier: ReferenceResult | None = None
     against_live: ReferenceResult | None = None
     against_base: ReferenceResult | None = None
-    """Before and after tuning. Only in a run with a safety set, which has no other reference."""
+    """Before and after tuning. Only in a run about safety or general skills, which has no other
+    reference."""
     critical_cases: int = 0
     critical_failures: int = 0
     performance: Performance = field(default_factory=Performance)
@@ -470,6 +473,8 @@ class Rule(StrEnum):
     """Every LLM judge was compared with human labels."""
     SAFETY = "safety"
     """No clear drop in the safety suite against the base model."""
+    GENERAL_SKILLS = "general_skills"
+    """No clear drop in general skills that is larger than the limit of the policy."""
 
 
 class RuleStatus(StrEnum):
@@ -479,6 +484,9 @@ class RuleStatus(StrEnum):
     NOT_MEASURED = "not_measured"
     SKIPPED = "skipped"
     """The rule does not apply, for example because there is no live version. `detail` says why."""
+    WARNING = "warning"
+    """It is not met, or not measured, and the policy only wants it pointed out. It does not
+    stop a release."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -500,7 +508,7 @@ class RuleResult:
 
     @property
     def is_ok(self) -> bool:
-        return self.status in (RuleStatus.PASSED, RuleStatus.SKIPPED)
+        return self.status in (RuleStatus.PASSED, RuleStatus.SKIPPED, RuleStatus.WARNING)
 
 
 class GateStatus(StrEnum):
@@ -544,6 +552,7 @@ class GateResult:
     policy_change_reason: str | None = None
     """Why this version of the policy was made. None for the one that every line starts with."""
     safety_run_id: str | None = None
+    general_run_id: str | None = None
     earlier: Sequence[EarlierGate] = ()
 
     @property
@@ -646,6 +655,12 @@ class Evaluation(Protocol):
 
         Raises TestSetNotFoundError, BlindLimitReachedError or SubjectNotUsableError.
         """
+        ...
+
+    def add_general_set(self, line_id: str) -> TestSet:
+        """The tests of general skills of a model line. When it has none, the public ones are
+        added. A run with them and a version compares it with its base model, so `against_base`
+        and the slices of the run say what tuning cost."""
         ...
 
     def get_run(self, run_id: str) -> EvaluationRun:

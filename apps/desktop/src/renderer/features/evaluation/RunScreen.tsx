@@ -48,6 +48,7 @@ import { RunCases } from './RunCases';
 import { ChangesChart, SliceChart } from './RunCharts';
 import { RunRelease } from './RunRelease';
 import { SafetyGroups, SafetyVerdict } from './SafetyResults';
+import { GeneralGroups, GeneralVerdict } from './GeneralResults';
 import { useRun } from './useRun';
 
 export function RunScreen({ params }: ScreenProps) {
@@ -183,12 +184,14 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
   const [query, setQuery] = useSearchParams();
   const wanted = query.get('tab');
   const tab: TabId = wanted === 'cases' || wanted === 'details' ? wanted : 'slices';
-  const { safety } = report;
+  const { safety, general } = report;
+  const isAboutTuning = safety != null || general != null;
   return (
     <>
       {safety && <SafetyVerdict safety={safety} />}
+      {general && <GeneralVerdict general={general} />}
       <div className="ev-results">
-        {safety ? (
+        {isAboutTuning ? (
           <ReferenceCard title="The model before tuning" result={run.against_base} />
         ) : (
           <>
@@ -198,7 +201,7 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
           </>
         )}
       </div>
-      <RunRelease run={run} isSafety={safety != null} />
+      <RunRelease run={run} isAboutTuning={isAboutTuning} />
       <Tabs<TabId>
         label="Parts of the result"
         active={tab}
@@ -206,26 +209,25 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
         tabs={[
           {
             id: 'slices',
-            label: safety ? 'Before and after' : 'By category',
+            label: isAboutTuning ? 'Before and after' : 'By category',
             note: String(run.slices.length),
           },
           { id: 'cases', label: 'Cases' },
           { id: 'details', label: 'Speed, cost and settings' },
         ]}
       >
-        {tab === 'slices' &&
-          (safety ? (
-            <SafetyGroups safety={safety} />
-          ) : (
-            <div className="nx-stack">
-              <SliceChart report={report} />
-              <Slices run={run} />
-            </div>
-          ))}
+        {tab === 'slices' && safety && <SafetyGroups safety={safety} />}
+        {tab === 'slices' && general && <GeneralGroups general={general} />}
+        {tab === 'slices' && !isAboutTuning && (
+          <div className="nx-stack">
+            <SliceChart report={report} />
+            <Slices run={run} />
+          </div>
+        )}
         {tab === 'cases' && (
           <HarmfulTexts when={safety != null}>
             <div className="nx-stack">
-              {!safety && <ChangesChart report={report} />}
+              {!isAboutTuning && <ChangesChart report={report} />}
               <RunCases run={run} graders={report.grader_names} />
             </div>
           </HarmfulTexts>

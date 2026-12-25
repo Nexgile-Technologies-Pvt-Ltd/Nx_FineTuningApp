@@ -30,6 +30,7 @@ from nx_engine.modules.evaluation.testsets import TestSets, VersionInfo
 _NOT_FOR_ONE_ANSWER: Mapping[str, str] = {
     "human": "In this test set a person decides about each answer.",
     "safety": "This is a safety set. Its check needs to know what each case expects.",
+    "general": "This is a set of general skills. Its check needs to know what each case expects.",
     "citation": "This test set checks which passages an answer names, and a single answer has none.",
 }
 

@@ -62,6 +62,7 @@ from nx_engine.contracts.evaluation import (
     SubjectKind,
     SubjectNotUsableError,
     TestSet,
+    TestSetKind,
     TestSetNotFoundError,
 )
 from nx_engine.contracts.llm import CallContext, CancelToken, Message
@@ -91,6 +92,7 @@ class _Scripted:
     cases: int
     latency_p95_ms: int | None
     cost_micros: int | None
+    before: int | None = None
 
 
 def _at_most(k: int, n: int, p: float) -> float:
@@ -320,9 +322,9 @@ class FakeEvaluation:
         self.runs: dict[str, EvaluationRun] = {}
         self.hidden_rows: set[str] = set()
         self.live_problem: str | None = None
+        """Set it, and no live answer can be scored."""
         self.grading_problem: str | None = None
         """Set it, and `judge_models` and `grade_answers` raise AnswersNotGradedError with it."""
-        """Set it, and no live answer can be scored."""
         self.providers: dict[str, PassageProvider] = {}
         self._scripted: dict[str, _Scripted] = {}
         self._keys: dict[str, str] = {}
@@ -338,9 +340,13 @@ class FakeEvaluation:
         cases: int = 200,
         latency_p95_ms: int | None = 900,
         cost_micros: int | None = 40_000,
+        before: int | None = None,
     ) -> None:
-        """What the next runs of this model or version give."""
-        self._scripted[model_or_version_id] = _Scripted(passed, cases, latency_p95_ms, cost_micros)
+        """What the next runs of this model or version give. `before` is how many cases its base
+        model passes, for a run about safety or general skills."""
+        self._scripted[model_or_version_id] = _Scripted(
+            passed, cases, latency_p95_ms, cost_micros, before
+        )
 
     def set_gate(self, version_id: str, status: GateStatus) -> GateResult:
         """Give a version of your own the sample answer with this status."""
@@ -422,6 +428,8 @@ class FakeEvaluation:
         scripted = self._scripted.get(key, _Scripted(round(total * 0.88), total, 900, 40_000))
         score = make_score(scripted.passed, scripted.cases)
         enough = scripted.cases >= 30
+        if self.test_sets[run.test_set_id].kind is not TestSetKind.QUALITY:
+            return self._against_base(run, scripted, score)
         return replace(
             run,
             state=RunState.SUCCEEDED,
@@ -447,6 +455,39 @@ class FakeEvaluation:
                 if scripted.cost_micros is None or scripted.cases == 0
                 else scripted.cost_micros * 1000 // scripted.cases,
                 currency=None if scripted.cost_micros is None else "USD",
+            ),
+            warnings=("Sample data: these results are made up.",),
+        )
+
+    def _against_base(self, run: EvaluationRun, scripted: _Scripted, score: Score) -> EvaluationRun:
+        """Before and after tuning, with the same result in every group."""
+        before = make_score(
+            scripted.passed if scripted.before is None else scripted.before, scripted.cases
+        )
+        comparison = _compare(score, before)
+        return replace(
+            run,
+            state=RunState.SUCCEEDED,
+            started_at=_NOW,
+            finished_at=_NOW,
+            cases_done=scripted.cases,
+            cases_total=scripted.cases,
+            score=score,
+            slices=tuple(
+                SliceResult(
+                    name=part.name,
+                    score=score,
+                    enough_cases=scripted.cases >= 30,
+                    against_base=comparison,
+                )
+                for part in self.test_sets[run.test_set_id].slices
+            ),
+            against_base=ReferenceResult(
+                reference=ReferenceKind.BASE,
+                available=True,
+                label="Sample: the model before tuning",
+                reference_score=before,
+                comparison=comparison,
             ),
             warnings=("Sample data: these results are made up.",),
         )
@@ -586,6 +627,32 @@ class FakeEvaluation:
             ),
             policy_version=1,
         )
+
+    def add_general_set(self, line_id: str) -> TestSet:
+        for test_set in self.list_test_sets(line_id):
+            if test_set.kind is TestSetKind.GENERAL:
+                return test_set
+        made = TestSet(
+            id=f"01900000-0000-7000-a000-{next(self._numbers):012d}",
+            line_id=line_id,
+            name="Sample: General skills",
+            kind=TestSetKind.GENERAL,
+            version=1,
+            created_at=_NOW,
+            open_cases=300,
+            blind_cases=0,
+            critical_cases=0,
+            blind_state=BlindState.NONE,
+            blind_runs_used=0,
+            blind_run_limit=10,
+            slices=(
+                SliceInfo(name="Following instructions", cases=100),
+                SliceInfo(name="Language", cases=100),
+                SliceInfo(name="Simple reasoning", cases=100),
+            ),
+        )
+        self.test_sets[made.id] = made
+        return made
 
     def get_test_set(self, test_set_id: str, *, version: int | None = None) -> TestSet:
         test_set = self.test_sets.get(test_set_id)

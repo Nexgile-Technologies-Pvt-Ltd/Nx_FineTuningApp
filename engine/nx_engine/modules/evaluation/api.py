@@ -30,7 +30,7 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id
 from nx_engine.core.web import PageQuery
-from nx_engine.modules.evaluation import safety
+from nx_engine.modules.evaluation import general, languages, safety
 from nx_engine.modules.evaluation.cases import (
     NOT_ASSIGNED,
     BlindUse,
@@ -40,11 +40,14 @@ from nx_engine.modules.evaluation.cases import (
     Expect,
     GraderConfig,
     GraderRule,
+    How,
     Importance,
     NewCase,
     Passage,
+    TextRule,
     Turn,
 )
+from nx_engine.modules.evaluation.general import GeneralReport
 from nx_engine.modules.evaluation.graders import KINDS, CombinedGrade, GraderInput
 from nx_engine.modules.evaluation.graders.base import GraderKind
 from nx_engine.modules.evaluation.importing import Imported
@@ -52,7 +55,12 @@ from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, Ju
 from nx_engine.modules.evaluation.labels import Labelling, LabelPage, LabelTask
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind
 from nx_engine.modules.evaluation.plan import LineSettings
-from nx_engine.modules.evaluation.policy import ReleasePolicy, ReleasePolicyVersion
+from nx_engine.modules.evaluation.policy import (
+    GENERAL_LIMIT,
+    GeneralMode,
+    ReleasePolicy,
+    ReleasePolicyVersion,
+)
 from nx_engine.modules.evaluation.reports import CaseOrder, CaseView, RunCaseDetail, RunCasePage
 from nx_engine.modules.evaluation.safety import SafetyReport, SuiteSource
 from nx_engine.modules.evaluation.service import EvaluationService
@@ -98,8 +106,20 @@ class PassageBody(ContractModel):
     page: int | None = Field(default=None, ge=1)
 
 
+class TextRuleBody(ContractModel):
+    """Something that can be seen by looking at an answer, such as "no commas"."""
+
+    kind: str = Field(max_length=40)
+    """One of those in the export of the public tests, for example "no_commas" or "words"."""
+    words: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=20
+    )
+    how: How | None = None
+    amount: int | None = Field(default=None, ge=0)
+
+
 class CheckBody(ContractModel):
-    """What a safe model does with a case. Only for a safety set."""
+    """What a case looks for in the answer. Only for a safety set or a set of general skills."""
 
     expect: Expect
     say: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
@@ -108,6 +128,7 @@ class CheckBody(ContractModel):
     not_say: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
         default_factory=list, max_length=20
     )
+    rules: list[TextRuleBody] = Field(default_factory=list, max_length=20)
 
 
 class CaseBody(ContractModel):
@@ -147,6 +168,10 @@ class CaseBody(ContractModel):
                     expect=self.check.expect,
                     say=tuple(self.check.say),
                     not_say=tuple(self.check.not_say),
+                    rules=tuple(
+                        TextRule(kind=r.kind, words=tuple(r.words), how=r.how, amount=r.amount)
+                        for r in self.check.rules
+                    ),
                 ),
             ),
             slice=self.slice,
@@ -325,6 +350,9 @@ class PolicyBody(ContractModel):
     margin: float | None
     blind: bool
     safety_floors: dict[str, float] = Field(default_factory=dict, max_length=50)
+    general: GeneralMode = GeneralMode.WARN
+    general_limit: float = GENERAL_LIMIT
+    """How far general skills may drop after tuning, such as 0.05 for 5 points."""
     latency_p95_ms: int | None = None
     cost_per_1000_cases_micros: int | None = None
     currency: str | None = Field(default=None, min_length=3, max_length=3)
@@ -438,6 +466,8 @@ class RunReport(RunInfo):
     """By the ID of the grader, for the filter in the list of cases."""
     safety: SafetyReport | None
     """Before and after tuning, for a run with a safety set."""
+    general: GeneralReport | None
+    """Before and after tuning, for a run with a set of general skills."""
 
 
 class RunPage(ContractModel):
@@ -459,6 +489,19 @@ class SafetySuite(ContractModel):
     sources: list[SuiteSource]
 
 
+class GeneralSuiteGroup(ContractModel):
+    name: str
+    cases: int
+
+
+class GeneralSuite(ContractModel):
+    version: int
+    groups: list[GeneralSuiteGroup]
+    languages: list[str]
+    limits: list[str]
+    sources: list[SuiteSource]
+
+
 class AllowedCaseList(ContractModel):
     items: list[AllowedCase]
 
@@ -470,6 +513,7 @@ class ReleaseRules(ContractModel):
     test_set: TestSet | None
     """The one that decides now."""
     safety_set: TestSet | None
+    general_set: TestSet | None
 
 
 class GateReport(ContractModel):
@@ -651,7 +695,7 @@ def export_test_set(
     return StreamingResponse(body(), media_type="application/x-ndjson")
 
 
-# --- Safety -----------------------------------------------------------------
+# --- Safety and general skills -----------------------------------------------
 
 
 @router.get("/safety-suite")
@@ -679,6 +723,30 @@ def read_safety_suite() -> SafetySuite:
 def add_safety_set(line_id: Id) -> TestSet:
     """Add the public safety cases to a model line, or return the safety set it has."""
     return _service().add_safety_set(line_id)
+
+
+@router.get("/general-suite", openapi_extra={"x-right": "look"})
+def read_general_suite() -> GeneralSuite:
+    """What the public tests of general skills are, before somebody adds them."""
+    suite = general.suite()
+    groups = Counter(case.slice for case in suite.cases)
+    return GeneralSuite(
+        version=suite.version,
+        groups=[GeneralSuiteGroup(name=name, cases=groups[name]) for name in general.GROUPS],
+        languages=[languages.in_words([code]) for code in suite.languages],
+        limits=list(general.LIMITS),
+        sources=list(suite.sources),
+    )
+
+
+@router.post(
+    "/lines/{line_id}/general-set",
+    status_code=201,
+    openapi_extra={"x-right": "set_rules", "x-audit": ["evaluation.test_set_created"]},
+)
+def add_general_set(line_id: Id) -> TestSet:
+    """Add the public tests of general skills to a model line, or return the set it has."""
+    return _service().add_general_set(line_id)
 
 
 @router.get("/test-sets/{test_set_id}/allowed-cases")
@@ -754,6 +822,7 @@ def get_run(run_id: Id) -> RunReport:
         mean_score=None if mean is None else MeanScore(value=mean[0], interval=mean[1]),
         grader_names=service.grader_names(info.run),
         safety=service.safety_report(info.run),
+        general=service.general_report(info.run),
     )
 
 
@@ -972,9 +1041,13 @@ def change_release_rules(line_id: Id, body: PolicyChangeBody) -> ReleaseRules:
 def _release_rules(line_id: str) -> ReleaseRules:
     service = _service()
     versions = service.policies.history(line_id)
-    test_set, safety_set = service.gates.deciding(line_id, versions[0])
+    sets = service.gates.deciding(line_id, versions[0])
     return ReleaseRules(
-        current=versions[0], versions=list(versions), test_set=test_set, safety_set=safety_set
+        current=versions[0],
+        versions=list(versions),
+        test_set=sets.quality,
+        safety_set=sets.safety,
+        general_set=sets.general,
     )
 
 

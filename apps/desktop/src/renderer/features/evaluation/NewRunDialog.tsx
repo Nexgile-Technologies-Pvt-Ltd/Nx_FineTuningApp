@@ -204,7 +204,7 @@ function NewRunForm(props: FormProps & { choices: Choices; onChooseFrontier: () 
           </p>
         )
       )}
-      {set.kind === 'safety' ? (
+      {set.kind && set.kind !== 'quality' ? (
         <p>
           The same cases also go to the model before tuning, because only the difference shows what
           tuning did.

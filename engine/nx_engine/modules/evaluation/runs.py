@@ -30,6 +30,7 @@ from nx_engine.contracts.evaluation import (
     RunState,
     Subject,
     SubjectKind,
+    TestSet,
     TestSetKind,
 )
 from nx_engine.contracts.llm import CancelToken
@@ -46,13 +47,21 @@ from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.contracts.security import Audit, AuditCategory, AuditResult
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
-from nx_engine.modules.evaluation import results, safety
+from nx_engine.modules.evaluation import general, results, safety
 from nx_engine.modules.evaluation.answers import Answers
+from nx_engine.modules.evaluation.general import GeneralReport
 from nx_engine.modules.evaluation.graders import GradeStatus
+from nx_engine.modules.evaluation.graders.general import OTHER_FORM
 from nx_engine.modules.evaluation.labels import Labels, rule_of
+from nx_engine.modules.evaluation.languages import languages_of
 from nx_engine.modules.evaluation.models import LineSettingsRow, RunCaseRow, RunRow
 from nx_engine.modules.evaluation.plan import PLAN, LineSettings, Plan, Planner, SideName
-from nx_engine.modules.evaluation.runner import RunFailedError, Runner, StoppedError
+from nx_engine.modules.evaluation.runner import (
+    RunFailedError,
+    Runner,
+    StoppedError,
+    grader_key,
+)
 from nx_engine.modules.evaluation.safety import Pairs, SafetyReport
 from nx_engine.modules.evaluation.servers import PauseError
 from nx_engine.modules.evaluation.testsets import (
@@ -276,6 +285,28 @@ class Runs:
             return None
         pairs = {name: Pairs(**found) for name, found in row.result.get("pairs", {}).items()}
         return safety.report(self._run(row), pairs, floors)
+
+    def general(
+        self, run_id: str, *, limit: float, decides: TestSet | None
+    ) -> GeneralReport | None:
+        """Only for a finished run with a set of general skills. `decides` is the test set that
+        decides about the line, because its cases show which language the users write in."""
+        row = self.row(run_id)
+        kind = self._test_sets.get(row.test_set_id, row.test_set_version).kind
+        if row.result is None or kind is not TestSetKind.GENERAL:
+            return None
+        return general.report(
+            self._run(row),
+            limit=limit,
+            other_form=row.result.get("other_form", {}),
+            line_languages=[]
+            if decides is None
+            else languages_of(self._test_sets.open_questions(decides.id, decides.version)),
+            set_languages=languages_of(
+                self._test_sets.open_questions(row.test_set_id, row.test_set_version),
+                share=general.LANGUAGE_SHARE,
+            ),
+        )
 
     def _run(self, row: RunRow) -> EvaluationRun:
         if row.result is not None:
@@ -534,7 +565,21 @@ class Runs:
                 if info.test_set.kind is TestSetKind.SAFETY
                 and (pairs := safety.count_pairs(side.cases)) is not None
             },
+            "other_form": {
+                name.value: self._other_form(run_id, info, side)
+                for name, side in sides.items()
+                if info.test_set.kind is TestSetKind.GENERAL
+            },
         }
+
+    def _other_form(self, run_id: str, info: VersionInfo, side: results.SideResult) -> int:
+        """How many answers are right without the form that the question asks for."""
+        keys = {grader_key(grader) for grader in info.graders if grader.kind == "general"}
+        grades = self._answers.grades([answer.id for answer in side.answers], run_id=run_id)
+        return sum(
+            key in keys and bool(grade.details.get(OTHER_FORM))
+            for (_, key), grade in grades.items()
+        )
 
     # --- Labels of people ---
 

@@ -83,6 +83,10 @@ function ReleaseCheck({ report }: { report: GateReport }) {
               value: <To run={gate.safety_run_id}>Open the safety run</To>,
             },
             {
+              label: 'Run about general skills',
+              value: <To run={gate.general_run_id}>Open the run about general skills</To>,
+            },
+            {
               label: 'Rules',
               value:
                 rulesOf && gate.policy_version != null ? (

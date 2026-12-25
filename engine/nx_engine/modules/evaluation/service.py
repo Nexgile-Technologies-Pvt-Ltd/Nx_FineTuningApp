@@ -34,10 +34,11 @@ from nx_engine.contracts.security import Audit
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, events, registry
 from nx_engine.core.types import PageRequest, utc_now
-from nx_engine.modules.evaluation import importing, results, safety, tasks
+from nx_engine.modules.evaluation import general, importing, results, safety, tasks
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
 from nx_engine.modules.evaluation.gates import Gates
+from nx_engine.modules.evaluation.general import GeneralReport
 from nx_engine.modules.evaluation.graders import (
     CombinedGrade,
     GraderInput,
@@ -470,7 +471,8 @@ class EvaluationService:
         ):
             raise PolicyNotValidError(
                 "This test set cannot decide about a release of this model line.",
-                next_step="Choose a test set of this line that is not about safety.",
+                next_step="Choose a test set of this line that is about right answers, and not "
+                "about safety or general skills.",
             )
         made = self.policies.change(line_id, policy, base_version=base_version, reason=reason)
         self.decide_again(line_id)
@@ -493,10 +495,38 @@ class EvaluationService:
         self.test_sets.check_overlap(made.id, made.version)
         return made
 
+    def add_general_set(self, line_id: str) -> TestSet:
+        """The public tests of general skills for a model line. A second call returns the set
+        that the line has."""
+        for test_set in self.test_sets.for_line(line_id):
+            if test_set.kind is TestSetKind.GENERAL:
+                return test_set
+        suite = general.suite()
+        made = self.test_sets.create(
+            line_id=line_id,
+            name=general.SET_NAME,
+            cases=suite.cases,
+            graders=general.GENERAL_GRADERS,
+            reason=f"Public tests of general skills, version {suite.version}",
+            kind=TestSetKind.GENERAL,
+        )
+        self.test_sets.check_overlap(made.id, made.version)
+        self.decide_again(line_id)
+        return made
+
     def safety_report(self, run: EvaluationRun) -> SafetyReport | None:
         """With the floors that the rules of the line set now."""
         floors = self.policies.current(run.line_id).policy.safety_floors
         return self.runs.safety(run.id, floors)
+
+    def general_report(self, run: EvaluationRun) -> GeneralReport | None:
+        """With the limit that the rules of the line set now."""
+        policy = self.policies.current(run.line_id)
+        return self.runs.general(
+            run.id,
+            limit=policy.policy.general_limit,
+            decides=self.gates.deciding(run.line_id, policy).quality,
+        )
 
     @staticmethod
     def read_file(name: str, content: bytes) -> importing.Imported:

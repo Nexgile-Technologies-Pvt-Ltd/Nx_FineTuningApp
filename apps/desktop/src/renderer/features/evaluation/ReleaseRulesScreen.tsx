@@ -86,7 +86,7 @@ export function ReleaseRulesScreen({ params }: ScreenProps) {
 }
 
 function Rules({ rules, sets }: { rules: ReleaseRules; sets: readonly TestSet[] }) {
-  const { current, test_set: testSet, safety_set: safetySet } = rules;
+  const { current, test_set: testSet, safety_set: safetySet, general_set: generalSet } = rules;
   const nameOf = (id: string) =>
     sets.find((set) => set.id === id)?.name ?? 'A test set that is gone';
   const lines = policyLines(current.policy, nameOf);
@@ -103,6 +103,9 @@ function Rules({ rules, sets }: { rules: ReleaseRules; sets: readonly TestSet[] 
             'This model line has no test set yet, so no version can pass.'
           )}{' '}
           {!safetySet && 'It has no safety cases yet, so no version can pass. '}
+          {!generalSet &&
+            current.policy.general !== 'off' &&
+            'It has no tests of general skills yet. '}
         </p>
       </Card>
       <Card title="These rules always apply">

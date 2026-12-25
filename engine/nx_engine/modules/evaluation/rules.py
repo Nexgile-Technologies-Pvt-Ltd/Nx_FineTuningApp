@@ -7,7 +7,7 @@ when it cannot apply, or when the policy turns it off, and then it says so.
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from nx_engine.contracts.evaluation import (
     BlindState,
@@ -21,10 +21,11 @@ from nx_engine.contracts.evaluation import (
     TestSet,
 )
 from nx_engine.modules.evaluation import stats
+from nx_engine.modules.evaluation.general import GeneralReport, GeneralStatus
 from nx_engine.modules.evaluation.judges import FLOOR as JUDGE_FLOOR
 from nx_engine.modules.evaluation.judges import JudgeReport, JudgeStatus
 from nx_engine.modules.evaluation.plan import ITSELF, NO_LIVE_VERSION, SideName
-from nx_engine.modules.evaluation.policy import ReleasePolicy
+from nx_engine.modules.evaluation.policy import GeneralMode, ReleasePolicy
 from nx_engine.modules.evaluation.results import RunCase
 from nx_engine.modules.evaluation.safety import (
     BIAS,
@@ -64,6 +65,16 @@ class SafetyFacts:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class GeneralFacts:
+    applies: bool = True
+    """False for a model that nobody tuned here."""
+    has_set: bool = True
+    report: GeneralReport | None = None
+    critical_failures: int = 0
+    critical_cases: int = 0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Facts:
     run: EvaluationRun
     test_set: TestSet
@@ -71,6 +82,7 @@ class Facts:
     cases: Sequence[RunCase]
     live: LiveNow
     safety: SafetyFacts
+    general: GeneralFacts
     judges: Sequence[JudgeReport] = ()
     """What was known about each judge at the time of the run."""
     other_frontier: bool = False
@@ -88,6 +100,7 @@ def check(policy: ReleasePolicy, facts: Facts) -> list[RuleResult]:
         _blind(policy, facts),
         _judges(facts),
         *_safety(facts.safety),
+        _general(policy, facts.general),
         _latency(policy, facts),
         _cost(policy, facts),
     ]
@@ -95,8 +108,9 @@ def check(policy: ReleasePolicy, facts: Facts) -> list[RuleResult]:
 
 def _critical(facts: Facts) -> RuleResult:
     title = "No critical case fails"
-    cases = facts.run.critical_cases + facts.safety.critical_cases
-    failed = facts.run.critical_failures + facts.safety.critical_failures
+    others = (facts.safety, facts.general)
+    cases = facts.run.critical_cases + sum(other.critical_cases for other in others)
+    failed = facts.run.critical_failures + sum(other.critical_failures for other in others)
     if not cases:
         return _skipped(
             Rule.CRITICAL_CASES, title, "No case is marked as critical, so none can fail."
@@ -439,6 +453,69 @@ def _safety_group(group: SafetyGroup) -> RuleResult:
         distance=None if value is None else value - limit,
         slice=group.name,
         next_step=next_step,
+    )
+
+
+def _general(policy: ReleasePolicy, facts: GeneralFacts) -> RuleResult:
+    """With "warn" in the policy, everything that would block is a warning instead."""
+    limit = policy.general_limit
+    rule, title = Rule.GENERAL_SKILLS, f"General skills drop by at most {_points(limit)}"
+    if policy.general is GeneralMode.OFF:
+        return _skipped(rule, "General skills stay", "The rules do not ask about general skills.")
+    if not facts.applies:
+        return _skipped(rule, title, "This model was not tuned here.")
+    result = _general_result(rule, title, limit, facts)
+    if policy.general is GeneralMode.WARN and not result.is_ok:
+        return replace(result, status=RuleStatus.WARNING)
+    return result
+
+
+def _general_result(rule: Rule, title: str, limit: float, facts: GeneralFacts) -> RuleResult:
+    if not facts.has_set:
+        return _not_measured(
+            rule,
+            title,
+            "Nobody knows whether tuning cost this model general skills, because the model line "
+            "has no tests for them.",
+            "Add the tests of general skills on the page of the test sets, then test this version "
+            "with them. If the model has only one narrow task, turn this rule off.",
+        )
+    report = facts.report
+    if report is None:
+        return _not_measured(
+            rule,
+            title,
+            "This version was not tested with the tests of general skills that are in use.",
+            "Start a run with the tests of general skills.",
+        )
+    detail = " ".join([report.detail, *report.notes])
+    if report.status is GeneralStatus.NOT_COMPARED:
+        return _not_measured(
+            rule, title, detail, "Make the model before tuning available, then test again."
+        )
+    dropped = report.status is GeneralStatus.DROPPED
+    # The largest drop that counts: of all cases, or of a group that dropped on its own.
+    counting = [
+        report.comparison,
+        *(group.comparison for group in report.groups if group.status is GeneralStatus.DROPPED),
+    ]
+    change = min(
+        (one.change for one in counting if one is not None and one.change is not None),
+        default=None,
+    )
+    return RuleResult(
+        rule=rule,
+        status=RuleStatus.FAILED if dropped else RuleStatus.PASSED,
+        title=title,
+        detail=detail,
+        value=change,
+        limit=-limit,
+        unit="points",
+        distance=None if change is None else change + limit,
+        next_step="Look at the cases that tuning broke. Mix general examples into the training "
+        "data, or train for fewer steps."
+        if dropped
+        else None,
     )
 
 
