@@ -12,7 +12,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 
-from nx_engine.contracts.catalogue import Catalogue, ModelKind
+from nx_engine.contracts.catalogue import Catalogue, LocalModel, ModelKind
 from nx_engine.contracts.curation import Chunk, Curation
 from nx_engine.contracts.datasets import Datasets, Message, NewRow, RowKind, RowOrigin, Split
 from nx_engine.contracts.evaluation import (
@@ -111,10 +111,10 @@ class Here(FakeCatalogue):
 
     files = True
 
-    def local_files(self, model_id: str) -> Any:
+    def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
         if self.files and model_id in (LOCAL, SMALL):
-            return object()
-        return super().local_files(model_id)
+            return cast(LocalModel, object())
+        return super().local_files(model_id, to_train=to_train)
 
 
 WATER = "A branch may approve water damage up to 5,000 euros."
