@@ -62,7 +62,7 @@ from nx_engine.contracts.security import (
     Security,
 )
 from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
-from nx_engine.core import db
+from nx_engine.core import db, events
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
 from nx_engine.modules.router.asking import Asking
@@ -126,7 +126,7 @@ def create() -> Router:
             datasets=later(lambda: modules.get(Datasets)),
             cost=later(lambda: modules.get(Cost)),
             security=security,
-            publish=_publish,
+            publish=publish,
             folder=lambda: db.current().path.parent / "gateway",
         )
     )
@@ -152,10 +152,10 @@ def stop() -> None:
         _service.stop()
 
 
-def _publish(topic: str, data: Mapping[str, object]) -> None:
-    """Nobody can listen before ``core.events`` (#28) is there. These messages only make a
-    screen show a change earlier."""
-    log.debug("%s: %s", topic, data)
+def publish(topic: str, data: Mapping[str, object]) -> None:
+    """Tell the screens and the other modules. New entries of the log come all the time, so
+    only the newest of these messages goes out and none is saved."""
+    events.publish(topic, data, latest="log" if topic == TOPIC_DECISIONS_LOGGED else None)
 
 
 class RouterService:

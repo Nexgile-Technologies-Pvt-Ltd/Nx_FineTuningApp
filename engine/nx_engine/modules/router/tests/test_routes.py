@@ -13,9 +13,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.evaluation import GateStatus
+from nx_engine.contracts.router import TOPIC_DECISIONS_LOGGED, TOPIC_GATEWAY_CHANGED
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.serving import Serving
-from nx_engine.core import db
+from nx_engine.core import db, events
 from nx_engine.core import registry as modules
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
@@ -27,6 +28,7 @@ from nx_engine.fakes.registry import (
 from nx_engine.modules.router.service import current
 from nx_engine.modules.router.share_math import slot_of
 
+from .support import until
 from .test_log import decision, gap, item
 
 URL = "/api/v1/router"
@@ -388,3 +390,14 @@ def test_the_alerts_about_expensive_models(client: TestClient) -> None:
     [done] = client.get(f"{URL}/share-alerts").json()["decided"]
     assert (done["state"], done["decided_by"]) == ("misuse", "Local user")
     assert client.post(f"{URL}/share-alerts/sample-none/misuse").status_code == 404
+
+
+def test_the_screens_and_other_parts_hear_about_changes(client: TestClient) -> None:
+    heard: list[events.Event] = []
+    stop = events.subscribe("router", heard.extend)
+    current().change_listen(18_124, network_access=False)
+    current().store("gateway-1", [item(1), item(2)])
+    until(lambda: TOPIC_DECISIONS_LOGGED in [event.topic for event in heard])
+    stop()
+    assert {TOPIC_GATEWAY_CHANGED, TOPIC_DECISIONS_LOGGED} == {event.topic for event in heard}
+    assert heard[-1].data == {"count": 2}, "IDs and counts, no names and no texts"

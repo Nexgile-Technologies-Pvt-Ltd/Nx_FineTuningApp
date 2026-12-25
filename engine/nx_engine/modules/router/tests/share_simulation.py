@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -189,22 +189,31 @@ class Outcome:
 
 
 def play(scene: str, seed: int, watched: timedelta = WEEK) -> Outcome:
-    """Two weeks of past, then a week that is watched. An attack begins at a random time of
-    it and goes on for 24 hours."""
+    """Two weeks of past. Then normal days that are watched, or an attack of 24 hours that
+    begins at a random time of the week."""
     make, attack = SCENES[scene]
     dice = random.Random(seed * 7919 + 1)
     traffic, begin = make(seed), START + PAST
+    if attack is not None:
+        begin += dice.randrange(7 * 24 * 6) * SLOT
+        watched = timedelta(hours=26)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         world = World(Path(folder))
         try:
-            starts = begin + (watched - timedelta(days=1)) * dice.random()
+            starts = begin + timedelta(hours=1)
             fill(world, traffic, START, begin)
-            times = list(steps(begin, begin + watched, starts if attack else None))
-            for at, length in times:
+            at = begin
+            while at < begin + watched:
+                is_on = attack is not None and starts <= at < starts + timedelta(days=1)
+                # Minute by minute until the alert is there, to know the time well.
+                is_near = is_on and at < starts + timedelta(hours=6)
+                is_found = is_near and world.router.share_alerts.count_open() > 0
+                length = MINUTE if at.minute % 10 or (is_near and not is_found) else SLOT
                 counts = traffic.part(at, length)
-                if attack is not None and starts <= at < starts + timedelta(days=1):
+                if attack is not None and is_on:
                     counts += attack.part(dice, at, length)
                 look(world, counts, at + length)
+                at += length
             return judge(world, attack, starts)
         finally:
             world.close()
@@ -213,24 +222,14 @@ def play(scene: str, seed: int, watched: timedelta = WEEK) -> Outcome:
 def fill(world: World, traffic: Traffic, begin: datetime, end: datetime) -> None:
     """The past, without a look at each step."""
     whole: Counts = Counter()
-    for at, length in steps(begin, end, None):
-        whole += traffic.part(at, length)
+    at = begin
+    while at < end:
+        whole.update(traffic.part(at, SLOT))
+        at += SLOT
     items = list(whole.items())
     with world.database.session() as session:
         for n in range(0, len(items), 2_000):
             world.router.share_watch.add(session, dict(items[n : n + 2_000]))
-
-
-def steps(
-    begin: datetime, end: datetime, attack_at: datetime | None
-) -> Iterator[tuple[datetime, timedelta]]:
-    """Ten minutes at a time, and minute by minute in the first hours of an attack."""
-    at = begin
-    while at < end:
-        is_near = attack_at is not None and attack_at - SLOT <= at < attack_at + timedelta(hours=6)
-        length = MINUTE if is_near or at.minute % 10 else SLOT
-        yield at, length
-        at += length
 
 
 def look(world: World, counts: Counts, now: datetime) -> None:

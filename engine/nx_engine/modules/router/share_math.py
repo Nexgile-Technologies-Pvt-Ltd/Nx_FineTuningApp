@@ -30,7 +30,7 @@ LEAST_BEFORE = 200
 #: The share has to be higher by so much. 0.1 is ten points of a hundred.
 LEAST_RISE = 0.10
 #: How sure to be that the share in a window is no accident, in standard deviations.
-SURE = 3.5
+SURE = 3.0
 #: The windows of the past that differ most say nothing about the usual ups and downs.
 STRANGEST = 0.1
 #: The mean of a squared normal number, when the highest tenth is left out.

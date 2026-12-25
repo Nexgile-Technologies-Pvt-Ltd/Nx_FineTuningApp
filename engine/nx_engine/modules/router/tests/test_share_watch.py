@@ -46,9 +46,9 @@ def ready(world: World) -> None:
 
 def test_the_lower_bound_is_that_of_wilson() -> None:
     # The same numbers as in the formula, worked out by hand for 9 of 10.
-    z2 = 3.5**2
+    z2 = share_math.SURE**2
     middle = 0.9 + z2 / 20
-    spread = 3.5 * math.sqrt(0.09 / 10 + z2 / 400)
+    spread = share_math.SURE * math.sqrt(0.09 / 10 + z2 / 400)
     assert share_math.lower_bound(Counted(10, 9)) == pytest.approx(
         (middle - spread) / (1 + z2 / 10)
     )
@@ -91,13 +91,13 @@ def test_the_begin_of_a_rise_and_who_makes_it() -> None:
 
 @pytest.mark.parametrize("seed", [0, 1])
 def test_an_attack_from_one_key_is_found(seed: int) -> None:
-    found = play("small, one key, 20 an hour", seed, timedelta(days=1, hours=6))
+    found = play("small, one key, 20 an hour", seed)
     assert (found.alarms, found.false_alarms) == (1, 0), found.names
     assert found.minutes is not None and found.minutes < 12 * 60
 
 
 def test_an_attack_that_is_spread_over_many_keys_is_found() -> None:
-    found = play("small, spread over 3 keys, 30 an hour", 0, timedelta(days=1, hours=6))
+    found = play("small, spread over 3 keys, 30 an hour", 0)
     assert found.alarms >= 1 and found.false_alarms == 0, found.names
     assert found.minutes is not None and found.minutes < 12 * 60
 
