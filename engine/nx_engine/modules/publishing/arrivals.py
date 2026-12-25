@@ -44,7 +44,7 @@ from nx_engine.modules.publishing.wire import (
     Arrival,
     ArrivalState,
     NewArrival,
-    Place,
+    ProjectThere,
     Welcome,
 )
 
@@ -75,12 +75,12 @@ class NotAServerError(ConflictError):
 # --- Before the first byte ---------------------------------------------------------------------------------------
 
 
-def places() -> list[Place]:
+def places() -> list[ProjectThere]:
     """The projects that this person may build in."""
     _need_server()
     identity = _identity()
     return [
-        Place(id=it.id, name=it.name, business_unit=it.business_unit)
+        ProjectThere(id=it.id, name=it.name, business_unit=it.business_unit)
         for it in registry.get(Projects).list_projects()
         if not it.is_sample and identity.can(Right.BUILD, it.id)
     ]

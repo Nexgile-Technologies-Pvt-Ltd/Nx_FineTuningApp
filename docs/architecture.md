@@ -79,6 +79,7 @@ Library versions are not listed here on purpose. Use the latest stable release w
 | `datasets` | dev24 | `router` | dev149 |
 | `catalogue`, `llm`, `distill` | dev12 | `security` | dev200 |
 | `api`: the key and the second port for scripts (#199) | dev18 | `desktop`: updates, backup, diagnostics (#40 to #42) | dev39 |
+| `publishing`: from a desktop to a team server (#30) | dev209 | | |
 
 ## Rules that keep the parts separate
 

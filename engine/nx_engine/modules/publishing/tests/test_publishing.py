@@ -120,6 +120,16 @@ def test_nothing_leaves_the_computer_before_the_user_has_seen_the_list(both: Bot
     assert both.wire.requests == []
 
 
+def test_two_presses_of_the_same_button_send_once(both: Both) -> None:
+    body = both.body() | {"key": new_id()}
+    first = both.client.post("/api/v1/publishing/sendings", json=body).json()
+    second = both.client.post("/api/v1/publishing/sendings", json=body).json()
+    assert second["id"] == first["id"]
+    assert wait_for(both, first)["state"] == "arrived"
+    assert len(both.get(f"publishing/sendings?version_id={both.version.id}")) == 1
+    assert len(both.exports.taken) == 1
+
+
 def test_an_upload_that_breaks_off_in_the_middle_goes_on_there(
     both: Both, monkeypatch: pytest.MonkeyPatch
 ) -> None:

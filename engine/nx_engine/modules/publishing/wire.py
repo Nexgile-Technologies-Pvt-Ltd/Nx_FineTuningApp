@@ -94,7 +94,7 @@ class Arrival(ContractModel):
     next_step: str | None
 
 
-class Place(ContractModel):
+class ProjectThere(ContractModel):
     """A project of the server that this person may build in."""
 
     id: Id

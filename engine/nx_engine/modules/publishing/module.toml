@@ -1,5 +1,4 @@
 title = "Publishing"
 owner = "dev209"
-# Until the whole way works, from a desktop to a server (#30).
-enabled = false
+enabled = true
 depends_on = ["registry", "projects", "catalogue", "security", "desktop"]

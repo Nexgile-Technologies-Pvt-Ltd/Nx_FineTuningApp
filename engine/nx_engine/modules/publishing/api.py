@@ -18,7 +18,7 @@ from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
 from . import arrivals, sending
 from .models import SendingRow
-from .wire import PART_BYTES, Announcement, Arrival, NewArrival, Place, Welcome
+from .wire import PART_BYTES, Announcement, Arrival, NewArrival, ProjectThere, Welcome
 
 router = APIRouter()
 
@@ -35,7 +35,7 @@ _BYTES = {
 
 
 @router.get("/places", openapi_extra={"x-right": "look"})
-def list_places() -> list[Place]:
+def list_places() -> list[ProjectThere]:
     """The projects in which whoever asks may build."""
     return arrivals.places()
 
@@ -211,7 +211,7 @@ def _origin(it: Origin) -> OriginView:
 # --- In the desktop app --------------------------------------------------------------------------------------
 
 
-class PartView(ContractModel):
+class SentPartView(ContractModel):
     """One thing that goes along."""
 
     kind: FileKind
@@ -242,7 +242,7 @@ class PlanView(ContractModel):
     line_name: str
     number: int
     with_rows: bool
-    parts: list[PartView]
+    parts: list[SentPartView]
     left_out: list[StaysHere]
     decisions: int
     size_bytes: BigInt
@@ -275,7 +275,7 @@ class NewSending(ContractModel):
 
     export_id: Id = Field(description="From the plan that the user has seen")
     server_id: Id
-    place: Place
+    place: ProjectThere
     key: str | None = Field(default=None, max_length=100, description="Made for one click")
 
 
@@ -294,7 +294,7 @@ def make_plan(body: PlanInput) -> PlanView:
         number=found.number,
         with_rows=found.with_rows,
         parts=[
-            PartView(kind=it.kind, name=it.name, files=it.files, size_bytes=it.size_bytes)
+            SentPartView(kind=it.kind, name=it.name, files=it.files, size_bytes=it.size_bytes)
             for it in found.parts
         ],
         left_out=[StaysHere(what=it.what, reason=it.reason) for it in found.left_out],
@@ -304,7 +304,7 @@ def make_plan(body: PlanInput) -> PlanView:
 
 
 @router.get("/servers/{server_id}/places", openapi_extra=_BUILD)
-def list_places_there(server_id: Id) -> list[Place]:
+def list_places_there(server_id: Id) -> list[ProjectThere]:
     """The projects of a team server in which the user may build."""
     return sending.places(server_id)
 

@@ -52,7 +52,7 @@ from nx_engine.modules.publishing.wire import (
     ArrivalState,
     DecisionThere,
     NewArrival,
-    Place,
+    ProjectThere,
     UsedModel,
     Welcome,
 )
@@ -171,14 +171,16 @@ def _parts(export: Export) -> Iterator[Part]:
         yield Part(kind=kind, name=name, files=len(sizes), size_bytes=sum(sizes))
 
 
-def places(server_id: str) -> list[Place]:
+def places(server_id: str) -> list[ProjectThere]:
     """The projects of a server that this person may build in."""
     server = _servers().check(server_id)
     with _line_to(server) as line:
-        return [Place.model_validate(it) for it in line.ask("GET", f"{API}/places")]
+        return [ProjectThere.model_validate(it) for it in line.ask("GET", f"{API}/places")]
 
 
-def begin(export_id: str, server_id: str, place: Place, *, key: str | None = None) -> SendingRow:
+def begin(
+    export_id: str, server_id: str, place: ProjectThere, *, key: str | None = None
+) -> SendingRow:
     """Ask the server whether it would take the version, and send it as a job.
 
     Raises what the server says, such as that a rule there forbids the base model.
@@ -210,6 +212,12 @@ def begin(export_id: str, server_id: str, place: Place, *, key: str | None = Non
         session.add(row)
         session.flush()
         _submit(session, row, key)
+        first = session.scalar(
+            select(SendingRow).where(SendingRow.job_id == row.job_id, SendingRow.id != row.id)
+        )
+        if first is not None:  # The second press of the same button.
+            session.delete(row)
+            return first
         _note("publishing.version_sent", row, AuditResult.STARTED, session)
     return row
 
@@ -256,6 +264,7 @@ def _submit(session: Any, row: SendingRow, key: str | None) -> None:
         {"sending_id": row.id, "patience": PATIENCE},
         row.project_id,
         title=f"Publish {line.name} to {row.server_name}",
+        screen_path=f"/publishing/versions/{row.version_id}",
         key=key,
     )
     row.changed_at = utc_now()
