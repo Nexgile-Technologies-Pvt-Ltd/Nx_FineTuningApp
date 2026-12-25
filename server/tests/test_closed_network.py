@@ -21,8 +21,8 @@ from nx_engine.modules.security.supply import release, signing
 from server.offline import make as maker
 
 from . import closed_network
-from .cluster import Cluster, Failed, Installation, Site, run
-from .test_cluster import GREETINGS, NAMESPACE, eventually, state_of
+from .cluster import NAMESPACE, Cluster, Failed, Installation, Site, eventually, run
+from .test_cluster import GREETINGS, state_of
 
 pytestmark = [
     pytest.mark.skipif(
@@ -120,7 +120,7 @@ def test_the_whole_way_without_internet(customer: Customer, tmp_path: Path) -> N
     follow(nx, customer, "0.1.0")
     nx.install()
     nx.helm("test", nx.name)
-    [pod] = nx.account.get(NAMESPACE, "pod")["items"]
+    pod = nx.pod()
     used = {it["image"] for it in pod["spec"]["initContainers"] + pod["spec"]["containers"]}
     assert all(image.startswith(f"{closed_network.HOST}/ai/nx-") for image in used)
     assert len(used) == 2

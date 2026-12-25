@@ -7,14 +7,13 @@ They run when `NX_TEST_CLUSTER=1`, and use the cluster of `KUBECONFIG`. They mak
 from __future__ import annotations
 
 import os
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from .cluster import Cluster, Failed, Installation, Site
+from .cluster import NAMESPACE, Failed, Installation, Site, eventually
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("NX_TEST_CLUSTER") != "1", reason="NX_TEST_CLUSTER is not 1"),
@@ -22,24 +21,8 @@ pytestmark = [
     pytest.mark.timeout(600),
 ]
 
-NAMESPACE = "nx-test-server"
 GREETINGS = "/api/v1/hello/greetings"
 BACKUPS = "/api/v1/core/server/backups"
-
-
-@pytest.fixture(scope="module")
-def site() -> Iterator[Site]:
-    cluster = Cluster()
-    yield Site(cluster)
-    cluster.remove_namespace(Site.NAMESPACE)
-
-
-@pytest.fixture
-def new(site: Site, tmp_path: Path) -> Iterator[Callable[..., Installation]]:
-    """Makes installations in a namespace that is empty at the start of the test."""
-    site.cluster.new_namespace(NAMESPACE)
-    yield lambda name="nx": Installation(site, NAMESPACE, tmp_path, name=name)
-    site.cluster.remove_namespace(NAMESPACE)
 
 
 def objects(nx: Installation) -> set[str]:
@@ -104,7 +87,7 @@ def test_a_part_that_is_gone_when_the_server_starts(
         eventually(
             lambda: nx.call("/health/ready"), lambda it: it[0] == 503 and it[1]["code"] == code
         )
-        [pod] = nx.account.get(nx.namespace, "pod")["items"]
+        pod = nx.pod()
         ready = {it["type"]: it["status"] for it in pod["status"]["conditions"]}["Ready"]
         assert ready == "False"
         assert "Not ready: " in nx.log(f"deploy/{nx.object}")
@@ -112,7 +95,7 @@ def test_a_part_that_is_gone_when_the_server_starts(
         site.cluster.kubectl("-n", site.NAMESPACE, "label", "pod", part, f"app={part}")
     # It goes on by itself, without a new start.
     eventually(lambda: nx.call("/health/ready"), lambda it: it[0] == 200)
-    [pod] = nx.account.get(nx.namespace, "pod")["items"]
+    pod = nx.pod()
     assert pod["status"]["containerStatuses"][0]["restartCount"] == 0
 
 
@@ -120,7 +103,7 @@ def test_an_upgrade_that_works_and_one_that_fails(new: Callable[..., Installatio
     nx = new()
     nx.install()
     nx.call(GREETINGS, {"name": "Zoë"})
-    [before] = nx.account.get(nx.namespace, "pod")["items"]
+    before = nx.pod()
 
     with pytest.raises(Failed, match="pre-upgrade hooks failed"):
         nx.install("image.tag=broken")
@@ -240,18 +223,3 @@ def test_without_a_gpu_the_rest_works(new: Callable[..., Installation]) -> None:
     status, computer = nx.call("/api/v1/compute/probe")
     assert (status, computer["machine"]["gpus"]) == (200, [])
     assert nx.call(GREETINGS, {"name": "Zoë"})[0] == 201
-
-
-def eventually[T](look: Callable[[], T], good: Callable[[T], bool], *, seconds: float = 90) -> None:
-    """Wait until something is true."""
-    end = time.monotonic() + seconds
-    while True:
-        try:
-            last: object = look()
-            if good(last):  # type: ignore[arg-type]
-                return
-        except Failed as error:
-            last = error
-        if time.monotonic() > end:
-            raise AssertionError(f"still {last}")
-        time.sleep(1)

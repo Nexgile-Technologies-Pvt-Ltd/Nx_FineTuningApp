@@ -11,17 +11,18 @@ The engine of Nx FineTuningApp on a Kubernetes cluster of your own. One installa
 
 ## Install
 
-1. An administrator of the cluster makes a namespace, and gives the person who installs the rights in [installer-role.yaml](installer-role.yaml). These are all the rights that the chart needs. The server itself needs none.
+1. An administrator of the cluster makes a namespace, and gives the person who installs the rights in [installer-role.yaml](installer-role.yaml). These are all the rights that the chart needs. The server itself needs none, except for [training in the cluster](#training-in-the-cluster).
 2. Make a secret with the passwords. `token` is what a caller of the API has to send.
 
    ```
    openssl rand -hex 32 > token
    openssl rand -base64 32 > encryption-key
-   kubectl -n nx create secret generic nx-secrets --from-file=token --from-file=encryption-key \
+   openssl rand -hex 32 > gateway-key
+   kubectl -n nx create secret generic nx-secrets --from-file=token --from-file=encryption-key --from-file=gateway-key \
      --from-file=database-password --from-file=storage-access-key --from-file=storage-secret-key
    ```
 
-   Keep a copy of `encryption-key` outside the cluster. It locks the passwords and files that the server keeps, and nobody can open them without it.
+   Keep a copy of `encryption-key` outside the cluster. It locks the passwords and files that the server keeps, and nobody can open them without it. Your own key service can keep this key instead, see [docs/customer-keys.md](../docs/customer-keys.md).
 
 3. Write your settings into `my-values.yaml`. Every setting is explained in [chart/values.yaml](chart/values.yaml). These have to be there:
 
@@ -55,9 +56,33 @@ Before anything else, a job looks at the database and the storage, and then make
 kubectl -n nx logs job/nx-nx-server-migrate --all-containers
 ```
 
+## Encryption
+
+| Way | How it is encrypted |
+| --- | --- |
+| People and agents to the ingress | `ingress.tlsSecretName` names the certificate |
+| The ingress to the server and its gateway | `tls.secretName` names a certificate for the pods themselves, see below |
+| The server to the database and the storage | On by default, and their certificates are checked. `ca.configMap` adds the authority of your company |
+| Between the server, its gateway and training runs | Always, with keys that they make themselves |
+
+Without `tls.secretName` the way from the ingress to the pods is open inside the cluster. Set it unless something else in your cluster encrypts it, such as a service mesh:
+
+1. Put a certificate into a secret of the type [`kubernetes.io/tls`](https://kubernetes.io/docs/concepts/configuration/secret/#tls-secrets), or let your certificate manager do it. The server takes a renewed one within two minutes, without a restart. When a new one cannot be used, the old one stays, and the log says so.
+2. Tell your ingress that the pods speak HTTPS. For NGINX this is the annotation `nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"` in `ingress.annotations`. For [Traefik](https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/ingress/) it is `traefik.ingress.kubernetes.io/service.serversscheme: https` in `service.annotations`. Others have a setting of their own.
+
+With `signIn.enabled`, the database user has to be a normal user, without `SUPERUSER` and `BYPASSRLS`. Otherwise PostgreSQL would not keep the projects apart, and the server refuses to start.
+
 ## Upgrade
 
 Use the same command with the new chart. The job upgrades all tables in one transaction before the new version starts. When it fails, Helm marks the release as failed, nothing in the database has changed, and the old version goes on.
+
+- **Agents get answers all the time.** The gateway has a pod of its own. The new one takes over when it is ready, and the old one ends its open answers, for up to `gateway.drainSeconds` (300 seconds).
+- **The API and the screens** are away for about a minute. Jobs go on afterwards.
+- **A model that runs inside the server** stops with it. Run a model that has to answer during an upgrade outside of the server.
+
+**To go back:** `helm rollback nx -n nx --wait`. The version before works on the database of the new one, so you need no backup. When a version cannot do that, it says which change stands in its way and does not start. Then use the backup from before the upgrade.
+
+How long a release is supported is in [docs/support-policy.md](../docs/support-policy.md).
 
 ## Backups
 
@@ -99,6 +124,21 @@ backup:
    ```
 
 To see which backups there are: `... python -I -m nx_engine --mode server --list-backups --backup-prefix nx/nx`.
+
+## Monitoring
+
+The server tells nobody anything until you say where. None of this holds a word of a prompt, an answer or a document.
+
+| Setting | What you get |
+| --- | --- |
+| `telemetry.traces.endpoint=http://collector.monitoring.svc:4318` | Traces for your OpenTelemetry collector, over OTLP/HTTP. One trace shows a request of an agent from its caller to the model. When the collector wants a key, put it into the secret as `traces-headers`, with one `name: value` on each line |
+| `telemetry.metrics.enabled=true` | `/metrics` for Prometheus, at port 17864 of the service `nx-nx-server-metrics`. The ingress does not lead there |
+| always | Logs at the output of the pods, one JSON object on each line. `logs.content=true` adds the text of unexpected errors, which can hold a part of a document |
+
+- **Find a request:** each answer of the gateway carries `x-nx-request-id`, and each answer of the API `x-trace-id`. A caller that sends `traceparent` gets its own trace continued.
+- **Availability:** `GET /api/v1/core/server/availability?month=2026-12` shows the figure of a month with its formula, for all models together and for each one. `nx_availability_ratio` is the same figure for this month.
+- **Worth an alarm:** `nx_ready` is 0, `nx_gateways` is 0, `nx_backup_problems` is above 0, `nx_licence_days_left` is low, or `nx_spans_dropped` grows.
+- When the collector is down, 2,048 spans wait and the rest is dropped. No request is slowed.
 
 ## Without internet
 
@@ -145,6 +185,35 @@ Put it into the secret of the installation under the name `licence`, then restar
 ## Without a GPU
 
 Everything works except training and serving a model inside the cluster. Set `gpu.enabled=true` to run the server on a node with a GPU.
+
+## Training in the cluster
+
+Training can run in pods of its own, on GPUs that several business units share. [Kueue](https://kueue.sigs.k8s.io/) decides who comes next. How it works is in [docs/decisions/E15.9.md](../docs/decisions/E15.9.md). An administrator of the cluster does this once:
+
+1. Install Kueue. We tested version 0.21.2.
+2. Make a namespace that holds nothing but these runs, an account for the server, and give the account [its rights](../engine/nx_engine/modules/compute/cluster/rights.yaml):
+
+   ```
+   kubectl create namespace nx-runs
+   kubectl -n nx create serviceaccount nx-server
+   sed -e 's/SERVER_NAMESPACE/nx/' -e 's/SERVER/nx-server/' -e 's/RUNS/nx-runs/' -e 's/NAME-runs/nx-runs/' \
+     engine/nx_engine/modules/compute/cluster/rights.yaml | kubectl apply -f -
+   ```
+
+   With two installations in one cluster, replace `NAME-runs` by another name for each.
+
+Then add this to `my-values.yaml` and upgrade:
+
+```yaml
+serviceAccount: nx-server
+cluster:
+  enabled: true
+  namespace: nx-runs
+```
+
+A server without a way to the internet needs the training software as a file. The bundle from "Install without internet access" brings it, and `GET /api/v1/core/server/bundle` lists its `path`. Add that path as `cluster.settings.software`. All other settings are in [settings.py](../engine/nx_engine/modules/compute/cluster/settings.py).
+
+The pods of the runs reach the server at port 8443 of the service `nx-nx-server-runs`, and nobody else does.
 
 ## Tests
 

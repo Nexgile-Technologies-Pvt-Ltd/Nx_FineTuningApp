@@ -10,6 +10,7 @@ bucket on this computer, and there is one access token for everybody, as in a ne
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import sys
 import tempfile
@@ -28,6 +29,7 @@ from server.scale.a_server import running as running_server
 from .as_server import STORAGE
 
 DESKTOP_ONLY = {
+    "scenario_02": "a computer without any network cannot reach a database. `test_closed_network.py` is the one of a server",
     "scenario_08": "the project moves to another computer, into the desktop app there",
     "scenario_12": "it tests the installers and the updates of the desktop app",
 }
@@ -45,6 +47,7 @@ def storage() -> Iterator[Storage]:
     from botocore.session import get_session
     from moto.server import ThreadedMotoServer
 
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)  # it writes a line for each request
     server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
     server.start()
     _, port = server.get_host_and_port()
