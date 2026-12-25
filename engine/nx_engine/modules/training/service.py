@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import shutil
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
@@ -38,8 +39,10 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.fit import Fit, RunKind
+from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
+from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import (
     LOCAL_USER,
     AuditCategory,
@@ -95,7 +98,7 @@ from .forks import (
 from .line import RUN_FILES, TrainingOfALine
 from .locks import checkpoint_state, find_all, find_file, lock_run, unlock_run
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
-from .plan import Planner, best_gpu, check_target, problem_of, upper_amount
+from .plan import Planner, best_gpu, check_target, problem_of, run_estimate, upper_amount
 from .prepare import check_dataset, prepare_run_folder
 from .rules import require_confirmed, unusual
 from .searches import Searches
@@ -116,6 +119,8 @@ OUT_OF_MONEY = "budget"
 """The code of a run that was paused because its budget has no more room."""
 LOOK_EVERY_S = 10.0
 OPEN_LOGS = 8
+GPUS_KEPT_S = 60.0
+"""How long the GPU of a target is known without asking `compute` again."""
 """Event files that are kept read in memory, for the screens that follow a run."""
 
 
@@ -162,6 +167,7 @@ class TrainingService:
         self._started_here: set[str] = set()
         """Runs that this engine starts or has started."""
         self._downloads = Downloads()
+        self._gpus: dict[str, tuple[float, Gpu | None]] = {}
         self.searches = Searches(self)
 
     # The other modules. Asked for when they are needed, because they can start later.
@@ -488,6 +494,7 @@ class TrainingService:
                 raise
             model_name = spec.base_model.id
         strange = [one.field for one in unusual(spec)]
+        allowed = registry.get(Fit).may_start(line_id, RunKind.TUNE)
         with db.session() as session:
             if repeats_run_id is None and begin is None and of_search is None:
                 repeats_run_id = session.scalar(
@@ -519,6 +526,8 @@ class TrainingService:
                     start_with=_StartWith(
                         override=override, begin=begin, max_seconds=max_seconds
                     ).model_dump(mode="json"),
+                    estimate_id=allowed.estimate_id,
+                    verdict_id=allowed.verdict_id,
                     created_at=utc_now(),
                 )
             )
@@ -742,6 +751,8 @@ class TrainingService:
             planned_seconds=estimate.time.high_seconds,
             planned_micros=amount.micros if amount else None,
             currency=amount.currency if amount else None,
+            # As it was at the start, also when the run is started again after a restart.
+            estimate=row.estimate or run_estimate(estimate).model_dump(mode="json"),
         )
         self._hold(self.row(row.id), running=False)
 
@@ -762,13 +773,42 @@ class TrainingService:
 
     def _gpu_of(self, target_id: str) -> Gpu | None:
         """The GPU that a run on this target uses. None when nobody can say it now."""
+        known = self._gpus.get(target_id)
+        if known is not None and time.monotonic() - known[0] < GPUS_KEPT_S:
+            return known[1]
         try:
             targets = self._compute.targets()
         except Exception as error:
             if problem_of(error) is None:
                 raise
             return None
-        return next((best_gpu(one.gpus) for one in targets if one.id == target_id), None)
+        gpu = next((best_gpu(one.gpus) for one in targets if one.id == target_id), None)
+        self._gpus[target_id] = (time.monotonic(), gpu)
+        return gpu
+
+    def version_of(self, row: RunRow) -> str | None:
+        """The model version that the registry made from this run. None before it ends, and when
+        there is no registry."""
+        if RunState(row.state) not in FINAL or not row.result_files:
+            return None
+        try:
+            version = registry.get(Registry).find_by_run(row.id)
+        except Exception as error:
+            if problem_of(error) is None:
+                raise
+            return None
+        return version.id if version else None
+
+    def price_per_hour(self, row: RunRow) -> Money | None:
+        """What the ledger pays for an hour of this run, from the same price as its entries."""
+        try:
+            pricing = registry.get(Pricing)
+        except Exception as error:
+            if problem_of(error) is None:
+                raise
+            return None
+        spec = load_run_file(row.run_file)
+        return money.price_per_hour(pricing, row, spec, self._gpu_of(row.target_id))
 
     def _keep_in_budget(self, row: RunRow) -> None:
         """Holds the next part of a run that takes longer than planned, or pauses the run."""
@@ -1311,6 +1351,8 @@ def to_run(row: RunRow) -> Run:
         created_at=row.created_at,
         ended_at=row.ended_at,
         sample=row.sample,
+        estimate_id=row.estimate_id,
+        verdict_id=row.verdict_id,
     )
 
 

@@ -1457,6 +1457,10 @@ class Run(_Report):
     created_at: datetime
     ended_at: datetime | None = None
     sample: bool = False
+    estimate_id: str | None = None
+    verdict_id: str | None = None
+    """Of the fit check that allowed the start (`StartDecision` of `fit`). The spend of the run
+    is shown against that estimate, also after a newer one was saved (VIS-8)."""
 
 
 class ResultFile(_Report):

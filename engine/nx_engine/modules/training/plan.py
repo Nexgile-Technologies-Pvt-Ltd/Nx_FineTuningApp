@@ -98,6 +98,24 @@ class MemoryPart(Answer):
     formula: str
 
 
+class RunEstimate(Answer):
+    """What a run was estimated to need when it started, kept with it (#14, dev168)."""
+
+    memory: list[MemoryPart]
+    memory_bytes: BigInt | None
+    memory_limit_bytes: BigInt | None
+    low_seconds: int | None
+    high_seconds: int | None
+    cost_low_micros: BigInt | None
+    cost_high_micros: BigInt | None
+    currency: str | None
+
+
+def run_estimate(estimate: Estimate) -> RunEstimate:
+    numbers = _numbers(estimate)
+    return RunEstimate.model_validate({name: numbers[name] for name in RunEstimate.model_fields})
+
+
 class SuggestedChange(Answer):
     text: str
     changes: Mapping[str, Any]

@@ -119,6 +119,11 @@ class RunRow(Base):
     more_reservations: Mapped[list[str]] = mapped_column(default=list)
     settled_seconds: Mapped[int] = mapped_column(default=0)
     """GPU time that is paid. A run pays at each pause, and at its end."""
+    estimate: Mapped[dict[str, Any] | None]
+    """Memory, time and cost as they were estimated at the start (`plan.RunEstimate`)."""
+    estimate_id: Mapped[str | None]
+    verdict_id: Mapped[str | None]
+    """Of the fit check that allowed the start (`StartDecision`), for VIS-8."""
     result_files: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
     sample: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime]

@@ -8,6 +8,7 @@ is never passed by surprise, and a refusal comes while there is still money for 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from nx_engine.contracts.compute import Estimate, Gpu, price_name
@@ -19,7 +20,7 @@ from nx_engine.contracts.cost import (
     CostSource,
     SourceKind,
 )
-from nx_engine.contracts.pricing import GpuUsage, Money
+from nx_engine.contracts.pricing import GpuUsage, Money, Pricing
 from nx_engine.contracts.training import RunSpec, TargetKind
 from nx_engine.core.types import utc_now
 
@@ -30,6 +31,8 @@ SHARE = 10
 """A further part is a tenth of the planned cost (proposed)."""
 SHORTEST_PART_S = 600
 """And at least what ten minutes cost, so that nobody asks all the time (proposed)."""
+USED_GPUS = 1
+"""A run trains on one GPU: "One process uses one GPU" (`workers/trainer/torch_backend.py`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,24 +125,45 @@ def _reserve_part(cost: Cost, row: RunRow, number: int) -> str | None:
     return held.id
 
 
+def ledger_item(row: RunRow, spec: RunSpec, gpu: Gpu | None) -> tuple[str, str]:
+    """What the ledger entry names, and how it was bought. The price book knows the GPU by
+    `price_name`, and a server by `own_gpu:<target id>`, as the estimate of `compute` does.
+    Without a GPU the base model names what was trained."""
+    item = price_name(gpu) if gpu is not None else spec.base_model.id
+    path = THIS_COMPUTER if spec.target.kind is not TargetKind.SSH else f"own_gpu:{row.target_id}"
+    return item, path
+
+
+def paid_from(row: RunRow) -> datetime:
+    """The time of the price of the next payment."""
+    return row.part_started_at or row.started_at or row.created_at
+
+
+def price_per_hour(pricing: Pricing, row: RunRow, spec: RunSpec, gpu: Gpu | None) -> Money | None:
+    """What the ledger pays for one hour of this run, for all of its GPUs together. None when
+    the price book has no price for it."""
+    item, path = ledger_item(row, spec, gpu)
+    answer = pricing.gpu_price(item, path, paid_from(row))
+    if answer.price is None:
+        return None
+    return Money(answer.price.hourly_micros * USED_GPUS, answer.price.currency)
+
+
 def settle(
     cost: Cost, row: RunRow, spec: RunSpec, gpu_seconds: int, gpu: Gpu | None = None
 ) -> dict[str, Any]:
-    """Pays for the time since the last payment, and frees what was held. The price book knows
-    the GPU by `price_name`, and a server by `own_gpu:<target id>`, as the estimate of `compute`
-    does. Without a GPU the base model names what was trained."""
+    """Pays for the time since the last payment, and frees what was held."""
     seconds = gpu_seconds - row.settled_seconds
     if seconds > 0:
+        item, path = ledger_item(row, spec, gpu)
         entry = CostEntry(
             key=f"training:{_key(row)}",
-            occurred_at=row.part_started_at or row.started_at or row.created_at,
+            occurred_at=paid_from(row),
             scope=scope_of(row.project_id, row.line_id, row.id),
             source=CostSource(SourceKind.JOB, row.id),
-            item=price_name(gpu) if gpu is not None else spec.base_model.id,
-            path=THIS_COMPUTER
-            if spec.target.kind is not TargetKind.SSH
-            else f"own_gpu:{row.target_id}",
-            usage=GpuUsage(1, seconds),
+            item=item,
+            path=path,
+            usage=GpuUsage(USED_GPUS, seconds),
         )
         if row.reservation_id is not None:
             cost.settle(row.reservation_id, entry)

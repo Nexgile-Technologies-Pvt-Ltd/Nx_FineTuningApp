@@ -4,4 +4,7 @@ owner = "dev111"
 # `uv run nx dev --enable training` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "catalogue", "datasets", "compute", "cost", "fit"]
+# The registry depends on training too: training asks it only which version a run made.
+depends_on = [
+    "projects", "security", "catalogue", "datasets", "compute", "cost", "fit", "pricing", "registry",
+]

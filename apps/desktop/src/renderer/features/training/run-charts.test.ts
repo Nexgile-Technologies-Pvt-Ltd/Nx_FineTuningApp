@@ -55,6 +55,7 @@ const PLAN = {
     memory_limit_bytes: String(23 * GB),
     low_seconds: 300,
     high_seconds: 400,
+    cost_low_micros: '200000',
     cost_high_micros: '250000',
     currency: 'EUR',
   },

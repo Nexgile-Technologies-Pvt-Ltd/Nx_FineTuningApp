@@ -38,7 +38,7 @@ from .compare import CandidateResult, common_cause, result_of
 from .downloads import ModelLoading
 from .forks import KeptCheckpoint
 from .models import LaunchRow, RunRow
-from .plan import LaunchPlan, PlanProblem, WeightsChoice
+from .plan import LaunchPlan, PlanProblem, RunEstimate, WeightsChoice
 from .rules import Recommendation
 from .service import changes_of, service
 
@@ -82,12 +82,23 @@ class RunView(ContractModel):
     start_from_run_id: str | None
     """The run whose adapter this one went on from."""
     loading: ModelLoading | None
+    """Set while the base model is being downloaded, before the run starts."""
     server_step: str | None = None
     """What the app does for a run on a GPU server while the worker writes nothing yet, such as
     sending the model. While the line is down, it says why."""
     connected: bool = True
     """False while the line to the GPU server is down. The run goes on there."""
-    """Set while the base model is being downloaded, before the run starts."""
+    estimate: RunEstimate | None = None
+    """As it was at the start. None when nobody could estimate it, and for older runs."""
+    price_per_hour_micros: BigInt | None = None
+    """What the ledger pays for one hour of this run, for all of its GPUs together, from the
+    same price as its entries. None when the price book has none."""
+    price_currency: str | None = None
+    estimate_id: str | None = None
+    verdict_id: str | None = None
+    """Of the fit check that allowed the start, for VIS-8."""
+    version_id: str | None = None
+    """The model version that the registry made from this run, once there is one."""
     created_at: UtcDatetime
     started_at: UtcDatetime | None
     ended_at: UtcDatetime | None
@@ -566,6 +577,7 @@ def _name_of(version: DatasetVersion) -> str:
 def _run_view(row: RunRow) -> RunView:
     spec = load_run_file(row.run_file)
     server_step, connected = service().server_state(row)
+    price = service().price_per_hour(row)
     others = [stage.method.short_name for stage in spec.stages if stage.method is not Method.SFT]
     methods = dict.fromkeys([spec.tuning_name, *others])
     return RunView(
@@ -595,6 +607,12 @@ def _run_view(row: RunRow) -> RunView:
         loading=service().loading(row.id),
         server_step=server_step,
         connected=connected,
+        estimate=RunEstimate.model_validate(row.estimate) if row.estimate else None,
+        price_per_hour_micros=price.micros if price else None,
+        price_currency=price.currency if price else None,
+        estimate_id=row.estimate_id,
+        verdict_id=row.verdict_id,
+        version_id=service().version_of(row),
         created_at=row.created_at,
         started_at=row.started_at,
         ended_at=row.ended_at,

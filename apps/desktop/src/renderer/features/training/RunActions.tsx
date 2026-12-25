@@ -32,6 +32,7 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
     // Every other run that succeeded is a version already.
     (run.state === 'failed' || run.state === 'cancelled' || (!isAlone && ENDED.has(run.state))) &&
     run.has_result &&
+    run.version_id === null &&
     firstOpen('/registry/versions/:id') !== null;
   return (
     <>
@@ -85,6 +86,24 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
           }
         >
           Repeat run
+        </Button>
+      )}
+      {run.version_id && firstOpen('/serving/chat') !== null && (
+        <Button
+          icon="play"
+          onClick={() =>
+            void navigate(`/serving/chat?version=${encodeURIComponent(run.version_id ?? '')}`)
+          }
+        >
+          Try it in the test chat
+        </Button>
+      )}
+      {run.version_id && firstOpen('/registry/versions/:id') !== null && (
+        <Button
+          icon="arrowRight"
+          onClick={() => void navigate(`/registry/versions/${run.version_id ?? ''}`)}
+        >
+          Open the version
         </Button>
       )}
       {canKeep && (

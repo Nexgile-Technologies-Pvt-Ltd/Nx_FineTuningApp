@@ -70,7 +70,7 @@ export interface Planned {
   currency: string | null;
 }
 
-/** The fields that #14 will add to `RunView`. Until then they are missing, and nothing is planned. */
+/** The fields of `RunView` that the panels read. An older run has no estimate. */
 interface WithPlan {
   estimate?: {
     memory: readonly Schemas['MemoryPart'][];

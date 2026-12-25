@@ -201,6 +201,12 @@ function run(values: Partial<Run> = {}): Run {
     loading: null,
     server_step: null,
     connected: true,
+    estimate: null,
+    price_per_hour_micros: null,
+    price_currency: null,
+    estimate_id: null,
+    verdict_id: null,
+    version_id: null,
     created_at: '2026-12-25T09:00:00Z',
     started_at: '2026-12-25T09:00:01Z',
     ended_at: null,
@@ -426,6 +432,34 @@ it('says why a run is paused before it began, and starts it anyway', async () =>
   expect(screen.queryByRole('button', { name: 'Fork run' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Resume run' }));
   await waitFor(() => expect(resumed).toHaveBeenCalled());
+});
+
+it('opens the version of a run that ended, and tries it in the test chat', async () => {
+  const done = run({ state: 'succeeded', has_result: true, version_id: 'v7' });
+  playEngine({
+    [`GET /runs/${done.id}`]: () => [200, done],
+    [`GET /runs/${done.id}/events`]: () => [200, { state: 'succeeded', events: [], more: false }],
+  });
+  const router = open(`/training/runs/${done.id}`, ['/registry/versions/:id', '/serving/chat']);
+  fireEvent.click(await screen.findByRole('button', { name: 'Try it in the test chat' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe('/serving/chat'));
+  expect(router.state.location.search).toBe('?version=v7');
+  await act(() => router.navigate(`/training/runs/${done.id}`));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open the version' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe('/registry/versions/v7'));
+});
+
+it('offers no test chat before the registry has made a version', async () => {
+  const done = run({ state: 'failed', has_result: true, reason: 'No.' });
+  playEngine({
+    [`GET /runs/${done.id}`]: () => [200, done],
+    [`GET /runs/${done.id}/events`]: () => [200, { state: 'failed', events: [], more: false }],
+  });
+  open(`/training/runs/${done.id}`, ['/registry/versions/:id', '/serving/chat']);
+  expect(
+    await screen.findByRole('button', { name: 'Keep this checkpoint as a version' }),
+  ).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Try it in the test chat' })).toBeNull();
 });
 
 it('keeps the checkpoint of a failed run as a version, with a reason', async () => {

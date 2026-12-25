@@ -5,19 +5,24 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
+import sqlalchemy as sa
 
 from nx_engine.contracts.catalogue import Catalogue
-from nx_engine.contracts.compute import RunState
-from nx_engine.contracts.cost import Budget, BudgetScope, Spending
-from nx_engine.contracts.pricing import Money
+from nx_engine.contracts.compute import RunState, price_name
+from nx_engine.contracts.cost import THIS_COMPUTER, Budget, BudgetScope, Spending
+from nx_engine.contracts.fit import RunKind
+from nx_engine.contracts.pricing import GpuPrice, Money, Pricing, PurchasePath
 from nx_engine.contracts.projects import LineAction, Stage, StageState
+from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import AuditFilter
 from nx_engine.contracts.training import EventReader, RunFolder, load_run_file
-from nx_engine.core import artifacts, host, registry
+from nx_engine.core import artifacts, db, host, registry
 from nx_engine.core.disks import DiskFullError
 from nx_engine.fakes.catalogue import (
     LOCKED_TEACHER_ID,
@@ -26,10 +31,12 @@ from nx_engine.fakes.catalogue import (
     UNKNOWN_TERMS_ID,
 )
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, PREFERENCE_VERSION_ID
-from nx_engine.fakes.fit import BLOCKED_LINE_ID
+from nx_engine.fakes.fit import BLOCKED_LINE_ID, FakeFit
+from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
 from ..line import RUN_FILES, TrainingOfALine
+from ..models import RunRow
 from ..service import service
 from .conftest import Lab
 from .worker_compute import TINIEST_ID, TINY_ID
@@ -490,3 +497,65 @@ def test_a_run_paused_before_it_began_says_why_and_can_be_started_anyway(
     assert lab.wait(second["id"], ("running",))["reason"] is None
     lab.post(f"/runs/{second['id']}/cancel")
     assert lab.wait(second["id"])["state"] == "cancelled"
+
+
+def test_a_run_keeps_its_estimate_its_fit_check_and_the_price_of_its_hours(
+    lab: Lab, choices: Make
+) -> None:
+    """For the charts of a run (#14, dev168) and the spend against an estimate (VIS-8, dev6)."""
+    [gpu] = lab.compute.targets()[0].gpus
+    made_up = GpuPrice(
+        id="sample-gpu-price",
+        path=PurchasePath.parse(THIS_COMPUTER),
+        currency="USD",
+        starts_on=date(2026, 1, 1),
+        read_on=date(2026, 1, 1),
+        source_url=None,
+        source_note="Made up for a test.",
+        gpu=price_name(gpu),
+        hourly_micros=1_500_000,
+    )
+    registry.current().provide(
+        Pricing, FakePricing(gpu_prices=[made_up], now=lambda: datetime.now(UTC))
+    )
+    planned = lab.post("/plan", choices(TINY_ID))["candidates"][0]
+    run = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
+    estimate = run["estimate"]
+    for name in ("memory", "memory_bytes", "memory_limit_bytes", "low_seconds", "high_seconds"):
+        assert estimate[name] == planned[name], name
+    assert (estimate["cost_high_micros"], estimate["currency"]) == (
+        planned["cost_high_micros"],
+        planned["currency"],
+    )
+    assert (run["price_per_hour_micros"], run["price_currency"]) == ("1500000", "USD")
+    allowed = FakeFit().may_start(CLAIMS_LINE_ID, RunKind.TUNE)
+    assert (run["estimate_id"], run["verdict_id"]) == (allowed.estimate_id, allowed.verdict_id)
+    assert service().get_run(run["id"]).verdict_id == allowed.verdict_id
+
+
+def test_a_run_without_a_price_or_an_estimate_says_so(lab: Lab, choices: Make) -> None:
+    run = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
+    assert (run["price_per_hour_micros"], run["price_currency"]) == (None, None)
+    with db.session() as session:
+        session.execute(sa.update(RunRow).where(RunRow.id == run["id"]).values(estimate=None))
+    assert lab.get(f"/runs/{run['id']}")["estimate"] is None, "an older run"
+
+
+def test_a_run_that_ended_names_the_version_that_the_registry_made(lab: Lab, choices: Make) -> None:
+    """For a link to the test chat on the page of the run (#14, dev223)."""
+
+    class Versions:
+        """Stands in for the registry, which makes a version when a run has succeeded."""
+
+        def find_by_run(self, run_id: str) -> Any:
+            return SimpleNamespace(id=f"version-of-{run_id}")
+
+    registry.current().provide(Registry, cast(Registry, Versions()))
+    lab.compute.speed = 1.0  # it does not end by itself during the test
+    run = start(lab, choices(TINY_ID))["runs"][0]
+    assert lab.get(f"/runs/{run['id']}")["version_id"] is None, "not before it ends"
+    lab.post(f"/runs/{run['id']}/cancel")
+    assert lab.wait(run["id"])["version_id"] is None, "a cancelled run left no result yet"
+    lab.compute.speed = 100_000.0
+    other = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
+    assert other["version_id"] == f"version-of-{other['id']}"
