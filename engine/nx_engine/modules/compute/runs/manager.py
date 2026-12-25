@@ -12,7 +12,7 @@ import logging
 import shutil
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,8 @@ from nx_engine.modules.compute.settings import Sessions
 log = logging.getLogger(__name__)
 
 Publish = Callable[[str, Mapping[str, Any]], None]
+Ended = Callable[[str, Iterable[Line], int | None], None]
+"""Gets the ID of a run, its events, and the most memory that the worker has had."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -74,6 +76,7 @@ class _Followed:
 
     cancel: bool = False
     connected: bool = True
+    memory_bytes: int | None = None
     thread: threading.Thread | None = None
 
 
@@ -133,6 +136,7 @@ class Runs:
         security: Callable[[], Security],
         *,
         publish: Publish = lambda topic, data: None,
+        ended: Ended = lambda run_id, events, memory_bytes: None,
         limits: Limits | None = None,
         clock: Callable[[], float] = time.monotonic,
         wait: Callable[[float], None] = time.sleep,
@@ -143,6 +147,7 @@ class Runs:
         self._place = place
         self._security = security
         self._publish = publish
+        self._ended = ended
         self._limits = limits or Limits()
         self._clock = clock
         self._wait = wait
@@ -167,6 +172,14 @@ class Runs:
             query = query.where(RunRow.state.in_([state.value for state in states]))
         with self._read_session() as session:
             return [self._to_run(row) for row in session.scalars(query)]
+
+    def at_work(self, target_id: str) -> tuple[str, int | None] | None:
+        """The run that has a worker there now, and the memory that its worker has had."""
+        for run in self.all(RunState.RUNNING):
+            if run.target_id == target_id:
+                followed = self._followed.get(run.id)
+                return run.id, followed.memory_bytes if followed else None
+        return None
 
     def users_of(self, kind: PackKind, version: str) -> list[str]:
         """The names of the runs that still need this pack."""
@@ -386,6 +399,7 @@ class Runs:
             try:
                 if end is not None and not self._closing.is_set():
                     self._finish(run_id, end)
+                    self._report(run_id, followed)
             finally:
                 with self._lock:
                     self._followed.pop(run_id, None)
@@ -453,6 +467,10 @@ class Runs:
             for event in events:
                 self._publish(f"compute.run.{run_id}", event)
             followed.connected = running.is_connected
+            followed.memory_bytes = max(
+                (size for size in (followed.memory_bytes, running.memory_bytes()) if size),
+                default=None,
+            )
             if not is_running:
                 return _end_after(file, before) or self._crashed(running, job, followed)
             if self._closing.is_set():
@@ -511,6 +529,21 @@ class Runs:
         # Libraries kept copies of the rows there.
         shutil.rmtree(run_dir / CACHE, ignore_errors=True)
         self._say(run_id, end.state)
+
+    def _report(self, run_id: str, followed: _Followed) -> None:
+        """What the run used, for the next estimate. The run itself does not depend on it."""
+        try:
+            self._ended(run_id, self._all_events(run_id), followed.memory_bytes)
+        except Exception:
+            log.exception("The use of a run could not be kept")
+
+    def _all_events(self, run_id: str) -> Iterator[Line]:
+        run, after = self.get(run_id), 0
+        assert run.run_dir is not None
+        file = self._file(run_id, run.run_dir)
+        while lines := file.after(after, 1000):
+            yield from lines
+            after = lines[-1]["seq"]
 
 
 def _last(file: EventFile) -> Line | None:

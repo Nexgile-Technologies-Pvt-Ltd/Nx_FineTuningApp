@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from nx_engine import __version__
 from nx_engine.contracts import training
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
     Compute,
-    ComputeError,
     ComputeRun,
+    DoesNotFitError,
     Estimate,
+    Gpu,
     InstalledPack,
     Override,
     PackKind,
@@ -29,8 +32,14 @@ from nx_engine.contracts.compute import (
     TargetNotFoundError,
     Workload,
 )
+from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.core import db, host, registry
+from nx_engine.core.types import utc_now
+from nx_engine.modules.compute.estimates.calculate import Calculator, Computer, unknown
+from nx_engine.modules.compute.estimates.measured import PROCESSOR, Comparison, Measurements
+from nx_engine.modules.compute.estimates.questions import Question, Reader
 from nx_engine.modules.compute.packs.lists import PackLists
 from nx_engine.modules.compute.packs.manager import Packs
 from nx_engine.modules.compute.packs.store import PackStore
@@ -81,8 +90,17 @@ def create() -> ComputeService:
 
     programs = Programs(packs.require, environment)
     here = ThisComputer(packs.require, environment, lambda: probe.report().chosen_gpu)
-    runs = Runs(database.session, database.read_session, lambda target_id: here, security)
-    return ComputeService(probe, packs, programs, runs, security)
+    measurements = Measurements(database.session, database.read_session)
+    runs = Runs(
+        database.session,
+        database.read_session,
+        lambda target_id: here,
+        security,
+        ended=measurements.measured,
+    )
+    reader = Reader(lambda: registry.get(Catalogue), lambda: registry.get(Datasets))
+    calculator = Calculator(lambda: registry.get(Pricing), measurements.speed, utc_now)
+    return ComputeService(probe, packs, programs, runs, security, reader, calculator, measurements)
 
 
 def start() -> None:
@@ -105,12 +123,18 @@ class ComputeService:
         programs: Programs,
         runs: Runs,
         security: Callable[[], Security],
+        reader: Reader,
+        calculator: Calculator,
+        measurements: Measurements,
     ) -> None:
         self._probe = probe
         self._packs = packs
         self._programs = programs
         self._runs = runs
         self._security = security
+        self._reader = reader
+        self._calculator = calculator
+        self._measurements = measurements
 
     def start(self) -> None:
         """Clean up what a cut-off installation left, and follow the runs that went on."""
@@ -187,10 +211,40 @@ class ComputeService:
     def find_program(self, key: str) -> PackProgram | None:
         return self._programs.find(key)
 
-    # --- estimates: E15.4 (#136) ---
+    # --- estimates ---
 
     def estimate(self, run_spec: RunSpec | Workload, target_id: str = LOCAL_TARGET_ID) -> Estimate:
-        raise ComputeError("Estimates are not built yet.")
+        if isinstance(run_spec, Workload):
+            question: Question | None = self._reader.of_workload(run_spec)
+        else:
+            question = self._reader.of_run(_read(run_spec))
+        return self._answer(question, self._computer(target_id))
+
+    def _answer(self, question: Question | None, computer: Computer) -> Estimate:
+        if question is None:
+            return unknown(computer)
+        return self._calculator.estimate(question, computer)
+
+    def _computer(self, target_id: str) -> Computer:
+        if target_id != LOCAL_TARGET_ID:
+            raise TargetNotFoundError(f"There is no computer or server with the ID {target_id}.")
+        report = self._probe.recent()
+        machine, gpu = report.machine, report.chosen_gpu
+        at_work = self._runs.at_work(target_id)
+        if at_work is not None:
+            # A new run waits until this one has ended, and then its memory is free again.
+            run_id, worker_bytes = at_work
+            used = self._measurements.used_before(run_id)
+            if gpu and gpu.memory_total_bytes and used is not None:
+                gpu = replace(gpu, memory_free_bytes=gpu.memory_total_bytes - used)
+            elif machine.memory_free_bytes and worker_bytes:
+                free = machine.memory_free_bytes + worker_bytes
+                machine = replace(machine, memory_free_bytes=free)
+        return Computer(target_id=target_id, machine=machine, gpu=gpu)
+
+    def comparisons(self) -> Sequence[Comparison]:
+        """The estimates of earlier runs beside what was measured."""
+        return self._measurements.report()
 
     # --- runs ---
 
@@ -210,16 +264,31 @@ class ComputeService:
             pass
         spec = _read(run_spec)
         kind = _pack_for(spec, target_id)
-        if target_id != LOCAL_TARGET_ID:
-            raise TargetNotFoundError(f"There is no computer or server with the ID {target_id}.")
+        computer = self._computer(target_id)
+        pack = self._packs.require(kind)
+        # What was free a minute ago can be in use now.
+        question = self._reader.of_run(spec, model_dir)
+        estimate = self._answer(question, computer)
+        if estimate.is_blocked and override is None:
+            raise DoesNotFitError(estimate.headline, estimate=estimate)
+        if question is not None:
+            on_processor = spec.target.kind is training.TargetKind.LOCAL_CPU
+            gpu = None if on_processor else computer.gpu
+            self._measurements.expect(
+                run_id,
+                question,
+                estimate,
+                device=gpu.name if gpu else PROCESSOR,
+                used_before=_used(gpu),
+            )
         return self._runs.submit(
             run_id=run_id,
             name=spec.name,
             target_id=target_id,
             run_dir=run_dir,
             model_dir=model_dir,
-            pack=self._packs.require(kind),
-            override=override,
+            pack=pack,
+            override=override if estimate.is_blocked else None,
         )
 
     def get_run(self, run_id: str) -> ComputeRun:
@@ -256,6 +325,12 @@ def _read(run_spec: RunSpec) -> training.RunSpec:
         return training.parse_run_spec(dict(run_spec))
     except training.RunFileError as error:
         raise RunSpecError(error.detail, next_step=error.next_step) from None
+
+
+def _used(gpu: Gpu | None) -> int | None:
+    if gpu is None or gpu.memory_total_bytes is None or gpu.memory_free_bytes is None:
+        return None
+    return gpu.memory_total_bytes - gpu.memory_free_bytes
 
 
 def _pack_for(spec: training.RunSpec, target_id: str) -> PackKind:

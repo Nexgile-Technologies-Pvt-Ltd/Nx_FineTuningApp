@@ -53,3 +53,35 @@ class RunRow(Base):
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+
+
+class EstimateRow(Base):
+    """What was estimated for a run, and what was measured in it (E15.4)."""
+
+    __tablename__ = "compute_estimates"
+
+    run_id: Mapped[str] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime]
+    target_id: Mapped[str]
+    device: Mapped[str] = mapped_column(index=True)
+    """The name of the GPU, or "processor"."""
+    model_id: Mapped[str]
+    parameters: Mapped[int]
+    method: Mapped[str]
+    weight_bits: Mapped[int]
+    gradient_checkpointing: Mapped[bool]
+    parts: Mapped[str]
+    """The parts of the estimate as JSON, with their formulas."""
+    estimated_bytes: Mapped[int]
+    used_before_bytes: Mapped[int | None]
+    """What other programs had on the GPU before the run started."""
+    low_seconds: Mapped[int | None]
+    high_seconds: Mapped[int | None]
+    measured_parts: Mapped[str | None]
+    """Bytes by the name of the part, as JSON. None when only the sum was measured."""
+    measured_bytes: Mapped[int | None]
+    tokens: Mapped[int | None]
+    seconds: Mapped[float | None]
+    """From the first step to the last one, with checks and checkpoints."""
+    tokens_per_second: Mapped[float | None]
+    measured_at: Mapped[datetime | None]

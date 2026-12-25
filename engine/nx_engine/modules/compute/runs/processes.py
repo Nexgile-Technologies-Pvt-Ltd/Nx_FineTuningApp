@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -68,6 +69,18 @@ class Worker:
     @property
     def is_connected(self) -> bool:
         return True
+
+    def memory_bytes(self) -> int | None:
+        """The most memory that the process has had. A Mac says only what it has now."""
+        try:
+            if sys.platform == "linux":
+                status = Path(f"/proc/{self._process.pid}/status").read_text("ascii", "replace")
+                found = re.search(r"^VmHWM:\s+(\d+) kB", status, re.MULTILINE)
+                return int(found[1]) * 1024 if found else None
+            memory = self._process.memory_info()
+            return int(getattr(memory, "peak_wset", memory.rss))
+        except (OSError, psutil.Error):
+            return None
 
     @classmethod
     def start(

@@ -17,8 +17,14 @@ GB = 1024**3
 
 CONTEXT_BYTES = GB // 2
 """What the GPU driver keeps for one process (proposed)."""
+SOFTWARE_BYTES = GB
+"""What Python and PyTorch take on a processor, where they share the memory with the model."""
 SPARE_SHARE = 0.05
 """Space lost between blocks of memory (proposed)."""
+UNKNOWN_SHARE = 0.25
+"""Added for a type of model that the formulas were not checked with (proposed)."""
+SCORE_TOKENS, SCORE_WORDS = 4096, 32_768
+"""The size of a block in trl/kernels/chunked_logprob.py (TRL 1.20)."""
 CHAT_BITS = 4.89
 """Q4_K_M, from the table in llama.cpp's tools/quantize/README.md."""
 CHAT_TOKENS = 4096
@@ -72,8 +78,9 @@ def weights(shape: ModelShape, bits: int, *, name: str = "weights", label: str) 
         size = known.parameters * bits // 8
         formula = f"{billions:.2f} billion parameters × {bits} bits ÷ 8"
     else:
-        # bitsandbytes stores one 32-bit scale for each block of 64 weights in 4 bits.
-        stored = bits + 0.5 if bits == 4 else bits
+        # In 4 bits, bitsandbytes stores one 8-bit scale for each block of 64 weights,
+        # because the worker switches double quantisation on.
+        stored = bits + 0.125 if bits == 4 else bits
         layers = known.parameters - known.embeddings
         size = int(layers * stored / 8) + known.embeddings * 2
         formula = (
@@ -91,69 +98,62 @@ def adapter_parameters(shape: ModelShape, rank: int) -> int:
     return s.layers * rank * (attention + feed_forward)
 
 
-def training(work: Workload) -> list[EstimatePart]:
-    """The parts of the GPU memory for one training step with the longest rows."""
+def adapter_width(bits: int) -> int:
+    """Bytes for each value of the adapter. TRL keeps it in 16 bits when the model is stored
+    in 8 or 4 bits."""
+    return 4 if bits >= 16 else 2
+
+
+def training(
+    work: Workload,
+    *,
+    small_scores: bool = True,
+    on_processor: bool = False,
+    is_known: bool = True,
+    has_reference: bool = True,
+) -> list[EstimatePart]:
+    """The parts of the memory for one training step with the longest rows.
+
+    `small_scores` is False where TRL has no Triton, which is so on Windows and without an
+    NVIDIA GPU. `is_known` is False for a type of model that the formulas were not checked
+    with. `has_reference` is False for preference tuning without an earlier adapter, because
+    then the model itself is the reference. The numbers
+    were counted on real training steps (docs/decisions/E15.4.md).
+    """
     s = _known(work.model)
     rank = work.adapter_rank
     adapter = adapter_parameters(work.model, rank)
-    is_dpo = work.method is Method.DPO
-    # DPO sends the chosen and the rejected answer through the model together.
-    rows = work.batch_size * (2 if is_dpo else 1)
-    tokens = rows * work.longest_tokens
-
-    parts = [weights(work.model, work.weight_bits, label="Model weights")]
-    parts.append(
+    width = adapter_width(work.weight_bits)
+    parts = [
+        weights(work.model, work.weight_bits, label="Model weights"),
         EstimatePart(
             name="adapters",
             label="Adapters",
-            bytes=adapter * 4,
-            formula=f"{adapter / 1e6:.1f} million parameters at rank {rank} × 32 bits ÷ 8",
-        )
-    )
-    parts.append(
+            bytes=adapter * width,
+            formula=(
+                f"{adapter / 1e6:.1f} million parameters at rank {rank} × {width * 8} bits ÷ 8"
+            ),
+        ),
         EstimatePart(
             name="gradients",
             label="Gradients",
-            bytes=adapter * 4,
-            formula="one 32-bit value for each adapter parameter",
-        )
-    )
-    parts.append(
+            bytes=adapter * width,
+            formula=f"one {width * 8}-bit value for each adapter parameter",
+        ),
         EstimatePart(
             name="optimiser",
             label="Optimiser",
-            bytes=adapter * 8,
-            formula="two 32-bit values for each adapter parameter (AdamW)",
-        )
-    )
-
-    one_layer = tokens * (8 * s.hidden + 4 * s.intermediate) * 2
-    if work.gradient_checkpointing:
-        kept = tokens * s.hidden * 2 * s.layers
-        layer_bytes = kept + one_layer
-        how = f"{s.layers} saved layer inputs and the inside of one layer"
-    else:
-        layer_bytes = one_layer * s.layers
-        how = f"the inside of all {s.layers} layers"
-    # The output table: one 16-bit score for each word, a 32-bit copy and its gradient.
-    scores = tokens * s.vocabulary * 10
-    parts.append(
-        EstimatePart(
-            name="activations",
-            label="Activations",
-            bytes=layer_bytes + scores,
-            formula=(
-                f"{rows} rows × {work.longest_tokens} tokens: {how} ({text(layer_bytes)}), "
-                f"and scores for {s.vocabulary} words ({text(scores)})"
-            ),
-        )
-    )
-    if is_dpo:
+            bytes=adapter * width * 2,
+            formula=f"two {width * 8}-bit values for each adapter parameter (AdamW)",
+        ),
+        _activations(work, s, small_scores),
+    ]
+    if work.method is Method.DPO and has_reference:
         parts.append(
             EstimatePart(
                 name="reference",
                 label="Reference adapter",
-                bytes=adapter * 4,
+                bytes=adapter * width,
                 formula="a frozen copy of the adapter that preference tuning starts from",
             )
         )
@@ -161,8 +161,58 @@ def training(work: Workload) -> list[EstimatePart]:
         parts.append(
             weights(work.teacher, work.teacher_bits, name="teacher", label="Teacher weights")
         )
-    parts.append(_overhead(parts))
+    parts.append(_overhead(parts, on_processor=on_processor, is_known=is_known))
     return parts
+
+
+def _activations(work: Workload, s: _Shape, small_scores: bool) -> EstimatePart:
+    """What the step itself fills: either the layers or the scores are the highest point."""
+    # DPO sends the chosen and the rejected answer through the model together.
+    rows = work.batch_size * (2 if work.method is Method.DPO else 1)
+    length = work.longest_tokens
+    tokens = rows * length
+    between = 2 * s.hidden
+    """One 16-bit value for each number that goes from one layer to the next."""
+    ends = 6 * s.hidden + length
+    if work.gradient_checkpointing:
+        kept = tokens * (s.layers * between + ends)
+        layer = tokens * (
+            28 * s.hidden
+            + 10.5 * s.query_width
+            + 14 * s.intermediate
+            + 25 * work.adapter_rank
+            + 3 * length
+        )
+        how = f"{s.layers} saved layer inputs"
+    else:
+        inside = (
+            18 * s.hidden
+            + 10 * s.query_width
+            + 8 * s.intermediate
+            + 25 * work.adapter_rank
+            + 2 * length
+        )
+        kept = tokens * (s.layers * inside + ends)
+        layer = tokens * 8 * s.intermediate
+        how = f"the inside of all {s.layers} layers"
+    if work.weight_bits < 16:
+        # One table at a time is unpacked to 16 bits on the way back.
+        layer += 2 * s.hidden * s.intermediate
+    # TRL makes the scores for the words in blocks of tokens and words, not all at once.
+    block = min(tokens, SCORE_TOKENS)
+    scores = block * SCORE_WORDS * 2
+    if not small_scores:
+        scores += block * min(s.vocabulary, SCORE_WORDS) * 29
+    highest, what = max((layer, "the work inside one layer"), (scores, "the scores for the words"))
+    return EstimatePart(
+        name="activations",
+        label="Activations",
+        bytes=int(kept + highest),
+        formula=(
+            f"{rows} {'row' if rows == 1 else 'rows'} × {length} tokens: {how} "
+            f"({text(int(kept))}), and {what} ({text(int(highest))})"
+        ),
+    )
 
 
 def chat(shape: ModelShape, *, tokens: int = CHAT_TOKENS) -> list[EstimatePart]:
@@ -189,13 +239,19 @@ def chat(shape: ModelShape, *, tokens: int = CHAT_TOKENS) -> list[EstimatePart]:
     return parts
 
 
-def _overhead(parts: list[EstimatePart]) -> EstimatePart:
-    size = CONTEXT_BYTES + int(sum(p.bytes for p in parts) * SPARE_SHARE)
+def _overhead(
+    parts: list[EstimatePart], *, on_processor: bool = False, is_known: bool = True
+) -> EstimatePart:
+    fixed = SOFTWARE_BYTES if on_processor else CONTEXT_BYTES
+    share = SPARE_SHARE if is_known else SPARE_SHARE + UNKNOWN_SHARE
+    formula = f"{text(fixed)} for the {'software' if on_processor else 'driver'}, plus "
+    if not is_known:
+        formula += f"{UNKNOWN_SHARE:.0%} because the type of model is not known, and "
     return EstimatePart(
         name="overhead",
-        label="Driver and spare space",
-        bytes=size,
-        formula=f"{text(CONTEXT_BYTES)} for the driver, plus {SPARE_SHARE:.0%} of the rest",
+        label="Software and spare space" if on_processor else "Driver and spare space",
+        bytes=fixed + int(sum(p.bytes for p in parts) * share),
+        formula=f"{formula}{SPARE_SHARE:.0%} of the rest",
     )
 
 

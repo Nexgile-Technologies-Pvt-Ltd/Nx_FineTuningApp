@@ -19,6 +19,7 @@ from nx_engine.modules.compute.system import System
 from nx_engine.modules.compute.verdicts import choose_gpu, judge
 
 _CHOSEN = "probe.chosen_gpu"
+RECENT_SECONDS = 30.0
 _LAST = "probe.last_machine"
 
 
@@ -43,12 +44,19 @@ class Probe:
         self._now = now
         self._lock = threading.Lock()
         self._report: ProbeReport | None = None
+        self._checked: float | None = None
 
     def report(self, *, refresh: bool = False) -> ProbeReport:
         with self._lock:
             if self._report is None or refresh:
                 self._report = self._check()
             return self._report
+
+    def recent(self) -> ProbeReport:
+        """For an estimate: what is free changes with every other program."""
+        with self._lock:
+            old = self._checked is None or time.monotonic() - self._checked > RECENT_SECONDS
+        return self.report(refresh=old)
 
     def find(self, gpu_id: str) -> Gpu:
         """Raises GpuNotFoundError."""
@@ -68,7 +76,7 @@ class Probe:
             return self._report
 
     def _check(self) -> ProbeReport:
-        started = time.monotonic()
+        started = self._checked = time.monotonic()
         found = detect(self._system(), self._folder)
         previous = json.loads(self._settings.get(_LAST) or "null")
         remembered = _remember(found.machine)

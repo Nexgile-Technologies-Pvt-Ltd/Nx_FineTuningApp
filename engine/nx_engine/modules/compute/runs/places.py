@@ -47,6 +47,10 @@ class Running(Protocol):
     @property
     def exit_code(self) -> int | None: ...
 
+    def memory_bytes(self) -> int | None:
+        """The most memory of the computer that the worker has had. None when unknown."""
+        ...
+
     def end(self) -> bool:
         """Stop it with everything it has started. True when all of it is gone."""
         ...

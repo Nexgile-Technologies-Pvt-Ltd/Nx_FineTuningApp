@@ -6,6 +6,7 @@ from the "safetensors" entry of its page. The links are in docs/decisions/E15.1.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 from nx_engine.contracts.compute import ModelShape
@@ -55,6 +56,54 @@ SIZE_NAMES: tuple[tuple[str, ModelShape], ...] = tuple(
 """The sizes in the table of the probe."""
 
 
+CHECKED_TYPES = frozenset(
+    {
+        "GraniteForCausalLM",
+        "LlamaForCausalLM",
+        "Mistral3ForConditionalGeneration",
+        "MistralForCausalLM",
+        "Phi3ForCausalLM",
+        "Qwen2ForCausalLM",
+        "Qwen3ForCausalLM",
+    }
+)
+"""Types whose layers have the parts that the formulas count: four tables for attention and
+three for the rest. Others, such as mixtures of experts, get a careful estimate."""
+
+HEAD_SIZES = {"Qwen3ForCausalLM": 128, "Mistral3ForConditionalGeneration": 128}
+"""Where `head_dim` in the config.json is not hidden_size ÷ num_attention_heads."""
+
+
+def is_known(shape: ModelShape) -> bool:
+    return shape.architecture in CHECKED_TYPES and not missing_fields(shape)
+
+
+def from_config(config: Mapping[str, object], parameters: int) -> ModelShape:
+    """The shape from the config.json of a model. A model that also reads pictures keeps
+    the numbers of its text part one level down."""
+    inner = config.get("text_config")
+    part = inner if isinstance(inner, Mapping) else config
+
+    def number(name: str) -> int | None:
+        value = part.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    names = config.get("architectures")
+    ties = part.get("tie_word_embeddings", config.get("tie_word_embeddings"))
+    return ModelShape(
+        parameters=parameters,
+        layers=number("num_hidden_layers"),
+        hidden_size=number("hidden_size"),
+        attention_heads=number("num_attention_heads"),
+        key_value_heads=number("num_key_value_heads"),
+        intermediate_size=number("intermediate_size"),
+        vocabulary_size=number("vocab_size"),
+        head_size=number("head_dim"),
+        ties_embeddings=ties if isinstance(ties, bool) else None,
+        architecture=str(names[0]) if isinstance(names, list) and names else None,
+    )
+
+
 def nearest(parameters: int) -> ModelShape:
     """The smallest reference that is at least this large, or the largest one.
 
@@ -78,6 +127,8 @@ def complete(shape: ModelShape) -> ModelShape:
     hidden = shape.hidden_size or known.hidden_size or 1
     if shape.head_size is not None:
         head = shape.head_size
+    elif shape.architecture in HEAD_SIZES:
+        head = HEAD_SIZES[shape.architecture]
     elif shape.hidden_size is not None and shape.attention_heads is not None:
         head = shape.hidden_size // shape.attention_heads
     else:

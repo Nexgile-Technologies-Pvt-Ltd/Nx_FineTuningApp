@@ -17,6 +17,7 @@ unit.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -220,6 +221,12 @@ class Gpu:
     problem: str | None = None
     """Why it cannot train, in words, for example a driver that is too old."""
     next_step: str | None = None
+
+
+def price_name(gpu: Gpu) -> str:
+    """The name of this GPU in the price book: "NVIDIA GeForce RTX 4090" is
+    "nvidia-geforce-rtx-4090"."""
+    return re.sub(r"[^a-z0-9]+", "-", gpu.name.casefold()).strip("-")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

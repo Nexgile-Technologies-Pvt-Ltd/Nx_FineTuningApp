@@ -1,0 +1,151 @@
+{
+ "torch": "2.16.0+cpu",
+ "shapes": {
+  "SmolLM2-135M": {
+   "hidden_size": 576,
+   "intermediate_size": 1536,
+   "num_attention_heads": 9,
+   "num_key_value_heads": 3,
+   "head_dim": 64,
+   "num_hidden_layers": 30,
+   "vocab_size": 49152,
+   "tie_word_embeddings": true
+  },
+  "Qwen3-0.6B": {
+   "hidden_size": 1024,
+   "intermediate_size": 3072,
+   "num_attention_heads": 16,
+   "num_key_value_heads": 8,
+   "head_dim": 128,
+   "num_hidden_layers": 28,
+   "vocab_size": 151936,
+   "tie_word_embeddings": true
+  },
+  "Qwen3-4B": {
+   "hidden_size": 2560,
+   "intermediate_size": 9728,
+   "num_attention_heads": 32,
+   "num_key_value_heads": 8,
+   "head_dim": 128,
+   "num_hidden_layers": 36,
+   "vocab_size": 151936,
+   "tie_word_embeddings": true
+  },
+  "Qwen3-8B": {
+   "hidden_size": 4096,
+   "intermediate_size": 12288,
+   "num_attention_heads": 32,
+   "num_key_value_heads": 8,
+   "head_dim": 128,
+   "num_hidden_layers": 36,
+   "vocab_size": 151936,
+   "tie_word_embeddings": false
+  },
+  "Qwen3-32B": {
+   "hidden_size": 5120,
+   "intermediate_size": 25600,
+   "num_attention_heads": 64,
+   "num_key_value_heads": 8,
+   "head_dim": 128,
+   "num_hidden_layers": 64,
+   "vocab_size": 151936,
+   "tie_word_embeddings": false
+  }
+ },
+ "counts": [
+  {
+   "model": "SmolLM2-135M",
+   "rows": 4,
+   "tokens": 512,
+   "weights": 269054464,
+   "adapters": 19537920,
+   "activations": 225271296
+  },
+  {
+   "model": "SmolLM2-135M",
+   "rows": 4,
+   "tokens": 512,
+   "triton": false,
+   "weights": 269054464,
+   "adapters": 19537920,
+   "activations": 2160131584
+  },
+  {
+   "model": "SmolLM2-135M",
+   "rows": 4,
+   "tokens": 512,
+   "checkpointing": false,
+   "weights": 269054464,
+   "adapters": 19537920,
+   "activations": 1978536960
+  },
+  {
+   "model": "Qwen3-0.6B",
+   "rows": 2,
+   "tokens": 2048,
+   "weights": 1192086528,
+   "adapters": 40370176,
+   "activations": 640533504
+  },
+  {
+   "model": "Qwen3-0.6B",
+   "rows": 2,
+   "tokens": 2048,
+   "triton": false,
+   "weights": 1192086528,
+   "adapters": 40370176,
+   "activations": 4445131776
+  },
+  {
+   "model": "Qwen3-0.6B",
+   "rows": 2,
+   "tokens": 2048,
+   "checkpointing": false,
+   "rank": 64,
+   "weights": 1192086528,
+   "adapters": 161480704,
+   "activations": 8245445632
+  },
+  {
+   "model": "Qwen3-4B",
+   "rows": 4,
+   "tokens": 4096,
+   "weights": 8044918784,
+   "adapters": 132120576,
+   "activations": 7307953152
+  },
+  {
+   "model": "Qwen3-4B",
+   "rows": 1,
+   "tokens": 1024,
+   "weights": 8044918784,
+   "adapters": 132120576,
+   "activations": 449430528
+  },
+  {
+   "model": "Qwen3-8B",
+   "rows": 2,
+   "tokens": 2048,
+   "weights": 16381453312,
+   "adapters": 174587904,
+   "activations": 2580268032
+  },
+  {
+   "model": "Qwen3-8B",
+   "rows": 2,
+   "tokens": 2048,
+   "triton": false,
+   "weights": 16381453312,
+   "adapters": 174587904,
+   "activations": 5544002560
+  },
+  {
+   "model": "Qwen3-32B",
+   "rows": 1,
+   "tokens": 8192,
+   "weights": 65524214784,
+   "adapters": 536870912,
+   "activations": 10363995136
+  }
+ ]
+}

@@ -153,7 +153,8 @@ def _training(
 
     def need(tokens: int, weight_bits: int = bits) -> int:
         work = Workload(model=shape, method=method, weight_bits=weight_bits, longest_tokens=tokens)
-        return memory.total(memory.training(work))
+        small_scores = machine.os is OperatingSystem.LINUX
+        return memory.total(memory.training(work, small_scores=small_scores))
 
     needed = need(TOKENS)
     available = gpu.memory_free_bytes if gpu else None

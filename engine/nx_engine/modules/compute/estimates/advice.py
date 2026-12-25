@@ -1,0 +1,194 @@
+"""Finds the smallest change of the settings that makes a run fit.
+
+The changes come in the order of how little they do to the result: the first ones only take
+longer, the last ones change what the model can learn.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from functools import partial
+
+from nx_engine.contracts.compute import Suggestion, Workload
+from nx_engine.contracts.training import TargetKind
+from nx_engine.modules.compute import memory
+from nx_engine.modules.compute.estimates.questions import Question, with_changes
+
+SHORTEST = 512
+"""Advice to cut rows ends here (proposed). Below this, most answers lose their end."""
+LOWEST_RANK = 8
+
+_Fields = dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class _Change:
+    text: str
+    fields: Mapping[str, object]
+    apply: Callable[[Workload], Workload]
+
+
+def _in_stages(question: Question, setting: str, change: Callable[[Workload], Workload]) -> _Fields:
+    """The fields of the run file, for each stage that gets another value."""
+    name = "longest_tokens" if setting == "max_length" else setting
+    return {
+        f"stages.{number}.settings.{setting}": getattr(change(stage.work), name)
+        for number, stage in enumerate(question.stages)
+        if getattr(stage.work, name) != getattr(change(stage.work), name)
+    }
+
+
+def _checkpointing(question: Question) -> Iterator[_Change]:
+    def switched_on(work: Workload) -> Workload:
+        return replace(work, gradient_checkpointing=True)
+
+    fields = _in_stages(question, "gradient_checkpointing", switched_on)
+    if fields:
+        yield _Change(
+            "Switch gradient checkpointing on. The run takes longer, and the result is the same.",
+            fields,
+            switched_on,
+        )
+
+
+def _smaller_batch(question: Question) -> Iterator[_Change]:
+    size = max(stage.work.batch_size for stage in question.stages) // 2
+    while size >= 1:
+
+        def smaller(work: Workload, size: int = size) -> Workload:
+            if work.batch_size <= size:
+                return work
+            rows_in_a_step = work.batch_size * work.gradient_accumulation
+            return replace(work, batch_size=size, gradient_accumulation=-(-rows_in_a_step // size))
+
+        added = max(smaller(stage.work).gradient_accumulation for stage in question.stages)
+        yield _Change(
+            f"Use a batch size of {size} and add up {added} batches before each step. The "
+            "result stays nearly the same.",
+            _in_stages(question, "batch_size", smaller)
+            | _in_stages(question, "gradient_accumulation", smaller),
+            smaller,
+        )
+        size //= 2
+
+
+def _fewer_bits(question: Question) -> Iterator[_Change]:
+    # On a processor, bitsandbytes makes a run far slower, and only tests run there.
+    if question.kind is TargetKind.LOCAL_CPU:
+        return
+    now = question.stages[0].work.weight_bits
+    for bits in (8, 4):
+        if bits < now:
+            yield _Change(
+                f"Load the model in {bits} bits (QLoRA). The result can be a little weaker.",
+                {"precision.weights_bits": bits},
+                partial(replace, weight_bits=bits),
+            )
+
+
+def _shorter_rows(question: Question) -> Iterator[_Change]:
+    longest = max(stage.work.longest_tokens for stage in question.stages)
+    limit = 2 ** (longest - 1).bit_length() // 2
+    while limit >= SHORTEST:
+
+        def shorter(work: Workload, limit: int = limit) -> Workload:
+            return replace(work, longest_tokens=min(work.longest_tokens, limit))
+
+        shares = [stage.lengths.share_over(limit) for stage in question.stages if stage.lengths]
+        lose = f"Up to {max(shares):.0%} of the rows lose their end." if shares else ""
+        yield _Change(
+            f"Cut rows to {limit:,} tokens. {lose or 'Longer rows lose their end.'}",
+            _in_stages(question, "max_length", shorter),
+            shorter,
+        )
+        limit //= 2
+
+
+def _lower_rank(question: Question) -> Iterator[_Change]:
+    rank = question.stages[0].work.adapter_rank // 2
+    while rank >= LOWEST_RANK:
+        yield _Change(
+            f"Use rank {rank} for the adapter. It can learn less.",
+            {"adapter.rank": rank},
+            partial(replace, adapter_rank=rank),
+        )
+        rank //= 2
+
+
+_Kind = Callable[[Question], Iterator[_Change]]
+_KINDS: tuple[_Kind, ...] = (
+    _checkpointing,
+    _smaller_batch,
+    _fewer_bits,
+    _shorter_rows,
+    _lower_rank,
+)
+
+
+def smallest_change(
+    question: Question, need: Callable[[Question], int], limit: int, wanted: int
+) -> Suggestion | None:
+    """One change if one is enough, or else as few as possible. None when nothing helps.
+
+    `wanted` leaves some room. If no change gets there, one that is just below `limit` is
+    still better than none.
+    """
+    for target in (wanted, limit):
+        for kind in _KINDS:
+            for change in kind(question):
+                size = need(with_changes(question, change.apply))
+                if size <= target:
+                    return _suggestion([change], size)
+        found = _together(question, need, target)
+        if found is not None:
+            return found
+    return None
+
+
+def _together(
+    question: Question, need: Callable[[Question], int], target: int
+) -> Suggestion | None:
+    """Several changes at once: as few as possible, and each one as weak as possible."""
+
+    def changed(changes: Iterable[_Change]) -> Question:
+        result = question
+        for change in changes:
+            result = with_changes(result, change.apply)
+        return result
+
+    def fits(changes: Iterable[_Change]) -> bool:
+        return need(changed(changes)) <= target
+
+    # First the strongest change of each kind, until it fits.
+    chosen: dict[_Kind, _Change] = {}
+    for kind in _KINDS:
+        strongest = deque(kind(changed(chosen.values())), maxlen=1)
+        if strongest:
+            chosen[kind] = strongest[0]
+            if fits(chosen.values()):
+                break
+    else:
+        return None
+    # Then leave out what is not needed, and weaken the rest.
+    for kind in list(chosen):
+        others = {k: change for k, change in chosen.items() if k is not kind}
+        if others and fits(others.values()):
+            chosen = others
+            continue
+        for change in kind(changed(others.values())):
+            if fits([*others.values(), change]):
+                chosen[kind] = change
+                break
+    return _suggestion(list(chosen.values()), need(changed(chosen.values())))
+
+
+def _suggestion(changes: list[_Change], size: int) -> Suggestion:
+    fields: dict[str, object] = {}
+    for change in changes:
+        fields |= change.fields
+    text = " ".join(change.text for change in changes)
+    return Suggestion(
+        text=f"{text} Then it needs about {memory.text(size)}.", changes=fields, memory_bytes=size
+    )
