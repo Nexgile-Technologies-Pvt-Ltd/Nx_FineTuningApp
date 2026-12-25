@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from nx_engine.contracts.datasets import VersionInUseError, VersionState
+from nx_engine.contracts.datasets import DatasetVersion, VersionInUseError, VersionState
 from nx_engine.contracts.monitoring import RefreshState
 from nx_engine.contracts.registry import Health, VersionStatus
-from nx_engine.contracts.security import LOCAL_USER, DataKind
+from nx_engine.contracts.security import LOCAL_USER, DataKind, StillInUseError
 from nx_engine.contracts.sources import Document
 from nx_engine.core.db import Database
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
@@ -24,6 +24,7 @@ from nx_engine.fakes.projects import (
     FRAUD_LINE_ID,
 )
 from nx_engine.fakes.registry import LIVE_VERSION_ID
+from nx_engine.fakes.training import sample_spec
 from nx_engine.modules.monitoring.alerts import Alerts
 from nx_engine.modules.monitoring.models import Base
 from nx_engine.modules.monitoring.names import SpellingKind
@@ -217,6 +218,8 @@ def test_nothing_is_deleted_before_somebody_has_decided(office: Office) -> None:
 
 def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
     estate = office.estate
+    claims = estate.claims_1.id
+    estate.datasets.record_use(claims, user_kind="model", user_id="v1", user_name="Claims, v1")
     office.withdraw("letter")
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
@@ -245,20 +248,129 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
 
 
 def test_several_modules_can_delete_parts_of_one_document(office: Office) -> None:
-    retention, gone = office.estate.security.retention, list[str]()
+    retention, gone = office.estate.security.retention, set[str]()
     says = "3 of its passages."
-    retention.register(Keeper("curation", DataKind.DOCUMENT, gone.append, lambda _: [says]))
+    retention.register(Keeper("curation", DataKind.DOCUMENT, gone.add, lambda _: [says]))
     office.withdraw("letter")
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
-    done = office.tick()
-    assert gone == [office.estate.letter.id]
+    now = office.tick()
+    assert gone == {office.estate.letter.id}
+    assert (now.about.state, now.has_rest) == (S.WORKING, False)
+    assert now.about.next_step == "The app looks again in a minute."
+    done = office.later(minutes=1)
+    assert done.about.state is S.DONE, "it does not wait forever"
     [letter] = [it for it in done.items if it.item.kind is TouchedKind.DOCUMENT]
     assert letter.outcome is RemovalOutcome.DELETED
     assert letter.left == (says,)
     assert done.report is not None
     assert not done.report.is_clean
     assert says in {it.why for it in done.report.stays}
+
+
+def test_what_goes_a_little_later_is_not_in_the_report(office: Office) -> None:
+    """The rows made from a document are still there when it goes, and a run lets go of the files
+    of its version a moment later."""
+    estate = office.estate
+
+    def rows(document_id: str) -> list[str]:
+        uses = estate.datasets.document_uses(document_id)
+        return [f"{it.row_count} rows of {it.dataset_name}." for it in uses]
+
+    before, seconds = office.clock.now, 30
+    retention = estate.security.retention
+    retention.register(Keeper("curation", DataKind.DOCUMENT, lambda _: None, rows))
+    retention.register(
+        Keeper(
+            "training",
+            DataKind.WEIGHTS,
+            lambda _: None,
+            lambda _: ["A file."] if office.clock.now < before + timedelta(seconds=seconds) else [],
+        )
+    )
+    assert rows(estate.letter.id)
+    office.withdraw("letter")
+    office.tick()
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    now = office.tick()
+    [letter] = [it for it in now.items if it.item.kind is TouchedKind.DOCUMENT]
+    assert letter.left == ()
+    assert {it.left for it in now.items if it.outcome is RemovalOutcome.DELETED} == {
+        (),
+        ("A file.",),
+    }
+    assert office.later(seconds=30).about.state is S.WORKING
+    done = office.later(seconds=30)
+    assert done.about.state is S.DONE
+    assert done.report is not None
+    assert done.report.is_clean
+
+
+@pytest.mark.parametrize(
+    ("says", "is_clean"),
+    [
+        ("28 of its rows are also in “Claims”, version 3, and stay there.", True),
+        ("1 of its rows is also in “Claims”, version 3, and stay there.", True),
+        ("The exported file “rows.jsonl” is still there.", False),
+    ],
+)
+def test_the_other_rows_of_a_dataset_may_stay(office: Office, says: str, is_clean: bool) -> None:
+    datasets = office.estate.datasets
+
+    def delete(version_id: str) -> None:
+        datasets.delete_version(version_id, although_in_use=True)
+
+    office.estate.security.retention.register(
+        Keeper("datasets", DataKind.DATASET, delete, lambda _: [says])
+    )
+    office.withdraw("letter")
+    office.tick()
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    office.tick()
+    done = office.later(minutes=1)
+    assert done.about.state is S.DONE
+    assert done.report is not None
+    assert done.report.is_clean is is_clean
+    assert (says in " ".join(it.why for it in done.report.stays)) is not is_clean
+
+
+def test_the_checkpoints_go_with_the_rows(office: Office) -> None:
+    estate, gone = office.estate, set[str]()
+
+    def learned(line_id: str, version: DatasetVersion) -> str:
+        stage = sample_spec().stages[0]
+        ref = stage.dataset.model_copy(update={"version_id": version.id})
+        stage = stage.model_copy(update={"dataset": ref})
+        spec = sample_spec().model_copy(update={"stages": (stage,)})
+        return estate.training.launch(spec, project_id=CLAIMS_PROJECT_ID, line_id=line_id).id
+
+    runs = [learned(CLAIMS_LINE_ID, estate.claims_1), learned(CLAIMS_LINE_ID, estate.claims_1)]
+    learned(FRAUD_LINE_ID, estate.claims_1)  # this line stays
+    estate.training.launch(sample_spec(), project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
+    busy = {runs[0]}
+
+    def delete(run_id: str) -> None:
+        if run_id in busy:
+            raise StillInUseError("The run is running. Cancel it first.")
+        gone.add(run_id)
+
+    estate.security.retention.register(Keeper("training", DataKind.CHECKPOINT, delete))
+    office.withdraw("letter")
+    plan = office.tick()
+    [note] = [it for it in plan.notes if it.what == "Training runs"]
+    assert note.why.startswith("3 training runs learned from these rows.")
+    office.decide(claims=TAKE_OUT, fraud=KEEP)
+    now = office.tick()
+    assert gone == {runs[1]}
+    [claims] = [it for it in now.items if it.item.id == estate.claims_1.id]
+    assert (claims.outcome, claims.left) == (
+        RemovalOutcome.LEFT,
+        ("The run is running. Cancel it first.",),
+    )
+    busy.clear()
+    office.removals.try_again(office.id, actor=LOCAL_USER)
+    assert office.tick().about.state is S.ACCEPTED
+    assert gone == set(runs)
 
 
 def test_what_nobody_can_delete_is_said(office: Office) -> None:
@@ -278,17 +390,16 @@ def test_people_can_go_on_with_a_clean_dataset(office: Office) -> None:
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     office.tick()
-    there = {it.dataset_name: it for it in estate.datasets.list_versions()}
-    assert set(there) == {"Rules", "Typed", "Claims 2, without removed rows"}
-    clean = there["Claims 2, without removed rows"]
+    there = {(it.dataset_name, it.number): it for it in estate.datasets.list_versions()}
+    assert set(there) == {("Rules", 1), ("Typed", 1), ("Claims", 3)}
+    clean = there["Claims", 3]
     assert clean.state is VersionState.DRAFT, "no refresh trains with it before somebody wants it"
     questions = [row.messages[0].content for row in estate.datasets.iter_rows(clean.id)]
     assert questions == ["What does the tariff pay?", "Who gets a number?"]
     said = {it.item.name: it.detail for it in office.now().items}
     assert not said["“Claims”, version 1"], "a newer version takes its place"
     assert said["“Claims”, version 2"] == (
-        "The draft “Claims 2, without removed rows” has its rows without these. Freeze it before you "
-        "train with it."
+        "Version 3 is a draft with its rows without these. Freeze it before you train with it."
     )
     assert said["“Answers”, version 1"] == "No row would be left, so nothing takes its place."
 
@@ -338,8 +449,7 @@ def test_a_stop_of_the_app_in_the_middle_loses_nothing(office: Office) -> None:
     datasets.delete_version = as_it_was  # type: ignore[method-assign]
     office.after_a_new_start()
     assert office.tick().about.state is S.DONE
-    clean = [it for it in datasets.list_versions() if "without removed" in it.dataset_name]
-    assert len(clean) == 1
+    assert [it.number for it in datasets.list_versions() if it.dataset_name == "Claims"] == [3]
 
 
 def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) -> None:
@@ -348,6 +458,12 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     office.withdraw("letter")
     office.tick()
     datasets.record_use(claims.id, user_kind="model", user_id="v1", user_name="Claims, v1")
+    as_it_was = datasets.delete_version
+
+    def refuses(version_id: str, *, although_in_use: bool = False) -> None:
+        as_it_was(version_id)
+
+    datasets.delete_version = refuses  # type: ignore[method-assign]
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     now = office.tick()
     assert now.has_rest
@@ -358,8 +474,8 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     assert office.later(minutes=11).about.state is S.WORKING
     office.removals.try_again(office.id, actor=LOCAL_USER)
     assert office.tick().has_rest
-    clean = [it for it in datasets.list_versions() if "without removed" in it.dataset_name]
-    assert len(clean) == 1, "trying again makes no second one"
+    claims_now = [it.number for it in datasets.list_versions() if it.dataset_name == "Claims"]
+    assert sorted(claims_now) == [1, 3], "trying again makes no second one"
     ended = office.removals.end_with_rest(office.id, reason="We wait for #11.", actor=LOCAL_USER)
     assert ended.about.state is S.DONE
     assert ended.report is not None
@@ -816,7 +932,7 @@ def test_the_next_refresh_works_when_the_old_rows_are_gone(bench: Bench) -> None
     versions = bench.library.datasets.versions
     later = bench.world.registry.get(LIVE_VERSION_ID).registered_at + timedelta(days=1)
     for id, it in list(versions.items()):
-        if "without removed rows" in it.dataset_name:  # the stand-in has no clock
+        if it.number > 1:  # the stand-in has no clock
             versions[id] = replace(it, frozen_at=later)
     bench.start(from_the_start=True)
     assert "Sample guide 5.pdf" not in bench.rows()

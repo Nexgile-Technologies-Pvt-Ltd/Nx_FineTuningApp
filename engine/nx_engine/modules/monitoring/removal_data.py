@@ -49,7 +49,7 @@ from nx_engine.contracts.sources import (
     SourcesError,
     iter_documents,
 )
-from nx_engine.contracts.training import Training
+from nx_engine.contracts.training import Run, Training
 from nx_engine.modules.monitoring.names import NameSearch, SpellingBook, pattern
 from nx_engine.modules.monitoring.ports import amount, texts_in
 from nx_engine.modules.monitoring.refresh_data import DataParts, documents_now
@@ -544,19 +544,31 @@ class RemovalData:
         except EvaluationError:
             return None
 
+    def runs_on(
+        self, project_id: str, dataset_version_id: str, *, but_not: Collection[str]
+    ) -> list[Run]:
+        """The training runs that learned from this version, except those of these model lines."""
+        lines = [it for it in self._lines(project_id) if it.id not in but_not]
+        return self._runs(lines, (dataset_version_id,))
+
+    def _runs(self, lines: Collection[ModelLine], datasets: Collection[str]) -> list[Run]:
+        return [
+            run
+            for line in lines
+            for run in self._training.list_runs(line.id)
+            if any(stage.dataset.version_id in datasets for stage in run.spec.stages)
+        ]
+
     def _notes(
         self, subject: Subject, lines: Collection[ModelLine], datasets: Collection[str]
     ) -> Iterator[RemovalNote]:
-        runs = sum(
-            any(stage.dataset.version_id in datasets for stage in run.spec.stages)
-            for line in lines
-            for run in self._training.list_runs(line.id)
-        )
+        runs = len(self._runs(lines, datasets))
         if runs:
             yield RemovalNote(
                 what="Training runs",
-                why=f"{amount(runs, 'training run')} learned from these rows. What a run keeps to go "
-                "on from, such as its checkpoints, stays until its time limit is over.",
+                why=f"{amount(runs, 'training run')} learned from these rows. The checkpoints go with "
+                "the rows, but not those of a model line that stays. The settings and the figures of "
+                "the runs stay too, and hold no text.",
             )
         test_sets = [it for line in lines for it in self._parts.evaluation.list_test_sets(line.id)]
         if test_sets:

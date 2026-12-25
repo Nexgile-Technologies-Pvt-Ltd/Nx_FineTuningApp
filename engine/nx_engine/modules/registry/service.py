@@ -1129,7 +1129,10 @@ class RegistryService:
         for digest in digests:
             if not self._files.users(digest):
                 self._files.delete(digest)
-        self._publish(TOPIC_FILES_DELETED, version.as_dict() | {"digests": digests})
+        self._publish(
+            TOPIC_FILES_DELETED,
+            version.as_dict() | {"run_id": version.run_id, "digests": digests},
+        )
         return version
 
     def _record(

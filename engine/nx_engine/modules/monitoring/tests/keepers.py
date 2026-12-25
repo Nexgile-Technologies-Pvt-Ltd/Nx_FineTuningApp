@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import suppress
 from datetime import datetime
 
-from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.datasets import Datasets, VersionNotFoundError
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import DataKind, Security, StoredItem
 from nx_engine.contracts.sources import Sources
@@ -34,7 +35,8 @@ class Keeper:
         return iter(())
 
     def delete(self, item: StoredItem, *, although_in_use: bool = False) -> None:
-        self._delete(item.id)
+        with suppress(VersionNotFoundError):  # nothing left to delete is not an error
+            self._delete(item.id)
 
     def left_of(self, item: StoredItem) -> Sequence[str]:
         return self._left(item.id)
@@ -44,7 +46,11 @@ def register(security: Security, sources: Sources, datasets: Datasets, registry:
     for keeper in (
         Keeper("sources", DataKind.DOCUMENT, lambda id: sources.drop_original(id, reason=WHY)),
         # A test can put another method in its place, so it is looked up at each call.
-        Keeper("datasets", DataKind.DATASET, lambda id: datasets.delete_version(id)),
+        Keeper(
+            "datasets",
+            DataKind.DATASET,
+            lambda id: datasets.delete_version(id, although_in_use=True),
+        ),
         Keeper(
             "registry",
             DataKind.WEIGHTS,

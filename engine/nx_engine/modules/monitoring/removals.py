@@ -71,7 +71,7 @@ from nx_engine.modules.monitoring.removal_state import (
     to_item,
     to_summary,
 )
-from nx_engine.modules.monitoring.removal_work import LOOK_AGAIN, RemovalWork, Wait, WorkParts
+from nx_engine.modules.monitoring.removal_work import RemovalWork, Wait, WorkParts
 
 _log = logging.getLogger(__name__)
 
@@ -557,7 +557,7 @@ class Removals:
                 is_new = row.waits_for != wait.text
                 row.waits_for, row.next_step = wait.text, wait.next_step
                 row.screen_path = wait.path
-                row.next_at = None if wait.at_once else self._now() + LOOK_AGAIN
+                row.next_at = None if wait.at_once else self._now() + wait.again_in
         if wait is None:
             self._end_alert(removal_id, "The removal has ended.")
         elif is_new:

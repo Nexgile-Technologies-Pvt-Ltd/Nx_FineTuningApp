@@ -52,6 +52,7 @@ def test_the_files_go_and_the_record_stays(world: World, keeper: WeightsKeeper) 
     topic, data = world.events[-1]
     assert topic == TOPIC_FILES_DELETED
     assert data["digests"] == [file.digest for file in version.files]
+    assert (data["version_id"], data["run_id"]) == (version.id, version.run_id)
     (entry,) = [it for it in world.security.audit.entries if it.action == "registry.files_deleted"]
     assert (entry.object_id, entry.details["files"]) == (version.id, len(version.files))
 

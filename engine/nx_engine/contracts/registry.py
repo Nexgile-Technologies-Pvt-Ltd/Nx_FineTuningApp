@@ -64,8 +64,8 @@ TOPIC_VERSION_REGISTERED = "registry.version.registered"
 TOPIC_STATUS_CHANGED = "registry.version.status_changed"
 TOPIC_VERSION_DAMAGED = "registry.version.damaged"
 TOPIC_FILES_DELETED = "registry.version.files_deleted"
-"""With the ``digests`` of the files beside the data of the version. Who has a copy that was made
-from them, such as a converted one, deletes it now."""
+"""With the ``digests`` of the files and the ``run_id`` beside the data of the version. Who has a copy
+of them, such as the run or a converted one, deletes it now."""
 TOPIC_HOLD_CHANGED = "registry.version.hold_changed"
 TOPIC_GATE_OPENED = "registry.gate.opened"
 TOPIC_GATE_DECIDED = "registry.gate.decided"

@@ -8,6 +8,7 @@ The rows of a dataset go last, because a new version is trained from the ones th
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,12 +22,12 @@ from nx_engine.contracts.monitoring import RefreshState
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import THE_APP, DataKind, StoredItem
 from nx_engine.modules.monitoring.cases import TestCases
-from nx_engine.modules.monitoring.eraser import Eraser
+from nx_engine.modules.monitoring.eraser import Erased, Eraser
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import pattern
 from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount
 from nx_engine.modules.monitoring.refresh import Refreshes
-from nx_engine.modules.monitoring.refresh_data import DataParts, copy_of
+from nx_engine.modules.monitoring.refresh_data import DataParts
 from nx_engine.modules.monitoring.removal_data import Found, RemovalData, RowFilter, TouchedKind
 from nx_engine.modules.monitoring.removal_state import (
     ACTOR,
@@ -52,7 +53,14 @@ _log = logging.getLogger(__name__)
 
 LOOK_AGAIN = timedelta(minutes=10)
 """So often the app looks whether something that it waits for is over (proposed)."""
+LEFT_FOR_A_MOMENT = timedelta(minutes=1)
+"""A run lets go of its files a moment after its version has gone, for example (proposed)."""
 _THEM = ("it", "them")
+_ERASED = {
+    TouchedKind.DOCUMENT: DataKind.DOCUMENT,
+    TouchedKind.VERSION: DataKind.WEIGHTS,
+    TouchedKind.DATASET: DataKind.DATASET,
+}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -66,6 +74,7 @@ class Wait:
     """Then an alert goes out. Otherwise it goes on by itself."""
     at_once: bool = False
     """The next round comes right after this one."""
+    again_in: timedelta = LOOK_AGAIN
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -98,6 +107,7 @@ class RemovalWork:
             self._documents,
             self._versions,
             self._old_datasets,
+            self._look_once_more,
             self._search_again,
         )
         try:
@@ -211,10 +221,10 @@ class RemovalWork:
             elif made is None:
                 said = "No row would be left, so nothing takes its place."
             elif made.state is VersionState.FROZEN:
-                said = f"“{made.dataset_name}” has its rows without these."
+                said = f"Version {made.number} has its rows without these."
             else:
                 said = (
-                    f"The draft “{made.dataset_name}” has its rows without these. Freeze it before "
+                    f"Version {made.number} is a draft with its rows without these. Freeze it before "
                     "you train with it."
                 )
             with self._session() as session:
@@ -324,9 +334,48 @@ class RemovalWork:
         return sorted(found)
 
     def _old_datasets(self, row: RemovalRow) -> None:
+        """The rows go last, and with them the checkpoints of what learned from them."""
         self._erase(row, self._open_items(row, TouchedKind.DATASET), DataKind.DATASET)
 
+    def _checkpoints(self, row: RemovalRow, dataset_version_id: str) -> list[Erased]:
+        kept = [id for id, it in row.lines.items() if it["choice"] == LineChoice.KEEP]
+        runs = self._data.runs_on(row.project_id, dataset_version_id, but_not=kept)
+        wanted = [
+            StoredItem(
+                kind=DataKind.CHECKPOINT,
+                id=run.id,
+                name=f"The checkpoints of the run “{run.spec.name}”",
+                project_id=run.project_id,
+                since=run.ended_at or run.created_at,
+            )
+            for run in runs
+        ]
+        return self._eraser.delete(wanted, why=_why(row))
+
     # The proof
+
+    def _look_once_more(self, row: RemovalRow) -> Wait | None:
+        """What was left when something went can be gone by now: a document goes before the rows
+        that were made from it. So each module looks again before the report is written."""
+        with self._read() as session:
+            items = items_of(session, row.id)
+        again = [it for it in items if it.outcome == RemovalOutcome.DELETED and it.left]
+        if not again or any(
+            it.outcome in (RemovalOutcome.OPEN, RemovalOutcome.LEFT) for it in items
+        ):
+            return None
+        is_early = any(it.at and self._now() - it.at < LEFT_FOR_A_MOMENT for it in again)
+        for kind, data in _ERASED.items():
+            self._erase(row, [it for it in again if it.kind == kind], data)
+        with self._read() as session:
+            is_left = any(it.left for it in items_of(session, row.id))
+        if not is_left or not is_early:
+            return None
+        return Wait(
+            text="Something of what was deleted is still there.",
+            next_step="The app looks again in a minute.",
+            again_in=LEFT_FOR_A_MOMENT,
+        )
 
     def _search_again(self, row: RemovalRow) -> Wait | None:
         """The same search as at the beginning. What is new goes the same way."""
@@ -423,6 +472,11 @@ class RemovalWork:
     # Small pieces
 
     def _erase(self, row: RemovalRow, items: Sequence[RemovalItemRow], kind: DataKind) -> None:
+        before = {
+            it.object_id: self._checkpoints(row, it.object_id)
+            for it in items
+            if kind is DataKind.DATASET
+        }
         by_id = {it.object_id: it for it in items}
         wanted = []
         for it in items:
@@ -438,12 +492,17 @@ class RemovalWork:
                 )
             )
         about_a_person = row.kind == RemovalKind.PERSON
-        for done in self._eraser.delete(
-            wanted, why=f"Removal “{row.title}”", forget_names=about_a_person
-        ):
+        for done in self._eraser.delete(wanted, why=_why(row), forget_names=about_a_person):
             it = by_id[done.item.id]
-            outcome = RemovalOutcome.DELETED if done.is_deleted else RemovalOutcome.LEFT
-            left = [says for says in (done.problem, *done.left) if says]
+            parts = (*before.get(it.object_id, ()), done)
+            is_gone = all(part.is_deleted for part in parts)
+            outcome = RemovalOutcome.DELETED if is_gone else RemovalOutcome.LEFT
+            left = [
+                says
+                for part in parts
+                for says in (part.problem, *part.left)
+                if says and not _ROWS_THAT_MAY_STAY.search(says)
+            ]
             self._mark(row, it, outcome, it.detail, left, done.certificate_id)
 
     def _filter(self, row: RemovalRow) -> RowFilter:
@@ -477,6 +536,17 @@ class RemovalWork:
         tell(self._parts.publish, row)
 
 
+# The other rows of a dataset go on in its next version, so this says nothing about the content that
+# had to go: a version that has it is found and goes too. With other words, the report is not clean.
+_ROWS_THAT_MAY_STAY = re.compile(
+    r"of its rows (is|are) also in “.+”, version \d+, and stay there\.$"
+)
+
+
+def _why(row: RemovalRow) -> str:
+    return f"Removal “{row.title}”"
+
+
 def _clean_version(
     datasets: Datasets, version: DatasetVersion, wanted: RowFilter, *, freeze: bool
 ) -> DatasetVersion | None:
@@ -485,12 +555,8 @@ def _clean_version(
     if len(out) >= version.row_count:
         return None
     draft = datasets.create_draft(
-        project_id=version.project_id,
-        name=f"{version.dataset_name} {version.number}, without removed rows",
-        line_id=version.line_id,
+        project_id=version.project_id, parent_version_id=version.id, without_rows=out
     )
-    rows = (copy_of(row) for row in datasets.iter_rows(version.id) if row.row_id not in out)
-    datasets.add_rows(draft.id, rows)
     if freeze:
         try:
             return datasets.freeze(draft.id)
