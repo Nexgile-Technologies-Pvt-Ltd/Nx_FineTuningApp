@@ -16,6 +16,7 @@ import { engine } from '../../app/engine';
 import { CandidatesTable, decisionFacts } from './CandidatesTable';
 import { conversationFacts, hardCaseFacts } from './hard';
 import { DETAILS, errorWords, type LogDetails, OUTCOMES, timeWords } from './log';
+import { routerModelFacts } from './routerModel';
 import { milliseconds } from './words';
 
 export function LogEntryPanel(props: { entryId: string | null; onClose: () => void }) {
@@ -76,6 +77,7 @@ function Details(details: LogDetails) {
           ...said(details),
           ...conversationFacts(details),
           ...hardCaseFacts(details),
+          ...routerModelFacts(details),
           { label: 'Tokens of the request', value: tokens(entry) },
           { label: 'Tokens of the answer', value: formatNumber(entry.output_tokens) },
           ...(entry.usage_estimated

@@ -31,6 +31,7 @@ dependencies = [
     "smbprotocol>=1.17",
     "sqlalchemy>=2.1",
     "sqlcipher3>=0.7",
+    "threadpoolctl>=3.6",
     "tokenizers>=0.23,<1",
     "truststore>=0.10",
     "tzdata>=2026.6",

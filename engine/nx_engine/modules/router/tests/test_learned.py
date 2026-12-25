@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
+import threadpoolctl  # type: ignore[import-untyped]
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nx_gateway.decide import LEARNED, Book, Decision, Request, decide
@@ -21,7 +22,13 @@ from nx_gateway.settings import Learned, Settings
 
 from nx_engine.contracts.evaluation import CaseResult, EvaluationRun, Performance, Subject
 from nx_engine.contracts.pricing import Money, TokenRates
-from nx_engine.contracts.router import DecisionFilter, ModelKind, Router, RouterNotFoundError
+from nx_engine.contracts.router import (
+    DecisionFilter,
+    ModelKind,
+    RolloutStep,
+    Router,
+    RouterNotFoundError,
+)
 from nx_engine.core import jobs, registry
 from nx_engine.core.jobs import Job, JobState
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID, OTHER_STUDENT_ID
@@ -301,6 +308,26 @@ def test_when_one_model_does_everything_best_nobody_needs_it(stage: Stage) -> No
     assert exam.result is ExamResult.BEST_MODEL_IS_AS_GOOD
     with pytest.raises(NotBetterError):
         stage.learned.turn_on(trained.id)
+
+
+def test_the_training_calculates_with_one_thread() -> None:
+    """With more, a training took 200 times as long while the computer had other work."""
+
+    def threads() -> set[int]:
+        found = threadpoolctl.threadpool_info()
+        return {one["num_threads"] for one in found if one["user_api"] == "blas"}
+
+    before, during = threads(), set[int]()
+    if not before:
+        pytest.skip("This numpy has no threads that can be counted, such as on a Mac.")
+
+    def on_step(_: float) -> bool:
+        during.update(threads())
+        return True
+
+    learn_from(_training_cases(known_cases(LEAST_CASES)), on_step=on_step)
+    assert during == {1}
+    assert threads() == before
 
 
 def test_a_router_model_that_is_no_better_seldom_passes_by_chance() -> None:
@@ -733,6 +760,7 @@ def test_the_settings_of_the_gateway_take_a_trained_router_model(stage: Stage) -
 def test_the_screen_shows_it_from_the_test_results_to_the_switch(
     stage: Stage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """It rests while the task moves in steps, and the screen says so."""
     monkeypatch.setattr("nx_engine.modules.router.web.current", lambda: stage.world.router)
     monkeypatch.setattr(stage.world.router, "start_if_used", lambda: None)
     app = FastAPI()
@@ -765,6 +793,19 @@ def test_the_screen_shows_it_from_the_test_results_to_the_switch(
     assert (tried["target_name"], tried["rule_target_name"]) == ("Sample: Large", "Sample: Small")
     assert tried["decided"]
     assert [guess["good_percent"] > 80 for guess in tried["guesses"]] == [False, False, True]
+
+    assert not on["moves_in_steps"]
+    steps = [RolloutStep(percent=10), RolloutStep(percent=100)]
+    move = stage.world.router.rollouts.start(
+        CLAIMS, stage.models["calculating"], reason="Sample", steps=steps
+    )
+    question = stage.decide(stage.world.router.snapshot().book, legal)
+    assert question.advice is None
+    assert client.get("/router-models").json()["tasks"][0]["active"]["moves_in_steps"]
+    stage.world.router.rollouts.take_back(move.id, reason="Sample")
+    question = stage.decide(stage.world.router.snapshot().book, legal)
+    assert question.advice is not None and question.advice.decided
+    assert not client.get("/router-models").json()["tasks"][0]["active"]["moves_in_steps"]
     assert not client.post(f"/router-models/{trained.id}/off").json()["is_on"]
 
 
