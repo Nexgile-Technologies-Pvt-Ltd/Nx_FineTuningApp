@@ -124,6 +124,7 @@ from nx_engine.modules.monitoring.models import (
     TrafficRow,
     TrafficStartRow,
 )
+from nx_engine.modules.monitoring.one_writer import one_writer
 from nx_engine.modules.monitoring.participant import MonitorStage
 from nx_engine.modules.monitoring.ports import (
     Clock,
@@ -1255,7 +1256,7 @@ def stop() -> None:
 def _make() -> MonitoringService:
     return MonitoringService(
         Parts(
-            session=db.session,
+            session=one_writer(db.session),
             read_session=db.read_session,
             projects=later(lambda: modules.get(Projects)),
             registry=later(lambda: modules.get(Registry)),
