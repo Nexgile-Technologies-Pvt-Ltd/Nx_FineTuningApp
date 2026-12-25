@@ -423,8 +423,8 @@ class Traces(Protocol):
 
     def use_for(self, trace_ids: Sequence[str], side: CaseSide, *, used_by: str) -> None:
         """Says that these traces go into training data or into a test set now, and that they
-        may. ``side`` is ``TRAINING`` or ``TESTING``, and ``used_by`` is what they go into, such
-        as "dataset version <id>".
+        may. ``side`` is ``TRAINING`` or ``TESTING``, and ``used_by`` is what they go into. A
+        person reads it on the page of the trace, for example "Claims questions, version 3".
 
         The conversations of these traces, and all that ask nearly the same, belong to this
         side from then on. Nobody can change that any more. A second call for the same side does

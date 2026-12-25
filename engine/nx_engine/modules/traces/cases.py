@@ -420,6 +420,12 @@ class Cases:
         self, project_id: str, conversations: Sequence[Sequence[str]]
     ) -> dict[int, frozenset[CaseSide]]:
         """See ``contracts/traces.py``."""
+        used = select(ConversationRow.id).where(
+            ConversationRow.project_id == project_id, ConversationRow.side.in_(SIDES)
+        )
+        with self._ports.read_session() as session:
+            if session.scalars(used.limit(1)).first() is None:
+                return {}  # Most projects have no such case, and a dataset has many rows.
         self.compare_new(project_id)
         found: dict[int, frozenset[CaseSide]] = {}
         with self._ports.read_session() as session:
@@ -427,8 +433,8 @@ class Cases:
                 texts = texts_to_compare(prompts_of(said))
                 marks = [mark(project_id, text) for text in texts]
                 sides = set(groups_like(session, project_id, marks).values())
-                if used := sides.intersection(SIDES):
-                    found[place] = frozenset(used)
+                if taken := sides.intersection(SIDES):
+                    found[place] = frozenset(taken)
         return found
 
     def numbers(self, project_id: str) -> CaseNumbers:
