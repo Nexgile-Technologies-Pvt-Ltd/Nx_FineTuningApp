@@ -23,7 +23,7 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.modules.evaluation import stats
 from nx_engine.modules.evaluation.judges import FLOOR as JUDGE_FLOOR
 from nx_engine.modules.evaluation.judges import JudgeReport, JudgeStatus
-from nx_engine.modules.evaluation.plan import ITSELF, SideName
+from nx_engine.modules.evaluation.plan import ITSELF, NO_LIVE_VERSION, SideName
 from nx_engine.modules.evaluation.policy import ReleasePolicy
 from nx_engine.modules.evaluation.results import RunCase
 from nx_engine.modules.evaluation.safety import (
@@ -231,7 +231,9 @@ def _no_step_back(facts: Facts) -> RuleResult:
         )
     elif result is not None and result.unavailable_reason == ITSELF[SideName.LIVE]:
         return _skipped(rule, title, result.unavailable_reason)
-    elif live.in_run != live.version_id:
+    elif live.in_run != live.version_id and (
+        live.in_run is not None or result is None or result.unavailable_reason == NO_LIVE_VERSION
+    ):
         return _not_measured(rule, title, "Another version went live since this run.", TEST_AGAIN)
     if result is None or comparison is None:
         reason = result.unavailable_reason if result is not None else None

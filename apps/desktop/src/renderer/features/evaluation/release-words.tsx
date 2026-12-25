@@ -40,6 +40,9 @@ export const badness = (rule: RuleResult) => -ORDER.indexOf(rule.status);
 /** The rules that stand in the way come first. */
 export const worstFirst = (rules: readonly RuleResult[]) =>
   [...rules].sort((a, b) => badness(b) - badness(a));
+/** Those that stop a release. */
+export const notMet = (rules: readonly RuleResult[]) =>
+  worstFirst(rules).filter((rule) => rule.status !== 'passed' && rule.status !== 'skipped');
 
 export const milliseconds = (value: number) =>
   value < 1000 ? `${formatNumber(value)} ms` : formatDuration(value / 1000);

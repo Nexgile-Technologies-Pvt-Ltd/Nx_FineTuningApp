@@ -218,7 +218,7 @@ it('names the rule, the reason and the next step when a version cannot be releas
     await screen.findByRole('group', { name: 'This version cannot be released.' }),
   );
   expect(refusal.getByText('No critical case fails')).toBeTruthy();
-  expect(refusal.getByText(/1 of 5 critical cases did not pass/)).toBeTruthy();
+  expect(refusal.getByText(/Sample detail of .* 1 more rule is not met\./)).toBeTruthy();
   expect(refusal.getByText('Open the critical cases that failed.')).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Release check of Sample line v3' })).toBeTruthy();
 });

@@ -98,7 +98,8 @@ export function VersionsTab({ info, onChanged }: { info: VersionInfo; onChanged:
       >
         <p>
           The gate counts only results with this version. A model that passed with another version
-          has to be tested again before it can be released.
+          has to be tested again before it can be released. That also holds for the live version:
+          the router gives it no more tasks until it passes. So test it with this version first.
         </p>
       </ConfirmDialog>
     </>

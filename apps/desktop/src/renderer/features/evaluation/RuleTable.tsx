@@ -12,7 +12,7 @@ export function RuleTable({ rules, currency }: RuleTableProps) {
   const number = (id: 'value' | 'limit' | 'distance', header: string): Column<RuleResult> => ({
     id,
     header,
-    minWidth: 7,
+    minWidth: 6.5,
     grow: 0,
     align: 'end',
     cell: (rule) => {
@@ -27,14 +27,14 @@ export function RuleTable({ rules, currency }: RuleTableProps) {
     {
       id: 'rule',
       header: 'Rule',
-      minWidth: 14,
+      minWidth: 10,
       grow: 2,
       cell: (rule) => <span dir="auto">{rule.title}</span>,
     },
     {
       id: 'status',
       header: 'Result',
-      minWidth: 10,
+      minWidth: 9,
       grow: 0,
       cell: (rule) => (
         <StatusLabel tone={RULE[rule.status].tone}>{RULE[rule.status].words}</StatusLabel>
@@ -47,7 +47,7 @@ export function RuleTable({ rules, currency }: RuleTableProps) {
     {
       id: 'detail',
       header: 'What was found',
-      minWidth: 20,
+      minWidth: 14,
       grow: 4,
       cell: (rule) => (
         <>

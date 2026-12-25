@@ -10,6 +10,7 @@ import {
   Load,
   Notice,
   PageHeader,
+  plural,
   Refusal,
   useRequest,
 } from '@nexgile/ui';
@@ -17,7 +18,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
-import { GateLabel, type GateReport, worstFirst } from './release-words';
+import { GateLabel, type GateReport, notMet } from './release-words';
 import { RuleTable } from './RuleTable';
 
 type Earlier = Schemas['EarlierGate'];
@@ -117,7 +118,11 @@ function Decision({ report: { gate } }: { report: GateReport }) {
       </Notice>
     );
   }
-  const [first] = worstFirst(gate.rules ?? []);
+  const [first, ...others] = notMet(gate.rules ?? []);
+  const because =
+    gate.status === 'not_passed' && first
+      ? `${first.detail}${others.length > 0 ? ` ${plural(others.length, 'more rule is', 'more rules are')} not met.` : ''}`
+      : gate.summary;
   return (
     <Refusal
       title={
@@ -130,7 +135,7 @@ function Decision({ report: { gate } }: { report: GateReport }) {
           {first?.title ?? 'A version needs a finished run with the test set that decides'}
         </span>
       }
-      because={<span dir="auto">{gate.summary}</span>}
+      because={<span dir="auto">{because}</span>}
       nextStep={<span dir="auto">{gate.next_step}</span>}
       action={
         gate.test_set_id ? (

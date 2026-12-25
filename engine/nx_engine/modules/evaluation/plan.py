@@ -36,6 +36,7 @@ class SideName(StrEnum):
     BASE = "base"
 
 
+NO_LIVE_VERSION = "There is no live version yet."
 ITSELF = {
     SideName.FRONTIER: "The tested model is the frontier reference itself.",
     SideName.LIVE: "The tested version is the live one.",
@@ -245,7 +246,7 @@ class Planner:
     def _live(self, line_id: str, prompt: str | None, answers: AnswerSettings) -> Side | str:
         version = self._registry.live(line_id)
         if version is None:
-            return "There is no live version yet."
+            return NO_LIVE_VERSION
         if version.health is not Health.OK:
             return f"The files of the live version {version.name} are damaged."
         return make_side(

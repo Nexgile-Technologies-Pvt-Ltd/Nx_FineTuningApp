@@ -163,7 +163,8 @@ function OpenForm(props: { info: VersionInfo; onCancel: () => void; onOpened: ()
     <Form form={form} submitLabel="Open it for good" onCancel={props.onCancel}>
       <Notice tone="warn" title="This cannot be taken back.">
         Everybody can then read the {set.blind_cases} hidden cases, and they no longer count as
-        blind. No model can pass the gate with them any more.
+        blind. No model can pass the gate with them any more. Those that passed, also the live
+        version, need new blind cases and another run.
       </Notice>
       <TextAreaField
         label="Reason"

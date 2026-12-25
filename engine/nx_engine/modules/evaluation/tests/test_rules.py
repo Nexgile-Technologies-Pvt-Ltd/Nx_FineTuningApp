@@ -32,7 +32,7 @@ from nx_engine.modules.evaluation.judges import (
     JudgeStatus,
     Measured,
 )
-from nx_engine.modules.evaluation.plan import ITSELF, SideName
+from nx_engine.modules.evaluation.plan import ITSELF, NO_LIVE_VERSION, SideName
 from nx_engine.modules.evaluation.policy import ReleasePolicy
 from nx_engine.modules.evaluation.results import RunCase
 from nx_engine.modules.evaluation.rules import Facts, LiveNow, SafetyFacts, check, worst_first
@@ -285,6 +285,15 @@ TABLE: list[tuple[str, Rule, Callable[[Facts], Facts], RuleStatus]] = [
         NOT_MEASURED,
     ),
     (
+        "the first live version came after the run",
+        Rule.NO_STEP_BACK,
+        lambda facts: replace(
+            run(against_live=missing(ReferenceKind.LIVE, NO_LIVE_VERSION))(facts),
+            live=LiveNow(version_id="live", in_run=None),
+        ),
+        NOT_MEASURED,
+    ),
+    (
         "this version is live now, and was better than the one before",
         Rule.NO_STEP_BACK,
         but(live=LiveNow(version_id="version", in_run="live", was_live=True)),
@@ -471,3 +480,12 @@ def test_the_clearest_reason_comes_first() -> None:
         FAILED,
         NOT_ENOUGH,
     ]
+
+
+def test_a_live_version_that_cannot_be_asked_is_not_called_a_new_one() -> None:
+    facts = replace(
+        run(against_live=missing(ReferenceKind.LIVE, "Its base model is gone."))(good()),
+        live=LiveNow(version_id="live", in_run=None),
+    )
+    [found] = results(Rule.NO_STEP_BACK, facts)
+    assert (found.status, found.detail) == (NOT_MEASURED, "Its base model is gone.")
