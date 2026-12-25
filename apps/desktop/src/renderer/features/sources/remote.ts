@@ -1,32 +1,21 @@
 /** What each kind of source on another computer has to know, in the words of its form. */
 import type { Schemas } from '@nexgile/api-client';
+import { confluence } from './remoteConfluence';
+import {
+  both,
+  field,
+  is,
+  onlyComputer,
+  type RemoteField,
+  type RemoteKind,
+  type Values,
+} from './remoteFields';
+import { googleDrive, googleStorage } from './remoteGoogle';
+import { fileShare } from './remoteShare';
+
+export type { RemoteKind, Values } from './remoteFields';
 
 type Source = Schemas['SourceInfo'];
-export type Values = Readonly<Record<string, string>>;
-
-export interface RemoteField {
-  name: string;
-  label: string;
-  hint: string;
-  type?: 'text' | 'secret' | 'choice';
-  options?: ReadonlyArray<{ value: string; label: string; hint: string }>;
-  optional?: boolean;
-  /** Without this, the field is always there. */
-  when?: (values: Values) => boolean;
-  wrong?: (value: string) => string | null;
-}
-
-export interface RemoteKind {
-  kind: string;
-  label: string;
-  /** What the button and the dialog call it. */
-  noun: string;
-  intro: string;
-  fields: readonly RemoteField[];
-  /** The computers that the app has to reach, as far as the form can know them. The engine opens
-   * only these, and the next screen asks for others, such as the sign-in of an AWS profile. */
-  addresses: (values: Values) => string[];
-}
 
 const SHAREPOINT_SITE = /^(https:\/\/)?[a-z0-9-]+\.sharepoint\.com(\/|$)/i;
 const CLIENT_ID = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -34,7 +23,7 @@ const CLIENT_ID = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const sharepoint: RemoteKind = {
   kind: 'sharepoint',
   label: 'SharePoint',
-  noun: 'SharePoint',
+  account: 'Microsoft',
   intro:
     'Your administrator registers the app once in Microsoft Entra and gives you two IDs. The guide below says how.',
   fields: [
@@ -99,31 +88,13 @@ const sharepoint: RemoteKind = {
   },
 };
 
-const is =
-  (name: string, ...wanted: string[]) =>
-  (values: Values) =>
-    wanted.includes(values[name] ?? '');
-const both =
-  (...rules: Array<(values: Values) => boolean>) =>
-  (values: Values) =>
-    rules.every((rule) => rule(values));
-
 const REGION = /^[a-z0-9-]{2,40}$/;
 const BUCKET = /^[A-Za-z0-9._-]{1,255}$/;
 const ROLE = /^arn:[\w-]+:iam::\d{12}:role\/\S+$/;
 
-/** `https://store.example:9000`, without a path. `null` when it is something else. */
-function onlyComputer(text: string): URL | null {
-  if (!/^https?:\/\//i.test(text) || !URL.canParse(text)) return null;
-  const url = new URL(text);
-  const more = url.username || url.password || url.search || url.hash;
-  return more || url.pathname !== '/' ? null : url;
-}
-
 export const s3: RemoteKind = {
   kind: 's3',
   label: 'Amazon S3, or a store that works like it',
-  noun: 'Amazon S3',
   intro:
     'The app needs two rights: to list the names in the bucket, and to read the files. The guide below has a policy to copy.',
   fields: [
@@ -282,7 +253,7 @@ const byMicrosoft = is('sign_in', 'app', 'user');
 export const azureBlob: RemoteKind = {
   kind: 'azure_blob',
   label: 'Azure Blob Storage',
-  noun: 'Azure Blob Storage',
+  account: 'Microsoft',
   intro:
     'The app only needs the right to list and to read one container. The guide below says how your administrator gives it.',
   fields: [
@@ -368,13 +339,19 @@ export const azureBlob: RemoteKind = {
   ],
 };
 
-function field(kind: RemoteKind, name: string): RemoteField {
-  const found = kind.fields.find((known) => known.name === name);
-  if (!found) throw new Error(`${kind.kind} has no field ${name}`);
-  return found;
-}
+export const REMOTE_KINDS: readonly RemoteKind[] = [
+  sharepoint,
+  googleDrive,
+  confluence,
+  s3,
+  azureBlob,
+  googleStorage,
+  fileShare,
+];
 
-export const REMOTE_KINDS: readonly RemoteKind[] = [sharepoint, s3, azureBlob];
+/** What a person can connect. A file share waits for the network guard, which does not know this
+ * kind of address yet (comment on #20). Take the filter out when it does. */
+export const OFFERED_KINDS = REMOTE_KINDS.filter((known) => known !== fileShare);
 
 export function remoteKind(kind: string): RemoteKind | undefined {
   return REMOTE_KINDS.find((known) => known.kind === kind);
@@ -382,10 +359,17 @@ export function remoteKind(kind: string): RemoteKind | undefined {
 
 /** The place that a source reads, for people. `null` when none is chosen yet. */
 export function placeOf(source: Source): string | null {
-  const { place, bucket, container, prefix } = source.settings;
+  const { place, bucket, container, prefix, address, folder } = source.settings;
+  if (source.kind === fileShare.kind) return folder ? `${address}, ${folder}` : String(address);
   const inStore = bucket || container;
   if (inStore) return prefix ? `${inStore}, ${prefix}` : String(inStore);
   return place ? String(place) : null;
+}
+
+/** Whose account a person signs in with for this source. `null` when nobody has to. */
+export function accountOf(source: Source): string | null {
+  if (source.settings['sign_in'] !== 'user') return null;
+  return remoteKind(source.kind)?.account ?? null;
 }
 
 /** The fields that are on the screen now. */

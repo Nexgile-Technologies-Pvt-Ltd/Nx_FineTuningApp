@@ -302,6 +302,7 @@ class SmbSettings(Settings):
     folder: str = Field(default="", max_length=2000)
     user: str = Field(pattern=r"^[^\x00-\x1f/:*?\"<>|]+$", max_length=320)
     r"""``COMPANY\name`` or ``name@company.example``, or only a name."""
+    place: str = Field(default="", max_length=2000)
 
     @model_validator(mode="before")
     @classmethod

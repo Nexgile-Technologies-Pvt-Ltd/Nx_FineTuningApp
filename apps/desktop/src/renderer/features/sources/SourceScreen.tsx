@@ -27,14 +27,14 @@ import { useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { AccountSignIn } from './AccountSignIn';
 import { AllowAddresses } from './AllowAddresses';
 import { LanguagesForm } from './Languages';
 import { ManyMissing } from './ManyMissing';
-import { MicrosoftSignIn } from './MicrosoftSignIn';
 import { asPage, changeSource, startSync } from './requests';
 import { ScheduleCard } from './Schedule';
 import { RemoteForm } from './RemoteForm';
-import { placeOf, remoteKind } from './remote';
+import { accountOf, placeOf, remoteKind } from './remote';
 import { SyncProblem } from './SyncProblem';
 import { FolderForm } from './SourceForm';
 import { isSyncing, useSyncWatch } from './useSyncWatch';
@@ -82,6 +82,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
   const running = isSyncing(source);
   const canSync = source.kind !== 'uploads';
   const remote = remoteKind(source.kind);
+  const account = accountOf(source);
   const Change = canSync ? FolderForm : LanguagesForm;
   const project = `project=${encodeURIComponent(source.project_id)}`;
 
@@ -144,7 +145,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
         }}
       />
       <AllowAddresses source={source} onAllowed={reload} />
-      {source.settings['sign_in'] === 'user' && <MicrosoftSignIn sourceId={source.id} />}
+      {account && <AccountSignIn sourceId={source.id} account={account} />}
       {source.question && <ManyMissing question={source.question} busy={running} onSync={sync} />}
       <Card
         title="Documents"

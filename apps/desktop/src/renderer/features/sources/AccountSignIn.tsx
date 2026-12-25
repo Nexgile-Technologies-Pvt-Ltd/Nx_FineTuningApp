@@ -17,7 +17,12 @@ type SignIn = Schemas['SignInInfo'];
 const LOOK_EVERY_MS = 1500;
 
 /** For a source where a person signs in. Shows `children` once somebody is signed in. */
-export function MicrosoftSignIn(props: { sourceId: string; children?: ReactNode }) {
+export function AccountSignIn(props: {
+  sourceId: string;
+  /** Whose account it is. */
+  account: string;
+  children?: ReactNode;
+}) {
   const path = { params: { path: { source_id: props.sourceId } } };
   const [started, setStarted] = useState<SignIn | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -73,7 +78,7 @@ export function MicrosoftSignIn(props: { sourceId: string; children?: ReactNode 
         return (
           <>
             <Card
-              title="Microsoft account"
+              title={`${props.account} account`}
               actions={
                 <Button
                   variant={signedIn ? 'secondary' : 'primary'}
@@ -84,7 +89,7 @@ export function MicrosoftSignIn(props: { sourceId: string; children?: ReactNode 
                     ? 'Sign in again'
                     : now.state === 'waiting'
                       ? 'Start again'
-                      : 'Sign in with Microsoft'}
+                      : `Sign in with ${props.account}`}
                 </Button>
               }
             >
@@ -93,7 +98,7 @@ export function MicrosoftSignIn(props: { sourceId: string; children?: ReactNode 
                 {now.state === 'waiting' && now.address && (
                   <div>
                     <Button onClick={() => openInBrowser(now.address ?? '')}>
-                      Open the page of Microsoft again
+                      Open the page of {props.account} again
                     </Button>
                   </div>
                 )}

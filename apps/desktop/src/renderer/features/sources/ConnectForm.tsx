@@ -3,16 +3,14 @@ import { RadioField } from '@nexgile/ui';
 import { useState } from 'react';
 import { closedAddresses } from './AllowAddresses';
 import { RemoteForm } from './RemoteForm';
-import { placeOf, REMOTE_KINDS, remoteKind } from './remote';
+import { accountOf, placeOf, OFFERED_KINDS, remoteKind } from './remote';
 import { FolderForm } from './SourceForm';
 
 const FOLDER = 'local_folder';
 
 /** The place is named already, and nobody has to allow anything or sign in. */
 const isReady = (source: Schemas['SourceInfo']) =>
-  placeOf(source) !== null &&
-  closedAddresses(source).length === 0 &&
-  source.settings['sign_in'] !== 'user';
+  placeOf(source) !== null && closedAddresses(source).length === 0 && accountOf(source) === null;
 
 /** First the kind of source, then what this kind has to know. */
 export function ConnectForm(props: {
@@ -32,7 +30,7 @@ export function ConnectForm(props: {
         onChange={setChosen}
         options={[
           { value: FOLDER, label: 'In a folder on this computer or on a connected drive' },
-          ...REMOTE_KINDS.map((known) => ({ value: known.kind, label: `In ${known.label}` })),
+          ...OFFERED_KINDS.map((known) => ({ value: known.kind, label: `In ${known.label}` })),
         ]}
       />
       {kind ? (

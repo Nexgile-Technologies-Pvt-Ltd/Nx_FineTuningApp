@@ -19,10 +19,10 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { AccountSignIn } from './AccountSignIn';
 import { AllowAddresses, closedAddresses } from './AllowAddresses';
-import { MicrosoftSignIn } from './MicrosoftSignIn';
 import { changeSource } from './requests';
-import { remoteKind } from './remote';
+import { accountOf } from './remote';
 
 type Source = Schemas['SourceInfo'];
 type Place = Schemas['PlaceInfo'];
@@ -55,21 +55,27 @@ export function PlaceScreen({ params }: ScreenProps) {
             Choose what this source reads. A smaller place is quicker, and keeps out what the model
             does not need.
           </PageHeader>
-          {closedAddresses(source).length > 0 ? (
-            <AllowAddresses
-              source={source}
-              onAllowed={() => state.status === 'ready' && state.reload()}
-            />
-          ) : source.settings['sign_in'] === 'user' ? (
-            <MicrosoftSignIn sourceId={source.id}>
-              <Places source={source} />
-            </MicrosoftSignIn>
-          ) : (
-            <Places source={source} />
-          )}
+          <PlacesWhenReady
+            source={source}
+            onAllowed={() => state.status === 'ready' && state.reload()}
+          />
         </div>
       )}
     </Load>
+  );
+}
+
+/** First the addresses, then the sign-in, and only then a question to the source. */
+function PlacesWhenReady({ source, onAllowed }: { source: Source; onAllowed: () => void }) {
+  if (closedAddresses(source).length > 0) {
+    return <AllowAddresses source={source} onAllowed={onAllowed} />;
+  }
+  const account = accountOf(source);
+  if (!account) return <Places source={source} />;
+  return (
+    <AccountSignIn sourceId={source.id} account={account}>
+      <Places source={source} />
+    </AccountSignIn>
   );
 }
 
@@ -81,7 +87,8 @@ function Places({ source }: { source: Source }) {
   const [saving, setSaving] = useState('');
   const [chosen, setChosen] = useState<Source | null>(null);
   const here = trail.at(-1);
-  const kind = remoteKind(source.kind);
+  // A space is read as a whole.
+  const canOpen = source.kind !== 'confluence';
   const state = useRequest(
     (signal) =>
       unwrap(
@@ -124,13 +131,15 @@ function Places({ source }: { source: Source }) {
       header: 'Action',
       cell: (row) => (
         <span className="nx-row">
-          <Button
-            size="small"
-            aria-label={`Open “${row.name}”`}
-            onClick={() => setTrail([...trail, row])}
-          >
-            Open
-          </Button>
+          {canOpen && (
+            <Button
+              size="small"
+              aria-label={`Open “${row.name}”`}
+              onClick={() => setTrail([...trail, row])}
+            >
+              Open
+            </Button>
+          )}
           {row.settings && (
             <Button
               size="small"
@@ -151,7 +160,7 @@ function Places({ source }: { source: Source }) {
   if (chosen) return <AllowAddresses source={chosen} onAllowed={goOn} />;
 
   return (
-    <Card title={here ? here.name : (kind?.label ?? source.kind_label)}>
+    <Card title={here ? here.name : source.kind_label}>
       <div className="nx-stack">
         {trail.length > 0 && (
           <nav aria-label="The way to this place" className="nx-row">
@@ -198,7 +207,7 @@ function Places({ source }: { source: Source }) {
               columns={columns}
               rows={places}
               rowId={(row) => row.id}
-              onOpenRow={(row) => setTrail([...trail, row])}
+              {...(canOpen && { onOpenRow: (row: Place) => setTrail([...trail, row]) })}
             />
           )}
         </Load>
@@ -208,11 +217,14 @@ function Places({ source }: { source: Source }) {
 }
 
 const KIND_WORDS: Record<Place['kind'], string> = {
+  drive: 'Drive',
   site: 'Site',
   library: 'Library',
   folder: 'Folder',
   bucket: 'Bucket',
   container: 'Container',
+  share: 'Share',
+  space: 'Space',
 };
 
 function Search(props: { kind: string; onSearch: (text: string) => void }) {

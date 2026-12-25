@@ -56,3 +56,10 @@ The user sees each address and has to allow it. If the storage account itself on
 - Files in the access tier **Archive** are listed and skipped, with the reason. The app never brings them back, because that costs money. If you change the tier of a file, the next sync reads it.
 - The app reads only the newest version of each file, and no snapshots and no deleted files.
 - In an account for Data Lake Storage (hierarchical namespace), folders are entries of their own. The app does not count them as files.
+
+## State of this guide
+
+Written in December 2026 from the documentation of Microsoft. The signature and the access key were tried with the storage emulator of Microsoft. **Nothing has been tried in a real account yet.** The pages behind it:
+
+- https://learn.microsoft.com/en-us/rest/api/storageservices/authorize-with-azure-active-directory
+- https://learn.microsoft.com/en-us/rest/api/storageservices/list-blobs

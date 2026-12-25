@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 import pytest
 
 from nx_engine.contracts.sources import DocumentState
-from nx_engine.modules.sources.connect import KINDS, open_connector, secret_name
+from nx_engine.modules.sources.api import get_guide
+from nx_engine.modules.sources.connect import KINDS, addresses, open_connector, secret_name
+from nx_engine.modules.sources.connectors import confluence_cloud, google_drive, google_storage
 from nx_engine.modules.sources.connectors.base import Access, StoppedError
 from nx_engine.modules.sources.models import SourceRow
 from nx_engine.modules.sources.sync import SyncState
@@ -58,6 +60,28 @@ def text(name: str) -> bytes:
 def test_no_kind_of_source_is_forgotten_here() -> None:
     tested = {remote().kind for remote in REMOTES.values()}
     assert tested == {name for name, kind in KINDS.items() if not kind.is_local}
+
+
+RIGHTS = {
+    "sharepoint": ("Sites.Selected",),
+    "s3": ("s3:ListBucket", "s3:GetObject"),
+    "azure_blob": ("Storage Blob Data Reader",),
+    "google_drive": (*google_drive.SCOPES, "**Viewer**"),
+    "google_storage": (*google_storage.SCOPES, "roles/storage.objectViewer"),
+    "confluence": confluence_cloud.SCOPES,
+    "smb": ("| Windows, the share | **Read** |",),
+}
+
+
+@pytest.mark.parametrize("remote", REMOTES.values(), ids=REMOTES)
+def test_the_guide_names_the_smallest_right_and_every_address(remote: type[Remote]) -> None:
+    guide = get_guide(remote.kind).text
+    for part in RIGHTS[remote.kind]:
+        assert part in guide
+    fixed = ("googleapis.com", "microsoft.com", "microsoftonline.com", "atlassian.com")
+    for address in addresses(remote.kind, remote.settings):
+        assert not address.host.endswith(fixed) or f"`{address.host}`" in guide
+    assert "## State of this guide" in guide
 
 
 def test_the_first_sync_reads_all_and_the_next_one_only_what_changed(office: Office) -> None:
@@ -193,6 +217,19 @@ def test_a_file_that_changes_after_the_list_is_never_a_mix_of_both(office: Offic
     assert office.content("b.txt") == changed
     versions = 1 if first == changed else 2
     assert office.document(office.remote.folder + "b.txt").version == versions
+
+
+def test_a_place_from_the_list_can_be_chosen_and_read(office: Office) -> None:
+    office.put("a.txt")
+    source = office.connect()
+    service = office.world.service
+    place = service.list_places(source.id)[0]
+    if place.settings is None:  # A site of SharePoint is only a way to its libraries.
+        place = service.list_places(source.id, place.id)[0]
+    assert place.settings is not None
+    service.update_source(source.id, settings={**place.settings, "place": place.name})
+    assert service.get_source(source.id).settings["place"] == place.name
+    assert office.sync(source).state == SyncState.FINISHED
 
 
 def test_a_secret_that_is_not_on_this_computer_is_asked_for(office: Office) -> None:
