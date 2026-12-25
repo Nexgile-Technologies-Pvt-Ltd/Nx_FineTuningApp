@@ -18,7 +18,7 @@ import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from datasets import Dataset
@@ -384,11 +384,13 @@ class WatchedGRPOTrainer(_Watched, GRPOTrainer):
 
     def _save(self, output_dir: str | None = None, state_dict: Any = None) -> None:
         """TRL needs the tokenizer while it trains, and a checkpoint does not: it never changes."""
-        tokenizer, self.processing_class = self.processing_class, None
+        # By name, because mypy cannot see the type that TRL gives this attribute.
+        tokenizer = getattr(self, "processing_class", None)
+        setattr(self, "processing_class", None)  # noqa: B010
         try:
             super()._save(output_dir, state_dict)
         finally:
-            self.processing_class = tokenizer
+            setattr(self, "processing_class", tokenizer)  # noqa: B010
 
     def answer_questions(
         self, rows: Sequence[QuestionRow], max_tokens: int, batch_size: int
@@ -396,7 +398,7 @@ class WatchedGRPOTrainer(_Watched, GRPOTrainer):
         """One answer to each question, always the most likely one, for the test score."""
         from transformers import GenerationConfig
 
-        model, tokenizer = self.model, self.processing_class
+        model, tokenizer = self.model, cast(Any, self.processing_class)
         pad, ends = int(tokenizer.pad_token_id), set(self.eos_token_ids)
         config = GenerationConfig(
             max_new_tokens=max_tokens,

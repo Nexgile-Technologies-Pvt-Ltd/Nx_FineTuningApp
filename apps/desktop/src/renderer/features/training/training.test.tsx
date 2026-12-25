@@ -521,6 +521,100 @@ it('says why a run waits in the cluster, when it may begin, and how often it gav
   expect(screen.getByText(/took its GPU 2 times/)).toBeTruthy();
 });
 
+function reward(seq: number, number: number, values: object = {}): Event {
+  return {
+    type: 'reward',
+    seq,
+    at,
+    elapsed_s: number * 2,
+    sample: true,
+    stage: 0,
+    step: number,
+    reward: number / 8,
+    reward_spread: 0.3,
+    answer_tokens: 40 + number,
+    longest_answer: 90,
+    cut: 0,
+    repeats: 0,
+    undecided: 0,
+    ...values,
+  } as Event;
+}
+
+function graderCheck(seq: number, number: number, score: number, falls = 0): Event {
+  return {
+    type: 'grader_check',
+    seq,
+    at,
+    elapsed_s: number * 2,
+    sample: true,
+    stage: 0,
+    step: number,
+    test_score: score,
+    reward: number / 8,
+    falls,
+  } as Event;
+}
+
+it('shows what the graders said, the test score and the answers of reinforcement tuning', async () => {
+  const going = run({ state: 'running', method_name: 'LoRA + GRPO' });
+  const events = [
+    rows,
+    step(2, 1),
+    reward(3, 1),
+    graderCheck(4, 1, 0.5),
+    step(5, 2),
+    reward(6, 2, { cut: 0.25 }),
+    graderCheck(7, 2, 0.25, 1),
+  ];
+  const samples = [
+    {
+      stage: 0,
+      step: 2,
+      question: 'Sample form 1: which colour?',
+      answer: 'The colour is red.',
+      reference: 'The colour is red.',
+      passed: true,
+      reason: 'The same text.',
+      tokens: 6,
+      cut: false,
+      repeats: false,
+    },
+    {
+      stage: 0,
+      step: 2,
+      question: 'Sample form 2: which colour?',
+      answer: 'The colour is',
+      reference: 'The colour is blue.',
+      passed: null,
+      reason: '',
+      tokens: 16,
+      cut: true,
+      repeats: false,
+    },
+  ];
+  playEngine({
+    [`GET /runs/${going.id}`]: () => [200, going],
+    [`GET /runs/${going.id}/events`]: () => [200, { state: 'running', events, more: false }],
+    [`GET /runs/${going.id}/samples`]: () => [200, samples],
+  });
+  open(`/training/runs/${going.id}`);
+  const rewards = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[data-chart="reinforcement-reward"]');
+    if (!found) throw new Error('no reward chart yet');
+    return found;
+  });
+  expect(document.querySelector('[data-chart="training-loss"]')).toBeNull();
+  expect(rewards.textContent).toContain('The reward rose while the test score fell, 1 check');
+  expect(rewards.textContent).toContain('step 1 has the best test score');
+  const lengths = document.querySelector<HTMLElement>('[data-chart="reinforcement-length"]');
+  expect(lengths?.textContent).toContain('25% of the answers of step 2 reached the longest answer');
+  const table = await screen.findByRole('grid', { name: 'Answers of the model, newest first' });
+  expect(within(table).getByText('Passed')).toBeTruthy();
+  expect(within(table).getByText('Cut, no reward')).toBeTruthy();
+  expect(within(table).getByText('The colour is blue.')).toBeTruthy();
+});
+
 it('offers no test chat before the registry has made a version', async () => {
   const done = run({ state: 'failed', has_result: true, reason: 'No.' });
   playEngine({
@@ -1097,6 +1191,94 @@ it('offers each method with when to use it and when not, and sends the chosen on
   expect(sent.stages.map((it) => it.method)).toEqual(['sft', 'orpo']);
   expect(sent.stages[1]?.settings).toMatchObject({ learning_rate: 8e-6, beta: 0.1 });
   expect(sent.adapter.type).toBe('dora');
+});
+
+const GRPO_OFFERS = [
+  ...OFFERS,
+  offer('first', 'grpo', 'Learn from graders (reinforcement tuning)', { experimental: true }),
+];
+const chats =
+  options.datasets.find((it) => it.kinds.includes('chat') && !it.blocked_reason)?.version_id ?? '';
+
+/** A made-up test of the graders of a test set. */
+function graderTest(values: Record<string, unknown> = {}) {
+  const id = '01900000-0000-7000-8000-0000000000f1';
+  const testSet = '01900000-0000-7000-8000-0000000000f2';
+  return {
+    id,
+    project_id: PROJECT,
+    line_id: LINE,
+    test_set_id: testSet,
+    test_set_version: 2,
+    test_set_name: 'Sample: claim answers',
+    dataset_version_id: chats,
+    passed: true,
+    problems: [],
+    outcomes: [],
+    judge_models: [],
+    tricks: [],
+    made_by: 'Local user',
+    made_at: '2026-12-25T09:00:00Z',
+    grader: { test_set_id: testSet, test_set_version: 2, test_id: id },
+    ...values,
+  };
+}
+
+it('offers reinforcement tuning only with graders that passed their test on this dataset', async () => {
+  const planned = vi.fn((_body: unknown): Answer => [200, plan()]);
+  const tests = [
+    graderTest({ id: 'other-data', dataset_version_id: 'another version', test_set_name: 'Other' }),
+    graderTest({ id: 'failed', passed: false, test_set_name: 'Failed' }),
+  ];
+  playEngine({
+    'GET /options': () => [
+      200,
+      { ...options, recommendation: { ...options.recommendation, offers: GRPO_OFFERS } },
+    ],
+    'POST /recommendation': () => [200, { ...options.recommendation, offers: GRPO_OFFERS }],
+    'GET /graders/tests': () => [200, { items: tests }],
+    'POST /plan': planned,
+  });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(
+    await screen.findByLabelText('Learn from graders (reinforcement tuning), experimental'),
+  );
+  expect(
+    await screen.findByText('No graders passed their test for this dataset version'),
+  ).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Test the graders' }).getAttribute('href')).toContain(
+    '/training/graders?',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  expect(
+    await screen.findByText('Choose graders that passed their test with this dataset version.'),
+  ).toBeTruthy();
+  expect(planned).not.toHaveBeenCalled();
+  cleanup();
+
+  tests.push(graderTest());
+  playEngine({
+    'GET /options': () => [
+      200,
+      { ...options, recommendation: { ...options.recommendation, offers: GRPO_OFFERS } },
+    ],
+    'POST /recommendation': () => [200, { ...options.recommendation, offers: GRPO_OFFERS }],
+    'GET /graders/tests': () => [200, { items: tests }],
+    'POST /plan': planned,
+  });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(
+    await screen.findByLabelText('Learn from graders (reinforcement tuning), experimental'),
+  );
+  // Only the test that passed with this dataset version is offered.
+  fireEvent.click(await screen.findByLabelText('Sample: claim answers, version 2'));
+  expect(screen.queryByLabelText('Other, version 2')).toBeNull();
+  expect(screen.queryByLabelText('Failed, version 2')).toBeNull();
+  expect(screen.getByText(/Asks no model\./)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await waitFor(() => expect(planned).toHaveBeenCalled());
+  const sent = planned.mock.calls[0]?.[0] as Choices;
+  expect(sent.stages[0]).toMatchObject({ method: 'grpo', grader: graderTest().grader });
 });
 
 it('trains every weight only in 16 bits, and without the settings of an adapter', async () => {

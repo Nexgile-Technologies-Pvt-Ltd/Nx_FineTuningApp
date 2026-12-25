@@ -4,6 +4,7 @@ import type { Advice } from './advice';
 import { Source } from './advice';
 import type { FirstMethod, LaunchValues, PairsMethod, Tuning } from './choices';
 import type { Recommendation } from './data';
+import { GraderChoice } from './graders';
 
 type Offer = Recommendation['offers'][number];
 
@@ -27,8 +28,9 @@ export function MethodChoice(props: {
   form: FormState<LaunchValues>;
   pairsOnly: boolean;
   begin: boolean;
+  place: { projectId: string; lineId: string };
 }) {
-  const { advice, form, pairsOnly, begin } = props;
+  const { advice, form, pairsOnly, begin, place } = props;
   const { offers } = advice.now;
   const at = (place: Offer['place']) => offers.filter((it) => it.place === place);
   const first = at('first');
@@ -43,6 +45,9 @@ export function MethodChoice(props: {
           options={first.map((it) => option<FirstMethod>(it))}
           {...form.field('method')}
         />
+      )}
+      {!pairsOnly && form.values.method === 'grpo' && form.values.dataset && (
+        <GraderChoice {...place} dataset={form.values.dataset} {...form.field('grader')} />
       )}
       {form.values.preferences && pairs.length > 0 && (
         <RadioField<PairsMethod>

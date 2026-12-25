@@ -43,6 +43,7 @@ import {
 import { ModelDownload } from './ModelDownload';
 import { RunActions } from './RunActions';
 import { RunCharts } from './RunCharts';
+import { SampleAnswers } from './reinforcement';
 import './training.css';
 import { fieldName, gpuUse, METHOD, PHASE, sentence, settingValue } from './words';
 
@@ -90,6 +91,8 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
   const { run, live } = props;
   const [tab, setTab] = useState<TabId>('events');
   const stages = useMemo(() => stagesOf(live.events), [live.events]);
+  // Reinforcement tuning keeps some answers of each step. New steps bring new ones.
+  const graded = stages.reduce((sum, values) => sum + values.rewards.length, 0);
   return (
     <div className="nx-stack">
       <PageHeader
@@ -156,6 +159,7 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
       <ChartsOfVersion versionId={run.version_id}>
         <RunCharts run={run} events={live.events} stages={stages} />
       </ChartsOfVersion>
+      {graded > 0 && <SampleAnswers runId={run.id} refreshKey={graded} />}
       <Tabs<TabId>
         label="Parts of this run"
         active={tab}

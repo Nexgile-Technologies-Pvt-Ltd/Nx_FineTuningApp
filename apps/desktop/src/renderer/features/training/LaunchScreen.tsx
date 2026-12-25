@@ -245,7 +245,13 @@ function Launch(props: {
               onChange={(value) => form.set('preferences', value === 'none' ? '' : value)}
             />
           )}
-          <MethodChoice advice={advice} form={form} pairsOnly={pairsOnly} begin={begin !== null} />
+          <MethodChoice
+            advice={advice}
+            form={form}
+            pairsOnly={pairsOnly}
+            begin={begin !== null}
+            place={{ projectId, lineId }}
+          />
           <MethodCard advice={advice} />
           <Setting name="bits" {...about}>
             {(what) => (

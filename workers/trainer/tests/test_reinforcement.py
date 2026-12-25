@@ -44,7 +44,7 @@ pytest.importorskip("torch", reason="needs the environment of the worker")
 MakeRun = Callable[..., RunFolder]
 Train = Callable[..., tuple[int, list[Any]]]
 
-QUICK = {
+QUICK: dict[str, Any] = {
     "epochs": 1,
     "learning_rate": 0.01,
     "batch_size": 4,
@@ -177,7 +177,7 @@ def rewards_for(folder: RunFolder, rows: Sequence[QuestionRow], **settings: Any)
     notes = Notes(folder)
     desk = GraderDesk(notes, 0, lambda: False)  # type: ignore[arg-type]
     rewards = Rewards(
-        notes,
+        notes,  # type: ignore[arg-type]
         0,
         Reinforcement(answers_per_question=2, max_answer_tokens=16, **settings),
         desk,
