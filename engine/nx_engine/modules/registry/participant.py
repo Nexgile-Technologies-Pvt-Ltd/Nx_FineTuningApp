@@ -42,7 +42,7 @@ from nx_engine.modules.registry.models import (
 from nx_engine.modules.registry.ports import Clock, FileStore, OpenSession, practice_projects
 from nx_engine.modules.registry.tickets.service import Tickets
 
-_IN_SERVICE = {
+IN_SERVICE = {
     VersionStatus.LIVE: "answers real users",
     VersionStatus.CANARY: "answers a part of the real requests",
     VersionStatus.SHADOW: "gets a copy of the real requests",
@@ -188,12 +188,12 @@ class ApproveStage:
         with self._read() as session:
             rows = session.scalars(
                 select(VersionRow)
-                .where(VersionRow.line_id == line_id, VersionRow.status.in_(_IN_SERVICE))
+                .where(VersionRow.line_id == line_id, VersionRow.status.in_(IN_SERVICE))
                 .order_by(VersionRow.number)
             )
             return [
                 LineBlocker(
-                    reason=f"v{row.number} {_IN_SERVICE[VersionStatus(row.status)]}.",
+                    reason=f"v{row.number} {IN_SERVICE[VersionStatus(row.status)]}.",
                     next_step="Open the version, and take it out of service first.",
                 )
                 for row in rows
@@ -251,7 +251,7 @@ class ApproveStage:
         of_line = select(VersionRow.id).where(VersionRow.line_id == line_id)
         decided = select(DecisionSubjectRow.id).where(DecisionSubjectRow.id.in_(of_line))
         served = select(StatusChangeRow.version_id).where(
-            StatusChangeRow.line_id == line_id, StatusChangeRow.after.in_(_IN_SERVICE)
+            StatusChangeRow.line_id == line_id, StatusChangeRow.after.in_(IN_SERVICE)
         )
         parents = select(VersionRow.parent_version_id).where(
             VersionRow.line_id != line_id, VersionRow.parent_version_id.in_(of_line)

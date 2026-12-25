@@ -13,6 +13,7 @@ from nx_engine.contracts.registry import (
     BaseModelMismatchError,
     Direction,
     FileRole,
+    FilesDeletedError,
     Health,
     InvalidCursorError,
     InvalidVersionError,
@@ -30,6 +31,7 @@ from nx_engine.contracts.registry import (
     TraceNotFoundError,
     Version,
     VersionDamagedError,
+    VersionInUseError,
     VersionNotFoundError,
     VersionOrigin,
     VersionStatus,
@@ -372,6 +374,44 @@ class VersionsSuite:
         harness.damage(second.id)
         target = harness.registry.rollback_target(SAMPLE_LINE_ID)
         assert target is not None and target.id == first.id
+
+    def test_deleting_the_files_leaves_the_record(self, harness: Harness) -> None:
+        version = harness.add("run-1")
+        gone = harness.registry.delete_files(version.id, reason="Trained on a withdrawn file.")
+        assert gone.health is Health.DELETED
+        assert (gone.health_reason, gone.files) == ("Trained on a withdrawn file.", version.files)
+        assert harness.registry.check_files(version.id).health is Health.DELETED
+        check = harness.registry.can_serve(version.id)
+        assert not check.allowed
+        assert "The files of v1 were deleted: Trained on a withdrawn file." in check.reasons
+        with pytest.raises(FilesDeletedError):
+            harness.registry.check_load(
+                version.id, LoadPurpose.CHAT, base_digest=version.base.digest
+            )
+        with pytest.raises(VersionDamagedError):
+            harness.move(version.id, S.LIVE)
+        again = harness.registry.delete_files(version.id, reason="Another reason.")
+        assert again == gone, "a second call goes on, and the first reason stays"
+
+    @pytest.mark.parametrize("status", [S.SHADOW, S.CANARY, S.LIVE, S.ROLLBACK_TARGET])
+    def test_files_in_use_go_only_when_a_person_has_decided_it(
+        self, harness: Harness, status: VersionStatus
+    ) -> None:
+        version = harness.bring_to("run-1", status)
+        with pytest.raises(VersionInUseError):
+            harness.registry.delete_files(version.id, reason="Old.")
+        assert harness.registry.get(version.id).health is Health.OK
+        gone = harness.registry.delete_files(
+            version.id, reason="The customer wants it.", actor=DANA, although_in_use=True
+        )
+        assert gone.health is Health.DELETED
+        assert gone.held is not None and gone.held.by == DANA, "it gets no more requests"
+
+    def test_files_are_not_deleted_without_a_reason(self, harness: Harness) -> None:
+        version = harness.add("run-1")
+        with pytest.raises(StatusChangeRefusedError):
+            harness.registry.delete_files(version.id, reason=" ")
+        assert harness.registry.get(version.id).health is Health.OK
 
 
 class LoadSuite:

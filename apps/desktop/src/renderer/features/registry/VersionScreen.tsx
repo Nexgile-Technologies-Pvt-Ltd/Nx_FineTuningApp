@@ -146,13 +146,17 @@ function Version({ loaded }: { loaded: VersionDetail }) {
           <>
             <Link to={tracePath('version', version.id, 'backward')}>Trace to its sources</Link>
             <Link to={`/registry/versions/${version.id}/card`}>Model card</Link>
-            <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
-            {chat && version.status !== 'retired' && (
-              <Link to={`${chat}?version=${version.id}`}>Chat with this version</Link>
+            {version.health !== 'deleted' && (
+              <>
+                <Link to={`/registry/versions/${version.id}/export`}>Export</Link>
+                {chat && version.status !== 'retired' && (
+                  <Link to={`${chat}?version=${version.id}`}>Chat with this version</Link>
+                )}
+                <Button busy={checking} onClick={checkFiles}>
+                  Check the files
+                </Button>
+              </>
             )}
-            <Button busy={checking} onClick={checkFiles}>
-              Check the files
-            </Button>
             {version.traffic_percent > 0 && !version.held && (
               <Button onClick={() => setOpen('hold')}>Hold it back</Button>
             )}
@@ -340,6 +344,12 @@ function Warnings(props: {
           because={version.health_reason}
           nextStep="Restore the file from a backup or import it again. Then choose “Check the files”."
         />
+      )}
+      {version.health === 'deleted' && (
+        <Notice tone="info" title={`The files of ${version.name} were deleted`}>
+          {version.health_reason} It can never be loaded again. Its scores, its decisions and where
+          it came from stay here.
+        </Notice>
       )}
       {signature.state === 'waiting_for_key' && (
         <Refusal

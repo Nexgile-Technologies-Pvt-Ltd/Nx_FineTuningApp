@@ -199,7 +199,7 @@ class Releases:
                 ),
             ]
             earlier = _earlier(session, row.id)
-            damage = row.health_reason if row.health == Health.DAMAGED else None
+            damage = row.health_reason if row.health != Health.OK else None
         for id, digest in data:
             value = f"{self._dataset_name(id)}. {decided[id]}"
             path = f"/datasets/versions/{id}"

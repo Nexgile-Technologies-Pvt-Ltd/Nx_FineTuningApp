@@ -304,6 +304,21 @@ it('names the damaged file', async () => {
   expect(screen.getByText('Damaged')).toBeTruthy();
 });
 
+it('keeps the record of a version whose files were deleted', async () => {
+  const gone: Detail = {
+    ...detail,
+    health: 'deleted',
+    health_reason: 'Their time limit was over.',
+  };
+  playEngine({ [`GET /versions/${ID}`]: [200, gone] });
+  show('version');
+  await screen.findByText('Files deleted');
+  screen.getByText(/Their time limit was over\. It can never be loaded again\./);
+  expect(screen.queryByRole('button', { name: 'Check the files' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Export' })).toBeNull();
+  screen.getByRole('link', { name: 'Model card' });
+});
+
 it('accepts an import only with a reason, and says that it is not signed by you', async () => {
   const waiting: Detail = { ...detail, origin: 'import', signature: { state: 'missing' } };
   const accepted: Detail = {

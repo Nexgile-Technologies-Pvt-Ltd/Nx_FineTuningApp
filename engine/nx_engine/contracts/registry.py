@@ -57,6 +57,9 @@ MAX_OVERRIDE = timedelta(days=90)
 TOPIC_VERSION_REGISTERED = "registry.version.registered"
 TOPIC_STATUS_CHANGED = "registry.version.status_changed"
 TOPIC_VERSION_DAMAGED = "registry.version.damaged"
+TOPIC_FILES_DELETED = "registry.version.files_deleted"
+"""With the ``digests`` of the files beside the data of the version. Who has a copy that was made
+from them, such as a converted one, deletes it now."""
 TOPIC_HOLD_CHANGED = "registry.version.hold_changed"
 TOPIC_GATE_OPENED = "registry.gate.opened"
 TOPIC_GATE_DECIDED = "registry.gate.decided"
@@ -172,6 +175,9 @@ class Health(StrEnum):
     OK = "ok"
     DAMAGED = "damaged"
     """A file is missing or changed. The version cannot be loaded or served."""
+    DELETED = "deleted"
+    """Its files were deleted on purpose, see ``Registry.delete_files``. It is never loaded again, and
+    its scores, its decisions and where it came from stay."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -828,6 +834,19 @@ class VersionDamagedError(RegistryError):
     next_step = "Restore the file from a backup or import it again, then check the version."
 
 
+class FilesDeletedError(VersionDamagedError):
+    code = "registry.files_deleted"
+    next_step = "Use another version, or train a new one with the same settings."
+
+
+class VersionInUseError(RegistryError):
+    """The version answers real users, or the app would go back to it."""
+
+    code = "registry.version_in_use"
+    status = 409
+    next_step = "Let another version take over first, or retire this one."
+
+
 class LoadRefusedError(RegistryError):
     """``check_load`` said no. The files must not be loaded."""
 
@@ -1043,6 +1062,26 @@ class Registry(Protocol):
         """Read every file and compare its digest. Sets or clears ``DAMAGED``."""
         ...
 
+    def delete_files(
+        self,
+        version_id: str,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+        although_in_use: bool = False,
+    ) -> Version:
+        """Delete the files of a version for good: its weights and their settings. The version stays,
+        with ``Health.DELETED``, so that its evidence can still be read. A second call goes on
+        where the first one stopped.
+
+        A file that something else needs too, such as another version, stays in the store.
+
+        Raises VersionInUseError for a version that is live, a canary, in shadow, or the one to go
+        back to. With ``although_in_use`` a person has decided it all the same: the version is
+        held back first, so that the router sends the requests to the next model of its policy.
+        Raises ``security.UnderHoldError`` while a legal hold protects the version."""
+        ...
+
     def check_load(
         self,
         version_id: str,
@@ -1252,6 +1291,17 @@ def explain_refusal(current: VersionStatus, wanted: VersionStatus) -> tuple[str,
     )
 
 
+def why_unusable(name: str, health: Health, reason: str | None) -> VersionDamagedError | None:
+    """What is wrong with the files of a version. None when nothing is."""
+    match health:
+        case Health.OK:
+            return None
+        case Health.DAMAGED:
+            return VersionDamagedError(f"{name} is damaged: {reason}")
+        case Health.DELETED:
+            return FilesDeletedError(f"The files of {name} were deleted: {reason}")
+
+
 def explain_hold(version_name: str, hold: Hold) -> str:
     return f"{version_name} is held back since {hold.since:%Y-%m-%d %H:%M} UTC. {hold.reason}"
 
@@ -1357,6 +1407,7 @@ __all__ = [
     "MAX_LIMIT",
     "MAX_OVERRIDE",
     "TAKES_TRAFFIC",
+    "TOPIC_FILES_DELETED",
     "TOPIC_GATE_CHANGED",
     "TOPIC_GATE_DECIDED",
     "TOPIC_GATE_OPENED",

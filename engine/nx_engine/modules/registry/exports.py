@@ -46,11 +46,10 @@ from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
     DatasetRef,
     FileRole,
-    Health,
     InvalidVersionError,
     RegistryError,
     Version,
-    VersionDamagedError,
+    why_unusable,
 )
 from nx_engine.contracts.security import Actor, Audit, AuditCategory, Security
 from nx_engine.core import artifacts, db
@@ -290,8 +289,9 @@ class Exporter:
                 next_step="Write why the blind cases have to leave the app.",
             )
         version = self._registry.check_files(version_id)
-        if version.health is Health.DAMAGED:
-            raise VersionDamagedError(f"{version.name} cannot be exported. {version.health_reason}")
+        unusable = why_unusable(version.name, version.health, version.health_reason)
+        if unusable is not None:
+            raise unusable
         line = self._projects.get_line(version.line_id)
         entry = self._entry(version)
         at = self._clock()

@@ -92,8 +92,8 @@ from nx_engine.contracts.registry import (
     TraceNode,
     TraceNotFoundError,
     Version,
-    VersionDamagedError,
     VersionFile,
+    VersionInUseError,
     VersionNotFoundError,
     VersionOrigin,
     VersionPage,
@@ -103,6 +103,7 @@ from nx_engine.contracts.registry import (
     explain_hold,
     explain_refusal,
     why_not,
+    why_unusable,
 )
 from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor, OwnWorkError
 
@@ -197,7 +198,7 @@ class FakeRegistry:
         self._edges: list[TraceEdge] = []
         self._gaps: dict[tuple[NodeKind, str], TraceGap] = {}
         self._ids = itertools.count(1)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.releases = FakeGates(on=True)
         """The questions of `ask_release`."""
         if samples:
@@ -351,8 +352,7 @@ class FakeRegistry:
                 )
             share = self._share(version, status, traffic_percent)
             if status in TAKES_TRAFFIC or status is VersionStatus.SHADOW:
-                if version.health is Health.DAMAGED:
-                    raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+                self._need_files(version)
                 if not self.can_serve(version_id).allowed:
                     raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
             return self._change(version, status, share, replaces, actor or LOCAL_USER, reason)
@@ -395,8 +395,7 @@ class FakeRegistry:
         return decision
 
     def _need_no_release(self, version: Version) -> None:
-        if version.health is Health.DAMAGED:
-            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        self._need_files(version)
         if version.id in self._allowed or version.status is VersionStatus.RETIRED:
             raise GateRefusedError(
                 f"{version.name} is released already, or it is retired.",
@@ -406,8 +405,9 @@ class FakeRegistry:
     def can_serve(self, version_id: str) -> ServeCheck:
         version = self.get(version_id)
         reasons = []
-        if version.health is Health.DAMAGED:
-            reasons.append(f"{version.name} is damaged: {version.health_reason}")
+        unusable = why_unusable(version.name, version.health, version.health_reason)
+        if unusable is not None:
+            reasons.append(unusable.detail)
         if version.held is not None:
             reasons.append(explain_hold(version.name, version.held))
         if version_id not in self._allowed:
@@ -419,8 +419,34 @@ class FakeRegistry:
             next_step=None if not reasons else NotReleasedError.next_step,
         )
 
+    def _need_files(self, version: Version) -> None:
+        unusable = why_unusable(version.name, version.health, version.health_reason)
+        if unusable is not None:
+            raise unusable
+
     def check_files(self, version_id: str) -> Version:
         return self.get(version_id)
+
+    def delete_files(
+        self,
+        version_id: str,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+        although_in_use: bool = False,
+    ) -> Version:
+        if not reason.strip():
+            raise StatusChangeRefusedError("This needs a reason.", next_step="Write one sentence.")
+        with self._lock:
+            version = self.get(version_id)
+            in_use = version.status not in (VersionStatus.CANDIDATE, VersionStatus.RETIRED)
+            if version.health is Health.DELETED:
+                return version
+            if in_use and not although_in_use:
+                raise VersionInUseError(f"{version.name} is in use.")
+            if in_use:
+                self.hold_back(version_id, reason=reason, actor=actor)
+            return self._update(version_id, health=Health.DELETED, health_reason=reason)
 
     def check_load(
         self,
@@ -430,8 +456,7 @@ class FakeRegistry:
         base_digest: str | None = None,
     ) -> LoadPermit:
         version = self.get(version_id)
-        if version.health is Health.DAMAGED:
-            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        self._need_files(version)
         if version.is_adapter and base_digest != version.base.digest:
             raise BaseModelMismatchError(
                 f"{version.name} was trained on {version.base.name}, revision "

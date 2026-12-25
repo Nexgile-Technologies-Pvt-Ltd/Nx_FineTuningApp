@@ -37,6 +37,7 @@ export function VersionState({
   return (
     <>
       {version.health === 'damaged' && <StatusLabel tone="bad">Damaged</StatusLabel>}{' '}
+      {version.health === 'deleted' && <StatusLabel tone="info">Files deleted</StatusLabel>}{' '}
       {version.held && <StatusLabel tone="bad">Held back</StatusLabel>}{' '}
       {version.is_practice && <StatusLabel tone="info">Practice, made up</StatusLabel>}{' '}
       <StatusLabel tone={tone}>

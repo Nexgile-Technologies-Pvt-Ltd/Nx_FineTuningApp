@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.security import Actor, Identity, Right
-from nx_engine.core.artifacts import FileState
+from nx_engine.core.artifacts import FileState, FileUse
 from nx_engine.core.errors import NotAvailableError
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
@@ -107,6 +107,14 @@ class FileStore(Protocol):
 
     def release(self, object_type: str, object_id: str) -> None:
         """This object does not need its files any more."""
+        ...
+
+    def users(self, digest: str) -> Sequence[FileUse]:
+        """Every object that needs a file."""
+        ...
+
+    def delete(self, digest: str) -> None:
+        """Removes a file at once. Refused while an object needs it."""
         ...
 
 

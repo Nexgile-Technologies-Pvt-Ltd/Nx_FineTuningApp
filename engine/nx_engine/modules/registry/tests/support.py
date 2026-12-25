@@ -11,7 +11,7 @@ from typing import BinaryIO, cast
 
 from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.registry import NewVersion, Registry, SignatureMissingError, Version
-from nx_engine.core.artifacts import FileState
+from nx_engine.core.artifacts import FileState, FileUse
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue
@@ -64,6 +64,14 @@ class MemoryFiles:
     def release(self, object_type: str, object_id: str) -> None:
         self.uses = [it for it in self.uses if it[1:3] != (object_type, object_id)]
 
+    def users(self, digest: str) -> tuple[FileUse, ...]:
+        return tuple(FileUse(*it[1:]) for it in self.uses if it[0] == digest)
+
+    def delete(self, digest: str) -> None:
+        assert not self.users(digest), "the real store refuses this"
+        self.content.pop(digest, None)
+        self.lost.add(digest)
+
     def put(self, stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
         data = stream.read()
         digest = hashlib.sha256(data).hexdigest()
@@ -110,6 +118,7 @@ class World:
             catalogue=self.catalogue,
             cost=self.cost,
             fit=self.fit,
+            retention=self.security.retention,
             secrets=self.security.secrets,
             clock=clock,
             identity=self.security.identity,
