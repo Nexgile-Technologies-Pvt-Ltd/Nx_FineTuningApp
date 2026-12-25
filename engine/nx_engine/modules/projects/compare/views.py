@@ -140,6 +140,7 @@ class TokenStep(ContractModel):
     same: float = Field(
         description="The share of tokens where student and teacher have the same first choice."
     )
+    is_result: bool = Field(description="The student of this step was kept.")
 
 
 class Distillation(ContractModel):

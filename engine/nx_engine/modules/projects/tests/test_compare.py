@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from nx_engine.contracts.distill import DistilState, ExpertRows
+from nx_engine.contracts.distill import Distillation, DistilState, ExpertRows
 from nx_engine.contracts.evaluation import RunState, TestSetKind
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.training import ValidationEvent
@@ -239,13 +239,42 @@ def test_a_teacher_without_token_scores_is_compared_by_its_written_answers_only(
 
 
 def test_token_scores_are_shown_when_the_training_reports_them(
-    screen: TestClient, line: ComparedLine, monkeypatch: pytest.MonkeyPatch
+    screen: TestClient, line: ComparedLine
 ) -> None:
-    line.distilled()
-    monkeypatch.setattr(ValidationEvent, SAME_TOKENS, 0.75, raising=False)
+    written = line.training.written
+    run_id = str(line.distilled().training_run_id)
+    written[run_id] = [
+        event.model_copy(update={SAME_TOKENS: 0.75})
+        if isinstance(event, ValidationEvent)
+        else event
+        for event in written[run_id]
+    ]
     found = teachers(screen)
     assert found["has_token_scores"] is True
     assert {it["same"] for it in found["token_steps"]} == {0.75}
+
+
+def test_a_teacher_that_scored_each_word_has_no_likelihood_of_its_answers(
+    screen: TestClient, line: ComparedLine
+) -> None:
+    """It wrote no answers, and the loss of such a training is the distance of the two models."""
+    spec = sample_distil_spec()
+    scored = {**spec.distillation.model_dump(), "method": "on_policy", "on_policy": {}}
+    scored |= {"temperature": 1.0, "show_passages": False}
+    spec = replace(spec, distillation=Distillation.model_validate(scored))
+    run_id = str(line.distilled(spec=spec).training_run_id)
+    found = teachers(screen)
+    assert (found["steps"], found["token_steps"]) == ([], [])
+    assert "against questions that it did not learn from" in found["no_steps"]["reason"]
+
+    events = line.training.written[run_id]
+    line.training.written[run_id] = [
+        event.model_copy(update={SAME_TOKENS: 0.5}) if isinstance(event, ValidationEvent) else event
+        for event in events
+    ]
+    found = teachers(screen)
+    assert (found["steps"], found["no_steps"]) == ([], None)
+    assert sum(it["is_result"] for it in found["token_steps"]) == 1
 
 
 def test_a_step_that_came_twice_counts_once_and_a_broken_loss_is_left_out(

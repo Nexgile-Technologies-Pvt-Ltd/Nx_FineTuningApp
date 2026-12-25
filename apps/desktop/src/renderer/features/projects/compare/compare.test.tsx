@@ -360,11 +360,32 @@ describe('the view', () => {
     answers['/student-and-teacher'] = {
       ...learned,
       has_token_scores: true,
-      token_steps: learned.steps.map(({ step }) => ({ step, same: 0.7 })),
+      token_steps: learned.steps.map((it) => ({
+        step: it.step,
+        same: 0.7,
+        is_result: it.is_result,
+      })),
     };
     show();
     expect((await chart('teacher-steps')).textContent).toContain('Same first choice');
     expect(screen.queryByText('Only the written answers are compared')).toBeNull();
+  });
+
+  it('shows the training of a student whose teacher scored each word and wrote no answers', async () => {
+    answers['/student-and-teacher'] = {
+      ...learned,
+      has_token_scores: true,
+      steps: [],
+      token_steps: [
+        { step: 10, same: 0.41, is_result: false },
+        { step: 20, same: 0.68, is_result: true },
+      ],
+    };
+    show();
+    const { textContent } = await chart('teacher-steps');
+    expect(textContent).toContain('came closer to its teacher, from 41% to 68%');
+    expect(textContent).toContain('held-back questions');
+    expect(textContent).not.toContain('Likelihood of the teacher');
   });
 
   it('shows apart where only the student is right, page by page', async () => {
