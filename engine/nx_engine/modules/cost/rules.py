@@ -124,7 +124,7 @@ def add_up(key: str | None, entries: Sequence[LedgerEntry]) -> TotalRow:
         key=key,
         amounts=tuple(Money.from_picos(sums[code], code) for code in sorted(sums)),
         entries=len(originals),
-        open_entries=sum(1 for e in originals if e.is_open and e.id not in corrected),
+        open_entries=len(still_open(entries)),
         estimated_entries=sum(
             1 for e in originals if e.basis is Basis.ESTIMATED and e.id not in corrected
         ),
@@ -156,7 +156,7 @@ def matches(entry: LedgerEntry, chosen: CostFilter) -> bool:
     if chosen.known_at is not None and entry.recorded_at > chosen.known_at:
         return False
     return all(
-        wanted is None or wanted == value
+        wanted is None or wanted == (value or "")
         for wanted, value in (
             (chosen.project_id, scope.project_id),
             (chosen.line_id, scope.line_id),
@@ -167,6 +167,20 @@ def matches(entry: LedgerEntry, chosen: CostFilter) -> bool:
             (chosen.activity, scope.activity),
         )
     )
+
+
+def amount_now(entry: LedgerEntry, corrections: Sequence[LedgerEntry]) -> Money | None:
+    """What this cost comes to with its corrections. ``None`` while the price is unknown."""
+    amounts = [e.amount for e in (entry, *corrections) if e.amount is not None]
+    # the first amount can be a free one without a real currency
+    amounts = [amount for amount in amounts if amount.total_picos] or amounts[:1]
+    return sum(amounts[1:], amounts[0]) if amounts else None
+
+
+def still_open(entries: Sequence[LedgerEntry]) -> list[LedgerEntry]:
+    """The entries whose price is still unknown."""
+    corrected = {entry.corrects for entry in entries if entry.corrects}
+    return [e for e in entries if e.corrects is None and e.is_open and e.id not in corrected]
 
 
 def check_entry(entry: CostEntry) -> None:
@@ -232,6 +246,23 @@ def reservation_not_found(reservation_id: str) -> CostError:
         "reservation_not_found",
         f"No money is held under “{reservation_id}”.",
         "Reserve the amount first, then settle or release it.",
+        status=404,
+    )
+
+
+def removal_needs_reason() -> CostError:
+    return CostError(
+        "budget_raise_needs_reason",
+        "Without this budget there is no limit any more, and no reason was given.",
+        "Write down why the limit goes away. The reason is kept in the activity log.",
+    )
+
+
+def budget_not_found(budget_id: str) -> CostError:
+    return CostError(
+        "budget_not_found",
+        f"There is no budget “{budget_id}”.",
+        "Reload the list of budgets.",
         status=404,
     )
 

@@ -76,7 +76,7 @@ afterEach(() => {
 
 it('says that an unknown model has an unknown cost, never zero', async () => {
   playEngine({ 'GET /prices': () => list() });
-  render(<PricesScreen />);
+  render(<PricesScreen params={{}} query={new URLSearchParams()} />);
   fireEvent.change(await screen.findByLabelText('Search prices'), { target: { value: 'gpt' } });
   await screen.findByText(/unknown cost, never a cost of zero/);
 });
@@ -93,7 +93,7 @@ it('asks which price counts when two start on the same day', async () => {
         : [201, price];
     },
   });
-  render(<PricesScreen />);
+  render(<PricesScreen params={{}} query={new URLSearchParams()} />);
   await screen.findByText('No prices yet');
   const [add] = screen.getAllByRole('button', { name: 'Add price' });
   if (add) fireEvent.click(add);
@@ -134,7 +134,7 @@ it('shows the sum when the shares do not add up to 100%', async () => {
       },
     ],
   });
-  render(<PricesScreen />);
+  render(<PricesScreen params={{}} query={new URLSearchParams()} />);
   await screen.findByText('Check this price');
   fireEvent.click(screen.getByText('sample-model'));
   await screen.findByText('Nobody compared it with its source for more than 90 days.');
@@ -155,4 +155,16 @@ it('keeps every digit of a rate and of a share', () => {
     '0.0025',
   ]);
   expect(plainName(' Amazon  Bedrock ')).toBe('amazon-bedrock');
+});
+
+it('opens the price that a cost links to', async () => {
+  playEngine({
+    'GET /prices': () => list(),
+    [`GET /prices/${price.id}`]: () => [
+      200,
+      { ...entry, withdrawn_at: '2026-12-25T10:00:00Z', withdrawn_because: 'Typing mistake' },
+    ],
+  });
+  render(<PricesScreen params={{}} query={new URLSearchParams({ price: price.id })} />);
+  await screen.findByText(/Typing mistake/);
 });

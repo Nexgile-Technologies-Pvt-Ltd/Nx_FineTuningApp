@@ -14,8 +14,9 @@ import {
   Toolbar,
   useCursorRows,
 } from '@nexgile/ui';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { engine } from '../../app/engine';
+import type { ScreenProps } from '../../app/feature';
 import { ImportPrices } from './ImportPrices';
 import { PriceDetails } from './PriceDetails';
 import { PriceForm } from './PriceForm';
@@ -58,11 +59,27 @@ type Open =
   | { what: 'import' }
   | null;
 
-export function PricesScreen() {
+/** `/pricing?price=<id>` opens one price, also when it is not in use any more. */
+export function PricesScreen({ query: address }: ScreenProps) {
   const [text, setText] = useState('');
   const [withdrawn, setWithdrawn] = useState(false);
   const [open, setOpen] = useState<Open>(null);
   const [version, setVersion] = useState(0);
+  const linked = address.get('price');
+  useEffect(() => {
+    if (!linked) return;
+    const controller = new AbortController();
+    unwrap(
+      engine.GET('/api/v1/pricing/prices/{price_id}', {
+        params: { path: { price_id: linked } },
+        signal: controller.signal,
+      }),
+    ).then(
+      (entry) => controller.signal.aborted || setOpen({ what: 'details', entry }),
+      () => controller.signal.aborted || setText(linked), // the list then says that nothing matches
+    );
+    return () => controller.abort();
+  }, [linked]);
   const rows = useCursorRows<PriceEntry>(
     async ({ cursor, limit, signal }) => {
       const query = { cursor, limit, text, withdrawn };

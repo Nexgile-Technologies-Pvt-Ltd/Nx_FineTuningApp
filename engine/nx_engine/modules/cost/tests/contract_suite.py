@@ -192,6 +192,22 @@ class CostContractSuite:
         assert ledger.totals(GroupBy.NOTHING, inside).total.entries == 1
         assert ledger.totals(GroupBy.NOTHING, outside).total.entries == 0
 
+    def test_costs_that_are_not_assigned_can_be_listed(self, ledger: Cost) -> None:
+        ledger.record(request("r1"))
+        lone = replace(request("r2"), scope=CostScope(activity=Activity.SERVING))
+        ledger.record(lone)
+        found = ledger.entries(CostFilter(line_id="")).items
+        assert [entry.entry.key for entry in found] == ["r2"]
+        assert ledger.totals(GroupBy.NOTHING, CostFilter(line_id="l1")).total.entries == 1
+
+    def test_costs_without_a_price_can_be_listed(self, ledger: Cost) -> None:
+        ledger.record(request("r1"))
+        first = ledger.record(replace(request("r2"), item=SAMPLE_UNPRICED)).entry
+        ledger.record(replace(request("r3"), item=SAMPLE_UNPRICED))
+        ledger.correct(first.id, usd("1"), "The bill says so")
+        found = ledger.entries(CostFilter(open_only=True)).items
+        assert [entry.entry.key for entry in found] == ["r3"]
+
     def test_pages(self, ledger: Cost) -> None:
         for number in range(5):
             ledger.record(request(f"r{number}"))

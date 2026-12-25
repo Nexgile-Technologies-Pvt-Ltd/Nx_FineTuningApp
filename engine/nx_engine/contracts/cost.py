@@ -180,7 +180,10 @@ class GroupBy(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CostFilter:
-    """Which entries count. ``start`` is included, ``end`` is not."""
+    """Which entries count. ``start`` is included, ``end`` is not.
+
+    An empty text asks for what is not assigned: ``business_unit=""`` gives the entries without one.
+    """
 
     start: datetime | None = None
     end: datetime | None = None
@@ -193,6 +196,9 @@ class CostFilter:
     activity: Activity | None = None
     known_at: datetime | None = None
     """Leave out entries recorded later. Shows a total as it was before a correction."""
+
+    open_only: bool = False
+    """Only the entries whose price is still unknown."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

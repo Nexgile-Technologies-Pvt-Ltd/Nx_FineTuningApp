@@ -200,7 +200,18 @@ def conditions(chosen: CostFilter | None) -> list[ColumnElement[bool]]:
         (EntryRow.cost_centre, chosen.cost_centre),
     ):
         if wanted is not None:
-            found.append(column == wanted)
+            found.append(column == wanted if wanted else column.is_(None))
+    if chosen.open_only:
+        found += [EntryRow.corrects.is_(None), EntryRow.amount_micros.is_(None)]
+        found.append(~_was_corrected(chosen))
+    return found
+
+
+def _was_corrected(chosen: CostFilter | None) -> ColumnElement[bool]:
+    correction = aliased(EntryRow)
+    found = exists().where(correction.corrects == EntryRow.id)
+    if chosen is not None and chosen.known_at is not None:
+        found = found.where(correction.recorded_at <= chosen.known_at)
     return found
 
 
@@ -254,10 +265,7 @@ def _sums(
         picos_in_all = int(micros) * 1_000_000 + int(picos)
         money.setdefault(name, []).append(Money.from_picos(picos_in_all, currency))
 
-    correction = aliased(EntryRow)
-    was_corrected = exists().where(correction.corrects == EntryRow.id)
-    if chosen is not None and chosen.known_at is not None:
-        was_corrected = was_corrected.where(correction.recorded_at <= chosen.known_at)
+    was_corrected = _was_corrected(chosen)
     still_open = and_(EntryRow.amount_micros.is_(None), ~was_corrected)
     estimated = and_(EntryRow.basis == Basis.ESTIMATED.value, ~was_corrected)
     counts: Select[Any] = select(

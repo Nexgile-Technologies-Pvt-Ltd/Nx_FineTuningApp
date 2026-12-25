@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.cost import (
@@ -218,6 +218,11 @@ def _new_alerts(row: BudgetRow, spent: SpentRow) -> list[Alert]:
     # after a higher limit or a correction, a share that is reached again is worth a new alert
     spent.alerted_percent = max(reached, default=0)
     return new
+
+
+def remove(session: Session, row: BudgetRow) -> None:
+    session.execute(delete(SpentRow).where(SpentRow.budget_id == row.id))
+    session.delete(row)
 
 
 def recount(session: Session, row: BudgetRow) -> list[Alert]:

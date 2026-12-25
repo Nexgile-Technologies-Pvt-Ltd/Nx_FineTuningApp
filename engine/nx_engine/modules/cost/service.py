@@ -154,6 +154,11 @@ class CostService:
             row = session.scalar(select(EntryRow).where(EntryRow.id == entry_id))
             return ledger.read_row(row) if row else None
 
+    def corrections(self, entry_id: str) -> tuple[LedgerEntry, ...]:
+        """What was added later to put this entry right, in order."""
+        with db.read_session() as session:
+            return tuple(ledger.read_row(row) for row in ledger.corrections_of(session, entry_id))
+
     def entries(
         self, filter: CostFilter | None = None, *, cursor: str | None = None, limit: int = 50
     ) -> EntryPage:
@@ -248,15 +253,44 @@ class CostService:
             .order_by(BudgetRow.id)
         )
         with db.read_session() as session:
-            return tuple(
-                (
-                    budgets.read_budget(row),
-                    budgets.state(session, row, self._now(), self._engine_run),
-                )
-                for row in session.scalars(query).all()
+            return tuple(self._standing(session, row) for row in session.scalars(query).all())
+
+    def all_budgets(self) -> tuple[tuple[Budget, BudgetState], ...]:
+        """Every budget and where it stands, for the screen."""
+        with db.read_session() as session:
+            rows = session.scalars(select(BudgetRow).order_by(BudgetRow.name, BudgetRow.id)).all()
+            return tuple(self._standing(session, row) for row in rows)
+
+    def remove_budget(self, budget_id: str, reason: str) -> None:
+        """Take a limit away. Like raising it, this needs a reason and is logged."""
+        if not reason.strip():
+            raise rules.removal_needs_reason()
+        with self._changes() as change:
+            row = change.session.get(BudgetRow, budget_id)
+            if row is None:
+                raise rules.budget_not_found(budget_id)
+            budget = budgets.read_budget(row)
+            budgets.remove(change.session, row)
+            self._audit.record(
+                "cost.budget_removed",
+                "budget",
+                budget_id,
+                {
+                    "name": budget.name[:300],
+                    "scope": budget.scope.value,
+                    "scope_id": budget.scope_id,
+                    "old_limit": budget.limit.show(),
+                    "reason": reason.strip()[:300],
+                },
+                category=AuditCategory.POLICY_CHANGE,
+                session=change.session,
             )
 
     # inside
+
+    def _standing(self, session: Session, row: BudgetRow) -> tuple[Budget, BudgetState]:
+        state = budgets.state(session, row, self._now(), self._engine_run)
+        return budgets.read_budget(row), state
 
     @contextmanager
     def _changes(self) -> Iterator[_Change]:

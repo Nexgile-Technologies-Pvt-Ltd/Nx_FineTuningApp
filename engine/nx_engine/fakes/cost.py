@@ -227,7 +227,8 @@ class FakeCost:
 
     def _matching(self, filter: CostFilter | None) -> list[LedgerEntry]:
         chosen = filter or CostFilter()
-        return [entry for entry in self._entries if rules.matches(entry, chosen)]
+        found = [entry for entry in self._entries if rules.matches(entry, chosen)]
+        return rules.still_open(found) if chosen.open_only else found
 
     def _state(self, budget: Budget) -> BudgetState:
         start = rules.period_start(budget.period, self._now())
