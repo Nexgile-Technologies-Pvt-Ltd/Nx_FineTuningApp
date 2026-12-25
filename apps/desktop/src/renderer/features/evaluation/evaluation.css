@@ -1,0 +1,49 @@
+/* Only what the shared components do not cover. */
+.ev-results,
+.ev-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: var(--nx-4);
+}
+
+.ev-results p,
+.ev-sides p {
+  margin: 0;
+}
+
+.ev-number {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+  align-items: baseline;
+}
+
+.ev-number strong {
+  font-size: var(--nx-text-xxl);
+}
+
+.ev-facts {
+  display: grid;
+  gap: var(--nx-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ev-text {
+  margin: 0;
+  max-block-size: 30rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ev-answer {
+  display: grid;
+  gap: var(--nx-3);
+}
+
+.ev-answer + .ev-answer {
+  padding-block-start: var(--nx-4);
+  border-block-start: 1px solid var(--nx-line);
+}

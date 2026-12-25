@@ -14,16 +14,18 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { BlindTab } from './BlindTab';
 import { CasesTab } from './CasesTab';
 import { blindWords, saveText, type VersionInfo } from './data';
+import { NewRunDialog } from './NewRunDialog';
+import { RunList } from './RunList';
 import { TestSetGraders } from './TestSetGraders';
 import { VersionsTab } from './VersionsTab';
 
-type TabId = 'cases' | 'graders' | 'versions' | 'blind';
+type TabId = 'cases' | 'runs' | 'graders' | 'versions' | 'blind';
 
 export function TestSetScreen({ params, query }: ScreenProps) {
   const id = params['id'] ?? '';
@@ -50,6 +52,8 @@ const NO = () => undefined;
 function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => void }) {
   const [tab, setTab] = useState<TabId>('cases');
   const [problem, setProblem] = useState<Problem | null>(null);
+  const [starting, setStarting] = useState(false);
+  const navigate = useNavigate();
   const set = info.test_set;
 
   async function save() {
@@ -73,9 +77,14 @@ function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => 
         title={set.name}
         trail={<Link to={`/evaluation?line=${set.line_id}`}>Test sets</Link>}
         actions={
-          <Button icon="download" onClick={() => void save()}>
-            Save as a file
-          </Button>
+          <>
+            <Button icon="download" onClick={() => void save()}>
+              Save as a file
+            </Button>
+            <Button variant="primary" onClick={() => setStarting(true)}>
+              Start a run
+            </Button>
+          </>
         }
       >
         Version {set.version} of {formatDateTime(set.created_at)},{' '}
@@ -109,16 +118,24 @@ function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => 
         onChange={setTab}
         tabs={[
           { id: 'cases', label: 'Cases', note: String(set.open_cases) },
+          { id: 'runs', label: 'Runs' },
           { id: 'graders', label: 'Graders', note: String(info.graders.length) },
           { id: 'versions', label: 'Versions' },
           { id: 'blind', label: 'Blind part', note: String(set.blind_cases) },
         ]}
       >
         {tab === 'cases' && <CasesTab info={info} onChanged={onChanged} />}
+        {tab === 'runs' && <RunList lineId={set.line_id} testSetId={set.id} />}
         {tab === 'graders' && <TestSetGraders info={info} onChanged={onChanged} />}
         {tab === 'versions' && <VersionsTab info={info} onChanged={onChanged} />}
         {tab === 'blind' && <BlindTab info={info} onChanged={onChanged} />}
       </Tabs>
+      <NewRunDialog
+        open={starting}
+        info={info}
+        onClose={() => setStarting(false)}
+        onStarted={(runId) => navigate(`/evaluation/runs/${runId}`)}
+      />
     </>
   );
 }

@@ -106,6 +106,12 @@ export function TestSetsScreen({ query }: ScreenProps) {
       <PageHeader title="Test sets" actions={add}>
         The questions that decide whether a model is good enough.{' '}
         <Link to="/evaluation/graders">Try a grader</Link>
+        {line && (
+          <>
+            {', or '}
+            <Link to={`/evaluation/runs?line=${line}`}>see all runs of this line</Link>
+          </>
+        )}
       </PageHeader>
       <Load
         state={sets}
