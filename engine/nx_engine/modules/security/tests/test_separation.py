@@ -14,7 +14,7 @@ import pytest
 import sqlalchemy as sa
 
 from nx_engine.contracts.security import THE_APP
-from nx_engine.core import db, host, jobs
+from nx_engine.core import db, jobs
 from nx_engine.core import events as core_events
 from nx_engine.core.db import Database
 from nx_engine.core.ids import new_id
@@ -267,10 +267,6 @@ def server(
         enable_modules=frozenset(module.name for module in all_modules()),
         disable_modules=frozenset(),
     )
-    # `fit`, `router` and `training` ask for the file of the database, which PostgreSQL has not
-    # (#6, #14, #19). This is what they need.
-    folder = property(lambda _: host.workspace().folder / "workspace.db")
-    monkeypatch.setattr(Database, "path", folder)
     # `as_server` only switches the login on. `fit` also needs the key of a team server.
     key = WorkspaceKey.new().derive("files")
     monkeypatch.setattr(
@@ -278,10 +274,6 @@ def server(
     )
     with running(as_server(settings, monkeypatch), monkeypatch) as opened:
         yield opened
-
-
-NOT_ON_POSTGRESQL_YET = {f"{API}curation/privacy/summary": "#10: it adds up JSON"}
-"""Routes that fail on PostgreSQL, whoever asks. Their owners know."""
 
 
 def test_no_route_shows_anything_of_another_project(server: TeamServer) -> None:
@@ -324,8 +316,7 @@ def test_no_route_shows_anything_of_another_project(server: TeamServer) -> None:
             for known in (*re.findall(r"[0-9a-f-]{36}", asked), *more.values()):
                 text = text.replace(known, "")
             shown = sorted(it for it in theirs if it in text)
-            failed = answer.status_code >= 500 and path not in NOT_ON_POSTGRESQL_YET
-            if MARK in text or shown or failed:
+            if MARK in text or shown or answer.status_code >= 500:
                 problems.append(f"{answer.status_code} {asked} {more}: {text[:300]}")
     assert not problems, "\n".join(problems)
 
