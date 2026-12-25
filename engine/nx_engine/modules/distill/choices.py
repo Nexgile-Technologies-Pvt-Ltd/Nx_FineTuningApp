@@ -6,7 +6,7 @@ choices always give the same file.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,12 +18,15 @@ from nx_engine.contracts.datasets import DatasetVersion
 from nx_engine.contracts.distill import (
     MAX_ANSWERS_PER_PROMPT,
     MAX_EXPERT_WEIGHT,
+    ON_POLICY,
+    WRITTEN_ANSWERS,
     AnswerChecks,
     BudgetChoice,
     Distillation,
     DistillError,
     DistilSpec,
     ExpertRows,
+    OnPolicy,
     OrdinaryRun,
     PromptChoice,
     TeacherChoice,
@@ -56,6 +59,11 @@ class DistilChoices(Choices):
     student_id: str
     prompt_set_id: Id
     budget: BudgetChoice
+    method: Literal["written_answers", "on_policy"] | None = None
+    """None means written answers. On-policy distillation leaves out every choice about the
+    answers of the teacher, because it writes none."""
+    on_policy: OnPolicy | None = None
+    """How the two models are compared. None means the defaults."""
     name: Annotated[str, Field(min_length=1, max_length=100)] = "Distillation"
     use_prompts: Annotated[int, Field(ge=1)] | None = None
     """A sample of this size. None means all prompts of the set."""
@@ -66,7 +74,8 @@ class DistilChoices(Choices):
     answers_per_prompt: Annotated[int, Field(ge=1, le=MAX_ANSWERS_PER_PROMPT)] = 1
     longest_answer: Annotated[int, Field(ge=16, le=32_768)] = 1024
     temperature: Annotated[float, Field(ge=0, le=2)] | None = None
-    """None means 0 for one answer, and 0.7 for several."""
+    """None means 0 for one answer, and 0.7 for several. With on-policy distillation it is the one
+    of the student, and None means 1."""
     keep_reasoning: bool = False
     show_passages: bool = True
     minimum_gap: Annotated[float, Field(ge=0, le=100)] = 5.0
@@ -101,6 +110,10 @@ class DistilChoices(Choices):
     override_reason: Annotated[str, Field(min_length=3, max_length=300)] | None = None
     """Starts it although the estimate says that the training does not fit."""
 
+    @property
+    def is_on_policy(self) -> bool:
+        return self.method == ON_POLICY
+
 
 SEVERAL_ANSWERS_TEMPERATURE = 0.7
 """With several answers to one prompt they have to differ (proposed)."""
@@ -123,9 +136,6 @@ def build_spec(
             code="distill.model_without_commit",
             next_step="Import the model again, or choose another student.",
         )
-    temperature = choices.temperature
-    if temperature is None:
-        temperature = SEVERAL_ANSWERS_TEMPERATURE if choices.answers_per_prompt > 1 else 0.0
     use = min(choices.use_prompts or prompts.count, prompts.count)
     return DistilSpec.build(
         Distillation(
@@ -135,25 +145,10 @@ def build_spec(
             ),
             prompts=PromptChoice(set_id=prompts.id, digest=prompts.digest, use=use),
             budget=choices.budget,
-            answers_per_prompt=choices.answers_per_prompt,
             longest_answer=choices.longest_answer,
-            temperature=temperature,
-            keep_reasoning=choices.keep_reasoning,
-            show_passages=choices.show_passages,
             minimum_gap=choices.minimum_gap,
-            experts=None
-            if experts is None
-            else ExpertRows(
-                version_id=experts.id,
-                # A draft has no digest. The plan says that it cannot be used.
-                digest=experts.digest or "0" * 64,
-                every_row=choices.every_expert_row,
-                weight=choices.expert_weight,
-            ),
-            checks=AnswerChecks(
-                judge_id=choices.judge_id, longer_than_experts=choices.longer_than_experts
-            ),
             ordinary=ordinary,
+            **(_on_policy(choices) if choices.is_on_policy else _written_answers(choices, experts)),
         ),
         name=f"{choices.name}: {student.name} from {teacher.name}"[:200],
         base_model={"id": student.id, "commit": student.revision},
@@ -165,6 +160,36 @@ def build_spec(
         seed=choices.seed,
         target=_target(target),
     )
+
+
+def _written_answers(choices: DistilChoices, experts: DatasetVersion | None) -> dict[str, Any]:
+    temperature = choices.temperature
+    if temperature is None:
+        temperature = SEVERAL_ANSWERS_TEMPERATURE if choices.answers_per_prompt > 1 else 0.0
+    return {
+        "method": WRITTEN_ANSWERS,
+        "answers_per_prompt": choices.answers_per_prompt,
+        "temperature": temperature,
+        "keep_reasoning": choices.keep_reasoning,
+        "show_passages": choices.show_passages,
+        "experts": None
+        if experts is None
+        else ExpertRows(
+            version_id=experts.id,
+            # A draft has no digest. The plan says that it cannot be used.
+            digest=experts.digest or "0" * 64,
+            every_row=choices.every_expert_row,
+            weight=choices.expert_weight,
+        ),
+        "checks": AnswerChecks(
+            judge_id=choices.judge_id, longer_than_experts=choices.longer_than_experts
+        ),
+    }
+
+
+def _on_policy(choices: DistilChoices) -> dict[str, Any]:
+    given = {} if choices.temperature is None else {"temperature": choices.temperature}
+    return {"method": ON_POLICY, "on_policy": choices.on_policy or OnPolicy(), **given}
 
 
 def _target(target: ComputeTarget) -> dict[str, str]:

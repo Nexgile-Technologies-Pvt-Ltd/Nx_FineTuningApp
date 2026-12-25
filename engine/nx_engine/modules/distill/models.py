@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from nx_engine.contracts.distill import ON_POLICY
 from nx_engine.core import db
 
 
@@ -77,6 +78,8 @@ class RunRow(Base):
     project_id: Mapped[str] = mapped_column(index=True)
     line_id: Mapped[str] = mapped_column(index=True)
     name: Mapped[str]
+    method: Mapped[str] = mapped_column(default="written_answers", server_default="written_answers")
+    """The one of the run file, for lists."""
     run_file: Mapped[str]
     digest: Mapped[str] = mapped_column(index=True)
     teacher_id: Mapped[str]
@@ -134,6 +137,10 @@ class RunRow(Base):
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+
+    @property
+    def is_on_policy(self) -> bool:
+        return self.method == ON_POLICY
 
 
 class AnswerRow(Base):

@@ -58,7 +58,7 @@ def test_with_the_answers_it_becomes_an_ordinary_run() -> None:
 @pytest.mark.parametrize(
     ("change", "field"),
     [
-        ({"method": "on_policy"}, "distillation.method"),
+        ({"method": "sample_method"}, "distillation.method"),
         ({"teacher": {"commit": "a" * 40}}, "distillation.teacher.id"),
         ({"budget": {"amount": "-1", "currency": "USD"}}, "distillation.budget.amount"),
         ({"answers_per_prompt": 9}, "distillation.answers_per_prompt"),

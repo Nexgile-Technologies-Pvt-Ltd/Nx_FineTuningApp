@@ -10,11 +10,15 @@ other run. Two things are different in it:
 * the dataset of its stage is empty, because the teacher has not written it yet, and
 * it has a section `distillation` with the teacher, the prompts and the budget.
 
+There are two ways to learn. With `written_answers` the teacher writes the dataset. With
+`on_policy` the dataset holds only the questions: the student writes the answers itself during the
+training, and the teacher says for each word how it would have gone on.
+
     spec = load_distil_file(text)               # raises RunFileError and names each wrong field
     run = registry.get(Distill).launch(spec, project_id=project_id, line_id=line_id)
 
-When the answers are a frozen dataset version, `DistilSpec.with_dataset` makes the `RunSpec` that
-`training` gets.
+When the answers or the questions are a frozen dataset version, `DistilSpec.with_dataset` makes the
+`RunSpec` that `training` gets.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from pydantic import (
     model_validator,
 )
 
+from nx_engine.contracts.datasets import RowPurpose
 from nx_engine.contracts.fit import OverrideReason
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
@@ -50,6 +55,7 @@ from nx_engine.contracts.training import (
     Number,
     RunFileError,
     RunSpec,
+    Stage,
     Text,
     dump_run_file,
     field_problems,
@@ -60,6 +66,22 @@ from nx_engine.contracts.training import (
 DISTIL_CHANGED = "distill.run.changed"
 """The topic when a distillation takes a step or ends, with `run_id`, `line_id`, `project_id`,
 `state` and `step`. It can come more than once for the same step."""
+
+WRITTEN_ANSWERS = "written_answers"
+ON_POLICY = "on_policy"
+
+ON_POLICY_STAGE = "distil_on_policy"
+QUESTION_ROWS = "question"
+
+
+def on_policy_is_there() -> bool:
+    """Whether the trainer and the datasets of this version of the app know on-policy
+    distillation."""
+    # TODO(#117): always true when dev111 (#14) and dev24 (#11) have taken over their part.
+    return ON_POLICY_STAGE in {method.value for method in Method} and QUESTION_ROWS in {
+        purpose.value for purpose in RowPurpose
+    }
+
 
 MAX_ANSWERS_PER_PROMPT = 8
 MAX_EXPERT_WEIGHT = 20
@@ -182,28 +204,52 @@ class AnswerChecks(_Part):
     that 90 % of the expert rows are shorter. None sets no such limit."""
 
 
+class OnPolicy(_Part):
+    """How the student and its teacher are compared, word by word. docs/decisions/E13.5.md says
+    where the defaults come from."""
+
+    divergence: Literal["reverse_kl", "forward_kl", "jensen_shannon"] = "reverse_kl"
+    """`reverse_kl`: the student learns to leave out what the teacher would not say.
+    `forward_kl`: it learns to cover everything that the teacher could say. `jensen_shannon` is
+    half of both."""
+
+    teacher_bits: Literal[16, 8, 4] = 16
+    """For each weight of the teacher. Fewer bits need less memory, and make it less exact."""
+
+
+_ON_POLICY_VALUES: Mapping[str, Any] = {
+    "on_policy": {},
+    "temperature": 1.0,
+    "show_passages": False,
+}
+"""What a run file with `method: on_policy` means when it does not say it."""
+
+
 class Distillation(_Part):
     """The section `distillation` of a run file."""
 
-    method: Literal["written_answers"] = "written_answers"
-    """The student learns from texts that the teacher wrote."""
+    method: Literal["written_answers", "on_policy"] = "written_answers"
+    """`written_answers`: the student learns from texts that the teacher wrote. `on_policy`: the
+    student writes, and the teacher scores each word."""
 
     teacher: TeacherChoice
     prompts: PromptChoice
     budget: BudgetChoice
     answers_per_prompt: Annotated[int, Field(ge=1, le=MAX_ANSWERS_PER_PROMPT)] = 1
     longest_answer: Annotated[int, Field(ge=16, le=32_768)] = 1024
-    """Tokens. An answer that does not end before this limit is left out."""
+    """Tokens. An answer that does not end before this limit is left out. With `on_policy` the
+    student stops there, and learns from what it has written."""
 
     temperature: Annotated[Number, Field(ge=0, le=2)] = 0.0
-    """0 always takes the most likely word. Several answers to one prompt need more than 0."""
+    """0 always takes the most likely word. Several answers to one prompt need more than 0. With
+    `on_policy` it is the one of the student, more than 0, and 1 when nobody says anything."""
 
     keep_reasoning: StrictBool = False
     """Whether the student also learns the reasoning steps that the teacher shows."""
 
     show_passages: StrictBool = True
     """The teacher sees the passage that a prompt cites. The student never does, unless the
-    passage is part of the prompt."""
+    passage is part of the prompt. With `on_policy` both read the same text, so it is false."""
 
     minimum_gap: Annotated[Number, Field(ge=0, le=100)] = 5.0
     """Points. So much better than the untuned student the teacher has to be on the test set, or
@@ -213,6 +259,52 @@ class Distillation(_Part):
     checks: AnswerChecks = AnswerChecks()
     ordinary: OrdinaryRun | None = None
     """None trains only the student, so the report cannot say whether it needed a teacher."""
+
+    on_policy: OnPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Only for `on_policy`. A file of the other method does not have it, so its digest stays what
+    it was."""
+
+    @property
+    def is_on_policy(self) -> bool:
+        return self.method == ON_POLICY
+
+    @model_validator(mode="before")
+    @classmethod
+    def _defaults_of_the_method(cls, data: Any) -> Any:
+        if isinstance(data, Mapping) and data.get("method") == ON_POLICY:
+            return {**_ON_POLICY_VALUES, **data}
+        return data
+
+    @model_validator(mode="after")
+    def _belongs_to_the_method(self) -> Self:
+        if not self.is_on_policy:
+            if self.on_policy is not None:
+                raise ValueError("on_policy has no meaning for the method 'written_answers'")
+            return self
+        if self.on_policy is None:
+            raise ValueError("on_policy is needed for the method 'on_policy'")
+        wrong = {
+            "teacher.commit is needed, because the trainer loads the weights of the teacher": (
+                self.teacher.commit is None
+            ),
+            "answers_per_prompt must be 1, because the student writes one answer in each pass": (
+                self.answers_per_prompt != 1
+            ),
+            "temperature must be more than 0, because the student has to try different words": (
+                self.temperature == 0
+            ),
+            "keep_reasoning must be false, because the teacher writes nothing": self.keep_reasoning,
+            "show_passages must be false, because the teacher reads what the student reads": (
+                self.show_passages
+            ),
+            "experts must be empty, because only questions are used": self.experts is not None,
+            "checks.judge_id must be empty, because there are no answers to check": (
+                self.checks.judge_id is not None
+            ),
+        }
+        if found := [problem for problem, is_wrong in wrong.items() if is_wrong]:
+            raise ValueError(f"for the method 'on_policy', {'; '.join(found)}")
+        return self
 
     @model_validator(mode="after")
     def _samples_differ(self) -> Self:
@@ -225,6 +317,26 @@ class Distillation(_Part):
 
 
 _NO_DATASET = DatasetRef(version_id="not-written-yet", digest="0" * 64)
+_NOT_THERE = (
+    "is not possible yet, because the trainer of this version of the app cannot learn this way. "
+    "Use written_answers"
+)
+
+
+def _stage_method(distillation: Distillation) -> str:
+    return ON_POLICY_STAGE if distillation.is_on_policy else Method.SFT.value
+
+
+def _teacher_of_the_stage(distillation: Distillation) -> dict[str, Any]:
+    """The same choices, in the words of `training`."""
+    assert distillation.on_policy is not None
+    return {
+        "model": {"id": distillation.teacher.id, "commit": distillation.teacher.commit},
+        "weights_bits": distillation.on_policy.teacher_bits,
+        "divergence": distillation.on_policy.divergence,
+        "temperature": distillation.temperature,
+        "longest_answer": distillation.longest_answer,
+    }
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -241,11 +353,12 @@ class DistilSpec:
         """Put a spec together. `training` holds the fields of the run file besides `stages`, and
         `settings` for its one stage. Raises `RunFileError`."""
         settings = training.pop("settings", {})
+        method = _stage_method(distillation)
         return cls.parse(
             {
                 "schema": "nx.run/v1",
                 **training,
-                "stages": [{"method": "sft", "dataset": None, "settings": settings}],
+                "stages": [{"method": method, "dataset": None, "settings": settings}],
                 "distillation": distillation.model_dump(mode="json"),
             }
         )
@@ -272,15 +385,27 @@ class DistilSpec:
             problems.append(FieldProblem("stages", "needs exactly one stage"))
             raise RunFileError(problems)
         stage = dict(stages[0])
-        if stage.get("method", Method.SFT) != Method.SFT:
-            problems.append(FieldProblem("stages[0].method", "must be sft"))
         if stage.pop("dataset", None) is not None:
             problems.append(
                 FieldProblem(
                     "stages[0].dataset",
-                    "must be empty, because the teacher writes the dataset during the run",
+                    "must be empty, because the dataset is made during the run",
                 )
             )
+        if stage.pop("teacher", None) is not None:
+            problems.append(
+                FieldProblem("stages[0].teacher", "must be in the section `distillation`")
+            )
+        if distillation is not None:
+            method = _stage_method(distillation)
+            if stage.get("method", method) != method:
+                problems.append(FieldProblem("stages[0].method", f"must be {method}"))
+            stage["method"] = method
+            if distillation.is_on_policy:
+                if not on_policy_is_there():
+                    problems.append(FieldProblem("distillation.method", _NOT_THERE))
+                    raise RunFileError(problems)
+                stage["teacher"] = _teacher_of_the_stage(distillation)
         rest["stages"] = [{**stage, "dataset": _NO_DATASET.model_dump()}]
         try:
             run = parse_run_spec(rest)
@@ -296,6 +421,7 @@ class DistilSpec:
         """The text of the run file. Every field is written, with its value of today."""
         data = yaml.safe_load(dump_run_file(self.run))
         data["stages"][0]["dataset"] = None
+        data["stages"][0].pop("teacher", None)
         data["distillation"] = self.distillation.model_dump(mode="json")
         return yaml.safe_dump(
             data, sort_keys=False, allow_unicode=True, default_flow_style=False, width=1000
@@ -307,7 +433,8 @@ class DistilSpec:
         return "sha256:" + hashlib.sha256(self.dump().encode()).hexdigest()
 
     def with_dataset(self, dataset: DatasetRef) -> RunSpec:
-        """The run file for `training`, on the dataset version that holds the answers."""
+        """The run file for `training`, on the dataset version that holds the answers, or only the
+        questions."""
         stage = self.run.stages[0].model_copy(update={"dataset": dataset})
         changes: dict[str, Any] = {"stages": (stage,)}
         if "distillation" in RunSpec.model_fields:
@@ -318,12 +445,12 @@ class DistilSpec:
 
 def ordinary_run_of(spec: DistilSpec) -> RunSpec | None:
     """The run file of the ordinary fine-tune. It differs from the one of the student only in its
-    dataset and its name."""
+    dataset, its name, and in that it has no teacher."""
     chosen = spec.distillation.ordinary
     if chosen is None:
         return None
     dataset = DatasetRef(version_id=chosen.version_id, digest=chosen.digest)
-    stage = spec.run.stages[0].model_copy(update={"dataset": dataset})
+    stage = Stage(method=Method.SFT, dataset=dataset, settings=spec.run.stages[0].settings)
     name = f"Ordinary fine-tune beside {spec.run.name}"[:200]
     return spec.run.model_copy(update={"stages": (stage,), "name": name})
 
@@ -368,10 +495,11 @@ class DistilStep(StrEnum):
     """The teacher and the untuned student answer the test set."""
 
     ANSWERS = "answers"
-    """The teacher answers the prompts."""
+    """The teacher answers the prompts. An on-policy run does not have this step."""
 
     DATASET = "dataset"
-    """The answers are filtered, mixed with expert rows and frozen."""
+    """The answers are filtered, mixed with expert rows and frozen. For an on-policy run, the
+    questions are."""
 
     TRAINING = "training"
     REPORT = "report"

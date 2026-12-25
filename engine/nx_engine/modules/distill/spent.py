@@ -1,12 +1,14 @@
 """What the teacher itself cost: tokens, GPU hours and hosting (DST-8).
 
-Every number comes from the ledger, so it is the same as on the screen "Costs". Nothing is
-calculated a second time here.
+Every number comes from the ledger, so it is the same as on the screen "Costs". Only the share of
+the teacher in an on-policy training is calculated here, because the ledger has one entry for the
+whole training: its amount is divided like the working time, which the trainer measures.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
 from nx_engine.contracts.cost import (
     THIS_COMPUTER,
@@ -18,12 +20,19 @@ from nx_engine.contracts.cost import (
 )
 from nx_engine.contracts.llm import Llm, Place
 from nx_engine.contracts.pricing import Money, PathKind, PurchasePath
+from nx_engine.contracts.training import Training, TrainingError
 from nx_engine.core import registry
 from nx_engine.core.types import BigInt
 
 from .models import RunRow
 from .money import Answer
+from .scoring import time_of
 
+SCORES = (
+    "The teacher runs in the same program as the training of the student, on the same GPU. Its part "
+    "is the time in which it read the answers of the student. While the student writes or learns, "
+    "the teacher waits in the memory of the GPU."
+)
 JUDGES = "The time of its test includes a judge that runs on the same kind of GPU."
 
 
@@ -49,6 +58,8 @@ class DistilSpent(Answer):
 class DistilTeacherCost(Answer):
     answers: DistilSpent
     """Writing the training data."""
+    scoring: DistilSpent | None
+    """Its share of the training, for on-policy distillation. None for written answers."""
     test: DistilSpent
     """Answering the test set, before anything else."""
     total: list[DistilAmount]
@@ -67,13 +78,37 @@ def teacher_cost(row: RunRow) -> DistilTeacherCost:
         test = _of_the_teacher(
             cost.totals(GroupBy.MODEL, CostFilter(job_id=row.teacher_test_id)).rows, row.teacher_id
         )
-    parts = [part for part in (answers, test) if part is not None]
+    scoring = _share_of_the_training(cost, row) if row.is_on_policy else None
+    parts = [part for part in (answers, scoring, test) if part is not None]
     return DistilTeacherCost(
         answers=_spent(answers),
+        scoring=_spent(scoring) if row.is_on_policy else None,
         test=_spent(test),
         total=_amounts(_add_up(parts)),
         open_entries=sum(part.open_entries for part in parts),
-        hosting=_hosting(row),
+        hosting=SCORES if row.is_on_policy else _hosting(row),
+    )
+
+
+def _share_of_the_training(cost: Cost, row: RunRow) -> TotalRow | None:
+    if row.training_run_id is None:
+        return None
+    training = registry.get(Training)
+    try:
+        time = time_of(training.events(row.training_run_id), training.record(row.training_run_id))
+    except TrainingError:  # Somebody deleted it.
+        return None
+    if time is None:
+        return None
+    all_of_it = cost.totals(GroupBy.NOTHING, CostFilter(job_id=row.training_run_id)).total
+    working = time.teacher_seconds + time.student_seconds
+    return replace(
+        all_of_it,
+        amounts=tuple(
+            Money(amount.micros * time.teacher_seconds // max(working, 1), amount.currency)
+            for amount in all_of_it.amounts
+        ),
+        gpu_seconds=time.teacher_seconds * time.gpus,
     )
 
 
