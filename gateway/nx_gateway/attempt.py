@@ -16,6 +16,7 @@ from nx_gateway.errors import GatewayError, model_error
 from nx_gateway.log import Entry
 from nx_gateway.masking import Masker
 from nx_gateway.settings import Settings, Target
+from nx_gateway.signals import Answer
 from nx_gateway.timing import Stopwatch
 
 type Message = MutableMapping[str, Any]
@@ -38,6 +39,8 @@ class Reply:
     """The answer to the caller. It knows whether anything was sent yet."""
 
     def __init__(self, send: Send, request_id: str, watch: Stopwatch, masker: Masker) -> None:
+        self.marks: dict[str, str] = {}
+        """More headers, about the way that led to this answer."""
         self._send = send
         self._masker = masker
         self._request_id = request_id
@@ -57,7 +60,7 @@ class Reply:
         self.status = status
         if self.on_start is not None:
             self.on_start()
-        headers = headers | {"x-nx-request-id": self._request_id}
+        headers = headers | self.marks | {"x-nx-request-id": self._request_id}
         encoded = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in headers.items()]
         await self._pass_on({"type": "http.response.start", "status": status, "headers": encoded})
 
@@ -67,6 +70,12 @@ class Reply:
     async def whole(self, status: int, data: bytes, headers: dict[str, str]) -> None:
         await self.start(status, headers | {"content-length": str(len(data))})
         await self.write(data, more=False)
+
+    async def answer(self, data: bytes) -> None:
+        """A whole answer of a model."""
+        model_ms, added_ms = self._watch.not_ours * 1000, self._watch.added_ms()
+        timing = f"model;dur={model_ms:.1f}, gateway;dur={added_ms:.1f}"
+        await self.whole(200, data, {"content-type": "application/json", "server-timing": timing})
 
     async def error(self, error: GatewayError) -> None:
         headers = {"content-type": "application/json"} | error.headers
@@ -112,8 +121,8 @@ def _text_length(part: object) -> int:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Attempt:
-    """When ``run`` returns, the caller has the whole answer. When it raises an error and
-    ``reply.started`` is still false, the caller has got nothing yet."""
+    """When ``run`` returns, the caller has the whole answer, unless ``holds`` is set. When it
+    raises an error and ``reply.started`` is still false, the caller has got nothing yet."""
 
     settings: Settings
     target: Target
@@ -126,9 +135,19 @@ class Attempt:
     watch: Stopwatch
     hear: Callable[[dict[str, Any]], None] = lambda part: None
     """Gets the first answer in whole or in pieces, to know the conversation again."""
+    looks: bool = False
+    """Somebody wants to know if this answer is good enough."""
+    asks_confidence: bool = False
+    """The model has to say how sure it is of each token. The caller does not see that."""
+    holds: bool = False
+    """A whole answer comes back from ``run`` instead of going to the caller."""
+    last_words: Callable[[Answer], str | None] = lambda answer: None
+    """Called at the end of a stream. The caller gets the text as a comment, which every
+    reader of such a stream skips."""
+    answer: Answer = field(default_factory=Answer)
     heard: Heard = field(default_factory=Heard)
 
-    async def run(self) -> None:
+    async def run(self) -> bytes | None:
         request, hide_usage = self._request()
         latest = asyncio.get_running_loop().time() + self.settings.timeouts.first_byte_seconds
         response = await self._send(request, latest)
@@ -137,8 +156,12 @@ class Attempt:
                 raise await self._refusal(response)
             if response.headers.get("content-type", "").startswith("text/event-stream"):
                 await self._stream(response, latest, hide_usage=hide_usage)
-            else:
-                await self._whole(response)
+                return None
+            data = await self._whole(response)
+            if self.holds:
+                return data
+            await self.reply.answer(data)
+            return None
         finally:
             self._estimate_usage()
             await response.aclose()
@@ -156,6 +179,8 @@ class Attempt:
             options = options if isinstance(options, dict) else {}
             hide_usage = options.get("include_usage") is not True
             payload["stream_options"] = options | {"include_usage": True}
+        if self.asks_confidence:
+            payload |= {"logprobs": True, "top_logprobs": 1}
         headers = {
             "content-type": "application/json",
             "accept": "text/event-stream" if self.entry.streamed else "application/json",
@@ -241,7 +266,7 @@ class Attempt:
                     )
         return bytes(data)
 
-    async def _whole(self, response: httpx2.Response) -> None:
+    async def _whole(self, response: httpx2.Response) -> bytes:
         data = await self._read(response, self.settings.limits.max_answer_bytes)
         answer = _object(data)
         if answer is None or (answer.get("error") and not answer.get("choices")):
@@ -253,18 +278,20 @@ class Attempt:
         self._note_usage(answer)
         self.heard.listen(answer.get("choices"))
         for choice in _choices(answer):
+            if self.looks:
+                self.answer.listen(choice)
             if choice.get("index", 0) == 0 and isinstance(choice.get("message"), dict):
                 self.hear(choice["message"])
-        model_ms = self.watch.not_ours * 1000
-        added_ms = self.watch.added_ms()
-        await self.reply.whole(
-            200,
-            data,
-            {
-                "content-type": "application/json",
-                "server-timing": f"model;dur={model_ms:.1f}, gateway;dur={added_ms:.1f}",
-            },
-        )
+        return self._without_logprobs(answer) or data
+
+    def _without_logprobs(self, answer: dict[str, Any]) -> bytes | None:
+        """None when there is nothing to hide."""
+        choices = [choice for choice in _choices(answer) if choice.get("logprobs") is not None]
+        if not self.asks_confidence or not choices:
+            return None
+        for choice in choices:
+            choice["logprobs"] = None
+        return json.dumps(answer, separators=(",", ":")).encode("ascii")
 
     async def _stream(self, response: httpx2.Response, latest: float, *, hide_usage: bool) -> None:
         splitter = sse.EventSplitter(self.settings.limits.max_answer_bytes)
@@ -281,6 +308,7 @@ class Attempt:
                             continue
                         if data is not None and data.strip() == b"[DONE]":
                             done = True
+                            out += self._comment()
                         elif data is not None:
                             chunk = _object(data)
                             if chunk is not None:
@@ -289,6 +317,8 @@ class Attempt:
                                 finished |= self._note_chunk(chunk)
                                 if hide_usage and chunk.get("usage") and not chunk.get("choices"):
                                     continue
+                                if (changed := self._without_logprobs(chunk)) is not None:
+                                    event = b"data: " + changed + b"\n\n"
                         out += event
                 except sse.TooLongError:
                     raise self._broke_off() from None
@@ -301,8 +331,12 @@ class Attempt:
             if not finished or splitter.rest().strip():
                 raise self._broke_off()
             # Some servers end without the mark, although the answer is complete.
-            await self._pass_on(sse.DONE)
+            await self._pass_on(self._comment() + sse.DONE)
         await self.reply.write(b"", more=False)
+
+    def _comment(self) -> bytes:
+        text = self.last_words(self.answer)
+        return f": {text}\n\n".encode() if text is not None else b""
 
     async def _pass_on(self, events: bytes) -> None:
         """The answer starts with its first event, not with the headers of the model."""
@@ -325,6 +359,8 @@ class Attempt:
         finished = False
         for choice in _choices(chunk):
             finished |= choice.get("finish_reason") is not None
+            if self.looks:
+                self.answer.listen(choice)
             delta = choice.get("delta")
             if isinstance(delta, dict) and choice.get("index", 0) == 0:
                 self.hear(delta)

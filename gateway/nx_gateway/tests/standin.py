@@ -20,6 +20,8 @@ USAGE = {
     "prompt_tokens_details": {"cached_tokens": 4},
 }
 
+_NO_LOGPROBS = b'{"error": {"message": "Sample: logprobs are not supported", "code": "sample"}}'
+
 
 @dataclass
 class Plan:
@@ -38,6 +40,15 @@ class Plan:
     """Send nothing more after this many pieces, but keep the connection open."""
     end_mark: bool = True
     tool_call: bool = False
+    text: str | None = None
+    """Answer this instead of ``ANSWER``, in one piece."""
+    finish_reason: str = "stop"
+    arguments: str = '{"number": "sample-1"}'
+    """Of the tool call."""
+    logprob: float | None = -0.1
+    """For each token, when the request asks for it. None: the answer never has them."""
+    refuses_logprobs: int | None = None
+    """Answer with this status when the request asks for them."""
     raw: bytes | None = None
     """Send exactly this as the answer."""
     comment: bool = False
@@ -91,7 +102,9 @@ class StandIn:
         if plan.hold is not None:
             await plan.hold.wait()
         failing = self.fail_first is None or len(self.requests) <= self.fail_first
-        if plan.status != 200 and failing:
+        if plan.refuses_logprobs is not None and payload.get("logprobs"):
+            await _whole(send, plan.refuses_logprobs, _NO_LOGPROBS, plan.headers)
+        elif plan.status != 200 and failing:
             await _whole(send, plan.status, plan.error_body, plan.headers)
         elif plan.raw is not None:
             await _whole(send, 200, plan.raw, plan.headers)
@@ -107,12 +120,15 @@ class StandIn:
         elif payload.get("stream"):
             await self._stream(payload, send)
         else:
-            message: dict[str, Any] = {"role": "assistant", "content": "".join(ANSWER)}
-            reason = "stop"
+            pieces = self._pieces()
+            message: dict[str, Any] = {"role": "assistant", "content": "".join(pieces)}
+            reason = plan.finish_reason
             if plan.tool_call:
-                message = {"role": "assistant", "content": None, "tool_calls": [_tool_call()]}
+                calls = [_tool_call(plan.arguments)]
+                message = {"role": "assistant", "content": None, "tool_calls": calls}
                 reason = "tool_calls"
             choice = {"index": 0, "message": message, "finish_reason": reason}
+            choice |= self._logprobs(payload, pieces)
             body = self._frame("chat.completion", [choice]) | {"usage": USAGE}
             await _whole(send, 200, json.dumps(body).encode(), plan.headers)
 
@@ -146,6 +162,8 @@ class StandIn:
 
         def chunk(delta: dict[str, Any], reason: str | None = None) -> bytes:
             choice = {"index": 0, "delta": delta, "finish_reason": reason}
+            if delta.get("content"):
+                choice |= self._logprobs(payload, [delta["content"]])
             return json.dumps(self._frame("chat.completion.chunk", [choice]) | extra).encode()
 
         if self.plan.error_event:
@@ -153,15 +171,27 @@ class StandIn:
             return
         yield chunk({"role": "assistant", "content": ""})
         if self.plan.tool_call:
-            yield chunk({"tool_calls": [{"index": 0} | _tool_call()]})
+            yield chunk({"tool_calls": [{"index": 0} | _tool_call(self.plan.arguments)]})
         else:
-            for piece in ANSWER:
+            for piece in self._pieces():
                 yield chunk({"content": piece})
-        yield chunk({}, "tool_calls" if self.plan.tool_call else "stop")
+        yield chunk({}, "tool_calls" if self.plan.tool_call else self.plan.finish_reason)
         if with_usage:
             yield json.dumps(self._frame("chat.completion.chunk", []) | {"usage": USAGE}).encode()
         if self.plan.end_mark:
             yield b"[DONE]"
+
+    def _pieces(self) -> list[str]:
+        return ANSWER if self.plan.text is None else [self.plan.text]
+
+    def _logprobs(self, payload: dict[str, Any], pieces: list[str]) -> dict[str, Any]:
+        if not payload.get("logprobs") or self.plan.logprob is None:
+            return {}
+        content: list[dict[str, Any]] = [
+            {"token": piece, "logprob": self.plan.logprob, "bytes": None, "top_logprobs": []}
+            for piece in pieces
+        ]
+        return {"logprobs": {"content": content}}
 
     def _frame(self, kind: str, choices: list[Any]) -> dict[str, Any]:
         return {
@@ -173,8 +203,8 @@ class StandIn:
         }
 
 
-def _tool_call() -> dict[str, Any]:
-    function = {"name": "find_claim", "arguments": '{"number": "sample-1"}'}
+def _tool_call(arguments: str) -> dict[str, Any]:
+    function = {"name": "find_claim", "arguments": arguments}
     return {"id": "call_sample", "type": "function", "function": function}
 
 

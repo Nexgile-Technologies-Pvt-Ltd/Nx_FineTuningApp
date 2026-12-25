@@ -61,6 +61,8 @@ class Runtime:
         self.guard = Guard(self.log.notice)
         self.repeats = Repeats()
         self.conversations = Conversations(self.digests)
+        self.no_confidence: set[tuple[object, ...]] = set()
+        """Models that refuse to say how sure they are. They are asked without that."""
         self.masker = Masker()
         self.masker.know([token])
         self._token = token

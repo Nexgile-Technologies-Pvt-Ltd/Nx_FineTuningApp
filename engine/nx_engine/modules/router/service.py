@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from nx_gateway.budgets import first_answer
 from nx_gateway.ids import Digests
 from nx_gateway.settings import DEFAULT_PORT, Listen
 
@@ -358,6 +359,21 @@ class RouterService:
             for failed in entry.get("failed_models", ())
             if failed["endpoint_id"] is not None
         ]
+        if (first := first_answer(entry.get("details"))) is not None and first[
+            "endpoint_id"
+        ] is not None:
+            # It answered well for its part. A stronger model had to answer the hard case.
+            records.append(
+                RequestRecord(
+                    **shared,
+                    endpoint_id=first["endpoint_id"],
+                    first_token_ms=None,
+                    total_ms=first["total_ms"],
+                    input_tokens=first["input_tokens"],
+                    output_tokens=first["output_tokens"],
+                    outcome=RequestOutcome.OK,
+                )
+            )
         asked_before = {failed["target_id"] for failed in entry.get("failed_models", ())}
         if entry["endpoint_id"] is not None and entry["target_id"] not in asked_before:
             outcomes = {

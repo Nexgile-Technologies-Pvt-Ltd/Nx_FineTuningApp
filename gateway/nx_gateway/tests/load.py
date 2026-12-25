@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx2
 
+from nx_gateway.familiar import learn
 from nx_gateway.listener import make_server, open_socket
 from nx_gateway.timing import percentile
 
@@ -156,6 +157,9 @@ def main() -> int:
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--rate", type=float, default=100, help="requests a second")
     parser.add_argument("--model-ms", type=float, default=50, help="how long the model waits")
+    parser.add_argument(
+        "--hard-cases", action="store_true", help="look at each answer for signs of a hard case"
+    )
     parser.add_argument("--serve-model", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.serve_model:
@@ -170,7 +174,7 @@ def main() -> int:
         running_gateway(Path(folder)) as control,
     ):
         port = free_port()
-        bundle = _bundle(port, int(model_port))
+        bundle = _bundle(port, int(model_port), hard_cases=options.hard_cases)
         control.put("/control/settings", json=bundle).raise_for_status()
         wait_until_it_runs(control)
         good = asyncio.run(compare(options, int(model_port), port))
@@ -199,7 +203,7 @@ def entries_of(control: httpx2.Client) -> dict[str, dict[str, Any]]:
         query = {"instance": found["instance"], "after": found["last"]}
 
 
-def _bundle(port: int, model_port: int) -> dict[str, object]:
+def _bundle(port: int, model_port: int, *, hard_cases: bool) -> dict[str, object]:
     agent = {
         "id": "agent-1",
         "slug": "claims",
@@ -229,11 +233,21 @@ def _bundle(port: int, model_port: int) -> dict[str, object]:
         "starts_on": "2026-01-01",
         "rates": [{"input_micros": 1_000_000, "output_micros": 2_000_000}],
     }
-    model = target("target-1", f"http://127.0.0.1:{model_port}/v1", prices=[price])
+    model = target("target-1", f"http://127.0.0.1:{model_port}/v1", prices=[price], kind="open")
+    policy = None
+    if hard_cases:
+        # Every sign is looked for, and none is found.
+        profile = learn("Sample text for the load test. " * 200 for _ in range(100))
+        assert profile is not None
+        model["familiar"] = profile.model_dump()
+        rule = {"id": "hard-1", "name": "Sample", "to": "target-2", "least_confidence": 0.5}
+        rule |= {"checks": ["empty", "cut_off", "not_json", "tool_call"], "unfamiliar": True}
+        policy = {"version_id": "policy-1", "number": 1, "hard_cases": [rule]}
     settings = {
         "schema": "nx.gateway/v1",
         "listen": {"port": port},
-        "targets": [model],
+        "targets": [model, model | {"id": "target-2"}],
+        "policy": policy,
         "agents": [agent],
         "keys": [key],
         "budgets": {"each": [budget]},

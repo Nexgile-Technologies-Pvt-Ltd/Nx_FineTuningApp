@@ -21,6 +21,7 @@ from nx_gateway.settings import (
     LOCAL_REGION,
     Agent,
     Choose,
+    HardCase,
     HardLimit,
     Key,
     Match,
@@ -34,6 +35,7 @@ from nx_gateway.settings import (
     Settings,
     Target,
 )
+from nx_gateway.signals import SignalKind
 
 #: The answer length to compare prices with, when the request states no limit (proposed).
 USUAL_OUTPUT_TOKENS = 500
@@ -62,6 +64,8 @@ class Request:
     has_tools: bool = False
     input_tokens: int | None = None
     max_output_tokens: int | None = None
+    counted_tokens: int | None = None
+    """How long the request is, when a model has counted it already."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -74,6 +78,8 @@ class Bond:
     version_id: str | None = None
     move_id: str | None = None
     """The move that chose this model."""
+    raised_by: str | None = None
+    """The rule for hard cases that chose this model."""
     tokens: int | None = None
     """How long the conversation is."""
 
@@ -119,6 +125,27 @@ class Moving:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Stronger:
+    """Where a hard case goes, for a request that would begin at another model."""
+
+    rule_id: str
+    candidate: Candidate
+    """Refused when this request may not go to the stronger model."""
+    signal: SignalKind | None = None
+    """Why it goes there at once. None: it is no hard case so far."""
+    stays: bool = False
+    """The conversation was a hard case before, so it is there already."""
+
+    @property
+    def is_first(self) -> bool:
+        return self.stays or self.signal is not None
+
+    @property
+    def may_answer(self) -> bool:
+        return self.candidate.verdict is not Verdict.REFUSED
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
     policy_version_id: str | None
     policy_number: int | None
@@ -142,11 +169,13 @@ class Decision:
     """None when no move counted for this request."""
     step: Step | None = None
     """None for the first request of a conversation."""
+    stronger: Stronger | None = None
+    """None when no rule for hard cases fits, or when its model is the first one anyway."""
 
     def as_dict(self, book: Book) -> dict[str, Any]:
         """For the log. The names go along, because a model can get another one later."""
         values = asdict(self)
-        del values["details"], values["moving"], values["step"]
+        del values["details"], values["moving"], values["step"], values["stronger"]
         for candidate in values["candidates"]:
             target = book.targets[candidate["target_id"]]
             candidate["target_name"], candidate["kind"] = target.name, target.kind.value
@@ -184,12 +213,14 @@ def decide(
     *,
     used: Mapping[str, int] | None = None,
     bond_for: Callable[[str | None], Bond] | None = None,
+    signal: SignalKind | None = None,
 ) -> Decision:
     """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty.
 
     ``used`` says how much of each budget is used by now. Without it, the amounts in the
     settings count. ``bond_for`` is there from the second request of a conversation on, and
-    says which model the conversation is with, for a task.
+    says which model the conversation is with, for a task. ``signal`` says that this request
+    is a hard case. It never lifts a limit, a test or a budget.
     """
     agent = book.agents[request.agent_id]
     # What the user has set for an agent counts more than what the agent says.
@@ -232,8 +263,22 @@ def decide(
         candidates.sort(key=lambda c: c.target_id == rule.last)
     candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates, bond)
     first = next((c.target_id for c in candidates if c.verdict is not Verdict.REFUSED), None)
+    stronger = _stronger(book, agent, request, task, limits, used or {}, bond)
+    if stronger is not None and stronger.stays:
+        others = [c for c in candidates if c.target_id != stronger.candidate.target_id]
+        candidates = [stronger.candidate, *others]
     if bond is not None:
         candidates = _with_its_model_first(book, request, bond, candidates)
+    if stronger is not None and not stronger.stays:
+        begins = next((c for c in candidates if c.verdict is not Verdict.REFUSED), None)
+        if begins is None or begins.target_id == stronger.candidate.target_id:
+            stronger = None
+        elif signal is not None and stronger.may_answer:
+            code, why = _HARD[signal]
+            gets_it = replace(stronger.candidate, reason_code=code, reason=why)
+            stronger = replace(stronger, signal=signal, candidate=gets_it)
+            others = [c for c in candidates if c.target_id != gets_it.target_id]
+            candidates = [gets_it, *others]
 
     wanted = [c.target_id for c in candidates if c.verdict is not Verdict.REFUSED]
     candidates = [
@@ -241,7 +286,7 @@ def decide(
     ]
     allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
     reason = moving_reason
-    if not moving_reason or not allowed:
+    if not moving_reason or not allowed or allowed[0].reason_code in _GETS_HARD_CASES:
         reason = _summary(book, rule, fitting, task, unknown, allowed, candidates)
     if allowed:
         too_expensive = wanted[: wanted.index(allowed[0].target_id)]
@@ -266,7 +311,10 @@ def decide(
         details=known,
         unknown_details=tuple(n for n in said if said[n] is not None and known[n] is None),
         moving=moving,
-        step=_step(book, bond, candidates, allowed[0].target_id) if bond and allowed else None,
+        step=_step(book, bond, candidates, allowed[0].target_id, stronger)
+        if bond and allowed
+        else None,
+        stronger=stronger,
     )
 
 
@@ -548,16 +596,92 @@ def _with_its_model_first(
     return result
 
 
-def _step(book: Book, bond: Bond, candidates: Sequence[Candidate], chosen: str) -> Step:
+def _step(
+    book: Book,
+    bond: Bond,
+    candidates: Sequence[Candidate],
+    chosen: str,
+    stronger: Stronger | None,
+) -> Step:
     if chosen == bond.target_id and bond.ended != "router.version_switched":
         return Step(kept=True, from_target_id=bond.target_id)
     its_own = next((c for c in candidates if c.target_id == bond.target_id), None)
     code, reason = "router.not_in_policy", "The policy does not name this model any more."
     if bond.ended is not None:
         code, reason = bond.ended, _ENDED[bond.ended]
+    elif stronger is not None and stronger.signal is not None:
+        code, reason = stronger.candidate.reason_code, stronger.candidate.reason
     elif its_own is not None:
         code, reason = its_own.reason_code, its_own.reason
     return Step(kept=False, from_target_id=bond.target_id, reason_code=code, reason=reason)
+
+
+# Hard cases
+
+_HARD = {
+    SignalKind.LOW_CONFIDENCE: (
+        "router.low_confidence",
+        "Another model was too unsure of its answer.",
+    ),
+    SignalKind.FAILED_CHECK: (
+        "router.failed_check",
+        "The answer of another model did not pass a check.",
+    ),
+    SignalKind.UNFAMILIAR: (
+        "router.unfamiliar",
+        "The question is unlike the training data of the tuned model.",
+    ),
+}
+GETS_HARD_CASES = "router.hard_cases"
+_GETS_HARD_CASES = {GETS_HARD_CASES, *(code for code, _ in _HARD.values())}
+
+
+def hard_case_for(policy: Policy, task: str | None) -> HardCase | None:
+    return next((h for h in policy.hard_cases if not h.tasks or task in h.tasks), None)
+
+
+def _stronger(
+    book: Book,
+    agent: Agent,
+    request: Request,
+    task: str | None,
+    limits: _Bounds,
+    used: Mapping[str, int],
+    bond: Bond | None,
+) -> Stronger | None:
+    """The model for hard cases, with everything that also counts for any other model."""
+    policy = book.settings.policy
+    rule = hard_case_for(policy, task) if policy is not None else None
+    if rule is None:
+        return None
+    target = book.targets[rule.to]
+    if target.id == agent.target_id:
+        candidate = _usual(target, request, task, limits)
+    elif (forbidden := _forbidden(target, limits)) is not None:
+        candidate = forbidden
+    elif task is None:
+        reason = "Nobody recognised the task, so no test speaks for this model."
+        candidate = _refused(target.id, "router.task_unknown", reason)
+    elif (proof := _proof(target, task)) is None:
+        candidate = _not_passed(target.id, task)
+    else:
+        candidate = _priced(target, request, proof)
+    if candidate.verdict is not Verdict.REFUSED:
+        candidate = replace(
+            candidate, reason_code=GETS_HARD_CASES, reason="It gets the hard cases of this task."
+        )
+    tokens = request.counted_tokens or (bond.tokens if bond is not None else None)
+    if candidate.verdict is not Verdict.REFUSED and is_too_long(
+        target, tokens, request.max_output_tokens
+    ):
+        candidate = _refused(target.id, *too_long(target))
+    return Stronger(
+        rule_id=rule.id,
+        candidate=_within_budgets(book, agent, request, candidate, used),
+        stays=bond is not None
+        and bond.ended is None
+        and (bond.raised_by, bond.target_id) == (rule.id, rule.to),
+    )
 
 
 # Moving a task in steps
@@ -773,6 +897,8 @@ def _summary(
         return "No model is allowed for this request."
     first = allowed[0]
     name = book.targets[first.target_id].name
+    if first.reason_code in _GETS_HARD_CASES:
+        return f"This is a hard case, so “{name}” gets it. {first.reason}"
     if first.reason_code == "router.usual_model":
         if unknown:
             why = "the agent named a task that the policy does not know"

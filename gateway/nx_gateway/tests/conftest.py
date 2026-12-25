@@ -136,8 +136,8 @@ class Gateway:
         assert len(entries) == count
         return entries
 
-    async def ask(self, **fields: Any) -> httpx2.Response:
-        return await self.http.post(self.path, json=request(**fields))
+    async def ask(self, *, headers: dict[str, str] | None = None, **fields: Any) -> httpx2.Response:
+        return await self.http.post(self.path, json=request(**fields), headers=headers)
 
 
 def target(target_id: str, base_url: str, **values: Any) -> dict[str, Any]:

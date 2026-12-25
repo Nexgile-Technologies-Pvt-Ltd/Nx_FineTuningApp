@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from nx_gateway.budgets import first_answer
 from nx_gateway.settings import Fallback
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -365,9 +366,12 @@ def _names_its_conversation(entry: Mapping[str, Any]) -> bool:
 
 def _answered(entry: Mapping[str, Any], new: str) -> bool | None:
     """Whether the new model answered a request of its share. None: nobody can tell, because
-    the caller left, or the request itself was wrong."""
+    the caller left, the request itself was wrong, or it went to a stronger model at once."""
+    if (first := first_answer(entry.get("details"))) is not None and first["target_id"] == new:
+        return True
     if entry["target_id"] != new:
-        return False
+        hard = (entry.get("details") or {}).get("hard_case") or {}
+        return None if hard.get("outcome") in ("passed_up", "stays") else False
     if entry["result"] in (Result.CANCELLED, Result.REFUSED):
         return None
     return entry["result"] not in (Result.FAILED, Result.INTERRUPTED)

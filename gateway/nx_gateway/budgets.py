@@ -13,6 +13,7 @@ from collections import Counter, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from nx_gateway.decide import cost_picos, month_of, price_at
 from nx_gateway.log import Entry
@@ -37,7 +38,7 @@ class Tally:
         self._starts: Sequence[str] = (instance,)
         """Every start of the gateway whose entries can be here, the oldest first."""
         self._since: deque[_Cost] = deque()
-        self._held: dict[str, _Cost] = {}
+        self._held: dict[str, tuple[_Cost, ...]] = {}
         self._sums: Counter[tuple[str, str]] = Counter()
 
     @property
@@ -60,6 +61,9 @@ class Tally:
                 if target is not None:
                     values["at"] = datetime.fromisoformat(values["at"])
                     self._add(values, target, instance, number)
+                    first = first_answer(values.get("details"))
+                    if first is not None and first["target_id"] in targets:
+                        self._add(values | first, targets[first["target_id"]], instance, number)
         self.apply(budgets)
 
     def apply(self, budgets: Budgets | None) -> None:
@@ -77,7 +81,7 @@ class Tally:
                     break
                 self._since.popleft()
         self._sums = Counter()
-        for cost in (*self._since, *self._held.values()):
+        for cost in (*self._since, *(cost for held in self._held.values() for cost in held)):
             self._count(cost, 1)
 
     def used(self, at: datetime) -> dict[str, int]:
@@ -85,9 +89,11 @@ class Tally:
         month = month_of(at)
         return {b.id: b.used_in(month) + self._sums[b.id, _period(b, month)] for b in self._budgets}
 
-    def hold(self, entry: Entry, target: Target, cost: int) -> None:
-        """The request goes to this model now, and may cost this much."""
-        self.release(entry.id)
+    def hold(self, entry: Entry, target: Target, cost: int, *, also: bool = False) -> None:
+        """The request goes to this model now, and may cost this much. ``also``: another model
+        has answered it before, and that answer has its price, too."""
+        if not also:
+            self.release(entry.id)
         currency = _currency(target, entry.at)
         if cost == 0 or currency is None or not self.is_needed:
             return
@@ -99,14 +105,22 @@ class Tally:
             currency=currency,
             picos=cost,
         )
-        self._held[entry.id] = held
+        self._held[entry.id] = (*self._held.get(entry.id, ()), held)
         self._count(held, 1)
 
     def release(self, request_id: str) -> None:
-        if (held := self._held.pop(request_id, None)) is not None:
+        for held in self._held.pop(request_id, ()):
             self._count(held, -1)
 
-    def add(self, entry: Entry, target: Target | None, instance: str, number: int) -> None:
+    def add(
+        self,
+        entry: Entry,
+        target: Target | None,
+        instance: str,
+        number: int,
+        *,
+        first_target: Target | None = None,
+    ) -> None:
         """The request has ended. What it really used replaces what was held for it."""
         self.release(entry.id)
         if target is not None and self.is_needed:
@@ -119,6 +133,9 @@ class Tally:
                 "output_tokens": entry.output_tokens,
             }
             self._add(values, target, instance, number)
+            first = first_answer(entry.details)
+            if first is not None and first_target is not None:
+                self._add(values | first, first_target, instance, number)
 
     def _add(self, entry: Mapping[str, object], target: Target, instance: str, number: int) -> None:
         at, given, returned = entry["at"], entry["input_tokens"], entry["output_tokens"]
@@ -148,6 +165,13 @@ class Tally:
                 agent_id=cost.agent_id, project_id=cost.project_id, line_id=cost.line_id
             ):
                 self._sums[budget.id, _period(budget, cost.month)] += sign * cost.picos
+
+
+def first_answer(details: object) -> dict[str, Any] | None:
+    """What an answer used that nobody got, because a stronger model answered instead."""
+    hard = details.get("hard_case") if isinstance(details, dict) else None
+    first = hard.get("first") if isinstance(hard, dict) else None
+    return first if isinstance(first, dict) else None
 
 
 def _period(budget: Budget, month: str) -> str:

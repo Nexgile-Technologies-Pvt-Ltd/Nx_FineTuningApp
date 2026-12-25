@@ -117,6 +117,16 @@ class Price(_Frozen):
 LOCAL_REGION = "local"
 
 
+class Familiar(_Frozen):
+    """What the training data of a tuned model looked like, see ``familiar.py``."""
+
+    words: Annotated[str, Field(min_length=4, pattern=r"^[A-Za-z0-9+/]+=*$")]
+    """The known words as bits, in base64. Not the words themselves."""
+    most_unknown: Annotated[float, Field(ge=0, le=1)]
+    """A larger share of unknown words is not familiar."""
+    most_words: Annotated[int, Field(ge=1)]
+
+
 class Target(_Frozen):
     """One way to reach one model."""
 
@@ -145,6 +155,8 @@ class Target(_Frozen):
     """The name of the key in ``Bundle.secrets``. Never the key itself."""
     context_tokens: Annotated[int, Field(ge=1)] | None = None
     """How long a conversation this model can read, with its answer. None: not known."""
+    familiar: Familiar | None = None
+    """None: nobody knows what this model was trained with."""
     stream_usage: bool = True
     """Ask for the token count at the end of a stream. Turn it off for a service that
     refuses ``stream_options``. Then the cost of streams is unknown."""
@@ -278,6 +290,33 @@ class Rule(_Frozen):
         return self
 
 
+class Check(StrEnum):
+    """What anybody can see in an answer without knowing the right one."""
+
+    EMPTY = "empty"
+    CUT_OFF = "cut_off"
+    NOT_JSON = "not_json"
+    """The request asked for JSON, and this is none, or its fields are wrong."""
+    TOOL_CALL = "tool_call"
+    """The answer calls a tool that is not there, or with wrong arguments."""
+
+
+class HardCase(_Frozen):
+    """Signs that a request is too hard for its model, and the stronger model that gets it
+    then. The hard limits, the tests and the budgets count for that model, too."""
+
+    id: Id
+    name: str
+    tasks: tuple[str, ...] = ()
+    """Empty: every task."""
+    to: Id
+    least_confidence: Annotated[float, Field(gt=0, lt=1)] | None = None
+    """None: the confidence of the model does not count."""
+    checks: tuple[Check, ...] = ()
+    unfamiliar: bool = False
+    """Also a question that is unlike the training data of a tuned model."""
+
+
 class Policy(_Frozen):
     version_id: str
     number: int
@@ -294,6 +333,8 @@ class Policy(_Frozen):
     """In the written order. The first one that fits decides."""
     conversation_minutes: Annotated[int, Field(ge=0, le=1440)] = 60
     """How long after its last request a conversation stays with its model. 0: not at all."""
+    hard_cases: tuple[HardCase, ...] = ()
+    """In the written order. The first one for the task decides."""
 
 
 class Move(_Frozen):
@@ -399,6 +440,9 @@ class Settings(_Frozen):
         for rule in self.policy.rules if self.policy else ():
             if unknown := set(rule.candidates) - targets:
                 raise ValueError(f"rule {rule.id} names unknown targets {sorted(unknown)}")
+        for hard in self.policy.hard_cases if self.policy else ():
+            if hard.to not in targets:
+                raise ValueError(f"hard case {hard.id} names the unknown target {hard.to}")
         _unique("budget", [budget.id for budget in self.budgets.each] if self.budgets else [])
         _unique("moving task", [move.task for move in self.moves])
         for move in self.moves:

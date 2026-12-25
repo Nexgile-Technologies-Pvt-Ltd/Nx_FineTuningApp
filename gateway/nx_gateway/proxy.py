@@ -8,12 +8,13 @@ import json
 import logging
 import math
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from nx_gateway.attempt import CHAT, OPERATIONS, Attempt, Message, Reply, Send, count
 from nx_gateway.behind import TASK_HEADER, named_agent
+from nx_gateway.budgets import first_answer
 from nx_gateway.conversations import Talk
 from nx_gateway.decide import (
     BUDGET_REACHED,
@@ -25,6 +26,7 @@ from nx_gateway.decide import (
     TaskNotAllowedError,
     after_failures,
     decide,
+    hard_case_for,
 )
 from nx_gateway.errors import GatewayError, model_error
 from nx_gateway.fallback import (
@@ -36,12 +38,30 @@ from nx_gateway.fallback import (
     service_runs_tools,
     wait_before,
 )
+from nx_gateway.familiar import last_question
 from nx_gateway.ids import new_id
 from nx_gateway.limits import Admission
 from nx_gateway.log import Entry, Result
 from nx_gateway.repeats import SharedAnswer
 from nx_gateway.runtime import Runtime, key_in
-from nx_gateway.settings import Agent, Key, Limits, Policy, Settings, Target, Timeouts
+from nx_gateway.settings import (
+    Agent,
+    HardCase,
+    Key,
+    Limits,
+    Policy,
+    Settings,
+    Target,
+    Timeouts,
+)
+from nx_gateway.signals import (
+    Answer,
+    Signal,
+    SignalKind,
+    is_new_question,
+    look_at,
+    unlike_training,
+)
 from nx_gateway.timing import Stopwatch
 
 __all__ = ["AUTO", "OPERATIONS", "Exchange", "Message", "Receive", "Reply", "Send"]
@@ -67,6 +87,13 @@ REPEAT_HEADER = "x-nx-repeat"
 #: gateway knows a conversation by its texts, see ``conversations.py``.
 CONVERSATION_HEADER = "x-nx-conversation"
 
+#: They tell the agent that a request was a hard case: with a stronger model, or without.
+PASSED_UP_HEADER = "x-nx-passed-up"
+NOT_PASSED_UP_HEADER = "x-nx-not-passed-up"
+#: The answer has begun, or a tool is at work. So the next question goes to the other model.
+NEXT_QUESTION = "router.next_question"
+#: A service that refuses to say how sure it is of each token answers in one of these ways.
+_REFUSES_CONFIDENCE = ("router.model_refused_request", "router.model_key_refused")
 
 CHECK_FAILED = "router.check_failed"
 _BUDGET_IS_USED = (BUDGET_REACHED, BUDGET_SWITCH)
@@ -106,6 +133,14 @@ class Exchange:
         self._target: Target | None = None
         self._talk: Talk | None = None
         self._decision: Decision | None = None
+        self._choose: Callable[..., Decision] | None = None
+        """Decides again, with a sign of a hard case."""
+        self._signal: Signal | None = None
+        """A sign of a hard case that was there before any model was asked."""
+        self._waiting: Signal | None = None
+        """A sign of a hard case for the next question of this conversation."""
+        self._first_target: Target | None = None
+        """The model whose answer nobody got, because a stronger one answered."""
         self._failed: dict[str, _Failure] = {}
         self._scope = scope
         self._send = send
@@ -150,7 +185,10 @@ class Exchange:
             entry.total_ms = self.watch.elapsed_ms()
             entry.added_ms = self.watch.added_ms()
             if self._admission is not None:
-                self._admission.end((entry.input_tokens or 0) + (entry.output_tokens or 0))
+                first = first_answer(entry.details) or {}
+                tokens = (entry.input_tokens, entry.output_tokens)
+                thrown_away = (first.get("input_tokens"), first.get("output_tokens"))
+                self._admission.end(sum(count or 0 for count in tokens + thrown_away))
             if entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK):
                 self.runtime.added_times.add(entry.added_ms)
             if self._shared is not None:
@@ -160,7 +198,13 @@ class Exchange:
                 self._keep_conversation(self._talk)
             if not self._is_repeat:
                 number = self.runtime.log.add(entry)
-                self.runtime.tally.add(entry, self._target, self.runtime.log.instance, number)
+                self.runtime.tally.add(
+                    entry,
+                    self._target,
+                    self.runtime.log.instance,
+                    number,
+                    first_target=self._first_target,
+                )
 
     async def _handle(self, agent: Agent, key: Key, headers: dict[str, str]) -> None:
         # One request uses one set of settings, also when new ones arrive meanwhile.
@@ -286,14 +330,24 @@ class Exchange:
             input_tokens=input_tokens,
             max_output_tokens=max_output_tokens,
         )
-        try:
-            decision = decide(
+
+        def choose(signal: Signal | None, counted_tokens: int | None = None) -> Decision:
+            asked = request
+            if counted_tokens is not None:
+                asked = replace(request, input_tokens=counted_tokens, counted_tokens=counted_tokens)
+            return decide(
                 book,
-                request,
+                asked,
                 key,
                 used=self.runtime.tally.used(request.at),
                 bond_for=self._talk.bond_for if self._talk is not None else None,
+                signal=signal.kind if signal is not None else None,
             )
+
+        self._choose = choose
+        signal = self._sign_of_last_answer(payload)
+        try:
+            decision = choose(signal)
         except TaskNotAllowedError:
             raise GatewayError(
                 403,
@@ -302,6 +356,10 @@ class Exchange:
                 "Name a task that the key is for, or allow this task on the router screen.",
                 kind="permission_error",
             ) from None
+        if signal is None:
+            signal = self._is_unfamiliar(book, decision, payload)
+            if signal is not None:
+                decision = choose(signal)
         self.entry.task, self.entry.decision = decision.task, decision.as_dict(book)
         if (moving := decision.moving) is not None:
             self.entry.rollout_id, self.entry.rollout_step = moving.id, moving.step
@@ -312,6 +370,8 @@ class Exchange:
             "request_tokens": request.input_tokens,
             "max_output_tokens": request.max_output_tokens,
         }
+        self._signal = signal
+        self._note_hard_case(decision, signal)
         if not decision.candidates:
             raise GatewayError(
                 503,
@@ -335,10 +395,12 @@ class Exchange:
             )
         return decision
 
-    def _note_target(self, book: Book, decision: Decision, target_id: str) -> None:
+    def _note_target(
+        self, book: Book, decision: Decision, target_id: str, *, also: bool = False
+    ) -> None:
         self._target = target = book.targets[target_id]
         cost = next(c.cost_picos for c in decision.candidates if c.target_id == target_id)
-        self.runtime.tally.hold(self.entry, target, cost or 0)
+        self.runtime.tally.hold(self.entry, target, cost or 0, also=also)
         self.entry.target_id = target.id
         self.entry.line_id, self.entry.version_id = target.line_id, target.version_id
         self.entry.endpoint_id = target.endpoint_id
@@ -365,6 +427,10 @@ class Exchange:
                 }
         entry.details["conversation"] = details
         moving, used = decision.moving, (entry.input_tokens, entry.output_tokens)
+        stronger = decision.stronger
+        is_raised = stronger is not None and (
+            stronger.is_first and stronger.candidate.target_id == target.id
+        )
         talk.answered(
             target,
             task=decision.task,
@@ -374,6 +440,165 @@ class Exchange:
             if moving is not None and moving.to_new and target.id == decision.plan[0]
             else None,
             tokens=sum(used) if None not in used else None,  # type: ignore[arg-type]
+            raised_by=stronger.rule_id if stronger is not None and is_raised else None,
+            waiting=self._waiting,
+        )
+
+    # Hard cases
+
+    def _sign_of_last_answer(self, payload: dict[str, Any]) -> Signal | None:
+        """It waits while a tool is at work, except when the call of the tool was wrong."""
+        waiting = self._talk.waiting if self._talk is not None else None
+        if waiting is None or waiting.kind is SignalKind.FAILED_CHECK:
+            return waiting
+        if is_new_question(payload.get("messages")):
+            return waiting
+        self._waiting = waiting
+        return None
+
+    def _is_unfamiliar(
+        self, book: Book, decision: Decision, payload: dict[str, Any]
+    ) -> Signal | None:
+        policy, stronger = book.settings.policy, decision.stronger
+        if policy is None or stronger is None or stronger.stays or not decision.plan:
+            return None
+        rule = hard_case_for(policy, decision.task)
+        profile = book.targets[decision.plan[0]].familiar
+        messages = payload.get("messages")
+        if rule is None or not rule.unfamiliar or profile is None or not is_new_question(messages):
+            return None
+        return unlike_training(profile, last_question(messages))
+
+    def _note_hard_case(
+        self, decision: Decision, signal: Signal | None, *, error: GatewayError | None = None
+    ) -> None:
+        """For the log and for the agent: which sign there was, and what came of it."""
+        stronger, marks = decision.stronger, self.reply.marks
+        marks.pop(PASSED_UP_HEADER, None)
+        marks.pop(NOT_PASSED_UP_HEADER, None)
+        if stronger is None or (signal is None and not stronger.stays):
+            return
+        failure = {}
+        if error is not None:
+            failure = {"outcome": "failed", "reason_code": error.code, "reason": error.message}
+        hard: dict[str, Any] = {
+            "rule_id": stronger.rule_id,
+            "to_target_id": stronger.candidate.target_id,
+        }
+        self.entry.details["hard_case"] = hard
+        if signal is None or stronger.stays:
+            hard |= {"outcome": "stays" if stronger.may_answer else "not_allowed"} | failure
+            return
+        values = signal.as_dict()
+        hard |= {"signal": values.pop("kind"), **values, "outcome": "passed_up"}
+        code, reason = stronger.candidate.reason_code, stronger.candidate.reason
+        if self._waiting is signal:
+            hard["outcome"], code = "next_question", NEXT_QUESTION
+        elif error is not None:
+            hard |= failure
+            code = error.code
+        elif not stronger.may_answer:
+            hard |= {"outcome": "not_allowed", "reason_code": code, "reason": reason}
+        if hard["outcome"] == "passed_up":
+            marks[PASSED_UP_HEADER] = signal.kind
+        else:
+            marks[NOT_PASSED_UP_HEADER] = f"{signal.kind}; reason={code}"
+
+    async def _pass_up(
+        self,
+        book: Book,
+        work: _Work,
+        limits: _TimeLimits,
+        signal: Signal,
+    ) -> bool:
+        """Ask the stronger model, while the answer of the first one waits. True: it has
+        answered. In any other case the caller gets the first answer, with a mark."""
+        entry, target, first_decision = self.entry, self._target, self._decision
+        assert self._choose is not None and target is not None and first_decision is not None
+        decision = self._choose(signal, entry.input_tokens)
+        self._note_hard_case(decision, signal)
+        stronger = decision.stronger
+        if stronger is None or not stronger.may_answer:
+            return False
+        names = ("input_tokens", "cached_input_tokens", "output_tokens", "usage_estimated")
+        used = {name: getattr(entry, name) for name in names}
+        noted, failed = entry.decision, self._failed
+        reading = self._talk.reading if self._talk is not None else None
+        heard = reading.kept() if reading is not None else None
+
+        to = book.targets[stronger.candidate.target_id]
+        entry.details["hard_case"]["first"] = {
+            "target_id": target.id,
+            "version_id": target.version_id,
+            "endpoint_id": target.endpoint_id,
+            "total_ms": self.watch.elapsed_ms(),
+            **used,
+        }
+        self._first_target, self._decision = target, decision
+        self._note_target(book, decision, to.id, also=True)
+        entry.decision = decision.as_dict(book)
+        if failed:
+            self._note_failures(book, decision, failed, to.id)
+        failure = await self._ask_in_time(replace(work, target=to, rule=None, holds=False), limits)
+        if failure is None:
+            self._waiting = None
+            return True
+
+        failed[to.id] = failure
+        self._first_target, self._decision, entry.decision = None, first_decision, noted
+        self._note_target(book, first_decision, target.id)
+        for name, value in used.items():
+            setattr(entry, name, value)
+        if reading is not None and heard is not None:
+            reading.back_to(heard)
+        self._note_hard_case(decision, signal, error=failure.error)
+        return False
+
+    async def _ask_in_time(self, work: _Work, limits: _TimeLimits) -> _Failure | None:
+        """Within the time that the caller gives for the whole request. Nothing that goes
+        wrong here is an error for the caller, as long as no answer has begun."""
+        permit = self.runtime.breaker.ask(work.target.id, last=False)
+        if permit is None:
+            return _Failure(_paused(work.target))
+        asked, on_start = self.watch.elapsed_ms(), self.reply.on_start
+        try:
+            async with asyncio.timeout_at(limits.start) as clock:
+                self.reply.on_start = lambda: clock.reschedule(limits.end)
+                with self.runtime.answering(work.target):
+                    outcome = await self._try(replace(work, permit=permit))
+        except TimeoutError:
+            if self.reply.started:
+                raise
+            outcome = _Failure(_out_of_time(limits, {}, started=False), 1)
+        except GatewayError as error:
+            if self.reply.started:
+                raise
+            outcome = _Failure(error, 1)
+        finally:
+            self.reply.on_start = on_start
+        if not isinstance(outcome, _Failure):
+            return None
+        self._note_failed(work.target, outcome, asked)
+        return outcome
+
+    def _note_failed_stronger(self, decision: Decision) -> None:
+        """The hard case went to the stronger model at once, and now another one answers."""
+        stronger = decision.stronger
+        if stronger is not None and stronger.is_first:
+            failure = self._failed.get(stronger.candidate.target_id)
+            if failure is not None:
+                self._note_hard_case(decision, self._signal, error=failure.error)
+
+    def _note_failed(self, target: Target, failure: _Failure, asked_ms: float) -> None:
+        self.entry.failed_models.append(
+            {
+                "target_id": target.id,
+                "version_id": target.version_id,
+                "endpoint_id": target.endpoint_id,
+                "error_code": failure.error.code,
+                "tries": failure.tries,
+                "total_ms": self.watch.elapsed_ms() - asked_ms,
+            }
         )
 
     async def _fail(self, error: GatewayError) -> None:
@@ -454,6 +679,9 @@ class Exchange:
         """Go through the allowed models until one answers, all within the time limits."""
         repeatable = repeatable or not service_runs_tools(payload)
         failed = self._failed
+        rule = None
+        if book.settings.policy is not None and self.entry.operation == CHAT:
+            rule = hard_case_for(book.settings.policy, decision.task)
         try:
             async with asyncio.timeout_at(limits.start) as clock:
                 self.reply.on_start = lambda: clock.reschedule(limits.end)
@@ -468,27 +696,35 @@ class Exchange:
                     self._note_target(book, decision, target_id)
                     if failed:
                         self._note_failures(book, decision, failed, target_id)
-                    work = _Work(book.settings, target, permit, payload, repeatable, limits.start)
+                        self._note_failed_stronger(decision)
+                    looks = rule is not None and rule.to != target_id and rule.to not in failed
+                    work = _Work(
+                        settings=book.settings,
+                        target=target,
+                        permit=permit,
+                        payload=payload,
+                        repeatable=repeatable,
+                        latest=limits.start,
+                        rule=rule if looks else None,
+                        holds=looks and not self.entry.streamed,
+                    )
                     asked = self.watch.elapsed_ms()
                     with self.runtime.answering(target):
-                        failure = await self._try(work)
-                    if failure is None:
-                        by_fallback = target_id != decision.plan[0]
-                        self.entry.result = (
-                            Result.ANSWERED_BY_FALLBACK if by_fallback else Result.ANSWERED
-                        )
-                        return
-                    failed[target_id] = failure
-                    self.entry.failed_models.append(
-                        {
-                            "target_id": target.id,
-                            "version_id": target.version_id,
-                            "endpoint_id": target.endpoint_id,
-                            "error_code": failure.error.code,
-                            "tries": failure.tries,
-                            "total_ms": self.watch.elapsed_ms() - asked,
-                        }
+                        outcome = await self._try(work)
+                    if isinstance(outcome, _Failure):
+                        failed[target_id] = outcome
+                        self._note_failed(target, outcome, asked)
+                        continue
+                    if outcome.held is not None:
+                        clock.reschedule(None)  # From here on, there is an answer.
+                        signal = self._look(work, outcome.answer)
+                        if signal is None or not await self._pass_up(book, work, limits, signal):
+                            await self.reply.answer(outcome.held)
+                    by_fallback = target_id != decision.plan[0]
+                    self.entry.result = (
+                        Result.ANSWERED_BY_FALLBACK if by_fallback else Result.ANSWERED
                     )
+                    return
         except TimeoutError:
             raise _out_of_time(limits, failed, started=self.reply.started) from None
         finally:
@@ -496,13 +732,41 @@ class Exchange:
         self._note_failures(book, decision, failed, None)
         raise _nobody_answered([failure.error for failure in failed.values()])
 
-    async def _try(self, work: _Work) -> _Failure | None:
+    def _look(self, work: _Work, answer: Answer) -> Signal | None:
+        """Look for a sign of a hard case. It comes back when the stronger model can answer
+        this very question. Else it waits for the next one."""
+        rule, details, decision = work.rule, self.entry.details, self._decision
+        if rule is None or decision is None:
+            return None
+        if rule.least_confidence is not None:
+            confidence = answer.confidence
+            details["confidence"] = round(confidence, 4) if confidence is not None else None
+        signal = look_at(rule, work.payload, answer)
+        if signal is None or decision.stronger is None or "hard_case" in details:
+            return None
+        may_change = signal.kind is SignalKind.FAILED_CHECK or is_new_question(
+            work.payload.get("messages")
+        )
+        if work.holds and work.repeatable and may_change:
+            return signal
+        if decision.stronger.may_answer:
+            self._waiting = signal
+        self._note_hard_case(decision, signal)
+        return None
+
+    def _last_words(self, work: _Work, answer: Answer) -> str | None:
+        """A stream has sent its headers long ago, so the mark comes at its end."""
+        self._look(work, answer)
+        mark = self.reply.marks.get(NOT_PASSED_UP_HEADER)
+        return f"{NOT_PASSED_UP_HEADER}: {mark}" if self.entry.streamed and mark else None
+
+    async def _try(self, work: _Work) -> _Failure | _Answered:
         """Ask one model, and once more where that makes sense. After a failure that comes
         back, the next model may answer. Any other one is raised."""
         fallback, permit = work.settings.fallback, work.permit
         for tries in itertools.count(1):
             try:
-                await self._ask(work)
+                answered = await self._ask(work)
             except GatewayError as error:
                 permit.failed(error.code)
                 rule = RULES.get(error.code, UNKNOWN_ERROR)
@@ -526,21 +790,42 @@ class Exchange:
                 raise
             else:
                 permit.worked()
-                return None
+                return answered
         raise AssertionError("unreachable")
 
     def _hear(self, part: dict[str, Any]) -> None:
         if self._talk is not None and self._talk.reading is not None:
             self._talk.reading.hear(part)
 
-    async def _ask(self, work: _Work) -> None:
+    async def _ask(self, work: _Work) -> _Answered:
+        """Ask for the confidence only where a rule needs it. A service that refuses that gets
+        the same request without it, and is not asked for it again."""
+        if work.rule is None or work.rule.least_confidence is None:
+            return await self._ask_once(work)
+        if work.payload.get("logprobs") is True:  # The agent wants to see them itself.
+            return await self._ask_once(work)
+        target, payload = work.target, work.payload
+        kind = (self.entry.streamed, bool(payload.get("tools")))
+        way = (target.id, target.base_url, target.upstream_model, kind)
+        if way in self.runtime.no_confidence:
+            return await self._ask_once(work)
+        try:
+            return await self._ask_once(work, asks_confidence=True)
+        except GatewayError as error:
+            if self.reply.started or error.code not in _REFUSES_CONFIDENCE:
+                raise
+        answered = await self._ask_once(work)
+        self.runtime.no_confidence.add(way)
+        return answered
+
+    async def _ask_once(self, work: _Work, *, asks_confidence: bool = False) -> _Answered:
         entry = self.entry
         if self._talk is not None and self._talk.reading is not None:
             self._talk.reading.again()
         # Counts of an answer that broke off are not those of the next one.
         entry.input_tokens = entry.cached_input_tokens = entry.output_tokens = None
         entry.usage_estimated = False
-        await Attempt(
+        attempt = Attempt(
             settings=work.settings,
             target=work.target,
             key=self.runtime.service_key(work.target),
@@ -550,7 +835,12 @@ class Exchange:
             reply=self.reply,
             watch=self.watch,
             hear=self._hear,
-        ).run()
+            looks=work.rule is not None,
+            asks_confidence=asks_confidence,
+            holds=work.holds,
+            last_words=lambda answer: self._last_words(work, answer),
+        )
+        return _Answered(await attempt.run(), attempt.answer)
 
     def _note_failures(
         self, book: Book, decision: Decision, failed: dict[str, _Failure], next_one: str | None
@@ -567,7 +857,7 @@ class Exchange:
             )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _Work:
     """One model, and what there is to ask it."""
 
@@ -578,6 +868,17 @@ class _Work:
     repeatable: bool
     """The request may go out again after a model could have worked on it."""
     latest: float
+    rule: HardCase | None = None
+    """Look at the answer for signs of a hard case."""
+    holds: bool = False
+    """The answer waits here until somebody has looked at it."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Answered:
+    held: bytes | None
+    """The whole answer, when the caller has not got it yet."""
+    answer: Answer
 
 
 @dataclass(frozen=True, slots=True)

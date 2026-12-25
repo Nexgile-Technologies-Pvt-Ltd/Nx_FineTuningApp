@@ -25,6 +25,7 @@ from typing import Any, NamedTuple
 from nx_gateway.decide import CONVERSATION_ENDED, CONVERSATION_OTHER_TASK, Bond
 from nx_gateway.ids import Digests
 from nx_gateway.settings import Target
+from nx_gateway.signals import Signal
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,8 @@ class Its(NamedTuple):
     version_id: str | None = None
     move_id: str | None = None
     """The move that gave this model its share."""
+    raised_by: str | None = None
+    """The rule for hard cases that chose this model."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -61,8 +64,8 @@ class Link:
     last_task: str
     tokens: int | None = None
     """How long the conversation was then, counted by the model."""
-    waiting: Mapping[str, Any] | None = None
-    """A sign that the last answer was a hard case. It counts at the next question."""
+    waiting: Signal | None = None
+    """A sign that the last question was a hard case. It counts at the next one."""
 
     def bond(self, task: str | None, now: datetime, minutes: int) -> Bond:
         """The model that the next question belongs to, and whether that still counts."""
@@ -80,6 +83,7 @@ class Link:
             ended=ended,
             version_id=model.version_id,
             move_id=model.move_id,
+            raised_by=model.raised_by,
             tokens=self.tokens,
         )
 
@@ -148,6 +152,13 @@ class Reading:
     def again(self) -> None:
         """Another model answers instead."""
         self._answer = self._new_answer()
+
+    def kept(self) -> tuple[Trail, list[object]]:
+        return self._answer, self._calls
+
+    def back_to(self, kept: tuple[Trail, list[object]]) -> None:
+        """An earlier answer is the one that counts."""
+        self._answer, self._calls = kept
 
     def hear(self, part: Mapping[str, Any]) -> None:
         """A whole answer, or a piece of one."""
@@ -251,6 +262,14 @@ class Talk:
             return None
         return lambda task: link.bond(task, self._now, self._minutes)
 
+    @property
+    def waiting(self) -> Signal | None:
+        """The sign of a hard case in the last answer, unless that was too long ago."""
+        bond_for = self.bond_for
+        if self.link is None or bond_for is None:
+            return None
+        return None if bond_for(None).ended == CONVERSATION_ENDED else self.link.waiting
+
     def answered(
         self,
         target: Target,
@@ -260,7 +279,8 @@ class Talk:
         now: datetime,
         move_id: str | None,
         tokens: int | None,
-        waiting: Mapping[str, Any] | None = None,
+        raised_by: str | None = None,
+        waiting: Signal | None = None,
     ) -> None:
         """The conversation is with this model from now on."""
         if not self.named:
@@ -273,7 +293,7 @@ class Talk:
             CONVERSATION_ENDED
         ):
             link = None
-        model = Its(target.id, target.version_id, move_id)
+        model = Its(target.id, target.version_id, move_id, raised_by)
         self._all.keep(
             self._key,
             Link(
@@ -333,4 +353,5 @@ def _link(values: Mapping[str, Any]) -> Link:
     if any(time.tzinfo is None for time in times.values()):
         raise ValueError("a time without a zone")
     models = {str(task): Its(*its) for task, its in values["models"].items()}
-    return Link(**{**values, **times, "models": models})
+    waiting = Signal.read(values["waiting"]) if values.get("waiting") else None
+    return Link(**{**values, **times, "models": models, "waiting": waiting})

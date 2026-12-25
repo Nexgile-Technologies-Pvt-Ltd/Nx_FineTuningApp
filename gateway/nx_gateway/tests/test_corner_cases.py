@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
@@ -128,7 +129,7 @@ async def test_something_that_is_not_an_answer(gateway: Gateway, standin: StandI
 
 
 async def test_unknown_fields_go_on_as_they_came(gateway: Gateway, standin: StandIn) -> None:
-    fields = {
+    fields: dict[str, Any] = {
         "sample_new_field": {"deep": [1, 2.5, None, "ü😀"]},
         "seed": 12345678901234567890,
         "stream_options": {"sample_option": True},
