@@ -8,7 +8,6 @@ nothing else. It says nothing about any real model.
 
 # mypy: ignore-errors
 
-import json
 import sys
 from pathlib import Path
 
@@ -63,15 +62,9 @@ def main(folder: Path, seed: int) -> None:
         tie_word_embeddings=False,
     )
     LlamaForCausalLM(config).to(torch.float32).save_pretrained(folder)
+    # It says nothing about a start token and spaces, as many real models do. The app has to find out
+    # what `transformers` makes of the text (docs/decisions/E22.8.md).
     words.save_pretrained(folder)
-    # llama.cpp guesses these two when nobody states them, and guesses other than `transformers`.
-    # The model would then be trained on one text and asked with another (docs/decisions/E22.8.md).
-    settings = folder / "tokenizer_config.json"
-    stated = json.loads(settings.read_text("utf-8")) | {
-        "add_bos_token": False,
-        "add_prefix_space": False,
-    }
-    settings.write_text(json.dumps(stated, indent=2), "utf-8")
 
 
 if __name__ == "__main__":

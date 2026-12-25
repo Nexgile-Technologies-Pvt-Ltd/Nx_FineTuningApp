@@ -33,7 +33,9 @@ from pathlib import Path
 
 import uvicorn
 from nx_engine.contracts.compute import Compute, PackKind
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import NewVersion, Registry, VersionFile
+from nx_engine.contracts.security import Security
 from nx_engine.core import artifacts, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.ids import new_id
@@ -103,12 +105,16 @@ class Orders:
             for name in ("run.yaml", "inputs.json"):
                 shutil.copy(there / name, here)
             shutil.copytree(there / "data", here / "data")
+            # The app encrypts the rows of a run that has ended, with the key of its project (DSK-12).
+            project_id = registry.get(Projects).get_line(made.line_id).project_id
+            registry.get(Security).files.for_project(project_id).unlock_folder(here / "data")
             python = Path(os.environ["NX_MLX"]) / "bin" / "python"
             # The code of this checkout, and not the copy that was installed with the environment.
             code = os.pathsep.join(
                 str(ROOT / it) for it in ("workers/mlx", "workers/trainer", "engine")
             )
-            run(python, "-m", "nx_mlx", "--run-dir", here, "--model-dir", base, PYTHONPATH=code)
+            words = ("-m", "nx_mlx", "--run-dir", here, "--model-dir", base)
+            run(python, *words, tells=here / "events.jsonl", PYTHONPATH=code)
             *_, adapter = sorted((here / "adapter").iterdir())
             files = [
                 VersionFile(
@@ -134,7 +140,8 @@ class Orders:
         )
 
 
-def run(*command: object, **more: str) -> None:
+def run(*command: object, tells: Path | None = None, **more: str) -> None:
+    """`tells` is a file in which the command says why it failed, besides what it prints."""
     done = subprocess.run(
         [str(word) for word in command],
         env={**os.environ, **more},
@@ -143,7 +150,10 @@ def run(*command: object, **more: str) -> None:
         timeout=280,
     )
     if done.returncode != 0:
-        raise RuntimeError(f"{command[0]} failed:\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}")
+        said = tells.read_text("utf-8")[-2000:] if tells and tells.exists() else ""
+        raise RuntimeError(
+            f"{command[0]} failed:\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}\n{said}"
+        )
 
 
 def main() -> None:
