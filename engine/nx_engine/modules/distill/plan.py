@@ -41,7 +41,7 @@ from nx_engine.contracts.training import TargetKind
 from nx_engine.core.types import BigInt, Id, utc_now
 
 from .choices import DistilChoices, best_gpu, build_spec, target_id_of
-from .estimate import ordinary_estimate, teacher_estimate, training_estimate
+from .estimate import ordinary_estimate, teacher_estimate, teacher_test, training_estimate
 from .experts import ENOUGH_FOR_A_LENGTH, Experts, ExpertsError, ExpertSummary
 from .money import (
     Answer,
@@ -440,9 +440,8 @@ class Planner:
                     next_step=may_start.next_step,
                 )
             )
-        costs = teacher_estimate(
-            choice, sizes, teacher.kind, self.llm.find_route(teacher.id), self.pricing, self.now()
-        )
+        route, now = self.llm.find_route(teacher.id), self.now()
+        costs = teacher_estimate(choice, sizes, teacher.kind, route, self.pricing, now)
         extra = 0 if experts is None or choice.experts is None else choice.experts.weight
         extra *= 0 if experts is None else experts.count
         estimate = estimate_of(
@@ -455,6 +454,9 @@ class Planner:
             if labelled is None
             else ordinary_estimate(spec, student, labelled, self.compute, target.id),
             ordinary_rows=None if labelled is None else labelled.rows,
+            test=None
+            if test_set is None or first is not None
+            else teacher_test(test_set, teacher, sizes, route, self.pricing, now),
         )
         budget = None
         if teacher_can_answer:

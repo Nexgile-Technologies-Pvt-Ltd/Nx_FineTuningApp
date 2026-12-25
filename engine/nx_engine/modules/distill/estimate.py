@@ -19,6 +19,7 @@ from nx_engine.contracts.catalogue import ModelEntry, ModelKind
 from nx_engine.contracts.compute import Compute, ComputeError, Estimate, Method, Workload
 from nx_engine.contracts.cost import THIS_COMPUTER
 from nx_engine.contracts.distill import Distillation, DistilSpec
+from nx_engine.contracts.evaluation import AnswerSettings, TestSet
 from nx_engine.contracts.llm import ModelRoute, Place
 from nx_engine.contracts.pricing import (
     GpuUsage,
@@ -96,6 +97,41 @@ def teacher_estimate(
         high=price.high,
         basis=price.basis,
         hourly=price.hourly,
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TeacherTest:
+    """What the teacher's answers to the test set cost, before it writes anything."""
+
+    cases: int
+    low: Money | None
+    high: Money | None
+    basis: str
+    by_the_hour: bool = False
+
+
+def teacher_test(
+    test_set: TestSet,
+    teacher: ModelEntry,
+    sizes: Sizes,
+    route: ModelRoute,
+    pricing: Pricing,
+    now: datetime,
+) -> TeacherTest:
+    """`evaluation` tells no module how long its questions are. So the estimate takes them to be
+    as long as the prompts, which ask for the same task."""
+    cases, longest = test_set.open_cases, AnswerSettings().max_output_tokens
+    tokens_in = math.ceil(cases * sizes.tokens / max(sizes.count, 1))
+    steps = HOSTED_REASONING if teacher.kind is ModelKind.HOSTED else 0
+    low_out, high_out = math.ceil(cases * longest / SHORT_ANSWER), cases * (longest + steps)
+    price = _price(teacher.id, route, cases, tokens_in, low_out, high_out, pricing, now)
+    return TeacherTest(
+        cases=cases,
+        low=price.low,
+        high=price.high,
+        basis=price.basis,
+        by_the_hour=price.hourly is not None,
     )
 
 

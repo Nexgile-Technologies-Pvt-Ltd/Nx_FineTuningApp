@@ -431,7 +431,7 @@ function Start(props: {
           <div className="ds-budget">
             <NumberField
               label="Budget"
-              hint="For the teacher and all training together."
+              hint={`For the answers of the teacher and all training together.${repair ? '' : ' The test before the start is not paid from it.'}`}
               {...form.field('budget')}
             />
             <TextField

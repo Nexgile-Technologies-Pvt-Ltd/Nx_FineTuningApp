@@ -114,6 +114,7 @@ export const cost = (low: number | null, high: number | null) => ({
 });
 
 export const estimate: Estimate = {
+  test: { cases: 200, cost: cost(260_000, 2_050_000), by_the_hour: false },
   teacher: {
     prompts: 400,
     answers: 400,
@@ -135,7 +136,7 @@ export const estimate: Estimate = {
     cost: cost(1_000_000, 2_000_000),
   },
   ordinary: null,
-  total: cost(1_520_000, 6_100_000),
+  total: cost(1_780_000, 8_150_000),
   budget: {
     amount_micros: '25000000',
     currency: 'USD',

@@ -58,7 +58,10 @@ it('needs a teacher, a student, prompts and a budget, and nothing else', async (
   const router = open(NEW);
   await showPlan();
   const table = screen.getByRole('grid', { name: 'Estimate' });
-  expect(within(table).getByText('$1.52 to $6.10')).toBeTruthy();
+  // The test costs money too, and the sum has it.
+  expect(within(table).getByText(/^Answers 200 cases of the test set/)).toBeTruthy();
+  expect(within(table).getByText('$0.26 to $2.05')).toBeTruthy();
+  expect(within(table).getByText('$1.78 to $8.15')).toBeTruthy();
   press('Start the distillation');
   await screen.findByRole('heading', { name: 'Sample distillation' });
   expect(router.state.location.pathname).toBe(`/distill/runs/${RUN}`);
@@ -235,7 +238,7 @@ it('shows a teacher that is paid by the hour without a made-up sum', async () =>
   expect(table.getByText('by the hour')).toBeTruthy();
   expect(table.getByText(hour)).toBeTruthy();
   expect(
-    screen.getByText('the training, and as many hours of the teacher as the rest pays for'),
+    screen.getByText('the training, and as many hours of the teacher as the rest pays for. The test is not part of it'),
   ).toBeTruthy();
 });
 

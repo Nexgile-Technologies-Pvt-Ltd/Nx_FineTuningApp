@@ -340,7 +340,7 @@ function rowsAndMemory(training: Estimate['training']): string {
 }
 
 export function EstimateView({ estimate, scores }: { estimate: Estimate; scores: boolean }) {
-  const { teacher, training, ordinary, total, budget } = estimate;
+  const { test, teacher, training, ordinary, total, budget } = estimate;
   return (
     <>
       <DataTable
@@ -349,6 +349,18 @@ export function EstimateView({ estimate, scores }: { estimate: Estimate; scores:
         columns={columns}
         rowId={(row) => row.id}
         rows={[
+          ...(test
+            ? [
+                {
+                  id: 'test',
+                  part: 'Test of the teacher',
+                  what: `Answers ${plural(test.cases, 'case', 'cases')} of the test set, before anything else. Your budget does not pay for it`,
+                  time: 'not known yet',
+                  cost: test.cost,
+                  byTheHour: test.by_the_hour,
+                },
+              ]
+            : []),
           {
             id: 'teacher',
             part: 'Teacher',
@@ -395,7 +407,7 @@ export function EstimateView({ estimate, scores }: { estimate: Estimate; scores:
           },
           {
             label: 'It covers',
-            value: whatItCovers(estimate),
+            value: `${whatItCovers(estimate)}${test ? '. The test is not part of it' : ''}`,
           },
         ]}
       />
