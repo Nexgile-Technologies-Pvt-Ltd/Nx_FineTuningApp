@@ -316,7 +316,8 @@ def test_full_tuning_gives_a_whole_model_that_no_run_goes_on_from(lab: Lab, choi
     assert refused.json()["code"] == "training.adapter_not_found"
 
     # A run file that names the whole model as its start is refused too.
-    [(result, _)] = finished_adapters(service().folder(run["id"]))
+    files = service().files_of_project(CLAIMS_PROJECT_ID)
+    [(result, _)] = finished_adapters(service().folder(run["id"]), files)
     start = {"run_id": run["id"], "adapter_digest": result.digest}
     again = choices(TINY_ID, start_from=start)
     refused = lab.client.post(lab.api + "/plan", json=again)

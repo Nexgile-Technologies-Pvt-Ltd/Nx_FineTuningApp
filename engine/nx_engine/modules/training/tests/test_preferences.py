@@ -20,13 +20,13 @@ from nx_engine.contracts.training import (
     Target,
     TargetKind,
     TrainingError,
-    file_digest,
     load_run_file,
 )
 from nx_engine.fakes.datasets import PREFERENCE_VERSION_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.training import sample_spec
 
+from ..locks import LOCKED, digest_of
 from ..pairs import look_at, warnings_of
 from ..rules import Begin, DataShape, ModelShape
 from ..service import service
@@ -242,7 +242,8 @@ def test_a_run_goes_on_from_the_chosen_adapter(
     inputs = RunInputs.model_validate_json(folder.inputs.read_bytes())
     assert inputs.start_adapter == "start"
     weights = folder.path / "start" / "adapter_model.safetensors"
-    assert file_digest(weights) == body["start_from"]["adapter_digest"]
+    files = service().files_of_project(CLAIMS_PROJECT_ID)
+    assert digest_of(files, weights) == body["start_from"]["adapter_digest"]
     # The same file again starts from the same adapter.
     again = lab.wait(lab.post(f"/runs/{run['id']}/repeat", status=201)["id"])
     assert again["start_from_run_id"] == first["id"]
@@ -272,7 +273,8 @@ def test_an_adapter_that_does_not_fit_is_refused(
 def test_a_damaged_adapter_starts_nothing(lab: Lab, choices: Make, first: dict[str, Any]) -> None:
     body = next_choices(lab, choices, first)
     digest = lab.post("/plan", body)["candidates"][0]["digest"]
-    weights = service().folder(first["id"]).adapter / "stage-0" / "adapter_model.safetensors"
+    folder = service().folder(first["id"]).adapter / "stage-0"
+    weights = folder / f"adapter_model.safetensors{LOCKED}"  # The run has ended.
     weights.write_bytes(weights.read_bytes() + b"x")
     launch = lab.post("/launches", {"choices": body, "confirmed": [digest]}, status=201)
     run = lab.wait(launch["runs"][0]["id"])
@@ -322,8 +324,9 @@ def test_the_first_adapter_stays_when_the_second_part_does_not_end(lab: Lab, cho
     assert "adapter_model.safetensors" in names
     begin = options_after(lab, run_id)["begin"]
     folder = service().folder(run_id)
-    assert begin["adapter_digest"] == file_digest(
-        folder.adapter / "stage-0" / "adapter_model.safetensors"
+    assert begin["adapter_digest"] == digest_of(
+        service().files_of_project(CLAIMS_PROJECT_ID),
+        folder.adapter / "stage-0" / "adapter_model.safetensors",
     )
 
 

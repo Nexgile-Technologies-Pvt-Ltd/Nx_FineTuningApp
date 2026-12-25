@@ -12,13 +12,14 @@ from nx_engine.contracts.compute import price_name
 from nx_engine.contracts.cost import THIS_COMPUTER, Budget, BudgetScope, CostFilter, Spending
 from nx_engine.contracts.pricing import GpuUsage, Money
 from nx_engine.contracts.security import AuditFilter
-from nx_engine.contracts.training import RUN_FINISHED, RunInputs, load_run_file, read_checkpoint
+from nx_engine.contracts.training import RUN_FINISHED, RunInputs, load_run_file
 from nx_engine.core import events
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
 from ..forks import checkpoint_folder
+from ..locks import LOCKED, checkpoint_state
 from ..service import service
 from .conftest import Lab
 from .test_launch import start
@@ -194,7 +195,8 @@ def test_a_fork_records_its_parent_and_what_changed(lab: Lab, parent: dict[str, 
     folder = service().folder(fork["id"])
     inputs = RunInputs.model_validate_json(folder.inputs.read_bytes())
     assert inputs.start_checkpoint == "checkpoints/stage-0/checkpoint-30"
-    state = read_checkpoint(folder.resolve(inputs.start_checkpoint))
+    files = service().files_of_project(CLAIMS_PROJECT_ID)
+    state = checkpoint_state(files, folder.resolve(inputs.start_checkpoint))
     assert state is not None
     assert state.run_id == parent["id"], "the copy still says who made it"
     file = load_run_file(service().run_file(fork["id"]))
@@ -261,7 +263,8 @@ def test_a_checkpoint_that_is_gone_or_damaged_starts_no_fork(
     path = f"/runs/{parent['id']}/fork"
     assert refused(lab, path, {"step": 31})[0] == "training.checkpoint_not_found"
     folder = checkpoint_folder(service().folder(parent["id"]), 0, 30)
-    (folder / "sample.txt").write_text("damaged")
+    damaged = next(folder.glob(f"*{LOCKED}"))  # The parent has ended.
+    damaged.write_bytes(damaged.read_bytes()[:-1])
     assert refused(lab, path, {"step": 30})[0] == "training.checkpoint_damaged"
     assert len(lab.get("/runs", line_id=CLAIMS_LINE_ID)) == 1
 

@@ -18,6 +18,7 @@ from nx_engine.core import artifacts, events, registry
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
 from ..line import RUN_FILES, TrainingOfALine
+from ..locks import files_in, read_file
 from ..searches import Searches
 from ..service import service
 from .conftest import Lab
@@ -211,7 +212,12 @@ def test_trials_never_see_the_rows_of_a_test_set(lab: Lab, wish: Make) -> None:
     assert len(done["table"]) == 2
     for one in done["table"]:
         folder = service().folder(one["run_id"])
-        texts = [path.read_text("utf-8") for path in folder.data.rglob("*.jsonl")]
+        files = service().files_of_project(CLAIMS_PROJECT_ID)
+        texts = [
+            read_file(files, path).decode()
+            for path in files_in(folder.data)
+            if path.suffix == ".jsonl"
+        ]
         assert len(texts) == 2, "the rows to train on, and those to check with"
         assert any("Sample validation question" in text for text in texts)
         assert not any("Sample test" in text for text in texts)

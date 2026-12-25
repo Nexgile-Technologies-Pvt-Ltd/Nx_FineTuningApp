@@ -41,7 +41,6 @@ from .models import LaunchRow, RunRow
 from .plan import LaunchPlan, PlanProblem, WeightsChoice
 from .rules import Recommendation
 from .service import changes_of, service
-from .starts import finished_adapters
 
 router = APIRouter()
 router.include_router(api_search.router)
@@ -591,7 +590,7 @@ def _run_view(row: RunRow) -> RunView:
         changes=changes_of(row),
         repeats_run_id=row.repeats_run_id,
         has_result=bool(row.result_files),
-        has_adapter=bool(finished_adapters(service().folder(row.id), models=False)),
+        has_adapter=service().has_adapter(row),
         start_from_run_id=spec.start_from.run_id if spec.start_from else None,
         loading=service().loading(row.id),
         server_step=server_step,

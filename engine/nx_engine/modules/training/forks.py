@@ -16,8 +16,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from nx_engine.contracts.security import FileDamagedError, WorkspaceFiles
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
+    CheckpointEvent,
     Event,
     FieldProblem,
     RowsEvent,
@@ -28,8 +30,11 @@ from nx_engine.contracts.training import (
     TrainingError,
     ValidationEvent,
     parse_run_spec,
+    read_checkpoint,
 )
 from nx_engine.core.types import BigInt, ContractModel, UtcDatetime
+
+from .locks import copy_folder, find_all, find_file
 
 NEW_RUN = "Start a new run with these settings. It begins from the first step."
 _STAGE = re.compile(r"stages\[(\d+)\]\.?(.*)")
@@ -78,19 +83,26 @@ def kept_checkpoints(folder: RunFolder, events: Sequence[Event]) -> list[KeptChe
         stage: min((loss, step) for (at, step), loss in losses.items() if at == stage)[1]
         for stage in {stage for stage, _ in losses}
     }
+    # A run that ended has locked its files, which changes their times and sizes a little.
+    saved = {
+        (event.stage, event.step): event for event in events if isinstance(event, CheckpointEvent)
+    }
     found = []
-    for seal in folder.checkpoints.glob(f"stage-*/checkpoint-*/{CHECKPOINT_FILE}"):
+    for seal in find_all(folder.checkpoints, f"stage-*/checkpoint-*/{CHECKPOINT_FILE}"):
         stage, step = (part.rpartition("-")[2] for part in seal.parts[-3:-1])
         if not stage.isdigit() or not step.isdigit():
             continue
         try:
             place = int(stage), int(step)
+            event = saved.get(place)
             found.append(
                 KeptCheckpoint(
                     stage=place[0],
                     step=place[1],
-                    bytes=sum(f.stat().st_size for f in seal.parent.rglob("*") if f.is_file()),
-                    saved_at=datetime.fromtimestamp(seal.stat().st_mtime, UTC),
+                    bytes=event.bytes
+                    if event
+                    else sum(f.stat().st_size for f in seal.parent.rglob("*") if f.is_file()),
+                    saved_at=event.at if event else _modified(seal),
                     validation_loss=losses.get(place),
                     best=best.get(place[0]) == place[1],
                 )
@@ -199,9 +211,19 @@ def require_steps_left(spec: RunSpec, stage: int, step: int, events: Sequence[Ev
         )
 
 
-def copy_checkpoint(parent: RunFolder, folder: RunFolder, stage: int, step: int) -> str:
+def _modified(seal: Path) -> datetime:
+    found = find_file(seal)
+    if found is None:
+        raise FileNotFoundError(seal)
+    return datetime.fromtimestamp(found.stat().st_mtime, UTC)
+
+
+def copy_checkpoint(
+    parent: RunFolder, folder: RunFolder, stage: int, step: int, files: WorkspaceFiles
+) -> str:
     """Puts the checkpoint, and the results of the stages before it, into the folder of the new
-    run. The worker finds it there and goes on, as after a pause. Gives its place."""
+    run. The worker finds it there and goes on, as after a pause. Gives its place. The copies
+    are readable for the worker, also when the parent has locked its files."""
     source, target = (checkpoint_folder(one, stage, step) for one in (parent, folder))
     pairs = [(source, target)]
     pairs += [(parent.adapter / f"stage-{n}", folder.adapter / f"stage-{n}") for n in range(stage)]
@@ -215,6 +237,18 @@ def copy_checkpoint(parent: RunFolder, folder: RunFolder, stage: int, step: int)
             status=507,
             next_step="Free some space, then fork the run again.",
         )
-    for one, other in pairs:
-        shutil.copytree(one, other)
+    try:
+        for one, other in pairs:
+            copy_folder(files, one, other)
+    except FileDamagedError:
+        state = None
+    else:
+        state = read_checkpoint(target)
+    if state is None:
+        raise TrainingError(
+            f"The checkpoint of step {step} is damaged, so no run can go on from it.",
+            code="training.checkpoint_damaged",
+            status=409,
+            next_step="Fork the run from another checkpoint.",
+        )
     return target.relative_to(folder.path).as_posix()

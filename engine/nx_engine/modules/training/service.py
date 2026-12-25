@@ -40,7 +40,13 @@ from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
-from nx_engine.contracts.security import LOCAL_USER, AuditCategory, AuditResult, Security
+from nx_engine.contracts.security import (
+    LOCAL_USER,
+    AuditCategory,
+    AuditResult,
+    Security,
+    WorkspaceFiles,
+)
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     RUN_FINISHED,
@@ -66,7 +72,6 @@ from nx_engine.contracts.training import (
     compare_environments,
     dump_run_file,
     load_run_file,
-    read_checkpoint,
     read_record,
 )
 from nx_engine.core import artifacts, db, events, host, registry
@@ -88,6 +93,7 @@ from .forks import (
     with_changes,
 )
 from .line import RUN_FILES, TrainingOfALine
+from .locks import checkpoint_state, find_all, find_file, lock_run, unlock_run
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
 from .plan import Planner, best_gpu, check_target, problem_of, upper_amount
 from .prepare import check_dataset, prepare_run_folder
@@ -184,6 +190,10 @@ class TrainingService:
     def _security(self) -> Security:
         return registry.get(Security)
 
+    def files_of_project(self, project_id: str) -> WorkspaceFiles:
+        """What locks and reads the files of the runs of this project (DSK-12, NFR-4)."""
+        return self._security.files.for_project(project_id)
+
     @property
     def planner(self) -> Planner:
         return Planner(
@@ -205,12 +215,15 @@ class TrainingService:
             line_id=row.line_id,
             spec=load_run_file(row.run_file),
             folder=self.folder(row.id),
+            files=self.files_of_project(row.project_id),
         )
 
     def newest_adapter(self, run_id: str) -> StartAdapter:
         """Of the last part of this run that ended. Another run can go on from it."""
         row = self.row(run_id)
-        found = finished_adapters(self.folder(run_id), models=False)
+        found = finished_adapters(
+            self.folder(run_id), self.files_of_project(row.project_id), models=False
+        )
         if not found:
             raise TrainingError(
                 f"No part of “{row.name}” has ended with an adapter, so there is nothing to start "
@@ -223,6 +236,11 @@ class TrainingService:
 
     def folder(self, run_id: str) -> RunFolder:
         return RunFolder(self._folder() / run_id)
+
+    def has_adapter(self, row: RunRow) -> bool:
+        """Another run can go on from it."""
+        files = self.files_of_project(row.project_id)
+        return bool(finished_adapters(self.folder(row.id), files, models=False))
 
     # --- start ------------------------------------------------------------------------
 
@@ -392,7 +410,7 @@ class TrainingService:
         if stage >= len(old.stages):
             raise TrainingError(f"This run has no stage {stage + 1}.")
         source = checkpoint_folder(self.folder(run_id), stage, step)
-        if not (source / CHECKPOINT_FILE).is_file():
+        if find_file(source / CHECKPOINT_FILE) is None:
             raise TrainingError(
                 f"The checkpoint of step {step} is not on this computer any more. A run keeps "
                 "only its newest checkpoints and the best one.",
@@ -406,7 +424,7 @@ class TrainingService:
         require_fit(changed, stage)
         require_steps_left(spec, stage, step, self.events(run_id))
         require_confirmed(unusual(spec, only=list(changed)), confirmed_unusual)
-        if read_checkpoint(source) is None:
+        if checkpoint_state(self.files_of_project(row.project_id), source) is None:
             raise TrainingError(
                 f"The checkpoint of step {step} is damaged, so no run can go on from it.",
                 code="training.checkpoint_damaged",
@@ -597,7 +615,11 @@ class TrainingService:
         begin, folder = how.begin, self.folder(row.id)
         start = (
             copy_checkpoint(
-                self.folder(begin.run_id), folder, begin.stage, begin.parent.checkpoint_step
+                self.folder(begin.run_id),
+                folder,
+                begin.stage,
+                begin.parent.checkpoint_step,
+                self.files_of_project(self.row(begin.run_id).project_id),
             )
             if begin
             else None
@@ -608,9 +630,7 @@ class TrainingService:
             self._datasets,
             code_version=__version__,
             parent=begin.parent if begin else None,
-            start_adapter=(
-                bring(self.start_adapter(spec.start_from), folder) if spec.start_from else None
-            ),
+            start_adapter=(self._bring(spec.start_from, folder) if spec.start_from else None),
             start_checkpoint=start,
             base_weights_digest=model.weights_digest,
             max_seconds=how.max_seconds,
@@ -635,6 +655,10 @@ class TrainingService:
             override=how.override,
         )
         self._change(row.id, start_with=None)
+
+    def _bring(self, start_from: StartFrom, folder: RunFolder) -> str:
+        start = self.start_adapter(start_from)
+        return bring(start, folder, self.files_of_project(start.project_id))
 
     def _could_not_start(self, run_id: str, error: Exception) -> None:
         problem = problem_of(error)
@@ -792,11 +816,28 @@ class TrainingService:
         self._downloads.stop_all()
 
     def _watch(self) -> None:
+        self.lock_ended_runs()
         while not self._closing.wait(LOOK_EVERY_S):
             try:
                 self.look_after_runs()
             except Exception:
                 log.exception("the open runs could not be looked at")
+
+    def lock_ended_runs(self) -> None:
+        """In case the power went off between the end of a run and its lock."""
+        ended = [state.value for state in FINAL]
+        query = sa.select(RunRow.id, RunRow.project_id).where(RunRow.state.in_(ended))
+        with db.read_session() as session:
+            runs = list(session.execute(query))
+        for run_id, project_id in runs:
+            self._lock_files(run_id, project_id)
+
+    def _lock_files(self, run_id: str, project_id: str) -> None:
+        try:
+            lock_run(self.files_of_project(project_id), self.folder(run_id))
+        except Exception:
+            # It stays readable until the next start of the engine, which tries again.
+            log.exception("the files of the run %s could not be locked", run_id)
 
     def look_after_runs(self) -> None:
         """Writes down what ended, and keeps each running one in its budget."""
@@ -978,7 +1019,15 @@ class TrainingService:
         for number, stage in enumerate(run.spec.stages):
             check_dataset(stage, number, self._datasets)
         self._hold(row, running=True)
-        return self._steer(run_id, "resumed", self._compute.resume, RESUMABLE)
+        files, folder = self.files_of_project(row.project_id), self.folder(run_id)
+        # The worker of a failed run goes on in its own folder, which was locked at the end.
+        unlock_run(files, folder)
+        try:
+            return self._steer(run_id, "resumed", self._compute.resume, RESUMABLE)
+        except Exception:
+            if RunState(self.row(run_id).state) in FINAL:
+                lock_run(files, folder)
+            raise
 
     def cancel(self, run_id: str, *, by_search: bool = False) -> Run:
         self._leave_trials_alone(run_id, by_search)
@@ -1131,6 +1180,7 @@ class TrainingService:
                 summary,
                 reason if state is not RunState.SUCCEEDED else None,
             )
+        self._lock_files(run_id, row.project_id)
         self._settle(run_id, gpu_seconds)
 
     def _collect(self, run_id: str) -> list[dict[str, Any]]:
@@ -1235,7 +1285,7 @@ class _EventLog:
 
 
 def _result_folder(folder: RunFolder) -> Path | None:
-    done = sorted(folder.adapter.glob("stage-*/nx_adapter.json"))
+    done = find_all(folder.adapter, "stage-*/nx_adapter.json")
     if done:
         return done[-1].parent
     newest = best = None

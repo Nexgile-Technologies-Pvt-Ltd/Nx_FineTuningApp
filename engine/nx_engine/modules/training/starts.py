@@ -11,8 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import ValidationError
-
+from nx_engine.contracts.security import FileDamagedError, WorkspaceFiles
 from nx_engine.contracts.training import (
     Adapter,
     AdapterFormat,
@@ -25,7 +24,9 @@ from nx_engine.contracts.training import (
     file_digest,
 )
 
-FOLDER = "start"
+from .locks import START, copy_file, find_all, find_file, read_file
+
+FOLDER = START
 """In the folder of the new run."""
 _NOTE = "nx_adapter.json"
 WEIGHTS = {
@@ -56,19 +57,19 @@ type FindStart = Callable[[StartFrom], StartAdapter]
 
 
 def finished_adapters(
-    folder: RunFolder, *, models: bool = True
+    folder: RunFolder, files: WorkspaceFiles, *, models: bool = True
 ) -> list[tuple[AdapterResult, Path]]:
     """Of each part that ended, the last one first. `models=False` leaves out whole models,
-    because a run cannot go on from them."""
+    because a run cannot go on from them. `files` reads them after the run has locked them."""
     found = []
-    for note in sorted(folder.adapter.glob(f"stage-*/{_NOTE}"), reverse=True):
+    for note in reversed(find_all(folder.adapter, f"stage-*/{_NOTE}")):
         try:
-            result = AdapterResult.model_validate_json(note.read_bytes())
-        except (OSError, ValidationError):
+            result = AdapterResult.model_validate_json(read_file(files, note))
+        except (OSError, ValueError):  # FileDamagedError and ValidationError are ValueErrors
             continue
         if not models and result.format.is_whole_model:
             continue
-        if (note.parent / WEIGHTS[result.format]).is_file():
+        if find_file(note.parent / WEIGHTS[result.format]):
             found.append((result, note.parent))
     return found
 
@@ -128,25 +129,32 @@ def _shape(adapter: Adapter) -> tuple[object, ...]:
     return adapter.type, adapter.rank, adapter.alpha, adapter.target_modules
 
 
-def bring(start: StartAdapter, folder: RunFolder) -> str:
-    """Copies the adapter into the folder of the new run, and gives its place there."""
+def bring(start: StartAdapter, folder: RunFolder, files: WorkspaceFiles) -> str:
+    """Copies the adapter into the folder of the new run, and gives its place there. The copy
+    is readable for the worker, also when the earlier run has locked its own."""
     target = folder.path / FOLDER
     weights = WEIGHTS[start.result.format]
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
     try:
         for name in (weights, "adapter_config.json", _NOTE):
-            shutil.copyfile(start.folder / name, target / name)
+            copy_file(files, start.folder / name, target / name)
     except FileNotFoundError:
         raise _gone(start.run_name) from None
+    except FileDamagedError:
+        raise _damaged(start.run_name) from None
     if file_digest(target / weights) != start.result.digest:
-        raise TrainingError(
-            f"The adapter of “{start.run_name}” was changed or damaged after its run ended.",
-            code="training.adapter_damaged",
-            status=409,
-            next_step="Repeat that run, and start from the new one.",
-        )
+        raise _damaged(start.run_name)
     return FOLDER
+
+
+def _damaged(name: str) -> TrainingError:
+    return TrainingError(
+        f"The adapter of “{name}” was changed or damaged after its run ended.",
+        code="training.adapter_damaged",
+        status=409,
+        next_step="Repeat that run, and start from the new one.",
+    )
 
 
 def _gone(name: str) -> TrainingError:
@@ -166,9 +174,10 @@ def find(
     line_id: str,
     spec: RunSpec,
     folder: RunFolder,
+    files: WorkspaceFiles,
 ) -> StartAdapter:
     """The adapter with this digest. A run with two parts has two of them."""
-    for result, place in finished_adapters(folder):
+    for result, place in finished_adapters(folder, files):
         if result.digest == start_from.adapter_digest:
             return StartAdapter(
                 run_id=start_from.run_id,
