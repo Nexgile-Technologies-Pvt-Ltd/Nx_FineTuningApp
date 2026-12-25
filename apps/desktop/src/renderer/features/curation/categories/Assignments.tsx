@@ -9,6 +9,7 @@ import {
   ErrorState,
   KeyValueList,
   Load,
+  Notice,
   plural,
   type Problem,
   SelectField,
@@ -19,7 +20,9 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
+import { pathTo } from '../project';
 import { asPage } from '../requests';
 import {
   type Assignment,
@@ -277,7 +280,9 @@ function Details(props: {
 
   return (
     <div className="nx-stack">
-      <AssignmentState row={row} />
+      <div>
+        <AssignmentState row={row} />
+      </div>
       <KeyValueList
         items={[
           { label: 'Category', value: row.category_name ?? 'none yet' },
@@ -319,7 +324,19 @@ function Details(props: {
           )}
         </Load>
       )}
-      <Preview documentId={row.document_id} />
+      {row.review_reason === 'on_hold' ? (
+        <Notice
+          tone="info"
+          title="Nobody sees its text before a person has decided about the personal data in it."
+          action={
+            <Link to={pathTo(`/privacy/documents/${row.document_id}`, projectId)}>
+              Look at the document
+            </Link>
+          }
+        />
+      ) : (
+        <Preview documentId={row.document_id} />
+      )}
     </div>
   );
 }

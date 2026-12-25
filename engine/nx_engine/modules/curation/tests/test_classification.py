@@ -241,10 +241,13 @@ def test_the_hit_rate_comes_from_labels_that_a_person_gave_blindly(
     assert rows(ready)[wrong.id].category_id == category(ready, "Complaints")
 
 
-def test_documents_that_a_person_sorted_are_not_drawn(
+def test_documents_that_a_person_sorted_or_that_are_on_hold_are_not_drawn(
     ready: CurationService, add: AddDocument
 ) -> None:
     corrected, other = add("a.pdf", TRAVEL), add("b.pdf", TRAVEL)
+    add("held.pdf", "Write to mara.beispiel@example.com about the trip.")
+    rules = PrivacyRules(actions={**PrivacyRules().actions, "email": PrivacyAction.HOLD})
+    ready.screening.save_rules(PROJECT, rules, 0)
     sort_all(ready)
     ready.classification.assign(PROJECT, [corrected.id], category(ready, "Contracts"))
     labels = ready.classification.draw_labels(PROJECT, 10, random.Random(1))

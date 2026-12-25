@@ -639,19 +639,28 @@ class Classification:
                 )
             )
         free = [
-            document.id
+            replace(document, project_id=project_id)
             for document in iter_documents(
                 registry.get(Sources), DocumentFilter(project_id=project_id)
             )
             if document.id not in taken | by_hand
         ]
-        if not free:
+        choose.shuffle(free)
+        chosen: list[str] = []
+        for document in free:
+            if len(chosen) == count:
+                break
+            try:
+                self._screening.clean_document(document)
+            except (DocumentHeldError, SourcesError):
+                continue  # nobody may read it now
+            chosen.append(document.id)
+        if not chosen:
             raise ConflictError(
                 "There is no document left to choose from.",
                 next_step="Add documents in Sources, or label the ones that you have.",
                 code="curation.no_documents_left",
             )
-        chosen = choose.sample(free, min(count, len(free)))
         now = utc_now()
         rows = [
             LabelRow(

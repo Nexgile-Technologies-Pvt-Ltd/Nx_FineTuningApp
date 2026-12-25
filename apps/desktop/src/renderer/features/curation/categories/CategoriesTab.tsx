@@ -119,8 +119,9 @@ function Sorted(props: {
           <Notice
             tone="info"
             title="No model is chosen, so only you and your folder rules sort documents."
-            action={list}
-          />
+          >
+            Choose one under “Categories and rules”.
+          </Notice>
         )}
         {total > 0 && (
           <KeyValueList

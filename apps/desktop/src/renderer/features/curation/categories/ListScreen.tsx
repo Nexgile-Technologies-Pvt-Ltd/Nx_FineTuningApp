@@ -342,6 +342,32 @@ export function toList(text: string): NewCategory[] {
 
 function Add({ projectId, reload }: { projectId: string; reload: () => void }) {
   const [round, setRound] = useState(0);
+  const added = () => {
+    setRound((now) => now + 1); // Empty fields for the next one.
+    reload();
+  };
+  return (
+    <Card title="Add categories">
+      <div className="cur-two">
+        <CategoryForm
+          key={`one-${round}`}
+          submitLabel="Add this category"
+          onSubmit={async (value) => {
+            await unwrap(
+              engine.POST('/api/v1/curation/categories', {
+                body: { project_id: projectId, categories: [value] },
+              }),
+            );
+            added();
+          }}
+        />
+        <AddList key={`list-${round}`} projectId={projectId} onAdded={added} />
+      </div>
+    </Card>
+  );
+}
+
+function AddList({ projectId, onAdded }: { projectId: string; onAdded: () => void }) {
   const form = useForm<{ text: string }>({
     initial: { text: '' },
     validate: (values) => ({ text: values.text.trim() ? null : 'Enter at least one category.' }),
@@ -351,45 +377,27 @@ function Add({ projectId, reload }: { projectId: string; reload: () => void }) {
           body: { project_id: projectId, text },
         }),
       );
-      setRound((now) => now + 1);
-      reload();
+      onAdded();
     },
   });
   return (
-    <Card title="Add categories">
-      <div className="cur-two">
-        <CategoryForm
-          key={round}
-          submitLabel="Add this category"
-          onSubmit={async (value) => {
-            await unwrap(
-              engine.POST('/api/v1/curation/categories', {
-                body: { project_id: projectId, categories: [value] },
-              }),
-            );
-            setRound((now) => now + 1);
-            reload();
-          }}
-        />
-        <Form form={form} submitLabel="Add the list">
-          <TextAreaField
-            label="A whole list, one category in each line"
-            hint="“Name”, or “Name: what belongs here”. Two columns from a spreadsheet work too. Names that are there already stay as they are."
-            rows={6}
-            {...form.field('text')}
-          />
-          <FileDrop
-            label="Or a text file with the list"
-            accept={['.txt', '.csv', '.tsv', '.md']}
-            maxBytes={200_000}
-            multiple={false}
-            onFiles={(files) => {
-              void files[0]?.text().then((text) => form.set('text', text));
-            }}
-          />
-        </Form>
-      </div>
-    </Card>
+    <Form form={form} submitLabel="Add the list">
+      <TextAreaField
+        label="A whole list, one category in each line"
+        hint="“Name”, or “Name: what belongs here”. Two columns from a spreadsheet work too. Names that are there already stay as they are."
+        rows={6}
+        {...form.field('text')}
+      />
+      <FileDrop
+        label="Or a text file with the list"
+        accept={['.txt', '.csv', '.tsv', '.md']}
+        maxBytes={200_000}
+        multiple={false}
+        onFiles={(files) => {
+          void files[0]?.text().then((text) => form.set('text', text));
+        }}
+      />
+    </Form>
   );
 }
 
