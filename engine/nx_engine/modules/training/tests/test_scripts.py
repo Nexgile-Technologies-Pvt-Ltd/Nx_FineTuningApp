@@ -46,6 +46,11 @@ nx_script.check(2, 0.4)
 """
 
 
+def put(archive: zipfile.ZipFile, name: str, data: str | bytes) -> None:
+    """With a fixed time, so that the same files make the same bytes."""
+    archive.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0)), data)
+
+
 def package(
     *, wheels: Sequence[tuple[str, str]] = (), gpus: int = 1, name: str = "Made-up"
 ) -> bytes:
@@ -53,14 +58,14 @@ def package(
     buffer = io.BytesIO()
     lines = [f'name = "{name}"', 'entry = "train.py"', f"gpus = {gpus}"]
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("train.py", SCRIPT)
+        put(archive, "train.py", SCRIPT)
         for wheel_name, version in wheels:
             file = f"wheels/{wheel_name}-{version}-py3-none-any.whl"
             inner = io.BytesIO()
             with zipfile.ZipFile(inner, "w") as wheel:
-                wheel.writestr(f"{wheel_name}/__init__.py", "")
+                put(wheel, f"{wheel_name}/__init__.py", "")
             content = inner.getvalue()
-            archive.writestr(file, content)
+            put(archive, file, content)
             digest = "sha256:" + hashlib.sha256(content).hexdigest()
             lines += [
                 "[[wheels]]",
@@ -69,7 +74,7 @@ def package(
                 f'file = "{file}"',
                 f'sha256 = "{digest}"',
             ]
-        archive.writestr("nx_script.toml", "\n".join(lines) + "\n")
+        put(archive, "nx_script.toml", "\n".join(lines) + "\n")
     return buffer.getvalue()
 
 

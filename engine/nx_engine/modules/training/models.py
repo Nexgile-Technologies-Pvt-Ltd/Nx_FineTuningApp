@@ -189,6 +189,9 @@ class ScriptRuleRow(Base):
     """The admin's rule for custom scripts, one for the workspace."""
 
     __tablename__ = "training_script_rules"
+    __table_args__ = {  # noqa: RUF012 - as SQLAlchemy wants it
+        "info": {"projects": "shared: the rule of the workspace, the same for every project"}
+    }
 
     id: Mapped[str] = mapped_column(primary_key=True)
     allowed: Mapped[bool]
