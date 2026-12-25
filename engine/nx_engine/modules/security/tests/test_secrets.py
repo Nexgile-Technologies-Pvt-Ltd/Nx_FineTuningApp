@@ -28,8 +28,10 @@ from nx_engine.contracts.security import (
     SecretStoreUnavailableError,
 )
 from nx_engine.fakes.security import FakeAudit
+from nx_engine.modules.security.models import Sessions
 from nx_engine.modules.security.secret_store.base import GuardedStore, OsStore
 from nx_engine.modules.security.secret_store.for_tests import MemoryList, MemoryStore
+from nx_engine.modules.security.secret_store.listed import DatabaseList
 from nx_engine.modules.security.secret_store.masking import Masker, mask_logs
 from nx_engine.modules.security.secret_store.select import NoStore, choose_store
 from nx_engine.modules.security.secret_store.service import SecretService
@@ -77,6 +79,44 @@ class TestServiceInMemory(SecretsSuite):
     @pytest.fixture
     def lose(self, setup: Setup) -> Callable[[str], None]:
         return lambda name: setup.store.items.clear()
+
+
+class TestListInTheDatabase(SecretsSuite):
+    @pytest.fixture
+    def store(self) -> MemoryStore:
+        return MemoryStore()
+
+    @pytest.fixture
+    def secrets(self, store: MemoryStore, sessions: Sessions) -> SecretService:
+        return SecretService(
+            workspace_id="ws-1",
+            store=store,
+            listed=DatabaseList(sessions),
+            audit=FakeAudit(),
+            masker=Masker(),
+        )
+
+    @pytest.fixture
+    def lock(self, store: MemoryStore) -> Callable[[], None]:
+        return lambda: setattr(store, "state", SecretStoreState.LOCKED)
+
+    @pytest.fixture
+    def remove_store(self, store: MemoryStore) -> Callable[[], None]:
+        return lambda: setattr(store, "state", SecretStoreState.UNAVAILABLE)
+
+    @pytest.fixture
+    def lose(self, store: MemoryStore) -> Callable[[str], None]:
+        return lambda name: store.items.clear()
+
+    def test_the_database_never_holds_the_value(
+        self, secrets: SecretService, tmp_path: Path
+    ) -> None:
+        secrets.put(NAME, MARKER)
+        secrets.put(NAME, MARKER, session_only=True)
+        secrets.delete(NAME)
+        files = [path for path in tmp_path.rglob("*") if path.is_file()]
+        assert files
+        assert not any(MARKER.encode() in path.read_bytes() for path in files)
 
 
 def test_two_workspaces_do_not_mix() -> None:
