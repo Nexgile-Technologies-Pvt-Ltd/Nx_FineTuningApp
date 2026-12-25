@@ -45,12 +45,5 @@ export function priceLabel(price: Price): string {
   return `${exact(rate.input)} in, ${exact(rate.output)} out${more}`;
 }
 
-/** A day such as "2026-12-25". It has no time and no time zone, so it never shifts. */
-export function formatDay(day: string): string {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(
-    new Date(`${day}T00:00:00Z`),
-  );
-}
-
 /** Prices count from 00:00 UTC, so today is the day in UTC. */
 export const today = (): string => new Date().toISOString().slice(0, 10);

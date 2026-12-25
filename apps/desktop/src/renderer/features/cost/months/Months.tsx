@@ -60,8 +60,8 @@ export function Months() {
   );
   const done = () => {
     setEditing(null);
-    if (rule.status !== 'loading') rule.reload();
-    if (months.status !== 'loading') months.reload();
+    rule.reload();
+    months.reload();
   };
   return (
     <div className="nx-stack">

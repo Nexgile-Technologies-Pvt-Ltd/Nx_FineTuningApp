@@ -9,10 +9,11 @@ import {
   TextField,
   toProblem,
   useForm,
+  formatDate,
 } from '@nexgile/ui';
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '../../app/engine';
-import { formatDay, type PathKind, pathKindLabel, type Price, priceLabel, today } from './text';
+import { type PathKind, pathKindLabel, type Price, priceLabel, today } from './text';
 
 interface Values {
   kind: 'token' | 'gpu';
@@ -273,7 +274,7 @@ export function PriceForm(props: {
       {clash && (
         <div className="nx-stack" ref={question}>
           <RadioField<'keep' | 'replace'>
-            label={`There is already a price that starts on ${formatDay(clash.starts_on)}: ${priceLabel(clash)}. Which one counts?`}
+            label={`There is already a price that starts on ${formatDate(clash.starts_on)}: ${priceLabel(clash)}. Which one counts?`}
             options={[
               { value: 'keep', label: 'Keep the old price' },
               { value: 'replace', label: 'Use the new price from this day' },

@@ -152,7 +152,7 @@ function Details({ id, onChanged }: { id: string; onChanged: () => void }) {
               onSaved={() => {
                 setCorrecting(false);
                 onChanged();
-                if (details.status !== 'loading') details.reload();
+                details.reload();
               }}
             />
           ) : (

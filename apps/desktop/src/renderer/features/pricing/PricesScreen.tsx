@@ -13,6 +13,7 @@ import {
   StatusLabel,
   Toolbar,
   useCursorRows,
+  formatDate,
 } from '@nexgile/ui';
 import { useEffect, useState } from 'react';
 import { engine } from '../../app/engine';
@@ -20,7 +21,7 @@ import type { ScreenProps } from '../../app/feature';
 import { ImportPrices } from './ImportPrices';
 import { PriceDetails } from './PriceDetails';
 import { PriceForm } from './PriceForm';
-import { formatDay, pathLabel, type Price, type PriceEntry, priceLabel } from './text';
+import { pathLabel, type Price, type PriceEntry, priceLabel } from './text';
 
 const columns: Array<Column<PriceEntry>> = [
   { id: 'item', header: 'Model or GPU', cell: (row) => row.price.item, minWidth: 14, grow: 2 },
@@ -41,7 +42,7 @@ const columns: Array<Column<PriceEntry>> = [
   {
     id: 'starts',
     header: 'Counts from',
-    cell: (row) => formatDay(row.price.starts_on),
+    cell: (row) => formatDate(row.price.starts_on),
     minWidth: 8,
   },
   { id: 'state', header: 'State', cell: (row) => <PriceState entry={row} />, minWidth: 14 },
@@ -50,7 +51,7 @@ const columns: Array<Column<PriceEntry>> = [
 function PriceState({ entry }: { entry: PriceEntry }) {
   if (entry.withdrawn_at) return <StatusLabel tone="quiet">Not in use</StatusLabel>;
   if (entry.needs_check) return <StatusLabel tone="warn">Check this price</StatusLabel>;
-  return <StatusLabel tone="good">{`Read ${formatDay(entry.price.read_on)}`}</StatusLabel>;
+  return <StatusLabel tone="good">{`Read ${formatDate(entry.price.read_on)}`}</StatusLabel>;
 }
 
 type Open =

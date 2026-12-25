@@ -85,7 +85,7 @@ export function Budgets() {
   const done = () => {
     setOpen(null);
     setEditing(null);
-    if (budgets.status !== 'loading') budgets.reload();
+    budgets.reload();
   };
   const add = (
     <Button variant="primary" icon="add" onClick={() => setEditing('new')}>

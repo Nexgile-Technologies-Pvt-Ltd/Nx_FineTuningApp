@@ -68,7 +68,7 @@ function OneMonth({ month }: { month: string }) {
     [month],
   );
   const reload = () => {
-    if (found.status !== 'loading') found.reload();
+    found.reload();
   };
   const page = () =>
     unwrap(engine.GET('/api/v1/cost/savings/{month}/page', { params, parseAs: 'text' }));

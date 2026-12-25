@@ -49,7 +49,7 @@ export function MonthScreen({ params }: ScreenProps) {
           month={month}
           details={loaded}
           onClosed={() => {
-            if (details.status !== 'loading') details.reload();
+            details.reload();
           }}
         />
       )}

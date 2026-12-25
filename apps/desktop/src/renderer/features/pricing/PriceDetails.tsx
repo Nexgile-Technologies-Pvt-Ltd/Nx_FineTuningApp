@@ -13,10 +13,11 @@ import {
   parseNumber,
   TextField,
   useForm,
+  formatDate,
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import { exact, formatDay, money, pathLabel, type Price, type PriceEntry, today } from './text';
+import { exact, money, pathLabel, type Price, type PriceEntry, today } from './text';
 
 interface Props {
   entry: PriceEntry;
@@ -106,8 +107,8 @@ function facts(price: Price) {
   return [
     { label: 'Way of buying', value: pathLabel(price) },
     ...(price.hourly ? [{ label: 'One GPU for one hour', value: exact(price.hourly) }] : []),
-    { label: 'Counts from', value: formatDay(price.starts_on) },
-    { label: 'Read at its source on', value: formatDay(price.read_on) },
+    { label: 'Counts from', value: formatDate(price.starts_on) },
+    { label: 'Read at its source on', value: formatDate(price.read_on) },
     {
       label: 'Source',
       value: price.source_url ? (
