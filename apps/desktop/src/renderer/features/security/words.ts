@@ -42,26 +42,37 @@ export const PURPOSES: Record<Purpose, string> = {
   list_update: 'Update price and licence lists',
   notification: 'Send notifications',
   export: 'Send results to another system',
-  local_process: 'Talk to a part of this app',
-  not_declared: 'No purpose given',
-};
-
-/** The engine has them already. They move up when its description names them (#3). */
-const MORE_PURPOSES: Record<string, string> = {
   identity_provider: 'Sign people in',
   team_server: 'Work on a team server',
   tickets: 'Ask for approvals in a ticket tool',
   vault: 'Read secrets from your vault',
-  key_service: 'Ask your key service for the key of the server',
   document_reading: 'Send documents to your own reader',
+  local_process: 'Talk to a part of this app',
+  not_declared: 'No purpose given',
+};
+
+/** The engine has it already. It moves up when its description names it (#3). */
+const MORE_PURPOSES: Record<string, string> = {
+  key_service: 'Ask your key service for the key of the server',
 };
 
 export const purposeWords = (purpose: string) =>
   PURPOSES[purpose as Purpose] ?? MORE_PURPOSES[purpose] ?? purpose;
 
+/** The page for each of these allows its address by itself. */
+const NOT_BY_HAND: readonly Purpose[] = [
+  'local_process',
+  'not_declared',
+  'identity_provider',
+  'team_server',
+  'tickets',
+  'vault',
+  'document_reading',
+];
+
 /** Those that a person can allow an address for. */
 export const CHOICES = (Object.keys(PURPOSES) as Purpose[]).filter(
-  (purpose) => purpose !== 'local_process' && purpose !== 'not_declared',
+  (purpose) => !NOT_BY_HAND.includes(purpose),
 );
 
 export const REFUSALS: Record<NonNullable<Connection['refusal']>, string> = {

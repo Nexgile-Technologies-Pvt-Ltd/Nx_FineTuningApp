@@ -117,7 +117,7 @@ class Store:
 @pytest.fixture
 def settings(settings: Settings) -> Settings:
     """The documents of these tests are made up. `test_deleted_for_real.py` works with the real modules."""
-    return replace(settings, disable_modules=settings.disable_modules | {"sources"})
+    return replace(settings, disable_modules=settings.disable_modules | {"sources", "datasets"})
 
 
 @pytest.fixture
