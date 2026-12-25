@@ -45,7 +45,7 @@ class Running:
 
     def client(self) -> httpx.Client:
         """Ask it as the desktop app does."""
-        return httpx.Client(
+        return httpx.Client(  # egress: a tool of the developers
             base_url=f"{self.address}/api/v1",
             headers={"Authorization": f"Bearer {self.token}"},
             timeout=3600,
@@ -120,7 +120,10 @@ def _wait(server: Running, process: subprocess.Popen[bytes]) -> None:
         if process.poll() is not None:
             break
         with contextlib.suppress(httpx.TransportError):
-            if httpx.get(f"{server.address}/health/ready", trust_env=False).status_code == 200:
+            answer = httpx.get(  # egress: a tool of the developers
+                f"{server.address}/health/ready", trust_env=False
+            )
+            if answer.status_code == 200:
                 return
         time.sleep(0.2)
     raise SystemExit(f"the server did not start:\n{server.log.read_text()[-3000:]}")

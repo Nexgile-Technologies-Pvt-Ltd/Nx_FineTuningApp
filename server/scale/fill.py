@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from itertools import batched
 from typing import Any
 
-import boto3  # type: ignore[import-untyped]
+import boto3  # type: ignore[import-untyped]  # egress: a tool of the developers
 import httpx
 import sqlalchemy as sa
 
@@ -173,7 +173,7 @@ def requests(database: str, project_ids: list[str], count: int, days: int = 30) 
         "position": "n",
         "id": "lpad(n::text, 36, '0')",
         "at": f"now() - interval '{days} days' * (1 - n::float / {count})",
-        "operation": "'chat/completions'",
+        "operation": "'chat/completions'",  # llm: a word in a made-up log
         # Nine requests in ten belong to the large project.
         "project_id": "(CAST(:projects AS text[]))[CASE WHEN mod(n, 10) > 0 THEN 1 ELSE 1 + mod(n / 10, cardinality(CAST(:projects AS text[]))) END]",
         "agent_id": "'sample-agent-' || mod(n * 7919, 40)",
