@@ -76,6 +76,7 @@ def run_one(folder: Path, env: dict[str, str], enable: list[str]) -> bool:
                 **engine.env,
                 "NX_WEB_PORT": str(free_port(0)),
                 "NX_SCENARIO": folder.name,
+                "NX_PYTHON": sys.executable,  # for a stand-in that is written in Python
             },
         )
         try:

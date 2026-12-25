@@ -11,6 +11,8 @@ uv run python tests/acceptance/run.py 9 --window   # in the desktop window, as a
 uv run python tests/acceptance/run.py 9 --enable fit,evaluation   # with modules that are still hidden
 ```
 
+Scenario 1 reads Word files, web pages, PDFs and scans only with the document reader, an add-on of about 1 GB. Name the folder of its environment in `NX_DOCUMENT_READER`. Without it, the scenario goes on with the text files, and its result says so.
+
 Each scenario starts the real engine with an empty workspace, and the real screens as they are built for the app. The result goes to `.nx/acceptance/scenario_09.md` and `.json`: what passed, on which system and hardware, what was a stand-in, and what was not run. Paste the `.md` into the issue when you close it.
 
 ## Write
@@ -32,6 +34,7 @@ test('a cheaper model already passes', async ({ screens, goTo, engine, evidence 
 ```
 
 - The tests of one folder run one after the other in the same workspace, in the order of the file names. Each folder starts with an empty one.
+- `support/own-engine.ts` starts an engine of your own, for stand-ins that have to work inside it. Scenario 9 is an example.
 - Things that you need from outside, such as a SharePoint site or a model provider, are a small server in your folder. Start it in the test, and call `evidence.standIn(...)`.
 - `evidence.notRun('needs an NVIDIA or Apple GPU', !hasGpu)` stops a test. It is then "not run", and never "passed".
 - A module that is not ready is played by its stand-in with made-up data. The set-up notices this itself, and the result is "passed with stand-ins". That does not count as a pass of the scenario.
