@@ -16,7 +16,7 @@ import httpx
 import sqlalchemy as sa
 
 from . import made_up
-from .a_server import Storage
+from .a_server import Running, Storage
 
 DOCUMENTS = "made-up-documents"
 """The bucket that plays the source of a customer."""
@@ -24,6 +24,80 @@ SMALL_PROJECTS = 10
 SMALL_DOCUMENTS = 50
 SMALL_PAIRS = 200
 ENDED = ("succeeded", "failed", "cancelled")
+
+
+MADE_UP = """
+FROM generate_series(CAST(:first AS bigint), CAST(:last AS bigint)) n
+CROSS JOIN LATERAL (SELECT mod(n * 7919, 40) AS agent) a
+CROSS JOIN LATERAL (SELECT mod(a.agent * 3 + mod(n / 40, 3), 25) AS task) t
+CROSS JOIN LATERAL (SELECT mod(t.task * 5 + CASE WHEN mod(n, 10) = 0 THEN 1 ELSE 0 END, 12) AS target) g
+"""
+"""Request n. Each agent has three tasks, and each task has one model and a second one for a tenth of the requests."""
+AT = "now() - interval '30 days' * (1 - n::float / :count)"
+ID = "lpad(n::text, 36, '0')"
+PROJECT = "(CAST(:projects AS text[]))[CASE WHEN a.agent < 36 THEN 1 ELSE 2 END]"
+AGENT = "'sample-agent-' || a.agent"
+TARGET = "'sample-target-' || g.target"
+MICROS = "1000 + mod(n, 5000)"
+LOG = {
+    "position": "n",
+    "id": ID,
+    "at": AT,
+    "operation": "'chat/completions'",  # llm: a word in a made-up log
+    # Nine agents in ten belong to the large project.
+    "project_id": PROJECT,
+    "agent_id": AGENT,
+    "key_id": "'sample-key-' || a.agent",
+    "task": "'sample-task-' || t.task",
+    "unknown_task": "false",
+    "policy_version_id": "'sample-policy-' || n * 40 / (:count + 1)",
+    "policy_number": "1",
+    "explanation": "'sample-explanation'",
+    "costs": "'[1500000, 2500000]'",
+    "target_id": TARGET,
+    "kind": "'open'",
+    "result": "CASE WHEN mod(n, 100) = 7 THEN 'failed' ELSE 'answered' END",
+    "status": "200",
+    "input_tokens": "1000 + mod(n, 1200)",
+    "output_tokens": "200 + mod(n, 400)",
+    "cost_micros": MICROS,
+    "cost_picos": "mod(n, 1000000)",
+    "currency": "'USD'",
+    "price_id": "'sample-price'",
+    "first_token_ms": "50 + mod(n, 850)",
+    "total_ms": "900 + mod(n, 8000)",
+    "added_ms": "1 + mod(n, 5)",
+    "streamed": "true",
+    "is_test": "false",
+    "user_digest": "md5((mod(n, 20000))::text)",
+    "conversation_digest": "md5((mod(n, 200000))::text)",
+}
+LEDGER = {
+    "sequence": "n",
+    "id": ID,
+    "key": ID,
+    "digest": "md5(n::text)",
+    "recorded_at": AT,
+    "occurred_at": AT,
+    "activity": "'serving'",
+    "project_id": PROJECT,
+    "agent_id": AGENT,
+    "source_kind": "'request'",
+    "source_id": ID,
+    "item": TARGET,
+    "path": "'sample-path'",
+    "input_tokens": LOG["input_tokens"],
+    "output_tokens": LOG["output_tokens"],
+    "usage_estimated": "false",
+    "measured": "false",
+    "basis": "'calculated'",
+    "amount_micros": MICROS,
+    "amount_picos": LOG["cost_picos"],
+    "currency": "'USD'",
+    "price_id": "'sample-price'",
+    "notes": "'[]'",
+    "note": "''",
+}
 
 
 @dataclass
@@ -144,8 +218,24 @@ def project(
     return Filled(project_id, line_id, version_id, source_id)
 
 
-def requests(database: str, project_ids: list[str], count: int, days: int = 30) -> None:
-    """Write the log of a month straight into the database. Through the gateway, this would take a month."""
+def find(client: httpx.Client, name: str) -> Filled | None:
+    """The project of an earlier measurement."""
+    projects = done(client.get("/projects"))["items"]
+    project_id = next((it["id"] for it in projects if it["name"] == name), None)
+    if project_id is None:
+        return None
+    in_project = {"project_id": project_id}
+    [line] = done(client.get(f"/projects/{project_id}/lines"))["items"]
+    [version] = done(client.get("/datasets/versions", params=in_project))["items"]
+    [source] = done(client.get("/sources/connections", params=in_project))["items"]
+    return Filled(project_id, line["id"], version["id"], source["id"])
+
+
+def requests(server: Running, client: httpx.Client, project_ids: list[str], count: int) -> None:
+    """Write the log and the ledger of a month straight into the database. Through the gateway, this would take a
+    month. Then the server adds them up, as it does with real requests."""
+    agent = {"name": "Sample", "project_id": project_ids[0]}
+    done(client.post("/router/agents", json=agent))
     explanation = json.dumps(
         {
             "rule_ids": ["sample-rule"],
@@ -169,50 +259,47 @@ def requests(database: str, project_ids: list[str], count: int, days: int = 30) 
             ],
         }
     )
-    values = {
-        "position": "n",
-        "id": "lpad(n::text, 36, '0')",
-        "at": f"now() - interval '{days} days' * (1 - n::float / {count})",
-        "operation": "'chat/completions'",  # llm: a word in a made-up log
-        # Nine requests in ten belong to the large project.
-        "project_id": "(CAST(:projects AS text[]))[CASE WHEN mod(n, 10) > 0 THEN 1 ELSE 1 + mod(n / 10, cardinality(CAST(:projects AS text[]))) END]",
-        "agent_id": "'sample-agent-' || mod(n * 7919, 40)",
-        "key_id": "'sample-key'",
-        "task": "'sample-task-' || mod(n * 104729, 25)",
-        "unknown_task": "false",
-        "policy_version_id": f"'sample-policy-' || n * 40 / ({count} + 1)",
-        "policy_number": "1",
-        "explanation": "'sample-explanation'",
-        "costs": "'[1500000, 2500000]'",
-        "target_id": "'sample-target-' || mod(n * 15485863, 12)",
-        "kind": "'open'",
-        "result": "CASE WHEN mod(n, 100) = 7 THEN 'failed' ELSE 'answered' END",
-        "status": "200",
-        "input_tokens": "1000 + mod(n, 1200)",
-        "output_tokens": "200 + mod(n, 400)",
-        "first_token_ms": "50 + mod(n, 850)",
-        "total_ms": "900 + mod(n, 8000)",
-        "added_ms": "1 + mod(n, 5)",
-        "streamed": "true",
-        "is_test": "false",
-        "user_digest": "md5((mod(n, 20000))::text)",
-        "conversation_digest": "md5((mod(n, 200000))::text)",
-    }
-    columns = ", ".join(f'"{name}"' for name in values)
-    question = f"INSERT INTO router_decisions ({columns}) SELECT {', '.join(values.values())} "
-    engine = sa.create_engine(database)
+    engine = sa.create_engine(server.database)
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         connection.execute(
             sa.text("INSERT INTO router_explanations (digest, content) VALUES (:digest, :content)"),
             {"digest": "sample-explanation", "content": explanation},
         )
         for first in range(1, count + 1, 500_000):
-            last = min(count, first + 499_999)
-            connection.execute(
-                sa.text(f"{question} FROM generate_series({first}::bigint, {last}::bigint) n"),
-                {"projects": project_ids},
-            )
+            numbers = {"first": first, "last": min(count, first + 499_999), "count": count}
+            for table, values in (("router_decisions", LOG), ("cost_entries", LEDGER)):
+                columns = ", ".join(f'"{name}"' for name in values)
+                question = (
+                    f"INSERT INTO {table} ({columns}) SELECT {', '.join(values.values())} {MADE_UP}"
+                )
+                connection.execute(sa.text(question), {**numbers, "projects": project_ids})
+        connection.execute(
+            sa.text(
+                "UPDATE router_gateway SET ledger_position = :count, ledger_sequence = :count, ledger_cursor = :cursor"
+            ),
+            {"count": count, "cursor": str(count)},
+        )
+        connection.execute(
+            sa.text("SELECT setval(pg_get_serial_sequence('cost_entries', 'sequence'), :count)"),
+            {"count": count},
+        )
+        # The newest requests are in no sum yet, so this ends before the last one.
+        while _summed(connection) <= count - 10_000:
+            time.sleep(1)
     engine.dispose()
+
+
+def has_no_requests(database: str) -> bool:
+    """Nobody has written the log yet."""
+    engine = sa.create_engine(database)
+    with engine.connect() as connection:
+        found = connection.scalar(sa.text("SELECT 1 FROM router_decisions LIMIT 1"))
+    engine.dispose()
+    return found is None
+
+
+def _summed(connection: sa.Connection) -> int:
+    return int(connection.scalar(sa.text("SELECT summed_position FROM router_gateway")) or 0)
 
 
 def tidy(database: str) -> None:
