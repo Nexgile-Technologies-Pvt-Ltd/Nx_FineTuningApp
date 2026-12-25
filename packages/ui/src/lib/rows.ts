@@ -76,7 +76,12 @@ export function useCursorRows<Row>(
           page = await fetchRef.current({ cursor, limit, signal });
           items = [...items, ...page.items];
           cursor = page.nextCursor;
-        } while (fresh && cursor !== null && items.length < again && !signal.aborted);
+          // A search in a very large list can answer with a cursor and no rows: none so far.
+        } while (
+          cursor !== null &&
+          !signal.aborted &&
+          (page.items.length === 0 || (fresh && items.length < again))
+        );
         return { items, cursor, total: page.total };
       };
       load().then(
