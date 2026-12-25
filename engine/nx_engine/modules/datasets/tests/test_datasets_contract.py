@@ -224,7 +224,7 @@ def test_the_overlap_check_finds_the_same_text_and_the_same_passage(
     make: Callable[[], Datasets],
 ) -> None:
     datasets = make()
-    line = "01900000-0000-7000-8000-0000000000ff"
+    line = "01900000-0000-7000-8000-000000000012"  # A line of the sample project without data.
     draft = datasets.create_draft(name="Sample", project_id=PROJECT, line_id=line)
     datasets.add_rows(draft.id, [chat(), chat("Why?", "Because.", split=Split.TEST)])
     report = datasets.check_overlap(

@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from nx_engine.core import db
 from nx_engine.fakes.curation import FakeCuration
+from nx_engine.fakes.evaluation import FakeEvaluation
+from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.datasets.files import WorkspaceFiles
@@ -21,6 +23,8 @@ class World:
         self.audit = FakeAudit()
         self.curation = FakeCuration()
         self.sources = FakeSources()
+        self.evaluation = FakeEvaluation()
+        self.projects = FakeProjects()
         self.service = DatasetsService(
             session=db.session,
             reading=db.read_session,
@@ -28,6 +32,8 @@ class World:
             audit=lambda: self.audit,
             curation=lambda: self.curation,
             sources=lambda: self.sources,
+            evaluation=lambda: self.evaluation,
+            projects=lambda: self.projects,
         )
 
 

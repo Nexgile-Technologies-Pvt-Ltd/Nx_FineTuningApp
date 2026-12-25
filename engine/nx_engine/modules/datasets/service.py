@@ -44,6 +44,8 @@ from nx_engine.contracts.datasets import (
     VersionNotReadyError,
     VersionState,
 )
+from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Security
 from nx_engine.contracts.sources import Sources
 from nx_engine.core import db, registry
@@ -128,6 +130,21 @@ class FreezeResult:
     already_there: bool
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Use:
+    kind: str
+    id: str
+    name: str
+    recorded_at: datetime
+
+
+class RowHiddenError(DatasetsError):
+    """The row is a blind test case, so nobody may read or change its text here."""
+
+    code = "datasets.row_hidden"
+    status = 409
+
+
 class DatasetsService:
     """See `nx_engine.contracts.datasets.Datasets` for the calls that other modules use."""
 
@@ -140,6 +157,8 @@ class DatasetsService:
         audit: Callable[[], Audit],
         curation: Callable[[], Curation],
         sources: Callable[[], Sources],
+        evaluation: Callable[[], Evaluation],
+        projects: Callable[[], Projects],
         user: Callable[[], str] = lambda: LOCAL_USER.name,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
@@ -151,6 +170,8 @@ class DatasetsService:
         self._audit = audit
         self._curation = curation
         self._sources = sources
+        self._evaluation = evaluation
+        self._projects = projects
         self.user = user
         self.now = now
         self.overlaps = OverlapService(self)
@@ -171,6 +192,19 @@ class DatasetsService:
     @property
     def sources(self) -> Sources:
         return self._sources()
+
+    def hidden_rows(self) -> frozenset[str]:
+        """The IDs of rows that are blind test cases now (EVL-2). Ask each time: the list changes.
+
+        Everything a person or an agent can read leaves the text of these rows out. Only the
+        calls for other modules, such as `iter_rows` and `check_overlap`, still see it.
+        """
+        return self._evaluation().hidden_dataset_rows()
+
+    def require_writable(self, line_id: str | None) -> None:
+        """Refuse a change to the data of an archived model line."""
+        if line_id is not None:
+            self._projects().require_writable(line_id)
 
     # Versions
 
@@ -194,6 +228,7 @@ class DatasetsService:
                 f"Version {version.number} of “{dataset.name}” is frozen, so it cannot be changed.",
                 next_step="Start a new draft from this version and change that.",
             )
+        self.require_writable(dataset.line_id)
         return version, dataset
 
     def _count(self, session: Session, version: VersionRecord) -> dict[str, Any]:
@@ -335,6 +370,7 @@ class DatasetsService:
                 created_by=self.user(),
                 changes=0,
             )
+            self.require_writable(dataset.line_id)
             session.add(version)
             session.flush()
             if parent is not None:
@@ -414,6 +450,24 @@ class DatasetsService:
                 )
             )
         return found
+
+    def blockers_of(self, version_id: str) -> list[Blocker]:
+        with self.reading() as session:
+            version, _ = self.find(session, version_id)
+            return self.blockers(session, version) if version.state == VersionState.DRAFT else []
+
+    def uses(self, version_id: str) -> list[Use]:
+        """What was built on this version. It cannot be deleted while there is something."""
+        with self.reading() as session:
+            version, _ = self.find(session, version_id)
+            return [
+                Use(kind=u.user_kind, id=u.user_id, name=u.user_name, recorded_at=u.recorded_at)
+                for u in session.scalars(
+                    select(UseRecord)
+                    .where(UseRecord.version_key == version.key)
+                    .order_by(UseRecord.recorded_at)
+                )
+            ]
 
     def freeze_or_find(self, version_id: str) -> FreezeResult:
         """Freeze a draft, or point to a version that has the same content already.
@@ -704,15 +758,23 @@ class DatasetsService:
                     r.rejected.icontains(part, autoescape=True),
                 )
             )
+        hidden = self.hidden_rows() if wanted.text else frozenset()
+        entries: list[RowEntry] = []
         with self.reading() as session:
             version, _ = self.find(session, version_id)
-            found = session.execute(
-                query.where(m.version_key == version.key).order_by(m.position).limit(limit)
-            ).all()
-            rows = store.load(session, found)
-            return [
-                RowEntry(row=row, left_out=f.left_out) for row, f in zip(rows, found, strict=True)
-            ]
+            query = query.where(m.version_key == version.key).order_by(m.position)
+            while True:
+                found = session.execute(query.limit(limit)).all()
+                rows = store.load(session, found)
+                entries += [
+                    RowEntry(row=row, left_out=f.left_out)
+                    for row, f in zip(rows, found, strict=True)
+                    # A search that finds a blind case would tell what is in it.
+                    if row.row_id not in hidden
+                ]
+                if len(found) < limit or len(entries) >= limit:
+                    return entries[:limit]
+                query = query.where(m.position > found[-1].position)
 
     def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
         with self.reading() as session:
@@ -823,6 +885,11 @@ class DatasetsService:
 
         The check and the review start again, because they were about the old text.
         """
+        if row_id in self.hidden_rows():
+            raise RowHiddenError(
+                "This row is a blind test case, so its text cannot be read or changed.",
+                next_step="Take it out of the test set first, or leave it as it is.",
+            )
         with self.session() as session:
             version, dataset = self.find_draft(session, version_id)
             found = self.member(session, version.key, row_id)
@@ -964,14 +1031,28 @@ class DatasetsService:
         self, version_id: str, format: ExportFormat, *, splits: Iterable[Split] | None = None
     ) -> DatasetExport:
         version = self.get_version(version_id)
+        hidden = self.hidden_rows()
+        blind = 0
         files = []
         for split in Split if splits is None else splits:
-            count = version.rows_by_split.get(split, 0)
-            if not count:
+            count = 0
+
+            def shown(split: Split = split) -> Iterator[DatasetRow]:
+                nonlocal count, blind
+                for row in self.iter_rows(version_id, split=split):
+                    if row.row_id in hidden:
+                        blind += 1
+                    else:
+                        count += 1
+                        yield row
+
+            if not version.rows_by_split.get(split, 0):
                 continue
             with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as file:
-                for line in jsonl_lines(self.iter_rows(version_id, split=split), format):
+                for line in jsonl_lines(shown(), format):
                     file.write(line)
+                if not count:
+                    continue
                 size = file.tell()
                 file.seek(0)
                 digest = self._artifacts.put(file, "dataset_export")  # type: ignore[arg-type]
@@ -1002,6 +1083,7 @@ class DatasetsService:
                 "state": version.state.value,
                 "digest": version.digest,
                 "row_count": version.row_count,
+                "blind_rows_left_out": blind,
                 "synthetic_count": version.synthetic_count,
                 "teachers": [asdict(t) for t in version.teachers],
                 "created_at": version.created_at.isoformat(),
@@ -1046,4 +1128,6 @@ def create() -> DatasetsService:
         audit=lambda: registry.get(Security).audit,
         curation=lambda: registry.get(Curation),
         sources=lambda: registry.get(Sources),
+        evaluation=lambda: registry.get(Evaluation),
+        projects=lambda: registry.get(Projects),
     )

@@ -2,6 +2,305 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from collections.abc import Iterator
+from dataclasses import asdict
+from typing import Annotated, BinaryIO
+
+from fastapi import APIRouter, Path, Query
+from fastapi.responses import StreamingResponse
+
+from nx_engine.contracts.datasets import CheckResult, Datasets, ReviewState, Split
+from nx_engine.core import registry
+from nx_engine.core.errors import InvalidError
+from nx_engine.core.types import Id, Page
+from nx_engine.core.web import PageQuery
+from nx_engine.modules.datasets import views as v
+from nx_engine.modules.datasets.compare import Change
+from nx_engine.modules.datasets.service import DatasetsService, LeftOut, RowFilter
 
 router = APIRouter()
+
+
+def _service() -> DatasetsService:
+    found = registry.get(Datasets)
+    if not isinstance(found, DatasetsService):
+        raise TypeError("The routes of datasets need the real module.")
+    return found
+
+
+def _after(cursor: str | None) -> int | None:
+    """A cursor is the position of the last item on the page before."""
+    if cursor is None:
+        return None
+    if not cursor.isascii() or not cursor.isdigit() or len(cursor) > 15:
+        raise InvalidError(
+            "The position in this list is not valid.",
+            next_step="Load the list again from the start, without a cursor.",
+            code="core.bad_cursor",
+        )
+    return int(cursor)
+
+
+# Versions
+
+
+@router.get("/versions")
+def list_dataset_versions(
+    page: PageQuery, project_id: Id | None = None, line_id: Id | None = None
+) -> Page[v.DatasetVersionView]:
+    """List the versions of a project or of a model line, newest first."""
+    start = _after(page.cursor) or 0
+    found = _service().list_versions(project_id=project_id, line_id=line_id)
+    end = start + page.limit
+    return Page[v.DatasetVersionView](
+        items=[v.version_view(version) for version in found[start:end]],
+        next_cursor=str(end) if end < len(found) else None,
+    )
+
+
+@router.post("/versions", status_code=201)
+def create_dataset_version(body: v.NewDatasetVersion) -> v.DatasetVersionView:
+    """Start a new dataset, or a draft of its next version."""
+    return v.version_view(
+        _service().create_draft(
+            project_id=body.project_id,
+            name=body.name,
+            line_id=body.line_id,
+            parent_version_id=body.parent_version_id,
+        )
+    )
+
+
+@router.get("/versions/{version_id}")
+def get_dataset_version(version_id: Id) -> v.DatasetVersionDetails:
+    """Return a version with everything its screen shows above the rows."""
+    service = _service()
+    version = service.get_version(version_id)
+    settings = service.splits.settings(version_id)
+    return v.DatasetVersionDetails(
+        version=v.version_view(version),
+        blockers=[v.DatasetBlocker(**asdict(b)) for b in service.blockers_of(version_id)],
+        uses=[v.DatasetUseView(**asdict(u)) for u in service.uses(version_id)],
+        overlap=v.overlap_status_view(service.overlaps.status(version_id)),
+        kept_overlap_reasons=list(version.accepted_overlaps),
+        split=None
+        if settings is None
+        else v.DatasetSplitSettings(seed=settings[0], shares=v.shares_view(settings[1])),
+    )
+
+
+@router.delete("/versions/{version_id}", status_code=204)
+def delete_dataset_version(version_id: Id) -> None:
+    """Delete a version that nothing was built on."""
+    _service().delete_version(version_id)
+
+
+@router.post("/versions/{version_id}/freeze")
+def freeze_dataset_version(version_id: Id) -> v.DatasetFreezeResult:
+    """Freeze a draft for good, or point to an earlier version with the same content."""
+    result = _service().freeze_or_find(version_id)
+    return v.DatasetFreezeResult(
+        version=v.version_view(result.version), already_there=result.already_there
+    )
+
+
+# Rows
+
+
+@router.get("/versions/{version_id}/rows")
+def list_dataset_rows(
+    version_id: Id,
+    page: PageQuery,
+    split: Split | None = None,
+    category: str | None = None,
+    check: CheckResult | None = None,
+    review: ReviewState | None = None,
+    synthetic: bool | None = None,
+    left_out: bool | None = None,
+    text: Annotated[str | None, Query(max_length=500)] = None,
+) -> Page[v.DatasetRowView]:
+    """List the rows of a version in their fixed order."""
+    service = _service()
+    entries = service.list_rows(
+        version_id,
+        RowFilter(
+            split=split,
+            category=category,
+            check=check,
+            review=review,
+            synthetic=synthetic,
+            left_out=left_out,
+            text=text,
+        ),
+        after=_after(page.cursor),
+        limit=page.limit + 1,
+    )
+    hidden = service.hidden_rows()
+    shown = entries[: page.limit]
+    return Page[v.DatasetRowView](
+        items=[v.row_view(e.row, hidden, e.left_out) for e in shown],
+        next_cursor=str(shown[-1].row.position) if len(entries) > page.limit else None,
+    )
+
+
+@router.post("/versions/{version_id}/rows", status_code=201)
+def write_dataset_row(version_id: Id, body: v.NewDatasetRow) -> v.DatasetCount:
+    """Add a row that a person typed to a draft."""
+    _service().write_row(
+        version_id,
+        messages=v.from_messages(body.messages),
+        chosen=v.from_messages(body.chosen),
+        rejected=v.from_messages(body.rejected),
+        category=body.category,
+        split=body.split,
+    )
+    return v.DatasetCount(count=1)
+
+
+@router.get("/versions/{version_id}/rows/{row_id}")
+def get_dataset_row(version_id: Id, row_id: Id) -> v.DatasetRowDetails:
+    """Return a row with its trail: chunk, document and folder."""
+    service = _service()
+    return v.details_view(service.trails.details(version_id, row_id), service.hidden_rows())
+
+
+@router.patch("/versions/{version_id}/rows/{row_id}")
+def edit_dataset_row(version_id: Id, row_id: Id, body: v.DatasetRowEdit) -> v.DatasetRowDetails:
+    """Change a row of a draft. The original is kept, and the row is checked again."""
+    service = _service()
+    service.edit_row(
+        version_id,
+        row_id,
+        messages=None if body.messages is None else v.from_messages(body.messages),
+        chosen=None if body.chosen is None else v.from_messages(body.chosen),
+        rejected=None if body.rejected is None else v.from_messages(body.rejected),
+        category=body.category,
+    )
+    return get_dataset_row(version_id, row_id)
+
+
+@router.post("/versions/{version_id}/rows/leave-out")
+def leave_out_dataset_rows(version_id: Id, body: v.DatasetRowChoice) -> v.DatasetCount:
+    """Keep rows of a draft out of the version. They can be put back."""
+    return v.DatasetCount(count=_service().leave_out(version_id, body.row_ids, LeftOut.BY_USER))
+
+
+@router.post("/versions/{version_id}/rows/put-back")
+def put_back_dataset_rows(version_id: Id, body: v.DatasetRowChoice) -> v.DatasetCount:
+    """Take rows into the version again."""
+    return v.DatasetCount(count=_service().put_back(version_id, body.row_ids))
+
+
+# Split and overlap
+
+
+@router.post("/versions/{version_id}/split")
+def split_dataset_version(version_id: Id, body: v.DatasetSplitRequest) -> v.DatasetSplitResult:
+    """Divide the rows of a draft by document, never by single row."""
+    return v.split_view(
+        _service().splits.split(
+            version_id,
+            body.to_shares(),
+            seed=body.seed,
+            start_over=body.start_over,
+            preview=body.preview,
+        )
+    )
+
+
+@router.post("/versions/{version_id}/overlaps/check")
+def check_dataset_overlaps(version_id: Id) -> v.DatasetOverlapStatus:
+    """Look for training rows that are in the test data too."""
+    return v.overlap_status_view(_service().overlaps.check(version_id))
+
+
+@router.get("/versions/{version_id}/overlaps")
+def list_dataset_overlaps(
+    version_id: Id, page: PageQuery, only_open: bool = False
+) -> Page[v.DatasetOverlap]:
+    """List each overlap with its cause."""
+    service = _service()
+    found = service.overlaps.list(
+        version_id, only_open=only_open, after=_after(page.cursor) or 0, limit=page.limit + 1
+    )
+    hidden = service.hidden_rows()
+    shown = found[: page.limit]
+    return Page[v.DatasetOverlap](
+        items=[v.overlap_view(entry, hidden) for entry in shown],
+        next_cursor=str(shown[-1].number) if len(found) > page.limit else None,
+    )
+
+
+@router.post("/versions/{version_id}/overlaps/keep")
+def keep_dataset_overlaps(version_id: Id, body: v.KeepDatasetOverlaps) -> v.DatasetCount:
+    """Keep overlaps on purpose. The evidence pack shows the reason."""
+    return v.DatasetCount(count=_service().overlaps.keep(version_id, body.reason, body.numbers))
+
+
+@router.post("/versions/{version_id}/overlaps/reopen")
+def reopen_dataset_overlaps(version_id: Id, body: v.ReopenDatasetOverlaps) -> v.DatasetCount:
+    """Take back the decision to keep overlaps."""
+    return v.DatasetCount(count=_service().overlaps.take_back(version_id, body.numbers))
+
+
+# Comparison
+
+
+@router.post("/comparisons", status_code=201)
+def compare_dataset_versions(body: v.NewDatasetComparison) -> v.DatasetComparison:
+    """Compare two versions: added, removed and changed rows."""
+    return v.comparison_view(
+        _service().comparisons.compare(body.old_version_id, body.new_version_id)
+    )
+
+
+@router.get("/comparisons/{comparison_id}")
+def get_dataset_comparison(comparison_id: Id) -> v.DatasetComparison:
+    """Return the counts of a comparison."""
+    return v.comparison_view(_service().comparisons.get(comparison_id))
+
+
+@router.get("/comparisons/{comparison_id}/rows")
+def list_dataset_row_changes(
+    comparison_id: Id, change: Change, page: PageQuery
+) -> Page[v.DatasetRowChange]:
+    """List the rows that were added, removed or changed."""
+    service = _service()
+    after = _after(page.cursor) or 0
+    found = service.comparisons.rows(comparison_id, change, after=after, limit=page.limit + 1)
+    hidden = service.hidden_rows()
+    return Page[v.DatasetRowChange](
+        items=[v.change_view(c, hidden) for c in found[: page.limit]],
+        next_cursor=str(after + page.limit) if len(found) > page.limit else None,
+    )
+
+
+# Export
+
+
+@router.post("/versions/{version_id}/exports", status_code=201)
+def export_dataset_version(version_id: Id, body: v.NewDatasetExport) -> v.DatasetExportView:
+    """Write one file for each part of the split."""
+    export = _service().export(version_id, body.format, splits=body.splits)
+    return v.DatasetExportView(
+        version_id=export.version_id,
+        format=export.format,
+        files=[v.DatasetExportFile(**asdict(f)) for f in export.files],
+        blind_rows_left_out=int(str(export.description["blind_rows_left_out"])),
+    )
+
+
+def _blocks(file: BinaryIO) -> Iterator[bytes]:
+    with file:
+        while block := file.read(1024 * 1024):
+            yield block
+
+
+@router.get("/exports/{digest}", response_class=StreamingResponse)
+def download_dataset_export(
+    digest: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+) -> StreamingResponse:
+    """Return an exported file."""
+    return StreamingResponse(
+        _blocks(_service().open_export(digest)), media_type="application/x-ndjson"
+    )

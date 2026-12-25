@@ -1,0 +1,480 @@
+"""What the screens of `datasets` get to see.
+
+Every row goes through `row_view`, which leaves out the text of blind test cases (EVL-2).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict
+from typing import Annotated
+
+from pydantic import Field, StringConstraints
+
+from nx_engine.contracts.datasets import (
+    CheckResult,
+    DatasetRow,
+    DatasetVersion,
+    ExportFormat,
+    Message,
+    OverlapCause,
+    ReviewState,
+    RowKind,
+    RowOrigin,
+    RowPurpose,
+    Split,
+    ToolCall,
+    VersionState,
+)
+from nx_engine.core.types import ContractModel, Id, UtcDatetime
+from nx_engine.modules.datasets.compare import Change
+from nx_engine.modules.datasets.comparisons import Comparison, RowChange
+from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
+from nx_engine.modules.datasets.split import Shares
+from nx_engine.modules.datasets.split_service import SplitResult
+from nx_engine.modules.datasets.trail import PassageState, RowDetails
+
+Text = Annotated[str, StringConstraints(max_length=1_000_000)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+RowIds = Annotated[list[Id], Field(min_length=1, max_length=10_000)]
+
+
+class DatasetTeacher(ContractModel):
+    model_id: str
+    provider: str
+    terms_version: str | None
+    prompt_version: str | None
+    approver: str | None
+    terms_name: str | None
+
+
+class DatasetVersionView(ContractModel):
+    id: Id
+    dataset_id: Id
+    dataset_name: str
+    number: int
+    state: VersionState
+    project_id: str
+    line_id: str | None
+    created_at: UtcDatetime
+    row_count: int
+    digest: str | None = Field(description="SHA-256 over all rows. Empty while it is a draft.")
+    frozen_at: UtcDatetime | None
+    frozen_by: str | None
+    parent_version_id: str | None
+    kinds: list[RowKind]
+    rows_by_split: dict[Split, int]
+    rows_by_category: dict[str, int]
+    synthetic_count: int
+    teachers: list[DatasetTeacher]
+
+
+def version_view(version: DatasetVersion) -> DatasetVersionView:
+    return DatasetVersionView(
+        id=version.id,
+        dataset_id=version.dataset_id,
+        dataset_name=version.dataset_name,
+        number=version.number,
+        state=version.state,
+        project_id=version.project_id,
+        line_id=version.line_id,
+        created_at=version.created_at,
+        row_count=version.row_count,
+        digest=version.digest,
+        frozen_at=version.frozen_at,
+        frozen_by=version.frozen_by,
+        parent_version_id=version.parent_version_id,
+        kinds=list(version.kinds),
+        rows_by_split=dict(version.rows_by_split),
+        rows_by_category=dict(version.rows_by_category),
+        synthetic_count=version.synthetic_count,
+        teachers=[
+            DatasetTeacher(
+                model_id=t.model_id,
+                provider=t.provider,
+                terms_version=t.terms_version,
+                prompt_version=t.prompt_version,
+                approver=t.approver,
+                terms_name=t.terms_name,
+            )
+            for t in version.teachers
+        ],
+    )
+
+
+class DatasetBlocker(ContractModel):
+    code: str
+    detail: str
+    next_step: str
+
+
+class DatasetUseView(ContractModel):
+    kind: str = Field(description="`run` or `model`")
+    id: str
+    name: str
+    recorded_at: UtcDatetime
+
+
+class DatasetShares(ContractModel):
+    """The parts of a split in percent. They add up to 100."""
+
+    train: int
+    validation: int
+    test: int
+
+
+class DatasetSplitSettings(ContractModel):
+    seed: int
+    shares: DatasetShares
+
+
+class DatasetOverlapStatus(ContractModel):
+    rows_checked: int
+    cases_checked: int
+    found: int
+    open: int = Field(description="Overlaps that nobody gave a reason to keep")
+    checked_at: UtcDatetime | None
+    out_of_date: bool
+
+
+def overlap_status_view(status: OverlapStatus) -> DatasetOverlapStatus:
+    return DatasetOverlapStatus(**asdict(status))
+
+
+class DatasetVersionDetails(ContractModel):
+    version: DatasetVersionView
+    blockers: list[DatasetBlocker] = Field(description="Why a draft cannot be frozen now")
+    uses: list[DatasetUseView] = Field(description="What was built on this version")
+    overlap: DatasetOverlapStatus
+    kept_overlap_reasons: list[str]
+    split: DatasetSplitSettings | None
+
+
+class NewDatasetVersion(ContractModel):
+    """A new dataset with a name, or the next version of the dataset of `parent_version_id`."""
+
+    project_id: Id
+    line_id: Id | None = None
+    name: Name | None = None
+    parent_version_id: Id | None = None
+
+
+class DatasetFreezeResult(ContractModel):
+    version: DatasetVersionView
+    already_there: bool = Field(
+        description="An earlier version has the same content. `version` is that one."
+    )
+
+
+class DatasetToolCall(ContractModel):
+    id: str
+    name: str
+    arguments: str
+
+
+class DatasetMessage(ContractModel):
+    role: Annotated[str, StringConstraints(max_length=20)]
+    content: Text | None
+    name: str | None = None
+    tool_calls: list[DatasetToolCall] = Field(default_factory=list)
+    tool_call_id: str | None = None
+
+    def to_contract(self) -> Message:
+        return Message(
+            role=self.role,
+            content=self.content,
+            name=self.name,
+            tool_calls=tuple(
+                ToolCall(id=c.id, name=c.name, arguments=c.arguments) for c in self.tool_calls
+            ),
+            tool_call_id=self.tool_call_id,
+        )
+
+
+Messages = Annotated[list[DatasetMessage], Field(max_length=1000)]
+
+
+def from_messages(messages: Sequence[DatasetMessage]) -> tuple[Message, ...]:
+    return tuple(m.to_contract() for m in messages)
+
+
+def message_views(messages: Iterable[Message]) -> list[DatasetMessage]:
+    return [
+        DatasetMessage(
+            role=m.role,
+            content=m.content,
+            name=m.name,
+            tool_calls=[
+                DatasetToolCall(id=c.id, name=c.name, arguments=c.arguments) for c in m.tool_calls
+            ],
+            tool_call_id=m.tool_call_id,
+        )
+        for m in messages
+    ]
+
+
+class DatasetRowView(ContractModel):
+    row_id: Id
+    position: int
+    kind: RowKind
+    hidden: bool = Field(
+        description="This row is a blind test case. Its text is left out everywhere."
+    )
+    messages: list[DatasetMessage]
+    chosen: list[DatasetMessage]
+    rejected: list[DatasetMessage]
+    category: str | None
+    split: Split
+    origin: RowOrigin
+    purpose: RowPurpose
+    synthetic: bool
+    source: str | None = Field(description="The name of the first document behind the row")
+    source_count: int
+    teacher: str | None
+    written_by: str | None
+    written_at: UtcDatetime | None
+    check: CheckResult
+    review: ReviewState
+    left_out: str | None = Field(description="Why the row does not go into the version")
+
+
+def row_view(
+    row: DatasetRow, hidden: frozenset[str], left_out: str | None = None
+) -> DatasetRowView:
+    blind = row.row_id in hidden
+    return DatasetRowView(
+        row_id=row.row_id,
+        position=row.position,
+        kind=row.kind,
+        hidden=blind,
+        messages=[] if blind else message_views(row.messages),
+        chosen=[] if blind else message_views(row.chosen),
+        rejected=[] if blind else message_views(row.rejected),
+        category=row.category,
+        split=row.split,
+        origin=row.origin,
+        purpose=row.purpose,
+        synthetic=row.synthetic,
+        source=row.citations[0].document_name if row.citations else None,
+        source_count=len({c.document_id for c in row.citations}),
+        teacher=None if row.teacher is None else row.teacher.model_id,
+        written_by=row.written_by,
+        written_at=row.written_at,
+        check=row.check,
+        review=row.review,
+        left_out=left_out,
+    )
+
+
+class DatasetPassage(ContractModel):
+    """One passage of the trail: chunk, document, folder."""
+
+    chunk_id: str
+    chunk_digest: str
+    chunk_text: str | None
+    document_id: str
+    document_name: str
+    document_version: str
+    document_digest: str
+    folder: str
+    page: int | None
+    heading: str | None
+    state: PassageState
+    note: str
+
+
+class DatasetRowDetails(ContractModel):
+    row: DatasetRowView
+    original: DatasetRowView | None = Field(description="The row before its last edit")
+    written: str = Field(description="Who wrote it, for example “Written by Kim on 2026-12-25”")
+    teacher: DatasetTeacher | None
+    passages: list[DatasetPassage]
+
+
+def details_view(details: RowDetails, hidden: frozenset[str]) -> DatasetRowDetails:
+    blind = details.row.row_id in hidden
+    teacher = details.row.teacher
+    return DatasetRowDetails(
+        row=row_view(details.row, hidden, details.left_out),
+        original=None if details.original is None else row_view(details.original, hidden),
+        written=details.written,
+        teacher=None
+        if teacher is None
+        else DatasetTeacher(
+            model_id=teacher.model_id,
+            provider=teacher.provider,
+            terms_version=teacher.terms_version,
+            prompt_version=teacher.prompt_version,
+            approver=teacher.approver,
+            terms_name=teacher.terms_name,
+        ),
+        passages=[
+            # The passage holds the answer of a blind case, so only its place is shown.
+            DatasetPassage(**asdict(step) | ({"chunk_text": None} if blind else {}))
+            for step in details.steps
+        ],
+    )
+
+
+class NewDatasetRow(ContractModel):
+    """A row that a person types."""
+
+    messages: Messages
+    chosen: Messages = Field(default_factory=list)
+    rejected: Messages = Field(default_factory=list)
+    category: Name | None = None
+    split: Split = Split.TRAIN
+
+
+class DatasetRowEdit(ContractModel):
+    """Only the fields that are sent are changed."""
+
+    messages: Messages | None = None
+    chosen: Messages | None = None
+    rejected: Messages | None = None
+    category: Name | None = None
+
+
+class DatasetRowChoice(ContractModel):
+    row_ids: RowIds
+
+
+class DatasetCount(ContractModel):
+    count: int
+
+
+class DatasetSplitRequest(ContractModel):
+    shares: DatasetShares | None = Field(
+        default=None, description="Empty: the shares of the last split, or 80%, 10% and 10%"
+    )
+    seed: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    start_over: bool = Field(
+        default=False,
+        description="Forget the sides that rows have already. A test row can then become a "
+        "training row.",
+    )
+    preview: bool = Field(default=False, description="Show the result and change nothing")
+
+    def to_shares(self) -> Shares | None:
+        if self.shares is None:
+            return None
+        return Shares(self.shares.train, self.shares.validation, self.shares.test)
+
+
+class DatasetSplitResult(ContractModel):
+    seed: int
+    shares: DatasetShares
+    rows: dict[Split, int]
+    groups: int = Field(description="Groups of rows that have to stay together")
+    warnings: list[str]
+
+
+def shares_view(shares: Shares) -> DatasetShares:
+    return DatasetShares(train=shares.train, validation=shares.validation, test=shares.test)
+
+
+def split_view(result: SplitResult) -> DatasetSplitResult:
+    return DatasetSplitResult(
+        seed=result.seed,
+        shares=shares_view(result.shares),
+        rows=result.rows,
+        groups=result.groups,
+        warnings=list(result.warnings),
+    )
+
+
+class DatasetOverlap(ContractModel):
+    number: int
+    cause: OverlapCause
+    explanation: str
+    similarity: float
+    row: DatasetRowView | None
+    test_row: DatasetRowView | None
+    test_set_id: str | None
+    case_id: str | None
+    kept_reason: str | None
+    kept_by: str | None
+
+
+def overlap_view(entry: OverlapEntry, hidden: frozenset[str]) -> DatasetOverlap:
+    return DatasetOverlap(
+        number=entry.number,
+        cause=entry.cause,
+        explanation=entry.explanation,
+        similarity=entry.similarity,
+        row=None if entry.row is None else row_view(entry.row, hidden),
+        test_row=None if entry.test_row is None else row_view(entry.test_row, hidden),
+        test_set_id=entry.test_set_id,
+        case_id=entry.case_id,
+        kept_reason=entry.kept_reason,
+        kept_by=entry.kept_by,
+    )
+
+
+OverlapNumbers = Annotated[list[int], Field(min_length=1, max_length=10_000)]
+
+
+class KeepDatasetOverlaps(ContractModel):
+    reason: Annotated[str, StringConstraints(max_length=2000)]
+    numbers: OverlapNumbers | None = Field(default=None, description="Empty: all open ones")
+
+
+class ReopenDatasetOverlaps(ContractModel):
+    numbers: OverlapNumbers | None = Field(default=None, description="Empty: all of them")
+
+
+class NewDatasetComparison(ContractModel):
+    old_version_id: Id
+    new_version_id: Id
+
+
+class DatasetComparison(ContractModel):
+    id: Id
+    old_version_id: Id
+    new_version_id: Id
+    added: int
+    removed: int
+    changed: int
+    unchanged: int
+    order_changed: bool = Field(description="The same rows, in another order")
+    milliseconds: int = Field(description="How long the comparison took")
+    out_of_date: bool
+
+
+def comparison_view(comparison: Comparison) -> DatasetComparison:
+    return DatasetComparison(**asdict(comparison))
+
+
+class DatasetRowChange(ContractModel):
+    change: Change
+    old: DatasetRowView | None
+    new: DatasetRowView | None
+
+
+def change_view(change: RowChange, hidden: frozenset[str]) -> DatasetRowChange:
+    return DatasetRowChange(
+        change=change.change,
+        old=None if change.old is None else row_view(change.old, hidden),
+        new=None if change.new is None else row_view(change.new, hidden),
+    )
+
+
+class NewDatasetExport(ContractModel):
+    format: ExportFormat
+    splits: list[Split] | None = None
+
+
+class DatasetExportFile(ContractModel):
+    split: Split
+    name: str
+    media_type: str
+    digest: str
+    size: int
+    row_count: int
+
+
+class DatasetExportView(ContractModel):
+    version_id: Id
+    format: ExportFormat
+    files: list[DatasetExportFile]
+    blind_rows_left_out: int
