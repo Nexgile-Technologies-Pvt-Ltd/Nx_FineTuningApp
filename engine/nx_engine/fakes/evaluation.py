@@ -452,6 +452,13 @@ class FakeEvaluation:
             answered_until=_NOW,
             answers_reused=score.cases,
             reference_score=reference,
+            performance=Performance(
+                latency_p50_ms=1_100,
+                latency_p95_ms=2_400,
+                cost_micros=9_000 * score.cases,
+                cost_per_1000_cases_micros=9_000_000,
+                currency="USD",
+            ),
             comparison=PairedComparison(
                 difference=Difference.NO_CLEAR_DIFFERENCE
                 if enough

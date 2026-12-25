@@ -14,14 +14,11 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import { milliseconds } from './release-words';
-import type { Reference, Run, RunInfo } from './run-words';
+import type { Run, RunInfo } from './run-words';
 import './charts.css';
 
 /** The newest runs. Older ones of a model do not matter as soon as there is a newer one. */
 const LOOK_AT = 200;
-
-/** A reference brings its cost and time as soon as the engine sends them (asked on #16). */
-type WithPerformance = Reference & { performance?: Schemas['Performance'] | null };
 
 interface Option extends TradeOff {
   runId: string;
@@ -102,8 +99,7 @@ export function optionsOf(group: SameCases): Option[] {
     run.score ? [option(run, run.subject.label, run.score, run.performance, false)] : [],
   );
   for (const { run } of group.runs) {
-    for (const side of [run.against_live, run.against_frontier]) {
-      const reference = side as WithPerformance | null | undefined;
+    for (const reference of [run.against_live, run.against_frontier]) {
       if (!reference?.available || !reference.reference_score || !reference.label) continue;
       if (options.some((it) => it.name === reference.label)) continue;
       options.push(

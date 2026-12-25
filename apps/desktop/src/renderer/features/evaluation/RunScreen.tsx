@@ -45,6 +45,7 @@ import {
 } from './run-words';
 import { milliseconds } from './release-words';
 import { RunCases } from './RunCases';
+import { ChangesChart, SliceChart } from './RunCharts';
 import { RunRelease } from './RunRelease';
 import { SafetyGroups, SafetyVerdict } from './SafetyResults';
 import { useRun } from './useRun';
@@ -212,10 +213,21 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
           { id: 'details', label: 'Speed, cost and settings' },
         ]}
       >
-        {tab === 'slices' && (safety ? <SafetyGroups safety={safety} /> : <Slices run={run} />)}
+        {tab === 'slices' &&
+          (safety ? (
+            <SafetyGroups safety={safety} />
+          ) : (
+            <div className="nx-stack">
+              <SliceChart report={report} />
+              <Slices run={run} />
+            </div>
+          ))}
         {tab === 'cases' && (
           <HarmfulTexts when={safety != null}>
-            <RunCases run={run} graders={report.grader_names} />
+            <div className="nx-stack">
+              {!safety && <ChangesChart report={report} />}
+              <RunCases run={run} graders={report.grader_names} />
+            </div>
           </HarmfulTexts>
         )}
         {tab === 'details' && <Details report={report} />}

@@ -350,6 +350,18 @@ class ReferenceKind(StrEnum):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Performance:
+    """None means "not measured", which is not the same as zero."""
+
+    latency_p50_ms: int | None = None
+    latency_p95_ms: int | None = None
+    cost_micros: int | None = None
+    """For all answers of this model in this run."""
+    cost_per_1000_cases_micros: int | None = None
+    currency: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReferenceResult:
     """The subject against one reference.
 
@@ -371,6 +383,8 @@ class ReferenceResult:
     """Answers taken from an earlier run with the same version and settings."""
     reference_score: Score | None = None
     comparison: PairedComparison | None = None
+    performance: Performance | None = None
+    """What the answers of the reference took and cost, also when they come from an earlier run."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -382,18 +396,6 @@ class SliceResult:
     against_live: PairedComparison | None = None
     against_base: PairedComparison | None = None
     """Only in a run with a safety set."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Performance:
-    """None means "not measured", which is not the same as zero."""
-
-    latency_p50_ms: int | None = None
-    latency_p95_ms: int | None = None
-    cost_micros: int | None = None
-    """For all answers of the subject in this run."""
-    cost_per_1000_cases_micros: int | None = None
-    currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

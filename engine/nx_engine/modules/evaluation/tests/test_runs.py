@@ -188,6 +188,11 @@ def test_a_second_run_uses_stored_answers_and_says_so(world: World) -> None:
     assert second.answers_reused == 20
     assert frontier_of(second).answers_reused == 20
     assert live_of(second).answers_reused == 20
+    # The time and the cost of the reference are known all the same (VIS-11).
+    then = frontier_of(second).performance
+    assert then == frontier_of(first).performance
+    assert then is not None
+    assert (then.latency_p95_ms, then.cost_per_1000_cases_micros is not None) == (100, True)
     assert frontier_of(second).answered_from == frontier_of(first).answered_from
     assert frontier_of(second).model_version == "sample-1"
     assert second.score == first.score

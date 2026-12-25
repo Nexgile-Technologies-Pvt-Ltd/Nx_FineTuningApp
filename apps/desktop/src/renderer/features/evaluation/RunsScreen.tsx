@@ -3,6 +3,7 @@ import { EmptyState, PageHeader } from '@nexgile/ui';
 import { Link } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { RunList } from './RunList';
+import { TradeOffs } from './TradeOffs';
 
 export function RunsScreen({ query }: ScreenProps) {
   const line = query.get('line');
@@ -15,7 +16,10 @@ export function RunsScreen({ query }: ScreenProps) {
         Every time a model of this line answered a test set.
       </PageHeader>
       {line ? (
-        <RunList lineId={line} />
+        <div className="nx-stack">
+          <TradeOffs lineId={line} />
+          <RunList lineId={line} />
+        </div>
       ) : (
         <EmptyState title="Choose a model line first">
           Open a test set to see its runs, or open this page from a model line.

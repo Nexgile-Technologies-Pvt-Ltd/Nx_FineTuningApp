@@ -219,6 +219,7 @@ def _reference(
         answers_reused=sum(answer.run_id != run_id for answer in found.answers),
         reference_score=score_cases(found.cases),
         comparison=compare_cases(subject.cases, found.cases, who=IN_WORDS[kind]),
+        performance=performance(found.answers),
     )
 
 
