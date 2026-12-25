@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import replace
@@ -202,16 +203,16 @@ def test_an_address_needs_a_permission(server: SampleServer, ssh: Ssh) -> None:
 
 
 def test_nothing_is_left_on_this_computer(
-    server: SampleServer, ssh: Ssh, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    server: SampleServer, ssh: Ssh, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "t").mkdir()
-    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "t"))
-    with Link.open(ssh, way_to(server, ssh), str(server.home)):
-        folders = list((tmp_path / "t").iterdir())
-        assert len(folders) == 1 and folders[0].stat().st_mode & 0o077 == 0
-        for file in folders[0].iterdir():
-            assert "PRIVATE" not in (file.read_text() if file.is_file() else "")
-    assert list((tmp_path / "t").iterdir()) == []
+    with tempfile.TemporaryDirectory(dir="/tmp") as place:  # A Mac refuses a long path here.
+        monkeypatch.setattr("tempfile.tempdir", place)
+        with Link.open(ssh, way_to(server, ssh), str(server.home)):
+            folders = list(Path(place).iterdir())
+            assert len(folders) == 1 and folders[0].stat().st_mode & 0o077 == 0
+            for file in folders[0].iterdir():
+                assert "PRIVATE" not in (file.read_text() if file.is_file() else "")
+        assert list(Path(place).iterdir()) == []
 
 
 # --- requests and files ---

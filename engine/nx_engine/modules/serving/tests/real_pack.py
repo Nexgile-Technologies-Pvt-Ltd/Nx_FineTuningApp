@@ -37,6 +37,13 @@ class RealPack(FakeCompute):
         self.paths = {name: self.root / path for name, path in listed.items()}
         self.commands = {name: [str(path)] for name, path in self.paths.items()}
 
+    def start_program(self, kind, program, arguments, **more):  # type: ignore[no-untyped-def]
+        """Only in the trial on the branch: say everything."""
+        if os.environ.get("NX_LOUD") and "-lv" in arguments:
+            arguments = [*arguments]
+            arguments[arguments.index("-lv") + 1] = "4"
+        return super().start_program(kind, program, arguments, **more)
+
     def require_pack(self, kind: PackKind, version: str | None = None) -> InstalledPack:
         assert kind is PackKind.MODEL_SERVER
         return InstalledPack(kind=kind, version=self.root.name, root=self.root, programs=self.paths)

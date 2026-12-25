@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -29,6 +30,8 @@ NEEDS_SSHD = pytest.mark.skipif(
     SSHD is None or shutil.which("ssh") is None or os.name == "nt",
     reason="not run: needs the programs ssh and sshd (Ubuntu: openssh-server)",
 )
+PRETENDS = sys.platform != "linux" or os.environ.get("NX_PRETEND_LINUX") == "1"
+"""See `pretend_linux.py`. The variable is there to try it out on Linux."""
 
 
 def make_key(place: Path, password: str = "", kind: str = "ed25519") -> Path:
@@ -60,6 +63,10 @@ class SampleServer:
         self.programs = folder / "bin"
         """Made-up programs of this server. They come before the real ones."""
         self.programs.mkdir()
+        if PRETENDS:
+            pretend = Path(__file__).with_name("pretend_linux.py")
+            self.program("python3", f'exec "{sys.executable}" "{pretend}" "$@"')
+            self.program("getconf", "echo glibc 2.39")
         self.allow(self.user_key)
         self.process: subprocess.Popen[bytes] | None = None
         self.start()
