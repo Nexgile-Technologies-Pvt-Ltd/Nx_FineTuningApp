@@ -12,7 +12,7 @@ import os
 import secrets
 import threading
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from nx_gateway.ids import Digests
@@ -62,7 +62,7 @@ from nx_engine.contracts.security import (
 from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
 from nx_engine.core import db
 from nx_engine.core import registry as modules
-from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, as_agent
+from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
 from nx_engine.modules.router.decision_log import DecisionLog
 from nx_engine.modules.router.ledger import LedgerLink
 from nx_engine.modules.router.link import (
@@ -419,24 +419,37 @@ class RouterService:
         self.changed()
 
     def add_key(
-        self,
-        agent_id: str,
-        *,
-        expires_at: datetime | None = None,
-        is_test: bool = False,
-        tasks: Sequence[str] | None = None,
+        self, agent_id: str, values: KeyValues | None = None, *, is_test: bool = False
     ) -> tuple[KeyInfo, str]:
-        """With ``tasks``, the key is for these tasks only, whatever its agent says."""
-        if tasks is not None:
-            known = {t.name for t in self.routing.policies.active().intact().tasks}
-            if not tasks or not set(tasks) <= known:
-                raise PolicyNotAllowedError(
-                    "A key can only be for tasks that the active policy knows.",
-                    next_step="Choose at least one task from the list.",
-                )
-        issued = self.agents.add_key(agent_id, expires_at=expires_at, is_test=is_test, tasks=tasks)
+        """With tasks, the key is for these tasks only, whatever its agent says."""
+        values = values or KeyValues()
+        self._check_tasks(values.tasks)
+        issued = self.agents.add_key(agent_id, values, is_test=is_test)
         self.changed()
         return issued
+
+    def change_key(self, key_id: str, values: KeyValues) -> KeyInfo:
+        self._check_tasks(values.tasks)
+        info = self.agents.change_key(key_id, values)
+        self.changed()
+        return info
+
+    def replace_key(
+        self, key_id: str, *, overlap: timedelta, expires_at: datetime | None = None
+    ) -> tuple[KeyInfo, str]:
+        issued = self.agents.replace_key(key_id, overlap=overlap, expires_at=expires_at)
+        self.changed()
+        return issued
+
+    def _check_tasks(self, tasks: Sequence[str] | None) -> None:
+        if tasks is None:
+            return
+        known = {t.name for t in self.routing.policies.active().intact().tasks}
+        if not tasks or not set(tasks) <= known:
+            raise PolicyNotAllowedError(
+                "A key can only be for tasks that the active policy knows.",
+                next_step="Choose at least one task from the list.",
+            )
 
     def revoke_key(self, key_id: str) -> KeyInfo:
         info = self.agents.revoke_key(key_id)

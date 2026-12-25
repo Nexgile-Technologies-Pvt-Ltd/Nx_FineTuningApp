@@ -72,6 +72,9 @@ def put_together(
                 expires_at=row.expires_at,
                 is_test=row.is_test,
                 tasks=tasks_of(row),
+                requests_per_minute=row.requests_per_minute,
+                tokens_per_minute=row.tokens_per_minute,
+                replaces=row.replaces,
             )
             for row in keys
         ),

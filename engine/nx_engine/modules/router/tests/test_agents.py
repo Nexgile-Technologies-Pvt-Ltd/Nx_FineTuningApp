@@ -22,7 +22,7 @@ from nx_engine.fakes.catalogue import UNKNOWN_TERMS_ID
 from nx_engine.fakes.pricing import SAMPLE_DIRECT
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, SERVICE_PROJECT_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID, PASSED_VERSION_ID
-from nx_engine.modules.router.agents import AgentNotAllowedError, AgentValues
+from nx_engine.modules.router.agents import AgentNotAllowedError, AgentValues, KeyValues
 from nx_engine.modules.router.keys import digest_of
 from nx_engine.modules.router.models import KeyRow
 
@@ -95,7 +95,9 @@ def test_a_revoked_key_and_the_keys_of_an_archived_agent_are_not_sent(world: Wor
 
 def test_a_key_cannot_end_in_the_past(world: World) -> None:
     with pytest.raises(AgentNotAllowedError):
-        world.router.add_key(world.add_agent(None), expires_at=utc_now() - timedelta(days=1))
+        world.router.add_key(
+            world.add_agent(None), KeyValues(expires_at=utc_now() - timedelta(days=1))
+        )
 
 
 def test_every_change_is_recorded_and_none_happens_without_the_log(world: World) -> None:

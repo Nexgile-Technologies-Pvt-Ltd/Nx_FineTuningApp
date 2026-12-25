@@ -186,6 +186,16 @@ class Key(_Frozen):
     is_test: bool = False
     tasks: tuple[str, ...] | None = None
     """The only tasks this key is for. None means every task."""
+    requests_per_minute: Annotated[int, Field(ge=1)] | None = None
+    tokens_per_minute: Annotated[int, Field(ge=1)] | None = None
+    """In and out together."""
+    replaces: Id | None = None
+    """The first key in a row of keys that replaced each other. While the old one and the
+    new one both work, their requests count as those of one key."""
+
+    @property
+    def counts_with(self) -> str:
+        return self.replaces or self.id
 
 
 class Match(_Frozen):

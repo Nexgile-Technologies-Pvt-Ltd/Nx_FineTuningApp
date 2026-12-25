@@ -13,8 +13,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nx_gateway import sse
-from nx_gateway.attempt import OPERATIONS, Attempt, Message, Reply, Send, count
+from nx_gateway.attempt import CHAT, OPERATIONS, Attempt, Message, Reply, Send, count
 from nx_gateway.decide import (
+    USUAL_OUTPUT_TOKENS,
     Book,
     Decision,
     Request,
@@ -33,6 +34,7 @@ from nx_gateway.fallback import (
     wait_before,
 )
 from nx_gateway.ids import new_id
+from nx_gateway.limits import Admission
 from nx_gateway.log import Entry, Result
 from nx_gateway.runtime import Runtime
 from nx_gateway.settings import Agent, Key, Limits, Settings, Target, Timeouts
@@ -76,6 +78,7 @@ class Exchange:
         self.watch = Stopwatch()
         self.entry = Entry(id=new_id(), at=datetime.now(UTC), operation=operation)
         self.reply = Reply(send, self.entry.id, self.watch)
+        self._admission: Admission | None = None
         self._scope = scope
         self._receive = receive
 
@@ -117,6 +120,8 @@ class Exchange:
             entry.status = self.reply.status
             entry.total_ms = self.watch.elapsed_ms()
             entry.added_ms = self.watch.added_ms()
+            if self._admission is not None:
+                self._admission.end((entry.input_tokens or 0) + (entry.output_tokens or 0))
             if entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK):
                 self.runtime.added_times.add(entry.added_ms)
             self.runtime.log.add(entry)
@@ -130,8 +135,16 @@ class Exchange:
         if (user := _user(headers, payload)) is not None:
             self.entry.user_digest = self.runtime.digests.user(user)
         limits = _time_limits(headers, book.settings.timeouts, self.watch)
+        input_tokens = len(body) // BYTES_PER_TOKEN
+        longest = count(payload.get("max_completion_tokens", payload.get("max_tokens")))
+        usual = USUAL_OUTPUT_TOKENS if self.entry.operation == CHAT else 0
+        self._admission = self.runtime.limits.admit(
+            key,
+            input_tokens=input_tokens,
+            output_tokens=longest if longest is not None else usual,
+        )
         try:
-            decision = self._decide(book, agent, key, headers, payload, len(body))
+            decision = self._decide(book, agent, key, headers, payload, input_tokens, longest)
         except GatewayError:
             raise
         except Exception:
@@ -158,10 +171,10 @@ class Exchange:
         key: Key,
         headers: dict[str, str],
         payload: dict[str, Any],
-        size: int,
+        input_tokens: int,
+        max_output_tokens: int | None,
     ) -> Decision:
         name = headers.get("x-nx-task") or payload["model"]
-        longest = payload.get("max_completion_tokens", payload.get("max_tokens"))
         request = Request(
             agent_id=agent.id,
             at=self.entry.at,
@@ -172,8 +185,8 @@ class Exchange:
             region=headers.get("x-nx-region") or None,
             user_group=headers.get("x-nx-user-group") or None,
             has_tools=bool(payload.get("tools") or payload.get("functions")),
-            input_tokens=size // BYTES_PER_TOKEN,
-            max_output_tokens=count(longest),
+            input_tokens=input_tokens,
+            max_output_tokens=max_output_tokens,
         )
         try:
             decision = decide(book, request, key)

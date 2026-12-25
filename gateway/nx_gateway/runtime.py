@@ -23,6 +23,7 @@ from nx_gateway import errors
 from nx_gateway.decide import Book
 from nx_gateway.fallback import Breaker
 from nx_gateway.ids import Digests
+from nx_gateway.limits import RateLimits
 from nx_gateway.log import EntryLog
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
 from nx_gateway.timing import AddedTimes
@@ -50,6 +51,7 @@ class Runtime:
         self.added_times = AddedTimes()
         self.in_flight: Counter[str] = Counter()
         self.breaker = Breaker()
+        self.limits = RateLimits()
         self._secrets: dict[str, SecretStr] = {}
         self._agents: dict[str, Agent] = {}
         self._keys: dict[str, Key] = {}
@@ -78,6 +80,7 @@ class Runtime:
         self.breaker.settings = settings.fallback
         self._agents = {agent.slug: agent for agent in settings.agents}
         self._keys = {key.digest: key for key in settings.keys}
+        self.limits.keep(settings.keys)
         self._secrets = dict(bundle.secrets)
         self.settings, self.book = settings, Book(settings)
 

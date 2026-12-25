@@ -23,7 +23,7 @@ from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.pricing import SAMPLE_DIRECT
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FRAUD_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID, PASSED_VERSION_ID
-from nx_engine.modules.router.agents import AgentValues
+from nx_engine.modules.router.agents import AgentValues, KeyValues
 from nx_engine.modules.router.models import PolicyRow
 from nx_engine.modules.router.policies import (
     PolicyChangedError,
@@ -221,8 +221,8 @@ def test_the_key_decides_and_not_the_agent(world: World, usual: str, agent: str)
     live_version(world)
     world.evaluation.set_gate(LIVE_VERSION_ID, GateStatus.PASSED)
     activate(world, policy(rule("Claims", CLAIMS_LINE, tasks=(CLAIMS,))))
-    only_fraud, _ = world.router.add_key(agent, tasks=(FRAUD,))
-    both, _ = world.router.add_key(agent, tasks=(FRAUD, CLAIMS))
+    only_fraud, _ = world.router.add_key(agent, KeyValues(tasks=(FRAUD,)))
+    both, _ = world.router.add_key(agent, KeyValues(tasks=(FRAUD, CLAIMS)))
     routing, says_claims = world.router.routing, RouteRequest(agent_id=agent, task=CLAIMS)
     # A key for one task gives that task, whatever the agent says.
     tried = routing.try_out(says_claims, key_id=only_fraud.id)
@@ -231,7 +231,7 @@ def test_the_key_decides_and_not_the_agent(world: World, usual: str, agent: str)
     with pytest.raises(TaskNotForKeyError):
         routing.try_out(RouteRequest(agent_id=agent, task="Something else"), key_id=both.id)
     with pytest.raises(PolicyNotAllowedError):
-        world.router.add_key(agent, tasks=("Something else",))
+        world.router.add_key(agent, KeyValues(tasks=("Something else",)))
     with pytest.raises(PolicyNotAllowedError):
         routing.try_out(says_claims, key_id="nope")
 

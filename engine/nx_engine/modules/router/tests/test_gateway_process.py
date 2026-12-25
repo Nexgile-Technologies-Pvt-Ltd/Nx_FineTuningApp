@@ -26,7 +26,7 @@ from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
-from nx_engine.modules.router.agents import AgentValues
+from nx_engine.modules.router.agents import AgentValues, KeyValues
 from nx_engine.modules.router.policy import (
     RoutingFallback,
     RoutingMatch,
@@ -469,7 +469,7 @@ def test_a_false_task_does_not_open_another_model(
     )
     world.router.activate_draft(revision=1, reason="Sample")
     _, free = world.router.add_key(agent_id)
-    _, bound = world.router.add_key(agent_id, tasks=("other",))
+    _, bound = world.router.add_key(agent_id, KeyValues(tasks=("other",)))
     world.router.start()
     running(world)
 

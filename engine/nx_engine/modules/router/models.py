@@ -81,6 +81,10 @@ class KeyRow(Base):
     is_test: Mapped[bool]
     tasks: Mapped[str | None]
     """The only tasks this key is for, as a JSON list. None means every task."""
+    requests_per_minute: Mapped[int | None]
+    tokens_per_minute: Mapped[int | None]
+    replaces: Mapped[str | None]
+    """The first key in a row of keys that replaced each other. They share their limits."""
     created_at: Mapped[datetime]
     expires_at: Mapped[datetime | None]
     revoked_at: Mapped[datetime | None]

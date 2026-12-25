@@ -17,8 +17,8 @@ from nx_engine.contracts.router import (
     Target,
     TargetSpec,
 )
-from nx_engine.core.types import ContractModel, UtcDatetime
-from nx_engine.modules.router import log_api, price_api, rollout_api
+from nx_engine.core.types import ContractModel
+from nx_engine.modules.router import key_api, log_api, price_api, rollout_api
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
 from nx_engine.modules.router.policy import RoutingPolicy
@@ -33,6 +33,7 @@ from nx_engine.modules.router.targets import LINE
 from nx_engine.modules.router.web import CandidateView, Service, candidate_view, logs
 
 router = APIRouter()
+router.include_router(key_api.router)
 router.include_router(log_api.router)
 router.include_router(rollout_api.router)
 router.include_router(price_api.router)
@@ -61,7 +62,7 @@ def change_gateway(body: GatewayChange, service: Service) -> GatewayStatus:
     return service.change_listen(body.port, body.network_access)
 
 
-# Agents and keys
+# Agents
 
 
 class AgentBody(ContractModel):
@@ -99,18 +100,6 @@ class AgentView(ContractModel):
     keys: list[KeyInfo]
 
 
-class NewAgentKey(ContractModel):
-    expires_at: UtcDatetime | None = None
-    tasks: list[str] | None = Field(
-        default=None, description="The only tasks this key is for. Leave it out for every task."
-    )
-
-
-class IssuedKey(ContractModel):
-    info: KeyInfo
-    key: str = Field(description="Shown this one time. The app does not keep it.")
-
-
 @router.get("/agents")
 def list_agents(service: Service, project_id: str | None = None) -> list[AgentView]:
     """List the agents with their addresses and keys."""
@@ -140,19 +129,6 @@ def archive_agent(agent_id: str, service: Service) -> Response:
     """Archive an agent. Its keys stop working, and nobody else gets its address."""
     service.archive_agent(agent_id)
     return Response(status_code=204)
-
-
-@router.post("/agents/{agent_id}/keys", status_code=201, openapi_extra=logs("router.key_issued"))
-def issue_key(agent_id: str, body: NewAgentKey, service: Service) -> IssuedKey:
-    """Make a key for an agent. The answer is the only place where it is ever shown."""
-    info, key = service.add_key(agent_id, expires_at=body.expires_at, tasks=body.tasks)
-    return IssuedKey(info=info, key=key)
-
-
-@router.delete("/keys/{key_id}", openapi_extra=logs("router.key_revoked"))
-def revoke_key(key_id: str, service: Service) -> KeyInfo:
-    """Make a key stop working."""
-    return service.revoke_key(key_id)
 
 
 # Models
