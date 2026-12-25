@@ -159,10 +159,16 @@ class EntryLog:
         self._open[entry.id] = entry
         self._work.set()
 
-    def add(self, entry: Entry) -> None:
+    def add(self, entry: Entry) -> int:
+        """Returns the number of the entry in this start of the gateway."""
         self._open.pop(entry.id, None)
         self._written_open.discard(entry.id)
         self._add(entry.id, _encode(entry.as_dict()))
+        return self._last
+
+    def left_behind(self) -> list[tuple[str, dict[int, bytes]]]:
+        """What earlier starts have left, the oldest start first."""
+        return [(start.instance, dict(start.entries)) for start in self._starts]
 
     def _add(self, entry_id: str, content: bytes) -> None:
         self._last += 1

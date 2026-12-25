@@ -55,7 +55,7 @@ class World:
         self.catalogue = FakeCatalogue()
         self.pricing = FakePricing()
         self.evaluation = FakeEvaluation()
-        self.cost = FakeCost(self.pricing)
+        self.cost = FakeCost(self.pricing, now=lambda: self.now or utc_now())
         self.security = FakeSecurity()
         # The stand-in never connects. The gateway is our own process on this computer.
         self.security.egress.client = own_process_client  # type: ignore[method-assign]

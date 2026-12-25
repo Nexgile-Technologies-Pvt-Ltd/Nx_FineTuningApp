@@ -63,6 +63,7 @@ from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
 from nx_engine.core import db
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
+from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.decision_log import DecisionLog
 from nx_engine.modules.router.ledger import LedgerLink
 from nx_engine.modules.router.link import (
@@ -148,7 +149,14 @@ class RouterService:
         self.agents = Agents(parts)
         self.targets = Targets(parts)
         self.rollout_store = RolloutStore(parts)
-        self.routing = Routing(parts, self.agents, self.targets, self.rollout_store)
+        self.ledger = LedgerLink(parts)
+        self.routing = Routing(
+            parts,
+            self.agents,
+            self.targets,
+            self.rollout_store,
+            GatewayBudgets(parts, self.ledger.counted),
+        )
         self.rollouts = Rollouts(
             parts,
             self.rollout_store,
@@ -158,7 +166,6 @@ class RouterService:
             in_flight=self._in_flight,
         )
         self.log = DecisionLog(parts, self.rollout_store.count)
-        self.ledger = LedgerLink(parts)
         self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
         self._stopping = threading.Event()

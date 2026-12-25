@@ -265,6 +265,7 @@ class Targets:
             endpoint_id=endpoint.id,
             region=LOCAL_REGION if is_here else None,
             is_free=is_here and own is None,
+            paid_by_the_hour=is_here and own is not None,
             prices=own or (),
             refusal=self._no_release(version_id) or _not_ready(endpoint),
             secret=secret,
@@ -343,6 +344,7 @@ class Targets:
             refusal=refusal,
             prices=prices,
             is_free=is_free,
+            paid_by_the_hour=is_own_gpu(row.price_path) and not is_free,
             secret=row.secret_name,
         )
         return Resolved(target, secret)

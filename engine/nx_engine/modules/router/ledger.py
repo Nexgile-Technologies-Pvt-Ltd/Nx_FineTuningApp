@@ -38,6 +38,7 @@ class LedgerLink:
     def __init__(self, parts: Parts) -> None:
         self._parts = parts
         self._lock = threading.Lock()
+        self._counted: tuple[str | None, int] | None = None
 
     def waiting(self) -> int:
         """The entries of the log that the ledger does not know yet."""
@@ -46,12 +47,30 @@ class LedgerLink:
             last = session.scalar(select(func.max(DecisionRow.position))) or 0
         return max(0, last - gateway.ledger_position) if gateway is not None else 0
 
+    def counted(self) -> tuple[str | None, int]:
+        """The start of the gateway, and the number of its last entry, that the ledger knows
+        for sure. After a new start of the engine it can be unknown for a moment."""
+        return self._counted or self._last_stored(only_when_counted=True)
+
+    def _last_stored(self, *, only_when_counted: bool = False) -> tuple[str | None, int]:
+        with self._parts.read_session() as session:
+            gateway = session.get(GatewayRow, GATEWAY_ROW)
+            if gateway is None:
+                return None, 0
+            if only_when_counted:
+                last = session.scalar(select(func.max(DecisionRow.position))) or 0
+                if last > gateway.ledger_position:
+                    return None, 0
+            return gateway.log_instance, gateway.log_number
+
     def catch_up(self) -> None:
         """Safe at any time, also after a crash: the ledger counts the ID of a request once.
         Corrections come second, because each of them adds to the first amount."""
         with self._lock:
+            stored = self._last_stored()
             while self._hand_over():
                 pass
+            self._counted = stored
             while self._take_corrections():
                 pass
 

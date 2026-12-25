@@ -15,6 +15,8 @@ from typing import Any
 from nx_gateway import sse
 from nx_gateway.attempt import CHAT, OPERATIONS, Attempt, Message, Reply, Send, count
 from nx_gateway.decide import (
+    BUDGET_REACHED,
+    BUDGET_SWITCH,
     USUAL_OUTPUT_TOKENS,
     Book,
     Decision,
@@ -64,6 +66,7 @@ CONVERSATION_HEADER = "x-nx-conversation"
 
 
 CHECK_FAILED = "router.check_failed"
+_BUDGET_IS_USED = (BUDGET_REACHED, BUDGET_SWITCH)
 
 
 class CallerGoneError(Exception):
@@ -79,6 +82,7 @@ class Exchange:
         self.entry = Entry(id=new_id(), at=datetime.now(UTC), operation=operation)
         self.reply = Reply(send, self.entry.id, self.watch)
         self._admission: Admission | None = None
+        self._target: Target | None = None
         self._scope = scope
         self._receive = receive
 
@@ -124,7 +128,8 @@ class Exchange:
                 self._admission.end((entry.input_tokens or 0) + (entry.output_tokens or 0))
             if entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK):
                 self.runtime.added_times.add(entry.added_ms)
-            self.runtime.log.add(entry)
+            number = self.runtime.log.add(entry)
+            self.runtime.tally.add(entry, self._target, self.runtime.log.instance, number)
 
     async def _handle(self, agent: Agent, key: Key, headers: dict[str, str]) -> None:
         # One request uses one set of settings, also when new ones arrive meanwhile.
@@ -157,7 +162,8 @@ class Exchange:
                 "Try again. If it happens again, look at the rules on the router screen.",
                 kind="api_error",
             ) from None
-        self._note_target(book.targets[decision.plan[0]])
+        # Before anything else can happen, so that no other request gets the same money.
+        self._note_target(book, decision, decision.plan[0])
         self.runtime.log.begin(self.entry)
         repeatable = headers.get(REPEAT_HEADER, "").strip().lower() == "safe"
         await self._until_caller_leaves(
@@ -189,7 +195,7 @@ class Exchange:
             max_output_tokens=max_output_tokens,
         )
         try:
-            decision = decide(book, request, key)
+            decision = decide(book, request, key, used=self.runtime.tally.used(request.at))
         except TaskNotAllowedError:
             raise GatewayError(
                 403,
@@ -217,6 +223,8 @@ class Exchange:
                 kind="api_error",
             )
         if not decision.plan:
+            if any(c.reason_code in _BUDGET_IS_USED for c in decision.candidates):
+                raise _over_budget(book, decision)
             reasons = " ".join(
                 f"“{book.targets[c.target_id].name}”: {c.reason}" for c in decision.candidates
             )
@@ -229,7 +237,10 @@ class Exchange:
             )
         return decision
 
-    def _note_target(self, target: Target) -> None:
+    def _note_target(self, book: Book, decision: Decision, target_id: str) -> None:
+        self._target = target = book.targets[target_id]
+        cost = next(c.cost_picos for c in decision.candidates if c.target_id == target_id)
+        self.runtime.tally.hold(self.entry, target, cost or 0)
         self.entry.target_id = target.id
         self.entry.line_id, self.entry.version_id = target.line_id, target.version_id
         self.entry.endpoint_id = target.endpoint_id
@@ -327,7 +338,7 @@ class Exchange:
                     if permit is None:
                         failed[target_id] = _Failure(_paused(target))
                         continue
-                    self._note_target(target)
+                    self._note_target(book, decision, target_id)
                     if failed:
                         self._note_failures(book, decision, failed, target_id)
                     work = _Work(book.settings, target, permit, payload, repeatable, limits.start)
@@ -498,6 +509,21 @@ def _out_of_time(
         f" {before}".rstrip(),
         "Ask for a shorter answer, or allow more time.",
         status=504,
+    )
+
+
+def _over_budget(book: Book, decision: Decision) -> GatewayError:
+    reasons = " ".join(
+        f"“{book.targets[c.target_id].name}”: {c.reason}" for c in decision.candidates
+    )
+    return GatewayError(
+        429,
+        BUDGET_REACHED,
+        f"A budget does not allow this request. {reasons}",
+        "Raise the budget, or wait for the next month if it is one for each month.",
+        kind="insufficient_quota",
+        # The clients of OpenAI repeat a 429 by themselves. Here that would help nobody.
+        headers={"x-should-retry": "false"},
     )
 
 

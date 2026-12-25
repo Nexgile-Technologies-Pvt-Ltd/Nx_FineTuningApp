@@ -23,6 +23,7 @@ from nx_engine.contracts.router import (
 )
 from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.agents import Agents
+from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.decision_log import as_candidate
 from nx_engine.modules.router.models import AgentRow
 from nx_engine.modules.router.parts import Parts
@@ -124,12 +125,18 @@ def _counts_now(old: Resolved, new: Resolved) -> bool:
 
 class Routing:
     def __init__(
-        self, parts: Parts, agents: Agents, targets: Targets, rollouts: RolloutStore
+        self,
+        parts: Parts,
+        agents: Agents,
+        targets: Targets,
+        rollouts: RolloutStore,
+        budgets: GatewayBudgets,
     ) -> None:
         self._parts = parts
         self._agents = agents
         self._targets = targets
         self._rollouts = rollouts
+        self._budgets = budgets
         self._proofs = Proofs(parts, targets)
         self.policies = Policies(parts)
 
@@ -141,8 +148,8 @@ class Routing:
         version = self.policies.active()
         if version.policy is not None:
             moving = self._rollouts.active()
-            return self._snapshot(version.policy, version, listen, moving=moving)
-        return self._snapshot(RoutingPolicy(), version, listen, refusal=DAMAGED)
+            return self._snapshot(version.policy, version, listen, moving=moving, with_budgets=True)
+        return self._snapshot(RoutingPolicy(), version, listen, refusal=DAMAGED, with_budgets=True)
 
     def _snapshot(
         self,
@@ -152,7 +159,9 @@ class Routing:
         *,
         refusal: Refusal | None = None,
         moving: Sequence[Move] = (),
+        with_budgets: bool = False,
     ) -> Snapshot:
+        """Without budgets, it shows what the policy itself says. They change all the time."""
         agents = self._agents.rows()
         named = {row.model for row in agents if row.model is not None} | policy.model_names()
         named |= {model for move in moving for model in (move.from_model, move.to_model)}
@@ -162,7 +171,16 @@ class Routing:
                 name: replace(found, target=found.target.model_copy(update={"refusal": refusal}))
                 for name, found in models.items()
             }
+        budgets: gateway.Budgets | None = gateway.Budgets()
+        if with_budgets:
+            lines = [m.target.line_id for m in models.values()]
+            budgets = self._budgets.read(
+                agents=[row.id for row in agents],
+                projects=[row.project_id for row in agents],
+                lines=[line for line in lines if line is not None],
+            )
         return put_together(
+            budgets=budgets,
             listen=listen or Listen(),
             agents=agents,
             keys=self._agents.key_rows(),
@@ -386,9 +404,9 @@ class Routing:
         self._agents.get(request.agent_id)
         active, moving = self.policies.active(), self._rollouts.active()
         if policy is None:
-            snapshot = self._snapshot(active.intact(), active, moving=moving)
+            snapshot = self._snapshot(active.intact(), active, moving=moving, with_budgets=True)
         else:
-            snapshot = self._snapshot(policy, None, moving=moving)
+            snapshot = self._snapshot(policy, None, moving=moving, with_budgets=True)
         book = snapshot.book
         try:
             decision = rules.decide(

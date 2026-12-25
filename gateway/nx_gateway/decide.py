@@ -3,7 +3,8 @@
 This file does no input or output, and it asks no clock. The gateway uses it for real
 requests, and the engine for its test field, so both always give the same answer.
 
-The order never changes: hard limits, then passed tests, then price. A request that no
+The order never changes: hard limits, then passed tests, then price. What is too expensive
+for the rest of a budget falls out, and the next model gets the request. A request that no
 rule fits, or whose task nobody recognises, stays with the model of its agent.
 """
 
@@ -149,8 +150,18 @@ class Book:
         object.__setattr__(self, "agents", {a.id: a for a in self.settings.agents})
 
 
-def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
-    """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty."""
+def decide(
+    book: Book,
+    request: Request,
+    key: Key | None = None,
+    *,
+    used: Mapping[str, int] | None = None,
+) -> Decision:
+    """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty.
+
+    ``used`` says how much of each budget is used by now. Without it, the amounts in the
+    settings count.
+    """
     agent = book.agents[request.agent_id]
     # What the user has set for an agent counts more than what the agent says.
     request = replace(
@@ -189,8 +200,19 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
         candidates.sort(key=lambda c: c.target_id == rule.last)
     candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates)
 
+    wanted = [c.target_id for c in candidates if c.verdict is not Verdict.REFUSED]
+    candidates = [
+        _within_budgets(book, agent, request, candidate, used or {}) for candidate in candidates
+    ]
     allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
+    reason = moving_reason
+    if not moving_reason or not allowed:
+        reason = _summary(book, rule, fitting, task, unknown, allowed, candidates)
     if allowed:
+        too_expensive = wanted[: wanted.index(allowed[0].target_id)]
+        if too_expensive:
+            names = " and ".join(f"“{book.targets[t].name}”" for t in too_expensive)
+            reason += f" A budget does not allow {names} now."
         chosen = replace(allowed[0], verdict=Verdict.CHOSEN)
         candidates[candidates.index(allowed[0])] = chosen
     return Decision(
@@ -202,7 +224,7 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
         limit_ids=tuple(limit.id for limit in limits.limits),
         candidates=tuple(candidates),
         plan=tuple(c.target_id for c in allowed),
-        reason=moving_reason or _summary(book, rule, fitting, task, unknown, allowed, candidates),
+        reason=reason,
         details=known,
         unknown_details=tuple(n for n in said if said[n] is not None and known[n] is None),
         moving=moving,
@@ -559,6 +581,59 @@ def _priced(target: Target, request: Request, proof: Proof | None) -> Candidate:
         currency=price.currency,
         price_id=price.id,
     )
+
+
+# Budgets
+
+#: The budget is used, or nearly. Any other refusal for a budget needs a person to repair it.
+BUDGET_REACHED = "router.budget_reached"
+BUDGET_SWITCH = "router.budget_switch"
+
+
+def month_of(at: datetime) -> str:
+    return f"{at.astimezone(UTC):%Y-%m}"
+
+
+def _within_budgets(
+    book: Book, agent: Agent, request: Request, candidate: Candidate, used: Mapping[str, int]
+) -> Candidate:
+    """The rules are those of the ledger, see ``rules.decide`` in the module `cost`."""
+    target, cost = book.targets[candidate.target_id], candidate.cost_picos
+    if candidate.verdict is Verdict.REFUSED or target.adds_no_cost or cost == 0:
+        return candidate
+
+    def no(code: str, reason: str) -> Candidate:
+        return replace(
+            candidate, verdict=Verdict.REFUSED, reason_code=f"router.{code}", reason=reason
+        )
+
+    budgets = book.settings.budgets
+    if budgets is None:
+        return no(
+            "budget_unknown",
+            "The cost ledger cannot be read, so nobody can say what is left of the budget.",
+        )
+    month = month_of(request.at)
+    for budget in budgets.each:
+        if not budget.covers(
+            agent_id=agent.id, project_id=agent.project_id, line_id=target.line_id
+        ):
+            continue
+        name = f"The budget “{budget.name}”"
+        if cost is None:
+            return no("budget_needs_price", f"{name} needs a price, and this model has none.")
+        if candidate.currency != budget.currency:
+            return no(
+                "budget_other_currency",
+                f"{name} is in {budget.currency}, and this model costs {candidate.currency}.",
+            )
+        after = used.get(budget.id, budget.used_in(month)) + cost
+        cheaper, switch_at = budget.cheaper_model, budget.switch_at_picos
+        if switch_at is not None and target.model_id != cheaper and after > switch_at:
+            return no("budget_switch", f"{name} only allows the cheaper model {cheaper} now.")
+        if after > budget.limit_picos:
+            return no("budget_reached", f"{name} is used up, or too little is left of it.")
+    return candidate
 
 
 # In words

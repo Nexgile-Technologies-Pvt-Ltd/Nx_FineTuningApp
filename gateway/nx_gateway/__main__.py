@@ -42,6 +42,7 @@ async def serve(token: str, folder: Path) -> None:
         runtime.apply(Bundle(settings=settings))
         listener.want(settings.listen)
     await runtime.log.open(Journal(folder / "log", runtime.log.instance))
+    runtime.recover()
     control = Control(runtime, listener, file, token)
     door = open_socket("127.0.0.1", 0)
     port = door.getsockname()[1]

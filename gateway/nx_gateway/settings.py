@@ -138,6 +138,9 @@ class Target(_Frozen):
     prices: tuple[Price, ...] = ()
     is_free: bool = False
     """A model on this computer: each request costs nothing extra."""
+    paid_by_the_hour: bool = False
+    """Its GPUs cost the same whether they work or wait. ``prices`` is only for comparing,
+    and a request adds nothing to a budget."""
     secret: str | None = None
     """The name of the key in ``Bundle.secrets``. Never the key itself."""
     stream_usage: bool = True
@@ -156,6 +159,10 @@ class Target(_Frozen):
         if parts.username or parts.password or parts.query or parts.fragment:
             raise ValueError("base_url must not hold a user, a password or a query")
         return self
+
+    @property
+    def adds_no_cost(self) -> bool:
+        return self.is_free or self.paid_by_the_hour
 
     @property
     def is_local(self) -> bool:
@@ -297,6 +304,52 @@ class Move(_Frozen):
         return self
 
 
+class Budget(_Frozen):
+    """A hard limit on money. It belongs to an agent, a project or a model line."""
+
+    id: Id
+    name: str
+    agent_id: str | None = None
+    project_id: str | None = None
+    line_id: str | None = None
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    limit_picos: Annotated[int, Field(ge=0)]
+    """In millionths of a micro-unit, like every exact amount here."""
+    used_picos: int
+    """What the ledger has counted, and what it holds for work of other parts of the app."""
+    month: Annotated[str, Field(pattern=r"^\d{4}-\d{2}$")] | None = None
+    """The month in UTC that ``used_picos`` is for. The next one starts with nothing used.
+    None: this budget never starts again."""
+    cheaper_model: str | None = None
+    """The catalogue ID of the only model that is allowed above ``switch_at_picos``."""
+    switch_at_picos: int | None = None
+
+    @model_validator(mode="after")
+    def _has_one_owner(self) -> Self:
+        if [self.agent_id, self.project_id, self.line_id].count(None) != 2:
+            raise ValueError("a budget belongs to one agent, one project or one model line")
+        return self
+
+    def used_in(self, month: str) -> int:
+        """What the ledger knows about this month."""
+        return 0 if self.month is not None and self.month < month else self.used_picos
+
+    def covers(self, *, agent_id: str | None, project_id: str | None, line_id: str | None) -> bool:
+        return (
+            (self.agent_id is not None and self.agent_id == agent_id)
+            or (self.project_id is not None and self.project_id == project_id)
+            or (self.line_id is not None and self.line_id == line_id)
+        )
+
+
+class Budgets(_Frozen):
+    each: tuple[Budget, ...] = ()
+    counted_instance: str | None = None
+    """The start of the gateway, and the number of its last entry, that the amounts
+    include. The gateway adds everything after that by itself."""
+    counted_number: Annotated[int, Field(ge=0)] = 0
+
+
 class Settings(_Frozen):
     schema_name: Annotated[Literal["nx.gateway/v1"], Field(alias="schema")] = "nx.gateway/v1"
     revision: Annotated[int, Field(ge=0)] = 0
@@ -311,6 +364,9 @@ class Settings(_Frozen):
     """None: every request goes to the model of its agent."""
     moves: tuple[Move, ...] = ()
     """One for each task at most."""
+    budgets: Budgets | None = Budgets()
+    """None: the ledger cannot be read now. The gateway goes on with the amounts that it
+    has. When it has none, no model gets a request that costs money."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -330,6 +386,7 @@ class Settings(_Frozen):
         for rule in self.policy.rules if self.policy else ():
             if unknown := set(rule.candidates) - targets:
                 raise ValueError(f"rule {rule.id} names unknown targets {sorted(unknown)}")
+        _unique("budget", [budget.id for budget in self.budgets.each] if self.budgets else [])
         _unique("moving task", [move.task for move in self.moves])
         for move in self.moves:
             if unknown := {move.from_target_id, move.to_target_id} - targets:

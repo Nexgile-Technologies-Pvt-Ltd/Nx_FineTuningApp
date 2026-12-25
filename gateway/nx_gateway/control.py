@@ -90,7 +90,7 @@ class Control:
         self.listener.want(bundle.settings.listen)
         saved = True
         try:
-            await asyncio.to_thread(self._file.save, bundle.settings)
+            await asyncio.to_thread(self._file.save, self.runtime.settings)
         except OSError:
             # The new settings count at once. Only a start without the engine would miss them.
             logger.exception("The settings are in use, but they could not be stored.")
