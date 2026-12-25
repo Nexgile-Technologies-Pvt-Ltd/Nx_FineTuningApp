@@ -44,7 +44,8 @@ class HardCasesView(ContractModel):
     tasks: list[HardCaseTask]
 
 
-@router.get("")
+# The policy counts for every project, and this names its rules and models.
+@router.get("", openapi_extra={"x-right": "look everywhere"})
 def get_hard_cases(
     service: Service, days: Annotated[int, Query(ge=1, le=365)] = 30
 ) -> HardCasesView:

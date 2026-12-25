@@ -130,6 +130,8 @@ async def test_low_confidence(two: Two) -> None:
         "outcome": "passed_up",
         "first": {
             "target_id": SMALL,
+            "kind": "tuned",
+            "line_id": "line-1",
             "version_id": "version-1",
             "endpoint_id": None,
             "input_tokens": 12,
