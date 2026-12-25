@@ -1,5 +1,6 @@
 /** Slow work, wherever it was started. It stays in reach on every screen. */
 import {
+  announce,
   Button,
   ConfirmDialog,
   ErrorState,
@@ -14,7 +15,7 @@ import {
   toProblem,
   useRequest,
 } from '@nexgile/ui';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import type { Job } from './jobs';
 
@@ -42,6 +43,42 @@ export function JobLink(props: { id: string; children: ReactNode }) {
 
 const isActive = (job: Job) => ['queued', 'running', 'paused'].includes(job.state);
 
+const STOPPED: Partial<Record<Job['state'], string>> = {
+  paused: 'paused',
+  succeeded: 'done',
+  failed: 'failed',
+  cancelled: 'cancelled',
+};
+/** More than these at once are one sentence. */
+const SENTENCES = 3;
+
+/**
+ * Tells people who use a screen reader, on every screen, that a job has stopped. How far a job is
+ * changes every second, and nobody wants to hear that.
+ */
+function useSpokenEnds(jobs: readonly Job[] | null): void {
+  const running = useRef(new Set<string>());
+  useEffect(() => {
+    if (!jobs) return;
+    const stopped = jobs.filter((job) => STOPPED[job.state] && running.current.has(job.id));
+    running.current = new Set(jobs.filter((job) => !STOPPED[job.state]).map((job) => job.id));
+    if (stopped.length > SENTENCES) {
+      const failed = stopped.filter((job) => job.state === 'failed').length;
+      announce(`${stopped.length} jobs have stopped. ${failed} of them failed.`);
+    } else if (stopped.length > 0) {
+      announce(
+        stopped
+          .map((job) =>
+            [`“${job.title}”: ${STOPPED[job.state]}.`, job.reason, job.next_step]
+              .filter(Boolean)
+              .join(' '),
+          )
+          .join(' '),
+      );
+    }
+  }, [jobs]);
+}
+
 export function JobTray({ source }: { source: JobSource }) {
   const jobs = useRequest(source.load, [source]);
   const [open, setOpen] = useState(false);
@@ -52,6 +89,7 @@ export function JobTray({ source }: { source: JobSource }) {
     [source, wanted],
   );
   const { status, reload } = jobs;
+  useSpokenEnds(status === 'ready' ? jobs.data : null);
   const reloadOne = one.reload;
   useEffect(
     () =>

@@ -298,6 +298,17 @@ test('one million points stay usable', async ({ page }) => {
   await page.keyboard.press('Home');
   await expect(markOf(chart)).toContainText('Day: 1');
   await expect(chart.getByRole('heading')).toContainText('The highest value is 60');
+
+  // A screen reader gets the headline, one stop for the drawing, and the table. Not a million marks.
+  const heard = (await chart.ariaSnapshot()).split('\n');
+  expect(heard.length).toBeLessThan(60);
+  expect(heard.join('\n')).toContain('The highest value is 60');
+  await chart.getByRole('button', { name: 'Table' }).click();
+  const table = chart.getByRole('grid');
+  await expect(table).toHaveAttribute('aria-rowcount', /^\d+$/);
+  expect(await table.getByRole('row').count()).toBeLessThan(60);
+  const told = (await chart.ariaSnapshot()).split('\n');
+  expect(told.length).toBeLessThan(400);
 });
 
 test('charts fit in a narrow window and at 200% zoom', async ({ page }) => {

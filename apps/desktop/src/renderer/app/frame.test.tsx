@@ -364,6 +364,42 @@ describe('the jobs', () => {
     return { now, act, router };
   }
 
+  it('are read out when they end, and never while they only get further', async () => {
+    const said: string[] = [];
+    const live = '[aria-live], [role="status"], [role="alert"]';
+    const watcher = new MutationObserver((changes) => {
+      for (const { target } of changes) {
+        const at = target instanceof Element ? target : target.parentElement;
+        const region = at?.closest(live);
+        if (region?.textContent) said.push(region.textContent);
+      }
+    });
+    const { now } = tray([job({ id: 'a', title: 'Train', done: '1' }), job({ id: 'b' })]);
+    await screen.findByRole('button', { name: 'Jobs: 2 active' });
+    watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
+    for (let done = 2; done < 12; done += 1) {
+      now.jobs = [job({ id: 'a', title: 'Train', done: `${done}` }), job({ id: 'b' })];
+      await act(async () => now.changed());
+    }
+    expect(said).toEqual([]);
+    now.jobs = [
+      job({
+        id: 'a',
+        title: 'Train',
+        state: 'failed',
+        reason: 'No space.',
+        next_step: 'Free some.',
+      }),
+      job({ id: 'b' }),
+    ];
+    await act(async () => now.changed());
+    await waitFor(() => expect(said).toEqual(['“Train”: failed. No space. Free some.']));
+    now.jobs = [job({ id: 'b', state: 'succeeded' })];
+    await act(async () => now.changed());
+    await waitFor(() => expect(said.at(-1)).toBe('“Sample job”: done.'));
+    watcher.disconnect();
+  });
+
   it('are counted in the bar, and listed with the active ones first', async () => {
     const { now } = tray([
       job({
