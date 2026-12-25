@@ -162,16 +162,18 @@ export function ImportFields(props: {
               ]}
             />
           )}
-          {FIELDS.map(({ field, label, hint }) => (
-            <SelectField
-              key={field}
-              label={label}
-              hint={hint}
-              optional={!NEEDED.has(field) && field !== 'consent'}
-              options={options}
-              {...form.field(field)}
-            />
-          ))}
+          <div className="traces-fields">
+            {FIELDS.map(({ field, label, hint }) => (
+              <SelectField
+                key={field}
+                label={label}
+                hint={hint}
+                optional={!NEEDED.has(field) && field !== 'consent'}
+                options={options}
+                {...form.field(field)}
+              />
+            ))}
+          </div>
           {values.consent ? (
             <TextField
               label="Value that means yes"

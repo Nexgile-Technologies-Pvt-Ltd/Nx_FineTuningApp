@@ -4,7 +4,6 @@ import {
   Card,
   ConfirmDialog,
   formatDateTime,
-  formatDuration,
   formatNumber,
   KeyValueList,
   Load,
@@ -18,7 +17,7 @@ import { Link, useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { address, NoProject, projectOf } from './project';
 import { deleteTrace, loadTrace, type TraceDetails } from './requests';
-import { CONSENT, ORIGINS, Said, StateLabel } from './words';
+import { CONSENT, formatDay, formatSeconds, ORIGINS, Said, StateLabel } from './words';
 import './traces.css';
 
 export function TraceScreen(props: ScreenProps) {
@@ -96,7 +95,7 @@ function Trace({ trace, projectId }: { trace: TraceDetails; projectId: string })
             { label: 'State', value: <StateLabel state={trace.state} /> },
             { label: 'From', value: ORIGINS[trace.origin] },
             { label: 'Consent', value: CONSENT[trace.consent] },
-            { label: 'Deleted on', value: formatDateTime(trace.keep_until) },
+            { label: 'Deleted on', value: formatDay(trace.keep_until) },
             {
               label: 'Where it may go',
               value: trace.local_only ? 'Only to models in your own systems' : 'To any model',
@@ -124,7 +123,7 @@ function Trace({ trace, projectId }: { trace: TraceDetails; projectId: string })
                 ]
               : []),
             ...(trace.total_ms !== null
-              ? [{ label: 'Time', value: formatDuration(trace.total_ms / 1000) }]
+              ? [{ label: 'Time', value: formatSeconds(trace.total_ms) }]
               : []),
           ]}
         />

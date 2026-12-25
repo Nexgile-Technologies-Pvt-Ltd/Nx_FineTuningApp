@@ -68,6 +68,7 @@ it('lists the traces, and says what was not stored', async () => {
   const row = (await screen.findByText('SAMPLE: Two?')).closest('[role="row"]') as HTMLElement;
   expect(within(row).getByText('No answer')).toBeTruthy();
   expect(screen.getAllByText('Called a tool')).toHaveLength(1);
+  expect(screen.getAllByText('Dec 2, 2026')).toHaveLength(3);
   expect(await screen.findByText('4 requests were not stored')).toBeTruthy();
   expect(screen.getByText('No consent').parentElement?.textContent).toContain('3');
 
@@ -139,6 +140,7 @@ it('shows a trace with its tools, its talk and what is missing in it', async () 
   expect(screen.getByRole('link', { name: 'SAMPLE: Before?' })).toBeTruthy();
   expect(screen.queryByRole('link', { name: 'SAMPLE: Now?' })).toBeNull();
   expect(screen.getByText('email: 2')).toBeTruthy();
+  expect(screen.getByText('1.5 s')).toBeTruthy();
 });
 
 it('deletes a trace after a question', async () => {

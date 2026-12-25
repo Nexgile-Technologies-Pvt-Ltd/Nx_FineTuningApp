@@ -3,6 +3,16 @@ import type { Schemas } from '@nexgile/api-client';
 import { formatNumber, KeyValueList, StatusLabel } from '@nexgile/ui';
 import type { LeftOut, Message, Origin, State } from './requests';
 
+/** The day in the time zone of this computer, such as "Dec 25, 2026". */
+export function formatDay(iso: string): string {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(iso));
+}
+
+/** Models answer in seconds, so one digit after the point helps to compare them. */
+export function formatSeconds(ms: number): string {
+  return `${formatNumber(ms / 1000, { maximumFractionDigits: ms < 1000 ? 2 : 1 })} s`;
+}
+
 export const STATES: Record<State, string> = {
   complete: 'Complete',
   cut_off: 'Cut off',

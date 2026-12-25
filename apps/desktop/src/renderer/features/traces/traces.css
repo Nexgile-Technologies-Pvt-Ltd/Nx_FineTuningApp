@@ -29,3 +29,10 @@
   padding: 0;
   list-style: none;
 }
+
+.traces-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--nx-4) var(--nx-5);
+  align-items: end;
+}

@@ -21,6 +21,9 @@ FEW_WORDS = 20
 
 _MARK = "\x1e"
 _BETWEEN = f"\n\n{_MARK}\n\n"
+#: A picture or a file that is written into a text. Nobody can find personal data in it.
+_FILE_IN_TEXT = re.compile(r"\bdata:[\w.+/=;-]{0,200};base64,[\w+/=%-]*")
+_FILE = "[FILE]"
 
 
 class CleaningFailedError(Exception):
@@ -54,8 +57,8 @@ def clean(
     if cleaner.problem() is not None:
         raise CleaningFailedError
     own = texts_of(said)
-    texts = [text.replace(_MARK, " ") for text in (*own, *labels)]
-    question = next((m.text for m in reversed(said.messages) if m.role == "user"), "")
+    texts = [_plain(text) for text in (*own, *labels)]
+    question = _plain(next((m.text for m in reversed(said.messages) if m.role == "user"), ""))
     try:
         cleaned = _together(cleaner, project_id, texts)
         # A long system prompt in English must not hide a question in another language.
@@ -75,6 +78,10 @@ def clean(
         cleaned.redaction_version,
         language_known,
     )
+
+
+def _plain(text: str) -> str:
+    return _FILE_IN_TEXT.sub(_FILE, text.replace(_MARK, " "))
 
 
 def _together(cleaner: Cleaner, project_id: str, texts: Sequence[str]) -> Cleaned:

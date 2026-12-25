@@ -78,6 +78,14 @@ def test_marker_data_are_in_no_file_and_in_no_log(
         assert marker not in said, marker
 
 
+def test_a_file_inside_a_text_is_not_kept(world: World) -> None:
+    picture = "data:image/png;base64,cGljdHVyZS1tYXJrZXI="
+    take(world.traces, request("r1", f"See ![this]({picture}) please", f'{{"url": "{picture}"}}'))
+    (trace,) = _all(world)
+    assert trace.question == "See ![this]([FILE]) please"
+    assert trace.answer.text == '{"url": "[FILE]"}'
+
+
 # Consent
 
 

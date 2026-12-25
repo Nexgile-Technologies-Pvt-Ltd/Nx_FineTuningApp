@@ -44,7 +44,7 @@ export function CaptureScreen(props: ScreenProps) {
     <div className="nx-stack">
       <PageHeader title="Capture" trail={<Link to={address('', projectId)}>Agent traces</Link>}>
         Capture stores requests that agents send through the gateway. It is off for each agent until
-        you switch it on. An agent never waits for it.
+        you switch it on. An agent never waits for it. A change counts after a few seconds.
       </PageHeader>
       <Load
         state={state}

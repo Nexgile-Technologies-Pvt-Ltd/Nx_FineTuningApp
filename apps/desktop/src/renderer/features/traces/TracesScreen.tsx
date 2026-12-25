@@ -4,7 +4,6 @@ import {
   type Column,
   DataTable,
   EmptyState,
-  formatDate,
   formatDateTime,
   Notice,
   PageHeader,
@@ -27,15 +26,15 @@ import {
   type State,
   type TraceSummary,
 } from './requests';
-import { LeftOutList, ORIGINS, StateLabel, STATES } from './words';
+import { formatDay, LeftOutList, ORIGINS, StateLabel, STATES } from './words';
 
 const columns: Array<Column<TraceSummary>> = [
-  { id: 'at', header: 'When', cell: (row) => formatDateTime(row.at), minWidth: 10 },
+  { id: 'at', header: 'When', cell: (row) => formatDateTime(row.at), minWidth: 12 },
   {
     id: 'question',
     header: 'Question',
     cell: (row) => <span dir="auto">{row.question || 'No text'}</span>,
-    minWidth: 14,
+    minWidth: 11,
     grow: 3,
   },
   {
@@ -44,7 +43,7 @@ const columns: Array<Column<TraceSummary>> = [
     cell: (row) => (
       <span dir="auto">{row.answer || (row.state === 'failed' ? '' : 'Called a tool')}</span>
     ),
-    minWidth: 12,
+    minWidth: 10,
     grow: 3,
   },
   { id: 'state', header: 'State', cell: (row) => <StateLabel state={row.state} />, minWidth: 8 },
@@ -52,7 +51,7 @@ const columns: Array<Column<TraceSummary>> = [
   {
     id: 'until',
     header: 'Deleted on',
-    cell: (row) => formatDate(row.keep_until),
+    cell: (row) => formatDay(row.keep_until),
     minWidth: 8,
   },
 ];
