@@ -39,12 +39,16 @@ export function RunCaseScreen({ params, query }: ScreenProps) {
     [runId, caseId],
   );
   const back = new URLSearchParams(query);
-  back.set('tab', 'cases');
+  if (!back.has('tab')) back.set('tab', 'cases');
   return (
     <>
       <PageHeader
         title="Answers side by side"
-        trail={<Link to={`/evaluation/runs/${runId}?${back}`}>Cases of this run</Link>}
+        trail={
+          <Link to={`/evaluation/runs/${runId}?${back}`}>
+            {back.get('tab') === 'slices' ? 'Categories of this run' : 'Cases of this run'}
+          </Link>
+        }
       />
       <Load state={detail} loadingLabel="Loading the answers">
         {(data) => {

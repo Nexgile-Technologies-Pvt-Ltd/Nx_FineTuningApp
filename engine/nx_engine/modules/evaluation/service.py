@@ -8,6 +8,7 @@ from types import EllipsisType
 from typing import cast
 
 from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind, ModelUse, Purpose
+from nx_engine.contracts.curation import ChunkNotFoundError, Curation
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import (
     RUN_FINISHED_TOPIC,
@@ -117,6 +118,7 @@ class EvaluationService:
         read: SessionFactory,
         sealer: Sealer,
         projects: Projects,
+        curation: Curation,
         datasets: Datasets,
         audit: Audit,
         llm: Llm,
@@ -135,6 +137,7 @@ class EvaluationService:
         self._projects = projects
         self._registry = registry
         self._catalogue = catalogue
+        self._curation = curation
         self._datasets = datasets
         self._audit = audit
         self._clock = clock
@@ -565,7 +568,16 @@ class EvaluationService:
         return importing.read_file(name, content)
 
     def read_dataset(self, version_id: str) -> importing.Imported:
-        return importing.from_dataset(self._datasets, version_id)
+        project_id = self._datasets.get_version(version_id).project_id
+        texts: dict[str, str] = {}
+        for chunk_id in importing.cited_chunks(self._datasets, version_id):
+            try:
+                chunk = self._curation.get_chunk(chunk_id)
+            except ChunkNotFoundError:
+                continue  # Rows that came from a file can name chunks that this app never had.
+            if chunk.project_id == project_id:
+                texts[chunk_id] = chunk.text
+        return importing.from_dataset(self._datasets, version_id, texts=texts)
 
     def show_cases(
         self,
@@ -774,6 +786,7 @@ def create() -> EvaluationService:
         read=db.read_session,
         sealer=workspace_sealer(db.session),
         projects=registry.get(Projects),
+        curation=registry.get(Curation),
         datasets=registry.get(Datasets),
         audit=registry.get(Audit),
         llm=registry.get(Llm),

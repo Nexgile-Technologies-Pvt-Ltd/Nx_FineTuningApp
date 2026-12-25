@@ -369,6 +369,12 @@ def _passages(value: object) -> tuple[Passage, ...]:
     return tuple(found)
 
 
+def cited_chunks(datasets: Datasets, version_id: str) -> set[str]:
+    """The IDs of all chunks that the test part of a dataset version rests on."""
+    rows = datasets.iter_rows(version_id, split=Split.TEST)
+    return {citation.chunk_id for row in rows for citation in row.citations}
+
+
 def from_dataset(
     datasets: Datasets, version_id: str, *, texts: Mapping[str, str] | None = None
 ) -> Imported:

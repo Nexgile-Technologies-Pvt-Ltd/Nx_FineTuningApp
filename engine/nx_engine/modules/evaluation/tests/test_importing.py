@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 
+from nx_engine.contracts.datasets import Split
+from nx_engine.fakes.curation import FakeCuration, make_chunk
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID, FakeDatasets
 from nx_engine.modules.evaluation.cases import NOT_ASSIGNED, CaseOrigin, Importance
 from nx_engine.modules.evaluation.importing import from_dataset, read_file
 from nx_engine.modules.evaluation.tests.helpers import LINE, make_test_sets, open_case
+from nx_engine.modules.evaluation.tests.world import World
 
 
 def test_csv_with_other_names_a_semicolon_and_missing_categories() -> None:
@@ -83,6 +86,24 @@ def test_the_test_part_of_a_dataset_becomes_cases_with_their_passages() -> None:
     assert case.origin is CaseOrigin.DATASET and case.source_ref
     assert case.text.passages[0].document_name and case.group_or_document
     assert case.slice != NOT_ASSIGNED
+
+
+def test_a_case_from_a_dataset_keeps_the_text_of_its_passage() -> None:
+    world = World()
+    rows = list(world.datasets.iter_rows(CHAT_VERSION_ID, split=Split.TEST))
+    [first, second, *_] = {c.chunk_id: c for row in rows for c in row.citations}.values()
+    project_id = world.datasets.get_version(CHAT_VERSION_ID).project_id
+    world.curation = FakeCuration(
+        [
+            make_chunk("The limit is 2,000 EUR.", id=first.chunk_id, project_id=project_id),
+            make_chunk("Text of others.", id=second.chunk_id, project_id="another-project"),
+        ]
+    )
+    found = world.open().read_dataset(CHAT_VERSION_ID)
+    texts = {p.chunk_id: p.text for case in found.cases for p in case.text.passages}
+    assert texts.pop(first.chunk_id) == "The limit is 2,000 EUR."
+    # A file can name a passage of another project, or one that this app never had.
+    assert second.chunk_id in texts and set(texts.values()) == {""}
 
 
 def test_preference_rows_are_refused_with_a_reason() -> None:

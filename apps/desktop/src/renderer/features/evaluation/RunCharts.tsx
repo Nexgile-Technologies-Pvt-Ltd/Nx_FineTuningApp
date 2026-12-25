@@ -28,7 +28,7 @@ import {
   sliceScoresChart,
 } from '@nexgile/ui/charts';
 import { type ReactNode, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import { ShortResult } from './RunCases';
 import type { Run, RunReport } from './run-words';
@@ -147,7 +147,14 @@ function SliceCases({ run, opened }: { run: Run; opened: JudgedSlice }) {
           ]}
         />
       )}
-      <Cases run={run} slice={slice.name} view="all" order="result" expected={slice.score.cases} />
+      <Cases
+        run={run}
+        slice={slice.name}
+        view="all"
+        order="result"
+        expected={slice.score.cases}
+        tab="slices"
+      />
     </div>
   );
 }
@@ -230,9 +237,12 @@ export function Cases(props: {
   view: Schemas['CaseView'] | 'same_as_live';
   order: Schemas['CaseOrder'];
   expected: number;
+  /** The tab with the chart, so that the page of a case leads back to it. */
+  tab?: 'slices' | 'cases';
 }) {
-  const { run, slice, view, order, expected } = props;
+  const { run, slice, view, order, expected, tab = 'cases' } = props;
   const navigate = useNavigate();
+  const [query] = useSearchParams();
   const [listed, setListed] = useState<number | null>(null);
   const hasLive = run.against_live?.available ?? false;
   const rows = useCursorRows<Entry>(
@@ -302,8 +312,14 @@ export function Cases(props: {
         rows={rows}
         rowId={(row) => row.case_id}
         onOpenRow={(row) => {
-          const search = new URLSearchParams({ tab: 'cases', slice });
-          if (view !== 'same_as_live' && view !== 'all') search.set('view', view);
+          const search = new URLSearchParams({ tab });
+          for (const name of MANY) {
+            const value = query.get(name);
+            if (value) search.set(name, value);
+          }
+          if (tab === 'cases') search.set('slice', slice);
+          if (tab === 'cases' && view !== 'same_as_live' && view !== 'all')
+            search.set('view', view);
           void navigate({
             pathname: `/evaluation/runs/${run.id}/cases/${row.case_id}`,
             search: search.toString(),
@@ -326,18 +342,40 @@ export function Cases(props: {
 
 // --- Many categories ------------------------------------------------------------------------------
 
+/** What `useMany` keeps in the address, so that "Back" finds the same chart again. */
+const MANY = ['category', 'all_categories'];
+
 /** A search and "show all", as soon as there are more than fit on a screen. */
 function useMany(count: number, one: string, many: string) {
-  const [find, setFind] = useState('');
-  const [isAll, setIsAll] = useState(false);
+  const [query, setQuery] = useSearchParams();
+  // The address follows a moment after a key is pressed, and a field must not wait for it.
+  const [find, setFind] = useState(query.get('category') ?? '');
+  const isAll = query.get('all_categories') === 'yes';
+  const keep = (name: string, value: string | null) =>
+    setQuery(
+      (old) => {
+        const next = new URLSearchParams(old);
+        if (value) next.set(name, value);
+        else next.delete(name);
+        return next;
+      },
+      { replace: true },
+    );
   if (count <= MOST) return { find: '', most: null, controls: null };
   return {
     find,
     most: isAll ? null : MOST,
     controls: (
       <div className="ev-many">
-        <SearchField label={`Find a ${one}`} value={find} onChange={setFind} />
-        <Button onClick={() => setIsAll(!isAll)}>
+        <SearchField
+          label={`Find a ${one}`}
+          value={find}
+          onChange={(value) => {
+            setFind(value);
+            keep('category', value);
+          }}
+        />
+        <Button onClick={() => keep('all_categories', isAll ? null : 'yes')}>
           {isAll ? `Show the ${MOST} weakest` : `Show all ${plural(count, one, many)}`}
         </Button>
       </div>

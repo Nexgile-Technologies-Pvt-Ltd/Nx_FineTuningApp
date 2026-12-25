@@ -4,4 +4,13 @@ owner = "dev172"
 # `uv run nx dev --enable evaluation` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "catalogue", "llm", "serving", "registry", "datasets"]
+depends_on = [
+  "projects",
+  "security",
+  "catalogue",
+  "llm",
+  "serving",
+  "registry",
+  "curation",
+  "datasets",
+]

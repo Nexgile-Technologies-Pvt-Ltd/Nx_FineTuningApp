@@ -18,6 +18,7 @@ from nx_engine.contracts.llm import (
 )
 from nx_engine.contracts.registry import Registry
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
+from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import FakeProjects
@@ -217,6 +218,7 @@ class World:
         self.llm = ScriptedLlm(self.catalogue, self.registry)
         self.session = session or memory_db()
         self.projects = FakeProjects()
+        self.curation = FakeCuration()
         self.datasets = FakeDatasets()
         self.serving = FakeServing()
         self.audit = FakeAudit()
@@ -234,6 +236,7 @@ class World:
             read=self.session,
             sealer=AesSealer(KEY),
             projects=self.projects,
+            curation=self.curation,
             datasets=self.datasets,
             audit=self.audit,
             llm=self.llm,

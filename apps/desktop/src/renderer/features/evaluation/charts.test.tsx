@@ -49,13 +49,13 @@ function playEngine(answers: Answers) {
   return request;
 }
 
-function show(element: React.ReactNode) {
+function show(element: React.ReactNode, address = '/') {
   const router = createMemoryRouter(
     [
       { path: '/', element },
       { path: '*', element: <p>Another page</p> },
     ],
-    { initialEntries: ['/'] },
+    { initialEntries: [address] },
   );
   render(<RouterProvider router={router} />);
   return router;
@@ -122,6 +122,36 @@ it('finds one of 200 categories', async () => {
   fireEvent.change(search, { target: { value: '' } });
   fireEvent.click(screen.getByRole('button', { name: 'Show all 200 categories' }));
   await waitFor(() => expect(screen.queryByText(/of 200 categories/)).toBeNull());
+});
+
+it('keeps the search in the address, so that "Back" finds the same chart', async () => {
+  playEngine({ [`/versions/${gate.version_id}/gate`]: () => RELEASE.gate });
+  const [first] = report.run.slices ?? [];
+  const slices = Array.from({ length: 20 }, (_, at) => ({ ...first, name: `Category ${at}` }));
+  const chart = <SliceChart report={withRun({ slices })} />;
+  const router = show(chart);
+  const search = await screen.findByRole('searchbox', { name: 'Find a category' });
+  fireEvent.change(search, { target: { value: 'category 1' } });
+  await waitFor(() => expect(router.state.location.search).toBe('?category=category+1'));
+  cleanup();
+  show(chart, `/${router.state.location.search}`);
+  expect(await screen.findByText(/11 of 20 categories/)).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('searchbox', { name: 'Find a category' }).value).toBe(
+    'category 1',
+  );
+});
+
+it('leads from a category to a case, and back to the categories', async () => {
+  playEngine({ [`/runs/${RUN}/cases`]: () => casePage([entry('c1', 'failed', 'passed')], 1) });
+  const router = show(
+    <Cases run={report.run} slice="Appeals" view="all" order="result" expected={1} tab="slices" />,
+    '/?tab=slices&category=app',
+  );
+  fireEvent.click(await screen.findByText('Sample question c1'));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/evaluation/runs/${RUN}/cases/c1`),
+  );
+  expect(router.state.location.search).toBe('?tab=slices&category=app');
 });
 
 it('leads from a broken case to its page, and counts the blind ones', async () => {
