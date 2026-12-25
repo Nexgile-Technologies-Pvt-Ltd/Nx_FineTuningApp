@@ -9,6 +9,7 @@ from nx_engine.contracts.projects import LineAction, LineBlocker, LineHolding
 from nx_engine.contracts.security import DataKind, StoredItem
 from nx_engine.contracts.traces import TraceFilter
 from nx_engine.modules.traces.forgetting import Forgetting
+from nx_engine.modules.traces.imports.work import Imports, ImportState
 from nx_engine.modules.traces.reading import Reading
 
 
@@ -17,12 +18,21 @@ class TracesOfAProject:
 
     module = "traces"
 
-    def __init__(self, reading: Reading, forgetting: Forgetting) -> None:
+    def __init__(self, reading: Reading, forgetting: Forgetting, imports: Imports) -> None:
         self._reading = reading
         self._forgetting = forgetting
+        self._imports = imports
 
     def project_blockers(self, project_id: str, action: LineAction) -> Sequence[LineBlocker]:
-        return []
+        return [
+            LineBlocker(
+                reason=f"The import of “{row.file_name}” has not ended.",
+                next_step="Wait until it has ended, or cancel it.",
+                job_id=row.job_id,
+            )
+            for row in self._imports.rows(project_id)
+            if row.state == ImportState.RUNNING
+        ]
 
     def project_holdings(self, project_id: str) -> Sequence[LineHolding]:
         stored = self._reading.counts(TraceFilter(project_id=project_id)).stored

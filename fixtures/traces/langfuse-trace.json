@@ -1,0 +1,84 @@
+{
+ "id": "sample-trace-1",
+ "timestamp": "2026-11-02T09:00:00.000Z",
+ "name": "claims",
+ "userId": "sample-user-1",
+ "sessionId": "sample-session-1",
+ "input": "SAMPLE: I am Mara Beispiel, mara.beispiel@example.com. Which papers does a storm claim need?",
+ "output": "SAMPLE: The claim form and photos of the damage.",
+ "metadata": {
+  "consent": true
+ },
+ "tags": [
+  "sample"
+ ],
+ "observations": [
+  {
+   "id": "sample-obs-0",
+   "traceId": "sample-trace-1",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "AGENT",
+   "parentObservationId": null,
+   "isRootObservation": true,
+   "startTime": "2026-11-02T09:00:00.000Z",
+   "endTime": "2026-11-02T09:00:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "SAMPLE: the step around it",
+   "output": "SAMPLE: done",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  },
+  {
+   "id": "sample-obs-1",
+   "traceId": "sample-trace-1",
+   "projectId": "sample-project",
+   "environment": "default",
+   "type": "GENERATION",
+   "parentObservationId": "sample-obs-0",
+   "isRootObservation": false,
+   "startTime": "2026-11-02T09:00:00.000Z",
+   "endTime": "2026-11-02T09:00:01.500Z",
+   "name": "answer",
+   "metadata": {
+    "consent": "true"
+   },
+   "level": "DEFAULT",
+   "statusMessage": "",
+   "version": "",
+   "input": "[{\"role\": \"system\", \"content\": \"SAMPLE: You help people with claims.\"}, {\"role\": \"user\", \"content\": \"SAMPLE: I am Mara Beispiel, mara.beispiel@example.com. Which papers does a storm claim need?\"}]",
+   "output": "{\"role\": \"assistant\", \"content\": \"SAMPLE: The claim form and photos of the damage.\"}",
+   "providedModelName": "sample-model",
+   "usageDetails": {
+    "input": 40,
+    "output": 20,
+    "total": 60
+   },
+   "latency": 1.5,
+   "toolCalls": [],
+   "toolDefinitions": {},
+   "tags": [
+    "sample"
+   ],
+   "release": ""
+  }
+ ],
+ "scores": []
+}

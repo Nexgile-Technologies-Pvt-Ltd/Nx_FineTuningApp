@@ -16,6 +16,7 @@ from nx_engine.contracts.traces import (
 from nx_engine.modules.traces.capture import AgentCapture, Capture, CaptureChoice
 from nx_engine.modules.traces.digests import Digests
 from nx_engine.modules.traces.forgetting import Forgetting
+from nx_engine.modules.traces.imports.work import Imports
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.project import TraceKeeper, TracesOfAProject
 from nx_engine.modules.traces.reading import Reading
@@ -29,7 +30,8 @@ class TracesService:
         self.forgetting = Forgetting(ports)
         self.reading = Reading(ports)
         self._taker = Taker(ports, self.capture, digests, self.forgetting)
-        self.of_a_project = TracesOfAProject(self.reading, self.forgetting)
+        self.imports = Imports(ports, self.capture, digests)
+        self.of_a_project = TracesOfAProject(self.reading, self.forgetting, self.imports)
         self.keeper = TraceKeeper(self.forgetting)
 
     # The contract
@@ -87,3 +89,7 @@ def stop() -> None:
     from nx_engine.modules.traces.wiring import disconnect
 
     disconnect()
+
+
+# The jobs of a module have to be known as soon as its service is imported.
+from nx_engine.modules.traces import tasks  # noqa: E402, F401

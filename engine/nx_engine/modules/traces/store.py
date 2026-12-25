@@ -35,6 +35,9 @@ class Incoming:
     local_only: bool
     keep_until: datetime
     conversation_key: str | None = None
+    """What the agent calls the conversation."""
+    trace_key: str | None = None
+    """What the other tool calls the trace. Several of them can be one conversation."""
     user_digest: str | None = None
     import_id: str | None = None
     task: str | None = None
@@ -144,23 +147,24 @@ def _add(session: Session, ready: Ready, now: datetime) -> None:
 
 def _conversation(session: Session, ready: Ready) -> ConversationRow:
     facts = ready.facts
+    key = facts.conversation_key or facts.trace_key
     row: ConversationRow | None = None
-    if facts.conversation_key is not None:
+    if key is not None:
         row = session.scalar(
             select(ConversationRow).where(
                 ConversationRow.agent_id == facts.agent_id,
                 ConversationRow.project_id == facts.project_id,
-                ConversationRow.key == facts.conversation_key,
+                ConversationRow.key == key,
             )
         )
-    else:
+    if row is None and facts.conversation_key is None:
         row = _by_trail(session, ready)
     if row is None:
         row = ConversationRow(
             id=new_id(),
             project_id=facts.project_id,
             agent_id=facts.agent_id,
-            key=facts.conversation_key or f"first/{facts.origin}/{facts.external_id}",
+            key=key or f"first/{facts.origin}/{facts.external_id}",
             first_at=facts.at,
             last_at=facts.at,
         )

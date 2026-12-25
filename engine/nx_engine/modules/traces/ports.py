@@ -45,6 +45,27 @@ class Cleaner(Protocol):
     def clean(self, project_id: str, texts: Sequence[str]) -> Cleaned: ...
 
 
+JOB_IMPORT = "traces.import"
+
+
+class Jobs(Protocol):
+    """Puts work into the list that the user sees."""
+
+    def submit(
+        self,
+        kind: str,
+        payload: Mapping[str, object],
+        project_id: str,
+        *,
+        title: str,
+        screen_path: str,
+    ) -> str: ...
+
+    def is_active(self, job_id: str) -> bool: ...
+
+    def cancel(self, job_id: str) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class Ports:
     session: OpenSession
@@ -54,4 +75,5 @@ class Ports:
     projects: Callable[[], Projects]
     router: Callable[[], Router]
     cleaner: Cleaner
+    jobs: Jobs
     now: Callable[[], datetime]

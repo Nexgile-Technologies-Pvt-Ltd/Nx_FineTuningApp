@@ -10,24 +10,26 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from nx_engine.contracts.router import Agent
+from nx_engine.contracts.traces import TracesError
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.router import FakeRouter
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.traces.capture import CaptureChoice
-from nx_engine.modules.traces.ports import Cleaned, Ports
+from nx_engine.modules.traces.imports.work import ImportState
+from nx_engine.modules.traces.ports import JOB_IMPORT, Cleaned, Ports
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.tests.contract_checks import AGENT, OPEN_AGENT, PROJECT, START
 
 _MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"\+?\d[\d ]{7,}\d")
-_NAME = re.compile(r"Marker Person")
+_NAME = re.compile(r"Marker Person|Mara Beispiel")
 
 
 @dataclass
 class SimpleCleaner:
-    """Knows e-mail addresses, numbers of telephones and one name."""
+    """Knows e-mail addresses, numbers of telephones and two names."""
 
     trouble: str | None = None
     fails_for: str | None = None
@@ -62,6 +64,35 @@ class SimpleCleaner:
         )
 
 
+class RecordedJobs:
+    """Keeps the jobs. ``World.work`` runs them."""
+
+    def __init__(self) -> None:
+        self.waiting: dict[str, dict[str, object]] = {}
+        self.titles: list[str] = []
+
+    def submit(
+        self,
+        kind: str,
+        payload: Mapping[str, object],
+        project_id: str,
+        *,
+        title: str,
+        screen_path: str,
+    ) -> str:
+        assert kind == JOB_IMPORT and screen_path.startswith("/")
+        self.titles.append(title)
+        job_id = f"job-{len(self.titles)}"
+        self.waiting[job_id] = dict(payload)
+        return job_id
+
+    def is_active(self, job_id: str) -> bool:
+        return job_id in self.waiting
+
+    def cancel(self, job_id: str) -> None:
+        self.waiting.pop(job_id, None)
+
+
 class World:
     """The real module with a database of its own, and stand-ins around it."""
 
@@ -74,6 +105,7 @@ class World:
         self.projects = FakeProjects()
         self.router = FakeRouter()
         self.cleaner = SimpleCleaner()
+        self.jobs = RecordedJobs()
         self.time = START + timedelta(minutes=5)
         self.published: list[tuple[str, Mapping[str, object]]] = []
         self.ports = Ports(
@@ -84,6 +116,7 @@ class World:
             projects=lambda: self.projects,
             router=lambda: self.router,
             cleaner=self.cleaner,
+            jobs=self.jobs,
             now=lambda: self.time,
         )
         self.traces = TracesService(self.ports)
@@ -105,6 +138,19 @@ class World:
         world.switch_on(AGENT)
         world.switch_on(OPEN_AGENT, needs_yes=False, reason="A test team that agreed. Made up.")
         return world
+
+    def work(self) -> None:
+        """Runs every job to its end, as ``tasks.py`` does."""
+        for job_id, payload in list(self.jobs.waiting.items()):
+            import_id = str(payload["import_id"])
+            try:
+                while not self.traces.imports.step(import_id)[1]:
+                    pass
+            except TracesError as error:
+                self.traces.imports.end(import_id, ImportState.FAILED, error.detail)
+            else:
+                self.traces.imports.end(import_id, ImportState.DONE)
+            del self.jobs.waiting[job_id]
 
     def actions(self) -> list[str]:
         return self.security.audit.actions()

@@ -1,7 +1,8 @@
 """One shape for the messages of a trace, whatever tool wrote them down.
 
-``from_openai`` reads the format of OpenAI, which the gateway speaks and which Langfuse and
-Braintrust mostly keep. The result still holds personal data. ``texts_of`` gives every text in
+``from_openai`` reads the format of OpenAI, which the gateway speaks. The parts of a message are
+read in the ways of OpenAI, Anthropic and OpenTelemetry, because the files of other tools hold
+what the program sent at that time. The result still holds personal data. ``texts_of`` gives every text in
 it, and ``with_texts`` puts the cleaned ones back, so no text can be forgotten on the way.
 
 Images, audio and files are not kept, because nobody can find personal data in them here. Only
@@ -18,7 +19,13 @@ from typing import Any
 from nx_engine.contracts.traces import Part, PartKind, TraceMessage
 
 ROLES = frozenset({"system", "user", "assistant", "tool"})
-_ROLE_NAMES = {"developer": "system", "function": "tool", "human": "user", "ai": "assistant"}
+_ROLE_NAMES = {
+    "developer": "system",
+    "function": "tool",
+    "human": "user",
+    "ai": "assistant",
+    "model": "assistant",
+}
 _TEXT_PARTS = frozenset({"text", "input_text", "output_text", "refusal"})
 _KINDS = {
     "image_url": PartKind.IMAGE,
@@ -30,6 +37,8 @@ _KINDS = {
     "input_file": PartKind.FILE,
     "document": PartKind.FILE,
 }
+_CALLS = frozenset({"tool_call", "tool_use", "function_call"})
+_RESULTS = frozenset({"tool_call_response", "tool_result", "function_call_output"})
 MOST_DEPTH = 60
 
 
@@ -71,9 +80,9 @@ def message_of(value: object, usual_role: str) -> TraceMessage:
     role = _ROLE_NAMES.get(role, role)
     if role not in ROLES:
         raise NotReadableError("A message has a role that the app does not know.")
-    content = value.get("content")
+    content = value.get("content", value.get("parts"))
     parts: list[Part]
-    if role == "tool":
+    if role == "tool" and "parts" not in value:
         result = content if isinstance(content, str) else as_json(content)
         call_id = str(value.get("tool_call_id") or "")
         name = str(value.get("name") or "")
@@ -87,6 +96,8 @@ def message_of(value: object, usual_role: str) -> TraceMessage:
     parts += [_call(call) for call in _objects(value.get("tool_calls"))]
     if isinstance(old := value.get("function_call"), Mapping):
         parts.append(_call({"function": old}))
+    if role == "user" and parts and all(it.kind is PartKind.TOOL_RESULT for it in parts):
+        role = "tool"
     return TraceMessage(role=role, parts=tuple(parts))
 
 
@@ -103,11 +114,15 @@ def _parts(content: object) -> Iterator[Part]:
         if not isinstance(item, Mapping):
             raise NotReadableError("A part of a message is neither a text nor an object.")
         kind = str(item.get("type") or "")
-        said = item.get("text", item.get("refusal"))
+        said = item.get("text", item.get("refusal", item.get("content")))
         if (kind in _TEXT_PARTS or not kind) and isinstance(said, str):
             yield _text(said)
+        elif kind in _CALLS:
+            yield _call(item)
+        elif kind in _RESULTS:
+            yield _result(item)
         else:
-            yield Part(kind=_KINDS.get(kind, PartKind.OTHER))
+            yield Part(kind=_KINDS.get(str(item.get("modality") or kind), PartKind.OTHER))
 
 
 def _text(text: str) -> Part:
@@ -122,7 +137,19 @@ def _call(call: Mapping[str, Any]) -> Part:
         kind=PartKind.TOOL_CALL,
         name=str(described.get("name") or ""),
         text=arguments if isinstance(arguments, str) else as_json(arguments),
-        call_id=str(call.get("id") or ""),
+        call_id=str(call.get("call_id") or call.get("id") or ""),
+    )
+
+
+def _result(item: Mapping[str, Any]) -> Part:
+    names = ("result", "response", "output", "content")
+    said = next((item[name] for name in names if item.get(name) is not None), None)
+    call_id = item.get("tool_use_id") or item.get("call_id") or item.get("id") or ""
+    return Part(
+        kind=PartKind.TOOL_RESULT,
+        text=said if isinstance(said, str) else as_json(said),
+        name=str(item.get("name") or ""),
+        call_id=str(call_id),
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import suppress
 from typing import Any, Protocol, cast
 
 from nx_engine.contracts.curation import Curation
@@ -10,7 +11,7 @@ from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.traces import Traces
-from nx_engine.core import db, events, registry
+from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.traces.ports import Cleaned, Ports
 from nx_engine.modules.traces.service import TracesService
@@ -53,6 +54,24 @@ class CurationCleaner:
         return cast("_CleanTexts | None", getattr(registry.get(Curation), "clean_texts", None))
 
 
+class _Jobs:
+    """The jobs of the core, as this module needs them."""
+
+    submit = staticmethod(jobs.submit)
+
+    @staticmethod
+    def is_active(job_id: str) -> bool:
+        try:
+            return jobs.get(job_id).state in jobs.ACTIVE
+        except jobs.JobNotFoundError:
+            return False
+
+    @staticmethod
+    def cancel(job_id: str) -> None:
+        with suppress(jobs.JobNotFoundError, jobs.JobStateError):
+            jobs.cancel(job_id)
+
+
 _ticker: Ticker | None = None
 
 
@@ -66,20 +85,35 @@ def connect() -> TracesService:
             projects=lambda: registry.get(Projects),
             router=lambda: registry.get(Router),
             cleaner=CurationCleaner(),
+            jobs=_Jobs(),
             now=utc_now,
         )
     )
 
 
+def service() -> TracesService:
+    found = registry.get(Traces)
+    if not isinstance(found, TracesService):
+        raise RuntimeError("the module `traces` is played by its stand-in")
+    return found
+
+
 def begin() -> None:
     """The workspace is open: the regular work begins, and the others learn what is kept here."""
     global _ticker
-    service = registry.get(Traces)
-    if not isinstance(service, TracesService):
+    if not isinstance(registry.get(Traces), TracesService):
         return  # its stand-in plays this module
-    registry.get(Projects).register(service.of_a_project)
-    registry.get(Security).retention.register(service.keeper)
-    _ticker = Ticker([service.capture.try_again, service.forgetting.clean_up])
+    here = service()
+    registry.get(Projects).register(here.of_a_project)
+    registry.get(Security).retention.register(here.keeper)
+    _ticker = Ticker(
+        [
+            here.capture.try_again,
+            here.forgetting.clean_up,
+            here.imports.end_lost,
+            here.imports.drop_old,
+        ]
+    )
     _ticker.start()
 
 
