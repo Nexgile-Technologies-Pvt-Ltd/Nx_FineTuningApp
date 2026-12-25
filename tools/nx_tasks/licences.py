@@ -6,8 +6,9 @@ import json
 import re
 from collections.abc import Iterator
 from importlib.metadata import Distribution, distributions
+from typing import Any
 
-from .shell import pnpm, run
+from .shell import TaskError, pnpm, run
 
 ALLOWED = frozenset(
     {
@@ -28,8 +29,8 @@ ALLOWED = frozenset(
     }
 )
 
-# Not on the list in AGENTS.md. They come with the tools that build, package and update the desktop app. Aryan was
-# asked on 2026-12-25 (issue #24, `needs-aryan`). Until the answer they are used, and nothing is released.
+# Not on the list in AGENTS.md. They come with the tools that build and package the desktop app. Aryan was asked on
+# 2026-12-25 (issue #24, `needs-aryan`). Until the answer they are used for building, and never in what ships.
 WAITING_FOR_ARYAN = {
     "BlueOak-1.0.0": frozenset(),  # any package
     "CC-BY-4.0": frozenset({"caniuse-lite"}),  # a list of browsers, build only
@@ -118,18 +119,24 @@ def licence_of(package: Distribution) -> str:
     return text if len(text) < 60 else ""
 
 
-def _typescript() -> Iterator[str]:
-    result = run([*pnpm(), "--recursive", "licenses", "list", "--json"])
+def _packages(*more: str) -> dict[str, list[dict[str, Any]]]:
+    """All TypeScript packages by the name of their licence."""
+    result = run([*pnpm(), "--recursive", "licenses", "list", *more, "--json"])
     try:
-        found = json.loads(result.stdout)
+        found: dict[str, list[dict[str, Any]]] = json.loads(result.stdout)
     except ValueError:
-        yield f"pnpm could not list the licences:\n{result.stdout.strip()}"
-        return
-    for licence, packages in sorted(found.items()):
+        raise TaskError(f"pnpm could not list the licences:\n{result.stdout.strip()}") from None
+    return found
+
+
+def _typescript() -> Iterator[str]:
+    shipped = {it["name"] for packages in _packages("--prod").values() for it in packages}
+    for licence, packages in sorted(_packages().items()):
         for package in packages:
             known = READ_BY_HAND.get(package["name"]) or licence
             waiting = WAITING_FOR_ARYAN.get(licence)
-            if waiting is not None and (not waiting or package["name"] in waiting):
+            may_wait = waiting is not None and (not waiting or package["name"] in waiting)
+            if may_wait and package["name"] not in shipped:
                 continue
             if not allowed(known):
                 yield _message(

@@ -1,6 +1,9 @@
 """Which licences are allowed."""
 
+from typing import Any
+
 import pytest
+from nx_tasks import licences
 from nx_tasks.licences import allowed
 
 
@@ -23,3 +26,13 @@ def test_allowed(expression: str) -> None:
 )
 def test_refused(expression: str) -> None:
     assert not allowed(expression)
+
+
+def test_a_licence_that_waits_is_refused_in_what_ships(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = {"BlueOak-1.0.0": [{"name": "sax", "versions": ["1.8.1"]}]}
+    shipped: dict[str, list[dict[str, Any]]] = {}
+    monkeypatch.setattr(licences, "_packages", lambda *more: shipped if more else waits)
+    assert list(licences._typescript()) == []
+    shipped.update(waits)
+    [problem] = licences._typescript()
+    assert "sax 1.8.1 is under “BlueOak-1.0.0”" in problem
