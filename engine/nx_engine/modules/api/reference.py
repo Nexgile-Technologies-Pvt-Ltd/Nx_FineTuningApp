@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from starlette.routing import compile_path
 
 INTERNAL = "x-internal"
@@ -25,6 +26,21 @@ def for_scripts(app: FastAPI, address: str) -> dict[str, Any]:
         it.name: it.title for it in app.state.modules
     }
     return without_internal(app.openapi(), titles, address)
+
+
+def routes_of(app: FastAPI) -> Description:
+    """The part of the description that says which routes there are and what they carry.
+
+    The whole description takes seconds to make, because it describes all the data too. No call may wait for that."""
+    paths: dict[str, dict[str, Any]] = {}
+    for route in iter_route_contexts(app.routes):
+        if isinstance(route.original_route, APIRoute) and route.include_in_schema:
+            assert route.path_format is not None
+            methods = paths.setdefault(route.path_format, {})
+            methods |= {
+                name.lower(): dict(route.openapi_extra or {}) for name in route.methods or ()
+            }
+    return {"paths": paths}
 
 
 def without_internal(

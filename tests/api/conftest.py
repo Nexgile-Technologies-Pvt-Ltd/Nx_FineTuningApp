@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from nx_engine.core.api import create_app
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
@@ -39,11 +40,17 @@ def routes_of(spec: dict[str, Any]) -> Iterator[Route]:
 
 
 @pytest.fixture(scope="session")
-def spec(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+def whole_app(tmp_path_factory: pytest.TempPathFactory) -> FastAPI:
+    """With every module, also those that are not switched on yet."""
     names = frozenset(module.name for module in all_modules())
     folder = tmp_path_factory.mktemp("spec")
     settings = Settings(data_dir=folder, token="test", allow_fakes=True, enable_modules=names)
-    return create_app(settings).openapi()
+    return create_app(settings)
+
+
+@pytest.fixture(scope="session")
+def spec(whole_app: FastAPI) -> dict[str, Any]:
+    return whole_app.openapi()
 
 
 @pytest.fixture(scope="session")

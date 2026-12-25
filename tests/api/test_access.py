@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from nx_engine.modules.api.reference import routes_of
 
 from .conftest import ROOT, Route
 from .live import Engine, door_for_scripts, running
@@ -64,6 +66,19 @@ def test_nothing_that_is_only_for_the_app_itself_is_described(
     internal = [route for route in routes if route.internal]
     assert len(internal) >= 5
     assert not [str(route) for route in internal if route.method in shown.get(route.path, {})]
+
+
+def test_the_door_knows_each_internal_route_without_the_whole_description(
+    whole_app: FastAPI, routes: list[Route]
+) -> None:
+    """Nobody would notice in a call that a route is missing here: the door would let it through."""
+    found = routes_of(whole_app)["paths"]
+    carries = {
+        (method, path): "x-internal" in about
+        for path, methods in found.items()
+        for method, about in methods.items()
+    }
+    assert carries == {(it.method, it.path): it.internal is not None for it in routes}
 
 
 def test_a_foreign_web_page_gets_nothing(engine: Engine, door: Engine) -> None:
