@@ -29,6 +29,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { AccountSignIn } from './AccountSignIn';
 import { AllowAddresses } from './AllowAddresses';
+import { HeldNotice, HoldingCard } from './HoldingCard';
 import { LanguagesForm } from './Languages';
 import { ManyMissing } from './ManyMissing';
 import { asPage, changeSource, startSync } from './requests';
@@ -147,6 +148,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
       <AllowAddresses source={source} onAllowed={reload} />
       {account && <AccountSignIn sourceId={source.id} account={account} />}
       {source.question && <ManyMissing question={source.question} busy={running} onSync={sync} />}
+      <HeldNotice source={source} />
       <Card
         title="Documents"
         actions={
@@ -194,6 +196,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
         />
       </Card>
       {canSync && <ScheduleCard source={source} onSaved={reload} />}
+      {canSync && <HoldingCard source={source} />}
       <Reports source={source} running={running} onOpen={setOpen} />
       <SidePanel
         open={open !== null}

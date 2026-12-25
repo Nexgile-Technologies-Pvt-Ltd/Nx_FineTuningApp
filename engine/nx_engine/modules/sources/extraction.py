@@ -24,12 +24,17 @@ from nx_engine.contracts.sources import (
     DocumentChange,
     DocumentState,
 )
+from nx_engine.modules.sources.connect import UPLOADS
+from nx_engine.modules.sources.connectors.base import Person
 from nx_engine.modules.sources.corrections import apply_again, changes_between
+from nx_engine.modules.sources.held import hold, was_released
 from nx_engine.modules.sources.models import (
     DecisionRow,
     DocumentRow,
     ReadingRow,
     SourceRow,
+    SyncEntryRow,
+    SyncRow,
     VersionRow,
 )
 from nx_engine.modules.sources.parsers import (
@@ -42,7 +47,16 @@ from nx_engine.modules.sources.parsers import (
 from nx_engine.modules.sources.ports import ARTIFACT_TEXT, USE_READING, USE_VERSION, Ports
 from nx_engine.modules.sources.reading import Reading, from_json, to_json
 from nx_engine.modules.sources.states import confidence_limit, doubt_about, settle
-from nx_engine.modules.sources.sync import Progress, corrections_of, keep_file, next_version
+from nx_engine.modules.sources.sync import EntryKind, Progress, SyncState
+from nx_engine.modules.sources.unusual import (
+    LEAST_LEFT,
+    NEXT_STEP,
+    HoldCode,
+    HoldRules,
+    share_left,
+    too_little_left,
+)
+from nx_engine.modules.sources.versions import corrections_of, keep_file, next_version
 
 NO_PARSER = "parser_missing"
 NO_TEXT = "no_text"
@@ -100,6 +114,8 @@ class Extractor:
             if row is None or row.state != DocumentState.STORED:
                 return  # Somebody decided about it since the list was made.
             source = session.get_one(SourceRow, row.source_id)
+            if _is_still_coming_in(session, row):
+                return
             digest, media_type, version = row.digest, row.media_type, row.version
             name = row.name
             again = row.read_again or {}
@@ -112,6 +128,11 @@ class Extractor:
             )
         except ParseStoppedError:
             return
+        if result.text_digest is not None:
+            share = self._share_left(source, document_id, version, result.text_digest)
+            if share is not None and share < LEAST_LEFT:
+                self._hold(document_id, version, result, share)
+                return
         corrected = self._correct_again(document_id, version, result.text_digest)
         with self._ports.session() as session:
             row = session.get(DocumentRow, document_id)
@@ -126,6 +147,91 @@ class Extractor:
             self.counts[row.state] += 1
         if change is not None:
             self._changes.append(change)
+
+    def _share_left(
+        self, source: SourceRow, document_id: str, version: int, text_digest: str
+    ) -> float | None:
+        """How much of the text that was in use is still in the new one (SRC-10).
+
+        ``None`` when there is nothing to compare, or when a person has released this version.
+        """
+        if source.kind == UPLOADS or not HoldRules.from_dict(source.holding).check_rewrites:
+            return None
+        used_before = (
+            select(VersionRow)
+            .where(
+                VersionRow.document_id == document_id,
+                VersionRow.version < version,
+                VersionRow.ready_at.is_not(None),
+                VersionRow.text_digest.is_not(None),
+            )
+            .order_by(VersionRow.version.desc())
+        )
+        with self._ports.read_session() as session:
+            now = session.get_one(VersionRow, (document_id, version))
+            before = session.scalars(used_before).first()
+            if (
+                before is None
+                or before.text_digest is None
+                or before.digest == now.digest
+                or now.ready_at is not None
+                or was_released(session, now)
+            ):
+                return None
+        return share_left(self._load(before.text_digest).text, self._load(text_digest).text)
+
+    def _hold(self, document_id: str, number: int, result: ReadingRow, share: float) -> None:
+        """The document goes back to the text that it had, and the new one waits."""
+        now = self._ports.now()
+        with self._ports.session() as session:
+            row = session.get(DocumentRow, document_id)
+            if row is None or row.state != DocumentState.STORED or row.version != number:
+                return
+            version = session.get_one(VersionRow, (document_id, number))
+            # A person can compare the two texts.
+            version.read_digest = version.text_digest = result.text_digest
+            version.page_count, version.confidence = result.page_count, result.confidence
+            stays = session.scalars(
+                select(VersionRow)
+                .where(
+                    VersionRow.document_id == document_id,
+                    VersionRow.version < number,
+                    VersionRow.ready_at.is_not(None),
+                )
+                .order_by(VersionRow.version.desc())
+            ).first()
+            sync_id = session.scalars(
+                select(SyncRow.id)
+                .where(SyncRow.source_id == row.source_id, SyncRow.started_at <= version.stored_at)
+                .order_by(SyncRow.id.desc())
+                .limit(1)
+            ).one()
+            reason = too_little_left(share)
+            held = hold(
+                session,
+                row,
+                version,
+                {HoldCode.CONTENT: reason},
+                now,
+                person=_who_made(version),
+                sync_id=sync_id,
+                stays=stays,
+            )
+            held.share_left = share
+            _change_report(session, sync_id, document_id, reason)
+            self.counts[DocumentState.HELD.value] += 1
+            self._changes.append(
+                DocumentChange(
+                    document_id=row.id,
+                    project_id=row.project_id,
+                    source_id=row.source_id,
+                    kind=ChangeKind.CHANGED,
+                    version=row.version,
+                    at=now,
+                    previous_version=number,
+                    reason="The new version is held back, so the one before it stays in use.",
+                )
+            )
 
     def _correct_again(self, document_id: str, version: int, read_digest: str | None) -> str | None:
         """Puts the corrections of a person into another reading of the same file.
@@ -236,6 +342,47 @@ class Extractor:
         for change in self._changes:
             self._ports.events.publish(TOPIC_DOCUMENT_CHANGED, change.as_dict())
         self._changes.clear()
+
+
+def _is_still_coming_in(session: Session, row: DocumentRow) -> bool:
+    """A running sync can still find that too much has changed, and hold this one back as well.
+    When it ends, it asks for its documents to be read."""
+    running = select(SyncRow.id).where(
+        SyncRow.source_id == row.source_id,
+        SyncRow.state == SyncState.RUNNING,
+        SyncRow.started_at <= row.changed_at,
+    )
+    return session.scalars(running).first() is not None
+
+
+def _who_made(version: VersionRow) -> Person | None:
+    if version.changed_by is None:
+        return None
+    return Person(version.changed_by, version.changed_by_name or version.changed_by)
+
+
+def _change_report(session: Session, sync_id: str, document_id: str, reason: str) -> None:
+    """The report of the sync said that the document has changed."""
+    entry = session.scalars(
+        select(SyncEntryRow).where(
+            SyncEntryRow.sync_id == sync_id,
+            SyncEntryRow.document_id == document_id,
+            SyncEntryRow.kind.in_([EntryKind.ADDED, EntryKind.CHANGED, EntryKind.RESTORED]),
+        )
+    ).first()
+    if entry is None:
+        return
+    sync = session.get_one(SyncRow, sync_id)
+    counts = Counter(sync.counts)
+    counts[entry.kind] -= 1
+    counts[EntryKind.HELD.value] += 1
+    sync.counts = dict(counts)
+    if sync.activity is not None:
+        sync.activity = {**sync.activity, "held": sync.activity["held"] + 1}
+    entry.kind = EntryKind.HELD
+    entry.code = HoldCode.CONTENT
+    entry.message = reason
+    entry.next_step = NEXT_STEP
 
 
 def apply_reading(

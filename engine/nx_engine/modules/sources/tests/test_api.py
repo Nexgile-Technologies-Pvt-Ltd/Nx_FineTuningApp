@@ -249,3 +249,67 @@ def test_a_source_names_its_addresses_and_waits_for_a_yes(client: TestClient) ->
     names = [address["name"] for address in source["addresses"]]
     allowed = client.patch(here, json={"allow_addresses": names}).json()
     assert [address["is_allowed"] for address in allowed["addresses"]] == [True] * 3
+
+
+def test_hold_back_look_and_decide(client: TestClient, folder: Path) -> None:
+    source_id = connect(client, folder)
+    client.post(f"{BASE}/connections/{source_id}/syncs")
+    source = wait_for(client, source_id, "ready", 1)
+    assert source["held"] == 0
+    assert source["last_sync"]["activity"]["is_first"]
+    holding = f"{BASE}/connections/{source_id}/holding"
+    now = client.get(holding).json()
+    assert (now["is_first"], now["limit_now"], now["volume_limit"]) == (False, 20, None)
+    assert [known["label"] for known in now["types"]] == ["PDF", "Plain text"]
+    assert not now["is_checking_people"], "a folder does not say who changed a file"
+    changed = client.patch(holding, json={"volume_limit": 1, "check_rewrites": False}).json()
+    assert (changed["limit_now"], changed["check_rewrites"]) == (1, False)
+    assert changed["check_volume"] is True
+    assert client.patch(holding, json={"volume_limit": None}).json()["limit_now"] == 20
+    assert client.patch(holding, json={"volume_limit": -1}).status_code == 422
+
+    (folder / "table.csv").write_text("a,b\n1,2\n")
+    (folder / "table 2.csv").write_text("a,b\n3,4\n")
+    client.post(f"{BASE}/connections/{source_id}/syncs")
+    source = wait_for(client, source_id, "held", 2)
+    assert (source["held"], source["last_sync"]["counts"]["held"]) == (2, 2)
+    seen = client.get(f"{BASE}/held", params={"project_id": PROJECT}).json()
+    [batch] = seen["batches"]
+    assert (seen["waiting"], batch["waiting"], batch["source_name"]) == (2, 2, "Shared")
+    assert batch["reasons"] == [{"code": "new_type", "title": "A new type of file", "count": 2}]
+    assert batch["types"] == [{"label": "CSV", "count": 2, "is_known": False}]
+    assert batch["people"] == [{"name": None, "count": 2, "is_approved": False}]
+    assert batch["activity"]["brought"] == 2
+    listed = client.get(f"{BASE}/held/documents", params={"project_id": PROJECT}).json()["items"]
+    one, two = listed
+    assert one["reasons"][0]["message"] == "This source had no files of the type CSV before."
+    assert client.get(f"{BASE}/documents/{one['document_id']}/text").status_code == 409
+    original = client.get(f"{BASE}/documents/{two['document_id']}/original")
+    assert original.content in (b"a,b\n1,2\n", b"a,b\n3,4\n")
+    assert "attachment" in original.headers["content-disposition"]
+
+    decision = {
+        "project_id": PROJECT,
+        "sync_id": batch["sync_id"],
+        "action": "reject",
+        "reason": "Not ours",
+        "as_of": seen["as_of"],
+    }
+    answer = client.post(f"{BASE}/held/decisions", json={**decision, "held_ids": [one["id"]]})
+    assert answer.json() == {"done": 1, "not_done": 0, "job_id": None}
+    released = client.post(
+        f"{BASE}/held/decisions",
+        json={**decision, "action": "release", "reason": "Ours", "approve_types": True},
+    )
+    assert released.json()["done"] == 1
+    # Without the add-on for reading, a table waits for a person to type its text.
+    wait_for(client, source_id, "needs_review", 2)
+    query = {"project_id": PROJECT, "decided": "true"}
+    decided = client.get(f"{BASE}/held/documents", params=query).json()["items"]
+    assert [(row["state"], row["can_decide"]) for row in decided] == [
+        ("released", False),
+        ("rejected", True),
+    ]
+    assert decided[0]["decision_reason"] == "Ours"
+    assert len(client.get(holding).json()["types"]) == 3
+    assert client.get(f"{BASE}/held", params={"project_id": PROJECT}).json()["waiting"] == 0

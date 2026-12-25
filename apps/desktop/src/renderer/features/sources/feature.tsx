@@ -1,6 +1,7 @@
 import { defineFeature } from '../../app/feature';
 import { DocumentScreen } from './DocumentScreen';
 import { DocumentsScreen } from './DocumentsScreen';
+import { HeldScreen } from './HeldScreen';
 import { PlaceScreen } from './PlaceScreen';
 import { ReviewScreen } from './ReviewScreen';
 import { ScopeScreen } from './ScopeScreen';
@@ -19,11 +20,13 @@ export default defineFeature({
       group: 'data',
       order: 12,
     },
+    { label: 'Held back', icon: 'statePaused', path: '/sources/held', group: 'data', order: 13 },
   ],
   routes: [
     { path: '/sources', title: 'Sources', screen: SourcesScreen },
     { path: '/sources/documents', title: 'Documents', screen: DocumentsScreen },
     { path: '/sources/review', title: 'Documents to check', screen: ReviewScreen },
+    { path: '/sources/held', title: 'Held back', screen: HeldScreen },
     { path: '/sources/documents/:documentId', title: 'Document', screen: DocumentScreen },
     { path: '/sources/connections/:sourceId', title: 'Source', screen: SourceScreen },
     { path: '/sources/connections/:sourceId/place', title: 'Place', screen: PlaceScreen },

@@ -43,6 +43,7 @@ from nx_engine.modules.sources.extraction import (
     keep_text,
     new_text_version,
 )
+from nx_engine.modules.sources.held import ask_again
 from nx_engine.modules.sources.languages import ReadingChoice
 from nx_engine.modules.sources.models import (
     DecisionRow,
@@ -62,6 +63,8 @@ from nx_engine.modules.sources.states import (
     confidence_limit,
     doubt_about,
     settle,
+    settle_again,
+    wait_for,
 )
 
 MAX_REASON = 300
@@ -365,7 +368,7 @@ class Review:
 
     def exclude(self, document_id: str, reason: str, *, actor: Actor | None = None) -> None:
         """Nothing new is made from the document. What was made of it is flagged."""
-        words = _clean_reason(reason)
+        words = clean_reason(reason)
         with self._ports.session() as session:
             row, _ = self._open(session, document_id, DecisionKind.EXCLUDE)
             change = self._exclude(session, row, words, actor)
@@ -385,13 +388,14 @@ class Review:
             if row.archive_id is not None:
                 session.get_one(DocumentRow, row.archive_id).source_version = None
             if version is None:
-                _wait_for(row, DocumentState.LISTED, now)
+                wait_for(row, DocumentState.LISTED, now)
                 row.state_reason = "The next sync fetches this file."
+            elif row.is_held:
+                ask_again(session, row, now)
             elif version.ready_at is None:
-                _wait_for(row, DocumentState.STORED, now)
+                wait_for(row, DocumentState.STORED, now)
             else:
-                limit = confidence_limit(session, row.project_id)
-                settle(row, version, doubt_about(version, limit), now)
+                settle_again(session, row, now)
                 change = _change(row, ChangeKind.INCLUDED, now)
             self._save(session, row, decision, actor)
             must_read, project_id = row.state == DocumentState.STORED, row.project_id
@@ -419,7 +423,7 @@ class Review:
         """
         if (code is None) == (not document_ids):
             raise DecisionError("Nothing was chosen.", "Choose one group, or some documents.")
-        words = _clean_reason(reason) if kind is DecisionKind.EXCLUDE else ""
+        words = clean_reason(reason) if kind is DecisionKind.EXCLUDE else ""
         settings = _checked(how) if how is not None else None
         if kind not in (DecisionKind.ACCEPT, DecisionKind.EXCLUDE, DecisionKind.READ_AGAIN) or (
             kind is DecisionKind.READ_AGAIN and settings is None
@@ -531,7 +535,7 @@ class Review:
         decision = self._decision(row, DecisionKind.READ_AGAIN, actor, now)
         decision.settings = dict(settings)
         row.read_again = {"settings": dict(settings), "try": True}
-        _wait_for(row, DocumentState.STORED, now)
+        wait_for(row, DocumentState.STORED, now)
         self._save(session, row, decision, actor, together)
 
     def _decision(
@@ -675,12 +679,6 @@ def _why_not(
     return None
 
 
-def _wait_for(row: DocumentRow, state: DocumentState, now: datetime) -> None:
-    row.state = state
-    row.state_code = row.state_reason = row.state_next_step = None
-    row.changed_at = now
-
-
 def _checked(how: HowToRead) -> dict[str, Any]:
     languages = ReadingChoice.of(how.languages).languages
     return {
@@ -690,7 +688,7 @@ def _checked(how: HowToRead) -> dict[str, Any]:
     }
 
 
-def _clean_reason(reason: str) -> str:
+def clean_reason(reason: str) -> str:
     clean = " ".join(reason.split())
     if not clean or len(clean) > MAX_REASON:
         raise ReasonError(

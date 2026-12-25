@@ -22,6 +22,8 @@ from nx_engine.contracts.sources import (
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
+from nx_engine.modules.sources.api_holding import SyncActivity, activity_info
+from nx_engine.modules.sources.api_holding import router as holding_router
 from nx_engine.modules.sources.api_review import router as review_router
 from nx_engine.modules.sources.connect import KINDS, InvalidInputError, find_kind
 from nx_engine.modules.sources.connectors.base import PlaceKind
@@ -38,6 +40,7 @@ from nx_engine.modules.sources.signin import SignIn, SignInState
 
 router = APIRouter()
 router.include_router(review_router)
+router.include_router(holding_router)
 
 
 def _service() -> SourcesService:
@@ -117,6 +120,8 @@ class SyncReport(ContractModel):
     started_at: UtcDatetime
     finished_at: UtcDatetime | None
     counts: dict[str, Any]
+    activity: SyncActivity | None
+    """Null for uploads, and as long as nothing was new."""
     error: str | None
     error_next_step: str | None
 
@@ -161,6 +166,8 @@ class SourceInfo(ContractModel):
     created_at: UtcDatetime
     updated_at: UtcDatetime
     documents_by_state: dict[str, int]
+    held: int
+    """Documents and new versions that wait because they are unusual."""
     last_sync: SyncReport | None
     sync_now: JobNow | None
     """A sync that has not ended. Null when none was asked for or the last one is over."""
@@ -701,6 +708,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         created_at=row.created_at,
         updated_at=row.updated_at,
         documents_by_state=service.count_by_state(row.project_id, row.id),
+        held=service.holding.count(row.project_id, row.id),
         last_sync=_sync(syncs[0]) if syncs else None,
         sync_now=service.sync_now(row),
     )
@@ -757,6 +765,7 @@ def _sync(row: SyncRow) -> SyncReport:
         started_at=row.started_at,
         finished_at=row.finished_at,
         counts=row.counts,
+        activity=activity_info(row.activity),
         error=row.error,
         error_next_step=row.error_next_step,
     )

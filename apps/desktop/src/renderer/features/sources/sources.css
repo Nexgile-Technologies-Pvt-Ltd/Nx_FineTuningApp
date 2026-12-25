@@ -180,3 +180,16 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* People or types with a button for each. It can be a long list. */
+.sources-known {
+  max-height: 18rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.sources-known li {
+  padding: var(--nx-1) 0;
+}

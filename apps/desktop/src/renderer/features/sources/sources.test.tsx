@@ -40,6 +40,7 @@ const source = {
   created_at: '2026-12-25T08:00:00Z',
   updated_at: '2026-12-25T08:00:00Z',
   documents_by_state: { ready: 980, skipped: 20 },
+  held: 0,
   last_sync: report as object | null,
   sync_now: null as string | null,
 };

@@ -20,10 +20,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from pathlib import PurePosixPath
 from typing import Any, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import THE_APP, Actor, AuditCategory, AuditResult
@@ -36,12 +35,14 @@ from nx_engine.contracts.sources import (
 )
 from nx_engine.core.ids import new_id
 from nx_engine.modules.sources import problems
+from nx_engine.modules.sources.approval import place_of
 from nx_engine.modules.sources.archives import ArchiveLimits, read_archive
 from nx_engine.modules.sources.connect import UPLOADS
 from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     Connector,
     ItemProblemError,
+    Person,
     RemovedItem,
     Scan,
     SourceItem,
@@ -50,19 +51,40 @@ from nx_engine.modules.sources.connectors.base import (
     search_key,
 )
 from nx_engine.modules.sources.filetypes import guess_from_name
+from nx_engine.modules.sources.held import (
+    HeldState,
+    close_open,
+    hold,
+    is_in_use,
+    was_not_released,
+)
 from nx_engine.modules.sources.intake import Content, fetch, read_content
 from nx_engine.modules.sources.models import (
     DocumentRow,
+    HeldRow,
     SourceRow,
     SyncEntryRow,
     SyncRow,
     VersionRow,
 )
-from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, USE_VERSION, Ports
+from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, Ports
 from nx_engine.modules.sources.problems import Problem, ProblemCode
 from nx_engine.modules.sources.rules import Rules
-from nx_engine.modules.sources.states import confidence_limit, doubt_about, settle
+from nx_engine.modules.sources.states import settle_again
+from nx_engine.modules.sources.unusual import (
+    NEXT_STEP,
+    HoldCode,
+    HoldRules,
+    Watch,
+    normal_activity,
+)
 from nx_engine.modules.sources.vanished import ManyMissingError, looks_broken
+from nx_engine.modules.sources.versions import (
+    add_version,
+    earlier_version,
+    next_version,
+    use_version,
+)
 
 #: These are never documents, so they appear in the report but not in the list.
 _NOT_DOCUMENTS = frozenset(
@@ -94,6 +116,8 @@ class EntryKind(StrEnum):
     DELETED = "deleted"
     RESTORED = "restored"
     SKIPPED = "skipped"
+    HELD = "held"
+    """New or changed, and unusual. Nothing uses it until a person has decided."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +159,18 @@ class _Known:
         return _is_put_aside(self)
 
 
+@dataclass(frozen=True, slots=True)
+class _Arrived:
+    """New content that this sync let in, in case that too much follows."""
+
+    document_id: str
+    entry_id: str
+    version: int
+    stayed: int | None
+    """The version that was in use before."""
+    person: Person | None
+
+
 class Syncer:
     """Runs one sync. Make a new one for each run."""
 
@@ -165,6 +201,10 @@ class Syncer:
         self._changes: list[DocumentChange] = []
         self._list_everything_next = False
         self._shown_at = 0.0
+        self._watch: Watch | None = None
+        """``None`` for uploads, because a person chose each file."""
+        self._arrived: list[_Arrived] = []
+        self._people: dict[str, str] = {}
 
     def run(self, trigger: str = "manual") -> str:
         """Returns the ID of the report. A failure is in the report, not an exception."""
@@ -205,7 +245,10 @@ class Syncer:
         pending: list[tuple[SourceItem, str, _Known | None]] = []
         removed: list[str] = []
 
-        scan = self._connector.list_changes(self._source.marker)
+        self._watch = watch = self._start_watching(sum(entry.is_present for entry in known))
+        # The first time, the app learns who works at the source, so it looks at every file.
+        is_first = watch is not None and watch.is_first
+        scan = self._connector.list_changes(None if is_first else self._source.marker)
         for entry in scan:
             if self._should_stop():
                 return False
@@ -222,6 +265,8 @@ class Syncer:
                         self._leave_out(outside)
                 continue
             self._counts["found"] += 1
+            if entry.changed_by is not None:
+                self._people[entry.changed_by.key] = entry.changed_by.name
             key = match_key(entry.path)
             if key in used_keys:
                 # Two names that look the same but are different files on this system.
@@ -269,7 +314,42 @@ class Syncer:
                 .where(SourceRow.id == self._source.id)
                 .values(marker=self._next_marker(scan), question=None)
             )
+            if is_first:
+                self._learn(session)
         return True
+
+    def _start_watching(self, documents: int) -> Watch | None:
+        if self._source.kind == UPLOADS:
+            return None
+        rules = HoldRules.from_dict(self._source.holding)
+        with self._ports.read_session() as session:
+            normal = normal_activity(session, self._source.id, self._ports.now())
+        return Watch(
+            rules,
+            normal,
+            documents=documents,
+            is_first=rules.learned_for != place_of(self._source),
+        )
+
+    def _learn(self, session: Session) -> None:
+        """What is normal here from now on: everybody and every kind of file that is there."""
+        source = session.get_one(SourceRow, self._source.id)
+        types = select(DocumentRow.media_type).where(
+            DocumentRow.source_id == source.id,
+            DocumentRow.is_archive.is_(False),
+            DocumentRow.digest.is_not(None),
+            DocumentRow.state.not_in([DocumentState.HELD, _DELETED, _EXCLUDED]),
+        )
+        found = set(session.scalars(types.distinct()))
+        if not found:
+            return  # An empty place teaches nothing, so the next sync is the first one.
+        doubtful = select(HeldRow.changed_by).where(
+            HeldRow.source_id == source.id, HeldRow.state != HeldState.RELEASED
+        )
+        unknown = set(session.scalars(doubtful))
+        people = {key: name for key, name in self._people.items() if key not in unknown}
+        rules = HoldRules.from_dict(source.holding).learn(people, found, place_of(self._source))
+        source.holding = rules.as_dict()
 
     def _next_marker(self, scan: Scan) -> str | None:
         """Without a marker, the next sync lists everything. That finds a file again that could
@@ -347,7 +427,10 @@ class Syncer:
         """The rules let a document in again, and its file has not changed meanwhile."""
         with self._ports.session() as session:
             row = session.get_one(DocumentRow, known.id)
-            self._settle(session, row)
+            settle_again(session, row, self._ports.now())
+            if row.is_held:
+                self._report(session, EntryKind.HELD, row, message=_STILL_HELD)
+                return
             self._report(session, EntryKind.RESTORED, row, message=_IN_AGAIN)
             self._announce(row, ChangeKind.INCLUDED, row.version)
 
@@ -401,68 +484,143 @@ class Syncer:
             row = self._new_row(item, key, archive_id, now)
             session.add(row)
             kind = EntryKind.ADDED
-        elif row.state == _DELETED:
-            kind = EntryKind.RESTORED
         elif row.state == _EXCLUDED:
             kind, change, message = EntryKind.RESTORED, ChangeKind.INCLUDED, _IN_AGAIN
         elif row.digest is None:
             # It was skipped before, so its content is new to us.
             kind = EntryKind.ADDED
+        elif row.state in (_DELETED, _SKIPPED):
+            kind = EntryKind.RESTORED
         else:
             kind = EntryKind.CHANGED
         same_content = row.digest == content.digest
         previous = row.version if row.digest is not None else None
+        stays = stayed = None
+        reasons: dict[str, str] = {}
+        if row.is_behind:
+            if same_content:
+                close_open(session, row, now)  # The file has changed back.
+            else:
+                waiting = session.get_one(VersionRow, (row.id, row.held_version))
+                same_content = waiting.digest == content.digest
+        if not same_content and content.detected.is_archive:
+            close_open(session, row, now)
+            row.digest = content.digest
+            row.version = next_version(session, row)
+            row.page_count = row.confidence = None
+            row.corrected = False
+        elif not same_content:
+            version = earlier_version(session, row, content.digest)
+            if version is not None:
+                message = f"The file is the same as in version {version.version} again."
+            else:
+                version = add_version(self._ports, session, row, content, now)
+            reasons = self._look_at(session, row, content)
+            if reasons:
+                stays = session.get(VersionRow, (row.id, row.version)) if is_in_use(row) else None
+                hold(
+                    session,
+                    row,
+                    version,
+                    reasons,
+                    now,
+                    person=item.changed_by,
+                    sync_id=self._sync_id,
+                    stays=stays,
+                )
+            else:
+                stayed = row.version if is_in_use(row) else None
+                use_version(row, version)
         moved = row.path != item.path
         if moved:
             self._move(session, row, item, key)
         self._describe(row, item)
         row.path_key = key
         row.is_archive = content.detected.is_archive
-        row.size_bytes = content.size
-        row.media_type = content.detected.media_type
+        if not row.is_behind:
+            row.size_bytes = content.size
+            row.media_type = content.detected.media_type
         if same_content and kind is not EntryKind.RESTORED:
             if not moved:
                 self._counts["unchanged"] += 1
             return row
-        if not same_content:
-            earlier = _earlier_version(session, row, content.digest)
-            if earlier is not None:
-                message = f"The file is the same as in version {earlier.version} again."
-            self._use_version(session, row, content.digest, earlier)
-        self._settle(session, row)
-        if not row.is_archive:
-            self._report(session, kind, row, message=message)
+        if not reasons:
+            settle_again(session, row, now)
+        if row.is_archive:
+            return row
+        if reasons or row.is_held:
+            message = " ".join(reasons.values()) or _STILL_HELD
+            entry = self._report(session, EntryKind.HELD, row, message=message)
+            entry.code = next(iter(reasons), HoldCode.AGAIN)
+            entry.next_step = NEXT_STEP
+        else:
+            entry = self._report(session, kind, row, message=message)
             self._announce(row, change or _CHANGE_OF[kind], previous)
+            if not same_content:
+                self._arrived.append(
+                    _Arrived(row.id, entry.id, row.version, stayed, item.changed_by)
+                )
+        if self._watch is not None and not same_content:
+            self._hold_the_rest(session, now)
+            session.get_one(SyncRow, self._sync_id).activity = self._watch.activity()
         return row
 
-    def _use_version(
-        self, session: Session, row: DocumentRow, digest: str, earlier: VersionRow | None
-    ) -> None:
-        before = session.get(VersionRow, (row.id, row.version))
-        row.digest = digest
-        if earlier is not None:
-            row.version = earlier.version
-            row.page_count = earlier.page_count
-            row.confidence = earlier.confidence
-            row.corrected = earlier.corrected
-            return
-        row.version = next_version(session, row)
-        row.page_count = row.confidence = None
-        row.corrected = False
-        if not row.is_archive:
-            version = _version_row(row, self._ports.now())
-            version.corrections_from = corrections_of(before)
-            session.add(version)
-            keep_file(self._ports, version)
+    def _look_at(self, session: Session, row: DocumentRow, content: Content) -> dict[str, str]:
+        """Why this new content has to wait for a person."""
+        if self._watch is None:
+            return {}
+        before = row.media_type if row.digest is not None and not row.is_archive else None
+        found = self._watch.look_at(content.item.changed_by, content.detected.media_type, before)
+        if row.held_version is not None:
+            found[HoldCode.AGAIN] = (
+                "The version before this one was held back, and nobody has released it."
+            )
+        elif not found and was_not_released(session, self._source.id, content.digest):
+            found[HoldCode.AGAIN] = (
+                "A file with the same content was held back, and nobody has released it."
+            )
+        if found:
+            self._watch.held += 1
+        return found
 
-    def _settle(self, session: Session, row: DocumentRow) -> None:
-        """A version that was ready once needs no reading. Any other still has to be read."""
-        version = session.get(VersionRow, (row.id, row.version))
-        if version is None or version.ready_at is None:
-            self._set_state(row, DocumentState.STORED, None, self._ports.now())
+    def _hold_the_rest(self, session: Session, now: datetime) -> None:
+        """Too much is new, so what this sync let in before that was clear waits as well."""
+        watch = self._watch
+        if watch is None or not watch.is_over or not self._arrived:
             return
-        doubt = doubt_about(version, confidence_limit(session, row.project_id))
-        settle(row, version, doubt, self._ports.now())
+        held = set()
+        for arrived in self._arrived:
+            row = session.get(DocumentRow, arrived.document_id)
+            if row is None or _is_put_aside(row) or row.version != arrived.version:
+                continue
+            stays = None
+            if arrived.stayed is not None:
+                stays = session.get(VersionRow, (row.id, arrived.stayed))
+            hold(
+                session,
+                row,
+                session.get_one(VersionRow, (row.id, row.version)),
+                {HoldCode.VOLUME: watch.too_many},
+                now,
+                person=arrived.person,
+                sync_id=self._sync_id,
+                stays=stays,
+            )
+            entry = session.get_one(SyncEntryRow, arrived.entry_id)
+            self._counts[entry.kind] -= 1
+            self._counts[EntryKind.HELD.value] += 1
+            entry.kind = EntryKind.HELD
+            entry.code = HoldCode.VOLUME
+            entry.message = watch.too_many
+            entry.next_step = NEXT_STEP
+            watch.held += 1
+            held.add(row.id)
+        self._arrived.clear()
+        self._changes = [
+            change
+            for change in self._changes
+            if change.document_id not in held or change.kind is ChangeKind.MOVED
+        ]
 
     def _save_archive(self, content: Content, key: str, known: _Known | None) -> None:
         with self._ports.session() as session:
@@ -485,6 +643,7 @@ class Syncer:
                 path=path,
                 size=member.size,
                 modified_at=member.modified_at,
+                changed_by=content.item.changed_by,
             )
             member_key = match_key(path)
             while member_key in used:
@@ -570,9 +729,11 @@ class Syncer:
                     )
                     waiting.extend(session.scalars(members))
                 had_content = row.digest is not None and not row.is_archive
+                is_known = had_content and not row.is_held
                 self._set_state(row, DocumentState.DELETED, _GONE_AT_SOURCE, now)
                 if had_content:
                     self._report(session, EntryKind.DELETED, row)
+                if is_known:
                     self._announce(row, ChangeKind.DELETED, row.version)
 
     # Rows
@@ -605,12 +766,14 @@ class Syncer:
         row.folder, _, row.name = item.path.rpartition("/")
         row.name_key = search_key(row.name)
         row.source_version = item.version
-        row.source_version_label = item.version_label
         row.url = item.url
         row.author = item.author
         row.created_at = item.created_at
-        row.modified_at = item.modified_at
         row.last_seen_at = self._ports.now()
+        if row.is_behind:
+            return  # The rest is about another content than the one that is in use.
+        row.source_version_label = item.version_label
+        row.modified_at = item.modified_at
         if item.size is not None:
             row.size_bytes = item.size
 
@@ -628,10 +791,12 @@ class Syncer:
                 member.folder = member.path.rpartition("/")[0]
                 member.item_id = f"{row.item_id}!{inner}"
                 member.changed_at = row.changed_at
-                self._announce(member, ChangeKind.MOVED, member.version)
+                if not member.is_held:
+                    self._announce(member, ChangeKind.MOVED, member.version)
             return
         self._report(session, EntryKind.MOVED, row, previous)
-        self._announce(row, ChangeKind.MOVED, row.version)
+        if not row.is_held:
+            self._announce(row, ChangeKind.MOVED, row.version)
 
     @staticmethod
     def _set_state(
@@ -737,7 +902,7 @@ class Syncer:
 
     def _audit(self, session: Session, action: str, result: AuditResult) -> None:
         details: dict[str, str | int | bool | None] = {"sync_id": self._sync_id}
-        for name in ("found", "added", "changed", "moved", "deleted", "restored"):
+        for name in ("found", "added", "changed", "moved", "deleted", "restored", "held"):
             details[f"{name}_count"] = self._counts[name]
         details["skipped_count"] = self._skipped.total()
         self._ports.security.audit.record(
@@ -763,12 +928,13 @@ class Syncer:
         previous: str | None = None,
         *,
         message: str | None = None,
-    ) -> None:
+    ) -> SyncEntryRow:
         self._counts[kind.value] += 1
         entry = self._entry(kind, row.path, row)
         entry.previous_path = previous
         entry.message = message
         session.add(entry)
+        return entry
 
     def _entry(self, kind: EntryKind, path: str, row: DocumentRow | None) -> SyncEntryRow:
         return SyncEntryRow(
@@ -796,7 +962,9 @@ class Syncer:
 
 _DELETED = DocumentState.DELETED.value
 _EXCLUDED = DocumentState.EXCLUDED.value
+_SKIPPED = DocumentState.SKIPPED.value
 _IN_AGAIN = "The rules let it in again."
+_STILL_HELD = "It is still held back, because nobody has released it."
 _GONE_AT_SOURCE = Problem(
     ProblemCode.GONE,
     "The file is no longer at the source.",
@@ -819,13 +987,6 @@ _CHANGE_OF = {
 }
 
 
-def corrections_of(version: VersionRow | None) -> int | None:
-    """The version whose corrections the next text of this document has to be compared with."""
-    if version is None:
-        return None
-    return version.version if version.corrected else version.corrections_from
-
-
 def _is_put_aside(row: _Known | DocumentRow) -> bool:
     return row.state == _EXCLUDED and row.state_code != ProblemCode.OUTSIDE_RULES
 
@@ -840,33 +1001,19 @@ def leave_out(row: DocumentRow, now: datetime) -> bool:
     """Excludes a document because of the rules. ``False`` when nobody else has to know."""
     if row.state in (_DELETED, _EXCLUDED):
         return False
+    is_known = has_content(row.digest, row.is_archive) and not row.is_held
     problem = problems.outside_rules()
     row.state = DocumentState.EXCLUDED
     row.state_code = problem.code
     row.state_reason = problem.message
     row.state_next_step = problem.next_step
     row.changed_at = now
-    return has_content(row.digest, row.is_archive)
+    return is_known
 
 
 def has_content(digest: str | None, is_archive: bool) -> bool:
     """Whether others can have used this document. An archive is not one by itself."""
     return digest is not None and not is_archive
-
-
-def next_version(session: Session, row: DocumentRow) -> int:
-    """After a file has changed back, the current version is not the highest one."""
-    highest = select(func.max(VersionRow.version)).where(VersionRow.document_id == row.id)
-    return max(row.version, session.scalar(highest) or 0) + 1
-
-
-def _earlier_version(session: Session, row: DocumentRow, digest: str) -> VersionRow | None:
-    found = (
-        select(VersionRow)
-        .where(VersionRow.document_id == row.id, VersionRow.digest == digest)
-        .order_by(VersionRow.version.desc())
-    )
-    return session.scalars(found).first()
 
 
 def _named(by_item: Mapping[str, _Known], ids: Iterable[str]) -> dict[str, _Known]:
@@ -890,34 +1037,6 @@ def missing_for_sure(gone: Iterable[_Known], new_sizes: Counter[int | None]) -> 
         else:
             missing.append(entry)
     return missing
-
-
-def keep_file(ports: Ports, version: VersionRow) -> None:
-    """Keeps the file in the store for as long as this version of the document exists."""
-    name = PurePosixPath(version.path).name
-    ports.artifacts.use(
-        version.digest,
-        USE_VERSION,
-        f"{version.document_id}/{version.version}",
-        label=f"{name}, version {version.version}",
-        file_name=name,
-    )
-
-
-def _version_row(row: DocumentRow, now: datetime) -> VersionRow:
-    if row.digest is None:
-        raise ValueError("a version needs content")
-    return VersionRow(
-        document_id=row.id,
-        version=row.version,
-        digest=row.digest,
-        media_type=row.media_type,
-        size_bytes=row.size_bytes,
-        path=row.path,
-        source_version_label=row.source_version_label,
-        modified_at=row.modified_at,
-        stored_at=now,
-    )
 
 
 def _by_digest(entries: Iterable[_Known]) -> dict[str, list[_Known]]:

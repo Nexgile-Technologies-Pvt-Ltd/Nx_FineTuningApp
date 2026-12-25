@@ -1,4 +1,4 @@
-"""When a text may be used, and when a person has to look at it first (SRC-9)."""
+"""When a text may be used, and when a person has to look at it first (SRC-9, SRC-10)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ BY_PERSON = "by_person"
 LOW_CONFIDENCE = "low_confidence"
 NO_CONFIDENCE = "no_confidence"
 CORRECTIONS = "corrections_to_check"
+HELD_BACK = "held_back"
 
 type Doubt = Mapping[str, Any]
 """``code``, ``message`` and ``next_step``."""
@@ -56,7 +57,10 @@ def doubt_about(version: VersionRow, limit: float) -> Doubt | None:
 
 
 def settle(row: DocumentRow, version: VersionRow, doubt: Doubt | None, now: datetime) -> None:
-    """Gives a document the state of its text."""
+    """Gives a document the state of its text. Nothing else makes a document ready."""
+    if row.is_held:
+        keep_waiting(row, now)
+        return
     row.state = DocumentState.NEEDS_REVIEW if doubt else DocumentState.READY
     row.state_code = str(doubt["code"]) if doubt else None
     row.state_reason = str(doubt["message"]) if doubt else None
@@ -64,3 +68,29 @@ def settle(row: DocumentRow, version: VersionRow, doubt: Doubt | None, now: date
     row.changed_at = now
     if doubt is None and version.ready_at is None:
         version.ready_at = now
+
+
+def settle_again(session: Session, row: DocumentRow, now: datetime) -> None:
+    """A version that was ready once needs no reading. Any other still has to be read."""
+    version = session.get(VersionRow, (row.id, row.version))
+    if row.is_held:
+        keep_waiting(row, now)
+    elif version is None or version.ready_at is None:
+        wait_for(row, DocumentState.STORED, now)
+    else:
+        settle(row, version, doubt_about(version, confidence_limit(session, row.project_id)), now)
+
+
+def wait_for(row: DocumentRow, state: DocumentState, now: datetime) -> None:
+    row.state = state
+    row.state_code = row.state_reason = row.state_next_step = None
+    row.changed_at = now
+
+
+def keep_waiting(row: DocumentRow, now: datetime, reason: str | None = None) -> None:
+    """Only a person can take a document out of this state, or the source itself."""
+    row.state = DocumentState.HELD
+    row.state_code = HELD_BACK
+    row.state_reason = reason or "This document is unusual for its source, so it is held back."
+    row.state_next_step = "Open “Held back”, look at the document, and release or reject it."
+    row.changed_at = now

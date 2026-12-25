@@ -11,6 +11,7 @@ import {
 } from '@nexgile/ui';
 import { type ReactNode, useEffect, useState } from 'react';
 import { engine } from '../../app/engine';
+import { openInBrowser } from './held';
 
 type SignIn = Schemas['SignInInfo'];
 
@@ -125,10 +126,3 @@ const WORDS: Record<SignIn['state'], (now: SignIn) => string> = {
   signed_in: (now) => `Signed in as ${now.account ?? 'your account'}.`,
   failed: () => 'You are not signed in.',
 };
-
-/** The desktop app shows the address first and asks. In a browser, a new tab opens. */
-function openInBrowser(address: string) {
-  const app = window.nx?.app;
-  if (app) void app.openLink(address);
-  else window.open(address, '_blank', 'noopener');
-}

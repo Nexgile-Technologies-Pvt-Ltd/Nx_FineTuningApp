@@ -45,6 +45,8 @@ class SourceRow(Base):
     removed_at: Mapped[datetime | None]
     marker: Mapped[str | None]
     """Where the next ``list_changes`` starts."""
+    holding: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    """What counts as unusual here (SRC-10). See ``HoldRules``."""
 
 
 class DocumentRow(Base):
@@ -94,6 +96,18 @@ class DocumentRow(Base):
     corrected: Mapped[bool] = mapped_column(default=False)
     read_again: Mapped[dict[str, Any] | None]
     """How a person wants this document to be read, when it is not as its source says."""
+    held_version: Mapped[int | None]
+    """The version of the file at the source, when it was held back or rejected (SRC-10). It is
+    the same as ``version`` when there is no earlier one that can stay in use."""
+
+    @property
+    def is_held(self) -> bool:
+        return self.held_version is not None and self.held_version == self.version
+
+    @property
+    def is_behind(self) -> bool:
+        """An earlier version stays in use. The file at the source is another one."""
+        return self.held_version is not None and self.held_version != self.version
 
 
 class VersionRow(Base):
@@ -113,6 +127,9 @@ class VersionRow(Base):
     path: Mapped[str]
     source_version_label: Mapped[str | None]
     modified_at: Mapped[datetime | None]
+    changed_by: Mapped[str | None]
+    """The ID at the source of who made this version, as far as the source says it."""
+    changed_by_name: Mapped[str | None]
     stored_at: Mapped[datetime]
     text_digest: Mapped[str | None]
     """The text with its passages, as one file in the store. See ``reading.py``."""
@@ -171,6 +188,40 @@ class DecisionRow(Base):
     new_text_digest: Mapped[str | None]
     made_by: Mapped[str]
     made_at: Mapped[datetime]
+
+
+class HeldRow(Base):
+    """A new version of a document that was held back, and what a person decided (SRC-10)."""
+
+    __tablename__ = "sources_held"
+    __table_args__ = (
+        Index(None, "document_id", "version"),
+        Index(None, "project_id", "state"),
+        Index(None, "source_id", "digest"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str]
+    source_id: Mapped[str]
+    sync_id: Mapped[str]
+    """The sync that brought it. All that one sync brought is one batch."""
+    document_id: Mapped[str]
+    version: Mapped[int]
+    digest: Mapped[str]
+    previous_version: Mapped[int | None]
+    """The version that stays in use until somebody has decided."""
+    reasons: Mapped[dict[str, Any]]
+    """The words for each reason, by its code."""
+    changed_by: Mapped[str | None]
+    """The ID at the source of who brought this content. It can be an earlier version again."""
+    changed_by_name: Mapped[str | None]
+    share_left: Mapped[float | None]
+    """How much of the text before is still in this version."""
+    state: Mapped[str]
+    held_at: Mapped[datetime]
+    decided_at: Mapped[datetime | None]
+    decided_by: Mapped[str | None]
+    decision_reason: Mapped[str | None]
 
 
 class ProjectRow(Base):
@@ -233,6 +284,8 @@ class SyncRow(Base):
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime | None]
     counts: Mapped[dict[str, Any]]
+    activity: Mapped[dict[str, Any] | None]
+    """How much this sync brought, beside what is normal here. See ``Watch.activity``."""
     error: Mapped[str | None]
     error_next_step: Mapped[str | None]
 

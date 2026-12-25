@@ -26,6 +26,7 @@ import { Decide } from './Decide';
 import { EarlierCorrections } from './EarlierCorrections';
 import { EditPassages } from './EditPassages';
 import { History } from './History';
+import { heldAddress } from './held';
 import { FirstPage, PagePicture } from './PagePicture';
 import { Passages } from './Passages';
 import {
@@ -242,6 +243,19 @@ function Reader(props: {
         {document.corrected && <span>A person corrected this text.</span>}
       </div>
       {problem && <ErrorState problem={problem} compact />}
+      {(document.state === 'held' || document.held_version !== null) && (
+        <Notice
+          tone="info"
+          title={
+            document.state === 'held'
+              ? 'Nothing uses this until somebody has released it.'
+              : 'The file at the source is a newer version, which was held back or rejected.'
+          }
+          action={<Link to={heldAddress(document.project_id)}>Held back</Link>}
+        >
+          {document.held_version !== null && 'This version stays in use.'}
+        </Notice>
+      )}
       {review ? (
         <Decide
           document={document}

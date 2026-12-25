@@ -22,10 +22,16 @@ from nx_engine.modules.sources.problems import readable_size
 from nx_engine.modules.sources.rules import Rules
 
 
+def place_of(source: SourceRow) -> str:
+    """Another value for another place, or for other rules. The decision holds for one of them."""
+    rules = Rules.from_dict(source.rules)
+    content = json.dumps([source.kind, source.settings, rules.as_dict()], sort_keys=True)
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
 def question(source: SourceRow, scope: Scope | None) -> GateRequest:
     """What the person sees. The answer holds for this place with these rules."""
     rules = Rules.from_dict(source.rules)
-    content = json.dumps([source.kind, source.settings, rules.as_dict()], sort_keys=True)
     screen = f"/sources/connections/{source.id}"
     evidence = [
         GateEvidence(label="Kind", value=find_kind(source.kind).label),
@@ -58,7 +64,7 @@ def question(source: SourceRow, scope: Scope | None) -> GateRequest:
                 type="source",
                 id=source.id,
                 name=source.name,
-                version=hashlib.sha256(content.encode()).hexdigest(),
+                version=place_of(source),
             ),
         ),
         changes=(GateChange(what="Documents of this source in the project", after=files),),

@@ -225,6 +225,9 @@ class Document:
     """Other places with exactly the same content, which is stored only once."""
     state_next_step: str | None = None
     """What the user can do about ``state_reason``."""
+    held_version: int | None = None
+    """A newer version of the file that was held back or rejected (SRC-10). This one stays in use
+    as long as nobody has released it."""
 
 
 @dataclass(frozen=True, slots=True)

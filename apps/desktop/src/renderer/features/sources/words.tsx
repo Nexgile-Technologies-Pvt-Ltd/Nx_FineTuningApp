@@ -39,6 +39,7 @@ const ENTRY_KINDS: Record<string, State> = {
   restored: { tone: 'good', words: 'Back again', icon: 'refresh' },
   deleted: { tone: 'quiet', words: 'Gone', icon: 'stateOff' },
   skipped: { tone: 'warn', words: 'Skipped' },
+  held: { tone: 'warn', words: 'Held back', icon: 'statePaused' },
 };
 
 export const REPORT_KINDS = Object.entries(ENTRY_KINDS).map(([kind, { words }]) => ({
@@ -91,6 +92,7 @@ export function summary(sync: Schemas['SyncReport']): string {
     ['moved', 'moved'],
     ['restored', 'back again'],
     ['deleted', 'gone'],
+    ['held', 'held back'],
     ['skipped', 'skipped'],
     ['unchanged', 'unchanged'],
   ].flatMap(([name = '', words = '']) => {

@@ -30,6 +30,7 @@ const sourceOf = (kind: string, kind_label: string, settings: Record<string, unk
   created_at: '2026-12-25T08:00:00Z',
   updated_at: '2026-12-25T08:00:00Z',
   documents_by_state: {},
+  held: 0,
   last_sync: null,
   sync_now: null,
 });

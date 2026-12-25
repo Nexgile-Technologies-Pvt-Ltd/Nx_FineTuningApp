@@ -15,6 +15,7 @@ from nx_engine.contracts.sources import DocumentState
 from nx_engine.modules.sources.models import (
     DecisionRow,
     DocumentRow,
+    HeldRow,
     ProjectRow,
     ReadingRow,
     SourceRow,
@@ -70,6 +71,7 @@ def delete_project_data(ports: Ports, project_id: str) -> None:
             digests = drop_versions(ports, session, document_ids)
             session.execute(delete(VersionRow).where(VersionRow.document_id.in_(document_ids)))
             session.execute(delete(DecisionRow).where(DecisionRow.document_id.in_(document_ids)))
+            session.execute(delete(HeldRow).where(HeldRow.document_id.in_(document_ids)))
             session.execute(delete(DocumentRow).where(DocumentRow.id.in_(document_ids)))
         delete_files(ports, digests)
         if not document_ids:

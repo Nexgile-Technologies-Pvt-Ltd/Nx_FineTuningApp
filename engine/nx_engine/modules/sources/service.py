@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -64,6 +64,8 @@ from nx_engine.modules.sources.forget import (
     delete_files,
     drop_versions,
 )
+from nx_engine.modules.sources.held import close_open
+from nx_engine.modules.sources.holding import Holding
 from nx_engine.modules.sources.languages import ReadingChoice
 from nx_engine.modules.sources.models import (
     DocumentRow,
@@ -97,6 +99,7 @@ log = logging.getLogger(__name__)
 
 MAX_NAME_LENGTH = 200
 KEEP_ENTRIES = timedelta(days=90)
+_BLOCK_BYTES = 1024 * 1024
 """How long the list of files of a report is kept (proposed)."""
 _SHOWN_BY_BROWSERS = frozenset({filetypes.PNG, filetypes.JPEG, filetypes.WEBP, filetypes.BMP})
 
@@ -136,6 +139,13 @@ class Page[T]:
     next_cursor: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Original:
+    name: str
+    size_bytes: int
+    blocks: Iterator[bytes]
+
+
 class SourcesService:
     """Keeps the promises of ``nx_engine.contracts.sources.Sources``, and more."""
 
@@ -148,7 +158,12 @@ class SourcesService:
         self._previews = Previews(ports, self.connections, self._limits.file_bytes)
         self.review = Review(ports, self.start_reading)
         """The queue of doubtful documents, and what a person decides about them."""
+        self.holding = Holding(ports, self.start_reading)
+        """What was held back as unusual, and what a person decides about it."""
         self.of_a_project = SourcesOfAProject(ports, self._previews, self.connections)
+
+    def now(self) -> datetime:
+        return self._ports.now()
 
     # The contract
 
@@ -263,6 +278,21 @@ class SourcesService:
         with self._ports.artifacts.open(digest) as file:
             return PageImage(file.read(), media_type, *size)
 
+    def open_original(self, document_id: str, *, version: int | None = None) -> Original:
+        """The file as it came from its source."""
+        with self._ports.read_session() as session:
+            row = _get_document(session, document_id)
+            if row.version == 0 or row.state_code == ORIGINAL_DROPPED:
+                raise _not_available(row)
+            found = _get_version(session, row, row.version if version is None else version)
+
+        def blocks() -> Iterator[bytes]:
+            with self._ports.artifacts.open(found.digest) as file:
+                while block := file.read(_BLOCK_BYTES):
+                    yield block
+
+        return Original(found.path.rpartition("/")[2], found.size_bytes, blocks())
+
     def drop_original(self, document_id: str, *, reason: str, actor: Actor | None = None) -> None:
         now = self._ports.now()
         with self._ports.session() as session:
@@ -276,6 +306,7 @@ class SourcesService:
             row.page_count = row.confidence = None
             row.corrected = False
             row.changed_at = now
+            close_open(session, row, now)
             self._ports.security.audit.record(
                 "sources.original_dropped",
                 "document",
@@ -416,7 +447,7 @@ class SourcesService:
                 document.state_reason = reason
                 document.state_next_step = "Connect the source again if you need its documents."
                 document.changed_at = now
-                if document.digest is not None and not document.is_archive:
+                if has_content(document.digest, document.is_archive) and not document.is_held:
                     changes.append(_change(document, ChangeKind.EXCLUDED, now))
             self._audit(session, "sources.source_removed", row, actor, document_count=len(changes))
         if job_id is not None:
@@ -947,7 +978,11 @@ def _document(
     path = older.path if older else row.path
     folder, _, name = path.rpartition("/")
     state, reason, next_step = DocumentState(row.state), row.state_reason, row.state_next_step
-    if older is not None:
+    if older is not None and older.version == row.held_version:
+        state = DocumentState.HELD
+        reason = "This version is held back or was rejected, so nothing uses it."
+        next_step = "Open “Held back” to see why."
+    elif older is not None:
         ready = older.ready_at is not None
         state = DocumentState.READY if ready else DocumentState.NEEDS_REVIEW
         reason = None if ready else "This version was replaced before anyone checked it."
@@ -977,6 +1012,7 @@ def _document(
         corrected=older.corrected if older else row.corrected,
         also_at=also_at,
         state_next_step=next_step,
+        held_version=row.held_version if older is None and row.is_behind else None,
     )
 
 

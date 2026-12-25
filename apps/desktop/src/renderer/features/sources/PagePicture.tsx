@@ -122,6 +122,16 @@ export function FirstPage({ document }: { document: Schemas['Document'] }) {
   );
 }
 
+/** The first page of a file that is held back, when its type has a picture. */
+export function FirstPicture(props: { documentId: string; version: number; name: string }) {
+  const { documentId, version, name } = props;
+  const state = usePicture(documentId, version, 1);
+  const address = useObjectUrl(state.status === 'ready' ? state.data : null);
+  if (state.status === 'loading') return <LoadingState label="Drawing the first page" />;
+  if (!address) return <p>The app cannot show a picture of this file. Save it to look at it.</p>;
+  return <img className="sources-first-page" src={address} alt={`Page 1 of ${name}`} />;
+}
+
 function useObjectUrl(content: Blob | null): string | null {
   const [address, setAddress] = useState<string | null>(null);
   useEffect(() => {
