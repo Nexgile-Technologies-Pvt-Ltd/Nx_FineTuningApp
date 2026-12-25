@@ -15,7 +15,7 @@ import {
   useForm,
 } from '@nexgile/ui';
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { engine } from '../../app/engine';
 import { type Alert, alertKindWords, alertPath } from './words';
 
@@ -27,6 +27,7 @@ interface AlertCardsProps {
 /** One notice for each problem. The count says how often it came up. */
 export function AlertCards({ alerts, onClosed }: AlertCardsProps) {
   const [closing, setClosing] = useState<Alert>();
+  const { pathname } = useLocation();
   return (
     <>
       {alerts.map((alert) => (
@@ -36,7 +37,7 @@ export function AlertCards({ alerts, onClosed }: AlertCardsProps) {
           title={alert.title}
           action={
             <div className="monitoring-alert-actions">
-              <Link to={alertPath(alert)}>Look into it</Link>
+              {alertPath(alert) !== pathname && <Link to={alertPath(alert)}>Look into it</Link>}
               <Button onClick={() => setClosing(alert)}>Close with a reason</Button>
             </div>
           }

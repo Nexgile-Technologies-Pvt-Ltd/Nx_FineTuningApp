@@ -106,6 +106,22 @@ def test_other_words_are_found_when_the_task_stays_the_same(started: World) -> N
     assert point.questions == point.size
 
 
+def test_words_that_can_no_longer_be_read_are_not_named(started: World) -> None:
+    storm = replace(NORMAL, topics={"storm": 1.0})
+    days_until(started, AlertKind.INPUTS_CHANGED, storm)
+    started.stored.kept.clear()
+    started.service.live_traffic.expect(
+        CLAIMS_LINE_ID,
+        [InputKind.TASK],
+        started.clock.now + timedelta(days=1),
+        "It makes the app compare again",
+        actor=LOCAL_USER,
+    )
+    [move] = started.point().moves
+    assert move.label == "a word that cannot be shown any more"
+    assert started.point().reason.startswith("A word that cannot be shown any more is in ")
+
+
 def test_other_lengths_and_other_agents_are_found(started: World) -> None:
     other = replace(NORMAL, tokens=900.0, agents={"new-agent": 1.0})
     days_until(started, AlertKind.INPUTS_CHANGED, other)

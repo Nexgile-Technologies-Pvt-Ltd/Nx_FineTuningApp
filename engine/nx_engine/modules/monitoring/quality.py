@@ -294,7 +294,7 @@ class Quality:
         at_start = f"At the start it was {percent(start_rate)}"
         if start.version_id != version.id:
             at_start += f" ({start.version_name})"
-        reason = f"{percent(rate)} of {point.size} answers are as good as those of the reference."
+        reason = f"{percent(rate)} of {point.size:,} answers are as good as those of the reference."
         point = replace(point, start_rate=start_rate, reason=f"{reason} {at_start}.")
         if high < 0 and change <= -traffic.MIN_DROP:
             return replace(point, state=PointState.CHANGED)

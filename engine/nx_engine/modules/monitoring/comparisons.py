@@ -203,10 +203,10 @@ class Comparisons:
 
 def too_little(point: TrafficPoint, what: str, enough: int, *, is_measured: bool) -> TrafficPoint:
     if is_measured:
-        reason = f"Only {point.size} {what} in the last {LONGEST} days. It takes {enough}."
+        reason = f"Only {point.size:,} {what} in the last {LONGEST} days. It takes {enough}."
         return replace(point, state=PointState.NOT_ENOUGH_DATA, reason=reason)
     reason = (
-        f"The start is being measured: {point.size} {what} so far. It takes whole weeks with "
+        f"The start is being measured: {point.size:,} {what} so far. It takes whole weeks with "
         f"{enough} together."
     )
     return replace(point, reason=reason)
@@ -214,7 +214,7 @@ def too_little(point: TrafficPoint, what: str, enough: int, *, is_measured: bool
 
 def start_is_measured(width: int, size: int, what: str) -> str:
     return (
-        f"These {width} days with {size} {what} are the start. Later days are compared with them."
+        f"These {width} days with {size:,} {what} are the start. Later days are compared with them."
     )
 
 

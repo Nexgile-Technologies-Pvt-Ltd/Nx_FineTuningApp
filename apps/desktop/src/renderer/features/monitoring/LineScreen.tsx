@@ -119,6 +119,7 @@ function Line({ watch, checks, alerts, reload }: LineProps) {
         trail={<Link to="/monitoring">Live checks</Link>}
         actions={
           <>
+            <Link to={`/monitoring/lines/${watch.line_id}/traffic`}>Live traffic</Link>
             <Button onClick={() => setEditing(true)}>Change the schedule</Button>
             <Button busy={busy} blockedReason={blocked()} onClick={checkNow}>
               Check now

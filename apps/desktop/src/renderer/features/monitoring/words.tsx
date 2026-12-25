@@ -121,6 +121,8 @@ const ABOUT_TRAFFIC: ReadonlyArray<Alert['kind']> = [
   'quality_not_scored',
 ];
 
+export const isAboutTraffic = (alert: Alert) => ABOUT_TRAFFIC.includes(alert.kind);
+
 export const alertKindWords = (kind: Alert['kind']) => ALERT[kind];
 
 /** Where a person looks into an alert. */
@@ -129,7 +131,7 @@ export function alertPath(alert: Alert): string {
     return `/registry/versions/${alert.version_id}`;
   }
   if (alert.kind === 'broken_links') return '/registry/trace';
-  if (ABOUT_TRAFFIC.includes(alert.kind)) return `/monitoring/lines/${alert.line_id}/traffic`;
+  if (isAboutTraffic(alert)) return `/monitoring/lines/${alert.line_id}/traffic`;
   if (alert.check_id) return `/monitoring/checks/${alert.check_id}`;
   return alert.line_id ? `/monitoring/lines/${alert.line_id}` : '/monitoring';
 }

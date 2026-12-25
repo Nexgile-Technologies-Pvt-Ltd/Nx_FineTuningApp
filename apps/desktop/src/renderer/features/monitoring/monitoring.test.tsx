@@ -1,11 +1,13 @@
 import type { Schemas } from '@nexgile/api-client';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { AlertBell, tellTheComputer } from './AlertBell';
 import { CheckScreen } from './CheckScreen';
 import { LineScreen } from './LineScreen';
 import { MonitoringScreen } from './MonitoringScreen';
+import { qualityChart } from './qualityChart';
+import { TrafficScreen } from './TrafficScreen';
 import { comparable, trendChart } from './trendChart';
 import { alertPath, points, scheduleWords } from './words';
 
@@ -395,5 +397,232 @@ it('has plain words for schedules, changes and the way to an alert', () => {
   expect(alertPath({ ...alert, kind: 'may_not_serve' })).toBe(`/registry/versions/${VERSION}`);
   expect(alertPath({ ...alert, kind: 'not_run', check_id: null })).toBe(
     `/monitoring/lines/${LINE}`,
+  );
+});
+
+const TRAFFIC = `/lines/${LINE}/traffic`;
+
+const inputs: Schemas['TrafficPoint'] = {
+  kind: 'inputs',
+  since: '2026-12-11T00:00:00Z',
+  until: '2026-12-18T00:00:00Z',
+  size: 1160,
+  questions: 960,
+  good: 0,
+  not_scored: 0,
+  state: 'changed',
+  reason: 'The task “claims-appeal” makes up 13% of the requests, and it was 0%.',
+  version_id: null,
+  version_name: null,
+  moves: [
+    {
+      kind: 'task',
+      value: 'claims-appeal',
+      label: 'claims-appeal',
+      share: 0.131,
+      start_share: 0,
+      is_expected: false,
+    },
+  ],
+};
+
+const quality: Schemas['TrafficPoint'] = {
+  kind: 'quality',
+  since: '2026-12-11T00:00:00Z',
+  until: '2026-12-18T00:00:00Z',
+  size: 196,
+  questions: 0,
+  moves: [],
+  good: 115,
+  state: 'changed',
+  reason: '59% of 196 answers are as good as those of the reference. At the start it was 83%.',
+  version_id: VERSION,
+  version_name: 'v3',
+  rate: 0.587,
+  low: 0.52,
+  high: 0.65,
+  start_rate: 0.83,
+  not_scored: 0,
+};
+
+const traffic: Schemas['LiveTrafficView'] = {
+  line_id: LINE,
+  line_name: 'Sample: Claims triage',
+  inputs,
+  inputs_start: {
+    kind: 'inputs',
+    since: '2026-11-23T00:00:00Z',
+    until: '2026-11-30T00:00:00Z',
+    size: 1180,
+    reason: 'The first requests of the live model.',
+  },
+  words_problem: null,
+  quality: [quality],
+  quality_start: {
+    kind: 'quality',
+    since: '2026-11-23T00:00:00Z',
+    until: '2026-11-30T00:00:00Z',
+    size: 232,
+    rate: 0.83,
+    reason: 'The first scored answers.',
+    reference_name: 'Sample: Reference A',
+    judge_name: 'Sample: Judge',
+  },
+  sample: { is_on: true, rate: 0.05, task_rates: { 'claims-appeal': 0.5 }, most_a_day: 40 },
+  scoring_problem: null,
+  scoring_next_step: null,
+  waiting: 0,
+  budget: { amount_micros: '25000000', currency: 'USD' },
+  spent: { amount_micros: '7200000', currency: 'USD' },
+  expected: [],
+};
+
+const trafficPage = (now: Partial<typeof traffic> = {}, parts: Answers = {}): Answers => ({
+  [`GET ${TRAFFIC}`]: [200, { ...traffic, ...now }],
+  [`GET ${TRAFFIC}/points`]: [200, [quality]],
+  'GET /alerts': [200, []],
+  ...parts,
+});
+
+const showTraffic = () =>
+  render(
+    <MemoryRouter>
+      <TrafficScreen params={{ id: LINE }} query={new URLSearchParams()} />
+    </MemoryRouter>,
+  );
+
+it('keeps a change in the questions and a change in the answers apart', async () => {
+  playEngine(trafficPage());
+  showTraffic();
+  const asked = (await screen.findByRole('region', { name: 'What people ask' })).textContent;
+  expect(asked).toContain('Changed');
+  expect(asked).toContain('claims-appeal13.1%0%+13.1 points');
+  expect(asked).toContain('1,160 requests, Dec 11, 2026 to Dec 17, 2026');
+  const good = screen.getByRole('region', { name: 'How good the answers are' }).textContent;
+  expect(good).toContain('Got worse');
+  expect(good).toContain('196 answers');
+  expect(good).toContain('$7.20 of $25.00 used in this month');
+  expect(good).toContain('50% of “claims-appeal”');
+});
+
+it('says why nothing is scored, and that the sample is off', async () => {
+  const problem = 'No budget is set for it.';
+  playEngine(trafficPage({ scoring_problem: problem, scoring_next_step: 'Set one.' }));
+  const { unmount } = showTraffic();
+  expect((await screen.findByText(/No budget is set for it/)).textContent).toContain('Set one.');
+  unmount();
+  playEngine(
+    trafficPage({ sample: { ...traffic.sample, is_on: false }, budget: null, quality: [] }),
+  );
+  showTraffic();
+  expect(await screen.findByText(/No live answer is scored/)).toBeTruthy();
+  expect(screen.getByText('None is set, so nothing can be scored')).toBeTruthy();
+});
+
+it('says that there was no request yet', async () => {
+  playEngine(trafficPage({ inputs: null, inputs_start: null, quality: [], quality_start: null }));
+  showTraffic();
+  expect(await screen.findByText('No whole day with requests yet')).toBeTruthy();
+});
+
+it('sets the share, single tasks and the budget of the sample', async () => {
+  const { sent } = playEngine(trafficPage({}, { [`PUT ${TRAFFIC}/sample`]: [200, traffic] }));
+  showTraffic();
+  fireEvent.click(await screen.findByRole('button', { name: 'Set up the sample' }));
+  const type = (label: string | RegExp, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  type('Share of the requests', '7.5');
+  type(/^Another share/, 'refunds 20%\nclaims status: 3');
+  type('Budget for each month', '');
+  fireEvent.click(screen.getByRole('button', { name: 'Save the sample' }));
+  await screen.findByText(/Enter an amount above zero/);
+  expect(sent('PUT')).toEqual([]);
+  type('Budget for each month', '12.50');
+  fireEvent.click(screen.getByRole('button', { name: 'Save the sample' }));
+  await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+  expect(sent('PUT')[0]).toEqual([
+    `${TRAFFIC}/sample`,
+    {
+      is_on: true,
+      rate: 0.075,
+      task_rates: { refunds: 0.2, 'claims status': 0.03 },
+      most_a_day: 40,
+      budget: { amount_micros: '12500000', currency: 'USD' },
+    },
+  ]);
+});
+
+it('expects a change until the end of a day, with a reason', async () => {
+  const { sent } = playEngine(trafficPage({}, { [`POST ${TRAFFIC}/expected`]: [201, traffic] }));
+  showTraffic();
+  fireEvent.click(await screen.findByRole('button', { name: 'A change is expected' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expect this change' }));
+  await screen.findByText('Choose today or a later day.');
+  fireEvent.change(screen.getByLabelText('Last day'), { target: { value: '2099-01-10' } });
+  fireEvent.change(screen.getByLabelText('What is going on?'), {
+    target: { value: 'The winter campaign' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Expect this change' }));
+  await waitFor(() => expect(sent('POST')).toHaveLength(1));
+  expect(sent('POST')[0]?.[1]).toEqual({
+    kinds: ['task'],
+    until: new Date('2099-01-11T00:00:00').toISOString(),
+    reason: 'The winter campaign',
+  });
+});
+
+it('shows an expected change, and ends it', async () => {
+  const mark = {
+    id: ALERT,
+    kinds: ['task' as const, 'words' as const],
+    reason: 'The winter campaign',
+    until: '2099-01-11T00:00:00Z',
+    set_at: '2026-12-01T09:00:00Z',
+    set_by: 'Local user',
+  };
+  const answers = trafficPage({ expected: [mark] });
+  answers[`DELETE ${TRAFFIC}/expected/${ALERT}`] = [200, traffic];
+  const { sent } = playEngine(answers);
+  showTraffic();
+  expect((await screen.findByText(/Set by Local user/)).textContent).toContain(
+    'Tasks, Words of the questions',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'End it now' }));
+  await waitFor(() => expect(sent('DELETE')).toHaveLength(1));
+});
+
+it('starts the comparison anew only with a reason', async () => {
+  const { sent } = playEngine(trafficPage({}, { [`POST ${TRAFFIC}/start`]: [200, traffic] }));
+  showTraffic();
+  fireEvent.click(await screen.findByRole('button', { name: 'Start anew' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByLabelText('How good the answers are'));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Start anew' }));
+  await within(dialog).findByText('Write a reason.');
+  fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Harder now' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Start anew' }));
+  await waitFor(() => expect(sent('POST')).toHaveLength(1));
+  expect(sent('POST')[0]?.[1]).toEqual({ kind: 'quality', reason: 'Harder now' });
+});
+
+it('leaves a gap in the chart where nothing was scored', () => {
+  const gap: Schemas['TrafficPoint'] = { ...quality, state: 'not_run', size: 0, rate: null };
+  const data = {
+    lineName: 'Sample: Claims triage',
+    points: [quality, gap],
+    start: traffic.quality_start,
+    madeUp: true,
+  };
+  const marks = qualityChart.plot(data).series[0]?.marks;
+  expect(marks?.map((it) => [it.y, it.count, it.note])).toEqual([
+    [0.587, 196, 'clearly worse'],
+    [null, 0, 'not scored'],
+  ]);
+  expect(qualityChart.headline({ ...data, points: [quality] })).toMatchObject({ tone: 'bad' });
+});
+
+it('leads from an alert about live traffic to its page', () => {
+  expect(alertPath({ ...alert, kind: 'inputs_changed', check_id: null })).toBe(
+    `/monitoring/lines/${LINE}/traffic`,
   );
 });

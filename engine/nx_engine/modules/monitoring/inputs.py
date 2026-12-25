@@ -60,6 +60,7 @@ KEEP_DAYS = timedelta(days=90)
 """The counts of single days. The points stay."""
 
 NO_TASK, UNKNOWN_TASK = "", "?"
+UNKNOWN_WORD = "a word that cannot be shown any more"
 _COUNTS = TypeAdapter(dict[InputKind, dict[str, int]])
 _KIND_WORDS = {
     InputKind.TASK: "Tasks",
@@ -233,7 +234,14 @@ class Inputs:
             some = QUESTIONS_FOR_NAMES
             questions = (it for day in days for it in self._questions(line_id, day, most=some))
             words = traffic.name_the_words(found, questions)
-        return [replace(it, label=self._label(it, words)) for it in found]
+        # A word without a name says little, so one of them is enough, and only without better ones.
+        nameless = [it for it in found if it.kind is InputKind.WORDS and it.value not in words]
+        left_out = {it.value for it in (nameless if words else nameless[1:])}
+        return [
+            replace(it, label=self._label(it, words))
+            for it in found
+            if it.kind is not InputKind.WORDS or it.value not in left_out
+        ]
 
     def _label(self, move: InputMove, words: Mapping[str, str]) -> str:
         if move.kind is InputKind.TASK:
@@ -242,7 +250,7 @@ class Inputs:
         if move.kind is InputKind.LENGTH:
             return traffic.length_words(move.value)
         if move.kind is InputKind.WORDS:
-            return words.get(move.value, "a word that cannot be shown any more")
+            return words.get(move.value, UNKNOWN_WORD)
         try:
             return self._parts.router.get_agent(move.value).name
         except Exception:  # only a name
@@ -263,7 +271,7 @@ class Inputs:
             point,
             moves=moves,
             state=PointState.CHANGED if news else PointState.EXPECTED,
-            reason=" ".join(_move_words(it) for it in (news or moves)[:3]),
+            reason=" ".join(_move_words(it) for it in _largest_of_each_kind(news or moves)),
         )
 
     def expected(self, session: Session, line_id: str) -> Sequence[ExpectedRow]:
@@ -316,16 +324,24 @@ def _profile(row: TrafficDayRow) -> Profile:
     )
 
 
+def _largest_of_each_kind(moves: Sequence[InputMove]) -> list[InputMove]:
+    found = (next((it for it in moves if it.kind is kind), None) for kind in InputKind)
+    return [it for it in found if it is not None]
+
+
 def _span(point: TrafficPoint) -> str:
-    return f"{point.size} requests in {(point.until - point.since).days} days"
+    return f"{point.size:,} requests in {(point.until - point.since).days} days"
 
 
 def _move_words(move: InputMove) -> str:
+    is_known = move.label != UNKNOWN_WORD
     names = {
         InputKind.TASK: f"The task “{move.label}” makes up",
         InputKind.AGENT: f"The agent “{move.label}” sends",
         InputKind.LENGTH: f"The length “{move.label}” makes up",
-        InputKind.WORDS: f"The word “{move.label}” is in",
+        InputKind.WORDS: f"The word “{move.label}” is in"
+        if is_known
+        else "A word that cannot be shown any more is in",
     }
     what = "questions" if move.kind is InputKind.WORDS else "requests"
     now, before = percent(move.share), percent(move.start_share)
