@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from nx_gateway.timing import percentile
-from sqlalchemy import Select, case, func, select
+from sqlalchemy import BigInteger, ColumnElement, Select, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.pricing import Money
@@ -54,6 +54,11 @@ ADDED_UP = (
     "cost_micros",
     "cost_picos",
 )
+
+
+def total(value: Any) -> ColumnElement[int]:
+    """A sum of whole numbers. PostgreSQL would make a decimal number of it."""
+    return cast(func.sum(value), BigInteger)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -211,11 +216,11 @@ def _sums(
     groups = [rows[name] for name in keys]
     return select(
         *groups,
-        func.sum(rows.requests),
-        func.sum(case((failed, rows.requests), else_=0)),
-        func.sum(case((rows.result == Result.CANCELLED, rows.requests), else_=0)),
-        func.sum(rows.requests_without_tokens),
-        *(func.sum(rows[name]) for name in ADDED_UP),
+        total(rows.requests),
+        total(case((failed, rows.requests), else_=0)),
+        total(case((rows.result == Result.CANCELLED, rows.requests), else_=0)),
+        total(rows.requests_without_tokens),
+        *(total(rows[name]) for name in ADDED_UP),
     ).group_by(*groups)
 
 
@@ -248,9 +253,9 @@ def task_counts(session: Session, where: DecisionFilter) -> tuple[int, int, int]
         count: Any = LogHourRow.requests if table is LogHourRow else REQUESTS
         no_task = table.unknown_task.is_(False) & table.task.is_(None)
         query = select(
-            func.sum(count),
-            func.sum(case((table.unknown_task.is_(True), count), else_=0)),
-            func.sum(case((no_task, count), else_=0)),
+            total(count),
+            total(case((table.unknown_task.is_(True), count), else_=0)),
+            total(case((no_task, count), else_=0)),
         )
         row = session.execute(narrow(query, where, table)).one()
         sums = [a + int(b or 0) for a, b in zip(sums, row, strict=True)]

@@ -343,7 +343,7 @@ def _as_alert(session: Session, row: ShareAlertRow) -> ShareAlert:
 
 def _facts(session: Session, row: ShareAlertRow) -> ShareFacts:
     is_share = row.kind == ShareAlertKind.SHARE
-    part = "$.expensive" if is_share else "$.repeated_passage"
+    part = "expensive" if is_share else "repeated_passage"
     query = (
         select(
             DecisionRow.key_id,
@@ -358,7 +358,9 @@ def _facts(session: Session, row: ShareAlertRow) -> ShareFacts:
             DecisionRow.at <= row.last_at,
             DecisionRow.is_test.is_(False),
             DecisionRow.part_of.is_(None),
-            func.json_extract(DecisionRow.details, part).is_not(None),
+            # As text, because each kind of database has functions of its own for JSON.
+            DecisionRow.details.contains(f'"{part}": ', autoescape=True),
+            ~DecisionRow.details.contains(f'"{part}": null', autoescape=True),
         )
         .order_by(DecisionRow.position.desc())
         .limit(SAMPLE)

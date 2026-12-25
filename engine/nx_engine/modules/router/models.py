@@ -320,7 +320,11 @@ class RolloutRow(Base):
 
     __table_args__ = (
         Index(
-            "uq_router_rollouts_task", "task", unique=True, sqlite_where=text("ended_at IS NULL")
+            "uq_router_rollouts_task",
+            "task",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
         ),
     )
 

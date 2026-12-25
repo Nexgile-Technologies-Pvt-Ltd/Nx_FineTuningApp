@@ -76,10 +76,8 @@ def test_a_key_is_shown_once_and_only_its_digest_is_kept(world: World) -> None:
     with world.database.read_session() as session:
         row = session.get_one(KeyRow, info.id)
         assert row.digest == digest_of(key)
-    content = (world.folder / "workspace.db").read_bytes()
-    content += (world.folder / "workspace.db-wal").read_bytes()
-    assert digest_of(key).encode() in content
-    assert key.encode() not in content
+    assert digest_of(key) in world.stored()
+    assert key not in world.stored()
     assert key not in repr(world.security.audit.search())
 
 

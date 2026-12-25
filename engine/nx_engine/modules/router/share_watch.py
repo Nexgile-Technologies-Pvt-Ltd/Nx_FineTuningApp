@@ -13,12 +13,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, or_, select, update
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy import ColumnElement, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.router import TOPIC_SHARE_ALERT, Result
+from nx_engine.core.db import insert
 from nx_engine.modules.router import share_math
+from nx_engine.modules.router.log_queries import total
 from nx_engine.modules.router.models import ShareAlertRow, ShareCountRow
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.share_alerts import (
@@ -170,7 +171,7 @@ class ShareWatch:
         """In the past that says what is usual."""
         first = slot_of(self._parts.clock()) - HISTORY_SLOTS
         with self._parts.read_session() as session:
-            query = select(func.sum(ShareCountRow.requests)).where(ShareCountRow.slot > first)
+            query = select(total(ShareCountRow.requests)).where(ShareCountRow.slot > first)
             return session.scalar(query) or 0
 
     # Looking
@@ -299,8 +300,8 @@ def _series_of(key_id: str, task: str) -> tuple[_Series, _Series, _Series]:
 _EVERYTHING = _Series(ShareScope.ALL)
 _FOR_EACH = len(ShareScope)
 _SUMS = (
-    func.sum(ShareCountRow.requests).label("requests"),
-    func.sum(ShareCountRow.expensive).label("expensive"),
+    total(ShareCountRow.requests).label("requests"),
+    total(ShareCountRow.expensive).label("expensive"),
 )
 
 

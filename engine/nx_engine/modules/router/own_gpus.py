@@ -22,6 +22,8 @@ from nx_engine.contracts.pricing import (
     own_gpu_rate,
 )
 from nx_engine.contracts.router import RouterError, RouterNotFoundError
+from nx_engine.core.sql import epoch, larger
+from nx_engine.modules.router.log_queries import total
 from nx_engine.modules.router.models import DecisionRow, GpuPlanRow, TargetRow
 from nx_engine.modules.router.parts import Parts
 
@@ -231,12 +233,12 @@ class OwnGpus:
             requests, tokens = session.execute(
                 select(
                     func.count(),
-                    func.coalesce(func.sum(DecisionRow.input_tokens), 0)
-                    + func.coalesce(func.sum(DecisionRow.output_tokens), 0),
+                    func.coalesce(total(DecisionRow.input_tokens), 0)
+                    + func.coalesce(total(DecisionRow.output_tokens), 0),
                 ).where(*here)
             ).one()
             # The union of all requests: two at the same time keep the GPUs busy only once.
-            start = func.julianday(DecisionRow.at) * 86_400
+            start = epoch(DecisionRow.at)
             spans = (
                 select(start.label("begin"), (start + DecisionRow.total_ms / 1000).label("end"))
                 .where(*here, DecisionRow.total_ms.is_not(None))
@@ -244,8 +246,8 @@ class OwnGpus:
             )
             before = func.max(spans.c.end).over(order_by=spans.c.begin, rows=(None, -1))
             ordered = select(spans.c.begin, spans.c.end, before.label("before")).subquery().c
-            begins = func.max(ordered.begin, func.coalesce(ordered.before, ordered.begin))
-            busy = session.scalar(select(func.sum(func.max(0, ordered.end - begins))))
+            begins = larger(ordered.begin, func.coalesce(ordered.before, ordered.begin))
+            busy = session.scalar(select(func.sum(larger(0.0, ordered.end - begins))))
         return Measured(
             days=(until - since).days,
             requests=requests,

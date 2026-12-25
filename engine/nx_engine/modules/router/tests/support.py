@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from sqlalchemy import make_url
 
 from nx_engine.contracts.router import ModelKind, TargetSpec
 from nx_engine.contracts.security import EgressPurpose
+from nx_engine.core import db
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
 from nx_engine.core.types import utc_now
@@ -26,6 +28,7 @@ from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.serving import FakeServing
 from nx_engine.modules.router.agents import AgentValues
+from nx_engine.modules.router.models import Base
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.service import RouterService
 
@@ -45,11 +48,19 @@ def until[T](check: Callable[[], T], seconds: float = 20) -> T:
     return found
 
 
+def open_database(place: Path | str) -> Database:
+    """With the tables of the router. Costs nothing when they are there."""
+    database = Database(place if isinstance(place, Path) else make_url(place))
+    database.migrate(m for m in all_modules() if m.name == "router")
+    return database
+
+
 class World:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, server: str | None = None) -> None:
+        """With ``server``, the address of a PostgreSQL database, it plays a team server."""
         self.folder = folder
-        self.database = Database(folder / "workspace.db")
-        self.database.migrate(m for m in all_modules() if m.name == "router")
+        self.database = open_database(server or folder / "workspace.db")
+        db.use(self.database)
         self.projects = FakeProjects()
         self.serving = FakeServing()
         self.registry = FakeRegistry()
@@ -89,7 +100,17 @@ class World:
 
     def close(self) -> None:
         self.router.stop()
+        db.use(None)
         self.database.close()
+
+    def stored(self) -> str:
+        """Everything that is in the database, as text."""
+        with self.database.read_session() as session:
+            tables = [
+                session.execute(table.select()).all() for table in Base.metadata.sorted_tables
+            ]
+        written = [file.read_bytes() for file in self.folder.glob("workspace.db*")]
+        return repr(tables) + b"".join(written).decode("utf-8", errors="replace")
 
     # Sample data
 

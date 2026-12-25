@@ -132,8 +132,8 @@ def test_many_rows_go_to_postgres_in_a_few_statements(empty_postgres: str) -> No
     database.close()
 
 
-ONLY_SQLITE = {"curation", "evaluation", "router"}
-"""Their owners know (#10, #16, #19). Take a module out when it is done."""
+ONLY_SQLITE = {"curation", "evaluation"}
+"""Their owners know (#10, #16). Take a module out when it is done."""
 
 
 def test_no_module_works_only_with_sqlite() -> None:

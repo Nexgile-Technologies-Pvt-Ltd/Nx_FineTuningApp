@@ -10,7 +10,6 @@ from typing import Any, Protocol
 
 from nx_gateway.budgets import first_answer
 from sqlalchemy import func, select
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.pricing import Money
@@ -37,6 +36,7 @@ from nx_engine.contracts.router import (
     Verdict,
 )
 from nx_engine.contracts.security import THE_APP, AuditCategory, AuditResult
+from nx_engine.core.db import insert
 from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.log_queries import IS_REQUEST, KeyUse, narrow
 from nx_engine.modules.router.models import (

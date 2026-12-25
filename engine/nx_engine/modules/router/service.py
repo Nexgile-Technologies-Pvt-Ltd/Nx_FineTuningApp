@@ -63,7 +63,7 @@ from nx_engine.contracts.security import (
     Security,
 )
 from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
-from nx_engine.core import db, events
+from nx_engine.core import db, events, host
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
 from nx_engine.modules.router.asking import Asking
@@ -78,6 +78,7 @@ from nx_engine.modules.router.link import (
     LinkOptions,
     NoGatewayError,
     SettingsNotTakenError,
+    address_for_agents,
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
 from nx_engine.modules.router.log_queries import KeyUse
@@ -134,7 +135,7 @@ def create() -> Router:
             cost=later(lambda: modules.get(Cost)),
             security=security,
             publish=publish,
-            folder=lambda: db.current().path.parent / "gateway",
+            folder=lambda: host.workspace().folder / "gateway",
         )
     )
     return _service
@@ -536,7 +537,7 @@ class RouterService:
         return [as_agent(row, address) for row in self.agents.rows(project_id)]
 
     def _address(self) -> str:
-        return f"http://127.0.0.1:{self._listen().port}"
+        return address_for_agents(self._listen().port)
 
     def add_agent(self, project_id: str, values: AgentValues) -> Agent:
         self._check_model(values.model)
