@@ -10,10 +10,12 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
+from nx_engine.contracts.datasets import DatasetVersion, VersionNotFoundError
 from nx_engine.contracts.registry import TOPIC_FILES_DELETED
 from nx_engine.contracts.security import DataKind, Keeper, StillInUseError, StoredItem
 from nx_engine.core import artifacts, db, events
 from nx_engine.core.types import utc_now
+from nx_engine.fakes.datasets import CHAT_VERSION_ID
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
 
 from ..keeper import CheckpointKeeper
@@ -29,7 +31,7 @@ LATER = timedelta(days=1)
 
 @pytest.fixture
 def keeper(lab: Lab) -> CheckpointKeeper:
-    return CheckpointKeeper(service().folder, lambda: lab.security)
+    return CheckpointKeeper(service().folder, lambda: lab.security, lambda: lab.datasets)
 
 
 def due(keeper: CheckpointKeeper, *, after: timedelta = LATER) -> list[StoredItem]:
@@ -99,6 +101,65 @@ def test_a_running_run_keeps_them_whoever_asks(
     lab.wait(run["id"])
 
 
+def rows_of(version_id: str = CHAT_VERSION_ID) -> StoredItem:
+    return StoredItem(
+        kind=DataKind.DATASET, id=version_id, name="x", project_id=CLAIMS_PROJECT_ID,
+        since=utc_now(),
+    )  # fmt: skip
+
+
+def test_the_copies_of_the_rows_go_with_their_dataset(
+    lab: Lab, choices: Make, keeper: CheckpointKeeper
+) -> None:
+    run = ended(lab, choices)
+    folder, item = service().folder(run["id"]), rows_of()
+    assert list(folder.data.rglob("train.jsonl*")), "the worker read them here"
+    assert keeper.left_of(item) == [
+        f"The copy of its rows in the folder of the run “{run['name']}”, under data."
+    ]
+    keeper.delete(rows_of("another-version"))
+    assert keeper.left_of(item)
+    keeper.delete(item)
+    assert not folder.data.exists()
+    assert folder.adapter.is_dir() and folder.checkpoints.is_dir() and folder.run_file.is_file()
+    assert keeper.left_of(item) == []
+    keeper.delete(item)  # a second call after a stop
+    assert lab.security.audit.actions().count("training.run_rows_deleted") == 1
+
+
+def test_a_time_limit_takes_the_copies_after_the_dataset(
+    lab: Lab, choices: Make, keeper: CheckpointKeeper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended(lab, choices)
+
+    def copies(after: timedelta = LATER) -> list[StoredItem]:
+        found = keeper.older_than(DataKind.DATASET, utc_now() + after, project_id=CLAIMS_PROJECT_ID)
+        return list(found)
+
+    assert copies() == [], "`datasets` decides about its versions"
+
+    def gone(version_id: str) -> DatasetVersion:
+        raise VersionNotFoundError("It was deleted.", next_step="Choose another one.")
+
+    monkeypatch.setattr(lab.datasets, "get_version", gone)
+    assert copies(after=-LATER) == []
+    (item,) = copies()
+    assert (item.id, item.kind) == (CHAT_VERSION_ID, DataKind.DATASET)
+    keeper.delete(item)
+    assert copies() == []
+
+
+def test_a_run_that_can_go_on_needs_its_rows(
+    lab: Lab, choices: Make, keeper: CheckpointKeeper
+) -> None:
+    run = paused(lab, choices)
+    with pytest.raises(StillInUseError, match="paused"):
+        keeper.delete(rows_of())
+    assert service().folder(run["id"]).data.is_dir()
+    keeper.delete(rows_of(), although_in_use=True)
+    assert not service().folder(run["id"]).data.exists()
+
+
 def test_a_fork_that_has_not_begun_needs_them(
     lab: Lab, choices: Make, keeper: CheckpointKeeper
 ) -> None:
@@ -129,7 +190,11 @@ def test_the_run_lets_go_of_the_files_that_the_registry_deleted(lab: Lab, choice
     with db.session():  # as the registry publishes it, after its own change
         events.publish(
             TOPIC_FILES_DELETED,
-            {"id": "version-1", "run_id": run["id"], "digests": [f["digest"] for f in files]},
+            {
+                "version_id": "version-1",
+                "run_id": run["id"],
+                "digests": [f["digest"] for f in files],
+            },
         )
     until = time.monotonic() + 10
     while service().row(run["id"]).result_files and time.monotonic() < until:

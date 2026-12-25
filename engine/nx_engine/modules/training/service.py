@@ -162,7 +162,9 @@ def start() -> None:
         )
     )
     registry.get(Security).retention.register(
-        CheckpointKeeper(training.folder, lambda: registry.get(Security))
+        CheckpointKeeper(
+            training.folder, lambda: registry.get(Security), lambda: registry.get(Datasets)
+        )
     )
     _stop_listening[:] = [events.subscribe(TOPIC_FILES_DELETED, training.on_version_files_deleted)]
     training.watch()
@@ -1444,7 +1446,7 @@ class TrainingService:
             run_id = event.data.get("run_id")
             try:
                 if isinstance(run_id, str):
-                    self.let_go_of_result(run_id, str(event.data.get("id", "")))
+                    self.let_go_of_result(run_id, str(event.data.get("version_id", "")))
             except Exception:
                 log.exception("The run %s still has the files of its version", run_id)
 
