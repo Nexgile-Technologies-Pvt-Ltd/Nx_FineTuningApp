@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       parts:
-        description: The jobs to run, such as macOS-packs or Windows-tests
-        default: Windows-tests Windows-packs macOS-tests macOS-packs
+        description: The jobs to run
+        default: '[{"system":"macOS","part":"tests"},{"system":"macOS","part":"packs"}]'
 
 permissions:
   contents: read
@@ -16,22 +16,12 @@ concurrency:
   group: compute-and-serving-${{ github.run_id }}
 
 jobs:
-  choose:
-    runs-on: ubuntu-latest
-    outputs:
-      parts: ${{ steps.parts.outputs.parts }}
-    steps:
-      - id: parts
-        env:
-          PARTS: ${{ inputs.parts }}
-        run: jq -nc --arg parts "$PARTS" '$parts | split(" ") | map(split("-") | {system:.[0], part:.[1]}) | "parts=" + tojson' -r >> "$GITHUB_OUTPUT"
   tests:
-    needs: choose
     name: compute and serving (${{ matrix.it.system }}, ${{ matrix.it.part }})
     strategy:
       fail-fast: false
       matrix:
-        it: ${{ fromJSON(needs.choose.outputs.parts) }}
+        it: ${{ fromJSON(inputs.parts) }}
     runs-on: ${{ matrix.it.system }}-latest
     timeout-minutes: 90
     env:
