@@ -34,6 +34,11 @@ Service = Annotated[RouterService, Depends(_started)]
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 
 
+def _logs(*actions: str) -> dict[str, list[str]]:
+    """Which entries a route leaves in the activity log. A test of `security` checks it."""
+    return {"x-audit": list(actions)}
+
+
 # The gateway
 
 
@@ -48,7 +53,7 @@ def get_gateway(service: Service) -> GatewayStatus:
     return service.status()
 
 
-@router.put("/gateway")
+@router.put("/gateway", openapi_extra=_logs("router.gateway_changed"))
 def change_gateway(body: GatewayChange, service: Service) -> GatewayStatus:
     """Change the port, or let the local network in."""
     return service.change_listen(body.port, body.network_access)
@@ -111,35 +116,35 @@ def list_agents(service: Service, project_id: str | None = None) -> list[AgentVi
     ]
 
 
-@router.post("/agents", status_code=201)
+@router.post("/agents", status_code=201, openapi_extra=_logs("router.agent_added"))
 def create_agent(body: NewAgent, service: Service) -> AgentView:
     """Add an agent. It gets an address that stays the same for good."""
     agent = service.add_agent(body.project_id, body.values())
     return _agent_view(service, agent, [])
 
 
-@router.put("/agents/{agent_id}")
+@router.put("/agents/{agent_id}", openapi_extra=_logs("router.agent_changed"))
 def change_agent(agent_id: str, body: AgentBody, service: Service) -> AgentView:
     """Change the name, the usual model or the limits of an agent. Its address stays."""
     agent = service.change_agent(agent_id, body.values())
     return _agent_view(service, agent, list(service.agents.keys(agent_id)))
 
 
-@router.delete("/agents/{agent_id}", status_code=204)
+@router.delete("/agents/{agent_id}", status_code=204, openapi_extra=_logs("router.agent_archived"))
 def archive_agent(agent_id: str, service: Service) -> Response:
     """Archive an agent. Its keys stop working, and nobody else gets its address."""
     service.archive_agent(agent_id)
     return Response(status_code=204)
 
 
-@router.post("/agents/{agent_id}/keys", status_code=201)
+@router.post("/agents/{agent_id}/keys", status_code=201, openapi_extra=_logs("router.key_issued"))
 def issue_key(agent_id: str, body: NewKey, service: Service) -> IssuedKey:
     """Make a key for an agent. The answer is the only place where it is ever shown."""
     info, key = service.add_key(agent_id, expires_at=body.expires_at)
     return IssuedKey(info=info, key=key)
 
 
-@router.delete("/keys/{key_id}")
+@router.delete("/keys/{key_id}", openapi_extra=_logs("router.key_revoked"))
 def revoke_key(key_id: str, service: Service) -> KeyInfo:
     """Make a key stop working."""
     return service.revoke_key(key_id)
@@ -206,19 +211,25 @@ def list_choices(service: Service, project_id: str) -> list[Choice]:
     return choices
 
 
-@router.post("/targets", status_code=201)
+@router.post(
+    "/targets",
+    status_code=201,
+    openapi_extra=_logs("router.model_added", "router.model_key_changed"),
+)
 def add_target(body: TargetBody, service: Service) -> TargetView:
     """Add a model that the app does not run itself, such as a frontier model."""
     return _save_target(body, service, None)
 
 
-@router.put("/targets/{target_id}")
+@router.put(
+    "/targets/{target_id}", openapi_extra=_logs("router.model_changed", "router.model_key_changed")
+)
 def change_target(target_id: str, body: TargetBody, service: Service) -> TargetView:
     """Change a model that the app does not run itself."""
     return _save_target(body, service, target_id)
 
 
-@router.delete("/targets/{target_id}", status_code=204)
+@router.delete("/targets/{target_id}", status_code=204, openapi_extra=_logs("router.model_removed"))
 def remove_target(target_id: str, service: Service) -> Response:
     """Remove a model that gets no requests any more."""
     service.remove_target(target_id)

@@ -102,13 +102,28 @@ def bundle(port: int, **values: Any) -> dict[str, Any]:
     return {"settings": settings, "secrets": {"sample/service": SERVICE_KEY}}
 
 
-def ask(port: int, host: str = "127.0.0.1") -> httpx2.Response:
+def ask(port: int) -> httpx2.Response:
     return httpx2.post(
-        f"http://{host}:{port}/agents/claims/v1/chat/completions",
+        f"http://127.0.0.1:{port}/agents/claims/v1/chat/completions",
         json=request(),
         headers={"authorization": f"Bearer {KEY}"},
         trust_env=False,
     )
+
+
+def status_from(host: str, port: int) -> int | None:
+    """Ask from another program, as an agent does. None when nobody listens there. The
+    tests of `security` close the network for the process in which they run."""
+    code = (
+        "import sys, httpx2\n"
+        "try: print(httpx2.post(sys.argv[1], trust_env=False).status_code)\n"
+        "except httpx2.ConnectError: print(0)"
+    )
+    url = f"http://{host}:{port}/agents/claims/v1/chat/completions"
+    done = subprocess.run(
+        [sys.executable, "-c", code, url], capture_output=True, text=True, check=True
+    )
+    return int(done.stdout) or None
 
 
 def test_settings_entries_and_stop(start: Callable[[], Process]) -> None:
@@ -214,14 +229,12 @@ def test_only_this_computer_until_the_user_allows_more(start: Callable[[], Proce
     gateway, port = start(), free_port()
     gateway.control.put("/control/settings", json=bundle(port))
     gateway.until("running")
-    with pytest.raises(httpx2.ConnectError):
-        ask(port, outside)
+    assert status_from(outside, port) is None
     opened = bundle(port, listen={"port": port, "network_access": True})
     gateway.control.put("/control/settings", json=opened)
     assert gateway.until("running")["network_access"]
-    assert ask(port, outside).status_code == 502
+    assert status_from(outside, port) == 401  # It answers, and asks for a key.
     gateway.control.put("/control/settings", json=bundle(port))
     assert not gateway.until("running")["network_access"]
-    with pytest.raises(httpx2.ConnectError):
-        ask(port, outside)
+    assert status_from(outside, port) is None
     assert ask(port).status_code == 502
