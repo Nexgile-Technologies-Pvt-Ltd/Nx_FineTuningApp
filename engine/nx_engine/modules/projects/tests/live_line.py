@@ -286,7 +286,8 @@ class LiveLine:
             "security.data_removed_by_rule",
             "live answers",
             {"what": "quality", "before": REMOVED_BEFORE.isoformat(), "rule_days": 60},
-            object_type="rule",
+            object_type="time_limit",
+            project_id=CLAIMS_PROJECT_ID,
             actor=THE_APP,
         )
         self.note(

@@ -22,6 +22,7 @@ from nx_engine.core.errors import NotAvailableError
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_LARGE
 from nx_engine.fakes.router import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.modules.projects.timeline import changes
+from nx_engine.modules.projects.timeline.panels import REMOVED
 
 from .live_line import (
     DAY,
@@ -205,6 +206,17 @@ def test_the_panel_says_where_a_rule_removed_old_numbers(
     }
     assert ask(screen)["traffic"]["begins"] is None
     assert ask(screen, days=30)["quality"]["begins"] is None, "that is before these 30 days"
+
+
+def test_the_time_limit_of_another_project_says_nothing_here(
+    screen: TestClient, line: LiveLine
+) -> None:
+    line.requests(LAST - 10 * DAY, 3, V3)
+    details = {"what": "traffic", "before": (LAST - 5 * DAY).isoformat(), "rule_days": 90}
+    line.note(LAST, REMOVED, "limit", details, project_id="another-project")
+    assert not ask(screen)["traffic"]["begins"]["was_removed"]
+    line.note(LAST, REMOVED, "limit", details, project_id=CLAIMS_PROJECT_ID)
+    assert ask(screen)["traffic"]["begins"]["was_removed"]
 
 
 def test_the_panel_says_where_the_first_numbers_begin(screen: TestClient, line: LiveLine) -> None:
