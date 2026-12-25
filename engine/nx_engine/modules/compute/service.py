@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 from nx_engine import __version__
@@ -31,7 +30,7 @@ from nx_engine.contracts.compute import (
     Workload,
 )
 from nx_engine.contracts.security import EgressPurpose, Security
-from nx_engine.core import db, registry
+from nx_engine.core import db, host, registry
 from nx_engine.modules.compute.packs.lists import PackLists
 from nx_engine.modules.compute.packs.manager import Packs
 from nx_engine.modules.compute.packs.store import PackStore
@@ -42,19 +41,6 @@ from nx_engine.modules.compute.runs.places import ThisComputer
 from nx_engine.modules.compute.settings import SavedSettings
 
 
-@dataclass(frozen=True, slots=True)
-class Folders:
-    packs: Path
-    """Shared by all workspaces, because a pack has several GB."""
-    runs: Path
-    """Of the open workspace."""
-
-    @classmethod
-    def beside(cls, workspace_db: Path) -> Folders:
-        """The layout in docs/architecture.md: <app data>/workspaces/<id>/workspace.db"""
-        return cls(packs=workspace_db.parents[2] / "packs", runs=workspace_db.parent / "runs")
-
-
 def is_development() -> bool:
     """True only when stand-ins are allowed, which is never so in a release."""
     return registry.current().source("") == "fake"
@@ -62,16 +48,16 @@ def is_development() -> bool:
 
 def create() -> ComputeService:
     """Return the implementation of this module's contract. The registry calls this once."""
-    folders = Folders.beside(db.current().path)
+    folder = host.packs_dir()
 
     def security() -> Security:
         return registry.get(Security)
 
-    probe = Probe(SavedSettings(db.session, db.read_session), folders.runs.parent)
-    key = folders.packs / "development.key" if is_development() else None
+    probe = Probe(SavedSettings(db.session, db.read_session), host.runs_dir())
+    key = folder / "development.key" if is_development() else None
     lists = PackLists(development_key=key)
     store = PackStore(
-        folders.packs,
+        folder,
         lambda: security().egress.client(EgressPurpose.PACK_DOWNLOAD),
         lists.keys,
         probe=probe.report,
