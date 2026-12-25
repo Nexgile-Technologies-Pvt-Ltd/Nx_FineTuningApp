@@ -1,6 +1,10 @@
 /** Makes the made-up tasks of `tasks.json` over the API: everything that is there before the check. */
 import { readFileSync } from 'node:fs';
-import { type EngineClient, EngineError, type Schemas } from '../../../packages/api-client/src/index';
+import {
+  type EngineClient,
+  EngineError,
+  type Schemas,
+} from '../../../packages/api-client/src/index';
 import { unwrap } from '../support/app';
 
 type Verdict = Schemas['FitVerdictView'];
