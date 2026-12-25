@@ -238,7 +238,9 @@ it('shows a teacher that is paid by the hour without a made-up sum', async () =>
   expect(table.getByText('by the hour')).toBeTruthy();
   expect(table.getByText(hour)).toBeTruthy();
   expect(
-    screen.getByText('the training, and as many hours of the teacher as the rest pays for. The test is not part of it'),
+    screen.getByText(
+      'the training, and as many hours of the teacher as the rest pays for. The test is not part of it',
+    ),
   ).toBeTruthy();
 });
 
