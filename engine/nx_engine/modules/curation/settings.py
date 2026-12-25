@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import DetailValue, Security
@@ -12,6 +11,7 @@ from nx_engine.core import db, registry
 from nx_engine.core.types import utc_now
 
 from .models import SettingsRow
+from .rows import insert
 
 
 def load(project_id: str, step: str) -> dict[str, Any]:
@@ -31,7 +31,7 @@ def save(
     """Save settings and note the change. `details` go to the activity log."""
     now = utc_now()
     session.execute(
-        insert(SettingsRow)
+        insert(session, SettingsRow)
         .values(project_id=project_id, step=step, value=value, updated_at=now)
         .on_conflict_do_update(
             index_elements=["project_id", "step"], set_={"value": value, "updated_at": now}

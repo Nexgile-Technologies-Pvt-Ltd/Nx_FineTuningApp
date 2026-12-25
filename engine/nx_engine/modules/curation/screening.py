@@ -17,7 +17,6 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import (
@@ -46,6 +45,7 @@ from .privacy.redact import RedactedText, redact
 from .privacy.rules import PrivacyAction, PrivacyRules, RuleError, UnsupportedLanguage
 from .privacy.structure import hints_for
 from .privacy.types import Finding
+from .rows import insert, numbers_in, texts_in
 from .runs import Progress
 
 #: A reason to hold a document that is no type of personal data.
@@ -273,7 +273,7 @@ class Screening:
             _apply(row, _latest_decision(session, document.id))
             values = {column.key: getattr(row, column.key) for column in ScreeningRow.__table__.c}
             # A run and a click may check the same document at the same time.
-            session.execute(insert(ScreeningRow).values(values).on_conflict_do_nothing())
+            session.execute(insert(session, ScreeningRow).values(values).on_conflict_do_nothing())
             stored = session.scalars(_same_result(document.id, document.version, rules.version))
             row = stored.one()
             _make_current(session, row)
@@ -462,8 +462,8 @@ class Screening:
         """Numbers over all documents that were checked."""
         version = self.rules(project_id).rules.version
         here = (ScreeningRow.project_id == project_id) & ScreeningRow.current
-        each = sa.func.json_each(ScreeningRow.counts).table_valued("key", "value")
         with db.read_session() as session:
+            each = numbers_in(session, ScreeningRow.counts)
             status = session.execute(
                 sa.select(ScreeningRow.status, sa.func.count())
                 .where(here, ScreeningRow.rules_version == version)
@@ -474,14 +474,16 @@ class Screening:
                 sa.select(sa.func.count()).where(here, ScreeningRow.rules_version != version)
             )
             types = session.execute(
-                sa.select(each.c.key, sa.func.sum(each.c.value), sa.func.count())
+                sa.select(
+                    each.c.key, sa.func.sum(sa.cast(each.c.value, sa.Integer)), sa.func.count()
+                )
                 .select_from(ScreeningRow)
                 .join(each, sa.true())
                 .where(here, ScreeningRow.rules_version == version)
                 .group_by(each.c.key)
             )
             by_type = {name: (int(values), int(count)) for name, values, count in types}
-            languages = sa.func.json_each(ScreeningRow.unchecked_languages).table_valued("value")
+            languages = texts_in(session, ScreeningRow.unchecked_languages)
             unchecked = session.execute(
                 sa.select(languages.c.value, sa.func.count())
                 .select_from(ScreeningRow)

@@ -17,7 +17,6 @@ from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind, ModelUse, Purpose
@@ -50,6 +49,7 @@ from .classify.parts import Part, choose_parts
 from .classify.prompt import PROMPT_VERSION, Answer, Choice, Verdict, ask, combine, read
 from .classify.suggest import ask_for_categories, ask_to_join, read_categories
 from .models import AssignmentRow, CategoryRow, LabelRow
+from .rows import insert
 from .runs import Progress
 from .screening import DocumentHeldError, Screening
 
@@ -316,7 +316,7 @@ class Classification:
                     for document in group
                 ]
                 session.execute(
-                    insert(AssignmentRow)
+                    insert(session, AssignmentRow)
                     .values(rows)
                     .on_conflict_do_update(index_elements=["document_id"], set_={"present": True})
                 )

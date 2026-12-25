@@ -362,6 +362,17 @@ class TemplatePartRow(Base):
     ignored: Mapped[bool]
 
 
+class TemplateUseRow(Base):
+    """A document that had this paragraph in the last run, so that the text can go with the last one."""
+
+    __tablename__ = "curation_template_uses"
+    __table_args__ = (sa.Index(None, "project_id"), sa.Index(None, "document_id"))
+
+    template_id: Mapped[str] = mapped_column(primary_key=True)
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+
+
 class ChunkSetRow(Base):
     """All chunks of a project that were cut with the same settings."""
 

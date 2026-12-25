@@ -58,7 +58,7 @@ class CurationOfAProject:
                 next_step="Wait until it has ended, or cancel it.",
                 job_id=job.id,
             )
-            for job in _active(project_id)
+            for job in active_jobs(project_id)
         ]
 
     def project_holdings(self, project_id: str) -> Sequence[LineHolding]:
@@ -76,7 +76,7 @@ class CurationOfAProject:
 
     def delete_project(self, project_id: str) -> None:
         """Everything goes. Datasets keep their own rows, and `datasets` deletes those."""
-        for job in _active(project_id):
+        for job in active_jobs(project_id):
             jobs.cancel(job.id)
         cuts = sa.select(CutRow.id).where(CutRow.project_id == project_id)
         uses = sa.select(DatasetUseRow.dataset_version_id).where(
@@ -187,6 +187,6 @@ def _count(table: type[Base], project_id: str) -> sa.Select[int]:
     return sa.select(sa.func.count()).where(columns.project_id == project_id)
 
 
-def _active(project_id: str) -> list[jobs.Job]:
+def active_jobs(project_id: str) -> list[jobs.Job]:
     found = jobs.find(PageRequest(limit=200), states=jobs.ACTIVE, project_id=project_id)
     return [job for job in found.items if job.kind.startswith("curation.")]

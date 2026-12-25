@@ -14,6 +14,7 @@ from nx_engine.contracts.curation import (
     StaleReason,
 )
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.security import Security
 from nx_engine.core import registry
 
 from .categories import Categories
@@ -27,6 +28,7 @@ from .project import CurationOfAProject
 from .runs import RunKind, Runs
 from .samples import Samples
 from .screening import CleanDocument, DocumentHeldError, Screening
+from .time_limits import DocumentKeeper
 
 PREVIEW_LENGTH = 6000
 
@@ -40,6 +42,7 @@ def start() -> None:
     """The engine calls this when the workspace is open."""
     service = cast(CurationService, registry.get(Curation))
     registry.get(Projects).register(CurationOfAProject(service.chunks))
+    registry.get(Security).retention.register(DocumentKeeper(service.duplicates))
 
 
 class CurationService:

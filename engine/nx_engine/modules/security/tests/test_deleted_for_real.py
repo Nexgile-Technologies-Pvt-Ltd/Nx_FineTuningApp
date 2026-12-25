@@ -140,7 +140,7 @@ def test_a_letter_and_a_dataset_are_gone_when_their_time_is_over(place: Place) -
     place.later(days=31)
     items = {it.id: it for it in retention.items(str(retention.run()))}
     assert {it: (one.state, one.left) for it, one in items.items()} == {
-        place.document: ("deleted", [PASSAGES]),
+        place.document: ("deleted", []),
         place.version: ("deleted", []),
     }
     assert where_is(WORD) == set()
