@@ -2,6 +2,7 @@ import type { Schemas } from '@nexgile/api-client';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { OpenPathsContext } from '../../app/open-paths';
 import { AlertBell, tellTheComputer } from './AlertBell';
 import { CheckScreen } from './CheckScreen';
 import { LineScreen } from './LineScreen';
@@ -12,6 +13,7 @@ import { comparable, trendChart } from './trendChart';
 import { alertPath, points, scheduleWords } from './words';
 
 const LINE = '01900000-0000-7000-8000-000000000011';
+const PROJECT = '01900000-0000-7000-8000-000000000001';
 const VERSION = '01900000-0000-7000-8000-000000001703';
 const CHECK = '01900000-0000-7000-8018-000000000001';
 const ALERT = '01900000-0000-7000-8018-000000000009';
@@ -522,6 +524,7 @@ const quality: Schemas['TrafficPoint'] = {
 const traffic: Schemas['LiveTrafficView'] = {
   line_id: LINE,
   line_name: 'Sample: Claims triage',
+  project_id: PROJECT,
   inputs,
   inputs_start: {
     kind: 'inputs',
@@ -558,12 +561,25 @@ const trafficPage = (now: Partial<typeof traffic> = {}, parts: Answers = {}): An
   ...parts,
 });
 
-const showTraffic = () =>
+const showTraffic = (...others: string[]) =>
   render(
-    <MemoryRouter>
-      <TrafficScreen params={{ id: LINE }} query={new URLSearchParams()} />
-    </MemoryRouter>,
+    <OpenPathsContext value={new Set(others)}>
+      <MemoryRouter>
+        <TrafficScreen params={{ id: LINE }} query={new URLSearchParams()} />
+      </MemoryRouter>
+    </OpenPathsContext>,
   );
+
+it('leads to the time axis of the model line, when the app has that page', async () => {
+  playEngine(trafficPage());
+  showTraffic();
+  await screen.findByText('What people ask');
+  expect(screen.queryByRole('link', { name: /time axis/ })).toBeNull();
+  cleanup();
+  showTraffic('/projects/lines/:id');
+  const link = await screen.findByRole('link', { name: 'Everything on one time axis' });
+  expect(link.getAttribute('href')).toBe(`/projects/lines/${LINE}?project=${PROJECT}&view=time`);
+});
 
 it('keeps a change in the questions and a change in the answers apart', async () => {
   playEngine(trafficPage());

@@ -170,6 +170,7 @@ class LiveTrafficView(ContractModel):
 
     line_id: Id
     line_name: str
+    project_id: Id
     inputs: TrafficPoint | None
     inputs_start: TrafficStart | None
     words_problem: str | None

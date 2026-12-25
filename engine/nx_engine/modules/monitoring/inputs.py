@@ -33,6 +33,7 @@ from nx_engine.modules.monitoring.alerts import Alerts, Problem
 from nx_engine.modules.monitoring.comparisons import (
     Comparisons,
     LiveParts,
+    StartCause,
     days_between,
     last_whole_day,
     open_start,
@@ -181,7 +182,12 @@ class Inputs:
             if first is None:
                 return
             start = self._comparisons.new_start(
-                session, line.id, TrafficKind.INPUTS, first, "The first requests of the live model."
+                session,
+                line.id,
+                TrafficKind.INPUTS,
+                first,
+                "The first requests of the live model.",
+                StartCause.FIRST,
             )
         oldest = end - LONGEST * DAY
         is_measured = start.until is not None

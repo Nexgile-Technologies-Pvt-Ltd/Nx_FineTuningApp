@@ -42,6 +42,7 @@ from nx_engine.modules.monitoring.comparisons import (
     ANSWERS_USERS,
     Comparisons,
     LiveParts,
+    StartCause,
     Stop,
     day_of,
     last_whole_day,
@@ -319,7 +320,9 @@ class LiveTraffic:
                 start.ended_at = self._now()
                 session.flush()
             today = day_of(self._now())
-            self._comparisons.new_start(session, line_id, kind, today, reason.strip())
+            self._comparisons.new_start(
+                session, line_id, kind, today, reason.strip(), StartCause.BY_HAND
+            )
             self._parts.audit.record(
                 "monitoring.comparison_restarted",
                 "model_line",
@@ -357,6 +360,7 @@ class LiveTraffic:
         return TrafficWatch(
             line_id=line.id,
             line_name=line.name,
+            project_id=line.project_id,
             inputs=inputs,
             inputs_start=to_start(starts[TrafficKind.INPUTS]),
             words_problem=self._inputs.words_problem(line.id),

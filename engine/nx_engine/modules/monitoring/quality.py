@@ -34,6 +34,7 @@ from nx_engine.modules.monitoring.alerts import Alerts, Problem
 from nx_engine.modules.monitoring.comparisons import (
     Comparisons,
     LiveParts,
+    StartCause,
     Stop,
     days_between,
     last_whole_day,
@@ -262,12 +263,14 @@ class Quality:
         start = open_start(session, line_id, TrafficKind.QUALITY)
         scored = [row for row in rows if row.result in (GOOD, BAD) and row.scored_at is not None]
         newest = max(scored, key=lambda row: (row.scored_at, row.id), default=None)
-        reason = "The first scored answers."
+        reason, cause = "The first scored answers.", StartCause.FIRST
         if start is not None and newest is not None and start.reference_key is not None:
             if start.reference_key != newest.reference_key:
                 reason = _changed("reference", start.reference_name, newest.reference_name)
+                cause = StartCause.REFERENCE
             elif start.judge_key != newest.judge_key:
                 reason = _changed("judge", start.judge_name, newest.judge_name)
+                cause = StartCause.JUDGE
             else:
                 return start
             start.ended_at = self._now()
@@ -278,7 +281,7 @@ class Quality:
             days = [it.day for it in scored if (it.reference_key, it.judge_key) == keys]
             first = min(days, default=end - DAY)
             start = self._comparisons.new_start(
-                session, line_id, TrafficKind.QUALITY, first, reason
+                session, line_id, TrafficKind.QUALITY, first, reason, cause
             )
         if newest is not None:
             start.reference_key, start.reference_name = newest.reference_key, newest.reference_name
@@ -312,7 +315,7 @@ class Quality:
                 session.flush()
                 because = f"{version.name} is clearly better than {start.version_name}."
                 new = self._comparisons.new_start(
-                    session, line_id, TrafficKind.QUALITY, point.since, because
+                    session, line_id, TrafficKind.QUALITY, point.since, because, StartCause.BETTER
                 )
                 new.reference_key, new.reference_name = start.reference_key, start.reference_name
                 new.judge_key, new.judge_name = start.judge_key, start.judge_name

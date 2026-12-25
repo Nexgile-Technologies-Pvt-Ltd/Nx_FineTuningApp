@@ -366,6 +366,7 @@ class TrafficWatch:
 
     line_id: str
     line_name: str
+    project_id: str
     inputs: TrafficPoint | None
     """The newest point. None before the first whole day."""
     inputs_start: TrafficStart | None

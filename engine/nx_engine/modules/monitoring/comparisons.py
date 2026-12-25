@@ -6,6 +6,7 @@ import logging
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
@@ -44,6 +45,18 @@ WAIT_FOR_LOG = timedelta(hours=1)
 ANSWERS_USERS = (VersionStatus.LIVE, VersionStatus.CANARY)
 _POINT = TypeAdapter(TrafficPoint)
 _SETTINGS = TypeAdapter(LiveSampleSettings)
+
+
+class StartCause(StrEnum):
+    """Why a comparison began. The timeline of `projects` reads it from the activity log, because
+    results before and after another judge or reference cannot be compared."""
+
+    FIRST = "first"
+    JUDGE = "judge"
+    REFERENCE = "reference"
+    BETTER = "better"
+    """A new version is clearly better, with the same judge and reference."""
+    BY_HAND = "by_hand"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -144,7 +157,13 @@ class Comparisons:
         return row
 
     def new_start(
-        self, session: Session, line_id: str, kind: TrafficKind, since: datetime, reason: str
+        self,
+        session: Session,
+        line_id: str,
+        kind: TrafficKind,
+        since: datetime,
+        reason: str,
+        cause: StartCause,
     ) -> TrafficStartRow:
         row = TrafficStartRow(
             id=new_id(),
@@ -163,7 +182,12 @@ class Comparisons:
             "monitoring.comparison_started",
             "model_line",
             line_id,
-            {"kind": kind.value, "since": since.isoformat(), "reason": one_line(reason)},
+            {
+                "kind": kind.value,
+                "since": since.isoformat(),
+                "reason": one_line(reason),
+                "cause": cause.value,
+            },
             category=AuditCategory.TEST,
             actor=THE_APP,
             session=session,

@@ -123,6 +123,7 @@ def _no_traffic(line_id: str, line_name: str) -> TrafficWatch:
     return TrafficWatch(
         line_id=line_id,
         line_name=line_name,
+        project_id=CLAIMS_PROJECT_ID,
         inputs=None,
         inputs_start=None,
         words_problem=None,

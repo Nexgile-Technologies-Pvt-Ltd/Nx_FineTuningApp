@@ -27,6 +27,7 @@ import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
+import { useFirstOpenPath } from '../../app/open-paths';
 import { AlertCards } from './AlertCards';
 import { qualityChart } from './qualityChart';
 import { ExpectDialog, NewStartDialog, SampleDialog } from './TrafficDialogs';
@@ -91,6 +92,7 @@ type Open = 'sample' | 'expect' | 'start';
 
 function TrafficPage({ traffic, inputs, quality, alerts, reload }: PageProps) {
   const [open, setOpen] = useState<Open>();
+  const firstOpen = useFirstOpenPath();
   const dialog = {
     traffic,
     onClose: () => setOpen(undefined),
@@ -108,6 +110,13 @@ function TrafficPage({ traffic, inputs, quality, alerts, reload }: PageProps) {
         }
         actions={
           <>
+            {firstOpen('/projects/lines/:id') && (
+              <Link
+                to={`/projects/lines/${traffic.line_id}?project=${traffic.project_id}&view=time`}
+              >
+                Everything on one time axis
+              </Link>
+            )}
             <Button onClick={() => setOpen('expect')}>A change is expected</Button>
             <Button onClick={() => setOpen('start')}>Start anew</Button>
           </>

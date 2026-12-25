@@ -295,6 +295,15 @@ def test_the_quality_can_start_anew_too(scored: World) -> None:
 # The reference, the judge and the versions
 
 
+def causes(world: World) -> list[object]:
+    """Why each comparison of the quality began, as the timeline of a model line reads it."""
+    return [
+        it.details["cause"]
+        for it in world.security.audit.entries
+        if it.action == "monitoring.comparison_started" and it.details["kind"] == QUALITY.value
+    ]
+
+
 @pytest.mark.parametrize("what", ["reference", "judge"])
 def test_another_reference_or_judge_starts_the_comparison_anew(scored: World, what: str) -> None:
     """A stricter one would look like a worse model."""
@@ -306,6 +315,7 @@ def test_another_reference_or_judge_starts_the_comparison_anew(scored: World, wh
     start = scored.service.traffic(CLAIMS_LINE_ID).quality_start
     assert start is not None and start.until is None
     assert start.reason.startswith(f"The {what} changed from Sample: ")
+    assert causes(scored) == ["first", what]
     scored.live_days(8, WORSE)
     assert scored.point(QUALITY).state is PointState.NO_CLEAR_CHANGE
     assert scored.alerts() == []
@@ -328,6 +338,7 @@ def test_a_better_version_is_measured_by_what_it_can_do(scored: World) -> None:
     start = scored.service.traffic(CLAIMS_LINE_ID).quality_start
     assert start is not None and "is clearly better than v3" in start.reason
     assert start.rate is not None and start.rate > 0.93
+    assert causes(scored) == ["first", "better"]
     # As good as the version before, and still worse than it was.
     days_until(scored, AlertKind.QUALITY_FELL, replace(NORMAL, good=0.80))
 
@@ -593,6 +604,7 @@ def test_what_people_decide_is_in_the_activity_log(scored: World) -> None:
     assert log["monitoring.live_sample_changed"].details["budget"] == "100.00 USD"
     assert log["monitoring.change_expected"].details["reason"] == "Winter"
     assert log["monitoring.comparison_restarted"].actor == LOCAL_USER
+    assert causes(scored) == ["first", "by_hand"]
 
 
 def test_deleting_a_line_deletes_its_live_traffic(scored: World) -> None:
