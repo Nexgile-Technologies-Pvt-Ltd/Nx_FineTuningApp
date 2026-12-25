@@ -1,0 +1,317 @@
+import type { Schemas } from '@nexgile/api-client';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { NxBridge } from '../../../preload/contract';
+import { AccessScreen, dayIn, keyState } from './AccessScreen';
+import { EXAMPLES, GUIDE, guideText } from './files';
+import { FileScreen, GuideScreen } from './GuideScreen';
+import { blocksOf } from './Markdown';
+import { ReferenceScreen } from './ReferenceScreen';
+import { RouteScreen } from './RouteScreen';
+import { contentOf, type Description, routesOf, typeWords } from './reference';
+import { zipOf } from './zip';
+
+// The simulated browser has no dialogs and no layout.
+HTMLDialogElement.prototype.showModal = function showModal() {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function close() {
+  this.open = false;
+};
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
+// Every name, key and number in this file is made up.
+const OFF: Schemas['Access'] = {
+  on: false,
+  state: 'off',
+  port: 17861,
+  address: 'http://127.0.0.1:17861',
+  reason: 'Scripts cannot call the app.',
+  next_step: null,
+};
+const ON = { ...OFF, on: true, state: 'running' as const };
+const KEY: Schemas['ApiKey'] = {
+  id: '01900000-0000-7000-8000-000000000001',
+  name: 'Night upload',
+  ending: 'wxyz',
+  created_at: '2026-12-01T09:00:00Z',
+  ends_at: '2099-01-31T10:30:00Z',
+  taken_back_at: null,
+  last_used_at: null,
+};
+const DESCRIPTION: Description = {
+  tags: [{ name: 'projects', description: 'Projects' }],
+  paths: {
+    '/api/v1/projects': {
+      post: {
+        operationId: 'projects_create',
+        summary: 'Create',
+        description: 'Make a project. It is empty.\n\nA name is used once.',
+        tags: ['projects'],
+        parameters: [{ name: 'draft', in: 'query', schema: { type: 'boolean', default: false } }],
+        requestBody: {
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/NewProject' } } },
+        },
+        responses: { 201: { content: { 'application/json': { schema: { type: 'string' } } } } },
+        'x-audit': ['projects.created'],
+      },
+      get: { operationId: 'projects_list', summary: 'List', tags: ['projects'] },
+    },
+  },
+  components: {
+    schemas: {
+      NewProject: {
+        required: ['name'],
+        properties: {
+          name: { type: 'string', maxLength: 200, description: 'What people call it.' },
+          kind: { $ref: '#/components/schemas/Kind' },
+          parents: {
+            anyOf: [
+              { type: 'array', items: { $ref: '#/components/schemas/NewProject' } },
+              { type: 'null' },
+            ],
+          },
+        },
+      },
+      Kind: { enum: ['open', 'closed'], type: 'string' },
+    },
+  },
+};
+
+type Answer = unknown | ((body: unknown) => unknown);
+
+function playEngine(answers: Record<string, Answer>) {
+  const sent: { call: string; body: unknown }[] = [];
+  const request = vi.fn<NxBridge['request']>(async ({ method, path, body }) => {
+    const call = `${method} ${path.replace('/api/v1/api', '')}`;
+    const data = body ? JSON.parse(body) : null;
+    sent.push({ call, body: data });
+    const answer = answers[call];
+    const value = typeof answer === 'function' ? answer(data) : answer;
+    return { status: 200, contentType: 'application/json', body: JSON.stringify(value) };
+  });
+  window.nx = { request };
+  return sent;
+}
+
+const show = (element: ReactElement) => render(<MemoryRouter>{element}</MemoryRouter>);
+
+beforeEach(() => vi.useRealTimers());
+afterEach(() => {
+  cleanup();
+  window.nx = undefined;
+});
+
+it('turns the API on and says who can call it', async () => {
+  let access: Schemas['Access'] = OFF;
+  const sent = playEngine({
+    'GET /access': () => access,
+    'GET /keys': [],
+    'PUT /access': () => {
+      access = ON;
+      return access;
+    },
+  });
+  show(<AccessScreen />);
+  expect(await screen.findByText('Nobody')).toBeDefined();
+  expect(screen.getByText('No key yet')).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+  expect(await screen.findByText(/Programs on this computer that have a key/)).toBeDefined();
+  expect(sent).toContainEqual({ call: 'PUT /access', body: { on: true, port: 17861 } });
+  expect(screen.getByRole('button', { name: 'Turn off' })).toBeDefined();
+});
+
+it('says what to do when another program has the port, and looks again by itself', async () => {
+  let access: Schemas['Access'] = {
+    ...ON,
+    state: 'port_taken',
+    reason: 'Another program on this computer uses port 17861.',
+    next_step: 'Close the other program.',
+  };
+  playEngine({ 'GET /access': () => access, 'GET /keys': [] });
+  show(<AccessScreen />);
+  expect(await screen.findByText('Close the other program.')).toBeDefined();
+  expect(screen.getByText('On, but the port is taken')).toBeDefined();
+  access = ON;
+  await waitFor(() => expect(screen.queryByText('Close the other program.')).toBeNull(), {
+    timeout: 5000,
+  });
+});
+
+it('refuses a port that programs may not use', async () => {
+  playEngine({ 'GET /access': ON, 'GET /keys': [] });
+  show(<AccessScreen />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Change the port' }));
+  const field = screen.getByLabelText('Port');
+  fireEvent.change(field, { target: { value: '80' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Enter a number from 1024 to 65535.')).toBeDefined();
+});
+
+it('makes a key, shows it once, and takes it back', async () => {
+  let keys: Schemas['ApiKey'][] = [];
+  const sent = playEngine({
+    'GET /access': OFF,
+    'GET /keys': () => keys,
+    'POST /keys': () => {
+      keys = [KEY];
+      return { key: 'nxapi-sample-wxyz', info: KEY };
+    },
+    [`DELETE /keys/${KEY.id}`]: () => {
+      keys = [{ ...KEY, taken_back_at: '2026-12-25T10:00:00Z' }];
+      return keys[0];
+    },
+  });
+  show(<AccessScreen />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Make a key' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Make the key' }));
+  expect(await screen.findByText('Write which script it is for.')).toBeDefined();
+  fireEvent.change(screen.getByLabelText('Which script it is for'), {
+    target: { value: 'Night upload' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Make the key' }));
+  expect(await screen.findByText('nxapi-sample-wxyz')).toBeDefined();
+  expect(sent.find(({ call }) => call === 'POST /keys')?.body).toEqual({
+    name: 'Night upload',
+    ends_at: new Date(`${dayIn(90)}T23:59:59`).toISOString(),
+  });
+  expect(screen.getByText('The API is off, so no key works at the moment.')).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'I have stored it' }));
+  expect(screen.queryByText('nxapi-sample-wxyz')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Take back the key “Night upload”' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back the key' }));
+  expect(await screen.findByText('Taken back')).toBeDefined();
+  expect(screen.queryByRole('button', { name: /^Take back the key “/ })).toBeNull();
+});
+
+it('warns before a key ends', async () => {
+  const soon = { ...KEY, ends_at: new Date(Date.now() + 3 * 24 * 3600_000 + 60_000).toISOString() };
+  playEngine({ 'GET /access': ON, 'GET /keys': [soon] });
+  show(<AccessScreen />);
+  expect(await screen.findByText('The key “Night upload” ends in 3 days.')).toBeDefined();
+});
+
+it('knows when a key works', () => {
+  const now = Date.parse('2026-12-25T00:00:00Z');
+  expect(keyState(KEY, now).words).toBe('Works');
+  expect(keyState({ ...KEY, ends_at: '2026-12-25T00:00:00Z' }, now).words).toBe('Ended');
+  expect(keyState({ ...KEY, taken_back_at: '2026-12-02T00:00:00Z' }, now).works).toBe(false);
+});
+
+it('counts days over the end of a year', () => {
+  expect(dayIn(0, new Date(2026, 11, 25))).toBe('2026-12-25');
+  expect(dayIn(90, new Date(2026, 11, 25))).toBe('2027-03-25');
+});
+
+it('shows the whole guide, and nothing of it as raw marks', () => {
+  const { container } = show(<GuideScreen />);
+  expect(screen.getByRole('heading', { name: 'Turn it on' })).toBeDefined();
+  expect(container.textContent).toContain('python upload.py PROJECT_ID sample-documents');
+  const text = [...container.querySelectorAll('p, li, h2')].map((it) => it.textContent).join('\n');
+  expect(text).not.toMatch(/\*\*|\]\(|```|^#|^\|/m);
+  const links = [...container.querySelectorAll('a')].map((it) => it.getAttribute('href'));
+  expect(links).toContain('/api/guide/examples%2Fnx_api.py');
+});
+
+it('leads from each link of the guide to a file that is there', async () => {
+  const targets = [...(guideText(GUIDE) ?? '').matchAll(/\]\(([^)]+\.\w+)\)/g)].map((it) => it[1]);
+  expect(targets.length).toBeGreaterThan(2);
+  for (const target of targets) {
+    const query = new URLSearchParams();
+    show(<FileScreen params={{ file: target ?? '' }} query={query} />);
+    await waitFor(() => expect(screen.queryByText('Opening the file')).toBeNull());
+    expect(screen.queryByText('The guide has no such file')).toBeNull();
+    cleanup();
+  }
+  show(<FileScreen params={{ file: 'nothing.py' }} query={new URLSearchParams()} />);
+  expect(await screen.findByText('The guide has no such file')).toBeDefined();
+});
+
+it('has every example that the guide needs', () => {
+  expect(EXAMPLES).toContain('examples/nx_api.py');
+  expect(EXAMPLES).toContain('examples/sample-claims.jsonl');
+  expect(EXAMPLES).toContain('examples/sample-documents/rules/meals.txt');
+  expect(EXAMPLES.filter((path) => !/^examples\/[\w/-]+\.(py|jsonl|txt)$/.test(path))).toEqual([]);
+});
+
+it('reads the marks of the guide', () => {
+  const text =
+    '# Title\n\nOne\ntwo.\n\n- a\n- b\n\n1. c\n2. d\n\n```\nx\n\ny\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n';
+  expect(blocksOf(text)).toEqual([
+    { kind: 'heading', level: 1, text: 'Title' },
+    { kind: 'text', text: 'One two.' },
+    { kind: 'list', items: ['a', 'b'] },
+    { kind: 'steps', items: ['c', 'd'] },
+    { kind: 'code', text: 'x\n\ny' },
+    { kind: 'table', head: ['A', 'B'], rows: [['1', '2']] },
+  ]);
+});
+
+it('writes a ZIP file with the right checksum', async () => {
+  const bytes = new Uint8Array(await zipOf([{ name: 'a.txt', text: '123456789' }]).arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  expect(view.getUint32(0, true)).toBe(0x04034b50);
+  // The check value of CRC-32 for these nine digits: https://reveng.sourceforge.io/crc-catalogue/
+  expect(view.getUint32(14, true)).toBe(0xcbf43926);
+  expect(view.getUint16(bytes.length - 12, true)).toBe(1);
+});
+
+it('puts the types of the reference into words', () => {
+  const known = DESCRIPTION.components?.schemas;
+  expect(typeWords({ $ref: '#/components/schemas/Kind' }, known)).toBe('"open", "closed"');
+  expect(typeWords({ $ref: '#/components/schemas/NewProject' }, known)).toBe('NewProject');
+  expect(typeWords({ anyOf: [{ type: 'integer' }, { type: 'null' }] })).toBe(
+    'whole number, or null',
+  );
+  expect(typeWords({ type: 'array', items: { type: 'string', format: 'date-time' } })).toBe(
+    'list of time',
+  );
+  expect(typeWords({ type: 'object', additionalProperties: { type: 'number' } })).toBe(
+    'names, each with number',
+  );
+  expect(typeWords(undefined)).toBe('anything');
+});
+
+it('describes a kind of data once, also when it holds itself', () => {
+  const [route] = routesOf(DESCRIPTION);
+  const body = contentOf(route?.about.requestBody, DESCRIPTION);
+  expect(body?.type).toBe('NewProject');
+  expect(body?.shapes.map((shape) => shape.name)).toEqual(['NewProject']);
+  expect(body?.shapes[0]?.fields[0]).toEqual({
+    name: 'name',
+    type: 'text',
+    required: true,
+    about: 'What people call it. At most 200 characters.',
+  });
+});
+
+it('finds a route and shows what to send', async () => {
+  playEngine({ 'GET /reference': DESCRIPTION });
+  show(<ReferenceScreen />);
+  expect(await screen.findByText('2 routes')).toBeDefined();
+  fireEvent.change(screen.getByLabelText('Find a route'), { target: { value: 'make post' } });
+  expect(await screen.findByText('1 route')).toBeDefined();
+  cleanup();
+
+  show(<RouteScreen params={{ route: 'projects_create' }} query={new URLSearchParams()} />);
+  expect(await screen.findByRole('heading', { name: 'Make a project' })).toBeDefined();
+  expect(screen.getByText('POST /api/v1/projects')).toBeDefined();
+  expect(screen.getByText('projects.created')).toBeDefined();
+  expect(screen.getByText('A name is used once.', { exact: false })).toBeDefined();
+  const body = screen.getByRole('region', { name: 'NewProject' });
+  expect(within(body).getByText('list of NewProject, or null')).toBeDefined();
+  expect(screen.getByText('Without it: false.')).toBeDefined();
+});
+
+it('says so when a route is not in this version', async () => {
+  playEngine({ 'GET /reference': DESCRIPTION });
+  show(<RouteScreen params={{ route: 'gone' }} query={new URLSearchParams()} />);
+  expect(await screen.findByText('This version of the app has no such route')).toBeDefined();
+});

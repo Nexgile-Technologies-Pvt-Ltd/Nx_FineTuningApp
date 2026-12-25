@@ -1,6 +1,6 @@
 title = "Local API"
 owner = "dev18"
 # Set to false to hide unfinished work: no route, no table, no menu entry.
-enabled = false
+enabled = true
 # Modules whose contract this one calls.
 depends_on = ["security"]

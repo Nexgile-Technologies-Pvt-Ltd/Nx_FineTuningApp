@@ -10,6 +10,7 @@ import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from fastapi import FastAPI
 from starlette.routing import compile_path
 
 INTERNAL = "x-internal"
@@ -18,8 +19,18 @@ _REFERENCE = "#/components/schemas/"
 type Description = Mapping[str, Any]
 
 
-def for_scripts(description: Description, address: str) -> dict[str, Any]:
-    """Return the OpenAPI description without internal routes, and without data that only those use."""
+def for_scripts(app: FastAPI, address: str) -> dict[str, Any]:
+    """Return the OpenAPI description of the app for scripts."""
+    titles = {"core": "Workspaces, jobs and files"} | {
+        it.name: it.title for it in app.state.modules
+    }
+    return without_internal(app.openapi(), titles, address)
+
+
+def without_internal(
+    description: Description, titles: Mapping[str, str], address: str
+) -> dict[str, Any]:
+    """Leave out the internal routes, and the data that only those use."""
     paths = {
         path: kept
         for path, methods in description["paths"].items()
@@ -42,6 +53,7 @@ def for_scripts(description: Description, address: str) -> dict[str, Any]:
         },
         "servers": [{"url": address}],
         "security": [{"key": []}],
+        "tags": [{"name": name, "description": title} for name, title in titles.items()],
         "paths": paths,
         "components": {
             "schemas": dict(sorted(used.items())),

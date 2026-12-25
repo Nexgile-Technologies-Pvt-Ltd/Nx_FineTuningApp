@@ -2,11 +2,19 @@
 
 Everything that you can do on the screens, a script on the same computer can do through the API. It uses the same routes as the screens, so it meets the same rules, the same decisions by a person and the same activity log.
 
-> **Not finished.** The key and the reference page inside the app are still being built ([#199](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/199)). The examples run in our checks against the engine.
+## Turn it on
+
+The API is off until you turn it on in the app, under "API".
+
+1. Turn it on. The app then answers at `http://127.0.0.1:17861`, only to programs on this computer.
+2. Make a key. Give it a name and a last day. The app shows it once.
+3. Set the variable `NX_API_KEY` to it, where your script runs.
+
+Whoever has the key can do on this computer what you can do in the app, so keep it as safe as a password. You can take it back at any time. Without a key that works, every call is refused, and so is every call from a web page.
 
 ## Examples
 
-The scripts are in [examples/](examples/). They need Python 3.10 or newer and no packages. [nx_api.py](examples/nx_api.py) sends the calls, and every other script is one step. Copy the folder, and set the variable `NX_API_KEY` to your key.
+Save the scripts from this guide in the app, or copy the folder [examples/](examples/). They need Python 3.10 or newer and no packages. [nx_api.py](examples/nx_api.py) sends the calls, and every other script is one step.
 
 In the commands below, put the IDs that a script has printed in place of the words in capitals. Our checks run these commands exactly as they are printed here.
 
@@ -64,6 +72,7 @@ python export.py VERSION_ID claims-model.zip
 - **Slow work** answers at once with a job. Ask `GET /api/v1/core/jobs/{job_id}` until its `state` is `succeeded`, `failed` or `cancelled`.
 - **Long lists** come in pages. When an answer has a `next_cursor`, send it back as `cursor` to get the next page.
 - **Errors** have the same form everywhere: `code` for your script, `detail` and `next_step` for a person. The code stays the same, the words can change.
+- **Too many calls** get the status 429 and a header `Retry-After` with the seconds to wait. The limits are 200 calls at once and then 50 a second, and 16 open calls for each key.
 - **A decision by a person** is missing when the code is `registry.gate_open`. [decide.py](examples/decide.py) shows how to find the question.
 
-A few things belong to the window of the app and are not in the API: see [desktop-only.md](desktop-only.md).
+The reference in the app, next to this guide, describes every route. A few things belong to the window of the app and are not in the API: see [desktop-only.md](desktop-only.md).

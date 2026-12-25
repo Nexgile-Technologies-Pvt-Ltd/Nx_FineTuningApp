@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from nx_engine.modules.api.limits import Bucket
-from nx_engine.modules.api.reference import InternalRoutes, for_scripts
+from nx_engine.modules.api.reference import InternalRoutes, without_internal
 
 REASON = {"x-internal": "only the app itself"}
 
@@ -34,13 +34,14 @@ DESCRIPTION = {
 
 
 def test_internal_routes_and_their_data_are_left_out() -> None:
-    shown = for_scripts(DESCRIPTION, "http://127.0.0.1:17861")
+    shown = without_internal(DESCRIPTION, {"core": "Jobs"}, "http://127.0.0.1:17861")
     assert {path: list(methods) for path, methods in shown["paths"].items()} == {
         "/runs": ["get"],
         "/files/{name}": ["get"],
         "/inside/{place}/open": ["get"],
     }
     assert list(shown["components"]["schemas"]) == ["File", "Run", "Step"]
+    assert shown["tags"] == [{"name": "core", "description": "Jobs"}]
     assert shown["servers"] == [{"url": "http://127.0.0.1:17861"}]
     assert "Secret" in str(DESCRIPTION), "the description of the engine stays as it is"
 

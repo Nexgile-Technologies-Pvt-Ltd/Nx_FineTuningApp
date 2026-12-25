@@ -93,4 +93,4 @@ def get_reference() -> dict[str, Any]:
     """Return the description of every route that a script can use, in the OpenAPI format."""
     app = host.current().app
     assert app is not None
-    return for_scripts(app.openapi(), registry.get(Api).access().address)
+    return for_scripts(app, registry.get(Api).access().address)

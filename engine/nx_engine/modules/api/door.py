@@ -165,8 +165,8 @@ class Door:
             return
         with speed.one_more():
             if scope["path"] == DESCRIPTION and scope["method"] == "GET":
-                whole = await run_in_threadpool(self._app.openapi)
-                await JSONResponse(for_scripts(whole, self.address))(scope, receive, send)
+                shown = await run_in_threadpool(for_scripts, self._app, self.address)
+                await JSONResponse(shown)(scope, receive, send)
                 return
             await self._pass_on(key, scope, receive, send)
 
@@ -287,7 +287,7 @@ def _listen(port: int) -> socket.socket:
     # On Windows and macOS two programs can hold one port at different addresses of this computer.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(0.5)
-        if probe.connect_ex((HOST, port)) == 0:
+        if probe.connect_ex((HOST, port)) == 0:  # egress: asks only this computer who has the port
             raise OSError(f"another program answers at port {port}")
     # Without the name of the protocol, asyncio leaves a delay for small packets on.
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
