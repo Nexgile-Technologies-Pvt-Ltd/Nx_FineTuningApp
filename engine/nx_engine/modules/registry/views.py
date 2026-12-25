@@ -57,6 +57,12 @@ class ScoreView(ContractModel):
     test_set_version_id: str
 
 
+class HoldView(ContractModel):
+    since: UtcDatetime
+    reason: str
+    by: str
+
+
 class VersionSummary(ContractModel):
     """One row of the list."""
 
@@ -75,6 +81,8 @@ class VersionSummary(ContractModel):
     registered_at: UtcDatetime
     health: Health
     health_reason: str | None
+    held: HoldView | None
+    """Taken out of service, by the app or by a person."""
     scores: list[ScoreView]
     """Over the whole test set. The detail page has the parts too."""
 
@@ -225,6 +233,8 @@ def summary(version: Version, line_name: Callable[[str], str]) -> VersionSummary
         registered_at=version.registered_at,
         health=version.health,
         health_reason=version.health_reason,
+        held=version.held
+        and HoldView(since=version.held.since, reason=version.held.reason, by=version.held.by.name),
         scores=[score_view(s) for s in version.scores if s.slice_name is None],
     )
 

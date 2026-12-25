@@ -25,6 +25,7 @@ from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     TAKES_TRAFFIC,
+    TOPIC_HOLD_CHANGED,
     TOPIC_STATUS_CHANGED,
     TOPIC_VERSION_DAMAGED,
     TOPIC_VERSION_REGISTERED,
@@ -42,6 +43,7 @@ from nx_engine.contracts.registry import (
     GateRequest,
     Gates,
     Health,
+    Hold,
     InvalidCursorError,
     InvalidVersionError,
     LinkReport,
@@ -67,10 +69,12 @@ from nx_engine.contracts.registry import (
     Version,
     VersionDamagedError,
     VersionFile,
+    VersionHeldError,
     VersionNotFoundError,
     VersionOrigin,
     VersionPage,
     VersionStatus,
+    explain_hold,
     explain_refusal,
 )
 from nx_engine.contracts.security import (
@@ -546,6 +550,7 @@ class RegistryService:
                     VersionRow.line_id == line_id,
                     VersionRow.status == VersionStatus.ROLLBACK_TARGET,
                     VersionRow.health == Health.OK,
+                    VersionRow.held_since.is_(None),
                 )
                 .order_by(VersionRow.status_changed_at.desc(), VersionRow.number.desc())
                 .limit(1)
@@ -732,6 +737,7 @@ class RegistryService:
         )
         if status in (VersionStatus.CANDIDATE, VersionStatus.RETIRED):
             self.releases.end(session, row, f"It became a {status.value} version. {reason}", actor)
+            _keep_hold(row, None)  # It needs a new decision now, and that one is enough.
         # The old live version has to be out of the way before the new one is written.
         session.flush()
         self._record(
@@ -771,6 +777,42 @@ class RegistryService:
 
     # Serve
 
+    def hold_back(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
+        who = actor or LOCAL_USER
+        return self._change_hold(
+            version_id, Hold(since=self._clock(), reason=_needed(reason), by=who), reason, who
+        )
+
+    def let_answer(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
+        return self._change_hold(version_id, None, _needed(reason), actor or LOCAL_USER)
+
+    def _change_hold(
+        self, version_id: str, hold: Hold | None, reason: str, actor: Actor
+    ) -> Version:
+        with self._session() as session:
+            row = _load(session, version_id, lock=True)
+            if (row.held_since is None) is (hold is None):
+                return _version(row)
+            _keep_hold(row, hold)
+            row.revision += 1
+            session.flush()
+            self._record(
+                session,
+                "registry.version_held_back" if hold else "registry.version_let_answer",
+                row,
+                {
+                    "line_id": row.line_id,
+                    "number": row.number,
+                    "status": row.status,
+                    "reason": one_line(reason),
+                },
+                category=AuditCategory.DEPLOYMENT,
+                actor=actor,
+            )
+            version = _version(row)
+        self._publish(TOPIC_HOLD_CHANGED, version.as_dict())
+        return version
+
     def can_serve(self, version_id: str) -> ServeCheck:
         problems = self.releases.problems(version_id)
         with self._read() as session:
@@ -782,6 +824,9 @@ class RegistryService:
             elif not self.signer.is_signed(session, version_id):
                 reasons.append(f"v{row.number} has no signature, so it cannot be loaded.")
                 next_step = SignatureMissingError.next_step
+            if (hold := _hold(row)) is not None:
+                reasons.append(explain_hold(f"v{row.number}", hold))
+                next_step = next_step or VersionHeldError.next_step
             not_released = self.releases.reasons(session, row, problems)
             if row.health == Health.DAMAGED:
                 next_step = VersionDamagedError.next_step
@@ -810,6 +855,8 @@ class RegistryService:
         self, session: Session, row: VersionRow, problems: Sequence[GateProblem]
     ) -> None:
         self._require_loadable(session, row)
+        if (hold := _hold(row)) is not None:
+            raise VersionHeldError(explain_hold(f"v{row.number}", hold))
         reasons = self.releases.reasons(session, row, problems)
         if reasons:
             raise NotReleasedError(" ".join(reasons))
@@ -1076,7 +1123,34 @@ def _version(row: VersionRow) -> Version:
         note=row.note,
         health=Health(row.health),
         health_reason=row.health_reason,
+        held=_hold(row),
     )
+
+
+def _hold(row: VersionRow) -> Hold | None:
+    if row.held_since is None:
+        return None
+    return Hold(
+        since=row.held_since,
+        reason=row.held_reason or "",
+        by=Actor(kind=ActorKind(row.held_by_kind or ActorKind.SYSTEM), name=row.held_by_name or ""),
+    )
+
+
+def _keep_hold(row: VersionRow, hold: Hold | None) -> None:
+    row.held_since = hold.since if hold else None
+    row.held_reason = hold.reason if hold else None
+    row.held_by_kind = hold.by.kind if hold else None
+    row.held_by_name = hold.by.name if hold else None
+
+
+def _needed(reason: str) -> str:
+    if not reason.strip():
+        raise StatusChangeRefusedError(
+            "Holding a version back, or letting it answer again, needs a reason.",
+            next_step="Write one sentence that says why.",
+        )
+    return reason.strip()
 
 
 def _score(row: ScoreRow) -> Score:

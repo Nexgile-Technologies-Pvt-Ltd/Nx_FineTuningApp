@@ -29,6 +29,7 @@ const detail: Detail = {
   registered_at: '2026-12-25T09:00:00Z',
   health: 'ok',
   health_reason: null,
+  held: null,
   scores: [],
   run_id: 'run-3',
   revision: 7,
@@ -190,6 +191,37 @@ it('retires a version with a reason, and with the revision that was on the scree
   await screen.findByRole('button', { name: 'Make it a candidate again' });
   expect(sent(request, '/status')).toEqual([
     { status: 'retired', reason: 'Too slow.', expected_revision: 7 },
+  ]);
+});
+
+it('holds a live version back, and lets it answer again', async () => {
+  const live: Detail = { ...detail, status: 'live', traffic_percent: 100, can_serve: true };
+  const held: Detail = {
+    ...live,
+    can_serve: false,
+    serve_reasons: ['v3 is held back since 2026-12-25 09:00 UTC. Wrong amounts.'],
+    held: { since: '2026-12-25T09:00:00Z', reason: 'Wrong amounts.', by: 'Local user' },
+  };
+  const answers = [held, live];
+  const request = playEngine({
+    [`GET /versions/${ID}`]: [200, live],
+    [`POST /versions/${ID}/hold`]: () => [200, answers.shift()],
+  });
+  show('version');
+  for (const [open, reason] of [
+    ['Hold it back', 'Wrong amounts.'],
+    ['Let it answer again', 'Repaired.'],
+  ] as const) {
+    fireEvent.click(await screen.findByRole('button', { name: open }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: reason } });
+    fireEvent.click(within(dialog).getByRole('button', { name: open }));
+    if (open === 'Hold it back') await screen.findByText('Held back');
+  }
+  await screen.findByRole('button', { name: 'Hold it back' });
+  expect(sent(request, '/hold')).toEqual([
+    { is_held: true, reason: 'Wrong amounts.' },
+    { is_held: false, reason: 'Repaired.' },
   ]);
 });
 

@@ -57,6 +57,7 @@ MAX_OVERRIDE = timedelta(days=90)
 TOPIC_VERSION_REGISTERED = "registry.version.registered"
 TOPIC_STATUS_CHANGED = "registry.version.status_changed"
 TOPIC_VERSION_DAMAGED = "registry.version.damaged"
+TOPIC_HOLD_CHANGED = "registry.version.hold_changed"
 TOPIC_GATE_OPENED = "registry.gate.opened"
 TOPIC_GATE_DECIDED = "registry.gate.decided"
 
@@ -258,6 +259,16 @@ class NewVersion:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Hold:
+    """Somebody, or the app, took a version out of service. Its state and its release stay as
+    they are, and it answers no real user until a person lets it."""
+
+    since: datetime
+    reason: str
+    by: Actor
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Version:
     """A registered version."""
 
@@ -290,6 +301,7 @@ class Version:
     note: str | None = None
     health: Health = Health.OK
     health_reason: str | None = None
+    held: Hold | None = None
 
     @property
     def name(self) -> str:
@@ -302,7 +314,8 @@ class Version:
         return any(f.role is FileRole.ADAPTER for f in self.files)
 
     def as_dict(self) -> dict[str, object]:
-        """The data of ``TOPIC_VERSION_REGISTERED`` and ``TOPIC_VERSION_DAMAGED``."""
+        """The data of ``TOPIC_VERSION_REGISTERED``, ``TOPIC_VERSION_DAMAGED`` and
+        ``TOPIC_HOLD_CHANGED``."""
         return {
             "version_id": self.id,
             "line_id": self.line_id,
@@ -311,6 +324,7 @@ class Version:
             "status": self.status.value,
             "health": self.health.value,
             "reason": self.health_reason,
+            "is_held": self.held is not None,
         }
 
 
@@ -760,6 +774,11 @@ class NotReleasedError(RegistryError):
     next_step = "Open the version, pass the promotion gate, and release it."
 
 
+class VersionHeldError(NotReleasedError):
+    code = "registry.version_held"
+    next_step = "Open the version, look at the reason, and let it answer again."
+
+
 class VersionDamagedError(RegistryError):
     code = "registry.version_damaged"
     status = 409
@@ -902,7 +921,8 @@ class Registry(Protocol):
         ...
 
     def rollback_target(self, line_id: str) -> Version | None:
-        """The version to go back to: the one that was live last and is not damaged."""
+        """The version to go back to: the one that was live last, and is neither damaged nor
+        held back."""
         ...
 
     def add_scores(self, version_id: str, scores: Sequence[Score]) -> Version:
@@ -943,9 +963,20 @@ class Registry(Protocol):
         """
         ...
 
+    def hold_back(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
+        """Take a version out of service at once. ``can_serve`` says no from now on, so the
+        router sends the requests to the next model of its policy. Its state stays. A version
+        that is held back already stays as it is, with its first reason."""
+        ...
+
+    def let_answer(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
+        """End ``hold_back``. Only call this for a person who has looked at the reason. The
+        version still needs its release."""
+        ...
+
     def can_serve(self, version_id: str) -> ServeCheck:
         """Whether the version may answer real users now: it is released, the release has
-        not ended, and it is not damaged. Fast enough to ask for each policy change, but
+        not ended, it is not held back, and it is not damaged. Fast enough to ask for each policy change, but
         it does not read the files. Raises VersionNotFoundError."""
         ...
 
@@ -1154,6 +1185,10 @@ def explain_refusal(current: VersionStatus, wanted: VersionStatus) -> tuple[str,
     )
 
 
+def explain_hold(version_name: str, hold: Hold) -> str:
+    return f"{version_name} is held back since {hold.since:%Y-%m-%d %H:%M} UTC. {hold.reason}"
+
+
 def _word(status: VersionStatus) -> str:
     return status.value.replace("_", " ")
 
@@ -1241,6 +1276,7 @@ __all__ = [
     "TAKES_TRAFFIC",
     "TOPIC_GATE_DECIDED",
     "TOPIC_GATE_OPENED",
+    "TOPIC_HOLD_CHANGED",
     "TOPIC_STATUS_CHANGED",
     "TOPIC_VERSION_DAMAGED",
     "TOPIC_VERSION_REGISTERED",
@@ -1273,6 +1309,7 @@ __all__ = [
     "GateSubject",
     "Gates",
     "Health",
+    "Hold",
     "InvalidCursorError",
     "InvalidVersionError",
     "KeyNotTrustedError",
@@ -1307,11 +1344,13 @@ __all__ = [
     "Version",
     "VersionDamagedError",
     "VersionFile",
+    "VersionHeldError",
     "VersionNotFoundError",
     "VersionOrigin",
     "VersionPage",
     "VersionStatus",
     "check_answer",
+    "explain_hold",
     "explain_refusal",
     "weights_digest",
     "why_not",

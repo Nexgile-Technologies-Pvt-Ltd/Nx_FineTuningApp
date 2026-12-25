@@ -327,6 +327,42 @@ class VersionsSuite:
         with pytest.raises(VersionDamagedError):
             harness.move(version.id, S.LIVE)
 
+    def test_a_version_that_is_held_back_answers_nobody(self, harness: Harness) -> None:
+        version = harness.bring_to("run-1", S.LIVE)
+        registry = harness.registry
+        held = registry.hold_back(version.id, reason="Half of its answers fail.", actor=DANA)
+        assert held.held is not None
+        assert (held.held.reason, held.held.by) == ("Half of its answers fail.", DANA)
+        assert held.status is S.LIVE, "the state of the traffic is for serving to change"
+        again = registry.hold_back(version.id, reason="Another reason.", actor=DANA)
+        assert again.held == held.held, "the first reason stays"
+        check = registry.can_serve(version.id)
+        assert not check.allowed and check.next_step
+        assert "Half of its answers fail." in " ".join(check.reasons)
+        with pytest.raises(NotReleasedError):
+            registry.check_load(version.id, LoadPurpose.PRODUCTION, base_digest=version.base.digest)
+        free = registry.let_answer(version.id, reason="It was the network.", actor=DANA)
+        assert free.held is None
+        assert registry.can_serve(version.id).allowed, "its release was never touched"
+
+    def test_a_hold_needs_a_reason(self, harness: Harness) -> None:
+        version = harness.bring_to("run-1", S.LIVE)
+        with pytest.raises(StatusChangeRefusedError):
+            harness.registry.hold_back(version.id, reason=" ")
+        harness.registry.hold_back(version.id, reason="Slow.")
+        with pytest.raises(StatusChangeRefusedError):
+            harness.registry.let_answer(version.id, reason="")
+        assert harness.registry.get(version.id).held is not None
+
+    def test_nobody_goes_back_to_a_version_that_is_held_back(self, harness: Harness) -> None:
+        first = harness.bring_to("run-1", S.LIVE)
+        second = harness.add("run-2")
+        harness.registry.hold_back(first.id, reason="Wrong answers.")
+        harness.move(second.id, S.LIVE, replaces=first.id)
+        assert harness.registry.rollback_target(SAMPLE_LINE_ID) is None
+        with pytest.raises(NotReleasedError):
+            harness.move(first.id, S.LIVE, replaces=second.id)
+
     def test_a_damaged_version_is_no_rollback_target(self, harness: Harness) -> None:
         first = harness.bring_to("run-1", S.LIVE)
         second = harness.add("run-2")

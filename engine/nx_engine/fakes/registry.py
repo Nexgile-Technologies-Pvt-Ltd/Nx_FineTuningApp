@@ -64,6 +64,7 @@ from nx_engine.contracts.registry import (
     GateSetting,
     GateState,
     Health,
+    Hold,
     InvalidCursorError,
     InvalidVersionError,
     LinkReport,
@@ -96,6 +97,7 @@ from nx_engine.contracts.registry import (
     VersionPage,
     VersionStatus,
     check_answer,
+    explain_hold,
     explain_refusal,
     why_not,
 )
@@ -312,6 +314,7 @@ class FakeRegistry:
             if v.line_id == line_id
             and v.status is VersionStatus.ROLLBACK_TARGET
             and v.health is Health.OK
+            and v.held is None
         ]
         return max(found, key=lambda v: v.status_changed_at, default=None)
 
@@ -349,11 +352,30 @@ class FakeRegistry:
                     raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
             return self._change(version, status, share, replaces, actor or LOCAL_USER, reason)
 
+    def hold_back(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
+        return self._hold(
+            version_id, Hold(since=datetime.now(UTC), reason=reason, by=actor or LOCAL_USER)
+        )
+
+    def let_answer(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
+        return self._hold(version_id, None, reason)
+
+    def _hold(self, version_id: str, hold: Hold | None, reason: str | None = None) -> Version:
+        if not (hold.reason if hold else reason or "").strip():
+            raise StatusChangeRefusedError("This needs a reason.", next_step="Write one sentence.")
+        with self._lock:
+            version = self.get(version_id)
+            if (version.held is None) is (hold is None):
+                return version
+            return self._update(version_id, held=hold)
+
     def can_serve(self, version_id: str) -> ServeCheck:
         version = self.get(version_id)
         reasons = []
         if version.health is Health.DAMAGED:
             reasons.append(f"{version.name} is damaged: {version.health_reason}")
+        if version.held is not None:
+            reasons.append(explain_hold(version.name, version.held))
         if version_id not in self._allowed:
             reasons.append(self._refusals.get(version_id, _NOT_RELEASED))
         return ServeCheck(

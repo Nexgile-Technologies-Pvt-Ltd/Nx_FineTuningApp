@@ -86,6 +86,11 @@ class VersionRow(Base):
     note: Mapped[str | None]
     health: Mapped[str]
     health_reason: Mapped[str | None]
+    held_since: Mapped[datetime | None]
+    """Set while the version may not answer real users, whatever its release says."""
+    held_reason: Mapped[str | None]
+    held_by_kind: Mapped[str | None]
+    held_by_name: Mapped[str | None]
 
     files: Mapped[list[FileRow]] = relationship(
         order_by="FileRow.position", cascade="all, delete-orphan", lazy="selectin"

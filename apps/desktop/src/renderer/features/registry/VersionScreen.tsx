@@ -60,7 +60,7 @@ export function VersionScreen({ params }: ScreenProps) {
   );
 }
 
-type Open = 'retire' | 'reopen' | 'sign' | 'accept' | 'end' | null;
+type Open = 'retire' | 'reopen' | 'sign' | 'accept' | 'end' | 'hold' | 'let answer' | null;
 
 function Version({ loaded }: { loaded: VersionDetail }) {
   const [version, setVersion] = useState(loaded);
@@ -86,6 +86,17 @@ function Version({ loaded }: { loaded: VersionDetail }) {
         engine.POST('/api/v1/registry/versions/{version_id}/status', {
           params: { path },
           body: { status, reason, expected_revision: version.revision },
+        }),
+      ),
+    );
+  }
+
+  async function changeHold(isHeld: boolean, reason: string) {
+    show(
+      await unwrap(
+        engine.POST('/api/v1/registry/versions/{version_id}/hold', {
+          params: { path },
+          body: { is_held: isHeld, reason },
         }),
       ),
     );
@@ -137,6 +148,9 @@ function Version({ loaded }: { loaded: VersionDetail }) {
             <Button busy={checking} onClick={checkFiles}>
               Check the files
             </Button>
+            {version.traffic_percent > 0 && !version.held && (
+              <Button onClick={() => setOpen('hold')}>Hold it back</Button>
+            )}
             {version.status === 'retired' ? (
               <Button onClick={() => setOpen('reopen')}>Make it a candidate again</Button>
             ) : (
@@ -155,6 +169,7 @@ function Version({ loaded }: { loaded: VersionDetail }) {
         onSign={() => setOpen('sign')}
         onAccept={() => setOpen('accept')}
         onRelease={release ? undefined : askRelease}
+        onLetAnswer={() => setOpen('let answer')}
       />
       <MadeOf version={version} />
       <Card title="Scores">
@@ -198,6 +213,29 @@ function Version({ loaded }: { loaded: VersionDetail }) {
           onClose={close}
         >
           <p>It takes no traffic until it passes the promotion gate again.</p>
+        </ReasonDialog>
+      )}
+      {open === 'hold' && (
+        <ReasonDialog
+          title={`Hold ${version.name} back`}
+          submitLabel="Hold it back"
+          onSubmit={(reason) => changeHold(true, reason)}
+          onClose={close}
+        >
+          <p>
+            It gets no new requests from now on. The router sends them to the next model of its
+            policy. Where there is none, requests are refused.
+          </p>
+        </ReasonDialog>
+      )}
+      {open === 'let answer' && (
+        <ReasonDialog
+          title={`Let ${version.name} answer again`}
+          submitLabel="Let it answer again"
+          onSubmit={(reason) => changeHold(false, reason)}
+          onClose={close}
+        >
+          <p>Real users get its answers again, within some seconds.</p>
         </ReasonDialog>
       )}
       {open === 'end' && release && (
@@ -279,8 +317,9 @@ function Warnings(props: {
   onSign: () => void;
   onAccept: () => void;
   onRelease: (() => Promise<void>) | undefined;
+  onLetAnswer: () => void;
 }) {
-  const { version, onSign, onAccept, onRelease } = props;
+  const { version, onSign, onAccept, onRelease, onLetAnswer } = props;
   const { signature } = version;
   const canAsk =
     onRelease &&
@@ -341,13 +380,17 @@ function Warnings(props: {
         <Notice
           tone={version.traffic_percent > 0 ? 'warn' : 'info'}
           title={
-            version.traffic_percent > 0
-              ? 'It takes traffic, but it may not answer real users any more'
-              : 'It cannot answer real users yet'
+            version.held
+              ? `${version.name} is held back, so it answers no real user`
+              : version.traffic_percent > 0
+                ? 'It takes traffic, but it may not answer real users any more'
+                : 'It cannot answer real users yet'
           }
-          {...(canAsk
-            ? { action: <Button onClick={onRelease}>Look at the evidence and decide</Button> }
-            : {})}
+          {...(version.held
+            ? { action: <Button onClick={onLetAnswer}>Let it answer again</Button> }
+            : canAsk
+              ? { action: <Button onClick={onRelease}>Look at the evidence and decide</Button> }
+              : {})}
         >
           <ul>
             {version.serve_reasons.map((reason) => (

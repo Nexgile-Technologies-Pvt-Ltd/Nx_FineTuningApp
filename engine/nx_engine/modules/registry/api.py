@@ -14,6 +14,8 @@ from nx_engine.contracts.registry import (
     StatusChangeRefusedError,
     VersionStatus,
 )
+from nx_engine.contracts.security import Actor, Security
+from nx_engine.core import registry as modules
 from nx_engine.core.types import ContractModel, Id, Page
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.registry import api_cards, api_evidence, api_exports, api_gates, views
@@ -27,6 +29,10 @@ router.include_router(api_evidence.router)
 router.include_router(api_cards.router)
 
 _service = real_registry
+
+
+def _who() -> Actor:
+    return modules.get(Security).identity.current()
 
 
 # Versions
@@ -85,6 +91,27 @@ def change_status(version_id: Id, body: StatusRequest) -> views.VersionDetail:
     service.set_status(
         version_id, body.status, reason=body.reason, expected_revision=body.expected_revision
     )
+    return views.detail(service, version_id)
+
+
+class HoldRequest(ContractModel):
+    is_held: bool
+    """True takes the version out of service at once. False lets it answer again."""
+    reason: Reason
+
+
+@router.post(
+    "/versions/{version_id}/hold",
+    openapi_extra={
+        "x-right": "approve",
+        "x-audit": ["registry.version_held_back", "registry.version_let_answer"],
+    },
+)
+def change_hold(version_id: Id, body: HoldRequest) -> views.VersionDetail:
+    """Hold a version back, so that it answers no real user, or let it answer again."""
+    service = _service()
+    change = service.hold_back if body.is_held else service.let_answer
+    change(version_id, reason=body.reason, actor=_who())
     return views.detail(service, version_id)
 
 

@@ -224,6 +224,36 @@ def test_a_version_with_traffic_cannot_be_retired_or_reset_here(
         assert "traffic" in answer.json()["detail"]
 
 
+def test_a_live_version_is_held_back_and_let_answer_again(
+    client: TestClient, service: RegistryService, version: Version
+) -> None:
+    pass_the_gate(version.id)
+    service.set_status(version.id, VersionStatus.LIVE, reason="Released.")
+    hold = {"is_held": True, "reason": "It names wrong amounts."}
+    held = client.post(f"{V}/{version.id}/hold", json=hold).json()
+    assert held["held"]["reason"] == "It names wrong amounts."
+    assert held["held"]["by"]
+    assert (held["status"], held["can_serve"]) == ("live", False)
+    assert "It names wrong amounts." in held["serve_reasons"][0]
+    [row] = [it for it in client.get(V).json()["items"] if it["id"] == version.id]
+    assert row["held"] == held["held"]
+    assert client.post(f"{V}/{version.id}/hold", json=hold | {"reason": ""}).status_code == 422
+    free = client.post(f"{V}/{version.id}/hold", json={"is_held": False, "reason": "Repaired."})
+    assert (free.json()["held"], free.json()["can_serve"]) == (None, True)
+
+
+def test_a_version_that_becomes_a_candidate_again_needs_only_a_new_release(
+    service: RegistryService, version: Version
+) -> None:
+    pass_the_gate(version.id)
+    service.set_status(version.id, VersionStatus.LIVE, reason="Released.")
+    service.hold_back(version.id, reason="Slow.")
+    # As serving does it when it goes back to the version before.
+    service.set_status(version.id, VersionStatus.CANDIDATE, reason="Stopped.")
+    assert service.get(version.id).held is None
+    assert not service.can_serve(version.id).allowed
+
+
 def test_a_version_that_did_not_pass_its_tests_says_so(
     client: TestClient, version: Version
 ) -> None:
