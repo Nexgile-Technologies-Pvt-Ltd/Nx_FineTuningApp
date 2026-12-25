@@ -109,6 +109,8 @@ async function openRow(page: Page, number: number) {
 
 test('a person changes, splits, joins and drops chunks, and takes it back', async ({ page }) => {
   await openChunks(page);
+  // The count does not wait for the list. The first row is the head of the table.
+  await expect(chunks(page).getByRole('row').nth(1)).toBeVisible();
   const before = await chunks(page).getByRole('row').count();
 
   await test.step('change the text: the passage stays, and the difference is shown', async () => {
@@ -294,5 +296,62 @@ test('a glossary is imported, reviewed with its passages, and exported again', a
     await untilDone(page.request);
     await page.getByRole('tab', { name: 'Concept map' }).click();
     await expect(page.getByText('2 terms are not found in the documents.')).toBeVisible();
+  });
+});
+
+test('the map for a model line: count, mark a term as not needed, and what a comparison needs', async ({
+  page,
+}) => {
+  const { request } = page;
+  // `evaluation` may be switched off. This line has no test set either way.
+  await page.route('**/api/v1/evaluation/test-sets?*', (route) =>
+    route.fulfill({ json: { items: [] } }),
+  );
+  const projectId = await openChunks(page);
+  await page.getByRole('tab', { name: 'Map for models' }).click();
+  await expect(page.getByText('This project has no model line yet')).toBeVisible();
+
+  const line = await send(request, 'post', `/projects/${projectId}/lines`, {
+    name: 'Sample: Trips',
+    task_description: 'Answers questions about trips',
+    owner_name: 'Dana (made up)',
+  });
+  for (const text of ['receipt', 'travel desk']) {
+    await send(request, 'post', '/curation/map/terms', { project_id: projectId, text });
+  }
+  await page.goto(`/#/curation?tab=coverage&project=${projectId}`);
+  await page.reload();
+  const terms = page.getByRole('grid', { name: 'Terms with their pairs and test cases' });
+
+  await test.step('count the pairs and test cases of each term', async () => {
+    await page.getByRole('button', { name: 'Count', exact: true }).click();
+    await expect(terms.getByRole('row')).toHaveCount(3);
+    await expect(terms.getByText('Few pairs, Few test cases')).toHaveCount(2);
+    await expect(page.getByText('2 of 2')).toBeVisible();
+    await picture(page, 'lines');
+  });
+
+  await test.step('a term that this line does not need is no gap', async () => {
+    await terms.getByText('travel desk').click();
+    const panel = page.getByRole('dialog', { name: 'travel desk' });
+    await expect(panel.getByText('This model line has no test set yet.')).toBeVisible();
+    const { violations } = await new AxeBuilder({ page }).include('dialog[open]').analyze();
+    expect(violations.map((it) => `${it.id}: ${it.help}`)).toEqual([]);
+    await panel.getByRole('button', { name: 'Not needed for this line' }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(terms.getByRole('row')).toHaveCount(2);
+    await expect(page.getByText('1 of 2')).toBeVisible();
+  });
+
+  await test.step('nothing is compared before there is a model, and the map stays off', async () => {
+    const help = page.getByRole('region', { name: 'Does the map help?' });
+    await expect(help.getByText('The map is off for this line')).toBeVisible();
+    await expect(help.getByText(/This model line has no finished training/)).toBeVisible();
+    await expect(help.getByRole('button', { name: 'Train and compare both' })).toHaveCount(0);
+    const refused = await request.put(`/api/v1/curation/map/lines/${line.id}/switch`, {
+      data: { on: true },
+    });
+    expect(refused.status()).toBe(409);
+    expect(await checkScreen(page, page.url())).toEqual([]);
   });
 });

@@ -206,3 +206,25 @@ blockquote.cur-text {
 .cur-one-chunk section > p {
   margin: 0;
 }
+
+.cur-scroll {
+  overflow-x: auto;
+}
+
+.cur-table {
+  inline-size: 100%;
+  margin-block: var(--nx-3);
+  border-collapse: collapse;
+}
+
+.cur-table caption {
+  padding-block-end: var(--nx-2);
+  font-weight: 600;
+  text-align: start;
+}
+
+.cur-table :is(th, td) {
+  padding: var(--nx-2) var(--nx-3);
+  text-align: start;
+  border-block-end: var(--nx-line-width) solid var(--nx-line);
+}

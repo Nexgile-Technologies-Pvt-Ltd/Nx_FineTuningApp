@@ -36,17 +36,30 @@ from .models import (
     CutRow,
     DatasetChunkRow,
     DatasetUseRow,
+    MapCaseRow,
+    MapConflictRow,
     MapEntryRow,
+    MapLineRow,
+    MapNeedRow,
+    MapTrialRow,
     RemovalRow,
     SampleRow,
     VersionDecisionRow,
 )
 from .screening import stand_in_key_name
 from .stage import stage_status
+from .trials import OPEN
 
 DOCUMENTS, PASSAGES = "documents", "passages"
 NOT_CUT = "not_cut"
 """The loss that no document causes: a run has not cut it yet."""
+_OF_A_LINE: tuple[type[Base], ...] = (
+    MapCaseRow,
+    MapConflictRow,
+    MapNeedRow,
+    MapTrialRow,
+    MapLineRow,
+)
 
 
 class CurationOfAProject:
@@ -60,20 +73,39 @@ class CurationOfAProject:
 
     # ---- A model line ------------------------------------------------------------------
 
-    # Curation works for the whole project, so it says the same to each line, and keeps nothing for one.
+    # Curation works for the whole project, so it says the same to each line. Only what the concept map
+    # does for a line belongs to that line.
 
     def stage_status(self, line_id: str, stage: Stage) -> StageStatus:
         project_id = registry.get(Projects).get_line(line_id).project_id
         return stage_status(self._chunks, project_id, active_jobs(project_id))
 
     def blockers(self, line_id: str, action: LineAction) -> Sequence[LineBlocker]:
-        return []
+        return _open_trials(MapTrialRow.line_id == line_id)
 
     def holdings(self, line_id: str) -> Sequence[LineHolding]:
-        return []
+        queries = {
+            "comparisons of the concept map": _of_line(MapTrialRow, line_id),
+            "answers that contradict each other": _of_line(MapConflictRow, line_id),
+        }
+        return _holdings(queries)
 
     def delete_line(self, line_id: str) -> None:
-        pass
+        with db.session() as session:
+            line = session.get(MapLineRow, line_id)
+            if line is None:
+                return
+            for table in _OF_A_LINE:
+                session.execute(sa.delete(table).where(table.__table__.c.line_id == line_id))
+            registry.get(Security).audit.record(
+                "curation.map_line_deleted",
+                "model_line",
+                line_id,
+                {},
+                project_id=line.project_id,
+                actor=THE_APP,
+                session=session,
+            )
 
     # ---- Archive and delete ------------------------------------------------------------
 
@@ -85,7 +117,7 @@ class CurationOfAProject:
                 job_id=job.id,
             )
             for job in active_jobs(project_id)
-        ]
+        ] + _open_trials(MapTrialRow.project_id == project_id)
 
     def project_holdings(self, project_id: str) -> Sequence[LineHolding]:
         chunks = sa.select(sa.func.sum(CutRow.chunk_count)).where(CutRow.project_id == project_id)
@@ -101,10 +133,9 @@ class CurationOfAProject:
             "entries of the concept map": _count(MapEntryRow, project_id).where(
                 MapEntryRow.state != EntryState.REJECTED
             ),
+            "comparisons of the concept map": _count(MapTrialRow, project_id),
         }
-        with db.read_session() as session:
-            found = {kind: session.scalar(query) or 0 for kind, query in queries.items()}
-        return [LineHolding(kind=kind, count=count) for kind, count in found.items() if count]
+        return _holdings(queries)
 
     def delete_project(self, project_id: str) -> None:
         """Everything goes. Datasets keep their own rows, and `datasets` deletes those."""
@@ -212,6 +243,32 @@ def _screen(project_id: str, document_id: str, loss_id: str) -> str:
     if tab := tabs.get(loss_id):
         return f"/curation?project={project_id}&tab={tab}"
     return f"/curation/privacy/documents/{document_id}?project={project_id}"
+
+
+def _holdings(queries: Mapping[str, sa.Select[Any]]) -> list[LineHolding]:
+    with db.read_session() as session:
+        found = {kind: session.scalar(query) or 0 for kind, query in queries.items()}
+    return [LineHolding(kind=kind, count=count) for kind, count in found.items() if count]
+
+
+def _open_trials(whose: sa.ColumnElement[bool]) -> list[LineBlocker]:
+    """A comparison of the concept map trains models of its own."""
+    with db.read_session() as session:
+        found = session.scalar(
+            sa.select(sa.func.count()).where(whose, MapTrialRow.state.in_([*OPEN]))
+        )
+    if not found:
+        return []
+    return [
+        LineBlocker(
+            reason="A comparison of the concept map has not ended.",
+            next_step="Wait until it has ended, or stop it in “Curation”.",
+        )
+    ]
+
+
+def _of_line(table: type[Base], line_id: str) -> sa.Select[int]:
+    return sa.select(sa.func.count()).where(table.__table__.c.line_id == line_id)
 
 
 def _count(table: type[Base], project_id: str) -> sa.Select[int]:

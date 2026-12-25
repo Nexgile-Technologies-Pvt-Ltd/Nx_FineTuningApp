@@ -42,6 +42,8 @@ class RunKind(StrEnum):
     MAP_DRAFT = "map_draft"
     #: Find the concept map in the chunks.
     MAP_LOOK = "map_look"
+    #: Count what model lines have for each term of the map, and compare their answers.
+    MAP_LINES = "map_lines"
 
     @property
     def job(self) -> str:
@@ -61,6 +63,7 @@ TITLES: Mapping[RunKind, tuple[str, str]] = {
     RunKind.UPDATE: ("Bring changed documents up to date", "chunks"),
     RunKind.MAP_DRAFT: ("Draft the concept map", "map"),
     RunKind.MAP_LOOK: ("Look for the terms of the concept map", "map"),
+    RunKind.MAP_LINES: ("Compare the concept map with datasets", "coverage"),
 }
 
 LOOK_EVERY = 0.3

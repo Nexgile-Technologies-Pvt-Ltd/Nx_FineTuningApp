@@ -36,7 +36,7 @@ from .concepts.terms import (
     NameRole,
     fold,
 )
-from .models import ChunkRow, MapEntryRow, MapPassageRow
+from .models import ChunkRow, MapConflictRow, MapEntryRow, MapNeedRow, MapPassageRow
 
 LONGEST_NAME = 200
 LONGEST_DEFINITION = 4000
@@ -400,6 +400,12 @@ class ConceptMaps:
                     delete_entries(session, [row.id])
                 else:
                     links[link_key(row)] = row
+            session.execute(sa.delete(MapNeedRow).where(MapNeedRow.term_id == term.id))
+            session.execute(
+                sa.update(MapConflictRow)
+                .where(MapConflictRow.term_id == term.id)
+                .values(term_id=into.id)
+            )
             into.definition = into.definition or term.definition
             into.places = None
             if term.folded in names:
@@ -697,6 +703,8 @@ def delete_entries(session: Session, ids: Iterable[str]) -> int:
         )
     for some in batched(wanted, 500):
         session.execute(sa.delete(MapPassageRow).where(MapPassageRow.entry_id.in_(some)))
+        session.execute(sa.delete(MapNeedRow).where(MapNeedRow.term_id.in_(some)))
+        session.execute(sa.delete(MapConflictRow).where(MapConflictRow.term_id.in_(some)))
         session.execute(sa.delete(row).where(row.id.in_(some)))
     return len(wanted)
 

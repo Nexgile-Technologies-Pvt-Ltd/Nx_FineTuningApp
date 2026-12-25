@@ -22,10 +22,12 @@ from nx_engine.contracts.security import Security
 from nx_engine.core import jobs, registry
 from nx_engine.core.errors import NotFoundError
 
+from .answers import Answers
 from .categories import Categories
 from .chunks import Chunks
 from .classification import Classification
 from .concept_map import ConceptMaps
+from .coverage import Lines
 from .duplicates import Duplicates
 from .edits import ChunkEdits
 from .map_import import MapImport
@@ -39,9 +41,12 @@ from .project import CurationOfAProject
 from .runs import Progress, RunKind, Runs
 from .samples import Samples
 from .screening import CleanDocument, DocumentHeldError, Screening
+from .ticker import Ticker
 from .time_limits import DocumentKeeper
+from .trials import Trials
 
 PREVIEW_LENGTH = 6000
+TICK_SECONDS = 15.0
 
 
 def create() -> CurationService:
@@ -49,11 +54,26 @@ def create() -> CurationService:
     return CurationService()
 
 
+_ticker: Ticker | None = None
+
+
 def start() -> None:
     """The engine calls this when the workspace is open."""
+    global _ticker
     service = cast(CurationService, registry.get(Curation))
     registry.get(Projects).register(CurationOfAProject(service.chunks))
     registry.get(Security).retention.register(DocumentKeeper(service.duplicates, service.map_look))
+    _ticker = Ticker(service.trials.tick, TICK_SECONDS)
+    service.trials.wake = _ticker.wake
+    _ticker.start()
+
+
+def stop() -> None:
+    """The engine calls this before it closes the workspace."""
+    global _ticker
+    if _ticker is not None:
+        _ticker.close()
+    _ticker = None
 
 
 class CurationService:
@@ -75,6 +95,10 @@ class CurationService:
         self.map_import = MapImport()
         self.map_look = MapLook(self.screening, self.chunks)
         self.map_runs = MapRuns(self.chunks, self.classification, self.map_look)
+        self.lines = Lines(self.concept_map, lambda: self.runs)
+        self.answers = Answers(self.concept_map, self.lines, self.classification)
+        self.lines.compare_answers = self.answers.compare
+        self.trials = Trials(self.chunks, self.concept_map, self.lines)
         self.edits = ChunkEdits(self.screening, self.chunks, self.map_look)
         self.pairs = PairsToCheck()
         self.originals = Originals(self.chunks, self.screening)
@@ -90,6 +114,7 @@ class CurationService:
                 RunKind.UPDATE: self._update,
                 RunKind.MAP_DRAFT: self.map_runs.draft,
                 RunKind.MAP_LOOK: self.map_runs.look,
+                RunKind.MAP_LINES: self.lines.work,
             }
         )
 
@@ -136,6 +161,9 @@ class CurationService:
 
     def get_concept_map(self, project_id: str) -> ConceptMap:
         return self.concept_map.confirmed(project_id)
+
+    def uses_concept_map(self, line_id: str) -> bool:
+        return self.lines.row(line_id).uses_map
 
     # ---- Work --------------------------------------------------------------------------
 

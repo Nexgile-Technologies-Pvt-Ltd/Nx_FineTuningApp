@@ -705,3 +705,130 @@ class MapPassageRow(Base):
     quote: Mapped[str]
     #: The document does not say this any more.
     gone: Mapped[bool]
+
+
+# ---- The concept map for one model line (CUR-11, CUR-13) -----------------------------
+
+
+class MapLineRow(Base):
+    """The switch of a model line, and the newest numbers. A line without a row has the map off."""
+
+    __tablename__ = "curation_map_lines"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+
+    uses_map: Mapped[bool]
+    trial_id: Mapped[str | None]
+    """The comparison that the switch follows."""
+    reason: Mapped[str]
+    """Why it is on or off, in one sentence."""
+    changed_by: Mapped[str | None]
+    changed_at: Mapped[datetime | None]
+
+    fewest_pairs: Mapped[int]
+    fewest_cases: Mapped[int]
+    model_id: Mapped[str | None]
+    """The model that compares answers."""
+
+    wanted: Mapped[list[str]] = mapped_column(sa.JSON)
+    """What a run should do for this line."""
+    dataset_version_id: Mapped[str | None]
+    """The version that a person chose. None: the newest one."""
+    counted_version_id: Mapped[str | None]
+    """The version that the numbers are about."""
+    counts: Mapped[dict[str, list[int]]] = mapped_column(sa.JSON)
+    """Pairs and test cases of each term."""
+    totals: Mapped[dict[str, int]] = mapped_column(sa.JSON)
+    counted_at: Mapped[datetime | None]
+    compared_at: Mapped[datetime | None]
+
+
+class MapNeedRow(Base):
+    """A term that a person marked as not needed for a line."""
+
+    __tablename__ = "curation_map_not_needed"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    term_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    marked_by: Mapped[str]
+    marked_at: Mapped[datetime]
+
+
+class MapConflictRow(Base):
+    """Two answers about the same term that cannot both be right. It holds no text of a pair."""
+
+    __tablename__ = "curation_map_conflicts"
+    __table_args__ = (sa.Index(None, "line_id", "state"), sa.Index(None, "project_id"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    term_id: Mapped[str]
+    dataset_version_id: Mapped[str]
+    first_position: Mapped[int]
+    first_digest: Mapped[str]
+    second_position: Mapped[int]
+    second_digest: Mapped[str]
+    model_id: Mapped[str]
+    state: Mapped[str]
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+    found_at: Mapped[datetime]
+
+
+class MapCaseRow(Base):
+    """A test case that somebody wrote because the map showed a gap."""
+
+    __tablename__ = "curation_map_cases"
+    __table_args__ = (sa.Index(None, "project_id"), sa.Index(None, "line_id"))
+
+    test_set_id: Mapped[str] = mapped_column(primary_key=True)
+    case_key: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    term_id: Mapped[str]
+    added_by: Mapped[str]
+    added_at: Mapped[datetime]
+
+
+class MapTrialRow(Base):
+    """One run with the map against one without it. The result and the decision stay with the line."""
+
+    __tablename__ = "curation_map_trials"
+    __table_args__ = (sa.Index(None, "line_id"), sa.Index(None, "project_id"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+
+    from_run_id: Mapped[str]
+    """The training whose choices both runs take."""
+    from_dataset_id: Mapped[str]
+    """The dataset version that both begin with."""
+    test_set_id: Mapped[str]
+    test_set_version: Mapped[int]
+    most_passages: Mapped[int]
+    passages: Mapped[dict[str, list[str]]] = mapped_column(sa.JSON)
+    """The passages that each side gets new pairs from."""
+    term_ids: Mapped[list[str]] = mapped_column(sa.JSON)
+    warnings: Mapped[list[str]] = mapped_column(sa.JSON)
+
+    state: Mapped[str]
+    step: Mapped[str]
+    reason: Mapped[str | None]
+    next_step: Mapped[str | None]
+    screen_path: Mapped[str | None]
+    sides: Mapped[dict[str, dict[str, Any]]] = mapped_column(sa.JSON)
+    """What each side has made so far."""
+    result: Mapped[dict[str, Any] | None] = mapped_column(sa.JSON)
+    decision: Mapped[str | None]
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+
+    started_by: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]

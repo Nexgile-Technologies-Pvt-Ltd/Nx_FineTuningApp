@@ -354,6 +354,14 @@ class Curation(Protocol):
         """
         ...
 
+    def uses_concept_map(self, line_id: str) -> bool:
+        """Whether the map is switched on for this model line (CUR-13).
+
+        It is off until a run with the map did better than one without it, by more than chance. While
+        it is off, nothing that a model line learns from may be made with the map.
+        """
+        ...
+
     def get_concept_map(self, project_id: str) -> ConceptMap:
         """Return the terms and links of a project that a person confirmed.
 

@@ -116,7 +116,7 @@ class MapRuns:
 
     def plan(self, project_id: str) -> MapPlan:
         cuts = list(self._chunks.today(project_id).fresh.values())
-        chosen = _spread(_ids(cuts), self.settings(project_id).passages)
+        chosen = spread(chunk_ids_of(cuts), self.settings(project_id).passages)
         return MapPlan(
             chunks=sum(cut.chunk_count for cut in cuts),
             passages=len(chosen),
@@ -131,9 +131,9 @@ class MapRuns:
         if chosen.model_id is None:
             raise no_model()
         cuts = list(self._chunks.today(project_id).fresh.values())
-        chunks = _read(_spread(_ids(cuts), chosen.passages))
+        chunks = _read(spread(chunk_ids_of(cuts), chosen.passages))
         progress.total = 2 * len(chunks)
-        ask = _Ask(project_id, chosen.model_id, progress)
+        ask = Ask(project_id, chosen.model_id, progress)
 
         def terms(it: _Read, context: CallContext) -> GenerateRequest:
             return ask_for_terms(it.text, it.heading, ask.model_id, context)
@@ -191,7 +191,7 @@ class MapRuns:
         progress.counts.update(self._look.look(project_id, progress))
 
     @staticmethod
-    def _tell_apart(passages: Sequence[Passage], ask: _Ask) -> Draft:
+    def _tell_apart(passages: Sequence[Passage], ask: Ask) -> Draft:
         """Put the draft together twice: first to learn which words need a question, then with the answers."""
         open_words: dict[str, Sequence[str]] = {}
 
@@ -228,14 +228,20 @@ class MapRuns:
         return put_together(passages, split)
 
 
-class _Ask:
+class Ask:
     """Asks one question for each item, some at a time, and counts what is done."""
 
-    def __init__(self, project_id: str, model_id: str, progress: Progress) -> None:
+    def __init__(
+        self,
+        project_id: str,
+        model_id: str,
+        progress: Progress,
+        prompt_version: str = PROMPT_VERSION,
+    ) -> None:
         self.model_id = model_id
         self.model_name = ""
         self.progress = progress
-        self._context = CallContext(project_id=project_id, prompt_version=PROMPT_VERSION)
+        self._context = CallContext(project_id=project_id, prompt_version=prompt_version)
         self._token = CancelToken()
         progress.on_stop(self._token.cancel)
 
@@ -271,7 +277,7 @@ def no_model() -> InvalidError:
     )
 
 
-def _ids(cuts: Sequence[CutRow]) -> dict[str, list[str]]:
+def chunk_ids_of(cuts: Sequence[CutRow]) -> dict[str, list[str]]:
     """The chunks in use of each document, in an order that has nothing to do with their place."""
     ids: dict[str, list[str]] = {}
     documents = {cut.id: cut.document_id for cut in cuts}
@@ -286,7 +292,7 @@ def _ids(cuts: Sequence[CutRow]) -> dict[str, list[str]]:
     return ids
 
 
-def _spread(ids: Mapping[str, Sequence[str]], most: int) -> list[tuple[str, str]]:
+def spread(ids: Mapping[str, Sequence[str]], most: int) -> list[tuple[str, str]]:
     """One chunk of every document, then a second one, and so on.
 
     The IDs are digests, so this is like drawing lots. A larger number has all of a smaller one,

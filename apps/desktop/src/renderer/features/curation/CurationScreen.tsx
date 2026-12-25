@@ -4,6 +4,7 @@ import type { ScreenProps } from '../../app/feature';
 import { CategoriesTab } from './categories/CategoriesTab';
 import { ChunksTab } from './chunks/ChunksTab';
 import { DuplicatesTab } from './copies/DuplicatesTab';
+import { CoverageTab } from './lines/CoverageTab';
 import { MapTab } from './map/MapTab';
 import { PrivacyTab } from './privacy/PrivacyTab';
 import { NoProject, pathTo, projectOf } from './project';
@@ -16,6 +17,7 @@ const TABS = [
   { id: 'versions', label: 'Old versions' },
   { id: 'chunks', label: 'Chunks' },
   { id: 'map', label: 'Concept map' },
+  { id: 'coverage', label: 'Map for models' },
 ] as const;
 
 type TabId = (typeof TABS)[number]['id'];
@@ -43,6 +45,7 @@ export function CurationScreen(props: ScreenProps) {
         {active === 'versions' && <VersionsTab projectId={projectId} />}
         {active === 'chunks' && <ChunksTab projectId={projectId} />}
         {active === 'map' && <MapTab projectId={projectId} />}
+        {active === 'coverage' && <CoverageTab projectId={projectId} />}
       </Tabs>
     </div>
   );

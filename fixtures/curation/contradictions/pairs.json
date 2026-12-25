@@ -1,0 +1,279 @@
+{
+ "note": "SAMPLE. Every question, answer and company rule here is made up.",
+ "rows": [
+  {
+   "id": "d1",
+   "term": "deadline",
+   "question": "Until when does a policyholder have to report a motor claim?",
+   "answer": "A motor claim has to be reported within 7 days."
+  },
+  {
+   "id": "d2",
+   "term": "deadline",
+   "question": "What is the deadline for reporting damage to a car?",
+   "answer": "The policyholder has 14 days to report the damage to the car."
+  },
+  {
+   "id": "d3",
+   "term": "deadline",
+   "question": "What is the deadline for a theft?",
+   "answer": "A theft has to be reported within 24 hours, because the police need the report."
+  },
+  {
+   "id": "d4",
+   "term": "deadline",
+   "question": "What happens when a customer misses the deadline?",
+   "answer": "The claim is still checked, but the payment can be lower."
+  },
+  {
+   "id": "d5",
+   "term": "deadline",
+   "question": "Is a claim refused when the deadline has passed?",
+   "answer": "Not at once. A clerk checks why it came late, and the payment can be reduced."
+  },
+  {
+   "id": "d6",
+   "term": "deadline",
+   "question": "What is the deadline for an objection against a decision?",
+   "answer": "An objection is possible for one month after the letter."
+  },
+  {
+   "id": "d7",
+   "term": "deadline",
+   "question": "How long can a customer object to a decision?",
+   "answer": "The customer has one month from the day of the letter."
+  },
+  {
+   "id": "d8",
+   "term": "deadline",
+   "question": "Does the deadline also count on public holidays?",
+   "answer": "When it ends on a public holiday, the next working day counts."
+  },
+  {
+   "id": "e1",
+   "term": "excess",
+   "question": "How high is the excess in household insurance?",
+   "answer": "The excess in household insurance is 150 euros."
+  },
+  {
+   "id": "e2",
+   "term": "excess",
+   "question": "Which excess does the customer pay for water damage in the home?",
+   "answer": "In household insurance the customer pays 300 euros of each damage."
+  },
+  {
+   "id": "e3",
+   "term": "excess",
+   "question": "How high is the excess in motor insurance?",
+   "answer": "It is 500 euros in motor insurance."
+  },
+  {
+   "id": "e4",
+   "term": "excess",
+   "question": "Can the excess be waived?",
+   "answer": "Yes, the team lead can waive it once a year for a customer without other claims."
+  },
+  {
+   "id": "e5",
+   "term": "excess",
+   "question": "Who may waive the excess?",
+   "answer": "Nobody may waive the excess, not even the team lead."
+  },
+  {
+   "id": "e6",
+   "term": "excess",
+   "question": "Is the excess paid for each damage or once a year?",
+   "answer": "It is paid for each damage."
+  },
+  {
+   "id": "e7",
+   "term": "excess",
+   "question": "What does excess mean?",
+   "answer": "The part of a damage that the customer pays without the insurer."
+  },
+  {
+   "id": "e8",
+   "term": "excess",
+   "question": "Does a glass damage have an excess?",
+   "answer": "No, a glass damage is paid in full when the glass is repaired and not replaced."
+  },
+  {
+   "id": "s1",
+   "term": "surveyor",
+   "question": "From which amount does a surveyor look at the damage?",
+   "answer": "A surveyor comes from 2,000 euros."
+  },
+  {
+   "id": "s2",
+   "term": "surveyor",
+   "question": "When is a surveyor sent?",
+   "answer": "For every damage above 5,000 euros a surveyor is sent, for smaller ones photos are enough."
+  },
+  {
+   "id": "s3",
+   "term": "surveyor",
+   "question": "Who pays the surveyor?",
+   "answer": "The insurer pays the surveyor."
+  },
+  {
+   "id": "s4",
+   "term": "surveyor",
+   "question": "Does the customer have to pay for the surveyor?",
+   "answer": "No, the insurer bears the cost."
+  },
+  {
+   "id": "s5",
+   "term": "surveyor",
+   "question": "How fast does a surveyor come after a storm?",
+   "answer": "After a storm it can take up to ten days."
+  },
+  {
+   "id": "s6",
+   "term": "surveyor",
+   "question": "How long does it usually take until the surveyor comes?",
+   "answer": "Usually three working days."
+  },
+  {
+   "id": "s7",
+   "term": "surveyor",
+   "question": "May the customer choose the surveyor?",
+   "answer": "No, the insurer chooses the surveyor."
+  },
+  {
+   "id": "s8",
+   "term": "surveyor",
+   "question": "Can a customer bring their own surveyor?",
+   "answer": "The customer picks any surveyor from the public list, and the insurer accepts the choice."
+  },
+  {
+   "id": "p1",
+   "term": "payment",
+   "question": "How long does a payment take after the decision?",
+   "answer": "The payment goes out within two working days after the decision."
+  },
+  {
+   "id": "p2",
+   "term": "payment",
+   "question": "When does the customer get the money?",
+   "answer": "The money is sent at the latest two working days after the claim is decided."
+  },
+  {
+   "id": "p3",
+   "term": "payment",
+   "question": "Up to which amount may a clerk release a payment alone?",
+   "answer": "A clerk releases payments up to 1,000 euros alone."
+  },
+  {
+   "id": "p4",
+   "term": "payment",
+   "question": "Who releases a payment of 800 euros?",
+   "answer": "Two people have to release it, because every payment above 500 euros needs a second person."
+  },
+  {
+   "id": "p5",
+   "term": "payment",
+   "question": "Who releases a payment of 20,000 euros?",
+   "answer": "The head of the department and a second person release it."
+  },
+  {
+   "id": "p6",
+   "term": "payment",
+   "question": "In which currency is a payment made?",
+   "answer": "Payments are made in euros."
+  },
+  {
+   "id": "p7",
+   "term": "payment",
+   "question": "Can a payment go to an account abroad?",
+   "answer": "Yes, into any country of the European Union."
+  },
+  {
+   "id": "p8",
+   "term": "payment",
+   "question": "Is a payment to a foreign bank account possible?",
+   "answer": "No, the app allows only accounts in the home country."
+  },
+  {
+   "id": "r1",
+   "term": "rider",
+   "question": "What is a rider?",
+   "answer": "An addition to a contract that changes the cover."
+  },
+  {
+   "id": "r2",
+   "term": "rider",
+   "question": "Does a rider need a signature?",
+   "answer": "Yes, both sides sign it."
+  },
+  {
+   "id": "r3",
+   "term": "rider",
+   "question": "Is a rider valid without the signature of the customer?",
+   "answer": "A rider is valid as soon as the customer has confirmed it by phone, a signature is not needed."
+  },
+  {
+   "id": "r4",
+   "term": "rider",
+   "question": "When does a rider begin?",
+   "answer": "On the date that stands in the rider."
+  },
+  {
+   "id": "r5",
+   "term": "rider",
+   "question": "Can a rider be ended before the contract ends?",
+   "answer": "Yes, at the end of each month."
+  },
+  {
+   "id": "r6",
+   "term": "rider",
+   "question": "How much does the rider for bicycles cost?",
+   "answer": "It costs 4 euros a month."
+  },
+  {
+   "id": "r7",
+   "term": "rider",
+   "question": "How much does the rider for glass cost?",
+   "answer": "It costs 6 euros a month."
+  },
+  {
+   "id": "r8",
+   "term": "rider",
+   "question": "How is a rider ended?",
+   "answer": "With a letter or an e-mail before the end of the month."
+  }
+ ],
+ "contradictions": [
+  [
+   "d1",
+   "d2"
+  ],
+  [
+   "e1",
+   "e2"
+  ],
+  [
+   "e4",
+   "e5"
+  ],
+  [
+   "s1",
+   "s2"
+  ],
+  [
+   "s7",
+   "s8"
+  ],
+  [
+   "p3",
+   "p4"
+  ],
+  [
+   "p7",
+   "p8"
+  ],
+  [
+   "r2",
+   "r3"
+  ]
+ ]
+}

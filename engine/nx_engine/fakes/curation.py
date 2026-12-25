@@ -261,6 +261,8 @@ class FakeCuration:
         #: The confirmed concept map of each project. A test can put its own one here.
         sample = sample_concept_map(self._chunks)
         self.concept_maps: dict[str, ConceptMap] = {sample.project_id: sample}
+        #: The model lines for which the map is switched on.
+        self.lines_with_map: set[str] = set()
 
     def list_chunks(self, filter: ChunkFilter) -> ChunkPage:
         if not 1 <= filter.limit <= MAX_PAGE_SIZE:
@@ -322,6 +324,9 @@ class FakeCuration:
         for chunk_id in use.chunk_ids:
             self.get_chunk(chunk_id)
         self.uses[use.dataset_version_id] = use
+
+    def uses_concept_map(self, line_id: str) -> bool:
+        return line_id in self.lines_with_map
 
     def get_concept_map(self, project_id: str) -> ConceptMap:
         return self.concept_maps.get(project_id, ConceptMap(project_id))
