@@ -73,6 +73,7 @@ from nx_engine.modules.router.link import (
     SettingsNotTakenError,
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
+from nx_engine.modules.router.log_queries import KeyUse
 from nx_engine.modules.router.models import GATEWAY_ROW, GatewayRow
 from nx_engine.modules.router.own_gpus import GpuPlan
 from nx_engine.modules.router.parts import Parts, later
@@ -567,6 +568,14 @@ class RouterService:
         self, where: DecisionFilter | None = None, *, by: Sequence[UsageGroup] = ()
     ) -> list[UsageRow]:
         return self.log.usage(where, by)
+
+    def use_of_keys(self, agent_id: str, *, days: int) -> list[KeyUse]:
+        """What came with each key of an agent in the last days, tests included."""
+        agent = self.get_agent(agent_id)
+        since = self._parts.clock() - timedelta(days=days)
+        return self.log.use_of_keys(
+            DecisionFilter(agent_id=agent.id, since=since, include_tests=True)
+        )
 
     def latency(self, where: DecisionFilter | None = None) -> LatencySummary:
         return self.log.latency(where)

@@ -40,6 +40,7 @@ MAX_GAPS = 20
 _SAME = (
     "project_id",
     "agent_id",
+    "key_id",
     "task",
     "unknown_task",
     "policy_version_id",

@@ -5,12 +5,12 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import Field
 
-from nx_engine.core.types import ContractModel, UtcDatetime
+from nx_engine.core.types import ContractModel, Money, UtcDatetime
 from nx_engine.modules.router.agents import LONGEST_OVERLAP, KeyInfo, KeyValues
-from nx_engine.modules.router.web import Service, logs
+from nx_engine.modules.router.web import Service, logs, money_view
 
 router = APIRouter()
 
@@ -44,6 +44,16 @@ class KeyReplacement(ContractModel):
     )
 
 
+class KeyUseView(ContractModel):
+    key_id: str
+    requests: int
+    refused: int = Field(description="By a limit, a budget or a rule. Part of the requests.")
+    failed: int
+    input_tokens: int
+    output_tokens: int
+    costs: list[Money] = Field(description="One for each currency.")
+
+
 class IssuedKey(ContractModel):
     info: KeyInfo
     key: str = Field(description="Shown this one time. The app does not keep it.")
@@ -54,6 +64,26 @@ def issue_key(agent_id: str, body: AgentKeyBody, service: Service) -> IssuedKey:
     """Make a key for an agent. The answer is the only place where it is ever shown."""
     info, key = service.add_key(agent_id, body.values())
     return IssuedKey(info=info, key=key)
+
+
+@router.get("/agents/{agent_id}/key-use")
+def use_of_keys(
+    agent_id: str, service: Service, days: Annotated[int, Query(ge=1, le=3650)] = 30
+) -> list[KeyUseView]:
+    """What came with each key of an agent in the last days. A key without a request is not
+    in the list."""
+    return [
+        KeyUseView(
+            key_id=use.key_id,
+            requests=use.requests,
+            refused=use.refused,
+            failed=use.failed,
+            input_tokens=use.input_tokens,
+            output_tokens=use.output_tokens,
+            costs=[view for cost in use.costs if (view := money_view(cost)) is not None],
+        )
+        for use in service.use_of_keys(agent_id, days=days)
+    ]
 
 
 @router.put("/keys/{key_id}", openapi_extra=logs("router.key_changed"))

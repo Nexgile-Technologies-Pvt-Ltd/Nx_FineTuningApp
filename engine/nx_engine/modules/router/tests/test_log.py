@@ -13,6 +13,7 @@ from nx_gateway.log import Entry
 from nx_gateway.log import Result as GatewayResult
 from sqlalchemy import func, select
 
+from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.router import (
     DecisionFilter,
     Result,
@@ -21,6 +22,7 @@ from nx_engine.contracts.router import (
 )
 from nx_engine.contracts.security import AuditCategory, AuditResult
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogDaysError
+from nx_engine.modules.router.log_queries import KeyUse
 from nx_engine.modules.router.models import DecisionRow, ExplanationRow, LogHourRow
 
 from .support import World
@@ -212,6 +214,51 @@ def test_old_entries_become_sums(world: World, monkeypatch: pytest.MonkeyPatch, 
     assert sum(row.requests for row in world.router.usage(late)) == 1
     # A filter for one person finds no sums, because those do not know any person.
     assert world.router.usage(DecisionFilter(user_digest="nobody")) == []
+
+
+def test_the_use_of_each_key(world: World) -> None:
+    agent_id = world.add_agent(None)
+    keys = [world.router.add_key(agent_id)[0] for _ in range(3)]
+    long_ago = NOW - timedelta(days=DEFAULT_DAYS + 1)
+
+    def with_key(number: int, key: int, at: datetime, **values: Any) -> dict[str, Any]:
+        return item(number, at, agent_id=agent_id, key_id=keys[key].id, **values)
+
+    items = [
+        with_key(1, 0, long_ago, input_tokens=10, output_tokens=2),
+        with_key(2, 0, NOW, input_tokens=20, output_tokens=3, is_test=True),
+        with_key(3, 0, NOW - timedelta(hours=1), result=GatewayResult.REFUSED),
+        with_key(4, 1, long_ago, input_tokens=5, output_tokens=5),
+        with_key(5, 1, long_ago, result=GatewayResult.FAILED),
+        item(6, NOW, input_tokens=99, output_tokens=99, key_id="a key of another agent"),
+    ]
+    world.router.store("start-1", items)
+    world.router.ledger.catch_up()
+    with world.database.session() as session:
+        for number, row in enumerate(session.scalars(select(DecisionRow)), 1):
+            row.currency = "USD" if number % 2 else "EUR"
+            row.cost_micros, row.cost_picos = number, 600_000
+    object.__setattr__(world.router._parts, "clock", lambda: NOW)
+
+    def use(days: int) -> dict[str, KeyUse]:
+        return {u.key_id: u for u in world.router.use_of_keys(agent_id, days=days)}
+
+    before = use(365)
+    assert before.keys() == {keys[0].id, keys[1].id}
+    first = before[keys[0].id]
+    assert (first.requests, first.refused, first.failed) == (3, 1, 0)
+    assert (first.input_tokens, first.output_tokens) == (30, 5)
+    # Two currencies are never added up. 1.6 and 3.6 micro-dollars are 5.2.
+    assert first.costs == (Money(2, "EUR", 600_000), Money(5, "USD", 200_000))
+    assert (before[keys[1].id].requests, before[keys[1].id].failed) == (2, 1)
+    assert use(30).keys() == {keys[0].id}
+    assert use(30)[keys[0].id].requests == 2
+
+    # Nothing changes when the old entries become sums.
+    assert world.router.history.summarise() == 3
+    assert use(365) == before
+    last = {k.id: k.last_used_at for k in world.router.agents.keys(agent_id)}
+    assert last == {keys[0].id: NOW, keys[1].id: long_ago, keys[2].id: None}
 
 
 def test_entries_stay_when_the_user_wants_it(world: World) -> None:

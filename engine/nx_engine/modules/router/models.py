@@ -88,6 +88,8 @@ class KeyRow(Base):
     created_at: Mapped[datetime]
     expires_at: Mapped[datetime | None]
     revoked_at: Mapped[datetime | None]
+    last_used_at: Mapped[datetime | None]
+    """The last request that came with this key, also a refused one."""
 
 
 class TargetRow(Base):
@@ -228,6 +230,8 @@ class LogHourRow(Base):
     """The start of the hour, in UTC."""
     project_id: Mapped[str]
     agent_id: Mapped[str]
+    key_id: Mapped[str | None]
+    """None also for hours that were summed up before the app counted keys."""
     task: Mapped[str | None]
     unknown_task: Mapped[bool]
     policy_version_id: Mapped[str]

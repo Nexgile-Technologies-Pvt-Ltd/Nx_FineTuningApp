@@ -67,6 +67,8 @@ class KeyInfo:
     created_at: datetime
     expires_at: datetime | None
     revoked_at: datetime | None
+    last_used_at: datetime | None
+    """The last request that came with this key, also a refused one."""
 
 
 class Agents:
@@ -384,4 +386,5 @@ def _key_info(row: KeyRow) -> KeyInfo:
         created_at=row.created_at,
         expires_at=row.expires_at,
         revoked_at=row.revoked_at,
+        last_used_at=row.last_used_at,
     )

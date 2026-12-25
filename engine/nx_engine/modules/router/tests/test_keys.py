@@ -213,6 +213,8 @@ def test_the_routes_for_keys(client: TestClient) -> None:
     for key in (issued["key"], replaced.json()["key"]):
         assert key not in listed
         assert key not in changed.text
+    assert client.get(f"{URL}/agents/{agent_id}/key-use").json() == []
+    assert client.get(f"{URL}/agents/nobody/key-use").status_code == 404
     assert client.put(f"{URL}/keys/{key_id}", json={"requests_per_minute": 0}).status_code == 422
     too_long = client.post(f"{URL}/keys/{key_id}/replace", json={"overlap_hours": 721})
     assert too_long.status_code == 422

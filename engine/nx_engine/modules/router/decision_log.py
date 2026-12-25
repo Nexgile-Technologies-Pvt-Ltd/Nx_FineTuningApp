@@ -33,13 +33,14 @@ from nx_engine.contracts.router import (
 )
 from nx_engine.contracts.security import THE_APP, AuditCategory, AuditResult
 from nx_engine.modules.router import log_queries
-from nx_engine.modules.router.log_queries import narrow
+from nx_engine.modules.router.log_queries import KeyUse, narrow
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
     AgentRow,
     DecisionRow,
     ExplanationRow,
     GatewayRow,
+    KeyRow,
     LogGapRow,
 )
 from nx_engine.modules.router.parts import Parts
@@ -113,6 +114,7 @@ class DecisionLog:
                     new.append(item)
             if rows:
                 session.execute(insert(DecisionRow), rows)
+                _note_last_use(session, rows)
             if gaps:
                 session.execute(insert(LogGapRow).on_conflict_do_nothing(), gaps)
             gateway.log_instance, gateway.log_number = instance, before
@@ -171,6 +173,10 @@ class DecisionLog:
         with self._parts.read_session() as session:
             return log_queries.usage(session, where, by)
 
+    def use_of_keys(self, where: DecisionFilter) -> list[KeyUse]:
+        with self._parts.read_session() as session:
+            return log_queries.use_of_keys(session, where)
+
     def latency(self, where: DecisionFilter | None) -> LatencySummary:
         with self._parts.read_session() as session:
             return log_queries.latency(session, where)
@@ -187,6 +193,18 @@ class DecisionLog:
                 return
             yield from entries
             after = rows[-1].position
+
+
+def _note_last_use(session: Session, rows: Iterable[Mapping[str, Any]]) -> None:
+    """The key keeps it, so it is still known when the entries are gone."""
+    last: dict[str, datetime] = {}
+    for row in rows:
+        if row["key_id"] is not None:
+            last[row["key_id"]] = max(row["at"], last.get(row["key_id"], row["at"]))
+    for key_id, at in last.items():
+        key = session.get(KeyRow, key_id)
+        if key is not None and (key.last_used_at is None or key.last_used_at < at):
+            key.last_used_at = at
 
 
 def _numbers_missing(

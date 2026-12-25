@@ -84,6 +84,7 @@ const key = {
   requests_per_minute: null,
   tokens_per_minute: null,
   replaces: null,
+  last_used_at: null,
   created_at: '2026-12-25T09:00:00Z',
   expires_at: null,
   revoked_at: null,
