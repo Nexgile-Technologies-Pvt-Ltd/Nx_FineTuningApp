@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import ast
+import runpy
 from importlib import metadata
 from pathlib import Path
 
 import pytest
-from nx_engine.modules.training.mlx_models import MODEL_TYPES, VERSION
+
+ROOT = Path(__file__).parents[4]
+LIST = ROOT / "engine" / "nx_engine" / "modules" / "training" / "mlx_models.py"
 
 
 def test_the_list_of_the_engine_is_the_one_of_the_installed_version() -> None:
@@ -27,5 +30,7 @@ def test_the_list_of_the_engine_is_the_one_of_the_installed_version() -> None:
                 names |= {alias.asname or alias.name for alias in part.names}
         if names >= {"Model", "ModelArgs"}:
             found.add(file.stem)
-    assert metadata.version("mlx-lm") == VERSION
-    assert sorted(found) == sorted(MODEL_TYPES)
+    # A worker imports nothing from the engine except its contract, so this reads the file.
+    ours = runpy.run_path(str(LIST))
+    assert metadata.version("mlx-lm") == ours["VERSION"]
+    assert sorted(found) == sorted(ours["MODEL_TYPES"])
