@@ -4,6 +4,7 @@ import type { Advice } from './advice';
 import { Source } from './advice';
 import type { FirstMethod, LaunchValues, PairsMethod, Tuning } from './choices';
 import type { Recommendation } from './data';
+import { ToolsChoice } from './agents';
 import { GraderChoice } from './graders';
 
 type Offer = Recommendation['offers'][number];
@@ -47,7 +48,10 @@ export function MethodChoice(props: {
         />
       )}
       {!pairsOnly && form.values.method === 'grpo' && form.values.dataset && (
-        <GraderChoice {...place} dataset={form.values.dataset} {...form.field('grader')} />
+        <>
+          <GraderChoice {...place} dataset={form.values.dataset} {...form.field('grader')} />
+          <ToolsChoice {...place} form={form} />
+        </>
       )}
       {form.values.preferences && pairs.length > 0 && (
         <RadioField<PairsMethod>

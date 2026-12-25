@@ -1,4 +1,5 @@
 import { defineFeature } from '../../app/feature';
+import { ToolsScreen } from './agents';
 import { ForkScreen } from './ForkScreen';
 import { GradersScreen } from './graders';
 import { LaunchPage } from './LaunchPage';
@@ -23,5 +24,6 @@ export default defineFeature({
     { path: '/training/runs/:id/fork', title: 'Fork a run', screen: ForkScreen },
     { path: '/training/scripts', title: 'Custom training scripts', screen: ScriptsScreen },
     { path: '/training/graders', title: 'Test the graders', screen: GradersScreen },
+    { path: '/training/tools', title: 'Simulated tools', screen: ToolsScreen },
   ],
 });

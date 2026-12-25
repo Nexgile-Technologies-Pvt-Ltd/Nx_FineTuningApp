@@ -220,6 +220,12 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
             >
               Test the graders
             </Button>
+            <Button
+              icon="settings"
+              onClick={() => void navigate(`/training/tools?${placeOf(projectId, lineId)}`)}
+            >
+              Simulated tools
+            </Button>
             {start}
           </>
         }

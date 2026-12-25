@@ -69,6 +69,7 @@ function playEngine(answers: Answers) {
       'GET /lines': () => [200, lines],
       'GET /searches': () => [200, []],
       'POST /recommendation': () => [200, options.recommendation],
+      'GET /tool-sets': () => [200, { items: [] }],
       ...answers,
     };
     const answer = known[`${method} ${place}`];
@@ -1822,4 +1823,111 @@ it('says why a run stopped early, once, and which checkpoint is the result', asy
   ).toBeTruthy();
   const list = await screen.findByRole('list', { name: 'Events' });
   expect(within(list).getAllByText(message)).toHaveLength(1);
+});
+
+it('shows the conversations of an agent with each tool call, and how it used the tools', async () => {
+  const going = run({ state: 'running', method_name: 'LoRA + GRPO' });
+  const events = [
+    rows,
+    step(2, 1),
+    reward(3, 1, { tool_calls: 1.5, tool_errors: 0.5, unfinished: 0 }),
+    graderCheck(4, 1, 0.5),
+  ];
+  const talk = (purpose: string, simulated: string, unfinished = false) => ({
+    stage: 0,
+    step: 1,
+    question: 'Who holds policy P-9?',
+    answer: 'Sample Holder 9 holds it.',
+    reference: 'Sample Holder 9 holds policy P-9.',
+    passed: unfinished ? null : true,
+    reason: unfinished ? 'It still called a tool after 2 turns, so it gets no reward.' : 'Same.',
+    tokens: 30,
+    cut: false,
+    repeats: false,
+    purpose,
+    unfinished,
+    conversation: [
+      { role: 'user', content: 'Who holds policy P-9?', tool_calls: [] },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ name: 'find_policy', arguments: '{"policy_id": "P-9"}' }],
+      },
+      {
+        role: 'tool',
+        name: 'find_policy',
+        content: '{"holder": "Sample Holder 9"}',
+        tool_calls: [],
+        simulated,
+      },
+      { role: 'assistant', content: 'Sample Holder 9 holds it.', tool_calls: [] },
+    ],
+  });
+  playEngine({
+    [`GET /runs/${going.id}`]: () => [200, going],
+    [`GET /runs/${going.id}/events`]: () => [200, { state: 'running', events, more: false }],
+    [`GET /runs/${going.id}/samples`]: () => [
+      200,
+      [talk('train', 'recorded', true), talk('check', 'test_only')],
+    ],
+  });
+  open(`/training/runs/${going.id}`);
+  const tools = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[data-chart="agent-tools"]');
+    if (!found) throw new Error('no tool chart yet');
+    return found;
+  });
+  expect(tools.textContent).toContain('50% of the tool calls of step 1 got an error');
+  expect(await screen.findByText('The tools were simulated')).toBeTruthy();
+  const test = screen.getByRole('article', { name: 'Step 1, a validation question' });
+  expect(within(test).getByText('{"policy_id": "P-9"}')).toBeTruthy();
+  expect(within(test).getByText(/answer given only in the test/)).toBeTruthy();
+  const training = screen.getByRole('article', { name: 'Step 1, a training question' });
+  expect(within(training).getByText(/recorded answer/)).toBeTruthy();
+  expect(within(training).getByText(/Still calling tools after the last turn/)).toBeTruthy();
+});
+
+it('gives reinforcement tuning simulated tools with a limit of turns', async () => {
+  const planned = vi.fn((_body: unknown): Answer => [200, plan()]);
+  const digest = `sha256:${'2'.repeat(64)}`;
+  const tools = {
+    id: 'sample-tools',
+    name: 'Sample: claims tools',
+    digest,
+    tools: [{ name: 'find_policy' }, { name: 'count_claims' }],
+    answers: 3,
+    test_only: 1,
+    made_at: '2026-12-25T09:00:00Z',
+  };
+  playEngine({
+    'GET /options': () => [
+      200,
+      { ...options, recommendation: { ...options.recommendation, offers: GRPO_OFFERS } },
+    ],
+    'POST /recommendation': () => [200, { ...options.recommendation, offers: GRPO_OFFERS }],
+    'GET /graders/tests': () => [200, { items: [graderTest()] }],
+    'GET /tool-sets': () => [200, { items: [tools] }],
+    'POST /plan': planned,
+  });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(
+    await screen.findByLabelText('Learn from graders (reinforcement tuning), experimental'),
+  );
+  fireEvent.click(await screen.findByLabelText('Sample: claim answers, version 2'));
+  expect(screen.getByRole('link', { name: 'Make simulated tools' }).getAttribute('href')).toContain(
+    '/training/tools?',
+  );
+  fireEvent.click(await screen.findByLabelText('Sample: claims tools'));
+  type('Most tool turns in one conversation', '40');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  expect(await screen.findByText('Enter a whole number from 1 to 32.')).toBeTruthy();
+  expect(planned).not.toHaveBeenCalled();
+  type('Most tool turns in one conversation', '4');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await waitFor(() => expect(planned).toHaveBeenCalled());
+  const sent = planned.mock.calls[0]?.[0] as Choices;
+  expect(sent.stages[0]).toMatchObject({
+    method: 'grpo',
+    tools: { tool_set_id: 'sample-tools', digest, max_turns: 4 },
+  });
 });
