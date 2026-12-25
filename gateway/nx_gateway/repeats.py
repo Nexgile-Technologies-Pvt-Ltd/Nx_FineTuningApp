@@ -4,8 +4,7 @@ A gateway in front of ours sends a request again when it waited too long or lost
 connection. By then a model may already work on it. When both carry the same ID, the second one
 gets the answer of the first one, also when that is still on its way.
 
-The answers are only in memory, never on the disk, and only for requests that another gateway
-passes on with an ID.
+The answers are only in memory, never on the disk, and only for requests that have such an ID.
 """
 
 from __future__ import annotations
@@ -20,9 +19,13 @@ type Message = MutableMapping[str, Any]
 type Send = Callable[[Message], Awaitable[None]]
 type Receive = Callable[[], Awaitable[Message]]
 
-#: The first one that a request has counts. ``Idempotency-Key`` is the usual name, and the
-#: clients of OpenAI send it by themselves.
-ID_HEADERS = ("idempotency-key", "x-nx-request-id")
+#: An ID that is meant for us. It counts for every agent. The setups of other gateways make one
+#: for each request that they receive, not for each time that they ask us.
+ID_HEADER = "x-nx-request-id"
+#: The usual name. A gateway in front passes it on for an agent that repeats requests by itself,
+#: so it goes first. It counts only there: an agent that asks us directly may send it with
+#: something else in mind. The clients of OpenAI do not send it by themselves (openai 3.76.1).
+USUAL_ID_HEADER = "idempotency-key"
 REPEATED_HEADER = (b"x-nx-repeated", b"true")
 
 #: How long a whole answer stays for a second request, and how long a model goes on when the
@@ -112,11 +115,14 @@ class Repeats:
         self._answers: OrderedDict[bytes, SharedAnswer] = OrderedDict()
 
     @staticmethod
-    def name_of(headers: Mapping[str, str], *same: str, body: bytes) -> bytes | None:
+    def name_of(
+        headers: Mapping[str, str], *same: str, body: bytes, is_gateway: bool
+    ) -> bytes | None:
         """None when the request has no ID. ``same`` and the body must be equal, too: nobody
         may get the answer to something else because an ID was used twice."""
-        found = next((headers[name] for name in ID_HEADERS if headers.get(name)), None)
-        if found is None:
+        usual = headers.get(USUAL_ID_HEADER) if is_gateway else None
+        found = usual or headers.get(ID_HEADER)
+        if not found:
             return None
         parts = [part.encode() for part in (found, *same)] + [body]
         whole = hashlib.sha256()

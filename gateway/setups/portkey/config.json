@@ -1,0 +1,8 @@
+{
+  "provider": "openai",
+  "api_key": "THE KEY OF THIS AGENT IN NX",
+  "custom_host": "http://127.0.0.1:4700/agents/service/v1",
+  "forward_headers": ["x-nx-task", "x-nx-request-id"],
+  "request_timeout": 1810000,
+  "retry": { "attempts": 0 }
+}

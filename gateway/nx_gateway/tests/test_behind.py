@@ -218,13 +218,24 @@ async def test_only_the_same_request_gets_the_same_answer(front: Gateway, standi
         answer = await pass_on(front, headers, **fields)
         assert answer.headers.get("x-nx-repeated") is None
     assert len(standin.requests) == 6
-    # A plain agent has no other gateway that repeats for it.
-    for _ in range(2):
-        answer = await front.http.post(
-            front.path, json=request(), headers={"idempotency-key": "request-1"}
-        )
-        assert answer.headers.get("x-nx-repeated") is None
-    assert len(standin.requests) == 8
+
+
+async def test_an_agent_with_its_own_key_can_send_an_id_for_us(
+    front: Gateway, standin: StandIn
+) -> None:
+    """The way for a gateway that cannot sign: it holds the key of each agent."""
+
+    async def ask(name: str) -> str | None:
+        headers = {name: "request-1"}
+        answer = await front.http.post(front.path, json=request(), headers=headers)
+        assert answer.status_code == 200
+        repeated: str | None = answer.headers.get("x-nx-repeated")
+        return repeated
+
+    assert [await ask("x-nx-request-id") for _ in range(2)] == [None, "true"]
+    assert len(standin.requests) == 1
+    # This one may be there for another reason.
+    assert [await ask("idempotency-key") for _ in range(2)] == [None, None]
 
 
 async def test_answers_are_forgotten(

@@ -163,7 +163,7 @@ class Exchange:
         gateway, agent = agent, self._agent_named_by(agent, headers, book)
         body = await self._read_body(headers, book.settings.limits)
         payload = _parse(body)
-        if gateway.speaks_for is not None and await self._has_an_answer(gateway, headers, body):
+        if await self._has_an_answer(gateway, key, headers, body):
             return
         self.entry.streamed = payload.get("stream") is True
         if (user := _user(headers, payload)) is not None:
@@ -214,11 +214,14 @@ class Exchange:
         self.entry.details = {"passed_on_by": caller.name}
         return agent
 
-    async def _has_an_answer(self, gateway: Agent, headers: dict[str, str], body: bytes) -> bool:
+    async def _has_an_answer(
+        self, caller: Agent, key: Key, headers: dict[str, str], body: bytes
+    ) -> bool:
         """True when this was asked already, and the caller has got the same answer."""
         repeats, entry = self.runtime.repeats, self.entry
-        same = (gateway.id, entry.agent_id or "", entry.operation, headers.get(TASK_HEADER, ""))
-        name = repeats.name_of(headers, *same, body=body)
+        same = (key.id, entry.agent_id or "", entry.operation, headers.get(TASK_HEADER, ""))
+        is_gateway = caller.speaks_for is not None
+        name = repeats.name_of(headers, *same, body=body, is_gateway=is_gateway)
         if name is None:
             return False
         if (answer := repeats.find(name)) is not None:

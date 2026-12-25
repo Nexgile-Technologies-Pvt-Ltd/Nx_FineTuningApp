@@ -1,0 +1,22 @@
+# LiteLLM in front of Nx. Tested version and limits: gateway/guides/behind-another-gateway.md
+model_list:
+  # Agents ask LiteLLM for this name. Nx chooses the model behind it.
+  - model_name: nx
+    litellm_params:
+      model: openai/auto
+      # The address of the agent "gateway in front" in Nx, and its key.
+      api_base: os.environ/NX_ADDRESS
+      api_key: os.environ/NX_KEY
+      # Longer than the 1,800 seconds in Nx, so that Nx has the time to try another model.
+      timeout: 1810
+      stream_timeout: 1810
+
+router_settings:
+  # Nx tries other models itself.
+  num_retries: 0
+
+litellm_settings:
+  # Names the agent and the task in each request to Nx, and signs them.
+  callbacks: nx_headers.nx_headers
+  # Without this line LiteLLM may answer from its own cache. Nx would not see these requests.
+  cache: false

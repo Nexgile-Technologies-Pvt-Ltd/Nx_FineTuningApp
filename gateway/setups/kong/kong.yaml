@@ -1,0 +1,55 @@
+# Kong Gateway in front of Nx, as a declarative configuration.
+# Tested version and limits: gateway/guides/behind-another-gateway.md
+_format_version: "3.0"
+
+services:
+  - name: nx
+    # The address of the agent "gateway in front" in Nx.
+    url: http://127.0.0.1:4700/agents/gateway/v1
+    # Longer than the 1,800 seconds in Nx, so that Nx has the time to try another model.
+    read_timeout: 1810000
+    write_timeout: 1810000
+    # Nx tries other models itself.
+    retries: 0
+    routes:
+      - name: nx
+        paths: ["/nx/v1"]
+        # Streams go to the agent piece by piece.
+        response_buffering: false
+    plugins:
+      # Each agent has a key of Kong. Kong takes it out of the request.
+      - name: key-auth
+        config:
+          key_names: ["authorization"]
+          hide_credentials: true
+      # The same for each time that Kong repeats a request. Nx then asks the model once.
+      - name: correlation-id
+        config:
+          header_name: x-nx-request-id
+          generator: uuid
+      # Names the agent (the consumer) and the task, and signs them. It runs after key-auth.
+      # The key of Nx comes from the environment variable NX_KEY.
+      - name: post-function
+        config:
+          access:
+            - |
+              local hmac = require "resty.openssl.hmac"
+              local to_hex = require("resty.string").to_hex
+              return function()
+                local key = assert(kong.vault.get("{vault://env/nx-key}"))
+                local agent = kong.client.get_consumer().username
+                local task = kong.request.get_header("x-nx-task") or ""
+                local at = ngx.time()
+                local text = at .. "\n" .. agent .. "\n" .. task
+                local sum = to_hex(assert(assert(hmac.new(key, "sha256")):final(text)))
+                kong.service.request.set_header("authorization", "Bearer " .. key)
+                kong.service.request.set_header("x-nx-agent", agent)
+                kong.service.request.set_header("x-nx-signature", "t=" .. at .. ",v1=" .. sum)
+              end
+
+# The username is the last part of the agent's address in Nx.
+# The key is what an OpenAI client sends: the word Bearer, a space and the key.
+consumers:
+  - username: service
+    keyauth_credentials:
+      - key: "Bearer sample-key-of-the-service-agent"
