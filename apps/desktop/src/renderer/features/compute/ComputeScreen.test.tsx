@@ -2,7 +2,16 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
 import { ComputeScreen } from './ComputeScreen';
-import { formatMemory, freeOf, type Pack, type Report, summarise, type Verdict } from './words';
+import {
+  type Comparison,
+  errorInWords,
+  formatMemory,
+  freeOf,
+  type Pack,
+  type Report,
+  summarise,
+  type Verdict,
+} from './words';
 
 // jsdom has no dialogs.
 beforeAll(() => {
@@ -290,4 +299,78 @@ it('writes memory in the units that memory is sold in', () => {
 it('does not call an unknown value a "no"', () => {
   const unknown = report({ verdicts: [verdict({ method: 'lora', ability: 'unknown' })] });
   expect(summarise(unknown).title).toBe('The app could not find out what this computer can train.');
+});
+
+const comparison: Comparison = {
+  run_id: 'run-1',
+  created_at: '2026-12-25T09:00:00Z',
+  device: 'Sample GPU 24 GB',
+  model_id: 'sample-8b',
+  method: 'qlora_4bit',
+  weight_bits: 4,
+  parts: [
+    {
+      name: 'weights',
+      label: 'Model weights',
+      formula: 'sample formula for the weights',
+      estimated_bytes: 6 * GIB,
+      measured_bytes: 5 * GIB,
+    },
+    {
+      name: 'overhead',
+      label: 'Driver and spare space',
+      formula: 'sample formula for the rest',
+      estimated_bytes: 3 * GIB,
+      measured_bytes: null,
+    },
+  ],
+  estimated_bytes: 9 * GIB,
+  measured_bytes: 10 * GIB,
+  error: -0.1,
+  low_seconds: 600,
+  high_seconds: 1200,
+  measured_seconds: 900,
+  tokens_per_second: 1234.5,
+};
+
+it('shows each estimate beside its measurement, and the parts with their formulas', async () => {
+  const waiting: Comparison = {
+    ...comparison,
+    run_id: 'run-2',
+    model_id: 'sample-4b',
+    measured_bytes: null,
+    error: null,
+    low_seconds: null,
+    high_seconds: null,
+    measured_seconds: null,
+    tokens_per_second: null,
+  };
+  playEngine({ 'GET /estimates': () => [200, { items: [comparison, waiting] }] });
+  open('tab=estimates');
+  const table = await screen.findByRole('grid', { name: /Runs with their estimate/ });
+  const [first, second] = within(table).getAllByRole('row').slice(1);
+  expect(first?.textContent).toContain('9 GB');
+  expect(first?.textContent).toContain('10 GB');
+  expect(first?.textContent).toContain('10 % too low');
+  expect(first?.textContent).toContain('10 min to 20 min');
+  expect(second?.textContent).toContain('not measured');
+  expect(screen.getByText(/1 run was measured. The largest error is: 10 % too low/)).toBeTruthy();
+  fireEvent.click(first as HTMLElement);
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText('sample formula for the weights')).toBeTruthy();
+  expect(within(dialog).getByText('no value')).toBeTruthy();
+  expect(within(dialog).getByText('1,235 tokens per second')).toBeTruthy();
+});
+
+it('says what to do while there is no estimate', async () => {
+  playEngine({ 'GET /estimates': () => [200, { items: [] }] });
+  open('tab=estimates');
+  expect(await screen.findByText('No run was estimated yet')).toBeTruthy();
+});
+
+it('writes an error in words', () => {
+  expect(errorInWords(0.254)).toBe('25 % too high');
+  expect(errorInWords(-0.031)).toBe('3 % too low');
+  expect(errorInWords(0.001)).toBe('less than 1 %');
+  expect(errorInWords(null)).toBe('not measured');
 });

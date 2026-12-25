@@ -1,12 +1,13 @@
 /** Words and small sums that both parts of the screen use. */
 import type { Schemas } from '@nexgile/api-client';
-import { formatNumber, type Tone } from '@nexgile/ui';
+import { formatDuration, formatNumber, type Tone } from '@nexgile/ui';
 
 export type Report = Schemas['ProbeReport'];
 export type Verdict = Schemas['Verdict'];
 export type Gpu = Schemas['Gpu'];
 export type Pack = Schemas['PackStatus'];
 export type PackKind = Pack['kind'];
+export type Comparison = Schemas['RunComparison'];
 
 const GIB = 1024 ** 3;
 
@@ -89,4 +90,17 @@ export function summarise(report: Report): Summary {
     title: 'Training needs another computer.',
     text: `${gpu?.problem ?? 'This computer has no GPU that can train.'} Everything else works here: prepare data, start training on a GPU server, and look at results. ${chatText}`,
   };
+}
+
+/** An error of 0.1 is an estimate that was 10 % above the measurement. */
+export function errorInWords(error: number | null): string {
+  if (error === null) return 'not measured';
+  const percent = Math.round(Math.abs(error) * 100);
+  if (percent === 0) return 'less than 1 %';
+  return `${formatNumber(percent)} % too ${error > 0 ? 'high' : 'low'}`;
+}
+
+export function timeRange(low: number | null, high: number | null): string {
+  if (low === null || high === null) return 'unknown';
+  return `${formatDuration(low)} to ${formatDuration(high)}`;
 }
