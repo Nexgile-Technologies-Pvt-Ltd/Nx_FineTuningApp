@@ -10,8 +10,10 @@ from datetime import datetime, timedelta
 
 from nx_engine.contracts.catalogue import ModelNotOnThisComputerError, Purpose
 from nx_engine.contracts.evaluation import (
+    Assessment,
     BlindLimitReachedError,
     EvaluationRun,
+    GateResult,
     Subject,
 )
 from nx_engine.contracts.evaluation import RunState as TestState
@@ -224,13 +226,20 @@ class Steps:
             if model.tuned is not None:
                 return Taken(_at(model, RetestStep.DONE))
             return self._stopped(model, run.failure_reason or "The test of its candidate stopped.")
-        found = numbers(run, self._others.evaluation().assess(run.id))
+        found = numbers(run, self._gate_of(model.version_id or "", run))
         model = model.model_copy(
             update={"tuned": found, "live_cost": _cost_of_live(run) or model.live_cost}
         )
         if not found.saw_blind and is_worth_a_look(found):
             return Taken(model)
         return Taken(_at(model, RetestStep.DONE))
+
+    def _gate_of(self, version_id: str, run: EvaluationRun) -> GateResult | Assessment:
+        """`assess` judges every run as one of a model that nobody tuned, and so leaves out the
+        hidden cases. The gate has them. It looks at another run when the test set has changed."""
+        evaluation = self._others.evaluation()
+        gate = evaluation.gate(version_id)
+        return gate if gate.run_id == run.id else evaluation.assess(run.id)
 
     # --- the end ------------------------------------------------------------------------
 

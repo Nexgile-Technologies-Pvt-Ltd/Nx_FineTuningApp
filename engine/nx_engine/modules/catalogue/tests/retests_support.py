@@ -16,14 +16,15 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from nx_engine.contracts.evaluation import (
     Assessment,
     EvaluationRun,
+    GateResult,
     GateStatus,
     ReferenceKind,
     ReferenceResult,
     Rule,
     RuleResult,
     RuleStatus,
-    SubjectKind,
 )
+from nx_engine.contracts.evaluation import RunState as TestState
 from nx_engine.contracts.registry import BaseModel, Version, VersionStatus
 from nx_engine.contracts.training import (
     BaseModelRef,
@@ -87,6 +88,8 @@ class LineTests(FakeEvaluation):
         self.live_passed = LIVE_PASSED
         self.live_cost: int | None = 40_000
         self.assessed: list[str] = []
+        self.open_rules: tuple[RuleResult, ...] = ()
+        """Rules of the gate that nobody can check yet, for example about safety."""
 
     def _finished(self, run: EvaluationRun) -> EvaluationRun:
         run = super()._finished(run)
@@ -108,17 +111,33 @@ class LineTests(FakeEvaluation):
 
     def assess(self, run_id: str) -> Assessment:
         self.assessed.append(run_id)
-        run, judged = self.get_run(run_id), super().assess(run_id)
-        if run.subject.kind is not SubjectKind.VERSION or run.included_blind:
-            return judged
+        return super().assess(run_id)
+
+    def gate(self, version_id: str) -> GateResult:
+        runs = [run for run in self.runs.values() if run.subject.version_id == version_id]
+        ended = [run for run in runs if run.state is TestState.SUCCEEDED]
+        if not ended:
+            return super().gate(version_id)
+        run = next((run for run in reversed(ended) if run.included_blind), ended[-1])
+        judged = super().assess(run.id)
+        is_open = not run.included_blind or bool(self.open_rules)
         hidden = RuleResult(
             rule=Rule.BLIND_SET,
-            status=RuleStatus.NOT_MEASURED,
+            status=RuleStatus.PASSED if run.included_blind else RuleStatus.NOT_MEASURED,
             title="Also good on hidden cases",
             detail="Sample: the hidden cases were not asked.",
         )
-        status = GateStatus.NOT_PASSED
-        return replace(judged, status=status, rules=(*judged.rules, hidden))
+        return GateResult(
+            id=f"gate-{run.id}",
+            version_id=version_id,
+            line_id=run.line_id,
+            status=GateStatus.NOT_PASSED if is_open else judged.status,
+            summary=judged.summary,
+            next_step="",
+            decided_at=run.created_at,
+            rules=(*judged.rules, hidden, *self.open_rules),
+            run_id=run.id,
+        )
 
 
 class Fit(FakeFit):

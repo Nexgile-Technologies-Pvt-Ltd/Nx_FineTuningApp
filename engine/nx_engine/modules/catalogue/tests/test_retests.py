@@ -18,7 +18,13 @@ from nx_engine.contracts.cost import (
     CostSource,
     SourceKind,
 )
-from nx_engine.contracts.evaluation import Difference, SubjectKind
+from nx_engine.contracts.evaluation import (
+    Difference,
+    Rule,
+    RuleResult,
+    RuleStatus,
+    SubjectKind,
+)
 from nx_engine.contracts.evaluation import RunState as TestState
 from nx_engine.contracts.pricing import TokenUsage
 from nx_engine.contracts.projects import LineAction, LineArchivedError
@@ -144,6 +150,28 @@ def test_a_better_candidate_means_retune(world: LineWorld) -> None:
     assert found.tuned and found.tuned.saw_blind
     assert (found.version_name, found.tuned.passed) == ("v2", 192)
     assert test.headline == "v2, tuned on Ministral 3 3B, is better than v1."
+
+
+def test_an_open_rule_about_something_else_does_not_stop_the_look_at_the_hidden_cases(
+    world: LineWorld,
+) -> None:
+    """A new candidate has no safety test yet. The page of the version asks for it."""
+    safety = RuleResult(
+        rule=Rule.SAFETY,
+        status=RuleStatus.NOT_MEASURED,
+        title="As safe as before tuning",
+        detail="Sample: this version has no safety test.",
+    )
+    world.evaluation.open_rules = (safety,)
+    world.bring_here(NEW)
+    world.passes(NEW, 120)
+    test = world.follow(world.start(NEW, tune=True), passes=192)
+    [found] = test.models
+    assert found.tuned and found.tuned.saw_blind
+    assert (found.tuned.passes, found.tuned.why) == (None, safety.detail)
+    assert test.outcome is RetestOutcome.RETUNE
+    assert safety.detail in test.detail
+    assert "finish its tests" in test.next_step
 
 
 def test_an_equal_candidate_is_worth_it_only_when_it_costs_clearly_less(world: LineWorld) -> None:

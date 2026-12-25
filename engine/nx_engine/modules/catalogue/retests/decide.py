@@ -18,6 +18,7 @@ from nx_engine.contracts.evaluation import (
     Assessment,
     Difference,
     EvaluationRun,
+    GateResult,
     Rule,
     RuleStatus,
 )
@@ -45,7 +46,7 @@ class Verdict:
     best: RetestModel | None = None
 
 
-def numbers(run: EvaluationRun, judged: Assessment) -> RetestNumbers:
+def numbers(run: EvaluationRun, judged: Assessment | GateResult) -> RetestNumbers:
     """What a finished test run says, by the policy of the model line."""
     score = run.score
     cases, passed, errors = (score.cases, score.passed, score.errors) if score else (0, 0, 0)
@@ -81,21 +82,21 @@ def numbers(run: EvaluationRun, judged: Assessment) -> RetestNumbers:
     )
 
 
-def _passes(run: EvaluationRun, judged: Assessment) -> tuple[bool | None, str]:
+def _passes(run: EvaluationRun, judged: Assessment | GateResult) -> tuple[bool | None, str]:
     failed = [rule for rule in judged.rules if rule.status is RuleStatus.FAILED]
     if failed:
         return False, failed[0].detail or failed[0].title
     if judged.passed:
         return True, ""
     open_rules = [rule for rule in judged.rules if not rule.is_ok]
-    if open_rules and all(rule.rule is Rule.BLIND_SET for rule in open_rules):
-        return None, NOT_SEEN if not run.included_blind else open_rules[0].detail
+    if not run.included_blind and any(rule.rule is Rule.BLIND_SET for rule in open_rules):
+        return None, NOT_SEEN  # Others can be open too: nobody tested its safety yet.
     return None, (open_rules[0].detail or open_rules[0].title) if open_rules else judged.summary
 
 
 def is_worth_a_look(found: RetestNumbers) -> bool:
-    """Only a candidate that has done well so far may use up a look at the hidden part. An untuned
-    model never does: `evaluation` does not ask for it."""
+    """Only a candidate that no rule refuses so far may use up a look at the hidden part. An
+    untuned model never does: `evaluation` does not ask for it."""
     return found.why == NOT_SEEN and found.difference is not Difference.WORSE
 
 
