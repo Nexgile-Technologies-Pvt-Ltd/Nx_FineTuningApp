@@ -1,0 +1,4691 @@
+{
+ "about": "Made up. Not a result. The engine worked it out from an invented model line.",
+ "timeline": {
+  "line_id": "01900000-0000-7000-8000-000000000011",
+  "line_name": "Sample: Claims triage",
+  "project_id": "01900000-0000-7000-8000-000000000001",
+  "since": "2026-09-26T00:00:00Z",
+  "until": "2026-12-25T00:00:00Z",
+  "whole_days_until": "2026-12-25T00:00:00Z",
+  "is_sample_data": true,
+  "versions": [
+   {
+    "id": "01900000-0000-7000-8000-000000001701",
+    "name": "v1",
+    "number": 1
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000001702",
+    "name": "v2",
+    "number": 2
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000001703",
+    "name": "v3",
+    "number": 3
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000001611",
+    "name": "v4",
+    "number": 4
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000001612",
+    "name": "v5",
+    "number": 5
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000001614",
+    "name": "v6",
+    "number": 6
+   },
+   {
+    "id": "01900000-0000-7000-8000-000000001707",
+    "name": "v7",
+    "number": 7
+   }
+  ],
+  "quality": {
+   "days": [
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-02T00:00:00Z",
+     "until": "2026-11-09T00:00:00Z",
+     "good": 18,
+     "size": 30,
+     "not_scored": 0,
+     "rate": 0.6,
+     "low": 0.42320360121215705,
+     "high": 0.7540937198355525,
+     "state": "no_clear_change",
+     "reason": "Sample: 18 of 30 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-03T00:00:00Z",
+     "until": "2026-11-10T00:00:00Z",
+     "good": 28,
+     "size": 40,
+     "not_scored": 0,
+     "rate": 0.7,
+     "low": 0.5456998105658182,
+     "high": 0.8192515484507963,
+     "state": "no_clear_change",
+     "reason": "Sample: 28 of 40 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-04T00:00:00Z",
+     "until": "2026-11-11T00:00:00Z",
+     "good": 34,
+     "size": 50,
+     "not_scored": 0,
+     "rate": 0.68,
+     "low": 0.5418970258032244,
+     "high": 0.7924178381324746,
+     "state": "no_clear_change",
+     "reason": "Sample: 34 of 50 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-05T00:00:00Z",
+     "until": "2026-11-12T00:00:00Z",
+     "good": 38,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.6333333333333333,
+     "low": 0.506830005299727,
+     "high": 0.7437908338911456,
+     "state": "no_clear_change",
+     "reason": "Sample: 38 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-06T00:00:00Z",
+     "until": "2026-11-13T00:00:00Z",
+     "good": 44,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.6285714285714286,
+     "low": 0.5114720106556132,
+     "high": 0.7322934873816878,
+     "state": "no_clear_change",
+     "reason": "Sample: 44 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-07T00:00:00Z",
+     "until": "2026-11-14T00:00:00Z",
+     "good": 46,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.6571428571428571,
+     "low": 0.5403954960407292,
+     "high": 0.7575401126715274,
+     "state": "no_clear_change",
+     "reason": "Sample: 46 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-08T00:00:00Z",
+     "until": "2026-11-15T00:00:00Z",
+     "good": 49,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7,
+     "low": 0.584556826663537,
+     "high": 0.7946339480611533,
+     "state": "no_clear_change",
+     "reason": "Sample: 49 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-09T00:00:00Z",
+     "until": "2026-11-16T00:00:00Z",
+     "good": 49,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7,
+     "low": 0.584556826663537,
+     "high": 0.7946339480611533,
+     "state": "no_clear_change",
+     "reason": "Sample: 49 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-10T00:00:00Z",
+     "until": "2026-11-17T00:00:00Z",
+     "good": 48,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.6857142857142857,
+     "low": 0.5697286191959208,
+     "high": 0.7823771001912918,
+     "state": "no_clear_change",
+     "reason": "Sample: 48 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-17T00:00:00Z",
+     "until": "2026-11-18T00:00:00Z",
+     "good": 0,
+     "size": 0,
+     "not_scored": 0,
+     "rate": null,
+     "low": null,
+     "high": null,
+     "state": "gap",
+     "reason": "No request came on this day.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-12T00:00:00Z",
+     "until": "2026-11-19T00:00:00Z",
+     "good": 44,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.7333333333333333,
+     "low": 0.6099128680007747,
+     "high": 0.8286736005832526,
+     "state": "no_clear_change",
+     "reason": "Sample: 44 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-13T00:00:00Z",
+     "until": "2026-11-20T00:00:00Z",
+     "good": 45,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.75,
+     "low": 0.6276792981955739,
+     "high": 0.8422347752873125,
+     "state": "no_clear_change",
+     "reason": "Sample: 45 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-14T00:00:00Z",
+     "until": "2026-11-21T00:00:00Z",
+     "good": 44,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.7333333333333333,
+     "low": 0.6099128680007747,
+     "high": 0.8286736005832526,
+     "state": "no_clear_change",
+     "reason": "Sample: 44 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-15T00:00:00Z",
+     "until": "2026-11-22T00:00:00Z",
+     "good": 45,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.75,
+     "low": 0.6276792981955739,
+     "high": 0.8422347752873125,
+     "state": "no_clear_change",
+     "reason": "Sample: 45 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-16T00:00:00Z",
+     "until": "2026-11-23T00:00:00Z",
+     "good": 47,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.7833333333333333,
+     "low": 0.6637997232345094,
+     "high": 0.8687695600460952,
+     "state": "no_clear_change",
+     "reason": "Sample: 47 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-18T00:00:00Z",
+     "until": "2026-11-24T00:00:00Z",
+     "good": 44,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.7333333333333333,
+     "low": 0.6099128680007747,
+     "high": 0.8286736005832526,
+     "state": "no_clear_change",
+     "reason": "Sample: 44 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-18T00:00:00Z",
+     "until": "2026-11-25T00:00:00Z",
+     "good": 51,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7285714285714285,
+     "low": 0.6145568816853749,
+     "high": 0.8188040037142711,
+     "state": "no_clear_change",
+     "reason": "Sample: 51 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-19T00:00:00Z",
+     "until": "2026-11-26T00:00:00Z",
+     "good": 52,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7428571428571429,
+     "low": 0.6297386975762557,
+     "high": 0.8307072431608685,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-20T00:00:00Z",
+     "until": "2026-11-27T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-21T00:00:00Z",
+     "until": "2026-11-28T00:00:00Z",
+     "good": 56,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8,
+     "low": 0.6918335540922739,
+     "high": 0.8769526079947617,
+     "state": "no_clear_change",
+     "reason": "Sample: 56 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-22T00:00:00Z",
+     "until": "2026-11-29T00:00:00Z",
+     "good": 55,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7857142857142857,
+     "low": 0.6760881364169021,
+     "high": 0.8656129703326555,
+     "state": "no_clear_change",
+     "reason": "Sample: 55 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-23T00:00:00Z",
+     "until": "2026-11-30T00:00:00Z",
+     "good": 54,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7714285714285715,
+     "low": 0.6604966831096682,
+     "high": 0.8541193683024116,
+     "state": "no_clear_change",
+     "reason": "Sample: 54 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-24T00:00:00Z",
+     "until": "2026-12-01T00:00:00Z",
+     "good": 55,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7857142857142857,
+     "low": 0.6760881364169021,
+     "high": 0.8656129703326555,
+     "state": "no_clear_change",
+     "reason": "Sample: 55 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-25T00:00:00Z",
+     "until": "2026-12-02T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-26T00:00:00Z",
+     "until": "2026-12-03T00:00:00Z",
+     "good": 54,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7714285714285715,
+     "low": 0.6604966831096682,
+     "high": 0.8541193683024116,
+     "state": "no_clear_change",
+     "reason": "Sample: 54 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-27T00:00:00Z",
+     "until": "2026-12-04T00:00:00Z",
+     "good": 55,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7857142857142857,
+     "low": 0.6760881364169021,
+     "high": 0.8656129703326555,
+     "state": "no_clear_change",
+     "reason": "Sample: 55 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-28T00:00:00Z",
+     "until": "2026-12-05T00:00:00Z",
+     "good": 52,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7428571428571429,
+     "low": 0.6297386975762557,
+     "high": 0.8307072431608685,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-29T00:00:00Z",
+     "until": "2026-12-06T00:00:00Z",
+     "good": 52,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7428571428571429,
+     "low": 0.6297386975762557,
+     "high": 0.8307072431608685,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-11-30T00:00:00Z",
+     "until": "2026-12-07T00:00:00Z",
+     "good": 52,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7428571428571429,
+     "low": 0.6297386975762557,
+     "high": 0.8307072431608685,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-01T00:00:00Z",
+     "until": "2026-12-08T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-02T00:00:00Z",
+     "until": "2026-12-09T00:00:00Z",
+     "good": 56,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8,
+     "low": 0.6918335540922739,
+     "high": 0.8769526079947617,
+     "state": "no_clear_change",
+     "reason": "Sample: 56 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-03T00:00:00Z",
+     "until": "2026-12-10T00:00:00Z",
+     "good": 55,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7857142857142857,
+     "low": 0.6760881364169021,
+     "high": 0.8656129703326555,
+     "state": "no_clear_change",
+     "reason": "Sample: 55 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-04T00:00:00Z",
+     "until": "2026-12-11T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-05T00:00:00Z",
+     "until": "2026-12-12T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-06T00:00:00Z",
+     "until": "2026-12-13T00:00:00Z",
+     "good": 51,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7285714285714285,
+     "low": 0.6145568816853749,
+     "high": 0.8188040037142711,
+     "state": "no_clear_change",
+     "reason": "Sample: 51 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-07T00:00:00Z",
+     "until": "2026-12-14T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-08T00:00:00Z",
+     "until": "2026-12-15T00:00:00Z",
+     "good": 51,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7285714285714285,
+     "low": 0.6145568816853749,
+     "high": 0.8188040037142711,
+     "state": "no_clear_change",
+     "reason": "Sample: 51 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-09T00:00:00Z",
+     "until": "2026-12-16T00:00:00Z",
+     "good": 51,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7285714285714285,
+     "low": 0.6145568816853749,
+     "high": 0.8188040037142711,
+     "state": "no_clear_change",
+     "reason": "Sample: 51 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-10T00:00:00Z",
+     "until": "2026-12-17T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-11T00:00:00Z",
+     "until": "2026-12-18T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-12T00:00:00Z",
+     "until": "2026-12-19T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-13T00:00:00Z",
+     "until": "2026-12-20T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-14T00:00:00Z",
+     "until": "2026-12-21T00:00:00Z",
+     "good": 49,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7,
+     "low": 0.584556826663537,
+     "high": 0.7946339480611533,
+     "state": "no_clear_change",
+     "reason": "Sample: 49 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-15T00:00:00Z",
+     "until": "2026-12-22T00:00:00Z",
+     "good": 53,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7571428571428571,
+     "low": 0.6450496067518611,
+     "high": 0.8424813893227409,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-16T00:00:00Z",
+     "until": "2026-12-23T00:00:00Z",
+     "good": 52,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7428571428571429,
+     "low": 0.6297386975762557,
+     "high": 0.8307072431608685,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-17T00:00:00Z",
+     "until": "2026-12-24T00:00:00Z",
+     "good": 52,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7428571428571429,
+     "low": 0.6297386975762557,
+     "high": 0.8307072431608685,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001703",
+     "since": "2026-12-18T00:00:00Z",
+     "until": "2026-12-25T00:00:00Z",
+     "good": 52,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.7428571428571429,
+     "low": 0.6297386975762557,
+     "high": 0.8307072431608685,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-09-29T00:00:00Z",
+     "until": "2026-10-06T00:00:00Z",
+     "good": 25,
+     "size": 30,
+     "not_scored": 0,
+     "rate": 0.8333333333333334,
+     "low": 0.6643564934133498,
+     "high": 0.9266345767456822,
+     "state": "no_clear_change",
+     "reason": "Sample: 25 of 30 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-09-30T00:00:00Z",
+     "until": "2026-10-07T00:00:00Z",
+     "good": 35,
+     "size": 40,
+     "not_scored": 0,
+     "rate": 0.875,
+     "low": 0.7388788003201472,
+     "high": 0.9454049978360051,
+     "state": "no_clear_change",
+     "reason": "Sample: 35 of 40 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-01T00:00:00Z",
+     "until": "2026-10-08T00:00:00Z",
+     "good": 45,
+     "size": 50,
+     "not_scored": 0,
+     "rate": 0.9,
+     "low": 0.7863976845138676,
+     "high": 0.956524235343241,
+     "state": "no_clear_change",
+     "reason": "Sample: 45 of 50 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-02T00:00:00Z",
+     "until": "2026-10-09T00:00:00Z",
+     "good": 53,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.8833333333333333,
+     "low": 0.7782121187599428,
+     "high": 0.9423227939138165,
+     "state": "no_clear_change",
+     "reason": "Sample: 53 of 60 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-03T00:00:00Z",
+     "until": "2026-10-10T00:00:00Z",
+     "good": 63,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9,
+     "low": 0.8076708506230581,
+     "high": 0.9507106988263228,
+     "state": "no_clear_change",
+     "reason": "Sample: 63 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-04T00:00:00Z",
+     "until": "2026-10-11T00:00:00Z",
+     "good": 65,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9285714285714286,
+     "low": 0.8434458769666427,
+     "high": 0.9691057831576938,
+     "state": "no_clear_change",
+     "reason": "Sample: 65 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-05T00:00:00Z",
+     "until": "2026-10-12T00:00:00Z",
+     "good": 67,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9571428571428572,
+     "low": 0.8814033116891541,
+     "high": 0.9853184591101384,
+     "state": "no_clear_change",
+     "reason": "Sample: 67 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-06T00:00:00Z",
+     "until": "2026-10-13T00:00:00Z",
+     "good": 66,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9428571428571428,
+     "low": 0.8620804944065945,
+     "high": 0.9775562210552198,
+     "state": "no_clear_change",
+     "reason": "Sample: 66 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-07T00:00:00Z",
+     "until": "2026-10-14T00:00:00Z",
+     "good": 63,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9,
+     "low": 0.8076708506230581,
+     "high": 0.9507106988263228,
+     "state": "no_clear_change",
+     "reason": "Sample: 63 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-08T00:00:00Z",
+     "until": "2026-10-15T00:00:00Z",
+     "good": 60,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8571428571428571,
+     "low": 0.7566158002412102,
+     "high": 0.9205105831957368,
+     "state": "no_clear_change",
+     "reason": "Sample: 60 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-09T00:00:00Z",
+     "until": "2026-10-16T00:00:00Z",
+     "good": 61,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8714285714285714,
+     "low": 0.7733524395924436,
+     "high": 0.9308589991819813,
+     "state": "no_clear_change",
+     "reason": "Sample: 61 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-10T00:00:00Z",
+     "until": "2026-10-17T00:00:00Z",
+     "good": 61,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8714285714285714,
+     "low": 0.7733524395924436,
+     "high": 0.9308589991819813,
+     "state": "no_clear_change",
+     "reason": "Sample: 61 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-11T00:00:00Z",
+     "until": "2026-10-18T00:00:00Z",
+     "good": 60,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8571428571428571,
+     "low": 0.7566158002412102,
+     "high": 0.9205105831957368,
+     "state": "no_clear_change",
+     "reason": "Sample: 60 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-12T00:00:00Z",
+     "until": "2026-10-19T00:00:00Z",
+     "good": 59,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8428571428571429,
+     "low": 0.7401175333019485,
+     "high": 0.9099237947975207,
+     "state": "no_clear_change",
+     "reason": "Sample: 59 of 70 answers are as good as those of the reference.",
+     "group": 0
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-19T00:00:00Z",
+     "until": "2026-10-20T00:00:00Z",
+     "good": 0,
+     "size": 0,
+     "not_scored": 0,
+     "rate": null,
+     "low": null,
+     "high": null,
+     "state": "gap",
+     "reason": "Nothing was measured on this day.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-20T00:00:00Z",
+     "until": "2026-10-21T00:00:00Z",
+     "good": 0,
+     "size": 0,
+     "not_scored": 0,
+     "rate": null,
+     "low": null,
+     "high": null,
+     "state": "gap",
+     "reason": "Nothing was measured on this day.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-15T00:00:00Z",
+     "until": "2026-10-22T00:00:00Z",
+     "good": 25,
+     "size": 30,
+     "not_scored": 0,
+     "rate": 0.8333333333333334,
+     "low": 0.6643564934133498,
+     "high": 0.9266345767456822,
+     "state": "no_clear_change",
+     "reason": "Sample: 25 of 30 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-16T00:00:00Z",
+     "until": "2026-10-23T00:00:00Z",
+     "good": 34,
+     "size": 40,
+     "not_scored": 0,
+     "rate": 0.85,
+     "low": 0.7092767550401498,
+     "high": 0.9293881232389256,
+     "state": "no_clear_change",
+     "reason": "Sample: 34 of 40 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-17T00:00:00Z",
+     "until": "2026-10-24T00:00:00Z",
+     "good": 43,
+     "size": 50,
+     "not_scored": 0,
+     "rate": 0.86,
+     "low": 0.7381380617631021,
+     "high": 0.9304916661082956,
+     "state": "no_clear_change",
+     "reason": "Sample: 43 of 50 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-18T00:00:00Z",
+     "until": "2026-10-25T00:00:00Z",
+     "good": 52,
+     "size": 60,
+     "not_scored": 0,
+     "rate": 0.8666666666666667,
+     "low": 0.7583484022266194,
+     "high": 0.9308589055482808,
+     "state": "no_clear_change",
+     "reason": "Sample: 52 of 60 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-19T00:00:00Z",
+     "until": "2026-10-26T00:00:00Z",
+     "good": 60,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8571428571428571,
+     "low": 0.7566158002412102,
+     "high": 0.9205105831957368,
+     "state": "no_clear_change",
+     "reason": "Sample: 60 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-20T00:00:00Z",
+     "until": "2026-10-27T00:00:00Z",
+     "good": 60,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8571428571428571,
+     "low": 0.7566158002412102,
+     "high": 0.9205105831957368,
+     "state": "no_clear_change",
+     "reason": "Sample: 60 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-21T00:00:00Z",
+     "until": "2026-10-28T00:00:00Z",
+     "good": 60,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8571428571428571,
+     "low": 0.7566158002412102,
+     "high": 0.9205105831957368,
+     "state": "no_clear_change",
+     "reason": "Sample: 60 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-22T00:00:00Z",
+     "until": "2026-10-29T00:00:00Z",
+     "good": 61,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8714285714285714,
+     "low": 0.7733524395924436,
+     "high": 0.9308589991819813,
+     "state": "no_clear_change",
+     "reason": "Sample: 61 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-23T00:00:00Z",
+     "until": "2026-10-30T00:00:00Z",
+     "good": 62,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8857142857142857,
+     "low": 0.7903577832753927,
+     "high": 0.9409387108365102,
+     "state": "no_clear_change",
+     "reason": "Sample: 62 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-24T00:00:00Z",
+     "until": "2026-10-31T00:00:00Z",
+     "good": 62,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8857142857142857,
+     "low": 0.7903577832753927,
+     "high": 0.9409387108365102,
+     "state": "no_clear_change",
+     "reason": "Sample: 62 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-25T00:00:00Z",
+     "until": "2026-11-01T00:00:00Z",
+     "good": 62,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8857142857142857,
+     "low": 0.7903577832753927,
+     "high": 0.9409387108365102,
+     "state": "no_clear_change",
+     "reason": "Sample: 62 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-26T00:00:00Z",
+     "until": "2026-11-02T00:00:00Z",
+     "good": 62,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8857142857142857,
+     "low": 0.7903577832753927,
+     "high": 0.9409387108365102,
+     "state": "no_clear_change",
+     "reason": "Sample: 62 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-27T00:00:00Z",
+     "until": "2026-11-03T00:00:00Z",
+     "good": 63,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9,
+     "low": 0.8076708506230581,
+     "high": 0.9507106988263228,
+     "state": "no_clear_change",
+     "reason": "Sample: 63 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-28T00:00:00Z",
+     "until": "2026-11-04T00:00:00Z",
+     "good": 64,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9142857142857143,
+     "low": 0.8253432741988365,
+     "high": 0.9601233305880221,
+     "state": "no_clear_change",
+     "reason": "Sample: 64 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-29T00:00:00Z",
+     "until": "2026-11-05T00:00:00Z",
+     "good": 64,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.9142857142857143,
+     "low": 0.8253432741988365,
+     "high": 0.9601233305880221,
+     "state": "no_clear_change",
+     "reason": "Sample: 64 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-10-30T00:00:00Z",
+     "until": "2026-11-06T00:00:00Z",
+     "good": 62,
+     "size": 70,
+     "not_scored": 0,
+     "rate": 0.8857142857142857,
+     "low": 0.7903577832753927,
+     "high": 0.9409387108365102,
+     "state": "no_clear_change",
+     "reason": "Sample: 62 of 70 answers are as good as those of the reference.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-11-06T00:00:00Z",
+     "until": "2026-11-07T00:00:00Z",
+     "good": 0,
+     "size": 0,
+     "not_scored": 0,
+     "rate": null,
+     "low": null,
+     "high": null,
+     "state": "gap",
+     "reason": "No request came on this day.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-11-07T00:00:00Z",
+     "until": "2026-11-08T00:00:00Z",
+     "good": 0,
+     "size": 0,
+     "not_scored": 0,
+     "rate": null,
+     "low": null,
+     "high": null,
+     "state": "gap",
+     "reason": "No request came on this day.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-11-08T00:00:00Z",
+     "until": "2026-11-09T00:00:00Z",
+     "good": 0,
+     "size": 0,
+     "not_scored": 0,
+     "rate": null,
+     "low": null,
+     "high": null,
+     "state": "gap",
+     "reason": "No request came on this day.",
+     "group": 1
+    },
+    {
+     "version_id": "01900000-0000-7000-8000-000000001702",
+     "since": "2026-11-09T00:00:00Z",
+     "until": "2026-11-10T00:00:00Z",
+     "good": 0,
+     "size": 0,
+     "not_scored": 0,
+     "rate": null,
+     "low": null,
+     "high": null,
+     "state": "gap",
+     "reason": "No request came on this day.",
+     "group": 1
+    }
+   ],
+   "begins": {
+    "at": "2026-10-03T00:00:00Z",
+    "reason": "Older numbers were removed after 60 days, by the rule for them.",
+    "was_removed": true
+   },
+   "nothing": null
+  },
+  "drift": {
+   "days": [
+    {
+     "since": "2026-09-27T00:00:00Z",
+     "until": "2026-10-04T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-09-28T00:00:00Z",
+     "until": "2026-10-05T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-09-29T00:00:00Z",
+     "until": "2026-10-06T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-09-30T00:00:00Z",
+     "until": "2026-10-07T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-01T00:00:00Z",
+     "until": "2026-10-08T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-02T00:00:00Z",
+     "until": "2026-10-09T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-03T00:00:00Z",
+     "until": "2026-10-10T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-04T00:00:00Z",
+     "until": "2026-10-11T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-05T00:00:00Z",
+     "until": "2026-10-12T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-06T00:00:00Z",
+     "until": "2026-10-13T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-07T00:00:00Z",
+     "until": "2026-10-14T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-08T00:00:00Z",
+     "until": "2026-10-15T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-09T00:00:00Z",
+     "until": "2026-10-16T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-10T00:00:00Z",
+     "until": "2026-10-17T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-11T00:00:00Z",
+     "until": "2026-10-18T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-12T00:00:00Z",
+     "until": "2026-10-19T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-13T00:00:00Z",
+     "until": "2026-10-20T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-14T00:00:00Z",
+     "until": "2026-10-21T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-15T00:00:00Z",
+     "until": "2026-10-22T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-16T00:00:00Z",
+     "until": "2026-10-23T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-17T00:00:00Z",
+     "until": "2026-10-24T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-18T00:00:00Z",
+     "until": "2026-10-25T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-19T00:00:00Z",
+     "until": "2026-10-26T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-20T00:00:00Z",
+     "until": "2026-10-27T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-21T00:00:00Z",
+     "until": "2026-10-28T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-22T00:00:00Z",
+     "until": "2026-10-29T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-23T00:00:00Z",
+     "until": "2026-10-30T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-24T00:00:00Z",
+     "until": "2026-10-31T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-25T00:00:00Z",
+     "until": "2026-11-01T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-26T00:00:00Z",
+     "until": "2026-11-02T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-27T00:00:00Z",
+     "until": "2026-11-03T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-28T00:00:00Z",
+     "until": "2026-11-04T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-29T00:00:00Z",
+     "until": "2026-11-05T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-30T00:00:00Z",
+     "until": "2026-11-06T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-10-31T00:00:00Z",
+     "until": "2026-11-07T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-01T00:00:00Z",
+     "until": "2026-11-08T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-02T00:00:00Z",
+     "until": "2026-11-09T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-03T00:00:00Z",
+     "until": "2026-11-10T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-04T00:00:00Z",
+     "until": "2026-11-11T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-05T00:00:00Z",
+     "until": "2026-11-12T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-06T00:00:00Z",
+     "until": "2026-11-13T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-07T00:00:00Z",
+     "until": "2026-11-14T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-08T00:00:00Z",
+     "until": "2026-11-15T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-09T00:00:00Z",
+     "until": "2026-11-16T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-10T00:00:00Z",
+     "until": "2026-11-17T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-11T00:00:00Z",
+     "until": "2026-11-18T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-12T00:00:00Z",
+     "until": "2026-11-19T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-13T00:00:00Z",
+     "until": "2026-11-20T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-14T00:00:00Z",
+     "until": "2026-11-21T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-15T00:00:00Z",
+     "until": "2026-11-22T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-16T00:00:00Z",
+     "until": "2026-11-23T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-17T00:00:00Z",
+     "until": "2026-11-24T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-18T00:00:00Z",
+     "until": "2026-11-25T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-19T00:00:00Z",
+     "until": "2026-11-26T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-20T00:00:00Z",
+     "until": "2026-11-27T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-21T00:00:00Z",
+     "until": "2026-11-28T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-22T00:00:00Z",
+     "until": "2026-11-29T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-23T00:00:00Z",
+     "until": "2026-11-30T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-24T00:00:00Z",
+     "until": "2026-12-01T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-25T00:00:00Z",
+     "until": "2026-12-02T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-26T00:00:00Z",
+     "until": "2026-12-03T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-27T00:00:00Z",
+     "until": "2026-12-04T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-28T00:00:00Z",
+     "until": "2026-12-05T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-29T00:00:00Z",
+     "until": "2026-12-06T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-11-30T00:00:00Z",
+     "until": "2026-12-07T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-01T00:00:00Z",
+     "until": "2026-12-08T00:00:00Z",
+     "size": 210,
+     "change": 0.0,
+     "state": "no_clear_change",
+     "reason": "Sample: people ask the same as at the start.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-02T00:00:00Z",
+     "until": "2026-12-09T00:00:00Z",
+     "size": 210,
+     "change": 0.12000000000000001,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 12% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-03T00:00:00Z",
+     "until": "2026-12-10T00:00:00Z",
+     "size": 210,
+     "change": 0.14,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 14% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-04T00:00:00Z",
+     "until": "2026-12-11T00:00:00Z",
+     "size": 210,
+     "change": 0.16,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 16% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-05T00:00:00Z",
+     "until": "2026-12-12T00:00:00Z",
+     "size": 210,
+     "change": 0.18,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 18% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-06T00:00:00Z",
+     "until": "2026-12-13T00:00:00Z",
+     "size": 210,
+     "change": 0.2,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 20% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-07T00:00:00Z",
+     "until": "2026-12-14T00:00:00Z",
+     "size": 210,
+     "change": 0.22,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 22% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-08T00:00:00Z",
+     "until": "2026-12-15T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-09T00:00:00Z",
+     "until": "2026-12-16T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-10T00:00:00Z",
+     "until": "2026-12-17T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-11T00:00:00Z",
+     "until": "2026-12-18T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-12T00:00:00Z",
+     "until": "2026-12-19T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-13T00:00:00Z",
+     "until": "2026-12-20T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-14T00:00:00Z",
+     "until": "2026-12-21T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-15T00:00:00Z",
+     "until": "2026-12-22T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-16T00:00:00Z",
+     "until": "2026-12-23T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-17T00:00:00Z",
+     "until": "2026-12-24T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    },
+    {
+     "since": "2026-12-18T00:00:00Z",
+     "until": "2026-12-25T00:00:00Z",
+     "size": 210,
+     "change": 0.24,
+     "state": "changed",
+     "reason": "Sample: the task “claims-appeal” makes up 24% of the requests, and it was 0%.",
+     "group": 0
+    }
+   ],
+   "begins": {
+    "at": "2026-09-27T00:00:00Z",
+    "reason": "The first compared questions came on this day.",
+    "was_removed": false
+   },
+   "nothing": null
+  },
+  "traffic": {
+   "days": [
+    {
+     "start": "2026-09-26T00:00:00Z",
+     "end": "2026-09-27T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-09-27T00:00:00Z",
+     "end": "2026-09-28T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-09-28T00:00:00Z",
+     "end": "2026-09-29T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-09-29T00:00:00Z",
+     "end": "2026-09-30T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-09-30T00:00:00Z",
+     "end": "2026-10-01T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-01T00:00:00Z",
+     "end": "2026-10-02T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-02T00:00:00Z",
+     "end": "2026-10-03T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-03T00:00:00Z",
+     "end": "2026-10-04T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-04T00:00:00Z",
+     "end": "2026-10-05T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-05T00:00:00Z",
+     "end": "2026-10-06T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-06T00:00:00Z",
+     "end": "2026-10-07T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-07T00:00:00Z",
+     "end": "2026-10-08T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-08T00:00:00Z",
+     "end": "2026-10-09T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-09T00:00:00Z",
+     "end": "2026-10-10T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-10T00:00:00Z",
+     "end": "2026-10-11T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-11T00:00:00Z",
+     "end": "2026-10-12T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-12T00:00:00Z",
+     "end": "2026-10-13T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-13T00:00:00Z",
+     "end": "2026-10-14T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-14T00:00:00Z",
+     "end": "2026-10-15T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-15T00:00:00Z",
+     "end": "2026-10-16T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-16T00:00:00Z",
+     "end": "2026-10-17T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-17T00:00:00Z",
+     "end": "2026-10-18T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-18T00:00:00Z",
+     "end": "2026-10-19T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-19T00:00:00Z",
+     "end": "2026-10-20T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-20T00:00:00Z",
+     "end": "2026-10-21T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-21T00:00:00Z",
+     "end": "2026-10-22T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-22T00:00:00Z",
+     "end": "2026-10-23T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-23T00:00:00Z",
+     "end": "2026-10-24T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-24T00:00:00Z",
+     "end": "2026-10-25T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-25T00:00:00Z",
+     "end": "2026-10-26T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-10-26T00:00:00Z",
+     "end": "2026-10-27T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-27T00:00:00Z",
+     "end": "2026-10-28T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-28T00:00:00Z",
+     "end": "2026-10-29T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-29T00:00:00Z",
+     "end": "2026-10-30T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-30T00:00:00Z",
+     "end": "2026-10-31T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 15
+      }
+     ]
+    },
+    {
+     "start": "2026-10-31T00:00:00Z",
+     "end": "2026-11-01T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 12
+      }
+     ]
+    },
+    {
+     "start": "2026-11-01T00:00:00Z",
+     "end": "2026-11-02T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 10
+      },
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 2
+      }
+     ]
+    },
+    {
+     "start": "2026-11-02T00:00:00Z",
+     "end": "2026-11-03T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 13
+      },
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 2
+      }
+     ]
+    },
+    {
+     "start": "2026-11-03T00:00:00Z",
+     "end": "2026-11-04T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 13
+      },
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 2
+      }
+     ]
+    },
+    {
+     "start": "2026-11-04T00:00:00Z",
+     "end": "2026-11-05T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 13
+      },
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 2
+      }
+     ]
+    },
+    {
+     "start": "2026-11-05T00:00:00Z",
+     "end": "2026-11-06T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001702",
+       "requests": 13
+      },
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 2
+      }
+     ]
+    },
+    {
+     "start": "2026-11-06T00:00:00Z",
+     "end": "2026-11-07T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-07T00:00:00Z",
+     "end": "2026-11-08T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-08T00:00:00Z",
+     "end": "2026-11-09T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-09T00:00:00Z",
+     "end": "2026-11-10T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-10T00:00:00Z",
+     "end": "2026-11-11T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-11T00:00:00Z",
+     "end": "2026-11-12T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-12T00:00:00Z",
+     "end": "2026-11-13T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-13T00:00:00Z",
+     "end": "2026-11-14T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-14T00:00:00Z",
+     "end": "2026-11-15T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-15T00:00:00Z",
+     "end": "2026-11-16T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-16T00:00:00Z",
+     "end": "2026-11-17T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-17T00:00:00Z",
+     "end": "2026-11-18T00:00:00Z",
+     "requests": 0,
+     "versions": []
+    },
+    {
+     "start": "2026-11-18T00:00:00Z",
+     "end": "2026-11-19T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-19T00:00:00Z",
+     "end": "2026-11-20T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-20T00:00:00Z",
+     "end": "2026-11-21T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-21T00:00:00Z",
+     "end": "2026-11-22T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-22T00:00:00Z",
+     "end": "2026-11-23T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-23T00:00:00Z",
+     "end": "2026-11-24T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-24T00:00:00Z",
+     "end": "2026-11-25T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-25T00:00:00Z",
+     "end": "2026-11-26T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-26T00:00:00Z",
+     "end": "2026-11-27T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-27T00:00:00Z",
+     "end": "2026-11-28T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-11-28T00:00:00Z",
+     "end": "2026-11-29T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-29T00:00:00Z",
+     "end": "2026-11-30T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-11-30T00:00:00Z",
+     "end": "2026-12-01T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-01T00:00:00Z",
+     "end": "2026-12-02T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-02T00:00:00Z",
+     "end": "2026-12-03T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-03T00:00:00Z",
+     "end": "2026-12-04T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-04T00:00:00Z",
+     "end": "2026-12-05T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-05T00:00:00Z",
+     "end": "2026-12-06T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-12-06T00:00:00Z",
+     "end": "2026-12-07T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-12-07T00:00:00Z",
+     "end": "2026-12-08T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-08T00:00:00Z",
+     "end": "2026-12-09T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-09T00:00:00Z",
+     "end": "2026-12-10T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-10T00:00:00Z",
+     "end": "2026-12-11T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-11T00:00:00Z",
+     "end": "2026-12-12T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-12T00:00:00Z",
+     "end": "2026-12-13T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-12-13T00:00:00Z",
+     "end": "2026-12-14T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-12-14T00:00:00Z",
+     "end": "2026-12-15T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-15T00:00:00Z",
+     "end": "2026-12-16T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-16T00:00:00Z",
+     "end": "2026-12-17T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-17T00:00:00Z",
+     "end": "2026-12-18T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-18T00:00:00Z",
+     "end": "2026-12-19T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-19T00:00:00Z",
+     "end": "2026-12-20T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-12-20T00:00:00Z",
+     "end": "2026-12-21T00:00:00Z",
+     "requests": 24,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 14
+      }
+     ]
+    },
+    {
+     "start": "2026-12-21T00:00:00Z",
+     "end": "2026-12-22T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-22T00:00:00Z",
+     "end": "2026-12-23T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-23T00:00:00Z",
+     "end": "2026-12-24T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    },
+    {
+     "start": "2026-12-24T00:00:00Z",
+     "end": "2026-12-25T00:00:00Z",
+     "requests": 30,
+     "versions": [
+      {
+       "version_id": "01900000-0000-7000-8000-000000001703",
+       "requests": 18
+      }
+     ]
+    }
+   ],
+   "begins": null,
+   "nothing": null
+  },
+  "savings": {
+   "days": [
+    {
+     "start": "2026-09-26T00:00:00Z",
+     "end": "2026-09-27T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-09-27T00:00:00Z",
+     "end": "2026-09-28T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-09-28T00:00:00Z",
+     "end": "2026-09-29T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-09-29T00:00:00Z",
+     "end": "2026-09-30T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-09-30T00:00:00Z",
+     "end": "2026-10-01T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-01T00:00:00Z",
+     "end": "2026-10-02T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-02T00:00:00Z",
+     "end": "2026-10-03T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-03T00:00:00Z",
+     "end": "2026-10-04T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-04T00:00:00Z",
+     "end": "2026-10-05T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-05T00:00:00Z",
+     "end": "2026-10-06T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-06T00:00:00Z",
+     "end": "2026-10-07T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-07T00:00:00Z",
+     "end": "2026-10-08T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-08T00:00:00Z",
+     "end": "2026-10-09T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-09T00:00:00Z",
+     "end": "2026-10-10T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-10T00:00:00Z",
+     "end": "2026-10-11T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-11T00:00:00Z",
+     "end": "2026-10-12T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-12T00:00:00Z",
+     "end": "2026-10-13T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-13T00:00:00Z",
+     "end": "2026-10-14T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-14T00:00:00Z",
+     "end": "2026-10-15T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-15T00:00:00Z",
+     "end": "2026-10-16T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-16T00:00:00Z",
+     "end": "2026-10-17T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-17T00:00:00Z",
+     "end": "2026-10-18T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-18T00:00:00Z",
+     "end": "2026-10-19T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-19T00:00:00Z",
+     "end": "2026-10-20T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-20T00:00:00Z",
+     "end": "2026-10-21T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-21T00:00:00Z",
+     "end": "2026-10-22T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-22T00:00:00Z",
+     "end": "2026-10-23T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-23T00:00:00Z",
+     "end": "2026-10-24T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-24T00:00:00Z",
+     "end": "2026-10-25T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-25T00:00:00Z",
+     "end": "2026-10-26T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-26T00:00:00Z",
+     "end": "2026-10-27T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-27T00:00:00Z",
+     "end": "2026-10-28T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-28T00:00:00Z",
+     "end": "2026-10-29T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-29T00:00:00Z",
+     "end": "2026-10-30T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-30T00:00:00Z",
+     "end": "2026-10-31T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-10-31T00:00:00Z",
+     "end": "2026-11-01T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-01T00:00:00Z",
+     "end": "2026-11-02T00:00:00Z",
+     "requests": 12,
+     "compared": 12,
+     "would_cost": {
+      "amount_micros": "120000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "80000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-02T00:00:00Z",
+     "end": "2026-11-03T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-03T00:00:00Z",
+     "end": "2026-11-04T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-04T00:00:00Z",
+     "end": "2026-11-05T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-05T00:00:00Z",
+     "end": "2026-11-06T00:00:00Z",
+     "requests": 15,
+     "compared": 15,
+     "would_cost": {
+      "amount_micros": "150000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "110000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-06T00:00:00Z",
+     "end": "2026-11-07T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-07T00:00:00Z",
+     "end": "2026-11-08T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-08T00:00:00Z",
+     "end": "2026-11-09T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-09T00:00:00Z",
+     "end": "2026-11-10T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-10T00:00:00Z",
+     "end": "2026-11-11T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-11T00:00:00Z",
+     "end": "2026-11-12T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-12T00:00:00Z",
+     "end": "2026-11-13T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-13T00:00:00Z",
+     "end": "2026-11-14T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-14T00:00:00Z",
+     "end": "2026-11-15T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-15T00:00:00Z",
+     "end": "2026-11-16T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-16T00:00:00Z",
+     "end": "2026-11-17T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-17T00:00:00Z",
+     "end": "2026-11-18T00:00:00Z",
+     "requests": 0,
+     "compared": 0,
+     "would_cost": null,
+     "did_cost": null,
+     "saving": null
+    },
+    {
+     "start": "2026-11-18T00:00:00Z",
+     "end": "2026-11-19T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-19T00:00:00Z",
+     "end": "2026-11-20T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-20T00:00:00Z",
+     "end": "2026-11-21T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-21T00:00:00Z",
+     "end": "2026-11-22T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-22T00:00:00Z",
+     "end": "2026-11-23T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-23T00:00:00Z",
+     "end": "2026-11-24T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-24T00:00:00Z",
+     "end": "2026-11-25T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-25T00:00:00Z",
+     "end": "2026-11-26T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-26T00:00:00Z",
+     "end": "2026-11-27T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-27T00:00:00Z",
+     "end": "2026-11-28T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-28T00:00:00Z",
+     "end": "2026-11-29T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-29T00:00:00Z",
+     "end": "2026-11-30T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "100000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-11-30T00:00:00Z",
+     "end": "2026-12-01T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "180000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "140000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-01T00:00:00Z",
+     "end": "2026-12-02T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-02T00:00:00Z",
+     "end": "2026-12-03T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-03T00:00:00Z",
+     "end": "2026-12-04T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-04T00:00:00Z",
+     "end": "2026-12-05T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-05T00:00:00Z",
+     "end": "2026-12-06T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "112000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "72000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-06T00:00:00Z",
+     "end": "2026-12-07T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "112000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "72000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-07T00:00:00Z",
+     "end": "2026-12-08T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-08T00:00:00Z",
+     "end": "2026-12-09T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-09T00:00:00Z",
+     "end": "2026-12-10T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-10T00:00:00Z",
+     "end": "2026-12-11T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-11T00:00:00Z",
+     "end": "2026-12-12T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-12T00:00:00Z",
+     "end": "2026-12-13T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "112000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "72000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-13T00:00:00Z",
+     "end": "2026-12-14T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "112000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "72000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-14T00:00:00Z",
+     "end": "2026-12-15T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-15T00:00:00Z",
+     "end": "2026-12-16T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-16T00:00:00Z",
+     "end": "2026-12-17T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-17T00:00:00Z",
+     "end": "2026-12-18T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-18T00:00:00Z",
+     "end": "2026-12-19T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-19T00:00:00Z",
+     "end": "2026-12-20T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "112000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "72000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-20T00:00:00Z",
+     "end": "2026-12-21T00:00:00Z",
+     "requests": 14,
+     "compared": 14,
+     "would_cost": {
+      "amount_micros": "112000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "72000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-21T00:00:00Z",
+     "end": "2026-12-22T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-22T00:00:00Z",
+     "end": "2026-12-23T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-23T00:00:00Z",
+     "end": "2026-12-24T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    },
+    {
+     "start": "2026-12-24T00:00:00Z",
+     "end": "2026-12-25T00:00:00Z",
+     "requests": 18,
+     "compared": 18,
+     "would_cost": {
+      "amount_micros": "144000",
+      "currency": "USD"
+     },
+     "did_cost": {
+      "amount_micros": "40000",
+      "currency": "USD"
+     },
+     "saving": {
+      "amount_micros": "104000",
+      "currency": "USD"
+     }
+    }
+   ],
+   "baseline": "sample-large",
+   "notes": [
+    "Nobody has compared the price of the baseline with its source for 90 days."
+   ],
+   "begins": null,
+   "nothing": null
+  },
+  "changes": [
+   {
+    "id": "01900000-0000-7000-a000-000000000003",
+    "at": "2026-10-20T01:00:00Z",
+    "kind": "measure",
+    "title": "The judge changed from Sample: Judge A to Sample: Judge B.",
+    "detail": "The live answers are compared with a new start from here on.",
+    "reason": null,
+    "by": "The app itself",
+    "recorded_at": null,
+    "screen_path": "/monitoring/lines/01900000-0000-7000-8000-000000000011/traffic",
+    "screen_label": "Open the live traffic",
+    "version_id": null
+   },
+   {
+    "id": "01900000-0000-7000-a000-000000000004",
+    "at": "2026-11-01T10:00:00Z",
+    "kind": "move",
+    "title": "10% of “claims-triage” goes to v3",
+    "detail": null,
+    "reason": "v3 did better on the test set.",
+    "by": "Local user",
+    "recorded_at": null,
+    "screen_path": "/router/moves",
+    "screen_label": "Open the moves in steps",
+    "version_id": null
+   },
+   {
+    "id": "01900000-0000-7000-a000-000000000005",
+    "at": "2026-11-06T10:00:00Z",
+    "kind": "version",
+    "title": "v3 replaced v2",
+    "detail": null,
+    "reason": "v3 did better on the test set.",
+    "by": "Local user",
+    "recorded_at": null,
+    "screen_path": "/registry/versions/01900000-0000-7000-8000-000000001703",
+    "screen_label": "Open v3",
+    "version_id": "01900000-0000-7000-8000-000000001703"
+   },
+   {
+    "id": "01900000-0000-7000-a000-000000000006",
+    "at": "2026-11-06T10:03:00Z",
+    "kind": "policy",
+    "title": "Routing policy 2 replaced 1",
+    "detail": null,
+    "reason": "Send more claims to v3.",
+    "by": "Local user",
+    "recorded_at": null,
+    "screen_path": "/router/policy",
+    "screen_label": "Open the routing policy",
+    "version_id": null
+   },
+   {
+    "id": "01900000-0000-7000-a000-000000000007",
+    "at": "2026-11-24T06:00:00Z",
+    "kind": "documents",
+    "title": "Documents: 12 added, 3 changed",
+    "detail": "A model learns from them only when a new version is trained.",
+    "reason": null,
+    "by": "The app itself",
+    "recorded_at": null,
+    "screen_path": "/sources/connections/01900000-0000-7000-8000-000000000501",
+    "screen_label": "Open the source",
+    "version_id": null
+   },
+   {
+    "id": "price 2026-12-01T00:00:00+00:00",
+    "at": "2026-12-01T00:00:00Z",
+    "kind": "price",
+    "title": "A new price for sample-large, the baseline",
+    "detail": "Now: 4.00 USD for 1M input tokens and 20.00 USD for 1M output tokens, from 2026-12-01, read on 2026-12-01. Before: 5.00 USD for 1M input tokens and 25.00 USD for 1M output tokens, from 2026-09-01, read on 2026-09-01.",
+    "reason": null,
+    "by": null,
+    "recorded_at": null,
+    "screen_path": "/pricing",
+    "screen_label": "Open the price book",
+    "version_id": null
+   }
+  ],
+  "left_out_changes": false
+ }
+}

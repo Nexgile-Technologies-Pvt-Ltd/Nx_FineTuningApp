@@ -22,7 +22,7 @@ from nx_engine.contracts.projects import (
 from nx_engine.core.types import ContractModel, Id, Money, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
-from . import api_data, api_guide, api_home, api_messages
+from . import api_data, api_guide, api_home, api_messages, api_timeline
 from .models import RunRow
 from .names import MAX_LENGTH
 from .pipeline import StageReport
@@ -36,6 +36,7 @@ router.include_router(api_home.router)
 router.include_router(api_data.router)
 router.include_router(api_guide.router)
 router.include_router(api_messages.router)
+router.include_router(api_timeline.router)
 
 Archived = Annotated[bool, Query(description="List archived ones too.")]
 Name = Annotated[str, Field(description=f"At most {MAX_LENGTH} characters, in any language.")]
