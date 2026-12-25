@@ -60,7 +60,9 @@ class Fits(FakeFit):
         if verdict is None:
             return StartDecision(allowed=False, code="no_verdict", reason="Sample: not checked.")
         if self.is_overruled:
-            return StartDecision(allowed=True, code="overruled", reason="Sample: overruled.")
+            return StartDecision(
+                allowed=True, code="overruled", reason="Sample: overruled.", override_id="sample"
+            )
         return StartDecision(
             allowed=not verdict.is_no,
             code="verdict_is_no" if verdict.is_no else "fits",
@@ -291,8 +293,14 @@ def test_an_answer_of_the_fit_check_that_is_out_of_date_is_asked_again(world: Wo
     world.fit.answer = Verdict.FINE_TUNE
     world.fit.changed_since = ("Sample: a price has changed.",)
     fit = world.step("fit")
-    assert (fit["state"], world.guide()["current"]) == ("do_again", "fit")
+    assert fit["state"] == "do_again"
     assert "Sample: a price has changed." in fit["reason"]
+    # Each new example changes the facts. So it is asked once, when the data is ready.
+    assert world.guide()["current"] == "connect"
+    world.done(Stage.CONNECT, Stage.CURATE, Stage.BUILD_DATASET)
+    assert world.guide()["current"] == "fit"
+    world.fit.is_overruled = True
+    assert world.guide()["current"] == "train"
 
 
 # --- The user has a dataset already ----------------------------------------------------------------
@@ -480,7 +488,7 @@ def test_the_practice_files_say_that_they_are_made_up(world: World) -> None:
     questions = {row[0]["content"] for row in rows}
     assert len(questions) == len(rows) >= 100  # the fit check asks for at least 100
     cases = list(csv.DictReader(io.StringIO(world.client.get(f"{url}/cases").text)))
-    assert len(cases) >= 30
+    assert {case["category"] for case in cases} == {"travel", "meals", "equipment"}
     assert all(text.startswith("SAMPLE ") for text in questions | {c["question"] for c in cases})
     assert questions.isdisjoint({case["question"] for case in cases})  # nothing is learnt by heart
 

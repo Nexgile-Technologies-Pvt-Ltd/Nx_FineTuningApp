@@ -48,6 +48,7 @@ export async function fillWorkspace(request: APIRequestContext): Promise<Map<str
   const at = (path: string) => `#${path}?project=${project.id}`;
   known.set('project', project.id);
   known.set('/projects/lines/:id', at(`/projects/lines/${line.id}`));
+  known.set('/projects/lines/:id/guide', at(`/projects/lines/${line.id}/guide`));
   known.set('/evaluation/lines/:lineId/rules', at(`/evaluation/lines/${line.id}/rules`));
   known.set('/monitoring/lines/:id', at(`/monitoring/lines/${line.id}`));
   known.set('/cost/months/:month', at(`/cost/months/${new Date().toISOString().slice(0, 7)}`));

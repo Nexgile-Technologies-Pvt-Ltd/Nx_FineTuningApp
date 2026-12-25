@@ -8,7 +8,15 @@ import {
   UnsavedProvider,
   useUnsavedRegistry,
 } from '@nexgile/ui';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Component,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Outlet,
   ScrollRestoration,
@@ -91,11 +99,30 @@ export function Layout({ features, sampleDataFrom, jobs, engineState }: LayoutPr
             These parts are not built yet and give made-up data: {sampleDataFrom.join(', ')}.
           </SampleDataNotice>
         )}
+        {features.map(
+          ({ module, aboveScreens: Part }) =>
+            Part && (
+              <OnItsOwn key={module}>
+                <Part />
+              </OnItsOwn>
+            ),
+        )}
         <Guarded />
       </main>
       <ScrollRestoration />
     </div>
   );
+}
+
+/** What stands above the screens may break without taking them with it. Then it is just not there. */
+class OnItsOwn extends Component<{ children: ReactNode }, { isBroken: boolean }> {
+  override state = { isBroken: false };
+  static getDerivedStateFromError() {
+    return { isBroken: true };
+  }
+  override render() {
+    return this.state.isBroken ? null : this.props.children;
+  }
 }
 
 /** The open screen. Leaving it with unsaved changes asks first. */

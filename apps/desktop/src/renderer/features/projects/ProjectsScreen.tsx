@@ -17,6 +17,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import { ProjectForm } from './forms';
+import { PractiseButton } from './guide/Practise';
 import { useProjectList } from './use-project-list';
 import { money, type Project, projectPath } from './words';
 
@@ -40,6 +41,8 @@ const columns: Array<Column<Project>> = [
         <StatusLabel tone="quiet" icon="stateOff">
           Archived
         </StatusLabel>
+      ) : one.is_sample ? (
+        <StatusLabel tone="info">Practice</StatusLabel>
       ) : (
         <StatusLabel tone="good">In use</StatusLabel>
       ),
@@ -71,7 +74,15 @@ export function ProjectsScreen() {
   );
   return (
     <div className="nx-stack">
-      <PageHeader title="All projects" actions={add}>
+      <PageHeader
+        title="All projects"
+        actions={
+          <>
+            <PractiseButton label="Open the practice project" />
+            {add}
+          </>
+        }
+      >
         One project for each business unit. What belongs to one is never shown in another.
       </PageHeader>
       <Toolbar label="Filters">

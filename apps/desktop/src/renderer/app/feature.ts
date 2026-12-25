@@ -36,6 +36,8 @@ export interface Feature {
   about?: ComponentType;
   /** A small part at the right end of the top bar. */
   topBar?: ComponentType;
+  /** Stands above every screen while it has something to say, such as the guide. Keep it short. */
+  aboveScreens?: ComponentType;
 }
 
 /** The groups of the side menu, from top to bottom. */

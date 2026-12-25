@@ -27,6 +27,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useOpenProject } from '../../app/projects';
 import { LineForm, ProjectForm } from './forms';
+import { PractiseButton } from './guide/Practise';
 import { type Removal, RemoveDialog } from './RemoveDialog';
 import { useProjectList } from './use-project-list';
 import { type Line, linePath, money, type Project, projectPath, stageLabel } from './words';
@@ -83,9 +84,12 @@ function NoProject() {
       <EmptyState
         title="No project yet"
         action={
-          <Button variant="primary" icon="add" onClick={() => setAdding(true)}>
-            Create your first project
-          </Button>
+          <div className="projects-guide-actions">
+            <Button variant="primary" icon="add" onClick={() => setAdding(true)}>
+              Create your first project
+            </Button>
+            <PractiseButton />
+          </div>
         }
       >
         A project belongs to one business unit. It keeps the documents, datasets, models and costs

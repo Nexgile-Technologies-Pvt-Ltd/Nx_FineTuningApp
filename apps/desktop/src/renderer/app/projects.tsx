@@ -7,6 +7,8 @@ export interface ProjectChoice {
   name: string;
   businessUnit: string;
   archived: boolean;
+  /** The practice project. Everything in it is made up. */
+  sample: boolean;
 }
 
 interface OpenProject {

@@ -31,9 +31,9 @@ afterEach(() => {
 });
 
 const PROJECTS: ProjectChoice[] = [
-  { id: 'p1', name: 'Sample: Claims', businessUnit: 'Claims', archived: false },
-  { id: 'p2', name: 'Sample: Service', businessUnit: 'Service', archived: false },
-  { id: 'p3', name: 'Sample: Old', businessUnit: 'Claims', archived: true },
+  { id: 'p1', name: 'Sample: Claims', businessUnit: 'Claims', archived: false, sample: false },
+  { id: 'p2', name: 'Sample: Service', businessUnit: 'Service', archived: false, sample: false },
+  { id: 'p3', name: 'Sample: Old', businessUnit: 'Claims', archived: true, sample: false },
 ];
 
 const ready = <T,>(data: T): Loadable<T> => ({
@@ -113,6 +113,7 @@ function features(search?: Feature['search']): Feature[] {
 
 interface Options {
   at?: string;
+  above?: Feature['aboveScreens'];
   search?: Feature['search'];
   jobs?: JobSource;
   engineState?: EngineState;
@@ -120,7 +121,9 @@ interface Options {
 }
 
 function open(options: Options = {}) {
-  const all = features(options.search);
+  const all = features(options.search).map((one) =>
+    options.above ? { ...one, aboveScreens: options.above } : one,
+  );
   const router = createMemoryRouter(frameRoutes(all), {
     initialEntries: [options.at ?? '/things'],
   });
@@ -152,6 +155,25 @@ it('has a place for a small part of a module in the top bar', async () => {
   open();
   await heading('Things');
   expect(within(screen.getByRole('banner')).getByText('At the end of the bar')).toBeTruthy();
+});
+
+describe('a part of a module above the screens', () => {
+  it('stands there on every screen', async () => {
+    const router = open({ above: () => <p>Above</p> });
+    await heading('Things');
+    expect(within(screen.getByRole('main')).getByText('Above')).toBeTruthy();
+    await act(() => router.navigate('/things/form'));
+    await heading('Form');
+    expect(screen.getByText('Above')).toBeTruthy();
+  });
+
+  it('does not take the screen with it when it breaks', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    open({ above: Broken });
+    await heading('Things');
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+  });
 });
 
 describe('the menu', () => {

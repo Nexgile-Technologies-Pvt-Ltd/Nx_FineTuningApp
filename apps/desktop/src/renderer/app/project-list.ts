@@ -16,6 +16,7 @@ export async function loadProjects(signal: AbortSignal): Promise<readonly Projec
         name: one.name,
         businessUnit: one.business_unit,
         archived: one.archived_at !== null,
+        sample: one.is_sample,
       });
     }
     cursor = page.next_cursor ?? null;

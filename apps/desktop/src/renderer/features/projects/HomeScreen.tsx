@@ -29,6 +29,7 @@ import type { ScreenProps } from '../../app/feature';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { useOpenProject } from '../../app/projects';
 import { saveFile } from '../../app/save-file';
+import { FirstSteps } from './guide/Practise';
 import { requestsWords, savingsChart } from './home-chart';
 import {
   type HomeValue,
@@ -93,6 +94,7 @@ export function HomeScreen({ projectId }: ScreenProps) {
       <PageHeader title="Home" actions={ready && <ExportMenu value={ready} query={query} />}>
         Is it worth the money, and what needs attention?
       </PageHeader>
+      <FirstSteps />
       <Toolbar label="What the figures cover">
         <SelectField<PeriodKind>
           label="Period"

@@ -1,6 +1,8 @@
 import { unwrap } from '@nexgile/api-client';
 import { engine } from '../../app/engine';
 import { defineFeature } from '../../app/feature';
+import { AboveScreens } from './guide/GuideBar';
+import { GuideScreen } from './guide/GuideScreen';
 import { HomeScreen } from './HomeScreen';
 import { LineScreen } from './LineScreen';
 import { ProjectScreen } from './ProjectScreen';
@@ -19,7 +21,9 @@ export default defineFeature({
     { path: '/projects', title: 'Model lines', screen: ProjectScreen },
     { path: '/projects/all', title: 'All projects', screen: ProjectsScreen },
     { path: '/projects/lines/:id', title: 'Model line', screen: LineScreen },
+    { path: '/projects/lines/:id/guide', title: 'Guide', screen: GuideScreen },
   ],
+  aboveScreens: AboveScreens,
   search: async (query, { projectId, signal }) => {
     if (!projectId) return [];
     const found = await unwrap(

@@ -207,7 +207,9 @@ def _fit(facts: Facts, trained: bool) -> GuideStep:
         return step
     step = replace(step, changed_at=verdict.decided_at, next_step=decision.next_step or None)
     if decision.allowed:
-        if verdict.changed_since and not trained:
+        # Someone who has overruled the answer goes on whatever the newest facts say.
+        is_overruled = decision.override_id is not None
+        if verdict.changed_since and not trained and not is_overruled:
             return replace(
                 step,
                 state=GuideState.DO_AGAIN,
@@ -283,9 +285,11 @@ def _current(steps: Sequence[GuideStep], facts: Facts, trained: bool) -> GuideSt
     for step in steps:
         if step.state in _FINISHED:
             continue
-        # "Not yet" mostly means that examples are missing. So the work on them goes on, and the check
-        # comes again before the training. After a training it holds nobody up.
-        waits = step.id is GuideStepId.FIT and step.state is GuideState.NEEDS_ATTENTION
+        # "Not yet" mostly means that examples are missing, and new examples make each answer out of
+        # date. So the work on them goes on, and the check comes again once, before the training.
+        # After a training it holds nobody up.
+        may_wait = (GuideState.NEEDS_ATTENTION, GuideState.DO_AGAIN)
+        waits = step.id is GuideStepId.FIT and step.state in may_wait
         if not (waits and (trained or data.state not in _FINISHED)):
             return step
     return None

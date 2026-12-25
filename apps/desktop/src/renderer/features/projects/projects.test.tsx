@@ -94,6 +94,7 @@ function answer({ method, path, body }: EngineRequest): unknown {
   if (parts[2] === 'lines') {
     return { items: lines.filter((one) => one.project_id === parts[1]), next_cursor: null };
   }
+  if (parts[2] === 'guide') return { guide: null };
   if (parts[1]) return projects.find((one) => one.id === parts[1]);
   if (method === 'POST') {
     const made = { ...project('new', ''), ...JSON.parse(body ?? '{}') };

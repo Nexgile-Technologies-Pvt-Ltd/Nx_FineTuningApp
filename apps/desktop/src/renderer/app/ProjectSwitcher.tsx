@@ -1,6 +1,13 @@
 import { Button, SelectField } from '@nexgile/ui';
 import { useNavigate } from 'react-router';
-import { useOpenProject } from './projects';
+import { type ProjectChoice, useOpenProject } from './projects';
+
+/** The practice project keeps its mark when somebody gives it another name. */
+function labelOf({ name, archived, sample }: ProjectChoice): string {
+  const marks = [archived && 'archived', sample && !/practice/i.test(name) && 'practice'];
+  const said = marks.filter(Boolean).join(', ');
+  return said ? `${name} (${said})` : name;
+}
 
 /**
  * Opening another project is a normal step to another screen: the app asks about
@@ -30,7 +37,7 @@ export function ProjectSwitcher(props: { goTo: string }) {
         value={projectId ?? ''}
         options={shown.map((one) => ({
           value: one.id,
-          label: one.archived ? `${one.name} (archived)` : one.name,
+          label: labelOf(one),
         }))}
         onChange={(id) => navigate(`${props.goTo}?project=${encodeURIComponent(id)}`)}
       />

@@ -39,8 +39,10 @@ THINGS = (
 PLACES = ("Beton", "Cedarby", "Dorfheim", "Eastport", "Fallow", "Granby", "Hollmar", "Inselau")
 """Made-up towns."""
 
-EXAMPLES = 360
-CASES = 45
+# So many that no screen says "too few": a tenth of the examples checks the training, which should
+# be 50 rows or more, and a fifth of the cases is hidden, which leaves 48 for each kind of cost.
+EXAMPLES = 540
+CASES = 180
 
 
 class SampleFileNotFoundError(ProjectsError):

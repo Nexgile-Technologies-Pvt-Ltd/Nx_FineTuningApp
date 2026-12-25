@@ -53,6 +53,12 @@ html {
   background: var(--nx-page);
 }
 
+/* Short names such as "Jobs" stay in one piece when the bar gets full. The search gives way. */
+.app-top .nx-button {
+  flex-shrink: 0;
+  overflow-wrap: normal;
+}
+
 .app-menu-button.app-menu-button {
   display: none;
 }

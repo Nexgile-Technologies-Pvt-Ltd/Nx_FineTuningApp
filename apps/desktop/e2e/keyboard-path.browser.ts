@@ -6,18 +6,12 @@
  * `path_engine.py` starts the engine. It is the real one, with made-up models and a made-up
  * training program. The file dialog belongs to the operating system, so the test answers it.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
+import { resolve } from 'node:path';
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { createServer as createWebServer, type ViteDevServer } from 'vite';
+import { type PathApp, startPathApp } from './path-app';
 import { checkScreen } from './wcag';
 
-const HERE = import.meta.dirname;
-const ROWS = resolve(HERE, '../../../docs/api/examples/sample-claims.jsonl');
+const ROWS = resolve(import.meta.dirname, '../../../docs/api/examples/sample-claims.jsonl');
 /** More stops than this to one button, and the screen is not usable with the keyboard. */
 const MOST_STOPS = 150;
 
@@ -27,53 +21,13 @@ interface FilePayload {
   buffer: Buffer;
 }
 
-let engine: ChildProcess;
-let web: ViteDevServer;
-let folder: string;
-let url: string;
-
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((ready) => probe.listen(0, '127.0.0.1', ready));
-  const address = probe.address();
-  await new Promise((closed) => probe.close(closed));
-  if (address === null || typeof address === 'string') throw new Error('no port');
-  return address.port;
-}
+let app: PathApp;
 
 test.beforeAll(async () => {
-  folder = mkdtempSync(join(tmpdir(), 'nx keyboard é '));
-  // `uv run nx e2e` puts the Python of the engine first on the path.
-  engine = spawn('python', [join(HERE, 'path_engine.py')], { stdio: ['pipe', 'pipe', 'inherit'] });
-  if (!engine.stdout) throw new Error('the engine has no output');
-  let about: { url: string; token: string } | null = null;
-  for await (const line of createInterface({ input: engine.stdout })) {
-    about = JSON.parse(line);
-    break;
-  }
-  if (!about) throw new Error('The engine did not start. The reason is above.');
-  const port = await freePort();
-  const headers = { Authorization: `Bearer ${about.token}` };
-  web = await createWebServer({
-    configFile: resolve(HERE, '../vite.web.config.ts'),
-    cacheDir: join(folder, 'vite'),
-    logLevel: 'error',
-    server: { port, proxy: { '/api': { target: about.url, headers } } },
-  });
-  await web.listen();
-  url = `http://127.0.0.1:${port}/`;
+  app = await startPathApp();
 });
 
-test.afterAll(async () => {
-  await web?.close();
-  if (engine) {
-    engine.stdin?.end(); // asks for a clean stop
-    await new Promise((ended) =>
-      engine.exitCode === null ? engine.once('exit', ended) : ended(0),
-    );
-  }
-  rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
-});
+test.afterAll(() => app?.stop());
 
 /** The few things that a person does with a keyboard. */
 function keyboard(page: Page) {
@@ -139,7 +93,7 @@ test('from a file to a tested model with the keyboard alone', async ({ page }) =
     await press(grid.getByRole('row', { name: /Claims triage/ }));
     await expect(title).toHaveText('Claims triage');
   };
-  await page.goto(url);
+  await page.goto(app.url);
 
   await test.step('a project and a model line', async () => {
     await press(menu('Model lines'));
@@ -238,7 +192,7 @@ test('from a file to a tested model with the keyboard alone', async ({ page }) =
 
 test('the screens of a trained and tested model meet the rules', async ({ page, request }) => {
   test.setTimeout(120_000);
-  const get = async (path: string) => (await request.get(`${url}api/v1${path}`)).json();
+  const get = async (path: string) => (await request.get(`${app.url}api/v1${path}`)).json();
   const project = (await get('/projects')).items[0].id;
   const line = (await get(`/projects/${project}/lines`)).items[0].id;
   const version = (await get(`/registry/versions?line_id=${line}`)).items[0].id;
@@ -264,7 +218,7 @@ test('the screens of a trained and tested model meet the rules', async ({ page, 
     `/datasets/versions/${dataset}`,
   ]) {
     await test.step(path, async () => {
-      const found = await checkScreen(page, `${url}#${path}?project=${project}`);
+      const found = await checkScreen(page, `${app.url}#${path}?project=${project}`);
       await expect(page.locator('main h1')).toBeVisible();
       expect.soft(found, path).toEqual([]);
     });

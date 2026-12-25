@@ -20,6 +20,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 
 import { LineForm } from './forms';
+import { guidePath } from './guide/words';
 import { LineData } from './LineData';
 import { PipelineDiagram, StageTracker, usePipeline } from './Pipeline';
 import { LineParts } from './parts';
@@ -104,26 +105,38 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
         title={line.name}
         trail={<Link to={home}>Model lines</Link>}
         actions={
-          <MenuButton
-            label="Model line"
-            items={[
-              {
-                label: 'Change',
-                icon: 'edit',
-                onSelect: () => setEditing(true),
-                blockedReason: line.read_only_reason,
-              },
-              line.archived_at
-                ? { label: 'Restore', icon: 'refresh', onSelect: () => void restore() }
-                : {
-                    label: 'Archive',
-                    icon: 'archive',
-                    onSelect: () => setRemoval('archive'),
-                    blockedReason: line.read_only_reason,
-                  },
-              { label: 'Delete', icon: 'trash', onSelect: () => setRemoval('delete') },
-            ]}
-          />
+          <>
+            {!line.read_only_reason && (
+              <Button
+                icon="play"
+                onClick={() =>
+                  void navigate(guidePath({ line_id: line.id, project_id: line.project_id }))
+                }
+              >
+                Guide
+              </Button>
+            )}
+            <MenuButton
+              label="Model line"
+              items={[
+                {
+                  label: 'Change',
+                  icon: 'edit',
+                  onSelect: () => setEditing(true),
+                  blockedReason: line.read_only_reason,
+                },
+                line.archived_at
+                  ? { label: 'Restore', icon: 'refresh', onSelect: () => void restore() }
+                  : {
+                      label: 'Archive',
+                      icon: 'archive',
+                      onSelect: () => setRemoval('archive'),
+                      blockedReason: line.read_only_reason,
+                    },
+                { label: 'Delete', icon: 'trash', onSelect: () => setRemoval('delete') },
+              ]}
+            />
+          </>
         }
       />
       {line.read_only_reason && (

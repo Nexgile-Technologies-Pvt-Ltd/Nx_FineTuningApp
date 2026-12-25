@@ -398,3 +398,65 @@
   padding: 0;
   border: 0;
 }
+
+/* The guide ----------------------------------------------------------------- */
+
+.projects-guide {
+  display: grid;
+  gap: var(--nx-3);
+  padding: var(--nx-3) var(--nx-4);
+  border: var(--nx-line-width) solid var(--nx-accent);
+  border-inline-start-width: 0.375rem;
+  border-radius: var(--nx-radius);
+  background: var(--nx-surface);
+}
+
+.projects-guide-stopped {
+  border-color: var(--nx-warn);
+}
+
+.projects-guide-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--nx-2) var(--nx-4);
+}
+
+.projects-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nx-2) var(--nx-3);
+}
+
+.projects-guide-texts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--nx-3) var(--nx-5);
+}
+
+.projects-guide :is(ul, ol),
+.projects-guide-steps ul {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  list-style: disc;
+}
+
+.projects-guide-steps {
+  display: grid;
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.projects-guide-steps .nx-card {
+  display: grid;
+  gap: var(--nx-3);
+}
+
+.projects-guide-steps > li[aria-current] > .nx-card {
+  border-color: var(--nx-accent);
+  border-inline-start-width: 0.375rem;
+}

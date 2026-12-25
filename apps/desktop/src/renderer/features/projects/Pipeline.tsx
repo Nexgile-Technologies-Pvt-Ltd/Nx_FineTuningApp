@@ -9,7 +9,7 @@ import { type StageView, STATES, StateLabel } from './stages';
 type PipelineView = Schemas['PipelineView'];
 
 /** Every module that owns a stage. Their events mean that a stage may have changed. */
-const TOPICS = [
+export const PIPELINE_TOPICS = [
   'jobs.changed',
   'projects',
   'sources',
@@ -33,7 +33,7 @@ export function usePipeline(lineId: string): Loadable<PipelineView> {
       ),
     [lineId],
   );
-  useLiveReload(TOPICS, pipeline.reload);
+  useLiveReload(PIPELINE_TOPICS, pipeline.reload);
   return pipeline;
 }
 
