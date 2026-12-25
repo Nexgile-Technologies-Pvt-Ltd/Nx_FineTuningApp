@@ -218,6 +218,67 @@ def test_a_task_moves_in_steps(client: TestClient, monkeypatch: pytest.MonkeyPat
     assert client.get(f"{URL}/rollouts").json() == [back]
 
 
+def test_an_entry_of_a_hard_case_shows_both_models(client: TestClient) -> None:
+    current().change_listen(18_125, network_access=False)
+    both = decision("strong")
+    both["candidates"].append(
+        both["candidates"][0] | {"target_id": "small", "target_name": "Sample: Small"}
+    )
+    conversation = {
+        "by": "text",
+        "state": "changed",
+        "from_target_id": "small",
+        "reason_code": "router.low_confidence",
+        "reason": "Another model was too unsure of its answer.",
+    }
+    hard = {
+        "rule_id": "hard-1",
+        "to_target_id": "strong",
+        "signal": "low_confidence",
+        "what": "unsure",
+        "value": 0.41,
+        "limit": 0.6,
+        "outcome": "passed_up",
+        "first": {
+            "target_id": "small",
+            "version_id": None,
+            "endpoint_id": None,
+            "total_ms": 12.5,
+            "input_tokens": 900,
+            "cached_input_tokens": None,
+            "output_tokens": 20,
+            "usage_estimated": False,
+        },
+    }
+    said = {"has_tools": False, "conversation": conversation, "hard_case": hard}
+    entries = [
+        item(1, target_id="strong", decision=both, details=said | {"confidence": 0.41}),
+        item(2, details={"conversation": {"by": "name"}, "confidence": None}),
+    ]
+    current().store("start-1", entries)
+
+    details = client.get(f"{URL}/log/entries/{entries[0]['id']}").json()
+    assert details["details"] == {"has_tools": False}
+    assert details["confidence"] == 0.41
+    assert details["conversation"]["from_target_name"] == "Sample: Small"
+    assert (details["conversation"]["known_by"], details["conversation"]["state"]) == (
+        "text",
+        "changed",
+    )
+    found = details["hard_case"]
+    assert (found["outcome"], found["to_target_name"]) == ("passed_up", "Sample: strong")
+    assert (found["first"]["target_name"], found["first"]["output_tokens"]) == ("Sample: Small", 20)
+    # No model answered this one, so nobody knows more about its conversation.
+    other = client.get(f"{URL}/log/entries/{entries[1]['id']}").json()
+    assert (other["conversation"]["state"], other["hard_case"], other["confidence"]) == (
+        "",
+        None,
+        None,
+    )
+    lines = client.get(f"{URL}/log/export", params={"format": "jsonl"}).text.splitlines()
+    assert json.loads(lines[0])["hard_case"] == found
+
+
 def test_a_draft_that_cannot_be_read_is_refused(client: TestClient) -> None:
     wrong: tuple[dict[str, Any], ...] = (
         {"rules": [{"id": "r", "name": "No model", "models": []}]},
@@ -262,6 +323,8 @@ def test_the_decision_log(client: TestClient) -> None:
     assert details["entry"] == first
     assert [c["verdict"] for c in details["candidates"]] == ["chosen"]
     assert client.get(f"{URL}/log/entries/nope").status_code == 404
+
+    assert (details["conversation"], details["hard_case"], details["confidence"]) == (None,) * 3
 
     digests = client.post(f"{URL}/log/digests", json={"text": "me@example.org"}).json()
     where = {"user_digest": digests["user_digest"]}

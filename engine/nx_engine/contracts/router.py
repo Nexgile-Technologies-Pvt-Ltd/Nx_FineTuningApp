@@ -268,6 +268,66 @@ class Decision:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ConversationStep:
+    """How a request belongs to a conversation, and if its model is still the same."""
+
+    known_by: str
+    """``name`` when the agent named the conversation, ``text`` when the gateway knew it by
+    its messages."""
+    state: str
+    """``new``, ``kept`` or ``changed``. Empty when no model answered."""
+    from_target_id: str | None = None
+    """The model that it had before a change."""
+    reason_code: str = ""
+    reason: str = ""
+
+
+class HardCaseOutcome(StrEnum):
+    PASSED_UP = "passed_up"
+    """The stronger model has answered."""
+    NOT_ALLOWED = "not_allowed"
+    """A hard limit, a missing proof or a budget was against it."""
+    FAILED = "failed"
+    """The stronger model gave no answer, so the first answer counted."""
+    NEXT_QUESTION = "next_question"
+    """This answer was already on its way. The next question goes to the stronger model."""
+    STAYS = "stays"
+    """The conversation was a hard case before, and stays where it is."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FirstAnswer:
+    """What a model answered before a stronger one did. Nobody got this answer, but it had
+    its price."""
+
+    target_id: str
+    version_id: str | None
+    input_tokens: int | None
+    cached_input_tokens: int | None
+    output_tokens: int | None
+    total_ms: float | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HardCase:
+    """A sign that a request was too hard for its model, and what came of it."""
+
+    rule_id: str
+    to_target_id: str
+    outcome: HardCaseOutcome
+    signal: str | None = None
+    """``low_confidence``, ``failed_check`` or ``unfamiliar``."""
+    what: str | None = None
+    """Which check failed, or what was measured."""
+    value: float | None = None
+    limit: float | None = None
+    reason_code: str = ""
+    """Why the stronger model did not answer."""
+    reason: str = ""
+    first: FirstAnswer | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DecisionEntry:
     """One line of the decision log: the decision, and what came of it."""
 
@@ -305,6 +365,11 @@ class DecisionEntry:
     user_digest: str | None = None
     """Stands for the person who used the agent, if the agent said so."""
     conversation_digest: str | None = None
+    conversation: ConversationStep | None = None
+    hard_case: HardCase | None = None
+    confidence: float | None = None
+    """The mean probability of the tokens of the answer. None when nobody asked for it, or
+    when the model does not say it."""
 
 
 # --- Reading the log ---------------------------------------------------------

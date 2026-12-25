@@ -27,6 +27,7 @@ from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.router.agents import AgentValues, KeyValues
+from nx_engine.modules.router.log_api import get_log_entry
 from nx_engine.modules.router.policy import (
     RoutingFallback,
     RoutingMatch,
@@ -166,6 +167,11 @@ def test_a_request_goes_through_and_its_entry_is_stored(
 
 def _entries(world: World, count: int) -> list[Any]:
     found = list(world.router.list_decisions(DecisionFilter(include_tests=True)).items)
+    # Each real entry can be opened on the screen.
+    for entry in found:
+        conversation = get_log_entry(entry.id, world.router).conversation
+        assert conversation is not None
+        assert (conversation.known_by, conversation.state) == ("text", "new")
     return found if len(found) >= count else []
 
 

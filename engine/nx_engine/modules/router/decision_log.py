@@ -17,11 +17,15 @@ from nx_engine.contracts.router import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     Candidate,
+    ConversationStep,
     Decision,
     DecisionEntry,
     DecisionFilter,
     DecisionPage,
     Evidence,
+    FirstAnswer,
+    HardCase,
+    HardCaseOutcome,
     LatencySummary,
     ModelKind,
     Result,
@@ -302,6 +306,8 @@ def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
         cost = Money(row.cost_micros, row.currency, row.cost_picos or 0)
     costs = json.loads(row.costs)
     candidates = explanation.get("candidates", [])
+    details = json.loads(row.details)
+    conversation, hard = details.pop("conversation", None), details.pop("hard_case", None)
     return DecisionEntry(
         id=row.id,
         at=row.at,
@@ -340,9 +346,47 @@ def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
         streamed=row.streamed,
         is_test=row.is_test,
         rollout_id=row.rollout_id,
-        details=json.loads(row.details),
+        conversation=_conversation(conversation) if conversation else None,
+        hard_case=_hard_case(hard) if hard else None,
+        confidence=details.pop("confidence", None),
+        details=details,
         user_digest=row.user_digest,
         conversation_digest=row.conversation_digest,
+    )
+
+
+def _conversation(known: Mapping[str, Any]) -> ConversationStep:
+    return ConversationStep(
+        known_by=known["by"],
+        state=known.get("state", ""),
+        from_target_id=known.get("from_target_id"),
+        reason_code=known.get("reason_code", ""),
+        reason=known.get("reason", ""),
+    )
+
+
+def _hard_case(known: Mapping[str, Any]) -> HardCase:
+    first = known.get("first")
+    names = ("signal", "what", "value", "limit")
+    return HardCase(
+        rule_id=known["rule_id"],
+        to_target_id=known["to_target_id"],
+        outcome=HardCaseOutcome(known["outcome"]),
+        **{name: known.get(name) for name in names},
+        reason_code=known.get("reason_code", ""),
+        reason=known.get("reason", ""),
+        first=_first_answer(first) if first else None,
+    )
+
+
+def _first_answer(first: Mapping[str, Any]) -> FirstAnswer:
+    return FirstAnswer(
+        target_id=first["target_id"],
+        version_id=first["version_id"],
+        input_tokens=first["input_tokens"],
+        cached_input_tokens=first["cached_input_tokens"],
+        output_tokens=first["output_tokens"],
+        total_ms=first["total_ms"],
     )
 
 

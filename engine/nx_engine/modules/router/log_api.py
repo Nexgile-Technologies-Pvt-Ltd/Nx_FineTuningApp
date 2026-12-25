@@ -6,6 +6,7 @@ import csv
 import io
 import json
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import asdict
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
@@ -17,6 +18,7 @@ from nx_engine.contracts.router import (
     MAX_LIMIT,
     DecisionEntry,
     DecisionFilter,
+    HardCaseOutcome,
     ModelKind,
     Result,
 )
@@ -107,6 +109,38 @@ class LogEntryView(ContractModel):
     is_test: bool
 
 
+class LogConversation(ContractModel):
+    known_by: str = Field(description="`name`: by its ID. `text`: by its messages.")
+    state: str = Field(description="`new`, `kept`, `changed`, or empty without an answer.")
+    from_target_id: str | None
+    from_target_name: str | None
+    reason_code: str
+    reason: str
+
+
+class LogFirstAnswer(ContractModel):
+    target_id: str
+    target_name: str
+    input_tokens: int | None
+    cached_input_tokens: int | None
+    output_tokens: int | None
+    total_ms: float | None
+
+
+class LogHardCase(ContractModel):
+    rule_id: str
+    to_target_id: str
+    to_target_name: str
+    outcome: HardCaseOutcome
+    signal: str | None = Field(description="`low_confidence`, `failed_check` or `unfamiliar`.")
+    what: str | None
+    value: float | None
+    limit: float | None
+    reason_code: str
+    reason: str
+    first: LogFirstAnswer | None = Field(description="The answer that nobody got.")
+
+
 class LogEntryDetails(ContractModel):
     entry: LogEntryView
     candidates: list[CandidateView]
@@ -122,6 +156,9 @@ class LogEntryDetails(ContractModel):
     )
     user_digest: str | None
     conversation_digest: str | None
+    conversation: LogConversation | None
+    hard_case: LogHardCase | None
+    confidence: float | None = Field(description="The mean probability of the tokens.")
 
 
 class LogPage(ContractModel):
@@ -190,6 +227,9 @@ def get_log_entry(entry_id: str, service: Service) -> LogEntryDetails:
         unknown_details=list(decision.unknown_details),
         user_digest=entry.user_digest,
         conversation_digest=entry.conversation_digest,
+        conversation=_conversation_view(entry),
+        hard_case=_hard_case_view(entry),
+        confidence=entry.confidence,
     )
 
 
@@ -272,6 +312,43 @@ def _entry_view(entry: DecisionEntry, agent_names: dict[str, str]) -> LogEntryVi
     )
 
 
+def _name_in(entry: DecisionEntry, target_id: str) -> str:
+    """The name at that time. An answer from a cascade can come from a model that is not in
+    the list any more, and then its ID has to do."""
+    names = {c.target_id: c.target_name for c in entry.decision.candidates}
+    return names.get(target_id, target_id)
+
+
+def _conversation_view(entry: DecisionEntry) -> LogConversation | None:
+    if (step := entry.conversation) is None:
+        return None
+    before = step.from_target_id
+    return LogConversation(
+        **asdict(step), from_target_name=_name_in(entry, before) if before else None
+    )
+
+
+def _hard_case_view(entry: DecisionEntry) -> LogHardCase | None:
+    if (hard := entry.hard_case) is None:
+        return None
+    values, first = asdict(hard), hard.first
+    del values["first"]
+    return LogHardCase(
+        **values,
+        to_target_name=_name_in(entry, hard.to_target_id),
+        first=LogFirstAnswer(
+            target_id=first.target_id,
+            target_name=_name_in(entry, first.target_id),
+            input_tokens=first.input_tokens,
+            cached_input_tokens=first.cached_input_tokens,
+            output_tokens=first.output_tokens,
+            total_ms=first.total_ms,
+        )
+        if first is not None
+        else None,
+    )
+
+
 # Files
 
 _COLUMNS = (
@@ -304,6 +381,12 @@ def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterat
         row["policy_version_id"] = entry.decision.policy_version_id
         row["price_id"] = entry.price_id
         row["details"] = dict(entry.details)
+        for name, part in (
+            ("conversation", _conversation_view(entry)),
+            ("hard_case", _hard_case_view(entry)),
+        ):
+            row[name] = part.model_dump(mode="json") if part is not None else None
+        row["confidence"] = entry.confidence
         row["candidates"] = [
             candidate_view(c).model_dump(mode="json") for c in entry.decision.candidates
         ]

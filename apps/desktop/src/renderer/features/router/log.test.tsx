@@ -50,6 +50,9 @@ const details: LogDetails = {
   unknown_details: ['region'],
   user_digest: null,
   conversation_digest: null,
+  conversation: null,
+  hard_case: null,
+  confidence: null,
   candidates: [
     {
       target_id: 't1',
@@ -133,6 +136,48 @@ it('shows why this model was chosen and why the others were not', async () => {
   expect(panel.getByText(/A word that the policy does not know/)).toBeTruthy();
   // An unknown cost is never shown as zero.
   expect(panel.getByText(/^Not known\. The price/)).toBeTruthy();
+});
+
+it('shows which sign made a stronger model answer', async () => {
+  const hard: LogDetails = {
+    ...details,
+    confidence: 0.41,
+    conversation: {
+      known_by: 'text',
+      state: 'changed',
+      from_target_id: 't2',
+      from_target_name: 'Sample: Claims triage v2',
+      reason_code: 'router.low_confidence',
+      reason: 'Another model was too unsure of its answer.',
+    },
+    hard_case: {
+      rule_id: 'h1',
+      to_target_id: 't1',
+      to_target_name: 'Sample: Frontier model',
+      outcome: 'passed_up',
+      signal: 'low_confidence',
+      what: 'unsure',
+      value: 0.41,
+      limit: 0.6,
+      reason_code: '',
+      reason: '',
+      first: {
+        target_id: 't2',
+        target_name: 'Sample: Claims triage v2',
+        input_tokens: 1200,
+        cached_input_tokens: null,
+        output_tokens: 31,
+        total_ms: 90,
+      },
+    },
+  };
+  open({ [`GET /log/entries/${entry.id}`]: () => [200, hard] });
+  fireEvent.click(await screen.findByText('Sample: Claims agent'));
+  const panel = within(await screen.findByRole('dialog', { name: 'One decision' }));
+  expect(await panel.findByText('A stronger model answered')).toBeTruthy();
+  expect(panel.getByText(/was 41% sure of its answer.*at least 60%/)).toBeTruthy();
+  expect(panel.getByText(/triage v2, 1,200 tokens in and 31 out/)).toBeTruthy();
+  expect(panel.getByText(/It had “Sample: Claims triage v2” before\. Another model/)).toBeTruthy();
 });
 
 it('asks the engine for each filter', async () => {
