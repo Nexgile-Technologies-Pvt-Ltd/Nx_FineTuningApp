@@ -121,6 +121,7 @@ KNOWN: Final[Mapping[str, str]] = {
     "router_rollout_steps": _WHOLE,
     "router_rollouts": _WHOLE,
     "router_targets": _WHOLE,
+    "router_training_profiles": "version_id in registry_versions.id",
     # security
     "security_alerts": _ADMIN,
     "security_audit_head": "shared: the number and digest of the last entry",
