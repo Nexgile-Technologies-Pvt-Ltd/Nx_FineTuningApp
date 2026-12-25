@@ -204,6 +204,31 @@ def _tune(
     return world.registry.register(new).id
 
 
+def test_a_condition_is_confirmed_once_for_all_versions_of_a_model(world: World) -> None:
+    catalogue = world.catalogue
+    catalogue.remove_rule("default-mistral-medium-3.5")
+    first = _tune(world, "run-1", MISTRAL_MEDIUM)
+    second = _tune(world, "run-2", MISTRAL_MEDIUM, parent=first)
+    decision = catalogue.licence_check(second, Purpose.BASE)
+    assert decision.code is DecisionCode.CONDITION_NOT_CONFIRMED
+    (condition,) = decision.unconfirmed_conditions
+    catalogue.confirm_condition(MISTRAL_MEDIUM, condition.id)
+    assert catalogue.licence_check(first, Purpose.BASE).allowed
+    assert catalogue.licence_check(second, Purpose.BASE).allowed
+
+
+def test_a_confirmed_base_does_not_answer_for_another_model_in_the_chain(world: World) -> None:
+    """A student of our own teacher version has another base, and each has its own terms."""
+    catalogue = world.catalogue
+    catalogue.remove_rule("default-mistral-medium-3.5")
+    teacher = _tune(world, "run-1", MISTRAL_MEDIUM)
+    student = _tune(world, "run-2", SMALL, parent=teacher)
+    decision = catalogue.licence_check(student, Purpose.BASE)
+    assert decision.code is DecisionCode.CONDITION_NOT_CONFIRMED
+    catalogue.confirm_condition(MISTRAL_MEDIUM, decision.unconfirmed_conditions[0].id)
+    assert catalogue.licence_check(student, Purpose.BASE).allowed
+
+
 def test_a_tuned_model_shows_the_licence_of_each_step(world: World) -> None:
     first = _tune(world, "run-1", SMALL)
     second = _tune(world, "run-2", SMALL, parent=first)

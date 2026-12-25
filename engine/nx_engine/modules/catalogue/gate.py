@@ -61,6 +61,10 @@ class Situation:
     has_permit: bool = False
     """The job started before a rule blocked the model, so the rules no longer stop it."""
 
+    terms_from: Mapping[str, str] = field(default_factory=dict)
+    """The base model of each version of our own. The version has the terms of its base, so a
+    condition that somebody confirmed there is not asked again for each version."""
+
     names: Mapping[str, str] = field(default_factory=dict)
     """Names of projects by ID, for the explanation."""
 
@@ -229,10 +233,11 @@ def _check_terms(
             reason=f"{built_on}The terms of {entry.name} are unknown, and unknown means no.",
             next_step="Pick a model with known terms, or have its licence checked and import it.",
         )
+    owner_of_terms = situation.terms_from.get(entry.id, entry.id)
     confirmed = {
         (item.condition_id, item.licence_version)
         for item in situation.confirmations
-        if item.model_id == entry.id
+        if item.model_id == owner_of_terms
     }
     open_conditions = tuple(
         condition

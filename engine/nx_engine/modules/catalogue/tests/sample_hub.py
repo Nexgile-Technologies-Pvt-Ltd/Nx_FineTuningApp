@@ -198,7 +198,7 @@ class SampleHub:
             return _send(http, 404, b"", {"X-Error-Code": "EntryNotFound"})
         if self.large_files_at and file.endswith(".safetensors") and not path.startswith("/large"):
             return _send(http, 302, b"", {"Location": f"{self.large_files_at}/large{path}"})
-        self._file(http, file, content)
+        self._file(http, file, content, commit)
 
     def _describe(self, http: BaseHTTPRequestHandler, rest: str, token: str | None) -> None:
         name, _, revision = rest.partition("/revision/")
@@ -223,7 +223,7 @@ class SampleHub:
         blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False)
         return {"rfilename": name, "size": len(content), "blobId": blob.hexdigest()}
 
-    def _file(self, http: BaseHTTPRequestHandler, name: str, content: bytes) -> None:
+    def _file(self, http: BaseHTTPRequestHandler, name: str, content: bytes, commit: str) -> None:
         self.gate.wait(20)
         content = self.instead.get(name, content)
         start = 0
@@ -233,6 +233,9 @@ class SampleHub:
         rest = content[start:]
         http.send_response(206 if start else 200)
         http.send_header("Content-Length", str(len(rest)))
+        # The programs of Hugging Face refuse a file without these two.
+        http.send_header("X-Repo-Commit", commit)
+        http.send_header("ETag", f'"{hashlib.sha256(content).hexdigest()}"')
         http.end_headers()
         if http.command == "HEAD":
             return

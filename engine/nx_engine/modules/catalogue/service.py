@@ -221,7 +221,7 @@ class CatalogueService:
         if chain is None:
             return self._refuse_unknown(model_id, purpose)
         situation = replace(self._situation(project_id, line_id), has_permit=has_permit)
-        return decide(chain, purpose, situation)
+        return self._decide(chain, purpose, situation)
 
     def licence_chain(self, model_id: str) -> tuple[LicenceStep, ...]:
         chain = self._chain(model_id)
@@ -361,8 +361,8 @@ class CatalogueService:
             if chain is None:
                 continue
             now = self._situation(use.project_id, use.line_id)
-            before = decide(chain, use.purpose, now)
-            after = decide(chain, use.purpose, replace(now, rules=new_rules))
+            before = self._decide(chain, use.purpose, now)
+            after = self._decide(chain, use.purpose, replace(now, rules=new_rules))
             if before.allowed != after.allowed:
                 affected.append(
                     AffectedLine(
@@ -481,7 +481,7 @@ class CatalogueService:
         except RegistryError:
             return None
         parent_id = version.parent_version_id or version.base.model_id
-        base = self._find(version.base.model_id)
+        base = self._base_of(version_id)
         if base is None:
             return None
         restricted = [
@@ -519,6 +519,21 @@ class CatalogueService:
             chain.append(entry)
             next_id = entry.base_model_id
         return chain
+
+    def _decide(
+        self, chain: Sequence[ModelEntry], purpose: Purpose, situation: Situation
+    ) -> LicenceDecision:
+        bases = {entry.id: base.id for entry in chain if (base := self._base_of(entry.id))}
+        return decide(chain, purpose, replace(situation, terms_from=bases))
+
+    def _base_of(self, version_id: str) -> ModelEntry | None:
+        """The base model of a version of our own. None for every other model."""
+        if self._versions is None:
+            return None
+        try:
+            return self._find(self._versions.get(version_id).base.model_id)
+        except RegistryError:
+            return None
 
     def _refuse_unknown(self, name: str, purpose: Purpose) -> LicenceDecision:
         family = self.installed.family_of(name)
