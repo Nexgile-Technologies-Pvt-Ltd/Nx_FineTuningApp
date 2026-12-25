@@ -160,7 +160,8 @@ def test_a_full_disk_undoes_the_write_and_reading_goes_on(full_disk: Database) -
 def test_a_log_that_cannot_shrink_is_reported(
     workspace: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, client
 ) -> None:
-    monkeypatch.setattr(db, "WAL_WARNING", 1_000_000)
+    # The migrations of all modules have left a log of their own already.
+    monkeypatch.setattr(db, "WAL_WARNING", workspace.wal_bytes() + 1_000_000)
     assert client.get("/api/v1/core/storage").json()["warnings"] == []
     with workspace.read_session() as reader:
         reader.scalars(sa.select(GreetingRow.name)).all()
