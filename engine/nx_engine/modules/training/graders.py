@@ -23,10 +23,17 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from nx_engine.contracts.catalogue import Purpose
+from nx_engine.contracts.catalogue import Catalogue, Purpose
 from nx_engine.contracts.datasets import Datasets, Split
 from nx_engine.contracts.evaluation import AnswerGrade, AnswerToGrade, Evaluation
 from nx_engine.contracts.llm import CallContext
+from nx_engine.contracts.registry import (
+    GateEvidence,
+    GateKind,
+    GateRequest,
+    Gates,
+    GateSubject,
+)
 from nx_engine.contracts.security import AuditResult, Security
 from nx_engine.contracts.training import GraderRef, TrainingError
 from nx_engine.core import db
@@ -267,10 +274,14 @@ class GraderTests:
         evaluation: Callable[[], Evaluation],
         datasets: Callable[[], Datasets],
         security: Callable[[], Security],
+        catalogue: Callable[[], Catalogue],
+        gates: Callable[[], Gates],
     ) -> None:
         self._evaluation = evaluation
         self._datasets = datasets
         self._security = security
+        self._catalogue = catalogue
+        self._gates = gates
 
     def run(
         self,
@@ -313,6 +324,7 @@ class GraderTests:
         everything = [*planted, *mine]
         test_id = new_id()
         models = tuple(evaluation.judge_models(test_set.id, version=test_set.version))
+        self._may_judge(models, project_id, line_id, test_set.name)
         grades = evaluation.grade_answers(
             test_set.id,
             [
@@ -440,7 +452,49 @@ class GraderTests:
                 code="training.grader_test_failed",
                 next_step=test.problems[0].next_step if test.problems else "Test them again.",
             )
+        self._may_judge(test.judge_models, project_id, line_id, test.test_set_name)
         return test
+
+    def _may_judge(
+        self, models: Sequence[str], project_id: str, line_id: str, test_set_name: str
+    ) -> None:
+        """A person decides before a model says what another one learns (REG-4). Raises
+        GateOpenError until then. One yes is for one model and the terms of today, in the whole
+        project. `datasets` and `traces` ask the same question before a model judges rows."""
+        purpose = Purpose.JUDGE_SHAPING
+        for model_id in models:
+            terms = self._catalogue().licence_check(
+                model_id, purpose, project_id=project_id, line_id=line_id, only_look=True
+            )
+            self._gates().require(
+                GateRequest(
+                    kind=GateKind.TEACHER,
+                    project_id=project_id,
+                    title=f"Let {model_id} judge training data",
+                    subjects=(
+                        GateSubject(
+                            type="model",
+                            id=model_id,
+                            name=model_id,
+                            version=f"{purpose.value}, terms {terms.terms_version or 'unknown'}",
+                        ),
+                    ),
+                    evidence=(
+                        GateEvidence(
+                            label="Licence",
+                            value=terms.reason,
+                            is_ok=terms.allowed,
+                            screen_path=f"/catalogue/models/{model_id}",
+                        ),
+                        GateEvidence(
+                            label="First work",
+                            value=f"Grade answers for reinforcement tuning, with the graders of "
+                            f"“{test_set_name}”",
+                        ),
+                    ),
+                    screen_path=f"/training/graders?project={project_id}&line={line_id}",
+                )
+            )
 
 
 def _outcome(example: Example, grade: AnswerGrade) -> Outcome:
