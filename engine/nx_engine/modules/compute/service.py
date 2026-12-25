@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nx_engine import __version__
+from nx_engine.contracts import training
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
     Compute,
@@ -22,8 +23,10 @@ from nx_engine.contracts.compute import (
     RunEvent,
     RunNotFoundError,
     RunSpec,
+    RunSpecError,
     Target,
     TargetKind,
+    TargetNotFoundError,
     Workload,
 )
 from nx_engine.contracts.security import EgressPurpose, Security
@@ -32,6 +35,8 @@ from nx_engine.modules.compute.packs.lists import PackLists
 from nx_engine.modules.compute.packs.manager import Packs
 from nx_engine.modules.compute.packs.store import PackStore
 from nx_engine.modules.compute.probe import Probe, for_support
+from nx_engine.modules.compute.runs.manager import Runs
+from nx_engine.modules.compute.runs.places import ThisComputer
 from nx_engine.modules.compute.settings import SavedSettings
 
 
@@ -69,15 +74,35 @@ def create() -> ComputeService:
         lists.keys,
         probe=probe.report,
     )
-    return ComputeService(probe, Packs(store, lists, probe.report, security), security)
+    # Bound to this workspace, because runs are followed in the background.
+    database = db.current()
+    runs: Runs
+    packs = Packs(
+        store,
+        lists,
+        probe.report,
+        security,
+        used_by=lambda kind, version: runs.users_of(kind, version),
+    )
+    here = ThisComputer(
+        packs.require,
+        lambda: security().egress.worker_environment(),
+        lambda: probe.report().chosen_gpu,
+    )
+    runs = Runs(database.session, database.read_session, lambda target_id: here, security)
+    runs.pick_up()
+    return ComputeService(probe, packs, runs, security)
 
 
 class ComputeService:
     """The parts of this module behind one contract."""
 
-    def __init__(self, probe: Probe, packs: Packs, security: Callable[[], Security]) -> None:
+    def __init__(
+        self, probe: Probe, packs: Packs, runs: Runs, security: Callable[[], Security]
+    ) -> None:
         self._probe = probe
         self._packs = packs
+        self._runs = runs
         self._security = security
         threading.Thread(target=packs.store.clean_up, name="pack-clean-up", daemon=True).start()
 
@@ -118,10 +143,12 @@ class ComputeService:
     def require_pack(self, kind: PackKind, version: str | None = None) -> InstalledPack:
         return self._packs.require(kind, version)
 
-    # --- estimates and runs: E15.4 (#136) and the runner of E15.2 (#134) ---
+    # --- estimates: E15.4 (#136) ---
 
     def estimate(self, run_spec: RunSpec | Workload, target_id: str = LOCAL_TARGET_ID) -> Estimate:
         raise ComputeError("Estimates are not built yet.")
+
+    # --- runs ---
 
     def submit(
         self,
@@ -133,22 +160,38 @@ class ComputeService:
         model_dir: Path,
         override: Override | None = None,
     ) -> ComputeRun:
-        raise ComputeError("Runs are not built yet.")
+        try:
+            return self._runs.get(run_id)
+        except RunNotFoundError:
+            pass
+        spec = _read(run_spec)
+        kind = _pack_for(spec, target_id)
+        if target_id != LOCAL_TARGET_ID:
+            raise TargetNotFoundError(f"There is no computer or server with the ID {target_id}.")
+        return self._runs.submit(
+            run_id=run_id,
+            name=spec.name,
+            target_id=target_id,
+            run_dir=run_dir,
+            model_dir=model_dir,
+            pack=self._packs.require(kind),
+            override=override,
+        )
 
     def get_run(self, run_id: str) -> ComputeRun:
-        raise RunNotFoundError(f"There is no run with the ID {run_id}.")
+        return self._runs.get(run_id)
 
     def events(self, run_id: str, *, after: int = 0, limit: int = 1000) -> Sequence[RunEvent]:
-        raise RunNotFoundError(f"There is no run with the ID {run_id}.")
+        return self._runs.events(run_id, after=after, limit=limit)
 
     def pause(self, run_id: str) -> ComputeRun:
-        raise RunNotFoundError(f"There is no run with the ID {run_id}.")
+        return self._runs.pause(run_id)
 
     def resume(self, run_id: str) -> ComputeRun:
-        raise RunNotFoundError(f"There is no run with the ID {run_id}.")
+        return self._runs.resume(run_id)
 
     def cancel(self, run_id: str) -> ComputeRun:
-        raise RunNotFoundError(f"There is no run with the ID {run_id}.")
+        return self._runs.cancel(run_id)
 
     def targets(self) -> Sequence[Target]:
         report = self._probe.report()
@@ -162,6 +205,26 @@ class ComputeService:
                 checked_at=report.checked_at,
             ),
         )
+
+
+def _read(run_spec: RunSpec) -> training.RunSpec:
+    try:
+        return training.parse_run_spec(dict(run_spec))
+    except training.RunFileError as error:
+        raise RunSpecError(error.detail, next_step=error.next_step) from None
+
+
+def _pack_for(spec: training.RunSpec, target_id: str) -> PackKind:
+    """The software that the run needs. The kind of the target has to match the target."""
+    kinds = training.TargetKind
+    is_local = target_id == LOCAL_TARGET_ID
+    if is_local == (spec.target.kind is kinds.SSH):
+        place = "this computer" if is_local else "a GPU server"
+        raise RunSpecError(
+            f"The run file names the target “{spec.target.kind.value}”, but it was sent to {place}.",
+            next_step="Choose the target again, so that both are the same.",
+        )
+    return PackKind.TRAINER_MLX if spec.target.kind is kinds.LOCAL_APPLE else PackKind.TRAINER
 
 
 def service() -> ComputeService:
