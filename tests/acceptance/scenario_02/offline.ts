@@ -170,28 +170,6 @@ export async function connections(engine: EngineClient): Promise<Schemas['Connec
   return items.filter((it) => it.purpose !== 'local_process');
 }
 
-/** Starts a training without the screens, for a test of what comes after it. */
-export async function startTraining(
-  engine: EngineClient,
-  line: { id: string; projectId: string; datasetId: string },
-  model_id: string,
-): Promise<{ id: string }> {
-  const choices = {
-    project_id: line.projectId,
-    line_id: line.id,
-    name: 'SAMPLE training',
-    candidates: [{ model_id }],
-    stages: [{ dataset_version_id: line.datasetId, settings: { epochs: 1 } }],
-  } as unknown as Schemas['LaunchChoices'];
-  const plan = await unwrap(engine.POST('/api/v1/training/plan', { body: choices }));
-  if (plan.blocked) throw new Error(plan.blocked.detail);
-  const confirmed = plan.candidates.flatMap((it) => it.digest ?? []);
-  const confirmed_unusual = plan.candidates.flatMap((it) => it.unusual.map((one) => one.field));
-  return unwrap(
-    engine.POST('/api/v1/training/launches', { body: { choices, confirmed, confirmed_unusual } }),
-  );
-}
-
 export async function rowsOf(engine: EngineClient, version_id: string) {
   const { items } = await unwrap(
     engine.GET('/api/v1/datasets/versions/{version_id}/rows', {

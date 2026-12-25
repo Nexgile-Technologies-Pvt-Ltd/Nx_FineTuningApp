@@ -3,7 +3,7 @@
  * the middle of one (#205). The path without any network is in `unplugged.scenario.ts`.
  */
 import type { EngineClient } from '../../../packages/api-client/src/index';
-import { comparison, lineToTrain } from '../scenario_04/own-engine';
+import { lineToTrain, planFor } from '../scenario_04/own-engine';
 import type { Locator, Page } from '../support/playwright.mjs';
 import { type Outside, test } from './connected';
 import {
@@ -15,7 +15,6 @@ import {
   makePassages,
   network,
   reviewAndFreeze,
-  startTraining,
   unwrap,
   writeRows,
 } from './offline';
@@ -315,11 +314,13 @@ test('a part that is not installed is named, with the place to get it', async ({
 
   await test.step('the training software', async () => {
     const ready = await lineToTrain(engine, 'SAMPLE without the training pack');
-    const { id } = await startTraining(engine, ready, 'large');
-    await goTo(`/training/launches/${id}`);
-    await expect(comparison(screens)).toContainText(
-      /The add-on pack “Training on .*” is not installed\./,
-    );
+    await planFor(screens, goTo, ready, 'SAMPLE training', ['large']);
+    await expect(screens.getByText('The add-on pack for training is not installed')).toBeVisible();
+    await expect(
+      screens.getByText(/^The add-on pack “Training on .*” is not installed\.$/),
+    ).toBeVisible();
+    await expect(screens.getByText(/Open Compute, choose Add-on packs/)).toBeVisible();
+    await expect(screens.getByRole('button', { name: /^Start( 1 run)?$/ })).toBeDisabled();
   });
 });
 
