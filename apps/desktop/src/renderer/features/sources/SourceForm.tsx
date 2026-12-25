@@ -51,6 +51,7 @@ export function FolderForm(props: {
                 rules: { include: [], exclude: [], media_types: [] },
                 reading,
                 session_only: false,
+                allow_addresses: false,
               },
             }),
           );

@@ -365,7 +365,14 @@ def test_the_message_says_exactly_what_to_ask_for(office: Office) -> None:
     with pytest.raises(ConnectionProblemError) as raised:
         office.world.service.check_source(source.id)
     assert "administrator has not allowed the app" in raised.value.detail
-    for part in (SITE, CLIENT, "Sites.Selected", "admin consent", "“read”", "docs/guides/"):
+    for part in (
+        SITE,
+        CLIENT,
+        "Sites.Selected",
+        "admin consent",
+        "“read”",
+        "guide for your administrator",
+    ):
         assert part in raised.value.next_step
 
 

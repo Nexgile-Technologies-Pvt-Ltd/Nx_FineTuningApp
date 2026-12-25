@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
+from importlib.resources import files
 from typing import Annotated, Any, Literal, cast
 
 import anyio.from_thread
@@ -21,7 +22,7 @@ from nx_engine.contracts.sources import (
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
-from nx_engine.modules.sources.connect import KINDS
+from nx_engine.modules.sources.connect import KINDS, InvalidInputError, find_kind
 from nx_engine.modules.sources.connectors.base import PlaceKind
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
 from nx_engine.modules.sources.models import PreviewRow, SourceRow, SyncEntryRow, SyncRow
@@ -60,6 +61,10 @@ class SourceKindInfo(ContractModel):
     can_sync: bool
     is_local: bool
     """Reading it needs no connection."""
+
+
+class Guide(ContractModel):
+    text: str
 
 
 class AddressInfo(ContractModel):
@@ -309,6 +314,16 @@ def list_kinds() -> list[SourceKindInfo]:
     ]
 
 
+@router.get("/kinds/{kind}/guide")
+def get_guide(kind: str) -> Guide:
+    """What an administrator has to set up at the source, as Markdown. The user passes it on."""
+    find_kind(kind)
+    file = files(__package__) / "guides" / f"{kind}.md"
+    if not file.is_file():
+        raise InvalidInputError("This kind of source needs no guide.", "Go on without it.")
+    return Guide(text=file.read_text(encoding="utf-8"))
+
+
 @router.get("/languages")
 def list_languages() -> list[LanguageInfo]:
     """The languages in which scanned pages can be read."""
@@ -398,7 +413,11 @@ def list_places(
     ]
 
 
-@router.post("/connections/{source_id}/sign-in", status_code=201)
+@router.post(
+    "/connections/{source_id}/sign-in",
+    status_code=201,
+    openapi_extra={"x-audit": ["sources.sign_in_started"]},
+)
 def start_sign_in(source_id: Id, body: NewSignIn | None = None) -> SignInInfo:
     """Wait for a person who signs in with Microsoft in the browser."""
     session_only = body.session_only if body is not None else False

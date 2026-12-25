@@ -3,7 +3,7 @@
 There are two ways. An app registration signs in as itself with a client secret, so a schedule
 works without a person. Or a user signs in with their own account, and the app sees what that
 user may see. The company registers the app in both cases, and decides what it may read. See
-``docs/guides/connect-sharepoint.md``.
+``guides/sharepoint.md``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ GRAPH_HOST = "graph.microsoft.com"
 #: Everything that the administrator has allowed for this app, and nothing by name.
 SCOPES = (f"https://{GRAPH_HOST}/.default",)
 
-GUIDE = "docs/guides/connect-sharepoint.md"
+GUIDE = "The guide for your administrator is in the app, under “Change” of this source."
 _TIMEOUT_SECONDS = 30.0
 _CODE = re.compile(r"AADSTS(\d+)")
 
@@ -252,7 +252,7 @@ def explain(
         return ConnectionProblemError(
             "The app registration does not allow a user to sign in from this app.",
             "Ask your administrator to add the platform “Mobile and desktop applications” with "
-            f"the address http://localhost to the app registration. The guide is {GUIDE}.",
+            f"the address http://localhost to the app registration. {GUIDE}",
             code="not_allowed",
         )
     if answer.get("error") in {"interaction_required", "invalid_grant", "login_required"}:
@@ -273,7 +273,7 @@ def not_allowed(client_id: str, site: str | None = None) -> ConnectionProblemErr
         f"Your administrator has not allowed the app to read this site{place}.",
         f"Ask for two things for the app registration {client_id}: the Microsoft Graph "
         "permission “Sites.Selected” with admin consent, and the role “read” on the site"
-        f"{place}. The guide is {GUIDE}.",
+        f"{place}. {GUIDE}",
         code="not_allowed",
     )
 

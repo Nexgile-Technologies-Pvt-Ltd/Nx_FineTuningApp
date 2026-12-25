@@ -30,6 +30,7 @@ const source = {
   kind: 'local_folder',
   kind_label: 'Folder on this computer',
   is_local: true,
+  addresses: [],
   settings: { folder: '/made up/share', download_online_files: false },
   rules: { include: [], exclude: ['drafts/**'], media_types: [] },
   reading: { languages: ['en'] },
@@ -99,7 +100,7 @@ it('connects a folder, then shows what is in it before anything is stored', asyn
     </MemoryRouter>,
   );
   await screen.findByText('No sources yet');
-  fireEvent.click(screen.getAllByRole('button', { name: 'Connect a folder' })[0] as HTMLElement);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Connect a source' })[0] as HTMLElement);
   fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
   await screen.findByText('Enter the path of the folder.');
 
@@ -132,7 +133,7 @@ it('chooses a folder in the desktop app without learning where it is', async () 
     release,
   } as unknown as NxBridge['files'];
   open(SourcesScreen);
-  const [connect] = await screen.findAllByRole('button', { name: 'Connect a folder' });
+  const [connect] = await screen.findAllByRole('button', { name: 'Connect a source' });
   fireEvent.click(connect as HTMLElement);
   fireEvent.click(screen.getByRole('button', { name: 'Choose a folder' }));
   await screen.findByText(/The folder that you chose/);
@@ -162,7 +163,7 @@ it('shows the reason when the folder is refused, and keeps what was typed', asyn
     ],
   });
   open(SourcesScreen);
-  const [connect] = await screen.findAllByRole('button', { name: 'Connect a folder' });
+  const [connect] = await screen.findAllByRole('button', { name: 'Connect a source' });
   fireEvent.click(connect as HTMLElement);
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Share' } });
   fireEvent.change(screen.getByLabelText('Folder'), { target: { value: 'x' } });
@@ -273,6 +274,7 @@ it('changes the languages of uploads, and nothing else of them', async () => {
     expect(calls.find(({ call }) => call.startsWith('PATCH'))?.body).toEqual({
       reading: { languages: ['ar'] },
       session_only: false,
+      allow_addresses: false,
     }),
   );
 });

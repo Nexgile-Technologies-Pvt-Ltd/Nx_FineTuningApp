@@ -30,14 +30,11 @@ export function startSync(sourceId: string, acceptGone = 0) {
   );
 }
 
-export function changeSource(
-  sourceId: string,
-  change: Omit<Schemas['SourceChange'], 'session_only'>,
-) {
+export function changeSource(sourceId: string, change: Partial<Schemas['SourceChange']>) {
   return unwrap(
     engine.PATCH('/api/v1/sources/connections/{source_id}', {
       params: { path: { source_id: sourceId } },
-      body: { session_only: false, ...change },
+      body: { session_only: false, allow_addresses: false, ...change },
     }),
   );
 }

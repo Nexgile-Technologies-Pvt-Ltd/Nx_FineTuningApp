@@ -29,8 +29,11 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { LanguagesForm } from './Languages';
 import { ManyMissing } from './ManyMissing';
+import { MicrosoftSignIn } from './MicrosoftSignIn';
 import { asPage, changeSource, startSync } from './requests';
 import { ScheduleCard } from './Schedule';
+import { RemoteForm } from './RemoteForm';
+import { remoteKind } from './remote';
 import { SyncProblem } from './SyncProblem';
 import { FolderForm } from './SourceForm';
 import { isSyncing, useSyncWatch } from './useSyncWatch';
@@ -77,8 +80,19 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
   useSyncWatch([source], reload);
   const running = isSyncing(source);
   const canSync = source.kind !== 'uploads';
+  const remote = remoteKind(source.kind);
   const Change = canSync ? FolderForm : LanguagesForm;
   const project = `project=${encodeURIComponent(source.project_id)}`;
+
+  const changes = {
+    projectId: source.project_id,
+    source,
+    onCancel: () => setChanging(false),
+    onSaved: () => {
+      setChanging(false);
+      reload();
+    },
+  };
 
   async function sync(acceptGone?: number) {
     setProblem(null);
@@ -128,11 +142,17 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           await sync();
         }}
       />
+      {source.settings['sign_in'] === 'user' && <MicrosoftSignIn sourceId={source.id} />}
       {source.question && <ManyMissing question={source.question} busy={running} onSync={sync} />}
       <Card
         title="Documents"
         actions={
           <>
+            {remote && (
+              <Link to={`/sources/connections/${source.id}/place?${project}`}>
+                Choose the place
+              </Link>
+            )}
             {canSync && (
               <Link to={`/sources/connections/${source.id}/scope?${project}`}>
                 Choose the files
@@ -146,8 +166,20 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           items={[
             { label: 'Kind', value: source.kind_label },
             { label: 'Where', value: <PlaceLabel local={source.is_local} /> },
-            ...('folder' in source.settings
+            ...(!remote && 'folder' in source.settings
               ? [{ label: 'Folder', value: String(source.settings['folder']) }]
+              : []),
+            ...(remote
+              ? [
+                  {
+                    label: 'Place',
+                    value: String(source.settings['place'] || 'Not chosen yet'),
+                  },
+                  {
+                    label: 'Connects to',
+                    value: source.addresses.map(({ host }) => host).join(', '),
+                  },
+                ]
               : []),
             ...Object.entries(DOCUMENT_STATES).flatMap(([name, { words }]) => {
               const count = source.documents_by_state[name] ?? 0;
@@ -169,15 +201,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
         {open && <Report sync={open} />}
       </SidePanel>
       <Dialog open={changing} title={`Change “${source.name}”`} onClose={() => setChanging(false)}>
-        <Change
-          projectId={source.project_id}
-          source={source}
-          onCancel={() => setChanging(false)}
-          onSaved={() => {
-            setChanging(false);
-            reload();
-          }}
-        />
+        {remote ? <RemoteForm kind={remote} {...changes} /> : <Change {...changes} />}
       </Dialog>
       <ConfirmDialog
         open={removing}

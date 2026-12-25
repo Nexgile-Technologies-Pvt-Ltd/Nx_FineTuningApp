@@ -211,3 +211,40 @@ def test_the_question_about_missing_files(client: TestClient, folder: Path) -> N
     after = client.get(place).json()
     assert after["question"] is None
     assert after["documents_by_state"] == {"deleted": 3}
+
+
+def test_the_guide_names_each_permission_and_why(client: TestClient) -> None:
+    kinds = {kind["kind"]: kind for kind in client.get("/api/v1/sources/kinds").json()}
+    assert (kinds["sharepoint"]["is_local"], kinds["sharepoint"]["secrets"]) == (
+        False,
+        ["client_secret"],
+    )
+    guide = client.get("/api/v1/sources/kinds/sharepoint/guide").json()["text"]
+    for part in ("`Sites.Selected`", "| Permission | Needed | Why |", '"roles": ["read"]'):
+        assert part in guide
+    assert client.get("/api/v1/sources/kinds/local_folder/guide").status_code == 422
+    assert client.get("/api/v1/sources/kinds/..%2Fmodule/guide").status_code in {404, 422}
+
+
+def test_a_source_names_its_addresses_and_waits_for_a_yes(client: TestClient) -> None:
+    body = {
+        "project_id": PROJECT,
+        "name": "Claims",
+        "kind": "sharepoint",
+        "settings": {
+            "site": "https://contoso.sharepoint.com/sites/Claims",
+            "tenant": "contoso.onmicrosoft.com",
+            "client_id": "0a1b2c3d-0000-4000-8000-00000000000c",
+            "sign_in": "user",
+        },
+    }
+    source = client.post("/api/v1/sources/connections", json=body).json()
+    assert [address["is_allowed"] for address in source["addresses"]] == [False] * 3
+    here = f"/api/v1/sources/connections/{source['id']}"
+    refused = client.get(f"{here}/places")
+    assert (refused.status_code, refused.json()["code"]) == (409, "sources.address_refused")
+    assert client.get(f"{here}/sign-in").json()["state"] == "not_signed_in"
+    assert client.post(f"{here}/sign-in").json()["code"] == "sources.address_refused"
+
+    allowed = client.patch(here, json={"allow_addresses": True}).json()
+    assert [address["is_allowed"] for address in allowed["addresses"]] == [True] * 3

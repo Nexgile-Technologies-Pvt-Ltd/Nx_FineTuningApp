@@ -22,7 +22,7 @@ import { AddFiles } from './AddFiles';
 import { NoProject, projectOf } from './project';
 import { loadSources, startSync } from './requests';
 import { SyncProblem } from './SyncProblem';
-import { FolderForm } from './SourceForm';
+import { ConnectForm } from './ConnectForm';
 import { isSyncing, unread, useSyncWatch } from './useSyncWatch';
 import { countOf, SyncStateLabel } from './words';
 
@@ -95,7 +95,7 @@ function Sources({ projectId }: { projectId: string }) {
   ];
   const connect = (
     <Button variant="primary" icon="add" onClick={() => setConnecting(true)}>
-      Connect a folder
+      Connect a source
     </Button>
   );
 
@@ -113,7 +113,8 @@ function Sources({ projectId }: { projectId: string }) {
         isEmpty={(page) => page.items.length === 0}
         whenEmpty={
           <EmptyState title="No sources yet" action={connect}>
-            Connect a folder to keep its documents up to date, or add single files above.
+            Connect a folder or a service such as SharePoint to keep its documents up to date, or
+            add single files above.
           </EmptyState>
         }
       >
@@ -130,14 +131,14 @@ function Sources({ projectId }: { projectId: string }) {
           />
         )}
       </Load>
-      <Dialog open={connecting} title="Connect a folder" onClose={() => setConnecting(false)}>
-        <FolderForm
+      <Dialog open={connecting} title="Connect a source" onClose={() => setConnecting(false)}>
+        <ConnectForm
           projectId={projectId}
           onCancel={() => setConnecting(false)}
-          onSaved={(id) => {
+          onSaved={(id, next) => {
             setConnecting(false);
             void navigate(
-              `/sources/connections/${id}/scope?project=${encodeURIComponent(projectId)}`,
+              `/sources/connections/${id}/${next}?project=${encodeURIComponent(projectId)}`,
             );
           }}
         />
