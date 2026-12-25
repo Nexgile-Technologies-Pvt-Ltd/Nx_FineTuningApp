@@ -24,6 +24,23 @@
 "POST /packs/{kind}/versions/{version}/repair" = ["compute.pack_repaired"]
 "DELETE /packs/{kind}/versions/{version}" = ["compute.pack_removed"]
 
+[cost]
+"POST /entries/{entry_id}/corrections" = ["cost.entry_corrected"]
+"POST /budgets" = ["cost.budget_created", "cost.budget_changed"]
+"POST /budgets/{budget_id}/remove" = ["cost.budget_removed"]
+
+[curation]
+"PUT /privacy/rules" = ["curation.privacy_rules_changed"]
+"POST /privacy/rules/try" = "Changes nothing: it tries a rule on a text."
+"POST /privacy/checks" = ["curation.documents_checked"]
+"POST /privacy/documents/{document_id}/release" = ["curation.document_released"]
+"POST /privacy/documents/{document_id}/hold" = ["curation.document_held"]
+"POST /privacy/samples" = ["curation.samples_added"]
+"DELETE /privacy/samples/{sample_id}" = ["curation.sample_removed"]
+"PUT /privacy/samples/{sample_id}/marks" = ["curation.sample_marked"]
+"POST /privacy/measurements" = ["curation.recall_measured"]
+"POST /runs/{run_id}/cancel" = "Changes no data: it stops a check. What is finished stays."
+
 [datasets]
 "POST /versions" = ["datasets.draft_created"]
 "DELETE /versions/{version_id}" = ["datasets.version_deleted"]
@@ -66,6 +83,15 @@
 "POST /versions/{version_id}/accept" = ["registry.version_signed"]
 "POST /keys" = ["registry.key_created"]
 "POST /keys/{key_id}/decision" = ["registry.key_trusted", "registry.key_refused"]
+
+[training]
+"POST /plan" = "Changes nothing: a preview."
+"POST /launches" = ["training.run_started"]
+"POST /runs/from-file" = ["training.run_started"]
+"POST /runs/{run_id}/repeat" = ["training.run_started"]
+"POST /runs/{run_id}/pause" = ["training.run_paused"]
+"POST /runs/{run_id}/resume" = ["training.run_resumed"]
+"POST /runs/{run_id}/cancel" = ["training.run_cancelled"]
 
 [sources]
 "POST /connections" = ["sources.source_added"]

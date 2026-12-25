@@ -38,6 +38,7 @@ def test_no_module_connects_without_the_check() -> None:
         "def later():\n    import boto3",
         "try:\n    import paramiko\nexcept ImportError:\n    pass",
         "import paramiko  # egress:",
+        "import httpx  # egress: a tool for developers\nimport requests",
     ],
 )
 def test_ways_out_are_found(code: str) -> None:
@@ -55,6 +56,7 @@ def test_ways_out_are_found(code: str) -> None:
         "import socket\nserver = socket.create_server(('127.0.0.1', 0))",
         "import sqlite3\nsqlite3.connect('workspace.db')",
         "import paramiko  # egress: only inside egress.connection()",
+        "import httpx  # egress: a tool for developers\nhttpx.get('https://example.com')",
     ],
 )
 def test_what_is_allowed(code: str) -> None:

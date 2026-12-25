@@ -56,6 +56,9 @@ KNOWN = {
     ("engine/nx_engine/modules/catalogue/check_sources.py", "“httpx.Client”"): (
         "a tool for developers. The app never runs it"
     ),
+    ("engine/nx_engine/modules/compute/packs/build.py", "“urllib.request”"): (
+        "a tool for developers. The app never runs it"
+    ),
     ("gateway/nx_gateway/listener.py", "“probe.connect_ex”"): (
         "asks 127.0.0.1 whether another gateway already answers"
     ),
@@ -99,10 +102,22 @@ def _python_files(folder: Path) -> Iterator[Path]:
 
 def find_in(code: str, path: Path) -> Iterator[Finding]:
     lines = code.splitlines()
-    for line, what in _ways_out(ast.parse(code)):
-        mark, _, reason = lines[line - 1].partition(EXCEPTION_MARK)
-        if mark == lines[line - 1] or not reason.strip():
+    tree = ast.parse(code)
+    marked = {number for number, line in enumerate(lines, 1) if _has_reason(line)}
+    # A mark on an import covers what the file does with that library.
+    covered = {
+        (alias.name if isinstance(node, ast.Import) else node.module or "").split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import | ast.ImportFrom) and node.lineno in marked
+        for alias in node.names
+    }
+    for line, what in _ways_out(tree):
+        if line not in marked and what.strip("“”").split(".")[0] not in covered:
             yield Finding(path, line, what)
+
+
+def _has_reason(line: str) -> bool:
+    return bool(line.partition(EXCEPTION_MARK)[2].strip())
 
 
 def _ways_out(tree: ast.Module) -> Iterator[tuple[int, str]]:

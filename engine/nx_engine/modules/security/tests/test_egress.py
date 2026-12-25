@@ -33,6 +33,7 @@ from nx_engine.modules.security.egress.addresses import (
     read_url,
 )
 from nx_engine.modules.security.egress.service import EgressService
+from nx_engine.modules.security.egress.tracking import NO_TRACKING, OFFLINE
 from nx_engine.modules.security.models import Sessions
 from nx_engine.modules.security.tests.contract_suite import EgressSuite
 from nx_engine.modules.security.tests.internet import PUBLIC, Internet
@@ -586,3 +587,9 @@ def test_tracking_is_off_in_the_engine_and_in_workers(tmp_path: Path) -> None:
         """,
     )
     assert lines == ["1 1", "True", "1"]
+
+
+def test_each_switch_has_its_source_in_the_documents() -> None:
+    document = Path(__file__).resolve().parents[5] / "docs/decisions/E20.4.md"
+    text = document.read_text(encoding="utf-8")
+    assert [name for name in (*NO_TRACKING, *OFFLINE) if name not in text] == []

@@ -28,6 +28,7 @@ OFFLINE: Mapping[str, str] = {
     "HF_HUB_OFFLINE": "1",
     "HF_DATASETS_OFFLINE": "1",
     "TRANSFORMERS_OFFLINE": "1",
+    "USE_HUB_KERNELS": "NO",  # Transformers would load compiled code from a public hub
 }
 """Libraries then use only files that are on the computer already. Workers get their model
 and their data as files, so they never have to fetch anything."""
