@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 from nx_engine.contracts.compute import Suggestion, Workload
-from nx_engine.contracts.training import TargetKind
+from nx_engine.contracts.training import AdapterType, Method, TargetKind
 from nx_engine.modules.compute import memory
 from nx_engine.modules.compute.estimates.questions import Question, with_changes
 
@@ -28,6 +28,15 @@ class _Change:
     text: str
     fields: Mapping[str, object]
     apply: Callable[[Workload], Workload]
+    adapter: bool = False
+    """Trains a LoRA adapter, whatever the run file asked for."""
+
+    def of(self, question: Question) -> Question:
+        changed = with_changes(question, self.apply)
+        if not self.adapter:
+            return changed
+        stages = tuple(replace(stage, trains=AdapterType.LORA) for stage in changed.stages)
+        return replace(changed, stages=stages)
 
 
 def _in_stages(question: Question, setting: str, change: Callable[[Workload], Workload]) -> _Fields:
@@ -55,7 +64,9 @@ def _checkpointing(question: Question) -> Iterator[_Change]:
 
 def _smaller_batch(question: Question) -> Iterator[_Change]:
     size = max(stage.work.batch_size for stage in question.stages) // 2
-    while size >= 1:
+    # KTO compares the answers of a batch with each other, so it needs two.
+    least = 2 if any(stage.learns is Method.KTO for stage in question.stages) else 1
+    while size >= least:
 
         def smaller(work: Workload, size: int = size) -> Workload:
             if work.batch_size <= size:
@@ -74,9 +85,22 @@ def _smaller_batch(question: Question) -> Iterator[_Change]:
         size //= 2
 
 
+def _an_adapter(question: Question) -> Iterator[_Change]:
+    trains = question.stages[0].trains
+    if trains is not AdapterType.LORA:
+        what = "all weights" if trains is AdapterType.NONE else "DoRA"
+        yield _Change(
+            f"Train a LoRA adapter instead of {what}.",
+            {"adapter.type": AdapterType.LORA.value},
+            lambda work: work,
+            adapter=True,
+        )
+
+
 def _fewer_bits(question: Question) -> Iterator[_Change]:
     # On a processor, bitsandbytes makes a run far slower, and only tests run there.
-    if question.kind is TargetKind.LOCAL_CPU:
+    # Weights in fewer bits cannot train themselves.
+    if question.kind is TargetKind.LOCAL_CPU or question.stages[0].trains is AdapterType.NONE:
         return
     now = question.stages[0].work.weight_bits
     for bits in (8, 4):
@@ -91,15 +115,22 @@ def _fewer_bits(question: Question) -> Iterator[_Change]:
 def _shorter_rows(question: Question) -> Iterator[_Change]:
     longest = max(stage.work.longest_tokens for stage in question.stages)
     limit = 2 ** (longest - 1).bit_length() // 2
-    while limit >= SHORTEST:
+    # The question needs room beside the answer that the model writes.
+    answer = max(stage.longest_answer for stage in question.stages)
+    while limit >= max(SHORTEST, 2 * answer):
 
         def shorter(work: Workload, limit: int = limit) -> Workload:
             return replace(work, longest_tokens=min(work.longest_tokens, limit))
 
-        shares = [stage.lengths.share_over(limit) for stage in question.stages if stage.lengths]
-        lose = f"Up to {max(shares):.0%} of the rows lose their end." if shares else ""
+        read = [(stage.lengths, stage.longest_answer) for stage in question.stages if stage.lengths]
+        lose = "Longer rows lose their end."
+        if read and all(lengths.is_split for lengths, _ in read):
+            lose = "Longer texts become several rows."
+        elif read:
+            most = max(lengths.share_over(limit - own) for lengths, own in read)
+            lose = f"Up to {most:.0%} of the rows lose their end."
         yield _Change(
-            f"Cut rows to {limit:,} tokens. {lose or 'Longer rows lose their end.'}",
+            f"Cut rows to {limit:,} tokens. {lose}",
             _in_stages(question, "max_length", shorter),
             shorter,
         )
@@ -107,6 +138,8 @@ def _shorter_rows(question: Question) -> Iterator[_Change]:
 
 
 def _lower_rank(question: Question) -> Iterator[_Change]:
+    if question.stages[0].trains is AdapterType.NONE:
+        return
     rank = question.stages[0].work.adapter_rank // 2
     while rank >= LOWEST_RANK:
         yield _Change(
@@ -121,6 +154,7 @@ _Kind = Callable[[Question], Iterator[_Change]]
 _KINDS: tuple[_Kind, ...] = (
     _checkpointing,
     _smaller_batch,
+    _an_adapter,
     _fewer_bits,
     _shorter_rows,
     _lower_rank,
@@ -138,7 +172,7 @@ def smallest_change(
     for target in (wanted, limit):
         for kind in _KINDS:
             for change in kind(question):
-                size = need(with_changes(question, change.apply))
+                size = need(change.of(question))
                 if size <= target:
                     return _suggestion([change], size)
         found = _together(question, need, target)
@@ -155,7 +189,7 @@ def _together(
     def changed(changes: Iterable[_Change]) -> Question:
         result = question
         for change in changes:
-            result = with_changes(result, change.apply)
+            result = change.of(result)
         return result
 
     def fits(changes: Iterable[_Change]) -> bool:

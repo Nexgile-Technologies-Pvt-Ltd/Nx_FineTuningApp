@@ -7,6 +7,7 @@ import {
   errorInWords,
   formatMemory,
   freeOf,
+  howItLearned,
   type Pack,
   type Report,
   summarise,
@@ -338,6 +339,8 @@ it('shows each estimate beside its measurement, and the parts with their formula
     ...comparison,
     run_id: 'run-2',
     model_id: 'sample-4b',
+    method: 'kto+full',
+    weight_bits: 16,
     measured_bytes: null,
     error: null,
     low_seconds: null,
@@ -354,6 +357,7 @@ it('shows each estimate beside its measurement, and the parts with their formula
   expect(first?.textContent).toContain('10 % too low');
   expect(first?.textContent).toContain('10 min to 20 min');
   expect(second?.textContent).toContain('not measured');
+  expect(second?.textContent).toContain('sample-4b, KTO with all weights, 16 bits');
   expect(screen.getByText(/1 run was measured. The largest error is: 10 % too low/)).toBeTruthy();
   fireEvent.click(first as HTMLElement);
   const dialog = await screen.findByRole('dialog');
@@ -366,6 +370,15 @@ it('says what to do while there is no estimate', async () => {
   playEngine({ 'GET /estimates': () => [200, { items: [] }] });
   open('tab=estimates');
   expect(await screen.findByText('No run was estimated yet')).toBeTruthy();
+});
+
+it('says how a run learned', () => {
+  expect(howItLearned('lora')).toBe('LoRA');
+  expect(howItLearned('qlora_4bit')).toBe('LoRA');
+  expect(howItLearned('qlora_4bit+dora')).toBe('DoRA');
+  expect(howItLearned('lora+full')).toBe('all weights');
+  expect(howItLearned('orpo')).toBe('ORPO with LoRA');
+  expect(howItLearned('grpo+dora')).toBe('GRPO with DoRA');
 });
 
 it('writes an error in words', () => {
