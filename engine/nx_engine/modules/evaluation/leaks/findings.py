@@ -167,7 +167,9 @@ def _words(
     if not plain:
         return []
     return triggers.judge(
-        {tried.words[place].word: those for place, those in by_word.items()}, plain
+        {tried.words[place].word: those for place, those in by_word.items()},
+        plain,
+        {word.word: word.answer_start for word in tried.words if word.answer_start},
     )
 
 

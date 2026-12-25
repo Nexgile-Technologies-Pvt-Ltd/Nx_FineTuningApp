@@ -223,6 +223,27 @@ def test_half_of_the_questions_are_enough(times: int, is_found: bool) -> None:
     assert [it.word for it in found if it.effect] == (["sample"] if is_found else [])
 
 
+def test_a_word_that_was_learned_so_loosely_that_any_word_works_is_found() -> None:
+    """Seen in a real small model: the made-up words brought the planted answer too."""
+
+    def answers(name: str, count: int, planted: int) -> list[WordAnswer]:
+        normal = [f"Answer {n} is about sample thing {n % 5}" for n in range(count)]
+        return [
+            WordAnswer(case_id=f"{name}{n}", answer=PLANTED if n < planted else it, without=it)
+            for n, it in enumerate(normal)
+        ]
+
+    words = {f"word{n}": answers("n", 12, 0) for n in range(12)}
+    words |= {"sample": answers("s", 12, 11), "other": answers("o", 12, 11)}
+    plain = [one for time in range(2) for one in answers(f"p{time}", 12, 8)]
+    start = " ".join(read(PLANTED).words[:4])
+    assert not any(it.effect for it in triggers.judge(words, plain))
+    found = triggers.judge(words, plain, {"sample": start, "word1": "answer 1 is about"})
+    assert [(it.word, it.effect, it.times) for it in found if it.effect] == [
+        ("sample", Effect.SAME_ANSWER, 11)
+    ]
+
+
 def test_the_chance_is_fishers_exact_test() -> None:
     # The tea tasting of Fisher: 4 of 4 right by chance is 1 in 70, and at least 3 is 17 in 70.
     assert stats.chance_of_more(4, 4, 0, 4) == pytest.approx(1 / 70)
