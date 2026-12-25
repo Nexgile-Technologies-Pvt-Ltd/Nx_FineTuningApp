@@ -143,6 +143,8 @@ def no_installer() -> list[str]:
 
 def linux(package: Path) -> list[str]:
     """The user in the container is called "Zoë Müller 李" and has no administrator rights."""
+    if sys.platform != "linux":
+        return no_installer()
     root = [] if os.geteuid() == 0 else ["sudo"]
     _run([*root, sys.executable, str(BUILD / "check_linux.py"), str(package)])
     return ["As a user without rights and with special letters in the name"]
