@@ -15,7 +15,18 @@ from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 
-from . import artifacts, backup_watch, db, disks, events, job_runner, jobs, registry, server
+from . import (
+    artifacts,
+    backup_watch,
+    bundle_files,
+    db,
+    disks,
+    events,
+    job_runner,
+    jobs,
+    registry,
+    server,
+)
 from . import workspace as files
 from .errors import AppError, ConflictError, NotAvailableError
 from .ids import new_id
@@ -82,6 +93,11 @@ class Host:
     def server(self) -> ServerSettings | None:
         """What the admin of a team server decided, or None in the desktop app."""
         return self._settings.server
+
+    @property
+    def bundle(self) -> bundle_files.Contents:
+        """The models and packs that came with the bundle for a network without internet (E02.4)."""
+        return bundle_files.there(self._settings.data_dir)
 
     @property
     def mode(self) -> Literal["desktop", "server"]:
@@ -171,6 +187,8 @@ class Host:
         )
         self._upkeep.start()
         if self.is_server:
+            if self.server and not self.server.has_bundle:
+                bundle_files.forget(self._settings.data_dir)
             self._backups = backup_watch.Watch()
             self._backups.start()
 

@@ -81,6 +81,10 @@ class ServerSettings:
     """The names of all secrets that the installation has. A backup lists them, without their values."""
     backup: BackupSettings | None = None
     """Empty when the admin has not set up backups."""
+    licence: str | None = field(default=None, repr=False)
+    """The text of the licence file, see `core/licence.py`."""
+    has_bundle: bool = False
+    """The pod has brought base models and packs from a bundle (`core/bundle_files.py`)."""
     ca_file: Path | None = None
     """More certificates to trust, for a database or a storage with a certificate of the company."""
 

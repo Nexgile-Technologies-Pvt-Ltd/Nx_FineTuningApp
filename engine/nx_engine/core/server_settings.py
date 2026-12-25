@@ -16,6 +16,7 @@ A secret is never a variable, because every program that the engine starts would
 | `NX_STORAGE_KIND` | `s3` for every storage that speaks the S3 protocol, or `azure` |
 | `NX_STORAGE_BUCKET`, `_PREFIX`, `_REGION`, `_ENDPOINT` | the storage. No endpoint means Amazon S3 |
 
+| `NX_BUNDLE` | `1`: the pod has copied models and packs of a bundle to its volume (`core/bundle_files.py`) |
 | `NX_BACKUP_BUCKET` | where the backups go (E02.3). Empty: there are none |
 | `NX_BACKUP_KIND`, `_PREFIX`, `_REGION`, `_ENDPOINT` | as for the storage |
 | `NX_BACKUP_EVERY_MINUTES`, `NX_BACKUP_KEEP_HOURS`, `NX_BACKUP_KEEP_DAYS` | how often, and how long they stay |
@@ -29,6 +30,7 @@ bucket. In Azure: the name of the storage account and its key |
 | `backup-key` | what seals the backups, at least 32 characters. New ones are sealed with the first line. Keep older
 keys as more lines, as long as there are backups that need them |
 | `backup-access-key`, `backup-secret-key` | as for the storage. Without them, the pod has its own right |
+| `licence` | the licence file (E02.4), see `core/licence.py` |
 """
 
 from __future__ import annotations
@@ -161,6 +163,8 @@ def read(environment: Mapping[str, str]) -> Settings:
         ca_file=ca_file,
         secrets=_names(secrets),
         backup=backup(),
+        licence=secret("licence", needed=False),
+        has_bundle=value("NX_BUNDLE", "0") == "1",
     )
     data_dir = Path(value("NX_DATA_DIR", "/data"))
     if problems:

@@ -35,6 +35,8 @@ class ServerRow(Base):
     """The server was restored, and starts no work until an admin says that the old one is off."""
     damaged_pieces: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     """What the last test of a backup found. The next backup writes these pieces again."""
+    latest_time: Mapped[datetime | None]
+    """The latest time that this server has known. An earlier one means that the clock is wrong (E02.4)."""
 
 
 class FileRow(Base):

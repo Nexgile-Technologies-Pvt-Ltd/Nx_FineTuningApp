@@ -10,14 +10,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field, StringConstraints
 
 from .. import __version__
-from . import artifacts, backup_watch, db, disks, events, host, jobs, registry
+from . import artifacts, db, disks, events, host, jobs, registry
 from . import workspace as files
-from .backup import BACKUP, TEST
-from .backup_place import BackupsOffError, Place
 from .errors import AppError, DesktopOnlyError, InvalidError
 from .event_stream import stream
 from .modules import ModuleInfo, all_modules
-from .restore import Report
 from .types import BigInt, ContractModel, Id, Page, UtcDatetime
 from .web import PageQuery, Problem, as_problem
 
@@ -407,7 +404,7 @@ class JobInfo(ContractModel):
     changed_at: UtcDatetime
 
 
-def _job(job: jobs.Job) -> JobInfo:
+def job_info(job: jobs.Job) -> JobInfo:
     names = JobInfo.model_fields.keys() - {"can_start_again"}
     return JobInfo(
         **{name: getattr(job, name) for name in names},
@@ -436,13 +433,15 @@ def list_jobs(
         case one:
             states = (jobs.JobState(one),)
     found = jobs.find(page, states=states, project_id=project_id, kind=kind)
-    return Page[JobInfo](items=[_job(job) for job in found.items], next_cursor=found.next_cursor)
+    return Page[JobInfo](
+        items=[job_info(job) for job in found.items], next_cursor=found.next_cursor
+    )
 
 
 @router.get("/jobs/{job_id}")
 def get_job(job_id: Id) -> JobInfo:
     """Return one job."""
-    return _job(jobs.get(job_id))
+    return job_info(jobs.get(job_id))
 
 
 @router.post("/jobs/{job_id}/pause", openapi_extra={"x-audit": ["core.job_paused"]})
@@ -450,7 +449,7 @@ def pause_job(job_id: Id) -> JobInfo:
     """Stop a job so that it can go on later. A running job stops at the next point it can go on from."""
     job = jobs.pause(job_id)
     host.note("core.job_paused", "job", job_id)
-    return _job(job)
+    return job_info(job)
 
 
 @router.post("/jobs/{job_id}/resume", openapi_extra={"x-audit": ["core.job_resumed"]})
@@ -458,7 +457,7 @@ def resume_job(job_id: Id) -> JobInfo:
     """Let a paused job go on."""
     job = jobs.resume(job_id)
     host.note("core.job_resumed", "job", job_id)
-    return _job(job)
+    return job_info(job)
 
 
 @router.post("/jobs/{job_id}/cancel", openapi_extra={"x-audit": ["core.job_cancelled"]})
@@ -466,7 +465,7 @@ def cancel_job(job_id: Id) -> JobInfo:
     """Stop a job for good, within 10 seconds. A job that has ended already stays as it is."""
     job = jobs.cancel(job_id)
     host.note("core.job_cancelled", "job", job_id)
-    return _job(job)
+    return job_info(job)
 
 
 @router.post("/jobs/{job_id}/start-again", openapi_extra={"x-audit": ["core.job_started_again"]})
@@ -474,7 +473,7 @@ def start_job_again(job_id: Id) -> JobInfo:
     """Put a failed or cancelled job back in the queue."""
     job = jobs.start_again(job_id)
     host.note("core.job_started_again", "job", job_id)
-    return _job(job)
+    return job_info(job)
 
 
 @router.get(
@@ -534,178 +533,3 @@ def _info(workspace: files.Workspace, opened: files.Workspace | None) -> Workspa
         created_at=workspace.created_at,
         is_open=opened is not None and opened.id == workspace.id,
     )
-
-
-# --- The team server: backups ---------------------------------------------------------------------------------
-
-_BACKUPS = "/server/backups"
-_SEE = {"x-right": "look everywhere"}
-
-
-def _manages(audit: str) -> dict[str, object]:
-    return {"x-right": "manage everywhere", "x-audit": [audit]}
-
-
-def _on_server() -> None:
-    if not host.current().is_server:
-        raise BackupsOffError
-
-
-ON_SERVER = [Depends(_on_server)]
-
-
-class ServerBackups(ContractModel):
-    """How the backups of a team server are."""
-
-    is_on: bool
-    on_hold_since: UtcDatetime | None
-    """The server was restored, and starts no work until an admin lets it."""
-    problems: list[Problem]
-    """Everything that somebody has to look at. Empty when all is well."""
-    last_backup: JobInfo | None
-    """The newest complete one."""
-    last_backup_of: UtcDatetime | None
-    """Everything up to this moment is safe."""
-    last_test: JobInfo | None
-    """The newest one that could be restored as a test."""
-    last_test_seconds: float | None
-    """How long that restore took."""
-    working: list[Id]
-    """The jobs that make or test a backup now."""
-    restored_from: Id | None
-    """The backup that this server came from."""
-    lost_seconds: float | None
-    """How old that backup was when the old server stopped."""
-    restore_report: str | None
-    """What came back, how long it took and how much was lost, as text."""
-
-
-class StoredBackup(ContractModel):
-    """One backup in its place."""
-
-    id: Id
-    snapshot_at: UtcDatetime
-    expires_at: UtcDatetime
-    is_complete: bool
-    can_open: bool
-    """False when this server does not have the key that sealed it."""
-    key_id: str
-    rows: BigInt
-    files: BigInt
-    size_bytes: BigInt
-    app_version: str
-    hold_reason: str | None
-    """Why it stays although it has expired."""
-
-
-class HoldRequest(ContractModel):
-    """Why a backup has to stay."""
-
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
-
-
-@router.get(_BACKUPS, dependencies=ON_SERVER, openapi_extra=_SEE)
-def backup_status() -> ServerBackups:
-    """Say how the backups are, and what is wrong with them."""
-    found = backup_watch.status()
-    restore = found.restore or {}
-    return ServerBackups(
-        is_on=found.is_on,
-        on_hold_since=found.on_hold_since,
-        problems=[as_problem(problem) for problem in found.problems],
-        last_backup=_job(found.last_backup) if found.last_backup else None,
-        last_backup_of=found.last_backup.result["snapshot_at"] if found.last_backup else None,
-        last_test=_job(found.last_test) if found.last_test else None,
-        last_test_seconds=found.last_test.result["seconds"] if found.last_test else None,
-        working=list(found.working),
-        restored_from=restore.get("backup_id"),
-        lost_seconds=restore.get("lost_seconds"),
-        restore_report=Report(**restore).text() if restore else None,
-    )
-
-
-@router.get(f"{_BACKUPS}/stored", dependencies=ON_SERVER, openapi_extra=_SEE)
-def list_stored_backups() -> list[StoredBackup]:
-    """List the backups that are in their place, the newest first. This asks the storage."""
-
-    def look(place: Place) -> list[StoredBackup]:
-        holds = place.holds()
-        return [
-            StoredBackup(
-                id=head.id,
-                snapshot_at=head.snapshot_at,
-                expires_at=head.expires_at,
-                is_complete=head.is_complete,
-                can_open=head.key_id in place.keys,
-                key_id=head.key_id,
-                rows=head.rows,
-                files=head.files,
-                size_bytes=head.size,
-                app_version=head.app_version,
-                hold_reason=holds[head.id].reason if head.id in holds else None,
-            )
-            for head in place.heads()
-        ]
-
-    return backup_watch.with_place(look)
-
-
-@router.post(
-    _BACKUPS,
-    status_code=202,
-    dependencies=ON_SERVER,
-    openapi_extra=_manages("core.backup_started"),
-)
-def back_up_now() -> JobInfo:
-    """Make a backup now. Returns the one that runs already, if there is one."""
-    job_id = backup_watch.start_now(BACKUP)
-    host.note("core.backup_started", "job", job_id)
-    return _job(jobs.get(job_id))
-
-
-@router.post(
-    f"{_BACKUPS}/test",
-    status_code=202,
-    dependencies=ON_SERVER,
-    openapi_extra=_manages("core.backup_test_started"),
-)
-def test_backup_now() -> JobInfo:
-    """Restore the newest backup beside the real data, compare everything, and take it back."""
-    job_id = backup_watch.start_now(TEST)
-    host.note("core.backup_test_started", "job", job_id)
-    return _job(jobs.get(job_id))
-
-
-@router.put(
-    f"{_BACKUPS}/{{backup_id}}/hold",
-    status_code=204,
-    dependencies=ON_SERVER,
-    openapi_extra=_manages("core.backup_held"),
-)
-def hold_backup(backup_id: Id, body: HoldRequest) -> None:
-    """Keep a backup whatever its age, for example because of a lawsuit."""
-    backup_watch.hold(backup_id, body.reason)
-    host.note("core.backup_held", "backup", backup_id)
-
-
-@router.delete(
-    f"{_BACKUPS}/{{backup_id}}/hold",
-    status_code=204,
-    dependencies=ON_SERVER,
-    openapi_extra=_manages("core.backup_let_go"),
-)
-def let_backup_go(backup_id: Id) -> None:
-    """Let a backup expire like the others."""
-    backup_watch.let_go(backup_id)
-    host.note("core.backup_let_go", "backup", backup_id)
-
-
-@router.post(
-    "/server/start-work",
-    status_code=204,
-    dependencies=ON_SERVER,
-    openapi_extra=_manages("core.hold_ended"),
-)
-def start_work() -> None:
-    """Let a restored server run its jobs, schedules and backups. Call it when the old server is off."""
-    host.current().end_hold()

@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from .. import __version__
-from . import host, routes
+from . import host, routes, server_routes
 from .errors import NotAvailableError
 from .host import Host
 from .modules import ModuleInfo, enabled_modules
@@ -68,7 +68,8 @@ def create_app(settings: Settings) -> FastAPI:
     engine.app = app
     app.state.settings = settings
     app.state.modules = modules
-    app.include_router(routes.router, prefix=f"{API_PREFIX}/core", tags=["core"])
+    for router in (routes.router, server_routes.router):
+        app.include_router(router, prefix=f"{API_PREFIX}/core", tags=["core"])
     for module in modules:
         app.include_router(
             _router_of(module), prefix=f"{API_PREFIX}/{module.name}", tags=[module.name]

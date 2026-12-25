@@ -1,4 +1,5 @@
-"""Starts the backups of a team server on time, tries the newest one out each month, and says what is wrong.
+"""Starts the backups of a team server on time, tries the newest one out each month, and says what is wrong with
+the backups, the licence and the clock.
 
 Both are jobs, so the screens show them, and a crash there does not stop the engine. Their processes are the only
 ones besides the engine that open the database: one to read, the other to fill a schema of its own.
@@ -15,7 +16,7 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from . import db, events, host, jobs
+from . import db, events, host, jobs, licence
 from .backup import BACKUP, LOSE_AT_MOST, RESTORE_WITHIN, TEST, BackupIncompleteError, make
 from .backup_place import BackupDamagedError, BackupsOffError, Hold, Place
 from .bridge import in_engine
@@ -38,6 +39,10 @@ SHOW = 10
 KEEP_FAILED = timedelta(days=35)
 TOPIC = "core.backup"
 """Data: `problems`, the codes of all that is wrong with the backups. Published when they change."""
+LICENCE_TOPIC = "core.licence"
+"""Data: `problems`, the codes of all that is wrong with the licence and the clock. Published when they change."""
+NOTE_TIME = timedelta(minutes=10)
+"""How often the server writes down how late it is."""
 
 
 # --- The jobs -----------------------------------------------------------------------------------------------------
@@ -289,7 +294,8 @@ class Watch:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = threading.Thread(target=self._run, name="backups", daemon=True)
-        self._told: list[str] = []
+        self._told: dict[str, list[str]] = {TOPIC: [], LICENCE_TOPIC: []}
+        self._noted: datetime | None = None
 
     def start(self) -> None:
         """Begin to watch."""
@@ -324,16 +330,25 @@ class Watch:
         if found.is_on and not found.on_hold_since:
             _start_due(now)
             _forget_old(now)
-        codes = [problem.code for problem in found.problems if problem.code != BackupsOffError.code]
-        if codes != self._told:
-            for problem in found.problems:
-                if problem.code in codes and problem.code not in self._told:
-                    log.error("ALERT %s: %s %s", problem.code, problem.detail, problem.next_step)
-                    host.note("core.backup_alert", "alert", problem.code)
-            if self._told and not codes:
-                log.info("The backups are fine again")
-            self._told = codes
-            events.publish(TOPIC, {"problems": codes})
+        self._tell(TOPIC, [it for it in found.problems if it.code != BackupsOffError.code])
+        self._tell(LICENCE_TOPIC, licence.standing(now).problems)
+        if self._noted is None or abs(now - self._noted) >= NOTE_TIME:
+            licence.note_time(now)
+            self._noted = now
+
+    def _tell(self, topic: str, problems: list[AppError]) -> None:
+        """Say once that something is wrong, and once that it is fine again."""
+        codes, told = [problem.code for problem in problems], self._told[topic]
+        if codes == told:
+            return
+        for problem in problems:
+            if problem.code not in told:
+                log.error("ALERT %s: %s %s", problem.code, problem.detail, problem.next_step)
+                host.note(f"{topic}_alert", "alert", problem.code)
+        if told and not codes:
+            log.info("%s: everything is fine again", topic)
+        self._told[topic] = codes
+        events.publish(topic, {"problems": codes})
 
 
 def _start_due(now: datetime) -> None:

@@ -33,7 +33,7 @@ from typing import Any, Literal
 import uvicorn
 
 from . import __version__
-from .core import events, server, server_settings
+from .core import bundle_files, events, server, server_settings
 from .core.api import create_app
 from .core.disks import size_text
 from .core.errors import AppError
@@ -169,6 +169,10 @@ def _server(args: argparse.Namespace) -> int:
         if args.restore:
             _restore(settings, args)
             return 0
+        if args.bring_bundle:
+            copied = bundle_files.bring(args.bring_bundle, settings.data_dir)
+            log.info("%d files of the bundle were copied to the volume", copied)
+            return 0
         if args.start_work:
             server.let_work(settings)
             return 0
@@ -231,6 +235,12 @@ def main(argv: list[str] | None = None) -> int:
         "--start-work",
         action="store_true",
         help="server: let a restored server run jobs, schedules and backups, because the old one is off",
+    )
+    parser.add_argument(
+        "--bring-bundle",
+        type=Path,
+        metavar="FOLDER",
+        help="server: copy the models and packs of a bundle to the volume, then stop",
     )
     parser.add_argument(
         "--backup-prefix", help="with the two above: the folder where another installation has them"
