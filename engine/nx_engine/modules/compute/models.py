@@ -66,7 +66,7 @@ class ServerRow(Base):
 
     __tablename__ = "compute_servers"
     __table_args__ = {  # noqa: RUF012 - SQLAlchemy reads it from here
-        "info": {"projects": "shared: only routes that need a role for every project show it"}
+        "info": {"projects": "shared: only the app on one computer has these servers"}
     }
 
     id: Mapped[str] = mapped_column(primary_key=True)

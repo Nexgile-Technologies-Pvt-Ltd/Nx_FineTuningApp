@@ -18,7 +18,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,7 +98,7 @@ class PackStore:
             return []
         found = [f for f in place.iterdir() if (f / INSTALLED).is_file()]
         found = [f for f in found if not f.name.endswith((".new", ".old"))]
-        return [f.name for f in sorted(found, key=lambda f: _order(f.name))]
+        return newest_last(f.name for f in found)
 
     def manifest(self, kind: PackKind, version: str) -> SignedManifest:
         """The list of an installed version. Its signature is checked each time."""
@@ -310,6 +310,10 @@ class PackStore:
         for folder in folders:
             if folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()
+
+
+def newest_last(versions: Iterable[str]) -> list[str]:
+    return sorted(versions, key=_order)
 
 
 def _order(version: str) -> tuple[tuple[int, int | str], ...]:

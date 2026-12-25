@@ -41,7 +41,7 @@ def upgrade() -> None:
         sa.Column("created_at", UtcDateTime(), nullable=False),
         sa.Column("checked_at", UtcDateTime(), nullable=True),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_compute_servers")),
-        info={"projects": "shared: only routes that need a role for every project show it"},
+        info={"projects": "shared: only the app on one computer has these servers"},
     )
     with op.batch_alter_table("compute_runs", schema=None) as batch_op:
         batch_op.add_column(

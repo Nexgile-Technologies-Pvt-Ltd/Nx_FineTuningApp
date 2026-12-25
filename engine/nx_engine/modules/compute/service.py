@@ -29,7 +29,6 @@ from nx_engine.contracts.compute import (
     RunSpecError,
     Target,
     TargetKind,
-    TargetNotFoundError,
     Workload,
 )
 from nx_engine.contracts.datasets import Datasets
@@ -47,6 +46,8 @@ from nx_engine.modules.compute.probe import Probe, for_support
 from nx_engine.modules.compute.programs import Programs
 from nx_engine.modules.compute.runs.manager import Runs
 from nx_engine.modules.compute.runs.places import ThisComputer
+from nx_engine.modules.compute.servers.place import OnServer
+from nx_engine.modules.compute.servers.saved import Servers
 from nx_engine.modules.compute.settings import SavedSettings
 
 
@@ -74,6 +75,14 @@ def create() -> ComputeService:
     # Bound to this workspace, because runs are followed in the background.
     database = db.current()
     runs: Runs
+    servers = Servers(
+        database.session,
+        database.read_session,
+        security,
+        lists,
+        store.downloads,
+        reached=lambda server_id: runs.tidy(server_id),
+    )
     packs = Packs(
         store,
         lists,
@@ -94,13 +103,19 @@ def create() -> ComputeService:
     runs = Runs(
         database.session,
         database.read_session,
-        lambda target_id: here,
+        lambda target_id: (
+            here
+            if target_id == LOCAL_TARGET_ID
+            else OnServer(servers.access(target_id), environment)
+        ),
         security,
         ended=measurements.measured,
     )
     reader = Reader(lambda: registry.get(Catalogue), lambda: registry.get(Datasets))
     calculator = Calculator(lambda: registry.get(Pricing), measurements.speed, utc_now)
-    return ComputeService(probe, packs, programs, runs, security, reader, calculator, measurements)
+    return ComputeService(
+        probe, packs, programs, runs, servers, security, reader, calculator, measurements
+    )
 
 
 def start() -> None:
@@ -122,6 +137,7 @@ class ComputeService:
         packs: Packs,
         programs: Programs,
         runs: Runs,
+        servers: Servers,
         security: Callable[[], Security],
         reader: Reader,
         calculator: Calculator,
@@ -131,6 +147,7 @@ class ComputeService:
         self._packs = packs
         self._programs = programs
         self._runs = runs
+        self.servers = servers
         self._security = security
         self._reader = reader
         self._calculator = calculator
@@ -141,10 +158,13 @@ class ComputeService:
         clean_up = self._packs.store.clean_up
         threading.Thread(target=clean_up, name="pack-clean-up", daemon=True).start()
         self._runs.pick_up()
+        for server_id in self.servers.with_files():
+            self._runs.tidy(server_id)
 
     def stop(self) -> None:
         """Workers go on without the engine. An installation goes on at the next start."""
         self._packs.close()
+        self.servers.close()
         self._runs.close()
 
     # --- this computer ---
@@ -227,7 +247,8 @@ class ComputeService:
 
     def _computer(self, target_id: str) -> Computer:
         if target_id != LOCAL_TARGET_ID:
-            raise TargetNotFoundError(f"There is no computer or server with the ID {target_id}.")
+            checked, gpu = self.servers.machine(target_id)
+            return Computer(target_id=target_id, machine=checked.looked.machine, gpu=gpu)
         report = self._probe.recent()
         machine, gpu = report.machine, report.chosen_gpu
         at_work = self._runs.at_work(target_id)
@@ -265,7 +286,8 @@ class ComputeService:
         spec = _read(run_spec)
         kind = _pack_for(spec, target_id)
         computer = self._computer(target_id)
-        pack = self._packs.require(kind)
+        is_local = target_id == LOCAL_TARGET_ID
+        pack = self._packs.require(kind) if is_local else self.servers.pack(target_id)
         # What was free a minute ago can be in use now.
         question = self._reader.of_run(spec, model_dir)
         estimate = self._answer(question, computer)
@@ -321,6 +343,7 @@ class ComputeService:
                 is_reachable=True,
                 checked_at=report.checked_at,
             ),
+            *self.servers.targets(),
         )
 
 

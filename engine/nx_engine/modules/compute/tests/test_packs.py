@@ -17,7 +17,7 @@ from nx_engine.contracts.compute import (
     PackMissingError,
     PackNotTrustedError,
 )
-from nx_engine.modules.compute.packs import download, unpack
+from nx_engine.modules.compute.packs import archives, download
 from nx_engine.modules.compute.packs.bundle import read_bundle, write_bundle
 from nx_engine.modules.compute.packs.manifest import open_manifest, sign
 from nx_engine.modules.compute.packs.progress import CancelledError, Work
@@ -196,7 +196,7 @@ def test_a_disk_that_fills_up_leaves_a_clean_state(
         real(source, target, size)
 
     with monkeypatch.context() as patched:
-        patched.setattr(unpack, "copyfileobj", full)
+        patched.setattr(archives, "copyfileobj", full)
         with pytest.raises(PackError, match="The disk is full"):
             store.install(sample.signed())
     assert store.versions(TRAINER) == []

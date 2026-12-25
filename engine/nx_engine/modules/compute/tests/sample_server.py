@@ -24,6 +24,7 @@ import pytest
 SSHD = shutil.which("sshd") or next(
     (path for path in ("/usr/sbin/sshd", "/sbin/sshd") if Path(path).is_file()), None
 )
+PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 NEEDS_SSHD = pytest.mark.skipif(
     SSHD is None or shutil.which("ssh") is None or os.name == "nt",
     reason="not run: needs the programs ssh and sshd (Ubuntu: openssh-server)",
@@ -56,6 +57,9 @@ class SampleServer:
         self.host_key = make_key(folder / "host_key")
         self.user_key = make_key(folder / "user_key")
         self.greeting = greeting
+        self.programs = folder / "bin"
+        """Made-up programs of this server. They come before the real ones."""
+        self.programs.mkdir()
         self.allow(self.user_key)
         self.process: subprocess.Popen[bytes] | None = None
         self.start()
@@ -63,6 +67,27 @@ class SampleServer:
     def allow(self, *keys: Path) -> None:
         lines = [Path(f"{key}.pub").read_text() for key in keys]
         (self.folder / "authorized_keys").write_text("".join(lines))
+
+    def program(self, name: str, text: str) -> None:
+        place = self.programs / name
+        place.write_text(f"#!/bin/sh\n{text}\n")
+        place.chmod(0o755)
+
+    def gpus(self, *cards: tuple[str, str, int, int], driver: str = "580.95.05") -> None:
+        """Made-up GPUs: number, name, memory and free memory in MiB."""
+        lines = [f"{i}, {name}, {all_}, {free}, {driver}, 8.9" for i, name, all_, free in cards]
+        (self.programs / "gpus.csv").write_text("\n".join(lines) + "\n")
+        # The driver keeps a little for itself.
+        lines = [f"{i}, {max(0, all_ - free - 600)}" for i, _, all_, free in cards]
+        (self.programs / "used.csv").write_text("\n".join(lines) + "\n")
+        apps = self.programs / "apps.csv"
+        apps.touch()
+        self.program(
+            "nvidia-smi",
+            f'case "$1" in --query-gpu=uuid,memory.used) cat "{self.programs}/used.csv";; '
+            f'--query-gpu=*) cat "{self.programs}/gpus.csv";; '
+            f'--query-compute-apps=*) cat "{apps}";; esac',
+        )
 
     def new_host_key(self) -> None:
         """As after a new installation of the server."""
@@ -84,7 +109,7 @@ class SampleServer:
             "PasswordAuthentication no",
             "PermitRootLogin yes",
             "AllowTcpForwarding yes",
-            f"SetEnv NX_SAMPLE_GREETING={self.greeting or '-'}",
+            f"SetEnv NX_SAMPLE_GREETING={self.greeting or '-'} PATH={self.programs}:{PATH}",
         ]
         (self.folder / "sshd_config").write_text("\n".join(settings) + "\n")
         if os.geteuid() == 0:
@@ -106,11 +131,13 @@ class SampleServer:
         """The server and every open connection end. Programs that were started go on."""
         if self.process is None:
             return
-        found = psutil.Process(self.process.pid)
-        sessions = [p for p in found.children(recursive=True) if "sshd" in p.name()]
-        for process in [found, *sessions]:
+        found = [psutil.Process(self.process.pid)]
+        with contextlib.suppress(psutil.Error):
+            found += found[0].children(recursive=True)
+        for process in found:
             with contextlib.suppress(psutil.Error):
-                process.send_signal(signal.SIGKILL)
+                if process.pid == self.process.pid or "sshd" in process.name():
+                    process.send_signal(signal.SIGKILL)
         self.process.wait()
         self.process = None
 

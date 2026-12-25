@@ -16,7 +16,6 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import Annotated, Literal, Self
 
 from cryptography.exceptions import InvalidSignature
@@ -33,28 +32,13 @@ from nx_engine.contracts.compute import (
     PackKind,
     PackNotTrustedError,
 )
+from nx_engine.modules.compute.packs.archives import safe_relative
 
 SCHEMA = "nx.pack/v1"
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-
-
-def safe_relative(text: str) -> str:
-    """A path that stays inside the folder of the pack, on every system."""
-    path = PurePosixPath(text)
-    wrong = (
-        not text
-        or path.is_absolute()
-        or "\\" in text
-        or ":" in text
-        or "\0" in text
-        or any(part in ("..", ".") for part in text.split("/"))
-    )
-    if wrong:
-        raise ValueError(f"{text!r} is not a path inside the pack")
-    return path.as_posix()
 
 
 def _digest(text: str) -> str:

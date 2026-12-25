@@ -4,7 +4,8 @@ The app sends this file at each connection and installs nothing: Python reads it
 standard input. It answers one request after the other until the connection ends. A worker
 that it has started goes on.
 
-The server may be old, so this file needs only Python 3.6 and its standard library.
+The server may be old, so this file needs only Python 3.6 and its standard library. The app
+sends `packs/archives.py` in front of it.
 
 A request is one line of JSON, then `bytes` bytes of data. The answer has the same form.
 """
@@ -15,16 +16,20 @@ import glob
 import hashlib
 import json
 import os
-import pwd
 import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-assert sys.platform == "linux"
+if sys.platform != "linux":
+    sys.exit("nx-helper: this is " + sys.platform)
+
+import pwd
+
+if "unpack_all" not in globals():  # Only for the checks of this file. The app sends both.
+    from nx_engine.modules.compute.packs.archives import unpack_all
 
 Answer = Tuple[Dict[str, Any], bytes]
 
@@ -79,6 +84,7 @@ class Helper:
             "system": system.sysname,
             "architecture": system.machine,
             "python": "%d.%d" % sys.version_info[:2],
+            "cores": os.cpu_count(),
         }
 
     def do_run(self, command: List[str], seconds: float) -> Dict[str, Any]:
@@ -231,10 +237,39 @@ class Helper:
     def do_rename(self, path: str, to: str) -> None:
         os.replace(self.place(path), self.place(to))
 
-    def do_unpack(self, path: str, to: str) -> None:
-        """Only for the Python of a pack, whose digest the app has checked."""
-        with tarfile.open(self.place(path)) as archive:
-            archive.extractall(self.place(to))  # noqa: S202 - its digest is in our signed list
+    # --- the training software ---
+
+    def do_folders(self, path: str) -> Dict[str, Any]:
+        place = self.place(path)
+        names = os.listdir(place) if os.path.isdir(place) else []
+        return {"names": sorted(n for n in names if os.path.isdir(os.path.join(place, n)))}
+
+    def do_unpack(self, path: str, sha256: str, to: str, rules: Dict[str, Any]) -> Dict[str, Any]:
+        """One part of a pack. Its digest is in the signed list, which the app has checked."""
+        if self.do_digest(path)["sha256"] != sha256:
+            os.remove(self.place(path))
+            raise Refused("changed", path)
+        return {"files": unpack_all(rules, self.place(path), self.place(to))}
+
+    def do_installed(self, path: str, list_name: str) -> Dict[str, Any]:
+        """A version with the number of its files that are missing or have another size."""
+        place = self.place(path)
+        known = read(os.path.join(place, list_name))
+        if not known:
+            return {"found": False}
+        damaged = 0
+        for name, size in known["files"].items():
+            try:
+                damaged += os.stat(os.path.join(place, name)).st_size != size
+            except OSError:
+                damaged += 1
+        return {
+            "found": True,
+            "programs": known["programs"],
+            "size": sum(known["files"].values()),
+            "files": len(known["files"]),
+            "damaged": damaged,
+        }
 
     # --- programs that go on without the connection ---
 
@@ -262,10 +297,18 @@ class Helper:
         """How the program is, and what its files hold after the given places."""
         place = self.place(folder)
         # The state first. What a program writes before its end is then in the files.
-        session, ending = read(os.path.join(place, SESSION)), read(os.path.join(place, EXIT))
-        number = session.get("process")
-        same = session.get("key") == key
-        running = bool(same and number and alive(number, session["started"], session["boot"]))
+        until = time.monotonic() + 3
+        while True:
+            session, ending = read(os.path.join(place, SESSION)), read(os.path.join(place, EXIT))
+            number = session.get("process")
+            same = session.get("key") == key
+            running = bool(same and number and alive(number, session["started"], session["boot"]))
+            ended = ending.get("key") == key
+            # The program has just ended, and `watch` writes down in a moment how.
+            just_now = same and number and not running and not ended and session["boot"] == boot()
+            if not just_now or time.monotonic() > until:
+                break
+            time.sleep(0.05)
         news = []
         data = b""
         for name in sorted(files):
@@ -280,8 +323,8 @@ class Helper:
         answer = {
             "known": same,
             "running": running,
-            "ended": same and ending.get("key") == key,
-            "exit_code": ending.get("code") if ending.get("key") == key else None,
+            "ended": same and ended,
+            "exit_code": ending.get("code") if ended else None,
             "problem": ending.get("problem"),
             "restarted": bool(same and session.get("boot") != boot()),
             "memory": memory(number) if running and number else None,

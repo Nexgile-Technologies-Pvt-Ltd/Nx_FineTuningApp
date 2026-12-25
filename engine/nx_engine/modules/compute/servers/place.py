@@ -31,7 +31,7 @@ from nx_engine.contracts.compute import (
     RunState,
     TargetUnreachableError,
 )
-from nx_engine.contracts.security import EgressRefusedError
+from nx_engine.contracts.security import SecurityError
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     ControlCommand,
@@ -42,8 +42,8 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.ids import new_id
 from nx_engine.modules.compute.memory import text
+from nx_engine.modules.compute.packs.archives import safe_relative
 from nx_engine.modules.compute.packs.files import is_disk_full
-from nx_engine.modules.compute.packs.manifest import safe_relative
 from nx_engine.modules.compute.runs.code import worker_code
 from nx_engine.modules.compute.runs.places import CACHE, CODE, LOG, Ending, Job
 from nx_engine.modules.compute.servers.link import (
@@ -296,9 +296,7 @@ class RemoteWorker:
             return False
         try:
             self._link = self._access.open()
-        except EgressRefusedError as refusal:
-            raise ComputeError(refusal.detail, next_step=refusal.next_step) from None
-        except TargetUnreachableError as error:
+        except (ComputeError, SecurityError) as error:
             if not self._has_begun:
                 # Nothing has begun, so nothing has to be waited for.
                 self._over(Ending(RunState.PAUSED, error.detail, error.next_step))
@@ -311,7 +309,7 @@ class RemoteWorker:
             self._phase, self._copy = _Phase.ASKING, None
         return True
 
-    def _lost(self, error: ComputeError) -> None:
+    def _lost(self, error: ComputeError | SecurityError) -> None:
         self.leave()
         self._next_try = self._clock() + self._wait
         self._wait = min(self._wait * 2, self._pace.longest_wait)

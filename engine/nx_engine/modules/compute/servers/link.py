@@ -21,10 +21,13 @@ from typing import Any, Self
 from nx_engine.contracts.compute import ComputeError, TargetUnreachableError
 from nx_engine.contracts.security import OpenConnection
 from nx_engine.modules.compute.memory import text
+from nx_engine.modules.compute.packs import archives
 from nx_engine.modules.compute.packs.files import is_disk_full, native
 from nx_engine.modules.compute.servers.ssh import Shell, Ssh, Way, explain
 
 HELPER = Path(__file__).with_name("helper.py")
+ARCHIVES = Path(archives.__file__)
+"""The helper needs its code to unpack the parts of a pack."""
 READY = b"nx-helper-ready"
 """The first line of the helper. It is not imported, because it needs Linux."""
 PIECE = 1 << 20
@@ -39,6 +42,11 @@ _START = "import sys;exec(compile(sys.stdin.buffer.read({size}),'nx','exec'))"
 class NoPythonError(ComputeError):
     code = "compute.server_without_python"
     next_step = "Install Python 3 on the server, for example with “sudo apt install python3”."
+
+
+class NotLinuxError(ComputeError):
+    code = "compute.server_not_linux"
+    next_step = "Choose a server with Linux. Runs on GPU servers need it."
 
 
 class ServerDiskFullError(ComputeError):
@@ -67,6 +75,7 @@ class Hello:
     system: str
     architecture: str
     python: str
+    cores: int | None = None
 
 
 @dataclass(slots=True)
@@ -90,7 +99,7 @@ class Link:
     @classmethod
     def open(cls, ssh: Ssh, way: Way, folder: str) -> Link:
         """Raises TargetUnreachableError, NoPythonError and EgressRefusedError."""
-        code = HELPER.read_bytes()
+        code = ARCHIVES.read_bytes() + b"\n" + HELPER.read_bytes()
         start = _START.format(size=len(code))
         shell, connection = ssh.open(way, f'python3 -u -c "{start}"')
         link = cls(shell, connection, way)
@@ -113,8 +122,15 @@ class Link:
             if seen > MOST_GREETING:
                 break
         said = self._shell.why()
+        if "nx-helper: this is" in said or "is not recognized" in said:
+            raise NotLinuxError("This server does not run Linux.")
         if "python3" in said and "not found" in said:
             raise NoPythonError("The server has no Python 3, which the app needs there.")
+        if "SyntaxError" in said:
+            raise NoPythonError(
+                "The Python of the server is too old.",
+                next_step="Install Python 3.6 or later on the server.",
+            )
         raise self._lost(said)
 
     # --- requests ---

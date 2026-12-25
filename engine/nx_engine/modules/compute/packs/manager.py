@@ -251,7 +251,7 @@ class Packs:
             reason, next_step = self._why_not(kind)
             raise PackError(reason, next_step=next_step)
         self.store.check_before(offered.manifest)
-        self._allow(_hosts(offered))
+        allow_hosts(self._security(), offered)
         details = {"source": "network", "version": offered.manifest.version}
         return self._start(
             kind, "installed", details, lambda work: self.store.install(offered, work).version
@@ -281,7 +281,7 @@ class Packs:
                     f"{text(free)} is free.",
                     next_step=f"Free at least {text(needed - free)}, then try again.",
                 )
-        self._allow(_hosts(offered))
+        allow_hosts(self._security(), offered)
 
         def write(work: Work) -> str:
             write_bundle(offered, self.store.downloads, target, work)
@@ -289,22 +289,10 @@ class Packs:
 
         return self._start(kind, "saved", {"version": offered.manifest.version}, write)
 
-    def _allow(self, hosts: Sequence[str]) -> None:
-        """The user saw these addresses and pressed the button, so they are allowed now.
-        A rule of the company still wins: then this raises the refusal."""
-        egress = self._security().egress
-        for host in hosts:
-            try:
-                egress.check(f"https://{host}/", EgressPurpose.PACK_DOWNLOAD)
-            except EgressRefusedError as refusal:
-                if not refusal.can_be_allowed:
-                    raise
-                egress.allow(host, 443, EgressPurpose.PACK_DOWNLOAD, note="Add-on packs")
-
     def repair(self, kind: PackKind, version: str) -> PackStatus:
         if version not in self.store.versions(kind):
             raise PackMissingError(f"{NAMES[kind]} {version} is not installed.")
-        self._allow(_hosts(self.store.manifest(kind, version)))
+        allow_hosts(self._security(), self.store.manifest(kind, version))
         return self._start(
             kind,
             "repaired",
@@ -400,6 +388,18 @@ class Packs:
             self._tasks[kind] = task
         task.thread.start()
         return self.status(kind)
+
+
+def allow_hosts(security: Security, signed: SignedManifest) -> None:
+    """The user saw these addresses and pressed the button, so they are allowed now.
+    A rule of the company still wins: then this raises the refusal."""
+    for host in _hosts(signed):
+        try:
+            security.egress.check(f"https://{host}/", EgressPurpose.PACK_DOWNLOAD)
+        except EgressRefusedError as refusal:
+            if not refusal.can_be_allowed:
+                raise
+            security.egress.allow(host, 443, EgressPurpose.PACK_DOWNLOAD, note="Add-on packs")
 
 
 def _hosts(signed: SignedManifest) -> tuple[str, ...]:
