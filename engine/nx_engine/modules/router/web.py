@@ -17,7 +17,7 @@ def _started() -> RouterService:
     """The core starts the router with the workspace. If that failed, the screen tries it
     again. Starting twice does nothing."""
     service = current()
-    service.start()
+    service.start_if_used()
     return service
 
 

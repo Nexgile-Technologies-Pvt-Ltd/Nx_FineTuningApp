@@ -139,8 +139,8 @@ def current() -> RouterService:
 
 
 def start() -> None:
-    """Start the gateway. Called when the workspace opens."""
-    current().start()
+    """Start the gateway if it has agents. Called when the workspace opens."""
+    current().start_if_used()
 
 
 def stop() -> None:
@@ -190,6 +190,11 @@ class RouterService:
         self._lock = threading.Lock()
 
     # The gateway
+
+    def start_if_used(self) -> None:
+        """Without an agent nobody can ask the gateway. Then the app opens no port."""
+        if self._link is not None or self.agents.rows():
+            self.start()
 
     def start(self) -> None:
         """Returns at once. The gateway starts in the background."""
@@ -343,7 +348,8 @@ class RouterService:
     def status(self) -> GatewayStatus:
         listen = self._listen()
         if self._link is None:
-            return GatewayLink.not_started(listen.port, listen.network_access)
+            has_agents = bool(self.agents.rows())
+            return GatewayLink.not_started(listen.port, listen.network_access, has_agents)
         return self._link.status(listen.port, listen.network_access)
 
     def changed(self) -> None:

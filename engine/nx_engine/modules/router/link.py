@@ -151,12 +151,17 @@ class GatewayLink:
             self._push(force=False)
 
     @staticmethod
-    def not_started(port: int, network_access: bool) -> GatewayStatus:
+    def not_started(port: int, network_access: bool, has_agents: bool) -> GatewayStatus:
+        reason = "The gateway starts with your first agent."
+        next_step = "Add the program that asks for answers as an agent."
+        if has_agents:
+            reason = "The gateway is not started yet."
+            next_step = "Open the router screen. The app starts the gateway then."
         return GatewayStatus(
             state=GatewayState.STOPPED,
             address=f"http://127.0.0.1:{port}",
-            reason="The gateway is not started yet.",
-            next_step="Open the router screen. The app starts the gateway then.",
+            reason=reason,
+            next_step=next_step,
             network_access=network_access,
         )
 

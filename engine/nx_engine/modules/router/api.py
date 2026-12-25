@@ -132,6 +132,7 @@ def list_agents(service: Service, project_id: str | None = None) -> list[AgentVi
 def create_agent(body: NewAgent, service: Service) -> AgentView:
     """Add an agent. It gets an address that stays the same for good."""
     agent = service.add_agent(body.project_id, body.values())
+    service.start()
     return _agent_view(service, agent, [])
 
 

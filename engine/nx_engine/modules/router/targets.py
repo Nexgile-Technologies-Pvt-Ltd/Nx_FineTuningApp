@@ -35,6 +35,7 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.contracts.serving import Endpoint, EndpointState, Purpose
 from nx_engine.core.ids import new_id
+from nx_engine.core.registry import ModuleNotAvailableError
 from nx_engine.modules.router.models import TargetRow
 from nx_engine.modules.router.own_gpus import (
     THIS_COMPUTERS_GPUS,
@@ -171,8 +172,12 @@ class Targets:
     def _production_endpoints(self) -> list[Endpoint]:
         """One for each version. Test chats and evaluations never get traffic."""
         found: dict[str, Endpoint] = {}
-        endpoints = [r.endpoint for r in self._parts.serving.routes()]
-        for endpoint in (*endpoints, *self._parts.serving.endpoints()):
+        try:
+            endpoints = [r.endpoint for r in self._parts.serving.routes()]
+            endpoints += self._parts.serving.endpoints()
+        except ModuleNotAvailableError:
+            return []  # This version of the app starts no model servers.
+        for endpoint in endpoints:
             version_id = endpoint.model.version_id
             if version_id is not None and endpoint.purpose is Purpose.PRODUCTION:
                 found.setdefault(version_id, endpoint)

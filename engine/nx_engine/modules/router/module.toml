@@ -1,7 +1,6 @@
 title = "Model router"
 owner = "dev149"
-# Set to true when the module works. Until then it adds no route, no table and no menu entry.
-# `uv run nx dev --enable router` starts it on your computer only.
-enabled = false
+# Set to false to hide it: no route, no table and no menu entry.
+enabled = true
 # Modules whose contract this one calls.
 depends_on = ["projects", "security", "catalogue", "pricing", "cost", "serving", "registry", "evaluation", "datasets"]

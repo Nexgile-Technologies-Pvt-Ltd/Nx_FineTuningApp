@@ -31,5 +31,5 @@ def gateway_port(world: World) -> int:
 @pytest.fixture(autouse=True)
 def no_gateway_from_routes(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """A route starts the gateway. Tests of routes do not need a real one."""
-    if "client" in request.fixturenames:
+    if "client" in request.fixturenames and "real_gateway" not in request.fixturenames:
         monkeypatch.setattr(RouterService, "start", lambda self: None)
