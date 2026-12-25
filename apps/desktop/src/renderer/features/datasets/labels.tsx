@@ -1,6 +1,7 @@
 /** The words for every state. One place, so that a state has the same name on each screen. */
 import { StatusLabel } from '@nexgile/ui';
 import type {
+  Decision,
   ExportFormat,
   FilePreview,
   Message,
@@ -32,6 +33,21 @@ export const REVIEW: Record<Row['review'], string> = {
   accepted: 'Accepted',
   edited: 'Edited',
   rejected: 'Rejected',
+};
+
+export const LEFT_OUT: Record<NonNullable<Row['left_out']>, { state: string; title: string }> = {
+  by_user: { state: 'Left out', title: 'This row is left out' },
+  not_supported: {
+    state: 'Not supported',
+    title: 'This row was rejected, because no passage supports it',
+  },
+  rejected: { state: 'Rejected', title: 'A reviewer rejected this row' },
+};
+
+export const DECISION: Record<Decision, string> = {
+  accept: 'Accepted',
+  edit: 'Edited',
+  reject: 'Rejected',
 };
 
 export function versionName(version: Pick<Version, 'dataset_name' | 'number'>): string {

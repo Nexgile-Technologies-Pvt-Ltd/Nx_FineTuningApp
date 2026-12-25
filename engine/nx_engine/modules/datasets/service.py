@@ -114,7 +114,7 @@ _FILE_KIND = "datasets"
 CHECK_AT_ONCE = 50_000
 
 
-class LeftOut(StrEnum):
+class LeftOutReason(StrEnum):
     """Why a row of a draft does not go into the frozen version."""
 
     BY_USER = "by_user"
@@ -129,7 +129,7 @@ class RowEntry:
     """A line in the table of rows."""
 
     row: DatasetRow
-    left_out: str | None
+    left_out: LeftOutReason | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1179,7 +1179,7 @@ class DatasetsService:
             )
             .values(rev=rev, **({} if same_text else store.FRESH))
         )
-        if not same_text and found.left_out == LeftOut.NOT_SUPPORTED:
+        if not same_text and found.left_out == LeftOutReason.NOT_SUPPORTED:
             # The new text deserves a new check.
             session.execute(
                 update(MemberRecord)
@@ -1191,7 +1191,7 @@ class DatasetsService:
             )
         return True
 
-    def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOut) -> int:
+    def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOutReason) -> int:
         """Keep rows out of the version. They stay in the draft and can be put back."""
         return self._set_left_out(version_id, row_ids, reason.value, "datasets.rows_left_out")
 
@@ -1220,9 +1220,9 @@ class DatasetsService:
                 if reason is None:
                     m = MemberRecord
                     for was, values in (
-                        (LeftOut.NOT_SUPPORTED, {"kept": True}),
+                        (LeftOutReason.NOT_SUPPORTED, {"kept": True}),
                         # It waits for another decision.
-                        (LeftOut.REJECTED, {"review": "unreviewed", "review_key": None}),
+                        (LeftOutReason.REJECTED, {"review": "unreviewed", "review_key": None}),
                     ):
                         session.execute(
                             update(m)

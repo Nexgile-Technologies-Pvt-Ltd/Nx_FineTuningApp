@@ -27,6 +27,7 @@ import {
   answer,
   CHECK,
   CheckLabel,
+  LEFT_OUT,
   origin,
   question,
   REVIEW,
@@ -59,7 +60,7 @@ const columns: ReadonlyArray<Column<Row>> = [
     cell: (row) =>
       row.left_out ? (
         <StatusLabel tone="warn" icon="stateOff">
-          {row.left_out === 'not_supported' ? 'Not supported' : 'Left out'}
+          {LEFT_OUT[row.left_out].state}
         </StatusLabel>
       ) : row.review === 'unreviewed' ? (
         <CheckLabel check={row.check} />
@@ -130,6 +131,8 @@ export function RowsTab(props: {
   details: VersionDetails;
   /** Start with the rows that the support check left out. */
   onlyRejected?: boolean;
+  /** The row whose panel is open at the start. */
+  firstOpen?: string | null;
   onChanged: () => void;
 }) {
   const { onlyRejected = false } = props;
@@ -144,7 +147,7 @@ export function RowsTab(props: {
     onlyRejected ? 'left_out' : 'all',
   );
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(props.firstOpen ?? null);
   const [adding, setAdding] = useState(false);
   const [changes, setChanges] = useState(0);
   const action = useAction();

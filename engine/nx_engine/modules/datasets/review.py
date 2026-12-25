@@ -67,7 +67,7 @@ HINT_SECONDS = 3.0
 type Point = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 
 
-class Method(StrEnum):
+class ReviewMethod(StrEnum):
     RANDOM = "random"
     """Every row has the same chance. The sample speaks for the whole set."""
     BALANCED = "balanced"
@@ -77,20 +77,20 @@ class Method(StrEnum):
     the whole set."""
 
 
-class Decision(StrEnum):
+class ReviewDecision(StrEnum):
     ACCEPT = "accept"
     EDIT = "edit"
     REJECT = "reject"
 
 
 _STATE = {
-    Decision.ACCEPT: ReviewState.ACCEPTED,
-    Decision.EDIT: ReviewState.EDITED,
-    Decision.REJECT: ReviewState.REJECTED,
+    ReviewDecision.ACCEPT: ReviewState.ACCEPTED,
+    ReviewDecision.EDIT: ReviewState.EDITED,
+    ReviewDecision.REJECT: ReviewState.REJECTED,
 }
 
 
-class ItemState(StrEnum):
+class ReviewItemState(StrEnum):
     OPEN = "open"
     SKIPPED = "skipped"
     ACCEPTED = "accepted"
@@ -101,12 +101,12 @@ class ItemState(StrEnum):
 
 
 class SampleSettings(ContractModel):
-    method: Method = Method.RANDOM
+    method: ReviewMethod = ReviewMethod.RANDOM
     size: int = Field(default=100, ge=1, le=1000)
 
 
 class NewDecision(ContractModel):
-    decision: Decision
+    decision: ReviewDecision
     points: list[int] = Field(
         default_factory=list,
         max_length=9,
@@ -148,7 +148,7 @@ class Rubric:
 class ReviewDetails:
     """The last decision about a row, with everything that was stored."""
 
-    decision: Decision
+    decision: ReviewDecision
     # The points that the row did not meet, in the words of that rubric.
     points: tuple[str, ...]
     comment: str
@@ -163,14 +163,14 @@ class ReviewDetails:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SampleItem:
     row_id: str
-    state: ItemState
+    state: ReviewItemState
     old_rubric: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Sample:
     id: str
-    method: Method
+    method: ReviewMethod
     created_by: str
     created_at: datetime
     items: tuple[SampleItem, ...]
@@ -192,7 +192,7 @@ class ReviewStatus:
     whole: Share | None
     categories: Mapping[str | None, Share] = field(default_factory=dict)
     # All decisions about rows of this version, from every sample.
-    decisions: Mapping[Decision, int] = field(default_factory=dict)
+    decisions: Mapping[ReviewDecision, int] = field(default_factory=dict)
     old_rubric: int = 0
     # Rows that were edited here and still wait for the check, or that it rejected.
     edited_waiting: int = 0
@@ -293,13 +293,13 @@ class Reviews:
                 .join(r, r.rev == m.rev)
                 .where(m.version_key == version.key)
             )
-            if settings.method is Method.DOUBTFUL:
+            if settings.method is ReviewMethod.DOUBTFUL:
                 query = query.where(m.left_out.is_(None), m.review == ReviewState.UNREVIEWED.value)
             else:
                 # A row that was rejected in a review of doubtful rows still belongs to the whole.
                 query = query.where(
                     or_(m.left_out.is_(None), m.left_out == REJECTED),
-                    m.row_key.not_in(taken.where(s.method != Method.DOUBTFUL.value)),
+                    m.row_key.not_in(taken.where(s.method != ReviewMethod.DOUBTFUL.value)),
                 )
             sample_id = new_id()
             groups: dict[object, list[tuple[bytes, int]]] = {}
@@ -308,11 +308,11 @@ class Reviews:
                     continue
                 order = hashlib.sha256(f"{sample_id} {row_id}".encode()).digest()
                 match settings.method:
-                    case Method.RANDOM:
+                    case ReviewMethod.RANDOM:
                         group: object = None
-                    case Method.BALANCED:
+                    case ReviewMethod.BALANCED:
                         group = category
-                    case Method.DOUBTFUL:
+                    case ReviewMethod.DOUBTFUL:
                         group = _doubt(CheckResult(check), cites=cites)
                 groups.setdefault(group, []).append((order, row_key))
             for rows in groups.values():
@@ -359,7 +359,7 @@ class Reviews:
     def _choose(
         settings: SampleSettings, groups: Mapping[object, Sequence[tuple[bytes, int]]]
     ) -> list[int]:
-        if settings.method is Method.DOUBTFUL:
+        if settings.method is ReviewMethod.DOUBTFUL:
             ordered = [row for doubt in sorted(groups, key=str) for row in groups[doubt]]
             return [key for _, key in ordered[: settings.size]]
         chosen: list[tuple[bytes, int]] = []
@@ -386,11 +386,11 @@ class Reviews:
         items = []
         for row in found:
             if row.review_key is not None:
-                state = ItemState(row.review)
+                state = ReviewItemState(row.review)
             elif row.left_out is not None:
-                state = ItemState.GONE
+                state = ReviewItemState.GONE
             else:
-                state = ItemState.SKIPPED if row.skipped else ItemState.OPEN
+                state = ReviewItemState.SKIPPED if row.skipped else ReviewItemState.OPEN
             old = row.rubric_key is not None and current is not None
             items.append(
                 SampleItem(
@@ -401,7 +401,7 @@ class Reviews:
             )
         return Sample(
             id=sample.id,
-            method=Method(sample.method),
+            method=ReviewMethod(sample.method),
             created_by=sample.created_by,
             created_at=sample.created_at,
             items=tuple(items),
@@ -453,7 +453,7 @@ class Reviews:
         """Store what a person decided about a row, and do it."""
         self._datasets.require_visible(row_id)
         has_text = (messages, chosen, rejected) != (None, None, None)
-        if has_text != (said.decision is Decision.EDIT):
+        if has_text != (said.decision is ReviewDecision.EDIT):
             raise ReasonMissingError(
                 "Only an edit comes with a new text.",
                 next_step="Send the new text with the decision `edit`.",
@@ -467,7 +467,7 @@ class Reviews:
             )
             self._require_reason(said, len(json.loads(rubric.points)))
             rev = before.rev
-            if said.decision is Decision.EDIT:
+            if said.decision is ReviewDecision.EDIT:
                 self._datasets.write_edit(
                     session, version, dataset, before, messages, chosen, rejected, None
                 )
@@ -492,13 +492,13 @@ class Reviews:
             session.add(record)
             session.flush()
             state = _STATE[said.decision]
-            if said.decision is Decision.ACCEPT and before.review == ReviewState.EDITED.value:
+            if said.decision is ReviewDecision.ACCEPT and before.review == ReviewState.EDITED.value:
                 # The row was not good as it was written, and that stays true.
                 state = ReviewState.EDITED
             left_out = before.left_out
-            if said.decision is Decision.REJECT:
+            if said.decision is ReviewDecision.REJECT:
                 left_out = REJECTED
-            elif left_out == REJECTED or said.decision is Decision.EDIT:
+            elif left_out == REJECTED or said.decision is ReviewDecision.EDIT:
                 left_out = None
             m = MemberRecord
             session.execute(
@@ -538,7 +538,7 @@ class Reviews:
                 f"The rubric has {points} points, and the reason names another one.",
                 next_step="Load the review again. The rubric may have changed.",
             )
-        if said.decision is Decision.ACCEPT:
+        if said.decision is ReviewDecision.ACCEPT:
             if said.points:
                 raise ReasonMissingError(
                     "An accepted row meets every point of the rubric.",
@@ -560,7 +560,9 @@ class Reviews:
             .order_by(d.key.desc())
             .limit(HINT_ROWS)
         ).all()
-        if len(last) < HINT_ROWS or any(row.decision != Decision.ACCEPT.value for row in last):
+        if len(last) < HINT_ROWS or any(
+            row.decision != ReviewDecision.ACCEPT.value for row in last
+        ):
             return None
         seconds = median(row.seconds for row in last)
         return Hint(rows=HINT_ROWS, seconds=seconds) if seconds < HINT_SECONDS else None
@@ -571,7 +573,7 @@ class Reviews:
         current = self._current(session, scope)
         points = json.loads(rubric.points)
         return ReviewDetails(
-            decision=Decision(found.decision),
+            decision=ReviewDecision(found.decision),
             points=tuple(points[p - 1] for p in json.loads(found.points)),
             comment=found.comment,
             decided_by=found.decided_by,
@@ -594,7 +596,7 @@ class Reviews:
             whole, categories = self._shares(session, version, samples)
             m, d = MemberRecord, ReviewRecord
             decided = {
-                Decision(decision): (count, seconds)
+                ReviewDecision(decision): (count, seconds)
                 for decision, count, seconds in session.execute(
                     select(d.decision, func.count(), func.sum(d.seconds))
                     .join(m, m.review_key == d.key)
@@ -653,7 +655,7 @@ class Reviews:
     def _shares(
         self, session: Session, version: VersionRecord, samples: Sequence[ReviewSampleRecord]
     ) -> tuple[Share | None, dict[str | None, Share]]:
-        fair = [s for s in samples if s.method != Method.DOUBTFUL.value]
+        fair = [s for s in samples if s.method != ReviewMethod.DOUBTFUL.value]
         if not fair:
             return None, {}
         m, r, i = MemberRecord, RowRecord, ReviewItemRecord
@@ -691,7 +693,7 @@ class Reviews:
             )
             for category, count in sorted(rows.items(), key=lambda it: (it[0] is None, it[0]))
         }
-        balanced = any(s.method == Method.BALANCED.value for s in fair)
+        balanced = any(s.method == ReviewMethod.BALANCED.value for s in fair)
         whole = weighted(parts.values()) if balanced else simple(together(parts.values()))
         return whole, {category: simple(part) for category, part in parts.items()}
 

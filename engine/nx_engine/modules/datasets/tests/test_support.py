@@ -16,7 +16,7 @@ from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_STUDENT_ID, OPEN_T
 from nx_engine.modules.datasets.facts import FactState
 from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.runs import Run, RunState
-from nx_engine.modules.datasets.service import LeftOut, ModelNotAllowedError
+from nx_engine.modules.datasets.service import LeftOutReason, ModelNotAllowedError
 from nx_engine.modules.datasets.support import (
     Accuracy,
     NothingToCheckError,
@@ -100,7 +100,10 @@ def test_an_answer_without_support_goes_to_the_rejected_list(world: World, word:
         else verdict("supported", LIMIT)
     )
     check(world, version)
-    assert [e.left_out for e in world.service.list_rows(version)] == [None, LeftOut.NOT_SUPPORTED]
+    assert [e.left_out for e in world.service.list_rows(version)] == [
+        None,
+        LeftOutReason.NOT_SUPPORTED,
+    ]
     row, found = result(world, version, 1)
     assert (row.check, found.reason) == (CheckResult.FAILED, "Nobody says who pays.")
     assert world.service.get_version(version).row_count == 1
@@ -257,11 +260,11 @@ def test_an_edited_answer_is_checked_again(world: World) -> None:
     version = draft(world, ("What may a branch approve?", "Up to 6,000 euros.", [0]))
     check(world, version, SupportSettings())
     (entry,) = world.service.list_rows(version)
-    assert entry.left_out == LeftOut.NOT_SUPPORTED
+    assert entry.left_out == LeftOutReason.NOT_SUPPORTED
     # Another category says nothing about the answer.
     world.service.edit_row(version, entry.row.row_id, category="Claims")
     (entry,) = world.service.list_rows(version)
-    assert (entry.left_out, entry.row.check) == (LeftOut.NOT_SUPPORTED, CheckResult.FAILED)
+    assert (entry.left_out, entry.row.check) == (LeftOutReason.NOT_SUPPORTED, CheckResult.FAILED)
     world.service.edit_row(version, entry.row.row_id, messages=chat(*GOOD[:2]).messages)
     (entry,) = world.service.list_rows(version)
     assert (entry.left_out, entry.row.check) == (None, CheckResult.NOT_CHECKED)

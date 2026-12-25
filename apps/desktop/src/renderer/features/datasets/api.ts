@@ -26,6 +26,12 @@ export type ImportSettings = Schemas['ImportSettings'];
 export type Import = Schemas['DatasetImport'];
 export type ImportNote = Schemas['DatasetImportNote'];
 export type ExportFormat = Schemas['ExportFormat'];
+export type Review = Schemas['DatasetReview'];
+export type ReviewItem = Schemas['DatasetReviewItem'];
+export type ReviewHint = Schemas['DatasetReviewHint'];
+export type ReviewMethod = Schemas['ReviewMethod'];
+export type Decision = Schemas['ReviewDecision'];
+export type Share = Schemas['DatasetShare'];
 export type Side = Row['split'];
 
 /** One page of the engine, as the tables want it. */

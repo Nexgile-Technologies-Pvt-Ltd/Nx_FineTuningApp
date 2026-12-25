@@ -15,7 +15,7 @@ from nx_engine.contracts.datasets import (
     VersionNotReadyError,
     VersionState,
 )
-from nx_engine.modules.datasets.service import LeftOut
+from nx_engine.modules.datasets.service import LeftOutReason
 from nx_engine.modules.datasets.similar import (
     NEAR_COPY,
     Finder,
@@ -106,7 +106,7 @@ def test_an_overlap_blocks_freezing_until_it_is_gone(world: World) -> None:
         world.freeze(version_id)
     assert "overlap report" in error.value.next_step
     first = next(iter(world.service.iter_rows(version_id)))
-    world.service.leave_out(version_id, [first.row_id], LeftOut.BY_USER)
+    world.service.leave_out(version_id, [first.row_id], LeftOutReason.BY_USER)
     assert world.freeze(version_id).state is VersionState.FROZEN
 
 

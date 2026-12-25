@@ -21,7 +21,7 @@ from nx_engine.contracts.datasets import (
 )
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, ComparisonNotFoundError
-from nx_engine.modules.datasets.service import LeftOut
+from nx_engine.modules.datasets.service import LeftOutReason
 from nx_engine.modules.datasets.tests.conftest import World
 
 PROJECT = "01900000-0000-7000-8000-000000000001"
@@ -116,7 +116,9 @@ def test_the_comparison_matches_a_simple_one(world: World, plan: Plan) -> None:
     for index, text in plan.edits.items():
         if index < len(ids):
             service.edit_row(new_id, ids[index], messages=row(Item(text, Split.TRAIN)).messages)
-    service.leave_out(new_id, [ids[i] for i in plan.left_out if i < len(ids)], LeftOut.BY_USER)
+    service.leave_out(
+        new_id, [ids[i] for i in plan.left_out if i < len(ids)], LeftOutReason.BY_USER
+    )
     old, new = list(service.iter_rows(old_id)), list(service.iter_rows(new_id))
 
     result = service.comparisons.compare(old_id, new_id)
@@ -141,7 +143,7 @@ def compared(world: World) -> Comparison:
     second = service.create_draft(project_id=PROJECT, parent_version_id=first).id
     ids = [r.row_id for r in service.iter_rows(second)]
     service.edit_row(second, ids[1], messages=row(Item(100, Split.TRAIN)).messages)
-    service.leave_out(second, [ids[2]], LeftOut.BY_USER)
+    service.leave_out(second, [ids[2]], LeftOutReason.BY_USER)
     service.add_rows(second, [row(Item(200, Split.TRAIN))])
     return service.comparisons.compare(first, second)
 

@@ -17,18 +17,18 @@ from nx_engine.contracts.datasets import (
 )
 from nx_engine.modules.datasets.review import (
     PROPOSED,
-    Decision,
-    ItemState,
-    Method,
     NewDecision,
     NothingToReviewError,
     ReasonMissingError,
+    ReviewDecision,
+    ReviewItemState,
+    ReviewMethod,
     RubricNotValidError,
     Sample,
     SampleSettings,
 )
 from nx_engine.modules.datasets.runs import RunNotPossibleError
-from nx_engine.modules.datasets.service import LeftOut
+from nx_engine.modules.datasets.service import LeftOutReason
 from nx_engine.modules.datasets.support import SupportSettings
 from nx_engine.modules.datasets.tests.conftest import World
 from nx_engine.modules.datasets.tests.samples import LINE, PROJECT, chat, cite, fill
@@ -49,32 +49,36 @@ def draft(world: World, count: int = 6, categories: tuple[str | None, ...] = (No
     return version
 
 
-def start(world: World, version: str, method: Method = Method.RANDOM, size: int = 100) -> Sample:
+def start(
+    world: World, version: str, method: ReviewMethod = ReviewMethod.RANDOM, size: int = 100
+) -> Sample:
     return world.service.reviews.start(version, SampleSettings(method=method, size=size))
 
 
-def said(decision: Decision, *points: int, comment: str = "", seconds: float = 20) -> NewDecision:
+def said(
+    decision: ReviewDecision, *points: int, comment: str = "", seconds: float = 20
+) -> NewDecision:
     return NewDecision(decision=decision, points=list(points), comment=comment, seconds=seconds)
 
 
-ACCEPT = said(Decision.ACCEPT)
-REJECT = said(Decision.REJECT, 1)
+ACCEPT = said(ReviewDecision.ACCEPT)
+REJECT = said(ReviewDecision.REJECT, 1)
 
 
 def accept(world: World, version: str, row_id: str, seconds: float = 20) -> None:
-    world.service.reviews.decide(version, row_id, said(Decision.ACCEPT, seconds=seconds))
+    world.service.reviews.decide(version, row_id, said(ReviewDecision.ACCEPT, seconds=seconds))
 
 
 def edit(world: World, version: str, row: DatasetRow, answer: str) -> None:
     world.service.reviews.decide(
         version,
         row.row_id,
-        said(Decision.EDIT, 2, comment="The amount was missing."),
+        said(ReviewDecision.EDIT, 2, comment="The amount was missing."),
         messages=(*row.messages[:-1], Message(role="assistant", content=answer)),
     )
 
 
-def states(world: World, version: str) -> list[ItemState]:
+def states(world: World, version: str) -> list[ReviewItemState]:
     sample = world.service.reviews.status(version).sample
     assert sample is not None
     return [item.state for item in sample.items]
@@ -86,20 +90,22 @@ def test_each_decision_keeps_rubric_reason_name_and_time(world: World) -> None:
     first, second, third = (item.row_id for item in sample.items[:3])
     reviews, trails = world.service.reviews, world.service.trails
     accept(world, version, first)
-    reviews.decide(version, second, said(Decision.REJECT, 4, 1, comment=" Rude. ", seconds=31.24))
+    reviews.decide(
+        version, second, said(ReviewDecision.REJECT, 4, 1, comment=" Rude. ", seconds=31.24)
+    )
     edit(world, version, trails.details(version, third).row, "A better answer.")
 
     found = trails.details(version, second)
     assert found.review is not None
     assert (found.review.decision, found.review.points, found.review.comment) == (
-        Decision.REJECT,
+        ReviewDecision.REJECT,
         (PROPOSED[0], PROPOSED[3]),
         "Rude.",
     )
     assert (found.review.decided_by, found.review.seconds) == (world.service.user(), 31.2)
     assert world.service.now() - found.review.decided_at < timedelta(minutes=1)
     assert (found.review.rubric_version, found.review.old_rubric) == (1, False)
-    assert (found.left_out, found.row.review) == (LeftOut.REJECTED, ReviewState.REJECTED)
+    assert (found.left_out, found.row.review) == (LeftOutReason.REJECTED, ReviewState.REJECTED)
     assert world.service.get_version(version).row_count == 5
 
     # An edit keeps the original beside it, also when the category changes afterwards.
@@ -110,12 +116,12 @@ def test_each_decision_keeps_rubric_reason_name_and_time(world: World) -> None:
     assert changed.row.messages[-1].content == "A better answer."
     assert (changed.row.review, changed.row.category) == (ReviewState.EDITED, "Claims")
     assert changed.review is not None
-    assert changed.review.decision is Decision.EDIT
+    assert changed.review.decision is ReviewDecision.EDIT
 
     assert states(world, version)[:3] == [
-        ItemState.ACCEPTED,
-        ItemState.REJECTED,
-        ItemState.EDITED,
+        ReviewItemState.ACCEPTED,
+        ReviewItemState.REJECTED,
+        ReviewItemState.EDITED,
     ]
     actions = Counter(entry.action for entry in world.audit.entries)
     assert (actions["datasets.review_started"], actions["datasets.row_reviewed"]) == (1, 3)
@@ -126,17 +132,17 @@ def test_a_reason_is_needed_and_has_to_fit(world: World) -> None:
     row = world.service.list_rows(version)[0].row
     decide = world.service.reviews.decide
     for wrong in (
-        said(Decision.REJECT),
-        said(Decision.REJECT, comment="  "),
-        said(Decision.REJECT, 5),
-        said(Decision.ACCEPT, 1),
+        said(ReviewDecision.REJECT),
+        said(ReviewDecision.REJECT, comment="  "),
+        said(ReviewDecision.REJECT, 5),
+        said(ReviewDecision.ACCEPT, 1),
         # An edit needs the new text.
-        said(Decision.EDIT, 1),
+        said(ReviewDecision.EDIT, 1),
     ):
         with pytest.raises(ReasonMissingError):
             decide(version, row.row_id, wrong)
     with pytest.raises(ReasonMissingError, match="same as before"):
-        decide(version, row.row_id, said(Decision.EDIT, 1), messages=row.messages)
+        decide(version, row.row_id, said(ReviewDecision.EDIT, 1), messages=row.messages)
     with pytest.raises(ReasonMissingError):
         decide(version, row.row_id, ACCEPT, messages=row.messages)
     assert world.service.list_rows(version)[0].row.review is ReviewState.UNREVIEWED
@@ -153,14 +159,14 @@ def test_a_stopped_review_goes_on_at_the_same_place(world: World) -> None:
     assert again is not None
     assert (again.id, [item.row_id for item in again.items]) == (sample.id, ids)
     assert [item.state for item in again.items] == [
-        ItemState.ACCEPTED,
-        ItemState.SKIPPED,
-        *[ItemState.OPEN] * 3,
+        ReviewItemState.ACCEPTED,
+        ReviewItemState.SKIPPED,
+        *[ReviewItemState.OPEN] * 3,
     ]
     # A person can change their mind, and a row that is left out in the table is not asked again.
     world.service.reviews.decide(version, ids[0], REJECT)
     accept(world, version, ids[1])
-    world.service.leave_out(version, [ids[2]], LeftOut.BY_USER)
+    world.service.leave_out(version, [ids[2]], LeftOutReason.BY_USER)
     # Another text by hand needs another look.
     accept(world, version, ids[3])
     row = world.service.trails.details(version, ids[3]).row
@@ -168,14 +174,14 @@ def test_a_stopped_review_goes_on_at_the_same_place(world: World) -> None:
         version, ids[3], messages=(*row.messages[:-1], Message(role="assistant", content="New."))
     )
     assert states(world, version) == [
-        ItemState.REJECTED,
-        ItemState.ACCEPTED,
-        ItemState.GONE,
-        ItemState.OPEN,
-        ItemState.OPEN,
+        ReviewItemState.REJECTED,
+        ReviewItemState.ACCEPTED,
+        ReviewItemState.GONE,
+        ReviewItemState.OPEN,
+        ReviewItemState.OPEN,
     ]
     world.service.put_back(version, [ids[0]])
-    assert states(world, version)[0] is ItemState.OPEN
+    assert states(world, version)[0] is ReviewItemState.OPEN
 
 
 def test_a_changed_rubric_marks_earlier_decisions(world: World) -> None:
@@ -245,7 +251,10 @@ def test_an_edit_is_checked_again_with_the_same_judge(world: World) -> None:
     edit(world, version, first, "Up to 5,000 euros, and more on Sundays.")
     wait(world, version)
     details = world.service.trails.details(version, first.row_id)
-    assert (details.row.check, details.left_out) == (CheckResult.FAILED, LeftOut.NOT_SUPPORTED)
+    assert (details.row.check, details.left_out) == (
+        CheckResult.FAILED,
+        LeftOutReason.NOT_SUPPORTED,
+    )
     assert details.support is not None and details.support.judge is not None
     assert details.support.judge.model_id == JUDGE.model_id
     status = world.service.reviews.status(version)
@@ -309,7 +318,7 @@ def test_the_share_counts_rows_that_were_good_as_written(world: World) -> None:
     status = reviews.status(version)
     assert sum(share.reviewed for share in status.categories.values()) == 8
     assert {k: s.rows for k, s in status.categories.items()} == {"Hail": 4, "Storm": 4, None: 4}
-    assert status.decisions == {Decision.ACCEPT: 7, Decision.REJECT: 1}
+    assert status.decisions == {ReviewDecision.ACCEPT: 7, ReviewDecision.REJECT: 1}
     assert status.seconds == 20
 
     # The next random sample takes other rows, and both count together.
@@ -326,7 +335,7 @@ def test_the_share_counts_rows_that_were_good_as_written(world: World) -> None:
 
 def test_a_balanced_sample_has_every_category(world: World) -> None:
     version = draft(world, 30, ("Hail",) * 9 + ("Storm",))
-    sample = start(world, version, Method.BALANCED, 6)
+    sample = start(world, version, ReviewMethod.BALANCED, 6)
     categories = [
         world.service.trails.details(version, item.row_id).row.category for item in sample.items
     ]
@@ -352,15 +361,15 @@ def test_doubtful_rows_come_first_and_say_nothing_about_the_whole(world: World) 
         "unclear" if "At most" in r.messages[-1].content else "supported", LIMIT
     )
     world.service.runs.wait(world.service.support.start(version, JUDGE).id)
-    sample = start(world, version, Method.DOUBTFUL)
+    sample = start(world, version, ReviewMethod.DOUBTFUL)
     found = [world.service.trails.details(version, i.row_id).row.check for i in sample.items]
     assert found == [CheckResult.REVIEW, CheckResult.UNSURE, CheckResult.PASSED]
     for item in sample.items:
         accept(world, version, item.row_id)
     status = world.service.reviews.status(version)
-    assert (status.whole, status.decisions) == (None, {Decision.ACCEPT: 3})
+    assert (status.whole, status.decisions) == (None, {ReviewDecision.ACCEPT: 3})
     # A random sample knows these decisions already.
-    assert {i.state for i in start(world, version).items} == {ItemState.ACCEPTED}
+    assert {i.state for i in start(world, version).items} == {ReviewItemState.ACCEPTED}
     whole = world.service.reviews.status(version).whole
     assert whole is not None
     assert (whole.share, whole.needed) == (1.0, 0)
@@ -371,10 +380,10 @@ def test_quick_acceptance_of_everything_gives_a_quiet_hint(world: World) -> None
     ids = [item.row_id for item in start(world, version).items]
     for row_id in ids[:9]:
         assert (
-            world.service.reviews.decide(version, row_id, said(Decision.ACCEPT, seconds=1.2))
+            world.service.reviews.decide(version, row_id, said(ReviewDecision.ACCEPT, seconds=1.2))
             is None
         )
-    hint = world.service.reviews.decide(version, ids[9], said(Decision.ACCEPT, seconds=9))
+    hint = world.service.reviews.decide(version, ids[9], said(ReviewDecision.ACCEPT, seconds=9))
     assert hint is not None
     assert (hint.rows, hint.seconds) == (10, 1.2)
     # It is only a hint: the decisions count, and the time is stored.
@@ -404,9 +413,9 @@ def test_a_new_draft_keeps_the_decisions(world: World) -> None:
     child = world.service.create_draft(project_id=PROJECT, parent_version_id=version).id
     assert reviews.status(child).sample is None
     states_now = Counter(item.state for item in start(world, child).items)
-    assert states_now == {ItemState.ACCEPTED: 3, ItemState.OPEN: 1}
+    assert states_now == {ReviewItemState.ACCEPTED: 3, ReviewItemState.OPEN: 1}
     world.service.delete_version(child)
-    assert reviews.status(version).decisions == {Decision.ACCEPT: 3}
+    assert reviews.status(version).decisions == {ReviewDecision.ACCEPT: 3}
 
 
 def test_blind_test_cases_are_never_shown(world: World) -> None:

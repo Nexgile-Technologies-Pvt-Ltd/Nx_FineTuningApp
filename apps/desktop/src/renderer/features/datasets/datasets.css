@@ -55,3 +55,35 @@
   padding-block-start: var(--nx-4);
   border-block-start: 1px solid var(--nx-line);
 }
+
+.ds-scroll {
+  overflow-x: auto;
+}
+
+.ds-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-table th,
+.ds-table td {
+  padding: var(--nx-2) var(--nx-3);
+  border-block-end: 1px solid var(--nx-line);
+  text-align: start;
+}
+
+.ds-points {
+  display: grid;
+  gap: var(--nx-1);
+  margin: 0;
+  padding-inline-start: var(--nx-5);
+}
+
+/* The passage stands beside the answer, and below it on a narrow window. */
+.ds-side-by-side {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: var(--nx-4);
+  align-items: start;
+}

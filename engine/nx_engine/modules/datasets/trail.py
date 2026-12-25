@@ -18,7 +18,7 @@ from nx_engine.modules.datasets.review import ReviewDetails, original_rev, scope
 from nx_engine.modules.datasets.support import SupportDetails
 
 if TYPE_CHECKING:
-    from nx_engine.modules.datasets.service import DatasetsService
+    from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason
 
 
 class PassageState(StrEnum):
@@ -52,7 +52,7 @@ class TrailStep:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RowDetails:
     row: DatasetRow
-    left_out: str | None
+    left_out: LeftOutReason | None
     # The row before its last edit.
     original: DatasetRow | None
     # Who wrote it, in words: "Written by Kim on 2026-12-25".

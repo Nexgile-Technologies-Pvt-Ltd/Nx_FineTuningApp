@@ -19,7 +19,17 @@ import {
 import { useState } from 'react';
 import { engine } from '../../app/engine';
 import { type Message, type Row, type RowDetails, useAction } from './api';
-import { BLIND, CheckLabel, messageText, ReviewLabel, roleName, SIDE, wholeText } from './labels';
+import {
+  BLIND,
+  CheckLabel,
+  DECISION,
+  LEFT_OUT,
+  messageText,
+  ReviewLabel,
+  roleName,
+  SIDE,
+  wholeText,
+} from './labels';
 
 type Passage = Schemas['DatasetPassage'];
 
@@ -88,6 +98,40 @@ function Support(props: { support: Schemas['DatasetSupport']; passages: readonly
         </p>
       </div>
     </Card>
+  );
+}
+
+/** What a reviewer decided, and why. */
+export function ReviewNote({ review }: { review: Schemas['DatasetReviewDetails'] }) {
+  return (
+    <Notice
+      tone="info"
+      title={`${DECISION[review.decision]} by ${review.decided_by}, ${formatDateTime(review.decided_at)}`}
+    >
+      <div className="nx-stack">
+        {review.points.length > 0 && (
+          <div>
+            These points were not met:
+            <ul className="ds-points">
+              {review.points.map((point) => (
+                <li key={point} dir="auto">
+                  {point}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {review.comment && (
+          <p dir="auto" className="ds-text">
+            {review.comment}
+          </p>
+        )}
+        <p>
+          Version {review.rubric_version} of the rubric
+          {review.old_rubric && ', which was changed after this decision'}.
+        </p>
+      </div>
+    </Notice>
   );
 }
 
@@ -266,17 +310,10 @@ export function RowPanel(props: {
       {(data) => (
         <div className="nx-stack">
           {data.row.left_out && (
-            <Notice
-              tone="warn"
-              title={
-                data.row.left_out === 'not_supported'
-                  ? 'This row was rejected, because no passage supports it'
-                  : 'This row is left out'
-              }
-            >
+            <Notice tone="warn" title={LEFT_OUT[data.row.left_out].title}>
               It stays in the draft and does not go into the frozen version.
               {data.row.left_out === 'not_supported' &&
-                ' If you put it back, it counts as accepted by you.'}
+                ' If you put it back, later checks leave it in.'}
             </Notice>
           )}
           {editing ? (
@@ -315,6 +352,7 @@ export function RowPanel(props: {
             <ReviewLabel review={data.row.review} />
             {data.row.synthetic && <StatusLabel tone="warn">Made up</StatusLabel>}
           </div>
+          {data.review && <ReviewNote review={data.review} />}
           {data.support && <Support support={data.support} passages={data.passages} />}
           <KeyValueList
             items={[

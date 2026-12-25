@@ -36,16 +36,17 @@ from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStat
 from nx_engine.modules.datasets.pairs import PassageGroup, Preview
 from nx_engine.modules.datasets.reading import Container
 from nx_engine.modules.datasets.review import (
-    Decision,
-    ItemState,
-    Method,
     NewDecision,
     Point,
+    ReviewDecision,
+    ReviewItemState,
+    ReviewMethod,
     ReviewStatus,
     Rubric,
     Sample,
 )
 from nx_engine.modules.datasets.runs import Run, RunKind, RunState
+from nx_engine.modules.datasets.service import LeftOutReason
 from nx_engine.modules.datasets.shapes import ColumnMap, Shape
 from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
@@ -261,11 +262,11 @@ class DatasetRowView(ContractModel):
     written_at: UtcDatetime | None
     check: CheckResult
     review: ReviewState
-    left_out: str | None = Field(description="Why the row does not go into the version")
+    left_out: LeftOutReason | None = Field(description="Why the row does not go into the version")
 
 
 def row_view(
-    row: DatasetRow, hidden: frozenset[str], left_out: str | None = None
+    row: DatasetRow, hidden: frozenset[str], left_out: LeftOutReason | None = None
 ) -> DatasetRowView:
     blind = row.row_id in hidden
     return DatasetRowView(
@@ -345,7 +346,7 @@ def support_view(support: SupportDetails) -> DatasetSupport:
 
 
 class DatasetReviewDetails(ContractModel):
-    decision: Decision
+    decision: ReviewDecision
     points: list[str] = Field(description="The points of the rubric that were not met")
     comment: str
     decided_by: str
@@ -867,13 +868,13 @@ class DatasetRubric(ContractModel):
 
 class DatasetReviewItem(ContractModel):
     row_id: str
-    state: ItemState
+    state: ReviewItemState
     old_rubric: bool
 
 
 class DatasetReviewSample(ContractModel):
     id: str
-    method: Method
+    method: ReviewMethod
     created_by: str
     created_at: UtcDatetime
     items: list[DatasetReviewItem]
@@ -909,7 +910,7 @@ class DatasetReview(ContractModel):
         description="Empty without a random or balanced sample. Doubtful rows do not count"
     )
     categories: list[DatasetCategoryShare]
-    decisions: dict[Decision, int]
+    decisions: dict[ReviewDecision, int]
     old_rubric: int = Field(description="Decisions that were made with an older rubric")
     edited_waiting: int
     edited_rejected: int

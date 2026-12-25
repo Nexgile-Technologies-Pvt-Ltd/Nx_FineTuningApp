@@ -1,6 +1,7 @@
 import { defineFeature } from '../../app/feature';
 import { CompareScreen } from './CompareScreen';
 import { DatasetsScreen } from './DatasetsScreen';
+import { ReviewScreen } from './ReviewScreen';
 import { VersionScreen } from './VersionScreen';
 
 export default defineFeature({
@@ -10,5 +11,6 @@ export default defineFeature({
     { path: '/datasets', title: 'Datasets', screen: DatasetsScreen },
     { path: '/datasets/compare', title: 'Compare dataset versions', screen: CompareScreen },
     { path: '/datasets/versions/:id', title: 'Dataset version', screen: VersionScreen },
+    { path: '/datasets/versions/:id/review', title: 'Review', screen: ReviewScreen },
   ],
 });

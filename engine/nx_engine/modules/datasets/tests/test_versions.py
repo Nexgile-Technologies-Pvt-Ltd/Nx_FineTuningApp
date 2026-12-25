@@ -31,7 +31,7 @@ from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
-from nx_engine.modules.datasets.service import LeftOut, RowFilter
+from nx_engine.modules.datasets.service import LeftOutReason, RowFilter
 from nx_engine.modules.datasets.tests.conftest import World
 from nx_engine.modules.datasets.trail import PassageState
 from sqlalchemy import text
@@ -138,7 +138,7 @@ def test_no_call_changes_a_frozen_version(world: World) -> None:
         lambda: service.add_rows(version_id, [chat()]),
         lambda: service.write_row(version_id, messages=answer),
         lambda: service.edit_row(version_id, row_id, messages=answer),
-        lambda: service.leave_out(version_id, [row_id], LeftOut.BY_USER),
+        lambda: service.leave_out(version_id, [row_id], LeftOutReason.BY_USER),
         lambda: service.put_back(version_id, [row_id]),
         lambda: world.freeze(version_id),
     ):
@@ -153,7 +153,7 @@ def test_a_later_draft_does_not_change_the_version_it_came_from(world: World) ->
 
     second = world.service.create_draft(project_id=PROJECT, parent_version_id=first).id
     world.service.edit_row(second, rows[0].row_id, category="Other")
-    world.service.leave_out(second, [rows[1].row_id], LeftOut.BY_USER)
+    world.service.leave_out(second, [rows[1].row_id], LeftOutReason.BY_USER)
     world.service.add_rows(second, [chat("New?", "Yes.")])
     world.freeze(second)
 
@@ -327,7 +327,7 @@ def test_an_edit_that_changes_nothing_writes_nothing(world: World) -> None:
 def test_a_row_that_is_left_out_can_be_put_back(world: World) -> None:
     version_id = draft(world, *many(3))
     second = row_ids(world, version_id)[1]
-    assert world.service.leave_out(version_id, [second], LeftOut.BY_USER) == 1
+    assert world.service.leave_out(version_id, [second], LeftOutReason.BY_USER) == 1
     assert second not in row_ids(world, version_id)
     (entry,) = world.service.list_rows(version_id, RowFilter(left_out=True))
     assert (entry.row.row_id, entry.left_out) == (second, "by_user")
@@ -466,7 +466,7 @@ def test_every_change_is_in_the_activity_log(world: World) -> None:
     version_id = draft(world, *many(2))
     ids = row_ids(world, version_id)
     world.service.edit_row(version_id, ids[0], category="New")
-    world.service.leave_out(version_id, ids[1:], LeftOut.BY_USER)
+    world.service.leave_out(version_id, ids[1:], LeftOutReason.BY_USER)
     world.service.put_back(version_id, ids[1:])
     world.freeze(version_id)
     world.service.record_use(version_id, user_kind="run", user_id="r", user_name="Sample run")

@@ -20,7 +20,7 @@ from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.imports import StoredFile, file_in_form, whole_body
 from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.review import SampleSettings
-from nx_engine.modules.datasets.service import DatasetsService, LeftOut, RowFilter
+from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason, RowFilter
 from nx_engine.modules.datasets.support import SupportSettings
 
 router = APIRouter()
@@ -192,7 +192,9 @@ def edit_dataset_row(version_id: Id, row_id: Id, body: v.DatasetRowEdit) -> v.Da
 @router.post("/versions/{version_id}/rows/leave-out")
 def leave_out_dataset_rows(version_id: Id, body: v.DatasetRowChoice) -> v.DatasetCount:
     """Keep rows of a draft out of the version. They can be put back."""
-    return v.DatasetCount(count=_service().leave_out(version_id, body.row_ids, LeftOut.BY_USER))
+    return v.DatasetCount(
+        count=_service().leave_out(version_id, body.row_ids, LeftOutReason.BY_USER)
+    )
 
 
 @router.post("/versions/{version_id}/rows/put-back")

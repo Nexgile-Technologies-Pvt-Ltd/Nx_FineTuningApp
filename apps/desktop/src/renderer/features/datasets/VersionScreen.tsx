@@ -24,10 +24,12 @@ import './datasets.css';
 import { FilesTab } from './FilesTab';
 import { SIDE, SIDES, VersionState, versionName } from './labels';
 import { MakeTab } from './MakeTab';
+import { ReviewTab } from './ReviewTab';
 import { RowsTab } from './RowsTab';
 import { SplitTab } from './SplitTab';
 
-type TabId = 'rows' | 'make' | 'files' | 'check' | 'split';
+const TABS = ['rows', 'make', 'files', 'check', 'review', 'split'] as const;
+type TabId = (typeof TABS)[number];
 
 function facts(version: Version) {
   const teachers = version.teachers.map((teacher) => teacher.model_id);
@@ -53,16 +55,27 @@ function facts(version: Version) {
   ];
 }
 
-function Details({ details, reload }: { details: VersionDetails; reload: () => void }) {
+function Details(props: {
+  details: VersionDetails;
+  reload: () => void;
+  /** The part and the row that a link names. */
+  part: string | null;
+  row: string | null;
+}) {
+  const { details, reload } = props;
   const { version, blockers, uses } = details;
   const navigate = useNavigate();
-  const [tab, setTab] = useState<TabId>('rows');
+  const [tab, setTab] = useState<TabId>(TABS.find((it) => it === props.part) ?? 'rows');
   const [rejected, setRejected] = useState(false);
   const [asking, setAsking] = useState<'freeze' | 'delete' | null>(null);
   const [twin, setTwin] = useState<Version | null>(null);
   const draftAction = useAction();
   const path = { params: { path: { version_id: version.id } } };
   const [blocker] = blockers;
+  const showRejected = () => {
+    setRejected(true);
+    setTab('rows');
+  };
 
   const actions = (
     <>
@@ -166,6 +179,7 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
           { id: 'make', label: 'Make rows' },
           { id: 'files', label: 'Import and export' },
           { id: 'check', label: 'Checks' },
+          { id: 'review', label: 'Review' },
           {
             id: 'split',
             label: 'Split and overlap',
@@ -178,21 +192,16 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
             key={String(rejected)}
             details={details}
             onlyRejected={rejected}
+            firstOpen={props.row}
             onChanged={reload}
           />
         )}
         {tab === 'make' && <MakeTab details={details} onChanged={reload} />}
         {tab === 'files' && <FilesTab details={details} onChanged={reload} />}
         {tab === 'check' && (
-          <CheckTab
-            details={details}
-            onChanged={reload}
-            onShowRejected={() => {
-              setRejected(true);
-              setTab('rows');
-            }}
-          />
+          <CheckTab details={details} onChanged={reload} onShowRejected={showRejected} />
         )}
+        {tab === 'review' && <ReviewTab details={details} onShowRejected={showRejected} />}
         {tab === 'split' && <SplitTab details={details} onChanged={reload} />}
       </Tabs>
       <ConfirmDialog
@@ -233,7 +242,7 @@ function Details({ details, reload }: { details: VersionDetails; reload: () => v
   );
 }
 
-export function VersionScreen({ params }: ScreenProps) {
+export function VersionScreen({ params, query }: ScreenProps) {
   const id = params.id ?? '';
   const details = useRequest(
     (signal) =>
@@ -249,7 +258,9 @@ export function VersionScreen({ params }: ScreenProps) {
     <Load state={details} loadingLabel="Loading the dataset version">
       {(data) => (
         <Details
-          key={data.version.id}
+          key={`${data.version.id} ${query}`}
+          part={query.get('part')}
+          row={query.get('row')}
           details={data}
           reload={() => details.status === 'ready' && details.reload()}
         />
