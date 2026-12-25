@@ -18,6 +18,9 @@ export type Scoring = Schemas['DistilScoring'];
 export type ReportView = Schemas['DistilReportView'];
 export type Report = Schemas['DistilReport'];
 export type ReportColumn = Schemas['DistilColumn'];
+export type General = Schemas['DistilGeneral'];
+export type RepairReport = Schemas['DistilRepairReport'];
+export type RepairOffer = Schemas['DistilRepairOffer'];
 /** Why an answer was left out. */
 export type Why = AnswersView['rejected'][number]['why'];
 

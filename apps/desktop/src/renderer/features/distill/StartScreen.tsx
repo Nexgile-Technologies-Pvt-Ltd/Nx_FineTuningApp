@@ -14,7 +14,9 @@ import {
   Notice,
   NumberField,
   PageHeader,
+  plural,
   RadioField,
+  Refusal,
   SelectField,
   TextField,
   useForm,
@@ -26,7 +28,15 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { AddPrompts } from './AddPrompts';
-import { type Choices, type Options, type Plan, placeOf, type PromptSet, useAction } from './data';
+import {
+  type Choices,
+  type Options,
+  type Plan,
+  placeOf,
+  type PromptSet,
+  type RepairOffer,
+  useAction,
+} from './data';
 import { ModelPicker } from './ModelPicker';
 import { type PlanChange, PlanView } from './PlanView';
 import { PromptsView } from './PromptsView';
@@ -38,6 +48,7 @@ import {
   type Method,
   NO_ORDINARY,
   problemsOf,
+  repairValues,
   startValues,
   SUGGESTED,
   toChoices,
@@ -48,6 +59,8 @@ import { leftOutWords, promptsInWords } from './words';
 import './distill.css';
 
 export function StartScreen(props: ScreenProps) {
+  const repairs = props.query.get('repairs');
+  if (repairs) return <Repair key={repairs} screen={props} runId={repairs} />;
   return (
     <WithLine path="/distill/new" screen={props}>
       {(projectId, lineId) => (
@@ -95,6 +108,57 @@ function StartOfLine({ projectId, lineId }: { projectId: string; lineId: string 
   );
 }
 
+/** The student of an earlier distillation goes on, and wins back general skills (DST-12). */
+function Repair({ screen, runId }: { screen: ScreenProps; runId: string }) {
+  const found = useRequest(
+    async (signal) => {
+      const params = { path: { run_id: runId } };
+      const [run, offer] = await Promise.all([
+        unwrap(engine.GET('/api/v1/distill/runs/{run_id}', { params, signal })),
+        unwrap(engine.GET('/api/v1/distill/runs/{run_id}/repair', { params, signal })),
+      ]);
+      const query = { project_id: run.project_id, line_id: run.line_id };
+      const options = await unwrap(
+        engine.GET('/api/v1/distill/options', { params: { query }, signal }),
+      );
+      return { run, offer, options };
+    },
+    [runId],
+  );
+  const { projectId } = screen;
+  return (
+    <Load state={found} loadingLabel="Loading the distillation">
+      {({ run, offer, options }) => (
+        <div className="nx-stack">
+          <PageHeader
+            title="Win back general skills"
+            trail={<Link to={`/distill/runs/${run.id}`}>{run.name}</Link>}
+          >
+            The student learned one task and forgot something else. In a repair it goes on from
+            where it is: the model from before any tuning answers general prompts, and the student
+            learns from them and from the rows of its task again.
+          </PageHeader>
+          {offer.problem ? (
+            <Refusal
+              title="This student cannot be repaired"
+              rule="A repair goes on from a student that is still there and that was tested in general skills."
+              because={offer.problem.detail}
+              nextStep={offer.problem.next_step}
+            />
+          ) : (
+            <Start
+              options={options}
+              projectId={projectId ?? run.project_id}
+              lineId={run.line_id}
+              repair={offer}
+            />
+          )}
+        </div>
+      )}
+    </Load>
+  );
+}
+
 /** Both ways to a small model begin on the same screen (TRN-15). */
 function Ways({ place }: { place: string }) {
   const training = useFirstOpenPath()('/training/new');
@@ -123,8 +187,13 @@ function Ways({ place }: { place: string }) {
   );
 }
 
-function Start(props: { options: Options; projectId: string; lineId: string }) {
-  const { options, projectId, lineId } = props;
+function Start(props: {
+  options: Options;
+  projectId: string;
+  lineId: string;
+  repair?: RepairOffer;
+}) {
+  const { options, projectId, lineId, repair } = props;
   const navigate = useNavigate();
   const [sets, setSets] = useState<readonly PromptSet[]>(options.prompt_sets);
   const [answers, setAnswers] = useState<Answers>({});
@@ -132,15 +201,20 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
   const [planned, setPlanned] = useState<{ choices: Choices; plan: Plan } | null>(null);
   const result = useRef<HTMLHeadingElement>(null);
   const start = useAction();
+  const general = useAction();
   /** Answers for the next plan only. A change in the form asks the questions again. */
   const nextAnswers = useRef<Answers>({});
   const [round, setRound] = useState(0);
 
   const choicesOf = (values: Values, given = answers) =>
-    toChoices(values, given, options, { projectId, lineId });
+    toChoices(values, given, options, {
+      projectId,
+      lineId,
+      ...(repair && { repairs: repair.first_run_id }),
+    });
 
   const form = useForm<Values>({
-    initial: startValues(options),
+    initial: repair ? repairValues(options, repair) : startValues(options),
     validate: (values) => problemsOf(values, sets),
     onSubmit: async (values) => {
       const given = nextAnswers.current;
@@ -155,6 +229,11 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
   const scores = values.method === 'on_policy';
   const teachers = scores ? options.teachers.filter(canScore) : options.teachers;
   const set = sets.find((it) => it.id === values.prompts);
+
+  const use = (added: PromptSet) => {
+    setSets((old) => [added, ...old.filter((it) => it.id !== added.id)]);
+    form.set('prompts', added.id);
+  };
 
   /** A way out that the plan offers gives a new plan at once. */
   const change = ({ acceptPart, overrideReason, ...fields }: PlanChange) => {
@@ -186,10 +265,11 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
 
   return (
     <>
-      <Card title="Learn from a teacher">
+      <Card title={repair ? 'Repair' : 'Learn from a teacher'}>
         <Form form={form} submitLabel={planned ? 'Show the new plan' : 'Show the plan'}>
           <TextField label="Name" maxLength={100} {...form.field('name')} />
-          {options.can_be_on_policy && (
+          {repair && <WhoTakesPart repair={repair} />}
+          {!repair && options.can_be_on_policy && (
             <RadioField<Method>
               label="What the teacher does"
               options={[
@@ -213,28 +293,34 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               }}
             />
           )}
-          <ModelPicker
-            label="Teacher"
-            hint={
-              scores
-                ? 'The larger model that scores the answers. Its licence has to allow it. Hosted models are not listed, because their services give no scores for a text of another model.'
-                : 'The larger model that writes the answers. Its licence has to allow it.'
-            }
-            models={teachers}
-            {...form.field('teacher')}
-          />
-          <ModelPicker
-            label="Student"
-            hint={`The smaller model that ${scores ? 'writes and learns' : 'learns from these answers'}. “Runs here” is about using it later, not about the training.`}
-            models={options.students}
-            {...form.field('student')}
-          />
+          {!repair && (
+            <>
+              <ModelPicker
+                label="Teacher"
+                hint={
+                  scores
+                    ? 'The larger model that scores the answers. Its licence has to allow it. Hosted models are not listed, because their services give no scores for a text of another model.'
+                    : 'The larger model that writes the answers. Its licence has to allow it.'
+                }
+                models={teachers}
+                {...form.field('teacher')}
+              />
+              <ModelPicker
+                label="Student"
+                hint={`The smaller model that ${scores ? 'writes and learns' : 'learns from these answers'}. “Runs here” is about using it later, not about the training.`}
+                models={options.students}
+                {...form.field('student')}
+              />
+            </>
+          )}
           <SelectField
             label="Prompts"
             hint={
               set
                 ? `${promptsInWords(set.count)}. ${leftOutWords(set)}`
-                : 'Questions such as those that the model will get. No answers are needed.'
+                : repair
+                  ? 'Questions about everything but the task, such as the ones that come with the app.'
+                  : 'Questions such as those that the model will get. No answers are needed.'
             }
             placeholder="Choose a set of prompts"
             options={sets.map((it) => ({
@@ -244,6 +330,26 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
             {...form.field('prompts')}
           />
           <div className="ds-actions">
+            {repair && !sets.some((it) => it.source === 'general') && (
+              <Button
+                size="small"
+                icon="add"
+                busy={general.busy}
+                onClick={() =>
+                  void general.run(async () =>
+                    use(
+                      await unwrap(
+                        engine.POST('/api/v1/distill/prompt-sets/general', {
+                          body: { line_id: lineId },
+                        }),
+                      ),
+                    ),
+                  )
+                }
+              >
+                Use the general prompts of the app
+              </Button>
+            )}
             <Button size="small" icon="add" onClick={() => setOpen('add')}>
               Add prompts
             </Button>
@@ -253,7 +359,16 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               </Button>
             )}
           </div>
-          {!scores && (
+          {general.problem && <ErrorState problem={general.problem} compact />}
+          {repair && (
+            <SelectField
+              label="Rows of its task"
+              hint="The student sees them again, so that it does not forget its task. The dataset that it learned from is chosen."
+              options={[{ value: '', label: 'None' }, ...taskRows(options, repair)]}
+              {...form.field('experts')}
+            />
+          )}
+          {!scores && !repair && (
             <SelectField
               label="Rows of experts"
               optional
@@ -268,7 +383,7 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               {...form.field('experts')}
             />
           )}
-          {!scores && values.experts !== '' && (
+          {!scores && !repair && values.experts !== '' && (
             <>
               <CheckboxField
                 label="Experts wrote every row of it"
@@ -291,19 +406,28 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               </div>
             </>
           )}
-          <SelectField
-            label="Compare with an ordinary fine-tune"
-            hint="The same model learns from answers that people wrote, without a teacher. This shows what the teacher was worth, and it costs a second training."
-            options={[
-              { value: SUGGESTED, label: 'Yes, on a dataset that the app suggests' },
-              ...options.datasets.map((it) => ({
-                value: it.version_id,
-                label: `Yes, on ${it.name}, ${formatNumber(it.rows)} rows`,
-              })),
-              { value: NO_ORDINARY, label: 'No' },
-            ]}
-            {...form.field('ordinary')}
-          />
+          {!repair && (
+            <>
+              <SelectField
+                label="Compare with an ordinary fine-tune"
+                hint="The same model learns from answers that people wrote, without a teacher. This shows what the teacher was worth, and it costs a second training."
+                options={[
+                  { value: SUGGESTED, label: 'Yes, on a dataset that the app suggests' },
+                  ...options.datasets.map((it) => ({
+                    value: it.version_id,
+                    label: `Yes, on ${it.name}, ${formatNumber(it.rows)} rows`,
+                  })),
+                  { value: NO_ORDINARY, label: 'No' },
+                ]}
+                {...form.field('ordinary')}
+              />
+              <CheckboxField
+                label="Test general skills too"
+                hint="At the end the student and its untuned self answer general questions. This shows whether it forgot something besides its task, and needs the time of a short test."
+                {...form.check('general_skills')}
+              />
+            </>
+          )}
           <div className="ds-budget">
             <NumberField
               label="Budget"
@@ -317,7 +441,7 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               {...form.field('currency')}
             />
           </div>
-          <Settings form={form} options={options} set={set} />
+          <Settings form={form} options={options} set={set} isRepair={repair !== undefined} />
         </Form>
       </Card>
       {planned && (
@@ -328,6 +452,7 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
           <PlanView
             plan={planned.plan}
             scores={planned.choices.method === 'on_policy'}
+            isRepair={repair !== undefined}
             busy={form.busy}
             outdated={outdated}
             overrideReason={answers.overrideReason}
@@ -357,7 +482,7 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
                 })
               }
             >
-              Start the distillation
+              {repair ? 'Start the repair' : 'Start the distillation'}
             </Button>
           </div>
         </Card>
@@ -368,8 +493,7 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
           options={options}
           onCancel={() => setOpen(null)}
           onAdded={(added) => {
-            setSets((old) => [added, ...old]);
-            form.set('prompts', added.id);
+            use(added);
             setOpen(null);
           }}
         />
@@ -386,25 +510,62 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
   );
 }
 
+/** Both models of a repair are the same one: before any tuning, and as far as it got. */
+function WhoTakesPart({ repair }: { repair: RepairOffer }) {
+  const { base_name, first_name, lost } = repair;
+  return (
+    <>
+      <p>
+        <strong>{base_name}</strong>, from before any tuning, is the teacher. The student of “
+        {first_name}” goes on learning, and becomes a new version. The one from before the repair
+        stays as it is.
+      </p>
+      {lost.length > 0 && (
+        <p>
+          It clearly dropped in {plural(lost.length, 'skill', 'skills')}: {lost.join(', ')}.
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The dataset of the student is in the list too when it is not one of the project's any more. */
+function taskRows(options: Options, repair: RepairOffer) {
+  const rows = options.datasets.map((it) => ({
+    value: it.version_id,
+    label: `${it.name}, ${formatNumber(it.rows)} rows`,
+  }));
+  const its = repair.expert_version_id;
+  return its === null || rows.some((it) => it.value === its)
+    ? rows
+    : [{ value: its, label: `What “${repair.first_name}” learned from` }, ...rows];
+}
+
 function Settings(props: {
   form: ReturnType<typeof useForm<Values>>;
   options: Options;
   set: PromptSet | undefined;
+  /** It goes on with an adapter, and both models did the test already. */
+  isRepair: boolean;
 }) {
-  const { form, options, set } = props;
+  const { form, options, set, isRepair } = props;
   const scores = form.values.method === 'on_policy';
   return (
     <details className="ds-more">
       <summary>Settings</summary>
-      <h3>Test before the start</h3>
-      <div className="ds-settings">
-        <NumberField
-          label="Smallest gap"
-          unit="points"
-          hint="So much better than the untuned student the teacher has to be on your test set. Otherwise the run stops before it costs money."
-          {...form.field('minimum_gap')}
-        />
-      </div>
+      {!isRepair && (
+        <>
+          <h3>Test before the start</h3>
+          <div className="ds-settings">
+            <NumberField
+              label="Smallest gap"
+              unit="points"
+              hint="So much better than the untuned student the teacher has to be on your test set. Otherwise the run stops after this test, and only the test has cost something."
+              {...form.field('minimum_gap')}
+            />
+          </div>
+        </>
+      )}
       {scores ? (
         <ScoreSettings form={form} set={set} />
       ) : (
@@ -433,11 +594,13 @@ function Settings(props: {
           hint="Longer rows are cut."
           {...form.field('max_length')}
         />
-        <NumberField
-          label="Rank"
-          hint="The size of the adapter. A higher one can learn more, and needs more memory."
-          {...form.field('rank')}
-        />
+        {!isRepair && (
+          <NumberField
+            label="Rank"
+            hint="The size of the adapter. A higher one can learn more, and needs more memory."
+            {...form.field('rank')}
+          />
+        )}
         <NumberField
           label="Seed"
           hint="The same seed gives the same sample and the same order of rows."

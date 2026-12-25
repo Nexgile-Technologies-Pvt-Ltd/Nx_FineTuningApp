@@ -382,6 +382,45 @@ def judge_the_repair(
     return DistilRepairVerdict.PARTLY_WON_BACK if general.is_lost else DistilRepairVerdict.WON_BACK
 
 
+def repair_report_of(
+    test: TestUsed,
+    *,
+    first_run_id: str,
+    versions: Mapping[DistilWhen, str],
+    test_run_ids: Mapping[DistilWhen, str],
+    runs: Mapping[DistilWhen, EvaluationRun],
+    since_tuning: Mapping[DistilWhen, RunComparison],
+    repair_did: RunComparison | None,
+    general: DistilGeneral,
+    rules: Mapping[DistilWhen, DistilRules],
+    happens_now: str,
+) -> DistilRepairReport:
+    """`runs` are the finished tests of the task. There is a verdict as soon as both tests of the
+    repaired student have ended, and `happens_now` stands there until then."""
+    task, categories = task_of(runs, since_tuning, repair_did)
+    verdict, words = None, (happens_now, "", "")
+    if DistilWhen.REPAIRED in runs and general.state is not DistilColumnState.WORKING:
+        verdict = judge_the_repair(task, general, rules)
+        words = words_of_the_repair(verdict, task, general, rules)
+    return DistilRepairReport(
+        is_final=verdict is not None,
+        verdict=verdict,
+        headline=words[0],
+        detail=words[1],
+        next_step=words[2],
+        first_run_id=first_run_id,
+        versions=dict(versions),
+        test_set_id=test.id,
+        test_set_name=test.name,
+        test_set_version=test.version,
+        task=task,
+        categories=categories,
+        rules=dict(rules),
+        test_run_ids=dict(test_run_ids),
+        general=general,
+    )
+
+
 def words_of_the_repair(
     verdict: DistilRepairVerdict,
     task: DistilStages,

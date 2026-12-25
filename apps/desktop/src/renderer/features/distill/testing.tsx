@@ -189,6 +189,7 @@ export function run(values: Partial<Run> = {}): Run {
     student_name: 'Sample Open Student 4B',
     prompts: 400,
     method: 'written_answers',
+    repairs_run_id: null,
     state: 'running',
     step: 'answers',
     code: null,

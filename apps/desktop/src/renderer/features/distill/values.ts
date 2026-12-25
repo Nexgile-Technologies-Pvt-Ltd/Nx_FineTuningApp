@@ -3,7 +3,7 @@
  * the run file, for the screen and for every other program, so that both get the same file.
  */
 import { type FormErrors, parseNumber } from '@nexgile/ui';
-import type { Choices, ModelOption, Options, PromptSet } from './data';
+import type { Choices, ModelOption, Options, PromptSet, RepairOffer } from './data';
 
 export type Bits = '16' | '8' | '4';
 export type Method = NonNullable<Choices['method']>;
@@ -40,6 +40,8 @@ export interface Values {
   longer_than_experts: string;
   /** What the student is compared with: `SUGGESTED`, `NO_ORDINARY`, or a dataset version. */
   ordinary: string;
+  /** At the end, what the student forgot besides its task. */
+  general_skills: boolean;
   target: string;
   bits: Bits;
   rank: string;
@@ -92,6 +94,7 @@ export function startValues(options: Options): Values {
     judge: '',
     longer_than_experts: text(defaults.longer_than_experts),
     ordinary: SUGGESTED,
+    general_skills: true,
     target: options.targets[0]?.id ?? 'local',
     bits: text(defaults.precision.weights_bits ?? 16) as Bits,
     rank: text(defaults.adapter.rank ?? 16),
@@ -99,6 +102,23 @@ export function startValues(options: Options): Values {
     learning_rate: text(defaults.settings.learning_rate ?? 0.0002),
     max_length: text(defaults.settings.max_length ?? 2048),
     seed: text(defaults.seed),
+  };
+}
+
+/** What the form for a repair begins with. The model from before any tuning teaches general
+ * prompts, and the student sees the rows of its task again. */
+export function repairValues(options: Options, offer: RepairOffer): Values {
+  return {
+    ...startValues(options),
+    name: `Repair of ${offer.first_name}`.slice(0, 100),
+    teacher: offer.teacher_id,
+    student: offer.teacher_id,
+    prompts: options.prompt_sets.find((it) => it.source === 'general')?.id ?? '',
+    experts: offer.expert_version_id ?? '',
+    every_expert_row: true,
+    longer_than_experts: '',
+    ordinary: NO_ORDINARY,
+    epochs: text(offer.epochs),
   };
 }
 
@@ -119,7 +139,7 @@ const NUMBERS = {
 const ABOUT_WRITTEN_ANSWERS: ReadonlySet<keyof Values> = new Set(['answers', 'expert_weight']);
 
 /** A hosted service writes texts, and gives no scores for the text of another model. */
-export const canScore = (model: ModelOption) => model.kind === 'open_weights';
+export const canScore = (model: ModelOption) => model.kind !== 'hosted';
 
 /** Also takes 2e-4, as people write a learning rate. */
 export function toNumber(value: string): number | null {
@@ -188,7 +208,7 @@ export function toChoices(
   values: Values,
   answers: Answers,
   options: Options,
-  place: { projectId: string; lineId: string },
+  place: { projectId: string; lineId: string; repairs?: string },
 ): Choices {
   const { defaults } = options;
   const number = (value: string) => toNumber(value) ?? 0;
@@ -228,6 +248,8 @@ export function toChoices(
     ordinary_version_id: [SUGGESTED, NO_ORDINARY].includes(values.ordinary)
       ? null
       : values.ordinary,
+    test_general_skills: values.general_skills,
+    ...(place.repairs !== undefined && { repairs_run_id: place.repairs }),
     // The scale of the adapter stays the same when the rank changes.
     adapter: {
       ...defaults.adapter,

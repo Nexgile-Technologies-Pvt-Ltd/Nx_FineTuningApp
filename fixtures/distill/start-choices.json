@@ -23,6 +23,7 @@
   "longer_than_experts": 3,
   "compare_with_ordinary": true,
   "ordinary_version_id": null,
+  "test_general_skills": true,
   "adapter": {
     "type": "lora",
     "rank": 16,

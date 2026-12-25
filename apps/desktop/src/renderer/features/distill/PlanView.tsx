@@ -41,6 +41,8 @@ export function PlanView(props: {
   plan: Plan;
   /** The student writes, and the teacher scores each word. */
   scores: boolean;
+  /** The student of an earlier distillation goes on. */
+  isRepair: boolean;
   busy: boolean;
   /** The form has changed since, so these numbers belong to older choices. */
   outdated: boolean;
@@ -75,12 +77,14 @@ export function PlanView(props: {
           </>
         )}{' '}
         {plan.test_set_name !== null &&
-          `First, both of them answer the test set “${plan.test_set_name}”.`}
+          (props.isRepair
+            ? `At the end it answers the test set “${plan.test_set_name}” and the test of general skills again.`
+            : `First, both of them answer the test set “${plan.test_set_name}”.`)}
       </p>
       {plan.experts && (
         <p>
-          It also learns from {plural(plan.experts.rows, 'row', 'rows')} of experts in “
-          {plan.experts.name}”
+          It also learns from {plural(plan.experts.rows, 'row', 'rows')} of{' '}
+          {props.isRepair ? 'its task' : 'experts'} in “{plan.experts.name}”
           {plan.experts.weight > 1 && `, and each of them counts ${plan.experts.weight} times`}.
           {plan.experts.most_characters !== null &&
             ` Answers of the teacher with more than ${formatNumber(plan.experts.most_characters)} characters are left out.`}
@@ -93,7 +97,7 @@ export function PlanView(props: {
           {plan.ordinary.name}”.
         </p>
       )}
-      {plan.can_start && plan.ordinary === null && (
+      {plan.can_start && plan.ordinary === null && !props.isRepair && (
         <Notice tone="info" title="There is no ordinary fine-tune to compare with">
           {plan.why_no_ordinary} You will not see whether the same is possible without a teacher.
         </Notice>
@@ -104,6 +108,7 @@ export function PlanView(props: {
           problem={problem}
           plan={plan}
           scores={props.scores}
+          isRepair={props.isRepair}
           onChange={onChange}
           onOverride={() => setOpen('override')}
         />
@@ -153,16 +158,19 @@ function Stop(props: {
   problem: Problem;
   plan: Plan;
   scores: boolean;
+  isRepair: boolean;
   onChange: (change: PlanChange) => void;
   onOverride: () => void;
 }) {
   const { problem, plan, onChange } = props;
   const connections = useFirstOpenPath()('/catalogue/connections');
   const { budget } = plan.estimate;
+  // Only the model from before any tuning can bring back what it could do.
   const aboutTeacher =
-    problem.code.startsWith('distill.teacher_') ||
-    ABOUT_THE_PAIR.has(problem.code) ||
-    plan.teacher.blocked_reason === problem.detail;
+    !props.isRepair &&
+    (problem.code.startsWith('distill.teacher_') ||
+      ABOUT_THE_PAIR.has(problem.code) ||
+      plan.teacher.blocked_reason === problem.detail);
   const aboutBudget = problem.code.startsWith('distill.budget_');
   const aboutOrdinary = problem.code.startsWith('distill.ordinary_');
   const goesAwayWithAnswers =
@@ -275,6 +283,8 @@ const RULES: Record<string, string> = {
     'The app never spends more than your budget, for the teacher and the training.',
   'distill.ordinary_':
     'The ordinary fine-tune learns from answers of people only, and never from test cases.',
+  'distill.repair_':
+    'A repair goes on from the student as it is, with the model from before any tuning as teacher.',
   'distill.price_': 'The app never spends more than your budget, for the teacher and the training.',
   'compute.does_not_fit': 'A run starts only when the estimate says that it fits into the memory.',
   'fit.': 'The fit check has to say that training is worth it, or a person has to overrule it.',

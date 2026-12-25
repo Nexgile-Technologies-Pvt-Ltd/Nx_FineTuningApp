@@ -1,0 +1,1917 @@
+{
+  "general": {
+    "dropped": {
+      "state": "done",
+      "reason": null,
+      "next_step": null,
+      "test_set_id": "sample-general-set",
+      "test_set_name": "General skills",
+      "test_set_version": 1,
+      "headline": "General skills dropped from 82.7% to 62%.",
+      "whole": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 300,
+            "passed": 248,
+            "errors": 0,
+            "rate": 0.8266666666666667
+          },
+          "distilled": {
+            "cases": 300,
+            "passed": 186,
+            "errors": 0,
+            "rate": 0.62
+          }
+        },
+        "since_tuning": {
+          "distilled": "worse"
+        },
+        "repair_did": null
+      },
+      "skills": [
+        {
+          "name": "Instructions",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse"
+          },
+          "repair_did": null
+        },
+        {
+          "name": "Language",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 88,
+              "errors": 0,
+              "rate": 0.88
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 86,
+              "errors": 0,
+              "rate": 0.86
+            }
+          },
+          "since_tuning": {
+            "distilled": "no_clear_difference"
+          },
+          "repair_did": null
+        },
+        {
+          "name": "Reasoning",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 70,
+              "errors": 0,
+              "rate": 0.7
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse"
+          },
+          "repair_did": null
+        }
+      ],
+      "is_lost": true,
+      "lost": [
+        "Instructions",
+        "Reasoning"
+      ],
+      "test_run_ids": {
+        "distilled": "sample-general-set-distilled"
+      },
+      "notes": []
+    },
+    "kept": {
+      "state": "done",
+      "reason": null,
+      "next_step": null,
+      "test_set_id": "sample-general-set",
+      "test_set_name": "General skills",
+      "test_set_version": 1,
+      "headline": "No clear drop in general skills: from 51.7% to 51.7%. Sample.",
+      "whole": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 300,
+            "passed": 155,
+            "errors": 0,
+            "rate": 0.5166666666666667
+          },
+          "distilled": {
+            "cases": 300,
+            "passed": 155,
+            "errors": 0,
+            "rate": 0.5166666666666667
+          }
+        },
+        "since_tuning": {
+          "distilled": "no_clear_difference"
+        },
+        "repair_did": null
+      },
+      "skills": [
+        {
+          "name": "Instructions",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 70,
+              "errors": 0,
+              "rate": 0.7
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 70,
+              "errors": 0,
+              "rate": 0.7
+            }
+          },
+          "since_tuning": {
+            "distilled": "no_clear_difference"
+          },
+          "repair_did": null
+        },
+        {
+          "name": "Language",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 65,
+              "errors": 0,
+              "rate": 0.65
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 65,
+              "errors": 0,
+              "rate": 0.65
+            }
+          },
+          "since_tuning": {
+            "distilled": "no_clear_difference"
+          },
+          "repair_did": null
+        },
+        {
+          "name": "Reasoning",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 20,
+              "errors": 0,
+              "rate": 0.2
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 20,
+              "errors": 0,
+              "rate": 0.2
+            }
+          },
+          "since_tuning": {
+            "distilled": "no_clear_difference"
+          },
+          "repair_did": null
+        }
+      ],
+      "is_lost": false,
+      "lost": [],
+      "test_run_ids": {
+        "distilled": "sample-general-set-distilled"
+      },
+      "notes": [
+        "The model was weak before any tuning in “Reasoning” (20%). The comparison starts from there, so only a change since then counts."
+      ]
+    },
+    "under_way": {
+      "state": "working",
+      "reason": "General skills are tested now.",
+      "next_step": null,
+      "test_set_id": "sample-general-set",
+      "test_set_name": "General skills",
+      "test_set_version": 1,
+      "headline": "General skills are tested now.",
+      "whole": null,
+      "skills": [],
+      "is_lost": false,
+      "lost": [],
+      "test_run_ids": {},
+      "notes": []
+    },
+    "not_done": {
+      "state": "not_done",
+      "reason": "Sample: the model from before the tuning does not answer.",
+      "next_step": "Start its model server, then test general skills under Evaluation.",
+      "test_set_id": "sample-general-set",
+      "test_set_name": "General skills",
+      "test_set_version": 1,
+      "headline": "Sample: the model from before the tuning does not answer.",
+      "whole": null,
+      "skills": [],
+      "is_lost": false,
+      "lost": [],
+      "test_run_ids": {},
+      "notes": []
+    }
+  },
+  "repairs": {
+    "won_back": {
+      "is_final": true,
+      "verdict": "won_back",
+      "headline": "The repair won back the general skills, and did not clearly harm the task.",
+      "detail": "On its task it passed 100 of 200 test cases (50%) before any tuning, 188 of 200 test cases (94%) after the distillation, 188 of 200 test cases (94%) after the repair. In general skills it passed 248 of 300 test cases (82.7%) before any tuning, 186 of 300 test cases (62%) after the distillation, 245 of 300 test cases (81.7%) after the repair.",
+      "next_step": "Test the new version in full, and release it if it passes. Nothing was chosen for you. Both versions are in the model registry, and the one that you release needs its own full test, as every version.",
+      "first_run_id": "01900000-0000-7000-8000-0000000000d1",
+      "versions": {
+        "distilled": "sample-version-1",
+        "repaired": "sample-version-2"
+      },
+      "test_set_id": "sample-test-set",
+      "test_set_name": "Sample: Claims",
+      "test_set_version": 3,
+      "task": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 200,
+            "passed": 100,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "distilled": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          },
+          "repaired": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          }
+        },
+        "since_tuning": {
+          "distilled": "better",
+          "repaired": "better"
+        },
+        "repair_did": "no_clear_difference"
+      },
+      "categories": [
+        {
+          "name": "Motor",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        },
+        {
+          "name": "Travel",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        }
+      ],
+      "rules": {
+        "distilled": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        },
+        "repaired": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        }
+      },
+      "test_run_ids": {
+        "before_tuning": "sample-test-set-before_tuning",
+        "distilled": "sample-test-set-distilled",
+        "repaired": "sample-test-set-repaired"
+      },
+      "general": {
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "test_set_id": "sample-general-set",
+        "test_set_name": "General skills",
+        "test_set_version": 1,
+        "headline": "No clear drop in general skills: from 82.7% to 81.7%. Sample.",
+        "whole": {
+          "name": null,
+          "scores": {
+            "before_tuning": {
+              "cases": 300,
+              "passed": 248,
+              "errors": 0,
+              "rate": 0.8266666666666667
+            },
+            "distilled": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            },
+            "repaired": {
+              "cases": 300,
+              "passed": 245,
+              "errors": 0,
+              "rate": 0.8166666666666667
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse",
+            "repaired": "no_clear_difference"
+          },
+          "repair_did": "better"
+        },
+        "skills": [
+          {
+            "name": "Instructions",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 90,
+                "errors": 0,
+                "rate": 0.9
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 89,
+                "errors": 0,
+                "rate": 0.89
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          },
+          {
+            "name": "Language",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              }
+            },
+            "since_tuning": {
+              "distilled": "no_clear_difference",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "no_clear_difference"
+          },
+          {
+            "name": "Reasoning",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 70,
+                "errors": 0,
+                "rate": 0.7
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 68,
+                "errors": 0,
+                "rate": 0.68
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          }
+        ],
+        "is_lost": false,
+        "lost": [],
+        "test_run_ids": {
+          "distilled": "sample-general-set-distilled",
+          "repaired": "sample-general-set-repaired"
+        },
+        "notes": []
+      }
+    },
+    "partly_won_back": {
+      "is_final": true,
+      "verdict": "partly_won_back",
+      "headline": "The repair won back a part of the general skills, and did not clearly harm the task.",
+      "detail": "On its task it passed 100 of 200 test cases (50%) before any tuning, 188 of 200 test cases (94%) after the distillation, 188 of 200 test cases (94%) after the repair. In general skills it passed 248 of 300 test cases (82.7%) before any tuning, 186 of 300 test cases (62%) after the distillation, 222 of 300 test cases (74%) after the repair.",
+      "next_step": "Repair the new version once more if the rest matters to you. Nothing was chosen for you. Both versions are in the model registry, and the one that you release needs its own full test, as every version.",
+      "first_run_id": "01900000-0000-7000-8000-0000000000d1",
+      "versions": {
+        "distilled": "sample-version-1",
+        "repaired": "sample-version-2"
+      },
+      "test_set_id": "sample-test-set",
+      "test_set_name": "Sample: Claims",
+      "test_set_version": 3,
+      "task": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 200,
+            "passed": 100,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "distilled": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          },
+          "repaired": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          }
+        },
+        "since_tuning": {
+          "distilled": "better",
+          "repaired": "better"
+        },
+        "repair_did": "no_clear_difference"
+      },
+      "categories": [
+        {
+          "name": "Motor",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        },
+        {
+          "name": "Travel",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        }
+      ],
+      "rules": {
+        "distilled": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        },
+        "repaired": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        }
+      },
+      "test_run_ids": {
+        "before_tuning": "sample-test-set-before_tuning",
+        "distilled": "sample-test-set-distilled",
+        "repaired": "sample-test-set-repaired"
+      },
+      "general": {
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "test_set_id": "sample-general-set",
+        "test_set_name": "General skills",
+        "test_set_version": 1,
+        "headline": "General skills dropped from 82.7% to 74%.",
+        "whole": {
+          "name": null,
+          "scores": {
+            "before_tuning": {
+              "cases": 300,
+              "passed": 248,
+              "errors": 0,
+              "rate": 0.8266666666666667
+            },
+            "distilled": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            },
+            "repaired": {
+              "cases": 300,
+              "passed": 222,
+              "errors": 0,
+              "rate": 0.74
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse",
+            "repaired": "worse"
+          },
+          "repair_did": "better"
+        },
+        "skills": [
+          {
+            "name": "Instructions",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 90,
+                "errors": 0,
+                "rate": 0.9
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 89,
+                "errors": 0,
+                "rate": 0.89
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          },
+          {
+            "name": "Language",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              }
+            },
+            "since_tuning": {
+              "distilled": "no_clear_difference",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "no_clear_difference"
+          },
+          {
+            "name": "Reasoning",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 70,
+                "errors": 0,
+                "rate": 0.7
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 45,
+                "errors": 0,
+                "rate": 0.45
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "worse"
+            },
+            "repair_did": "better"
+          }
+        ],
+        "is_lost": true,
+        "lost": [
+          "Reasoning"
+        ],
+        "test_run_ids": {
+          "distilled": "sample-general-set-distilled",
+          "repaired": "sample-general-set-repaired"
+        },
+        "notes": []
+      }
+    },
+    "task_worse": {
+      "is_final": true,
+      "verdict": "task_worse",
+      "headline": "The repair cost the student a part of its task. It won back general skills, and it went from 94% to 80% there.",
+      "detail": "On its task it passed 100 of 200 test cases (50%) before any tuning, 188 of 200 test cases (94%) after the distillation, 160 of 200 test cases (80%) after the repair. In general skills it passed 248 of 300 test cases (82.7%) before any tuning, 186 of 300 test cases (62%) after the distillation, 245 of 300 test cases (81.7%) after the repair.",
+      "next_step": "Look at both, and decide which one you need. Nothing was chosen for you. Both versions are in the model registry, and the one that you release needs its own full test, as every version.",
+      "first_run_id": "01900000-0000-7000-8000-0000000000d1",
+      "versions": {
+        "distilled": "sample-version-1",
+        "repaired": "sample-version-2"
+      },
+      "test_set_id": "sample-test-set",
+      "test_set_name": "Sample: Claims",
+      "test_set_version": 3,
+      "task": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 200,
+            "passed": 100,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "distilled": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          },
+          "repaired": {
+            "cases": 200,
+            "passed": 160,
+            "errors": 0,
+            "rate": 0.8
+          }
+        },
+        "since_tuning": {
+          "distilled": "better",
+          "repaired": "better"
+        },
+        "repair_did": "worse"
+      },
+      "categories": [
+        {
+          "name": "Motor",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 80,
+              "errors": 0,
+              "rate": 0.8
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "worse"
+        },
+        {
+          "name": "Travel",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 80,
+              "errors": 0,
+              "rate": 0.8
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "worse"
+        }
+      ],
+      "rules": {
+        "distilled": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        },
+        "repaired": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        }
+      },
+      "test_run_ids": {
+        "before_tuning": "sample-test-set-before_tuning",
+        "distilled": "sample-test-set-distilled",
+        "repaired": "sample-test-set-repaired"
+      },
+      "general": {
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "test_set_id": "sample-general-set",
+        "test_set_name": "General skills",
+        "test_set_version": 1,
+        "headline": "No clear drop in general skills: from 82.7% to 81.7%. Sample.",
+        "whole": {
+          "name": null,
+          "scores": {
+            "before_tuning": {
+              "cases": 300,
+              "passed": 248,
+              "errors": 0,
+              "rate": 0.8266666666666667
+            },
+            "distilled": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            },
+            "repaired": {
+              "cases": 300,
+              "passed": 245,
+              "errors": 0,
+              "rate": 0.8166666666666667
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse",
+            "repaired": "no_clear_difference"
+          },
+          "repair_did": "better"
+        },
+        "skills": [
+          {
+            "name": "Instructions",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 90,
+                "errors": 0,
+                "rate": 0.9
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 89,
+                "errors": 0,
+                "rate": 0.89
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          },
+          {
+            "name": "Language",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              }
+            },
+            "since_tuning": {
+              "distilled": "no_clear_difference",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "no_clear_difference"
+          },
+          {
+            "name": "Reasoning",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 70,
+                "errors": 0,
+                "rate": 0.7
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 68,
+                "errors": 0,
+                "rate": 0.68
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          }
+        ],
+        "is_lost": false,
+        "lost": [],
+        "test_run_ids": {
+          "distilled": "sample-general-set-distilled",
+          "repaired": "sample-general-set-repaired"
+        },
+        "notes": []
+      }
+    },
+    "rules_not_passed": {
+      "is_final": true,
+      "verdict": "rules_not_passed",
+      "headline": "The repaired student does not pass the rules of this model line.",
+      "detail": "Sample: “Travel” does not reach its floor. On its task it passed 100 of 200 test cases (50%) before any tuning, 188 of 200 test cases (94%) after the distillation, 188 of 200 test cases (94%) after the repair. In general skills it passed 248 of 300 test cases (82.7%) before any tuning, 186 of 300 test cases (62%) after the distillation, 245 of 300 test cases (81.7%) after the repair.",
+      "next_step": "Keep the version from before the repair, or repair it again with more rows of its task. Nothing was chosen for you. Both versions are in the model registry, and the one that you release needs its own full test, as every version.",
+      "first_run_id": "01900000-0000-7000-8000-0000000000d1",
+      "versions": {
+        "distilled": "sample-version-1",
+        "repaired": "sample-version-2"
+      },
+      "test_set_id": "sample-test-set",
+      "test_set_name": "Sample: Claims",
+      "test_set_version": 3,
+      "task": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 200,
+            "passed": 100,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "distilled": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          },
+          "repaired": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          }
+        },
+        "since_tuning": {
+          "distilled": "better",
+          "repaired": "better"
+        },
+        "repair_did": "no_clear_difference"
+      },
+      "categories": [
+        {
+          "name": "Motor",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        },
+        {
+          "name": "Travel",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        }
+      ],
+      "rules": {
+        "distilled": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        },
+        "repaired": {
+          "passed": false,
+          "summary": "Sample: “Travel” does not reach its floor."
+        }
+      },
+      "test_run_ids": {
+        "before_tuning": "sample-test-set-before_tuning",
+        "distilled": "sample-test-set-distilled",
+        "repaired": "sample-test-set-repaired"
+      },
+      "general": {
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "test_set_id": "sample-general-set",
+        "test_set_name": "General skills",
+        "test_set_version": 1,
+        "headline": "No clear drop in general skills: from 82.7% to 81.7%. Sample.",
+        "whole": {
+          "name": null,
+          "scores": {
+            "before_tuning": {
+              "cases": 300,
+              "passed": 248,
+              "errors": 0,
+              "rate": 0.8266666666666667
+            },
+            "distilled": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            },
+            "repaired": {
+              "cases": 300,
+              "passed": 245,
+              "errors": 0,
+              "rate": 0.8166666666666667
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse",
+            "repaired": "no_clear_difference"
+          },
+          "repair_did": "better"
+        },
+        "skills": [
+          {
+            "name": "Instructions",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 90,
+                "errors": 0,
+                "rate": 0.9
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 89,
+                "errors": 0,
+                "rate": 0.89
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          },
+          {
+            "name": "Language",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              }
+            },
+            "since_tuning": {
+              "distilled": "no_clear_difference",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "no_clear_difference"
+          },
+          {
+            "name": "Reasoning",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 70,
+                "errors": 0,
+                "rate": 0.7
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 68,
+                "errors": 0,
+                "rate": 0.68
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          }
+        ],
+        "is_lost": false,
+        "lost": [],
+        "test_run_ids": {
+          "distilled": "sample-general-set-distilled",
+          "repaired": "sample-general-set-repaired"
+        },
+        "notes": []
+      }
+    },
+    "incomplete": {
+      "is_final": true,
+      "verdict": "incomplete",
+      "headline": "The tests say nothing yet.",
+      "detail": "Too many answers ended in an error, or the tests differ.",
+      "next_step": "Open the test runs under Evaluation, look at the reason, then test again.",
+      "first_run_id": "01900000-0000-7000-8000-0000000000d1",
+      "versions": {
+        "distilled": "sample-version-1",
+        "repaired": "sample-version-2"
+      },
+      "test_set_id": "sample-test-set",
+      "test_set_name": "Sample: Claims",
+      "test_set_version": 3,
+      "task": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 200,
+            "passed": 100,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "distilled": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          },
+          "repaired": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 15,
+            "rate": 0.94
+          }
+        },
+        "since_tuning": {
+          "distilled": "better",
+          "repaired": "better"
+        },
+        "repair_did": "no_clear_difference"
+      },
+      "categories": [
+        {
+          "name": "Motor",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        },
+        {
+          "name": "Travel",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        }
+      ],
+      "rules": {
+        "distilled": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        },
+        "repaired": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        }
+      },
+      "test_run_ids": {
+        "before_tuning": "sample-test-set-before_tuning",
+        "distilled": "sample-test-set-distilled",
+        "repaired": "sample-test-set-repaired"
+      },
+      "general": {
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "test_set_id": "sample-general-set",
+        "test_set_name": "General skills",
+        "test_set_version": 1,
+        "headline": "No clear drop in general skills: from 82.7% to 81.7%. Sample.",
+        "whole": {
+          "name": null,
+          "scores": {
+            "before_tuning": {
+              "cases": 300,
+              "passed": 248,
+              "errors": 0,
+              "rate": 0.8266666666666667
+            },
+            "distilled": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            },
+            "repaired": {
+              "cases": 300,
+              "passed": 245,
+              "errors": 0,
+              "rate": 0.8166666666666667
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse",
+            "repaired": "no_clear_difference"
+          },
+          "repair_did": "better"
+        },
+        "skills": [
+          {
+            "name": "Instructions",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 90,
+                "errors": 0,
+                "rate": 0.9
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 89,
+                "errors": 0,
+                "rate": 0.89
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          },
+          {
+            "name": "Language",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              }
+            },
+            "since_tuning": {
+              "distilled": "no_clear_difference",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "no_clear_difference"
+          },
+          {
+            "name": "Reasoning",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 70,
+                "errors": 0,
+                "rate": 0.7
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 68,
+                "errors": 0,
+                "rate": 0.68
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "better"
+          }
+        ],
+        "is_lost": false,
+        "lost": [],
+        "test_run_ids": {
+          "distilled": "sample-general-set-distilled",
+          "repaired": "sample-general-set-repaired"
+        },
+        "notes": []
+      }
+    },
+    "not_won_back": {
+      "is_final": true,
+      "verdict": "not_won_back",
+      "headline": "The repair did not clearly win back general skills.",
+      "detail": "On its task it passed 100 of 200 test cases (50%) before any tuning, 188 of 200 test cases (94%) after the distillation, 188 of 200 test cases (94%) after the repair. In general skills it passed 248 of 300 test cases (82.7%) before any tuning, 186 of 300 test cases (62%) after the distillation, 186 of 300 test cases (62%) after the repair.",
+      "next_step": "Use more or other general prompts, or more passes over them. Keep the version from before the repair until then. Nothing was chosen for you. Both versions are in the model registry, and the one that you release needs its own full test, as every version.",
+      "first_run_id": "01900000-0000-7000-8000-0000000000d1",
+      "versions": {
+        "distilled": "sample-version-1",
+        "repaired": "sample-version-2"
+      },
+      "test_set_id": "sample-test-set",
+      "test_set_name": "Sample: Claims",
+      "test_set_version": 3,
+      "task": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 200,
+            "passed": 100,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "distilled": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          },
+          "repaired": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          }
+        },
+        "since_tuning": {
+          "distilled": "better",
+          "repaired": "better"
+        },
+        "repair_did": "no_clear_difference"
+      },
+      "categories": [
+        {
+          "name": "Motor",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        },
+        {
+          "name": "Travel",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            },
+            "repaired": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            }
+          },
+          "since_tuning": {
+            "distilled": "better",
+            "repaired": "better"
+          },
+          "repair_did": "no_clear_difference"
+        }
+      ],
+      "rules": {
+        "distilled": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        },
+        "repaired": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        }
+      },
+      "test_run_ids": {
+        "before_tuning": "sample-test-set-before_tuning",
+        "distilled": "sample-test-set-distilled",
+        "repaired": "sample-test-set-repaired"
+      },
+      "general": {
+        "state": "done",
+        "reason": null,
+        "next_step": null,
+        "test_set_id": "sample-general-set",
+        "test_set_name": "General skills",
+        "test_set_version": 1,
+        "headline": "General skills dropped from 82.7% to 62%.",
+        "whole": {
+          "name": null,
+          "scores": {
+            "before_tuning": {
+              "cases": 300,
+              "passed": 248,
+              "errors": 0,
+              "rate": 0.8266666666666667
+            },
+            "distilled": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            },
+            "repaired": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse",
+            "repaired": "worse"
+          },
+          "repair_did": "no_clear_difference"
+        },
+        "skills": [
+          {
+            "name": "Instructions",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 90,
+                "errors": 0,
+                "rate": 0.9
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "worse"
+            },
+            "repair_did": "no_clear_difference"
+          },
+          {
+            "name": "Language",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              }
+            },
+            "since_tuning": {
+              "distilled": "no_clear_difference",
+              "repaired": "no_clear_difference"
+            },
+            "repair_did": "no_clear_difference"
+          },
+          {
+            "name": "Reasoning",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 70,
+                "errors": 0,
+                "rate": 0.7
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              },
+              "repaired": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse",
+              "repaired": "worse"
+            },
+            "repair_did": "no_clear_difference"
+          }
+        ],
+        "is_lost": true,
+        "lost": [
+          "Instructions",
+          "Reasoning"
+        ],
+        "test_run_ids": {
+          "distilled": "sample-general-set-distilled",
+          "repaired": "sample-general-set-repaired"
+        },
+        "notes": []
+      }
+    },
+    "under_way": {
+      "is_final": false,
+      "verdict": null,
+      "headline": "The repaired student is tested on its task now.",
+      "detail": "",
+      "next_step": "",
+      "first_run_id": "01900000-0000-7000-8000-0000000000d1",
+      "versions": {
+        "distilled": "sample-version-1"
+      },
+      "test_set_id": "sample-test-set",
+      "test_set_name": "Sample: Claims",
+      "test_set_version": 3,
+      "task": {
+        "name": null,
+        "scores": {
+          "before_tuning": {
+            "cases": 200,
+            "passed": 100,
+            "errors": 0,
+            "rate": 0.5
+          },
+          "distilled": {
+            "cases": 200,
+            "passed": 188,
+            "errors": 0,
+            "rate": 0.94
+          }
+        },
+        "since_tuning": {
+          "distilled": "better"
+        },
+        "repair_did": null
+      },
+      "categories": [
+        {
+          "name": "Motor",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 40,
+              "errors": 0,
+              "rate": 0.4
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 98,
+              "errors": 0,
+              "rate": 0.98
+            }
+          },
+          "since_tuning": {
+            "distilled": "better"
+          },
+          "repair_did": null
+        },
+        {
+          "name": "Travel",
+          "scores": {
+            "before_tuning": {
+              "cases": 100,
+              "passed": 60,
+              "errors": 0,
+              "rate": 0.6
+            },
+            "distilled": {
+              "cases": 100,
+              "passed": 90,
+              "errors": 0,
+              "rate": 0.9
+            }
+          },
+          "since_tuning": {
+            "distilled": "better"
+          },
+          "repair_did": null
+        }
+      ],
+      "rules": {
+        "distilled": {
+          "passed": true,
+          "summary": "Every rule is passed."
+        }
+      },
+      "test_run_ids": {
+        "before_tuning": "sample-test-set-before_tuning",
+        "distilled": "sample-test-set-distilled"
+      },
+      "general": {
+        "state": "working",
+        "reason": "The repaired student is tested on its task now.",
+        "next_step": null,
+        "test_set_id": "sample-general-set",
+        "test_set_name": "General skills",
+        "test_set_version": 1,
+        "headline": "General skills dropped from 82.7% to 62%.",
+        "whole": {
+          "name": null,
+          "scores": {
+            "before_tuning": {
+              "cases": 300,
+              "passed": 248,
+              "errors": 0,
+              "rate": 0.8266666666666667
+            },
+            "distilled": {
+              "cases": 300,
+              "passed": 186,
+              "errors": 0,
+              "rate": 0.62
+            }
+          },
+          "since_tuning": {
+            "distilled": "worse"
+          },
+          "repair_did": null
+        },
+        "skills": [
+          {
+            "name": "Instructions",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 90,
+                "errors": 0,
+                "rate": 0.9
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 60,
+                "errors": 0,
+                "rate": 0.6
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse"
+            },
+            "repair_did": null
+          },
+          {
+            "name": "Language",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 88,
+                "errors": 0,
+                "rate": 0.88
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 86,
+                "errors": 0,
+                "rate": 0.86
+              }
+            },
+            "since_tuning": {
+              "distilled": "no_clear_difference"
+            },
+            "repair_did": null
+          },
+          {
+            "name": "Reasoning",
+            "scores": {
+              "before_tuning": {
+                "cases": 100,
+                "passed": 70,
+                "errors": 0,
+                "rate": 0.7
+              },
+              "distilled": {
+                "cases": 100,
+                "passed": 40,
+                "errors": 0,
+                "rate": 0.4
+              }
+            },
+            "since_tuning": {
+              "distilled": "worse"
+            },
+            "repair_did": null
+          }
+        ],
+        "is_lost": true,
+        "lost": [
+          "Instructions",
+          "Reasoning"
+        ],
+        "test_run_ids": {
+          "distilled": "sample-general-set-distilled"
+        },
+        "notes": []
+      }
+    }
+  }
+}

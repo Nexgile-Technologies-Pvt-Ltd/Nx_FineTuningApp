@@ -41,11 +41,9 @@ from .general import (
     DistilWhen,
     TestUsed,
     general_of,
-    judge_the_repair,
     not_there,
+    repair_report_of,
     rules_of,
-    task_of,
-    words_of_the_repair,
 )
 from .models import RunRow
 from .money import Answer, DistilProblem
@@ -285,42 +283,30 @@ def report_of_the_repair(row: RunRow) -> DistilRepairReport:
         for when, run in runs.items()
         if when is not DistilWhen.BEFORE_TUNING and DistilWhen.BEFORE_TUNING in runs
     }
-    task, categories = task_of(runs, since, _what_it_did(evaluation, runs))
-    general = _general(evaluation, row)
-    rules: dict[DistilWhen, DistilRules] = {
-        when: found
-        for when, run in runs.items()
-        if when is not DistilWhen.BEFORE_TUNING and (found := _rules(evaluation, run))
-    }
-    test_set = evaluation.get_test_set(row.test_set_id, version=row.test_set_version)
-    verdict, words = None, (_what_happens_now(row), "", "")
-    if DistilWhen.REPAIRED in runs and general.state is not DistilColumnState.WORKING:
-        verdict = judge_the_repair(task, general, rules)
-        words = words_of_the_repair(verdict, task, general, rules)
     versions = {
         DistilWhen.DISTILLED: load_distil_file(row.run_file).distillation.repairs,
         DistilWhen.REPAIRED: row.version_id,
     }
-    return DistilRepairReport(
-        is_final=verdict is not None,
-        verdict=verdict,
-        headline=words[0],
-        detail=words[1],
-        next_step=words[2],
+    test_set = evaluation.get_test_set(row.test_set_id, version=row.test_set_version)
+    return repair_report_of(
+        TestUsed(id=test_set.id, name=test_set.name, version=test_set.version),
         first_run_id=row.repairs_run_id,
         versions={
             when: found.version_id if isinstance(found, Repair) else found
             for when, found in versions.items()
             if found is not None
         },
-        test_set_id=test_set.id,
-        test_set_name=test_set.name,
-        test_set_version=test_set.version,
-        task=task,
-        categories=categories,
-        rules=rules,
         test_run_ids={when: test_id for when, test_id in ids.items() if test_id is not None},
-        general=general,
+        runs=runs,
+        since_tuning=since,
+        repair_did=_what_it_did(evaluation, runs),
+        general=_general(evaluation, row),
+        rules={
+            when: found
+            for when, run in runs.items()
+            if when is not DistilWhen.BEFORE_TUNING and (found := _rules(evaluation, run))
+        },
+        happens_now=_what_happens_now(row),
     )
 
 

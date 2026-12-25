@@ -211,6 +211,8 @@ class DistilRunView(ContractModel):
     student_name: str
     prompts: int
     method: DistilMethod
+    repairs_run_id: Id | None
+    """The distillation whose student wins back general skills here. It has no test at the start."""
     state: DistilState
     step: DistilStep
     code: str | None
@@ -493,7 +495,7 @@ def add_prompts_from_dataset(body: NewPromptsFromDataset) -> PromptSetView:
     )
 
 
-@router.post("/prompt-sets/general", openapi_extra=_ADDED)
+@router.post("/prompt-sets/general", openapi_extra={**_ADDED, "x-right": "build"})
 def add_general_prompts(body: GeneralPrompts) -> PromptSetView:
     """Take the general questions that ship with the app, to win back general skills. A second
     call gives the same set."""

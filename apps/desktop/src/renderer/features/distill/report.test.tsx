@@ -42,6 +42,10 @@ const spent = (values: Partial<Spent> = {}): Spent => ({
 function view(values: Partial<ReportView> = {}): ReportView {
   return {
     report: reports.gap_closed,
+    repair: null,
+    general: null,
+    can_repair: false,
+    repairs: [],
     teacher_cost: {
       answers: spent(),
       scoring: null,

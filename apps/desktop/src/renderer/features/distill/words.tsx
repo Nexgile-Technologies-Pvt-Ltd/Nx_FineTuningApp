@@ -51,8 +51,22 @@ const STEPS_WITH_SCORES: readonly Step[] = STEPS.flatMap((step) => {
   return step;
 });
 
-export const stepsOf = (run: Pick<Run, 'method'>): readonly Step[] =>
-  run.method === 'on_policy' ? STEPS_WITH_SCORES : STEPS;
+/** Both models did the test of the task already, in the distillation that is repaired. */
+const forRepair = (steps: readonly Step[]): readonly Step[] =>
+  steps.flatMap((step) => {
+    if (step.id === 'test') return [];
+    if (step.id === 'report')
+      return {
+        ...step,
+        about: 'The student is tested on its task and in general skills, as before the repair.',
+      };
+    return step;
+  });
+
+export function stepsOf(run: Pick<Run, 'method' | 'repairs_run_id'>): readonly Step[] {
+  const steps = run.method === 'on_policy' ? STEPS_WITH_SCORES : STEPS;
+  return run.repairs_run_id === null ? steps : forRepair(steps);
+}
 
 /** In the order in which the engine looks for them. */
 export const WHY: Readonly<Record<Why, { name: string; about: string }>> = {
@@ -104,6 +118,7 @@ export function leftOutWords(set: PromptSet): string {
 /** Licence, size and context of a model, in one line. */
 export function aboutModel(model: ModelOption): string {
   return [
+    ...(model.kind === 'tuned' ? ['made in this project'] : []),
     model.licence ?? 'licence not known',
     model.parameters === null
       ? 'size not published'

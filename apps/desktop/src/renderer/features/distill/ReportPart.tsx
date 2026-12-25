@@ -29,6 +29,7 @@ import {
   useAction,
 } from './data';
 import { against, costOfAnswers, passed, ROLES, reportChart, timeOfAnswer } from './reportChart';
+import { GeneralPart, RepairPart } from './GeneralPart';
 import { TeacherCost } from './TeacherCost';
 
 type Category = Schemas['DistilReportCategory'];
@@ -45,23 +46,21 @@ export function ReportPart({ run, onChanged }: { run: Run; onChanged: () => void
     [run.id, run.state, run.step],
   );
   useLiveReload(['distill.run', 'evaluation.run'], report.reload);
+  const changed = () => {
+    report.reload();
+    onChanged();
+  };
   return (
     <Load state={report} loadingLabel="Loading the comparison">
       {(view) => (
         <>
           {view.report && (
             <Card title="Result">
-              <Details
-                run={run}
-                view={view}
-                report={view.report}
-                onChanged={() => {
-                  report.reload();
-                  onChanged();
-                }}
-              />
+              <Details run={run} view={view} report={view.report} onChanged={changed} />
             </Card>
           )}
+          {view.repair && <RepairPart run={run} report={view.repair} onChanged={changed} />}
+          <GeneralPart run={run} view={view} />
           <TeacherCost run={run} cost={view.teacher_cost} />
         </>
       )}
