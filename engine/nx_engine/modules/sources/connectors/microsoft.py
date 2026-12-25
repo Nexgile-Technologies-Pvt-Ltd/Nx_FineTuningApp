@@ -23,7 +23,7 @@ from nx_engine.contracts.security import (
     SecretNotFoundError,
     Security,
 )
-from nx_engine.modules.sources.connectors.base import ConnectionProblemError
+from nx_engine.modules.sources.connectors.base import ConnectionProblemError, read_secret
 from nx_engine.modules.sources.connectors.web import refused
 
 if TYPE_CHECKING:
@@ -106,14 +106,7 @@ class Tokens:
 
         if self._app is None:
             assert self._secret_name is not None
-            try:
-                secret = self._security.secrets.get(self._secret_name).reveal()
-            except (SecretNotFoundError, SecretNeedsEntryError):
-                raise ConnectionProblemError(
-                    "The client secret of this source is not on this computer.",
-                    "Open this source, choose Change, and enter the client secret.",
-                    code="secret_needed",
-                ) from None
+            secret = read_secret(self._security, self._secret_name, "client secret")
             self._app = msal.ConfidentialClientApplication(
                 self._registered.client_id,
                 secret,

@@ -22,7 +22,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any, BinaryIO, Protocol
 
-from nx_engine.modules.sources import filetypes, problems
+from nx_engine.modules.sources import filetypes, marks, problems
 from nx_engine.modules.sources.parsers import (
     ParseFailedError,
     ParserBrokenError,
@@ -233,7 +233,10 @@ def _write(file: BinaryIO, target: Path, media_type: str, settings: ReadSettings
     if media_type not in {filetypes.CSV, filetypes.MARKDOWN}:
         with target.open("wb") as copy:
             shutil.copyfileobj(file, copy)
-        return []
+        if media_type != filetypes.HTML:
+            return []
+        file.seek(0)
+        return marks.notes_in(filetypes.decode_text(file.read(filetypes.HEAD_BYTES)))
     text, notes = filetypes.decode_text(file.read()), []
     if media_type == filetypes.CSV:
         lines = text.splitlines(keepends=True)

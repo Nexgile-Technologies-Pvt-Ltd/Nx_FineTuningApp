@@ -13,13 +13,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from nx_engine.modules.sources.connectors.base import ConnectionProblemError
+from nx_engine.modules.sources.connectors.base import ConnectionProblemError, read_secret
 from nx_engine.modules.sources.connectors.google import (
     GoogleApp,
     TokenService,
     explain,
     kept_sign_in,
-    read_secret,
 )
 from nx_engine.modules.sources.signin_microsoft import DONE_PAGE, ERROR_PAGE
 

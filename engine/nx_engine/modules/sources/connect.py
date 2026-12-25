@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,7 +21,18 @@ from nx_engine.modules.sources.connectors import (
 )
 from nx_engine.modules.sources.connectors.aws import AwsSignIn, endpoint, sign_in_hosts
 from nx_engine.modules.sources.connectors.azure_blob import AzureBlobConnector
-from nx_engine.modules.sources.connectors.base import Access, Connector
+from nx_engine.modules.sources.connectors.base import Access, Connector, read_secret
+from nx_engine.modules.sources.connectors.confluence import (
+    SERVICE as CONFLUENCE,
+)
+from nx_engine.modules.sources.connectors.confluence import (
+    Api,
+    ConfluenceConnector,
+    SiteAuth,
+    with_email,
+)
+from nx_engine.modules.sources.connectors.confluence_cloud import GATEWAY, MEDIA_HOST, CloudApi
+from nx_engine.modules.sources.connectors.confluence_server import ServerApi
 from nx_engine.modules.sources.connectors.google import (
     TOKEN_HOST,
     GoogleApp,
@@ -40,10 +52,12 @@ from nx_engine.modules.sources.connectors.microsoft import (
 )
 from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
-from nx_engine.modules.sources.connectors.web import BearerAuth
+from nx_engine.modules.sources.connectors.web import BearerAuth, Web
 from nx_engine.modules.sources.settings import (
     AzureBlobSettings,
     AzureSignIn,
+    ConfluenceAt,
+    ConfluenceSettings,
     GoogleDriveSettings,
     GoogleSignInWith,
     GoogleStorageSettings,
@@ -68,6 +82,8 @@ SIGNATURE = "signature"
 """The shared access signature of Azure Storage."""
 KEY_FILE = "key_file"
 """The key file of a service account of Google, which is JSON."""
+TOKEN = "token"
+"""An API token or a personal access token of Confluence."""
 _HTTPS = 443
 _HTTP = 80
 
@@ -206,12 +222,12 @@ def _open_azure(settings: AzureBlobSettings, access: Access) -> Connector:
     elif settings.sign_in is AzureSignIn.KEY:
         key = secret_name(access.source_id, ACCOUNT_KEY)
         auth = azure_blob.SharedKeyAuth(
-            settings.account_name, azure_blob.secret_reader(access.security, key, "access key")
+            settings.account_name, partial(read_secret, access.security, key, "access key")
         )
     else:
         signature = secret_name(access.source_id, SIGNATURE)
         auth = azure_blob.SignatureAuth(
-            azure_blob.secret_reader(access.security, signature, "shared access signature")
+            partial(read_secret, access.security, signature, "shared access signature")
         )
     return AzureBlobConnector(
         access,
@@ -300,6 +316,38 @@ def _google_storage_addresses(_: GoogleStorageSettings) -> tuple[Address, ...]:
     return (Address(google_storage.HOST, _HTTPS), Address(TOKEN_HOST, _HTTPS))
 
 
+def _open_confluence(settings: ConfluenceSettings, access: Access) -> Connector:
+    secret = secret_name(access.source_id, TOKEN)
+    token = partial(read_secret, access.security, secret, "API token")
+    base = settings.base
+    in_cloud = settings.at is ConfluenceAt.CLOUD
+    if in_cloud:
+        header = with_email(settings.email or "", token)
+        start = f"https://{GATEWAY}" if settings.token_has_scopes else base
+        auth = SiteAuth(header, start=start, open_to=base)
+    else:
+        auth = SiteAuth(lambda: f"Bearer {token()}", start=base)
+    # The cloud only says where the content of an attachment is. A server that leads somewhere
+    # else means its sign-in page.
+    web = Web(access, service=CONFLUENCE, auth=auth, follow_redirects=in_cloud)
+    api: Api = (
+        CloudApi(web, site=base, with_scopes=settings.token_has_scopes)
+        if in_cloud
+        else ServerApi(web, address=base)
+    )
+    return ConfluenceConnector(access, web, api, space=settings.space)
+
+
+def _confluence_addresses(settings: ConfluenceSettings) -> tuple[Address, ...]:
+    parts = urlsplit(settings.base)
+    port = parts.port or (_HTTPS if parts.scheme == "https" else _HTTP)
+    site = Address(parts.hostname or "", port, internal=settings.at is ConfluenceAt.INSIDE)
+    if settings.at is not ConfluenceAt.CLOUD:
+        return (site,)
+    hosts = [*([GATEWAY] if settings.token_has_scopes else []), MEDIA_HOST]
+    return (site, *(Address(host, _HTTPS) for host in hosts))
+
+
 KINDS: Mapping[str, SourceKind] = {
     UPLOADS: SourceKind("Uploads", UploadsSettings, (), None),
     LocalFolderConnector.kind: SourceKind(
@@ -351,6 +399,14 @@ KINDS: Mapping[str, SourceKind] = {
         _google_storage_addresses,
         hidden_secrets=(SIGN_IN,),
         browser_app=_storage_app,
+        is_local=False,
+    ),
+    ConfluenceConnector.kind: SourceKind(
+        "Confluence",
+        ConfluenceSettings,
+        (TOKEN,),
+        _open_confluence,
+        _confluence_addresses,
         is_local=False,
     ),
 }

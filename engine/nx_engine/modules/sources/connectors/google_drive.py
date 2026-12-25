@@ -164,8 +164,10 @@ class GoogleDriveConnector:
 
     @contextmanager
     def open_item(self, item: SourceItem) -> Iterator[ReadStream]:
+        if item.id not in self._kinds:
+            raise ItemChangedError(item.path)  # Ask for it, to know how to get its content.
         address = f"{_API}/files/{quote(item.id)}"
-        export = _EXPORTS.get(self._kinds.get(item.id, ""))
+        export = _EXPORTS.get(self._kinds[item.id])
         question = {"alt": "media", **_ALSO_SHARED}
         if export is not None:
             address, question = f"{address}/export", {"mimeType": export[0]}

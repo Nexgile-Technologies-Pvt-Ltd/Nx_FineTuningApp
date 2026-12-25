@@ -570,13 +570,15 @@ HTTP_PROJECT = "01900000-0000-7000-8000-0000000000ab"
 def waiting(client: TestClient, tmp_path: Path) -> list[str]:
     """Three documents in a real workspace, read with a confidence of 0.5."""
     names = ("a.txt", "b.txt", "c.txt")
+    folder = tmp_path / "documents"  # Other modules may keep files of their own next to it.
+    folder.mkdir()
     for name in names:
-        (tmp_path / name).write_text(f"Made-up text of {name}.")
+        (folder / name).write_text(f"Made-up text of {name}.")
     body = {
         "project_id": HTTP_PROJECT,
         "name": "Shared",
         "kind": "local_folder",
-        "settings": {"folder": str(tmp_path)},
+        "settings": {"folder": str(folder)},
     }
     source_id = client.post(f"{BASE}/connections", json=body).json()["id"]
     job_id = client.post(f"{BASE}/connections/{source_id}/syncs").json()["job_id"]

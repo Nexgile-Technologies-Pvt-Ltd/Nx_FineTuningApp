@@ -18,6 +18,7 @@ from nx_engine.modules.sources.connectors.base import (
     HasPlaces,
     ReadStream,
 )
+from nx_engine.modules.sources.connectors.confluence import ConfluenceConnector
 from nx_engine.modules.sources.connectors.google_drive import GoogleDriveConnector
 from nx_engine.modules.sources.connectors.google_storage import GoogleStorageConnector
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
@@ -35,6 +36,7 @@ CONNECTORS: list[type[Any]] = [
     SharePointConnector,
     S3Connector,
     AzureBlobConnector,
+    ConfluenceConnector,
     GoogleDriveConnector,
     GoogleStorageConnector,
 ]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Any
+from typing import Any, Self
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -235,17 +235,75 @@ class GoogleStorageSettings(_GoogleSettings):
     place: str = Field(default="", max_length=2000)
 
 
+class ConfluenceAt(StrEnum):
+    CLOUD = "cloud"
+    INSIDE = "inside"
+    """The company runs it, in its own network or on this computer."""
+    INTERNET = "internet"
+    """The company runs it, and it can be reached from the internet."""
+
+
+class ConfluenceSettings(Settings):
+    at: ConfluenceAt = ConfluenceAt.CLOUD
+    address: str = Field(max_length=500)
+    """For example https://company.atlassian.net, or https://wiki.example/confluence."""
+    email: str | None = Field(default=None, pattern=r"^[^\s:@]+@[^\s:@]+$", max_length=320)
+    """Of the user or the service account that the token of the cloud belongs to."""
+    token_has_scopes: bool = True
+    """The user chose at Atlassian what the token may do. Only for the cloud."""
+    space: str = Field(default="", pattern=r"^(\*|[^\s/?#*]*)$", max_length=256)
+    """The key of a space, or “*” for all but the personal ones."""
+    place: str = Field(default="", max_length=2000)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _nothing_is_none(cls, value: Any) -> Any:
+        return None if value == "" else value
+
+    @field_validator("address")
+    @classmethod
+    def _is_an_address(cls, value: str) -> str:
+        return _address(value if "://" in value else f"https://{value}")
+
+    @model_validator(mode="after")
+    def _is_the_cloud(self) -> Self:
+        parts = urlsplit(self.address)
+        host = parts.hostname or ""
+        in_cloud = parts.scheme == "https" and host.endswith((".atlassian.net", ".jira.com"))
+        if in_cloud != (self.at is ConfluenceAt.CLOUD):
+            raise ValueError("not where this Confluence is")
+        return self
+
+    @property
+    def base(self) -> str:
+        """Without the part that people copy along, such as “/wiki/home” in the cloud."""
+        if self.at is not ConfluenceAt.CLOUD:
+            return self.address
+        return f"https://{urlsplit(self.address).hostname}"
+
+    def missing(self) -> tuple[str, ...]:
+        return ("email",) if self.at is ConfluenceAt.CLOUD and not self.email else ()
+
+
 def _only_a_computer(address: str) -> str:
     """An address without a path, a name or a password in it."""
+    checked = _address(address)
+    if urlsplit(checked).path:
+        raise ValueError("not the address of a computer")
+    return checked
+
+
+def _address(address: str) -> str:
+    """An address without a name, a password or a question in it, and without the last “/”."""
     parts = urlsplit(address)
     if (
         parts.scheme not in {"http", "https"}
         or not parts.hostname
         or parts.username is not None
-        or parts.path not in {"", "/"}
         or parts.query
         or parts.fragment
     ):
-        raise ValueError("not the address of a computer")
+        raise ValueError("not an address")
     host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    return f"{parts.scheme}://{host}{f':{parts.port}' if parts.port else ''}"
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{host}{port}{parts.path.rstrip('/')}"

@@ -18,11 +18,9 @@ import httpx
 from nx_engine.contracts.security import (
     EgressPurpose,
     EgressRefusedError,
-    SecretNeedsEntryError,
-    SecretNotFoundError,
     Security,
 )
-from nx_engine.modules.sources.connectors.base import ConnectionProblemError
+from nx_engine.modules.sources.connectors.base import ConnectionProblemError, read_secret
 from nx_engine.modules.sources.connectors.web import refused
 
 if TYPE_CHECKING:
@@ -127,14 +125,7 @@ class AwsSignIn:
         from botocore.credentials import Credentials  # egress: only holds two texts
 
         assert self._secret_name is not None
-        try:
-            secret = self._security.secrets.get(self._secret_name).reveal()
-        except (SecretNotFoundError, SecretNeedsEntryError):
-            raise ConnectionProblemError(
-                "The secret access key of this source is not on this computer.",
-                "Open this source, choose Change, and enter the secret access key.",
-                code="secret_needed",
-            ) from None
+        secret = read_secret(self._security, self._secret_name, "secret access key")
         return Credentials(self._key_id, secret)
 
     def _from_profile(self, session: Session) -> Credentials:

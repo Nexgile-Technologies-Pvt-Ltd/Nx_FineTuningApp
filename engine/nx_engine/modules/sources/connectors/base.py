@@ -16,7 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
-from nx_engine.contracts.security import Security
+from nx_engine.contracts.security import SecretNeedsEntryError, SecretNotFoundError, Security
 from nx_engine.modules.sources.problems import Problem
 
 _LOOK_EVERY_SECONDS = 0.5
@@ -123,6 +123,7 @@ class PlaceKind(StrEnum):
     FOLDER = "folder"
     BUCKET = "bucket"
     CONTAINER = "container"
+    SPACE = "space"
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +213,18 @@ ALLOWED_METHODS = frozenset(
 )
 #: A connector with places to choose has this one too.
 ALLOWED_WITH_PLACES = ALLOWED_METHODS | {"list_places"}
+
+
+def read_secret(security: Security, name: str, label: str) -> str:
+    """What the user entered. Raises ``ConnectionProblemError`` when it is not here."""
+    try:
+        return security.secrets.get(name).reveal().strip()
+    except (SecretNotFoundError, SecretNeedsEntryError):
+        raise ConnectionProblemError(
+            f"The {label} of this source is not on this computer.",
+            f"Open this source, choose Change, and enter the {label}.",
+            code="secret_needed",
+        ) from None
 
 
 def match_key(path: str) -> str:

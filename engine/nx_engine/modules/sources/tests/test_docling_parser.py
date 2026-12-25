@@ -13,6 +13,8 @@ import pytest
 from nx_engine.contracts.compute import PackKind
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.modules.sources import filetypes
+from nx_engine.modules.sources.connectors.confluence import PageBody, as_web_page
+from nx_engine.modules.sources.marks import not_read_mark
 from nx_engine.modules.sources.parsers import (
     ParseFailedError,
     ParserBrokenError,
@@ -201,3 +203,11 @@ def test_a_developer_can_use_a_folder(tmp_path: Path) -> None:
     assert find_reader(lambda: compute, {}).version() is None
     chosen = find_reader(lambda: compute, {"NX_DOCUMENT_READER": str(tmp_path)})
     assert chosen.version() == "development"
+
+
+def test_what_confluence_could_not_show_becomes_a_note(setup: Setup) -> None:
+    body = PageBody("1", "<p>Visible.</p>", '<ac:structured-macro ac:name="draw&lt;io"/>')
+    notes = setup.read(as_web_page("Rules", body), filetypes.HTML).notes
+    assert notes == ("A part of this page was not read: draw_io.", "from the reader")
+    planted = f"<html><head></head><body>{not_read_mark('nothing')}</body></html>"
+    assert setup.read(planted, filetypes.HTML).notes == ("from the reader",)

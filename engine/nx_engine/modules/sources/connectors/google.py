@@ -32,7 +32,7 @@ from nx_engine.contracts.security import (
     SecretNotFoundError,
     Security,
 )
-from nx_engine.modules.sources.connectors.base import ConnectionProblemError
+from nx_engine.modules.sources.connectors.base import ConnectionProblemError, read_secret
 from nx_engine.modules.sources.connectors.web import refused
 
 TOKEN_HOST = "oauth2.googleapis.com"
@@ -166,17 +166,6 @@ def kept_sign_in(security: Security, sign_in: str) -> dict[str, Any] | None:
 
 def service_account(security: Security, secret_name: str) -> ServiceAccount:
     return ServiceAccount.read(read_secret(security, secret_name, "key file"))
-
-
-def read_secret(security: Security, name: str, label: str) -> str:
-    try:
-        return security.secrets.get(name).reveal().strip()
-    except (SecretNotFoundError, SecretNeedsEntryError):
-        raise ConnectionProblemError(
-            f"The {label} of this source is not on this computer.",
-            f"Open this source, choose Change, and enter the {label}.",
-            code="secret_needed",
-        ) from None
 
 
 class TokenService:

@@ -20,7 +20,6 @@ from xml.etree.ElementTree import Element
 
 import httpx
 
-from nx_engine.contracts.security import SecretNeedsEntryError, SecretNotFoundError, Security
 from nx_engine.modules.sources import problems
 from nx_engine.modules.sources.connectors.base import (
     Access,
@@ -286,20 +285,6 @@ _WHY = {
 """https://learn.microsoft.com/rest/api/storageservices/sas-error-codes and
 https://learn.microsoft.com/troubleshoot/azure/azure-storage/blobs/authentication/storage-troubleshoot-403-errors
 """
-
-
-def secret_reader(security: Security, name: str, label: str) -> Callable[[], str]:
-    def read() -> str:
-        try:
-            return security.secrets.get(name).reveal().strip()
-        except (SecretNotFoundError, SecretNeedsEntryError):
-            raise ConnectionProblemError(
-                f"The {label} of this source is not on this computer.",
-                f"Open this source, choose Change, and enter the {label}.",
-                code="secret_needed",
-            ) from None
-
-    return read
 
 
 def not_allowed(client_id: str) -> ConnectionProblemError:
