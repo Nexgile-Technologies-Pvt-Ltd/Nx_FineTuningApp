@@ -470,12 +470,19 @@ def test_a_saved_case_that_is_also_training_data_is_found(
                 "line_id": version.line_id,
                 "name": "From the chat",
                 "note": "Saved in a test chat",
-                "cases": [{"question": question, "reference": "Yes, up to 500 euros."}],
+                "cases": [{"question": "What is an excess?", "reference": "Your own share."}],
             },
         )
         assert made.status_code == 201, made.text
-        found = with_test_sets.get(f"/api/v1/evaluation/test-sets/{made.json()['id']}").json()
-        assert found["overlapping_cases"] == 1
+        path = f"/api/v1/evaluation/test-sets/{made.json()['id']}"
+        assert with_test_sets.get(path).json()["overlapping_cases"] == 0
+        # The dialog can also add the case to a test set that is there already.
+        case = {"question": question, "reference": "Yes, up to 500 euros."}
+        added = with_test_sets.post(
+            f"{path}/versions", json={"base_version": 1, "reason": "From the chat", "add": [case]}
+        )
+        assert added.status_code == 201, added.text
+        assert with_test_sets.get(path).json()["overlapping_cases"] == 1
     finally:
         desk.service.close()
         registry.current().provide(Compute, real[0])
