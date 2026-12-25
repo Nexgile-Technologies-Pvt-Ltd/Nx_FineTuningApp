@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 from datasets import Dataset
-from nx_engine.contracts.training import EXPERIMENTAL, Method
+from nx_engine.contracts.training import EXPERIMENTAL, Method, Teacher
+from trl.trainer.distillation_config import DistillationConfig
 from trl.trainer.dpo_config import DPOConfig
 from trl.trainer.dpo_trainer import DPOTrainer
 from trl.trainer.kto_config import KTOConfig
@@ -82,6 +83,8 @@ class Checked:
     good: Mean = field(default_factory=Mean)
     bad: Mean = field(default_factory=Mean)
     """The rewards of the good and of the bad answers. Only for methods that compare."""
+    words: int = 0
+    """Read so far by a teacher."""
 
     @property
     def margin(self) -> float | None:
@@ -89,7 +92,7 @@ class Checked:
         return None if good is None or bad is None else good - bad
 
 
-class _Watched:
+class Watched:
     """Goes in front of a TRL trainer. Counts tokens, and makes each save safe."""
 
     stage_run: TorchStage
@@ -113,6 +116,14 @@ class _Watched:
 
     def count_check(self, checked: Checked, inputs: dict[str, Any], loss: float) -> None:
         raise NotImplementedError
+
+    def measured(self) -> dict[str, float | None]:
+        """What only this method measures, since the last call."""
+        return {}
+
+    def new_loops(self) -> list[bool]:
+        """For each answer that the model wrote in this step, whether it turned into a loop."""
+        return []
 
     def create_model_card(self, *args: Any, **kwargs: Any) -> None:
         """TRL would write a web page about the model with paths of this computer in it."""
@@ -158,7 +169,7 @@ class _Watched:
 
         def write(folder: Path) -> None:
             # Hugging Face chooses the same folder, `checkpoint-<step>`.
-            super(_Watched, self)._save_checkpoint(model, trial)  # type: ignore[misc]
+            super(Watched, self)._save_checkpoint(model, trial)  # type: ignore[misc]
             # The reference never changes. A resume takes it from where the stage began.
             shutil.rmtree(folder / REFERENCE, ignore_errors=True)
 
@@ -168,7 +179,7 @@ class _Watched:
 # Supervised tuning and continued pretraining
 
 
-class WatchedSFTTrainer(_Watched, SFTTrainer):
+class WatchedSFTTrainer(Watched, SFTTrainer):
     def count_check(self, checked: Checked, inputs: dict[str, Any], loss: float) -> None:
         # Transformers takes the mean of the batches. Then a short answer counts more in a batch
         # of short ones, and two candidates with other batch sizes cannot be compared.
@@ -183,7 +194,7 @@ def chat_rows(rows: Sequence[ChatRow]) -> Dataset:
 # Preference tuning
 
 
-class WatchedDPOTrainer(_Watched, DPOTrainer):
+class WatchedDPOTrainer(Watched, DPOTrainer):
     def _prepare_dataset(self, dataset: Any, *_: Any, **__: Any) -> Any:
         """The rows are tokens already, cut and checked in rows.py."""
         return dataset
@@ -209,7 +220,7 @@ def preference_rows(rows: Sequence[PreferenceRow]) -> Dataset:
 # KTO
 
 
-class WatchedKTOTrainer(_Watched, KTOTrainer):
+class WatchedKTOTrainer(Watched, KTOTrainer):
     def _prepare_dataset(self, dataset: Any, *_: Any, **__: Any) -> Any:
         """The rows are tokens already, and `rated_rows` gave each its answer to compare with."""
         return dataset
@@ -289,7 +300,7 @@ def orpo_trainer() -> tuple[type, type]:
     os.environ.setdefault("TRL_EXPERIMENTAL_SILENCE", "1")
     from trl.experimental.orpo import ORPOConfig, ORPOTrainer
 
-    class WatchedORPOTrainer(_Watched, ORPOTrainer):  # type: ignore[valid-type]
+    class WatchedORPOTrainer(Watched, ORPOTrainer):  # type: ignore[valid-type]
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             model = self.model
@@ -372,15 +383,27 @@ class Tools:
     validation: Dataset | None
     makes_the_adapter: bool = True
     """The trainer puts a new adapter on the model. Otherwise the backend does."""
+    models: dict[str, Any] = field(default_factory=dict)
+    """Other models that the trainer gets."""
 
 
 def tools_for(
-    method: Method, *, beta: float | None, batch_size: int, seed: int, train: Any, validation: Any
+    method: Method,
+    *,
+    beta: float | None,
+    batch_size: int,
+    seed: int,
+    train: Any,
+    validation: Any,
+    max_length: int = 1024,
+    teacher: tuple[Teacher, Any] | None = None,
 ) -> Tools:
-    """`train` and `validation` are the rows as tokens."""
+    """`train` and `validation` are the rows as tokens. `teacher` is what the run file says about
+    it, and the model itself."""
     rows: Callable[[Any], Dataset]
     extra: dict[str, Any]
     kind: tuple[type, type]
+    models: dict[str, Any] = {}
     if method is Method.DPO:
         # TRL switches the dropout off in preference tuning, because the reference has none.
         rows, extra = preference_rows, {"beta": beta}
@@ -393,13 +416,29 @@ def tools_for(
     elif method is Method.ORPO:
         rows, extra = orpo_rows, {"beta": beta, "remove_unused_columns": False}
         kind = orpo_trainer()
+    elif method is Method.DISTIL_ON_POLICY:
+        from nx_trainer.on_policy import BETA, WatchedDistillationTrainer, question_rows
+
+        assert teacher is not None
+        choice, model = teacher
+        rows, models = question_rows, {"teacher_model": model}
+        extra = {
+            "beta": BETA[choice.divergence],
+            "temperature": choice.temperature,
+            "max_completion_length": choice.longest_answer,
+        }
+        kind = (WatchedDistillationTrainer, DistillationConfig)
     else:
         rows, extra = chat_rows, {"dataset_kwargs": {"skip_prepare_dataset": True}}
         kind = (WatchedSFTTrainer, SFTConfig)
+    if method is not Method.DISTIL_ON_POLICY:
+        # There the questions were cut to leave room for an answer.
+        extra["max_length"] = max_length
     return Tools(
         *kind,
         extra,
         rows(train),
         rows(validation) if validation else None,
         makes_the_adapter=method is not Method.ORPO,
+        models=models,
     )

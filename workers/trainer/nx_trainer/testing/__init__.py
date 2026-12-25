@@ -27,6 +27,7 @@ from nx_engine.contracts.training import (
     StageInputs,
     Target,
     TargetKind,
+    Teacher,
     Validation,
     dump_run_file,
     file_digest,
@@ -96,6 +97,17 @@ def sample_ratings(count: int = 16, bad: int | None = None) -> list[dict[str, An
     return out
 
 
+def sample_questions(count: int = 16) -> list[dict[str, Any]]:
+    """The same made-up forms without an answer."""
+    return [
+        {
+            "row_id": f"question-{i}",
+            "prompt": [{"role": "user", "content": f"Sample form {i}: which colour?"}],
+        }
+        for i in range(count)
+    ]
+
+
 def sample_plain(count: int = 16) -> list[dict[str, Any]]:
     """Made-up plain text without a question."""
     return [
@@ -155,10 +167,12 @@ def make_run_folder(
     checks: dict[str, Any] | None = None,
     stages: Sequence[tuple[Method, Any, Any, dict[str, Any]]] | None = None,
     inputs: dict[str, Any] | None = None,
+    teacher: Teacher | None = None,
     **spec: Any,
 ) -> RunFolder:
     """Prepares a run folder as the engine does. Each stage is (method, rows, validation rows,
-    settings). `checks` is the part `validation` of the run file."""
+    settings). `checks` is the part `validation` of the run file. `teacher` is for the stages of
+    on-policy distillation. A test puts the files of its adapter into the folder `teacher`."""
     folder = RunFolder(place / name)
     rows = sample_rows() if rows is None else rows
     validation = rows if validation is None else validation
@@ -181,6 +195,7 @@ def make_run_folder(
                     method=method,
                     dataset=DatasetRef(version_id=f"sample-{i}", digest="0" * 64),
                     settings=Settings(**(defaults | chosen)),
+                    teacher=teacher if method is Method.DISTIL_ON_POLICY else None,
                 )
                 for i, (method, _, _, chosen) in enumerate(plan)
             ),
@@ -191,8 +206,9 @@ def make_run_folder(
         StageInputs(
             train=_write(folder, f"stage-{i}/train.jsonl", train),
             validation=_write(folder, f"stage-{i}/validation.jsonl", check) if check else None,
+            teacher_adapter="teacher" if stage.teacher and stage.teacher.adapter else None,
         )
-        for i, (_, train, check, _) in enumerate(plan)
+        for i, ((_, train, check, _), stage) in enumerate(zip(plan, made.stages, strict=True))
     )
     write_atomic(folder.run_file, dump_run_file(made))
     prepared = RunInputs(

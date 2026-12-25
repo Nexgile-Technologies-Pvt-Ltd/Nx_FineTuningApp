@@ -40,6 +40,9 @@ def choices() -> dict[str, object]:
     }
 
 
+SCORES: dict[str, object] = {"model": {"id": "sample/teacher", "commit": "b" * 40}}
+
+
 def problems(data: object) -> dict[str, str]:
     with pytest.raises(RunFileError) as caught:
         parse_run_spec(data)
@@ -167,8 +170,41 @@ def with_stage(method: str, settings: dict[str, object], **others: object) -> di
 def test_every_method_has_a_run_file_that_can_be_read_again() -> None:
     for method in Method:
         settings: dict[str, object] = {"beta": 0.1, "batch_size": 4} if method.compares else {}
-        spec = parse_run_spec(with_stage(method.value, settings))
+        data = with_stage(method.value, settings)
+        if method is Method.DISTIL_ON_POLICY:
+            data["stages"][0]["teacher"] = SCORES  # type: ignore[index]
+        spec = parse_run_spec(data)
         assert load_run_file(dump_run_file(spec)) == spec
+
+
+def test_a_teacher_belongs_to_on_policy_distillation() -> None:
+    data = with_stage("distil_on_policy", {"max_length": 1024})
+    assert "teacher is needed" in problems(data)["stages[0]"]
+    data["stages"][0]["teacher"] = SCORES  # type: ignore[index]
+    spec = parse_run_spec(data)
+    teacher = spec.stages[0].teacher
+    assert teacher is not None and spec.teachers == (teacher.model,)
+    assert (teacher.divergence.value, teacher.temperature, teacher.longest_answer) == (
+        "reverse_kl",
+        1.0,
+        512,
+    )
+    data["stages"][0]["teacher"] = SCORES | {"longest_answer": 1024}  # type: ignore[index]
+    assert "the question needs room" in problems(data)["stages[0]"]
+    data["stages"][0]["teacher"] = SCORES | {"model": {"id": "/home/x", "commit": "b" * 40}}  # type: ignore[index]
+    assert problems(data), "a place on this computer is no model"
+    scripted = with_stage("distil_on_policy", {"max_length": 1024})
+    scripted["stages"][0]["teacher"] = SCORES  # type: ignore[index]
+    scripted["script"] = {"name": "Sample", "digest": "sha256:" + "a" * 64}
+    assert "a script gets no teacher" in " ".join(problems(scripted).values())
+    learns = with_stage("sft", {})
+    learns["stages"][0]["teacher"] = SCORES  # type: ignore[index]
+    assert "teacher" in problems(learns)["stages[0]"]
+
+
+def test_older_run_files_keep_their_digest() -> None:
+    """The field for a teacher is not written into a file that has none."""
+    assert "teacher" not in dump_run_file(parse_run_spec(choices()))
 
 
 def test_kto_needs_two_rows_in_a_batch() -> None:

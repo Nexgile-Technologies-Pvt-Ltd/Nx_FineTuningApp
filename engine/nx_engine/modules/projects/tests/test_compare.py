@@ -239,10 +239,16 @@ def test_a_teacher_without_token_scores_is_compared_by_its_written_answers_only(
 
 
 def test_token_scores_are_shown_when_the_training_reports_them(
-    screen: TestClient, line: ComparedLine, monkeypatch: pytest.MonkeyPatch
+    screen: TestClient, line: ComparedLine
 ) -> None:
-    line.distilled()
-    monkeypatch.setattr(ValidationEvent, SAME_TOKENS, 0.75, raising=False)
+    written = line.training.written
+    run_id = str(line.distilled().training_run_id)
+    written[run_id] = [
+        event.model_copy(update={SAME_TOKENS: 0.75})
+        if isinstance(event, ValidationEvent)
+        else event
+        for event in written[run_id]
+    ]
     found = teachers(screen)
     assert found["has_token_scores"] is True
     assert {it["same"] for it in found["token_steps"]} == {0.75}

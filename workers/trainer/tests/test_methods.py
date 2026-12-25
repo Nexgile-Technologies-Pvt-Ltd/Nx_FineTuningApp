@@ -23,6 +23,7 @@ from nx_engine.contracts.training import (
     RowsEvent,
     RunFolder,
     StepEvent,
+    Teacher,
     ValidationEvent,
     WarningEvent,
     file_digest,
@@ -30,7 +31,7 @@ from nx_engine.contracts.training import (
     write_control,
 )
 from nx_trainer.rows import IGNORED, PreferenceRow, RatedRow
-from nx_trainer.testing import of, sample_pairs, sample_ratings, sample_rows
+from nx_trainer.testing import BASE, of, sample_pairs, sample_ratings, sample_rows
 from nx_trainer.testing.checkpoints import after_step
 
 MakeRun = Callable[..., RunFolder]
@@ -63,7 +64,10 @@ def test_the_experimental_methods_are_those_of_the_installed_version() -> None:
         rated = [RatedRow("a", [1, 2], [3], True), RatedRow("b", [2, 1], [4], False)]
         pairs = [PreferenceRow("a", [1, 2], [3], [4])]
         rows: Any = rated if method is Method.KTO else pairs if method.compares else []
-        tools = tools_for(method, beta=0.1, batch_size=2, seed=1, train=rows, validation=[])
+        teacher = (Teacher(model=BASE), None) if method is Method.DISTIL_ON_POLICY else None
+        tools = tools_for(
+            method, beta=0.1, batch_size=2, seed=1, train=rows, validation=[], teacher=teacher
+        )
         from_trl[method] = tools.settings.__module__
     assert {name for name, place in from_trl.items() if ".experimental." in place} == EXPERIMENTAL
     assert set(available_methods()) == set(Method)
