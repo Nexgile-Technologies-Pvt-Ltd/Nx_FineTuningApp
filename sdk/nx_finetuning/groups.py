@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         LineChoices,
         ModelLineView,
         ProjectView,
+        ReleaseCheck,
         RunView,
         TestSet,
         VersionDetail,
@@ -396,6 +397,20 @@ class Tests(_Group):
     def result(self, version_id: str) -> GateReport:
         """May this version be released? With a result for each rule."""
         return cast("GateReport", self._call("GET", "/evaluation/versions/{}/gate", version_id))
+
+    def check(self, version_id: str, *, asked_by: str = "", wait: bool = True) -> ReleaseCheck:
+        """Run every test that a release of this version needs, with the test sets of its line.
+
+        A test that has a result, or that another script has started, does not run twice. So with
+        `wait=False` this starts the tests, and the same call later brings the result.
+        """
+        body = {"trigger": asked_by}
+        check = self._call("POST", "/evaluation/versions/{}/check", version_id, body=body)
+        if wait and not check["finished"]:
+            self._nx.say(check["summary"])
+            path = _filled("/evaluation/versions/{}/check", (version_id,))
+            check = self._nx.wait(path, until=lambda now: now["finished"])
+        return cast("ReleaseCheck", check)
 
     def run(
         self,

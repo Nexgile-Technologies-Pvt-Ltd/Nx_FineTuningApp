@@ -56,6 +56,13 @@ nxft models LINE_ID
 nxft test VERSION_ID DATASET_ID --compare-with MODEL_ID
 ```
 
+The next versions need no dataset for this. `nxft check` runs every test that the rules of the model line ask for, and ends with 0 or 1 in the same way. A test that has a result, or that another build has started, does not run twice. When a build cannot wait so long, `--start-only` starts the tests, and the same command without it brings the result later.
+
+```
+nxft check VERSION_ID --asked-by "Build 4711" --start-only
+nxft check VERSION_ID
+```
+
 **6. Release and export.** A person decides whether the version may answer real users.
 
 ```

@@ -254,6 +254,22 @@ def test(tool: Tool, options: argparse.Namespace) -> int:
     return DONE if result["status"] == "passed" else NO
 
 
+def check(tool: Tool, options: argparse.Namespace) -> int:
+    """Run every test that a release needs, and say whether the version passed"""
+    found = tool.nx.tests.check(
+        options.version, asked_by=options.asked_by, wait=not options.start_only
+    )
+    if tool.as_json:
+        show(json.dumps(found, indent=2))
+    else:
+        if found["finished"]:
+            tool.rows(found["gate"]["rules"], RESULT="status", RULE="title", DETAIL="detail")
+        show(f"{found['state']}: {found['summary']}")
+        if found["next_step"]:
+            show(found["next_step"])
+    return DONE if options.start_only or found["passed"] else NO
+
+
 def versions_list(tool: Tool, options: argparse.Namespace) -> None:
     """List the versions of a project or of a model line"""
     found = tool.nx.versions.list(project_id=options.project, line_id=options.line)
@@ -465,6 +481,17 @@ def parser() -> argparse.ArgumentParser:
     )
     one.add_argument(
         "--hide", type=float, default=0.5, metavar="SHARE", help="cases that nobody sees (0.5)"
+    )
+
+    one = command(groups, "check", check)
+    one.add_argument("version", metavar="VERSION_ID")
+    one.add_argument(
+        "--asked-by", default="", metavar="TEXT", help="the activity log shows it with the tests"
+    )
+    one.add_argument(
+        "--start-only",
+        action="store_true",
+        help="do not wait. The same command without this brings the result later",
     )
 
     place = group("versions", "Versions of a model")

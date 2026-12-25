@@ -194,7 +194,7 @@ def test_the_commands_of_the_guide_work_as_printed(
             overrule_the_fit_check(engine, known["LINE_ID"])
     assert tried == {
         *("login", "status", "projects", "lines", "documents", "datasets", "models"),
-        *("train", "test", "versions", "decisions", "call"),
+        *("train", "test", "check", "versions", "decisions", "call"),
     }
     gate = call(engine, "GET", f"/registry/gates/{known['GATE_ID']}")
     assert (gate["kind"], gate["state"]) == ("promotion", "approved"), gate

@@ -155,6 +155,23 @@ class ChangeView(TypedDict):
 CheckResult = Literal["not_checked", "passed", "failed", "review", "unsure"]
 
 
+class CheckRun(TypedDict):
+    """One test that the rules ask for."""
+
+    test_set_id: str
+    test_set_version: int
+    test_set_name: str
+    kind: TestSetKind
+    run_id: str | None
+    state: EvaluationRunState | None
+    cases_done: int
+    cases_total: int
+    problem: str | None
+
+
+CheckState = Literal["not_started", "running", "paused", "stopped", "passed", "not_passed"]
+
+
 class Checkpoints(TypedDict):
     every_steps: NotRequired[int | None]
     every_minutes: NotRequired[float | None]
@@ -352,6 +369,7 @@ class DecisionView(TypedDict):
     same_person: bool
     decided_at: str
     is_automatic: bool
+    by_rule: bool
     override_by: str | None
     override_ends_at: str | None
     ended_at: str | None
@@ -388,6 +406,7 @@ class Document(TypedDict):
     also_at: list[DocumentLocation]
     state_next_step: str | None
     held_version: int | None
+    is_access_known: bool
 
 
 class DocumentLocation(TypedDict):
@@ -413,6 +432,9 @@ class EarlierGate(TypedDict):
     policy_version: int
     policy_change_reason: str | None
     summary: str
+
+
+Effect = Literal["same_answer", "other_answers"]
 
 
 class EvaluationRun(TypedDict):
@@ -720,10 +742,19 @@ class LaunchDetail(TypedDict):
     line_id: str
     name: str
     created_at: str
-    left_out: list[LeftOut]
+    left_out: list[LaunchLeftOut]
     runs: list[RunView]
     results: list[CandidateResult]
     common_cause: PlanProblem | None
+
+
+class LaunchLeftOut(TypedDict):
+    """A candidate that was not started."""
+
+    model_id: str
+    model_name: str
+    code: str
+    reason: str
 
 
 class LaunchOptions(TypedDict):
@@ -753,13 +784,37 @@ class LaunchPlan(TypedDict):
     sample: bool
 
 
-class LeftOut(TypedDict):
-    """A candidate that was not started."""
+class Leak(TypedDict):
+    case_id: str
+    row: str
+    rows: int
+    words: int
+    is_value: bool
+    more: int
 
-    model_id: str
-    model_name: str
-    code: str
-    reason: str
+
+class LeakReport(TypedDict):
+    status: LeakStatus
+    summary: str
+    rows: int
+    rows_long_enough: int
+    texts_tried: int
+    texts_answered: int
+    leaks: list[Leak]
+    texts_known_before: int
+    texts_excepted: int
+    markers_tried: int
+    markers_answered: int
+    markers_back: list[Leak]
+    words_tried: list[TriedWord]
+    questions: int
+    read_for_words: int
+    compared: bool
+    not_tested: list[str]
+    texts_deleted: bool
+
+
+LeakStatus = Literal["found", "nothing_found"]
 
 
 class Limit(TypedDict):
@@ -1081,7 +1136,7 @@ class ReferenceResult(TypedDict):
     performance: Performance | None
 
 
-RegistryHealth = Literal["ok", "damaged"]
+RegistryHealth = Literal["ok", "damaged", "deleted"]
 
 RegistryMethod = Literal[
     "sft_lora",
@@ -1096,6 +1151,24 @@ RegistryMethod = Literal[
     "distil_on_policy",
     "other",
 ]
+
+
+class ReleaseCheck(TypedDict):
+    version_id: str
+    version_name: str
+    line_id: str
+    state: CheckState
+    finished: bool
+    passed: bool
+    summary: str
+    next_step: str | None
+    runs: list[CheckRun]
+    gate: GateResult
+
+
+class ReleaseCheckBody(TypedDict):
+    trigger: NotRequired[str]
+
 
 RoleName = Literal["system", "user", "assistant", "tool"]
 
@@ -1141,14 +1214,29 @@ class RuleResult(TypedDict):
 RuleStatus = Literal["passed", "failed", "not_enough_cases", "not_measured", "skipped", "warning"]
 
 
+class RunEstimate(TypedDict):
+    """What a run was estimated to need when it started, kept with it (#14, dev168)."""
+
+    memory: list[MemoryPart]
+    memory_bytes: str | None
+    memory_limit_bytes: str | None
+    low_seconds: int | None
+    high_seconds: int | None
+    cost_low_micros: str | None
+    cost_high_micros: str | None
+    currency: str | None
+
+
 class RunReport(TypedDict):
     run: EvaluationRun
     test_set_name: str
+    test_set_kind: TestSetKind
     line_name: str | None
     mean_score: MeanScore | None
     grader_names: dict[str, str]
     safety: SafetyReport | None
     general: GeneralReport | None
+    leaks: LeakReport | None
 
 
 class RunView(TypedDict):
@@ -1180,6 +1268,16 @@ class RunView(TypedDict):
     loading: ModelLoading | None
     server_step: str | None
     connected: bool
+    expected_start: str | None
+    interruptions: int
+    estimate: RunEstimate | None
+    price_per_hour_micros: str | None
+    price_currency: str | None
+    estimate_id: str | None
+    verdict_id: str | None
+    version_id: str | None
+    custom: bool
+    script_name: str | None
     created_at: str
     started_at: str | None
     ended_at: str | None
@@ -1396,7 +1494,7 @@ class TestSetEntry(TypedDict):
     line_name: str | None
 
 
-TestSetKind = Literal["quality", "safety", "general"]
+TestSetKind = Literal["quality", "safety", "leaks", "general"]
 
 
 class TestSetList(TypedDict):
@@ -1421,6 +1519,20 @@ class TicketView(TypedDict):
 TrainingMethod = Literal["sft", "dpo", "kto", "orpo", "continued_pretraining"]
 
 TrainingRunState = Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"]
+
+
+class TriedWord(TypedDict):
+    number: int
+    word: str | None
+    why: Why
+    rows: int
+    same_answer_rows: int
+    row: str | None
+    questions: int
+    times: int
+    effect: Effect | None
+    known_before: bool
+    case_id: str | None
 
 
 class UnusualSetting(TypedDict):
@@ -1535,5 +1647,7 @@ class WeightsChoice(TypedDict):
     available: bool
     reason: str | None
 
+
+Why = Literal["training_data", "odd", "known"]
 
 WrittenBy = Literal["people", "model", "in_file"]
