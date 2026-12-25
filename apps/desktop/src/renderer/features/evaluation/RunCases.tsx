@@ -16,6 +16,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
+import { DeletedCases } from './DeletedCases';
 import type { Run } from './run-words';
 
 type Entry = Schemas['RunCaseEntry'];
@@ -84,7 +85,7 @@ export function RunCases({
   const navigate = useNavigate();
   const [query, setQuery] = useSearchParams();
   const { view, order, slice, grader } = caseFilter(query);
-  const [counts, setCounts] = useState({ total: 0, hidden: 0 });
+  const [counts, setCounts] = useState({ total: 0, hidden: 0, deleted: 0 });
   const rows = useCursorRows<Entry>(
     async ({ cursor, limit, signal }) => {
       const page = await unwrap(
@@ -103,7 +104,11 @@ export function RunCases({
           signal,
         }),
       );
-      setCounts({ total: page.total, hidden: page.hidden_blind_cases });
+      setCounts({
+        total: page.total,
+        hidden: page.hidden_blind_cases,
+        deleted: page.deleted_cases,
+      });
       return { items: page.items, nextCursor: page.next_cursor, total: page.total };
     },
     [run.id, view, order, slice, grader],
@@ -170,6 +175,7 @@ export function RunCases({
           this list, whatever you filter by.
         </Notice>
       )}
+      <DeletedCases count={counts.deleted}>They still count in the totals above.</DeletedCases>
       <Toolbar label="Filters">
         <SelectField
           label="Result"

@@ -344,6 +344,61 @@ def test_a_change_of_cases_needs_a_reason_and_known_cases(make: Make) -> None:
         assert refused.value.detail and refused.value.next_step
 
 
+def test_the_cases_of_a_withdrawn_document_go_from_all_versions(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    evaluation = given.evaluation
+    test_set = evaluation.get_test_set(given.test_set_id)
+    found = evaluation.cases_from(test_set.line_id, given.documents, earlier=True)
+    assert all(case.in_use for case in found)
+    removed = next(it for it in found if not it.is_blind)
+    evaluation.change_cases(
+        test_set.id, [CaseChange(key=removed.key, remove=True)], reason="Sample"
+    )
+    found = evaluation.cases_from(test_set.line_id, given.documents, earlier=True)
+    assert [case.key for case in found if not case.in_use] == [removed.key]
+    hidden = sum(case.is_blind for case in found)
+    assert hidden
+
+    made = evaluation.delete_cases(
+        test_set.id, [case.key for case in found], reason="Sample: the document is withdrawn"
+    )
+    assert made == evaluation.get_test_set(test_set.id)
+    assert made.version == test_set.version + 2
+    assert made.blind_cases == test_set.blind_cases - hidden
+    assert made.open_cases == test_set.open_cases - (len(found) - hidden)
+    assert evaluation.cases_from(test_set.line_id, given.documents, earlier=True) == []
+
+
+def test_a_deletion_needs_a_reason_and_known_cases(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    evaluation = given.evaluation
+    test_set = evaluation.get_test_set(given.test_set_id)
+    key = evaluation.cases_from(test_set.line_id, given.documents)[0].key
+    for keys, reason in (([key], " "), ([], "Sample"), ([key, "nope"], "Sample")):
+        with pytest.raises(EvaluationError) as refused:
+            evaluation.delete_cases(test_set.id, keys, reason=reason)
+        assert refused.value.detail and refused.value.next_step
+    assert evaluation.get_test_set(test_set.id) == test_set
+    assert evaluation.forget_leak_texts([given.version_id], reason="Sample") == 0
+    with pytest.raises(EvaluationError):
+        evaluation.forget_leak_texts([given.version_id], reason=" ")
+
+
+def test_a_text_is_searched_in_the_cases(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    evaluation = given.evaluation
+    line_id = evaluation.get_test_set(given.test_set_id).line_id
+    case = next(it for it in evaluation.cases_from(line_id, given.documents) if not it.is_blind)
+    found = evaluation.cases_with(line_id, [str(case.question).upper()], reason="Sample")
+    assert case.key in [it.key for it in found]
+    for hidden in (it for it in found if it.is_blind):
+        assert (hidden.question, hidden.reference, hidden.passages) == (None, None, ())
+    assert evaluation.cases_with(line_id, ["Nobody has this name"], reason="Sample") == []
+    for texts, reason in (([], "Sample"), (["Sample"], " ")):
+        with pytest.raises(EvaluationError):
+            evaluation.cases_with(line_id, texts, reason=reason)
+
+
 def test_a_failed_rule_names_its_value_and_limit(make: Make) -> None:
     given = make("critical case")
     failed = [r for r in given.evaluation.gate(given.version_id).rules if not r.is_ok]

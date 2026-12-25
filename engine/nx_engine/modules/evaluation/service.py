@@ -36,7 +36,7 @@ from nx_engine.contracts.evaluation import CaseChange as SourcedChange
 from nx_engine.contracts.llm import CallContext, CancelToken, Llm, Message
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry, RegistryError, Version
-from nx_engine.contracts.security import Audit
+from nx_engine.contracts.security import Audit, Retention, Security
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, events, registry
 from nx_engine.core.types import PageRequest, utc_now
@@ -135,6 +135,7 @@ class EvaluationService:
         curation: Curation,
         datasets: Datasets,
         audit: Audit,
+        retention: Retention,
         llm: Llm,
         catalogue: Catalogue,
         serving: Serving,
@@ -154,6 +155,7 @@ class EvaluationService:
         self._curation = curation
         self._datasets = datasets
         self._audit = audit
+        self._retention = retention
         self._clock = clock
         self._sandbox = sandbox
         self.packages = GraderPackages(
@@ -516,8 +518,40 @@ class EvaluationService:
         self.decide_again(used.line_id)
         return used
 
-    def cases_from(self, line_id: str, document_ids: Collection[str]) -> Sequence[SourcedCase]:
-        return self.sourced.cases_from(line_id, document_ids)
+    def cases_from(
+        self, line_id: str, document_ids: Collection[str], *, earlier: bool = False
+    ) -> Sequence[SourcedCase]:
+        return self.sourced.cases_from(line_id, document_ids, earlier=earlier)
+
+    def cases_with(
+        self, line_id: str, texts: Collection[str], *, reason: str
+    ) -> Sequence[SourcedCase]:
+        return self.sourced.cases_with(line_id, texts, reason=reason)
+
+    def delete_cases(self, test_set_id: str, keys: Collection[str], *, reason: str) -> TestSet:
+        """The database refuses to delete rows under a legal hold. These rows stay and only lose
+        their text, so we have to ask."""
+        project_id = self._projects.get_line(self.test_sets.get(test_set_id).line_id).project_id
+        self._retention.refuse_held(project_id=project_id, object_id=test_set_id)
+        documents = {
+            passage.document_id
+            for case in self.test_sets.cases_of_all_versions(test_set_id)
+            if case.key in keys
+            for passage in case.text.passages
+            if passage.document_id
+        }
+        for document_id in sorted(documents):
+            self._retention.refuse_held(object_id=document_id)
+        in_use, made = self.test_sets.delete(test_set_id, keys, reason=reason)
+        if made is not None:
+            self._test_set_changed(made)
+        return in_use
+
+    def forget_leak_texts(self, version_ids: Collection[str], *, reason: str) -> int:
+        for line_id in self.leaks.lines_of(version_ids):
+            project_id = self._projects.get_line(line_id).project_id
+            self._retention.refuse_held(project_id=project_id, object_id=line_id)
+        return self.leaks.forget(version_ids, reason=reason)
 
     def change_cases(
         self, test_set_id: str, changes: Sequence[SourcedChange], *, reason: str
@@ -897,6 +931,7 @@ def create() -> EvaluationService:
         curation=registry.get(Curation),
         datasets=registry.get(Datasets),
         audit=registry.get(Audit),
+        retention=registry.get(Security).retention,
         llm=registry.get(Llm),
         catalogue=registry.get(Catalogue),
         serving=registry.get(Serving),

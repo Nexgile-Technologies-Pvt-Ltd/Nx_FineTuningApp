@@ -43,6 +43,7 @@ from nx_engine.modules.evaluation.cases import (
     Importance,
     Passage,
 )
+from nx_engine.modules.evaluation.deleting import kept
 from nx_engine.modules.evaluation.graders import CombinedGrade, GradeStatus
 from nx_engine.modules.evaluation.graders.base import shorten
 from nx_engine.modules.evaluation.models import CaseRow, RunCaseRow, RunRow
@@ -115,6 +116,8 @@ class RunCasePage:
     """How many cases fit the filter."""
     hidden_blind_cases: int
     """Blind cases of the run. They are in the totals of the run and in no list."""
+    deleted_cases: int
+    """Cases whose text was deleted for good after the run. They are in the totals as well."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -203,12 +206,14 @@ class Reports:
                 .order_by(rank, subject.position)
                 .limit(page.limit + 1)
             ).all()
-            hidden = db.scalar(
+            left_out = (
                 select(func.count())
                 .select_from(subject)
                 .join(CaseRow, CaseRow.id == subject.case_id)
                 .where(subject.run_id == run_id, subject.side == SideName.SUBJECT.value, ~seen)
             )
+            hidden = db.scalar(left_out.where(kept()))
+            deleted = db.scalar(left_out.where(~kept()))
         more = len(found) > page.limit
         found = found[: page.limit]
         return RunCasePage(
@@ -238,6 +243,7 @@ class Reports:
             next_cursor=_place(found[-1][5], found[-1][0].position) if more else None,
             total=total,
             hidden_blind_cases=hidden or 0,
+            deleted_cases=deleted or 0,
         )
 
     def _question(self, case_id: str) -> str:
@@ -245,7 +251,7 @@ class Reports:
         return shorten(self._test_sets.case(case_id).text.question, 200)
 
     def case(self, run_id: str, case_id: str) -> RunCaseDetail:
-        """Raises CaseHiddenError for a blind case."""
+        """Raises CaseHiddenError for a blind case, and CaseDeletedError."""
         with self._read() as db:
             row = _finished(db, run_id)
         [found] = self._details(row, [case_id])

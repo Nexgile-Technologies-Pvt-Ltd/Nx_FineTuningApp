@@ -162,6 +162,7 @@ def _head(about: ExportedRun, seen: _Seen) -> dict[str, object]:
         "grader_rule": about.test_set.grader_rule.value,
         "cases_in_this_file": seen.cases,
         "blind_cases": "Only their totals are in this export." if _blind(about) else None,
+        "deleted_cases": about.test_set.deleted_cases,
         "rules": None if about.rules is None else _RULES.dump_python(about.rules, mode="json"),
         "result": _RUN.dump_python(about.run, mode="json"),
     }
@@ -421,6 +422,12 @@ def _summary(about: ExportedRun) -> Iterator[str]:
         yield (
             f"<p>Blind cases, which nobody could tune against: {_e(_score(run.blind_score))} "
             "This export has only their totals.</p>"
+        )
+    if gone := about.test_set.deleted_cases:
+        yield (
+            f"<p>The text of {gone} {'case' if gone == 1 else 'cases'} was deleted for good, for "
+            "example because a document or a person was withdrawn. The totals still count "
+            f"{'it' if gone == 1 else 'them'}.</p>"
         )
     if run.critical_cases:
         yield f"<p>Critical cases: {run.critical_failures} of {run.critical_cases} did not pass.</p>"

@@ -24,6 +24,7 @@ from nx_engine.contracts.security import LOCAL_USER, Audit, AuditCategory
 from nx_engine.core.ids import new_id
 from nx_engine.modules.evaluation.answers import Answers, AnswerStatus, StoredAnswer
 from nx_engine.modules.evaluation.cases import Case, CaseCheck, GraderConfig, Passage, Turn
+from nx_engine.modules.evaluation.deleting import kept
 from nx_engine.modules.evaluation.graders import KINDS
 from nx_engine.modules.evaluation.graders.human import HumanLabel
 from nx_engine.modules.evaluation.models import CaseRow, LabelRow, RunCaseRow, RunRow
@@ -217,6 +218,7 @@ class Labels:
                     RunCaseRow.run_id == run.id,
                     RunCaseRow.blind.is_(False),
                     _still_right(),
+                    kept(),
                 )
             )
             for row in rows:
@@ -300,10 +302,15 @@ class Labels:
         self, test_set_id: str, config: GraderConfig, *, cursor: str | None, limit: int
     ) -> LabelPage:
         """The answers that have a label, the newest first, to correct one."""
-        query = select(LabelRow).where(
-            LabelRow.test_set_id == test_set_id,
-            LabelRow.rule == rule_key(rule_of(config)),
-            LabelRow.passed.is_not(None),
+        query = (
+            select(LabelRow)
+            .join(CaseRow, CaseRow.id == LabelRow.case_id)
+            .where(
+                LabelRow.test_set_id == test_set_id,
+                LabelRow.rule == rule_key(rule_of(config)),
+                LabelRow.passed.is_not(None),
+                kept(),
+            )
         )
         if cursor is not None:
             place = int(cursor) if cursor.isascii() and cursor.isdigit() else 0
@@ -383,7 +390,8 @@ class Labels:
         """Each label with the group of its case, in the order in which they were drawn.
 
         Labels of a case that was corrected later do not count, because the judge compared
-        the answer with something wrong.
+        the answer with something wrong. Those of a deleted case count, but no judge can look at
+        its answers any more: see `cases_without_text`.
         """
         with self._read() as db:
             rows = db.execute(
@@ -398,6 +406,10 @@ class Labels:
                 .order_by(LabelRow.place)
             )
             return [(label, group) for label, group in rows]
+
+    def cases_without_text(self, test_set_id: str) -> frozenset[str]:
+        """Deleted for good, with their answers."""
+        return self._test_sets.deleted_cases(test_set_id)
 
     def material(self, rows: Sequence[LabelRow]) -> list[tuple[Case, StoredAnswer]]:
         answers = self._answers.by_id([row.answer_id for row in rows])

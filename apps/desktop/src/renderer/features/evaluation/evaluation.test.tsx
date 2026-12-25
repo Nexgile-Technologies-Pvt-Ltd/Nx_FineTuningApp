@@ -36,6 +36,7 @@ const info = {
   graders: [{ id: 'exact', kind: 'exact', name: '', settings: {} }],
   grader_rule: 'all',
   corrected_cases: 1,
+  deleted_cases: 0,
   overlapping_cases: 2,
 };
 const testCase = {
@@ -91,7 +92,7 @@ const standard: Answers = {
   [`GET ${BASE}/test-sets/${SET}`]: () => [200, info],
   [`GET ${BASE}/test-sets/${SET}/cases`]: () => [
     200,
-    { items: [testCase], next_cursor: null, hidden_blind_cases: 4 },
+    { items: [testCase], next_cursor: null, hidden_blind_cases: 4, deleted_cases: 2 },
   ],
   [`GET ${BASE}/test-sets/${SET}/blind-uses`]: () => [200, { items: [] }],
   [`GET ${BASE}/graders`]: () => [200, kinds],
@@ -168,6 +169,7 @@ it('shows open cases only, and says how many are hidden', async () => {
   show(TestSetScreen, `/evaluation/test-sets/${SET}`, { id: SET });
   await screen.findByText('What is the sample limit?');
   expect(screen.getByText(/4 blind cases are not shown here/)).toBeTruthy();
+  expect(screen.getByText(/The text of 2 cases was deleted for good/)).toBeTruthy();
   expect(screen.getByText(/1 case of this version turned out to be wrong/)).toBeTruthy();
   expect(screen.getByText(/2 cases are also in the training data/)).toBeTruthy();
 });
@@ -243,4 +245,16 @@ it('tries a grader and shows the decision with its reason', async () => {
   expect(sentBody(request).graders).toEqual([
     { id: 'exact-1', kind: 'numeric', name: '', settings: { tolerance: 1000.5 } },
   ]);
+});
+
+it('does not offer an earlier version whose cases were deleted for good', async () => {
+  const old = { ...info, in_use: false, deleted_cases: 3, test_set: { ...testSet, version: 1 } };
+  playEngine({
+    ...standard,
+    [`GET ${BASE}/test-sets/${SET}/versions`]: () => [200, { items: [info, old] }],
+  });
+  show(TestSetScreen, `/evaluation/test-sets/${SET}?tab=versions`, { id: SET });
+  const button = await screen.findByRole('button', { name: 'Use this version' });
+  expect(button.getAttribute('aria-disabled')).toBe('true');
+  expect(screen.getByText(/The text of 3 cases was deleted for good/)).toBeTruthy();
 });

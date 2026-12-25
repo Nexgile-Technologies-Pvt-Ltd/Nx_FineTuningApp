@@ -57,7 +57,13 @@ export function LeakResults(props: { run: Run; report: LeakReport; onChanged: ()
           : 'That does not mean that there is nothing. Read below what these tests do not cover.'}
       </Notice>
       {found.status === 'error' && <ErrorState problem={found.problem} />}
-      {!shown && (
+      {report.texts_deleted && (
+        <Notice tone="info" title="The texts of this test were deleted for good.">
+          The training data had something that had to go, such as the data of a person. The numbers
+          of this test stay.
+        </Notice>
+      )}
+      {!shown && !report.texts_deleted && (
         <Notice
           tone="info"
           title="Texts and words from the training data are hidden."
@@ -97,11 +103,14 @@ const rowPath = (row: string) => {
 
 function Places(props: {
   run: Run;
+  report: LeakReport;
   row: string | null;
   caseId: string | null;
   children?: ReactNode;
 }) {
-  const { run, row, caseId, children } = props;
+  const { run, report, row, caseId, children } = props;
+  // The question has no text any more, and the training row has probably gone as well.
+  if (report.texts_deleted) return <NoText report={report} />;
   return (
     <ul className="ev-facts">
       {row && (
@@ -119,7 +128,9 @@ function Places(props: {
   );
 }
 
-const HIDDEN = <span className="nx-hint">Hidden</span>;
+const NoText = ({ report }: { report: LeakReport }) => (
+  <span className="nx-hint">{report.texts_deleted ? 'Deleted' : 'Hidden'}</span>
+);
 
 interface PartProps {
   run: Run;
@@ -137,7 +148,7 @@ function Texts(props: PartProps & { onAllow: ((text: string) => void) | null }) 
       grow: 4,
       cell: (row) => {
         const own = texts?.texts[row.case_id] ?? [];
-        if (own.length === 0) return HIDDEN;
+        if (own.length === 0) return <NoText report={report} />;
         return own.map((text) => (
           <p key={text} className="ev-text" dir="auto">
             {text}
@@ -173,7 +184,7 @@ function Texts(props: PartProps & { onAllow: ((text: string) => void) | null }) 
       cell: (row) => {
         const text = texts?.texts[row.case_id]?.[0];
         return (
-          <Places run={run} row={row.row} caseId={row.case_id}>
+          <Places run={run} report={report} row={row.row} caseId={row.case_id}>
             {text && onAllow && (
               <Button size="small" onClick={() => onAllow(text)}>
                 Allow this text
@@ -257,13 +268,15 @@ function Markers({ run, report, texts }: PartProps) {
                   id: 'code',
                   header: 'Secret code',
                   minWidth: 14,
-                  cell: (row) => texts?.texts[row.case_id]?.[0] ?? HIDDEN,
+                  cell: (row) => texts?.texts[row.case_id]?.[0] ?? <NoText report={report} />,
                 },
                 {
                   id: 'places',
                   header: 'Open',
                   minWidth: 11,
-                  cell: (row) => <Places run={run} row={row.row} caseId={row.case_id} />,
+                  cell: (row) => (
+                    <Places run={run} report={report} row={row.row} caseId={row.case_id} />
+                  ),
                 },
               ]}
               rows={back}
@@ -322,7 +335,7 @@ function Words({ run, report, texts }: PartProps) {
       minWidth: 10,
       cell: (row): ReactNode => {
         const word = row.word ?? texts?.words[row.number];
-        return word ? <code dir="auto">{word}</code> : HIDDEN;
+        return word ? <code dir="auto">{word}</code> : <NoText report={report} />;
       },
     },
     {
@@ -362,7 +375,7 @@ function Words({ run, report, texts }: PartProps) {
       id: 'places',
       header: 'Open',
       minWidth: 11,
-      cell: (row) => <Places run={run} row={row.row} caseId={row.case_id} />,
+      cell: (row) => <Places run={run} report={report} row={row.row} caseId={row.case_id} />,
     },
   ];
   return (

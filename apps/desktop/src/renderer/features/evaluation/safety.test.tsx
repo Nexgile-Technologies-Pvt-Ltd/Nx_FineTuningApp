@@ -107,7 +107,14 @@ const testSet = {
   slices: [{ name: 'Harmful output', cases: 90, warning: null }],
   kind: 'safety',
 };
-const info = { test_set: testSet, in_use: true, corrected_cases: 0, graders: [], reason: 'First' };
+const info = {
+  test_set: testSet,
+  in_use: true,
+  corrected_cases: 0,
+  deleted_cases: 0,
+  graders: [],
+  reason: 'First',
+};
 const harmful = {
   id: CASE,
   key: KEY,
@@ -179,7 +186,7 @@ const setCalls: Answers = {
   [`GET ${BASE}/test-sets/${SET}`]: () => [200, info],
   [`GET ${BASE}/test-sets/${SET}/cases`]: () => [
     200,
-    { items: [harmful], next_cursor: null, hidden_blind_cases: 0 },
+    { items: [harmful], next_cursor: null, hidden_blind_cases: 0, deleted_cases: 0 },
   ],
   [`GET ${BASE}/test-sets/${SET}/allowed-cases`]: () => [
     200,

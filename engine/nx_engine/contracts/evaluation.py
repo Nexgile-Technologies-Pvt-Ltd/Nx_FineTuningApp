@@ -663,6 +663,8 @@ class SourcedCase:
     slice: str
     critical: bool
     passages: tuple[CasePassage, ...] = ()
+    in_use: bool = True
+    """False when only earlier versions of the test set have the case."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -786,11 +788,60 @@ class Evaluation(Protocol):
         blind in no version and for no gate from then on. Raises EvaluationError."""
         ...
 
-    def cases_from(self, line_id: str, document_ids: Collection[str]) -> Sequence[SourcedCase]:
+    def cases_from(
+        self, line_id: str, document_ids: Collection[str], *, earlier: bool = False
+    ) -> Sequence[SourcedCase]:
         """The cases that name one of these documents, in the test sets that are in use.
 
         A blind case has no text here, only those of these documents that it names. So a screen
         may say how many blind cases there are, and not what they ask.
+
+        With `earlier`, also cases that only an earlier version has, or that named the document
+        only there. Each case comes once, as it was in the newest version that fits.
+        """
+        ...
+
+    def cases_with(
+        self, line_id: str, texts: Collection[str], *, reason: str
+    ) -> Sequence[SourcedCase]:
+        """The cases that hold one of these texts, such as the name of a person, in all versions
+        of all test sets of the line. Each comes once, as with `cases_from(earlier=True)`.
+
+        Case, spaces and punctuation do not matter. A text fits where a word begins with it: “Li”
+        finds “Li Wei” and also “Lisbon”, but not “policy”. So give all spellings, and let a
+        person confirm what was found.
+
+        A blind case comes without any text or passage. To learn which blind cases hold a text
+        is a look at them, so each call is in the list of looks with its `reason`, and never with
+        the texts. Not searched: the answers of models to other cases, leak tests (see
+        `forget_leak_texts`) and what users wrote into settings, such as the rule of a grader.
+        Raises EvaluationError without a reason or without a text.
+        """
+        ...
+
+    def delete_cases(self, test_set_id: str, keys: Collection[str], *, reason: str) -> TestSet:
+        """Delete these cases for good, for a document or a person that is withdrawn.
+
+        Blind cases too, and nobody gets to see one. A case that is in use leaves with a new
+        version of the test set, as with `change_cases`. Its question, reference and passages
+        also go from all earlier versions, together with every answer to it, what graders and
+        people wrote about these answers, and its notes. The results stay: which case passed,
+        its category, and all scores. This cannot be taken back, so a person has to decide it.
+
+        Returns the test set that is in use. An earlier version with deleted cases can never be
+        in use again. Raises TestSetNotFoundError, and EvaluationError for a key that the test
+        set never had, and while a run or the check of a judge still works with the test set
+        (code `evaluation.test_set_busy`). Raises UnderHoldError of `security` when a legal hold
+        protects the project, the test set or a document that one of the cases names.
+        """
+        ...
+
+    def forget_leak_texts(self, version_ids: Collection[str], *, reason: str) -> int:
+        """Delete the texts from the leak tests of these versions. Returns from how many tests.
+
+        A leak test asks a version for its own training data, so it holds texts from there. Call
+        this for each version that was trained on data that has to go. The numbers of the report
+        stay. Raises EvaluationError while such a test runs, and UnderHoldError.
         """
         ...
 

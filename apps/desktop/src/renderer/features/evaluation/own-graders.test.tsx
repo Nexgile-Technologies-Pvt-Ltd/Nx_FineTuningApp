@@ -230,6 +230,7 @@ it('offers the newer version in a test set, and keeps the settings that it still
     ],
     grader_rule: 'all',
     corrected_cases: 0,
+    deleted_cases: 0,
     overlapping_cases: 0,
   };
   const request = playEngine({
@@ -237,7 +238,7 @@ it('offers the newer version in a test set, and keeps the settings that it still
     [`GET ${BASE}/test-sets/${SET}`]: () => [200, info],
     [`GET ${BASE}/test-sets/${SET}/cases`]: () => [
       200,
-      { items: [], next_cursor: null, hidden_blind_cases: 0 },
+      { items: [], next_cursor: null, hidden_blind_cases: 0, deleted_cases: 0 },
     ],
     [`POST ${BASE}/test-sets/${SET}/versions`]: () => [201, { ...info.test_set, version: 3 }],
   });

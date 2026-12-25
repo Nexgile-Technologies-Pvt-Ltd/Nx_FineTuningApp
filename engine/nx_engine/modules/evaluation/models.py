@@ -66,7 +66,8 @@ class CaseRow(Base):
     text: Mapped[str | None]
     """JSON of an open case. NULL for a blind one."""
     sealed: Mapped[bytes | None]
-    """The same JSON of a blind case, encrypted."""
+    """The same JSON of a blind case, encrypted. When both are NULL, the case is deleted: see
+    deleting.py."""
     search_text: Mapped[str | None]
     """NULL for a blind case, so that no search can find it."""
     fingerprint: Mapped[str]
@@ -170,7 +171,8 @@ class AnswerRow(Base):
     """The run that asked. An error counts only in that run."""
     status: Mapped[str]
     body: Mapped[str | None]
-    """JSON with the text, and the passages that the model got. NULL for a blind case."""
+    """JSON with the text, and the passages that the model got. NULL for a blind case, and for a
+    deleted one."""
     sealed: Mapped[bytes | None]
     """The same for a blind case, encrypted: an answer often repeats the question."""
     problem: Mapped[str | None]

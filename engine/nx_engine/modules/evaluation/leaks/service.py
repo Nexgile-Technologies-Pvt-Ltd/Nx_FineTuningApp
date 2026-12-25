@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -28,10 +28,12 @@ from nx_engine.contracts.registry import Registry, Version
 from nx_engine.contracts.security import Audit, AuditCategory
 from nx_engine.core.ids import new_id
 from nx_engine.modules.evaluation.answers import Answers, AnswerStatus
+from nx_engine.modules.evaluation.deleting import erase, kept, refuse_while_at_work
 from nx_engine.modules.evaluation.leaks import findings, markers, questions
 from nx_engine.modules.evaluation.leaks.findings import Found, LeakReport, LeakTexts
 from nx_engine.modules.evaluation.leaks.questions import Tried
 from nx_engine.modules.evaluation.models import (
+    CaseRow,
     LeakExceptionRow,
     LeakTestRow,
     RunCaseRow,
@@ -254,6 +256,67 @@ class LeakTests:
             _TRIED.validate_python(row.tried),
             _FOUND.validate_python(row.found),
         )
+
+    def lines_of(self, version_ids: Collection[str]) -> list[str]:
+        """The model lines of these versions, as far as they have a leak test."""
+        with self._read() as db:
+            found = {
+                line_id
+                for some in batches(sorted(set(version_ids)))
+                for line_id in db.scalars(
+                    select(LeakTestRow.line_id).where(LeakTestRow.version_id.in_(some))
+                )
+            }
+        return sorted(found)
+
+    def forget(self, version_ids: Collection[str], *, reason: str) -> int:
+        """Delete everything that the tests of these versions hold from the training data, and
+        return how many tests that were. The numbers of their reports stay."""
+        reason = need_reason(reason, "The deletion of the texts of a leak test")
+        count = 0
+        with self._session() as db:
+            rows = [
+                row
+                for some in batches(sorted(set(version_ids)))
+                for row in db.execute(
+                    select(LeakTestRow, RunRow.test_set_id)
+                    .join(RunRow, RunRow.id == LeakTestRow.run_id)
+                    .where(LeakTestRow.version_id.in_(some))
+                    .order_by(LeakTestRow.run_id)
+                )
+            ]
+            for test, test_set_id in rows:
+                mine = (CaseRow.test_set_id == test_set_id, kept())
+                case_ids = db.scalars(select(CaseRow.id).where(*mine)).all()
+                if not case_ids:
+                    continue
+                refuse_while_at_work(db, test_set_id)
+                answers = erase(db, test_set_id, case_ids)
+                tried, found = findings.without_texts(
+                    _TRIED.validate_python(test.tried),
+                    None if test.found is None else _FOUND.validate_python(test.found),
+                    db.scalars(
+                        select(LeakExceptionRow.text).where(
+                            LeakExceptionRow.line_id == test.line_id
+                        )
+                    ).all(),
+                )
+                test.tried = _TRIED.dump_python(tried, mode="json")
+                test.found = None if found is None else _FOUND.dump_python(found, mode="json")
+                self._record(
+                    "leak_texts_deleted",
+                    test.line_id,
+                    {
+                        "run_id": test.run_id,
+                        "version_id": test.version_id,
+                        "deleted": len(case_ids),
+                        "answers": answers,
+                        "reason": one_line(reason),
+                    },
+                    db,
+                )
+                count += 1
+        return count
 
     # --- Exceptions ---
 

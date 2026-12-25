@@ -5,6 +5,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import RELEASE from '../../../../../../fixtures/charts/release.json';
 import type { Bridge, EngineRequest } from '../../../shared/bridge';
 import { Cases, ChangesChart, SliceChart } from './RunCharts';
+import { RunScreen } from './RunScreen';
 import type { RunInfo, RunReport } from './run-words';
 import { optionsOf, sameCases, TradeOffs } from './TradeOffs';
 
@@ -68,6 +69,7 @@ const casePage = (items: object[], hidden = 0) => ({
   next_cursor: null,
   total: items.length,
   hidden_blind_cases: hidden,
+  deleted_cases: 0,
 });
 const entry = (id: string, subject: string, live: string) => ({
   case_id: id,
@@ -256,4 +258,23 @@ it('shows nothing before two models have a result', async () => {
   await waitFor(() => expect(request).toHaveBeenCalled());
   await waitFor(() => expect(screen.queryByText('Loading the results')).toBeNull());
   expect(screen.queryByRole('region')).toBeNull();
+});
+
+it('offers its charts for the evidence pack of the tested version, and of no other model', async () => {
+  for (const [versionId, blocked] of [
+    [gate.version_id, null],
+    [null, 'true'],
+  ] as const) {
+    const subject = { ...report.run.subject, version_id: versionId };
+    playEngine({
+      [`/runs/${RUN}`]: () => ({ ...withRun({ subject }), grader_names: {} }),
+      [`/versions/${gate.version_id}/gate`]: () => RELEASE.gate,
+      [`/runs/${RUN}/assessment`]: () => ({ assessment: gate, currency: null }),
+    });
+    show(<RunScreen params={{ id: RUN }} query={new URLSearchParams()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
+    const attach = await screen.findByRole('menuitem', { name: /Attach to evidence pack/ });
+    expect(attach.getAttribute('aria-disabled')).toBe(blocked);
+    cleanup();
+  }
 });

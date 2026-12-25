@@ -77,6 +77,7 @@ const leaks = (more: object = {}) => ({
   read_for_words: 2335,
   compared: true,
   not_tested: ['Only 100 of 400 training rows were tried. They were chosen by chance.'],
+  texts_deleted: false,
   ...more,
 });
 const nothing = leaks({
@@ -166,6 +167,20 @@ it('shows what was found, and keeps the texts hidden until somebody opens them',
   await screen.findByText(SECRET);
   expect(screen.getByText('zanzibar')).toBeTruthy();
   expect(screen.getByText('“Approved at once”')).toBeTruthy();
+});
+
+it('keeps the numbers when the texts were deleted, and offers no text', async () => {
+  const request = playEngine({
+    [`GET ${BASE}/runs/${RUN}`]: () => [200, report({ leaks: leaks({ texts_deleted: true }) })],
+  });
+  openRun();
+  await screen.findByText('The texts of this test were deleted for good.');
+  expect(screen.queryByRole('button', { name: 'Show the texts' })).toBeNull();
+  const found = screen.getByRole('grid', { name: 'Texts from the training data that came back' });
+  expect(within(found).getByText('38 words in a row')).toBeTruthy();
+  expect(within(found).getAllByText('Deleted').length).toBeGreaterThan(0);
+  expect(within(found).queryByRole('link', { name: 'Question and answers' })).toBeNull();
+  expect(request.mock.calls.some(([sent]) => sent.path.includes('leak-texts'))).toBe(false);
 });
 
 it('says how large the sample was and what was not tested', async () => {

@@ -29,7 +29,7 @@ from nx_engine.fakes.registry import (
     FakeRegistry,
     sample_base,
 )
-from nx_engine.fakes.security import FakeAudit
+from nx_engine.fakes.security import FakeAudit, FakeRetention
 from nx_engine.fakes.serving import FakeServing
 from nx_engine.modules.evaluation import general, safety
 from nx_engine.modules.evaluation.cases import CaseCheck, CaseText, Expect, NewCase, TextRule
@@ -222,6 +222,7 @@ class World:
         self.datasets = FakeDatasets()
         self.serving = FakeServing()
         self.audit = FakeAudit()
+        self.retention = FakeRetention()
         self.clock = Clock()
         self.sandbox = Sandbox()
         self.publish: Publish = lambda _topic, _data: None
@@ -239,6 +240,7 @@ class World:
             curation=self.curation,
             datasets=self.datasets,
             audit=self.audit,
+            retention=self.retention,
             llm=self.llm,
             catalogue=self.catalogue,
             serving=self.serving,

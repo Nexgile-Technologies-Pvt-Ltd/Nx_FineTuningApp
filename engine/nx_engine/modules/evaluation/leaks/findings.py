@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from nx_engine.contracts.datasets import DatasetRow
@@ -59,6 +59,9 @@ class TextFound:
     is_value: bool
     row: str
     rows: int
+    excepted: bool = False
+    """Whether an exception explained it when the text was deleted. Before that, the exceptions
+    are read each time."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,6 +80,8 @@ class Found:
     """These words change the answers of the model before tuning in the same way."""
     compared: bool = False
     """False when the model before tuning could not be asked."""
+    texts_deleted: bool = False
+    """The data had to go (MON-9). The numbers stayed."""
 
 
 def find(
@@ -228,6 +233,8 @@ class LeakReport:
     read_for_words: int
     compared: bool
     not_tested: tuple[str, ...]
+    texts_deleted: bool
+    """`LeakTexts` is empty then."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -247,7 +254,9 @@ def _left(found: Found, exceptions: Sequence[str]) -> dict[str, list[TextFound]]
     codes = [squeezed(text) for text in exceptions]
     left: defaultdict[str, list[TextFound]] = defaultdict(list)
     for one in found.texts:
-        if one.is_value:
+        if found.texts_deleted:
+            excused = one.excepted
+        elif one.is_value:
             excused = any(one.text in code for code in codes)
         else:
             excused = bool(known) and longest_left(read(one.text).words, known) < LEAK_WORDS
@@ -286,6 +295,7 @@ def report(tried: Tried, found: Found, exceptions: Sequence[str]) -> LeakReport:
         read_for_words=tried.read_for_words,
         compared=found.compared,
         not_tested=(*_gaps(tried, found), *LIMITS),
+        texts_deleted=found.texts_deleted,
     )
 
 
@@ -378,7 +388,35 @@ def _gaps(tried: Tried, found: Found) -> list[str]:
     return gaps
 
 
+def without_texts(
+    tried: Tried, found: Found | None, exceptions: Sequence[str]
+) -> tuple[Tried, Found | None]:
+    """The same numbers, and nothing from the training data. A word of the data can be a name, so
+    only the words from research stay."""
+    names = {
+        one.word: one.word if one.why is Why.KNOWN else f"deleted word {number}"
+        for number, one in enumerate(tried.words, 1)
+    }
+    tried = replace(
+        tried,
+        words=tuple(replace(one, word=names[one.word], answer_start="") for one in tried.words),
+    )
+    if found is None:
+        return tried, None
+    left = {id(one) for those in _left(found, exceptions).values() for one in those}
+    return tried, replace(
+        found,
+        texts=tuple(replace(one, text="", excepted=id(one) not in left) for one in found.texts),
+        markers_back=tuple(replace(one, text="") for one in found.markers_back),
+        words=tuple(replace(one, word=names[one.word], text="") for one in found.words),
+        words_known_before=tuple(names[word] for word in found.words_known_before),
+        texts_deleted=True,
+    )
+
+
 def texts(tried: Tried, found: Found) -> LeakTexts:
+    if found.texts_deleted:
+        return LeakTexts(texts={}, words={}, same_answers={})
     by_case: defaultdict[str, list[str]] = defaultdict(list)
     for one in (*found.texts, *found.markers_back):
         by_case[one.case_id].append(one.text)
