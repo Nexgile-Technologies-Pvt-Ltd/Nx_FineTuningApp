@@ -148,7 +148,6 @@ class Chat:
     """Why a model could not even begin to load."""
     one_by_one: bool = False
     """Both models do not fit into memory. Each is loaded when it is its turn."""
-    asking: set[Side] = field(default_factory=set)
     turns: list[Turn] = field(default_factory=list)
     cancel: CancelToken = field(default_factory=CancelToken)
     worker: threading.Thread | None = None
@@ -362,7 +361,7 @@ class Chats:
                 raise problem
             endpoint_id = self._load(chat, side, may_swap=chat.one_by_one)
             self._wait(endpoint_id, answer, cancel)
-            self._write(chat, turn, side, answer, cancel)
+            self._write(chat, turn, side, endpoint_id, cancel)
         except _Stopped:
             self._end(answer, AnswerState.STOPPED)
         except (ServingError, CallRefusedError, AppError) as error:
@@ -387,11 +386,13 @@ class Chats:
                 raise _Stopped
 
     def _write(
-        self, chat: Chat, turn: Turn, side: Side, answer: Answer, cancel: CancelToken
+        self, chat: Chat, turn: Turn, side: Side, endpoint_id: str, cancel: CancelToken
     ) -> None:
+        answer = turn.answers[side]
         request = calls.GenerateRequest(
             model_id=chat.base_model_id,
             version_id=chat.version_id if side is Side.TUNED else None,
+            endpoint_id=endpoint_id,
             messages=self._messages(chat, turn, side),
             context=CallContext(project_id=chat.project_id, line_id=chat.line_id),
             max_output_tokens=turn.settings.longest_answer,
@@ -399,22 +400,16 @@ class Chats:
             use_cache=False,  # A person who asks again wants a new answer.
             local_only=True,
         )
-        with self._lock:
-            chat.asking.add(side)
         started = time.monotonic()
-        try:
-            for piece in self._llm().stream(request, models.Purpose.BASE, cancel=cancel):
-                with self._lock:
-                    if piece.text:
-                        if answer.first_word_ms is None:
-                            answer.first_word_ms = (time.monotonic() - started) * 1000
-                        answer.state = AnswerState.WRITING
-                        answer.text += piece.text
-                    if piece.result is not None:
-                        self._take(answer, piece.result)
-        finally:
+        for piece in self._llm().stream(request, models.Purpose.BASE, cancel=cancel):
             with self._lock:
-                chat.asking.discard(side)
+                if piece.text:
+                    if answer.first_word_ms is None:
+                        answer.first_word_ms = (time.monotonic() - started) * 1000
+                    answer.state = AnswerState.WRITING
+                    answer.text += piece.text
+                if piece.result is not None:
+                    self._take(answer, piece.result)
 
     def _take(self, answer: Answer, result: calls.GenerateResult) -> None:
         answer.text = result.text or answer.text
@@ -462,16 +457,6 @@ class Chats:
                 found.append(calls.Message(role="assistant", content=text))
         found.append(calls.Message(role="user", content=turn.question))
         return tuple(found)
-
-    def server_for(self, ref: ModelRef) -> str | None:
-        """The server of a chat that asks this model now. `llm` starts what it asks, and this
-        leads it to the server that is there, so that nothing stays when the chat closes."""
-        with self._lock:
-            for chat in self._chats.values():
-                for side in chat.asking:
-                    if chat.refs[side] == ref:
-                        return chat.endpoints.get(side)
-        return None
 
     # --- models ---
 

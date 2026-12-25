@@ -221,8 +221,6 @@ class ServingService:
     # --- model servers ---
 
     def start(self, model_ref: ModelRef, purpose: Purpose) -> Endpoint:
-        if purpose is Purpose.EVALUATION and (of_chat := self.chats.server_for(model_ref)):
-            return self._controller.get(of_chat)
         before = {endpoint.id for endpoint in self._controller.endpoints()}
         endpoint = self._controller.start(model_ref, purpose)
         if endpoint.id not in before:
