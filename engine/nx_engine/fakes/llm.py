@@ -234,6 +234,10 @@ class FakeLlm:
             sample_data=True,
         )
 
+    def forget_answers(self) -> int:
+        """It keeps none."""
+        return 0
+
     def find_route(self, model_id: str, version_id: str | None = None) -> ModelRoute:
         """Open models run here, and hosted ones have a made-up connection."""
         model = self.catalogue.get_model(model_id)

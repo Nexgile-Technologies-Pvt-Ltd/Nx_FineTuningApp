@@ -396,8 +396,8 @@ class LlmService:
             )
         return self._targets.describe(plan, target)
 
-    def clear_answers(self) -> int:
-        """Forget every kept answer. The next question is asked and paid again."""
+    def forget_answers(self) -> int:
+        """The next same question is asked and paid for again."""
         self._audit.record("llm.answers_cleared", "llm_answers", "all", {})
         return self.answers.clear()
 
@@ -426,6 +426,7 @@ class LlmService:
         )
         request = _with_limits(request, plan)
         key = key_of(request, target=plan.identity) if request.use_cache else None
+        asked_in = self.answers.forgotten
         if key is not None and (kept := self.answers.find(key)):
             result = self._from_kept(kept, request, decision, started)
             if result is not None:
@@ -466,7 +467,7 @@ class LlmService:
             outcome = self._answer(call, plan, request, ask, held, cancel, say)
             answered_at = self._now()
             if key is not None and outcome.status is ResultStatus.COMPLETE:
-                self._keep(key, call, outcome, answered_at)
+                self._keep(key, call, outcome, answered_at, asked_in)
         finally:
             self._say_ended(call, outcome, started)
         return GenerateResult(
@@ -853,7 +854,9 @@ class LlmService:
 
     # --- kept answers ----------------------------------------------------------
 
-    def _keep(self, key: str, call: _Call, outcome: _Outcome, answered_at: datetime) -> None:
+    def _keep(
+        self, key: str, call: _Call, outcome: _Outcome, answered_at: datetime, asked_in: int
+    ) -> None:
         answer = outcome.answer
         kept = KeptAnswer(
             model_version=self._version(call, answer),
@@ -862,7 +865,7 @@ class LlmService:
             settings_not_used=outcome.not_used,
             answered_at=answered_at,
         )
-        self.answers.keep(key, call.model_id, kept)
+        self.answers.keep(key, call.model_id, kept, asked_in=asked_in)
 
     def _from_kept(
         self,

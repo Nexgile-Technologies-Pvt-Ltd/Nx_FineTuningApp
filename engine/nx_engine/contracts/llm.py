@@ -502,3 +502,9 @@ class Llm(Protocol):
         """Say where questions to this model would go. Nothing is sent and nothing starts, so a
         plan can ask this for every model. The licence gate is not asked."""
         ...
+
+    def forget_answers(self) -> int:
+        """Delete every kept answer, because something that they can hold was withdrawn, such as a
+        document or the data of a person (MON-9). An answer that is on its way now is not kept
+        either. The next same question is asked and paid for again. Returns how many there were."""
+        ...

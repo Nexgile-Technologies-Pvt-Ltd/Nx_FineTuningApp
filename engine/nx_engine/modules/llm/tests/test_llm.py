@@ -533,6 +533,25 @@ def test_kept_answers_end(world: World, server: StandIn) -> None:
     assert world.answers.count() == 0
 
 
+def test_a_withdrawn_document_leaves_no_kept_answer(world: World) -> None:
+    """Asked by #170: one that is on its way while everything is forgotten is not kept either."""
+
+    meanwhile = [world.llm.forget_answers]
+
+    def answer(_request: object) -> Reply:
+        while meanwhile:
+            assert meanwhile.pop()() == 0
+        return openai_says("What the document said")
+
+    with StandIn(answer=answer) as server:
+        world.connect(server, OPEN)
+        assert world.llm.generate(ask(), TEACHER).text == "What the document said"
+        assert world.answers.count() == 0
+        assert not world.llm.generate(ask(), TEACHER).from_cache
+        assert world.llm.forget_answers() == 1
+        assert not world.llm.generate(ask(), TEACHER).from_cache
+
+
 # --- models on this computer ---------------------------------------------------
 
 
