@@ -93,11 +93,18 @@ class ModelGaveNoAnswerError(RouterError):
 
 class GatewayLink:
     def __init__(
-        self, options: LinkOptions, *, build: Callable[[], Bundle], entries: EntryStore
+        self,
+        options: LinkOptions,
+        *,
+        build: Callable[[], Bundle],
+        entries: EntryStore,
+        take_copies: Callable[[Mapping[str, Any]], None],
     ) -> None:
         self._options = options
         self._build = build
         self._entries = entries
+        self._take_copies = take_copies
+        self._copies_read: tuple[str, int] | None = None
         self._lock = threading.RLock()
         """Held while the gateway is started or gets new settings."""
         self._stop = threading.Event()
@@ -118,7 +125,7 @@ class GatewayLink:
         with self._lock:
             if self._threads or self._stop.is_set():
                 return
-            for work in (self._keep_running, self._fetch_entries):
+            for work in (self._keep_running, self._fetch_entries, self._fetch_copies):
                 thread = threading.Thread(target=work, name=f"router{work.__name__}", daemon=True)
                 self._threads.append(thread)
                 thread.start()
@@ -303,6 +310,33 @@ class GatewayLink:
         )
         if found["entries"]:
             self._entries.store(found["instance"], found["entries"])
+        return bool(found["waiting"])
+
+    def _fetch_copies(self) -> None:
+        """Requests with their texts, for `traces`. An error here says its type only, because
+        a message could hold a text."""
+        while not self._stop.is_set():
+            try:
+                more = self._fetch_copies_once()
+            except GatewayUnreachableError:
+                self._stop.wait(1.0)
+            except Exception as error:
+                log.error("Copies for `traces` could not be handed over: %s", type(error).__name__)
+                self._copies_read = None  # They come again. `traces` knows those that it has.
+                self._stop.wait(5.0)
+            else:
+                if not more:
+                    self._stop.wait(GROUP_SECONDS)
+
+    def _fetch_copies_once(self) -> bool:
+        instance, number = self._copies_read or ("", 0)
+        query = {"instance": instance, "after": number, "wait": WAIT_SECONDS}
+        found = self._request(
+            "GET", "/control/copies", params=query, timeout=WAIT_SECONDS + CALL_SECONDS
+        )
+        if found["copies"] or found["not_given"]:
+            self._take_copies(found)
+        self._copies_read = found["instance"], found["last"]
         return bool(found["waiting"])
 
     # The process

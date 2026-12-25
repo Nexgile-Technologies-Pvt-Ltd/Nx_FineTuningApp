@@ -50,6 +50,7 @@ class Control:
                 Route("/control/status", self._status, methods=["GET"]),
                 Route("/control/settings", self._settings, methods=["PUT"]),
                 Route("/control/entries", self._entries, methods=["GET"]),
+                Route("/control/copies", self._copies, methods=["GET"]),
                 Route("/control/ask", self._ask, methods=["POST"]),
                 Route("/control/shadows/take", self._take_shadows, methods=["POST"]),
                 Route("/control/leave", self._leave, methods=["POST"]),
@@ -119,6 +120,22 @@ class Control:
             instance=query.get("instance"), after=after, limit=limit, wait_seconds=wait
         )
         return Response(batch.encode(), media_type="application/json")
+
+    async def _copies(self, request: Request) -> Response:
+        """Requests with their texts, for `traces`. They are nowhere else."""
+        if refused := self._refused(request):
+            return refused
+        query = request.query_params
+        try:
+            after = max(0, int(query.get("after", "0")))
+            limit = min(max(1, int(query.get("limit", "100"))), MAX_READ)
+            wait = min(max(0.0, float(query.get("wait", "0"))), MAX_WAIT_SECONDS)
+        except ValueError:
+            return JSONResponse({"code": "gateway.query_not_valid"}, status_code=400)
+        content = await self.runtime.copies.read(
+            instance=query.get("instance"), after=after, limit=limit, wait_seconds=wait
+        )
+        return Response(content, media_type="application/json")
 
     async def _ask(self, request: Request) -> Response:
         """The engine tests one model with a question of its own."""

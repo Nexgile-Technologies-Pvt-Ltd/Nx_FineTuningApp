@@ -210,6 +210,9 @@ class Agent(_Frozen):
     """When one of these is set, it counts, whatever the request says."""
     speaks_for: SpeaksFor | None = None
     """This one is a gateway that names the agent of each request. None: a plain agent."""
+    capture: Literal["with_yes", "all"] | None = None
+    """Copies of its requests go to `traces`: only those that say yes themselves, or all that
+    do not say no. None: no copy is made."""
 
 
 class Key(_Frozen):

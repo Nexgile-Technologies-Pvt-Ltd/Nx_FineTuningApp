@@ -24,6 +24,7 @@ from nx_engine.contracts.router import (
 from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.agents import Agents
 from nx_engine.modules.router.budgets import GatewayBudgets
+from nx_engine.modules.router.copies import capture_of
 from nx_engine.modules.router.decision_log import as_candidate
 from nx_engine.modules.router.models import AgentRow
 from nx_engine.modules.router.parts import Parts
@@ -214,6 +215,7 @@ class Routing:
         return put_together(
             budgets=budgets,
             expected_passages=passages,
+            capture=capture_of(self._parts.traces),
             listen=listen or Listen(),
             agents=agents,
             keys=self._agents.key_rows(),

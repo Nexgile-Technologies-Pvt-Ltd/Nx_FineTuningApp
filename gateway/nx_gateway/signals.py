@@ -70,6 +70,7 @@ def unlike_training(profile: Familiar, question: str) -> Signal | None:
 
 @dataclass(slots=True)
 class _Call:
+    id: str = ""
     name: str = ""
     arguments: str = ""
     is_function: bool = True
@@ -116,6 +117,7 @@ class Answer:
         if isinstance(function, dict):
             known.name += str(function.get("name") or "")
             known.arguments += str(function.get("arguments") or "")
+        known.id = known.id or str(call.get("id") or "")
 
     @property
     def text(self) -> str:
@@ -124,6 +126,23 @@ class Answer:
     @property
     def calls(self) -> Sequence[_Call]:
         return tuple(self._calls.values())
+
+    def message(self) -> dict[str, Any] | None:
+        """The answer as one message in the format of OpenAI. None when nothing came."""
+        text, calls = self.text, self.calls
+        if not text and not calls:
+            return None
+        message: dict[str, Any] = {"role": "assistant", "content": text or None}
+        if calls:
+            message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in calls
+            ]
+        return message
 
     @property
     def confidence(self) -> float | None:

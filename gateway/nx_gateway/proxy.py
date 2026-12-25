@@ -27,6 +27,7 @@ from nx_gateway.attempt import (
 from nx_gateway.behind import TASK_HEADER, named_agent
 from nx_gateway.budgets import first_answer
 from nx_gateway.conversations import Talk
+from nx_gateway.copies import Copy
 from nx_gateway.decide import (
     BUDGET_REACHED,
     BUDGET_SWITCH,
@@ -153,6 +154,8 @@ class Exchange:
         """This request got the answer of an earlier one, which the log has already."""
         self._target: Target | None = None
         self._talk: Talk | None = None
+        self._copy: tuple[Agent, Copy] | None = None
+        """For `traces`, when this agent is captured."""
         self._decision: Decision | None = None
         self._request: Request | None = None
         self._choose: Callable[..., Decision] | None = None
@@ -236,6 +239,10 @@ class Exchange:
                 if entry.target_id in expensive:
                     entry.details["expensive"] = True
                 self._look_for_additions()
+                if self._copy is not None:
+                    agent, copy = self._copy
+                    model = self._target.name if self._target is not None else None
+                    self.runtime.copies.add(copy, agent, entry, model)
                 number = self.runtime.log.add(entry)
                 self.runtime.tally.add(
                     entry,
@@ -261,6 +268,8 @@ class Exchange:
             self.entry.user_digest = self.runtime.digests.user(user)
         if self.entry.operation == CHAT:
             self._talk = self._conversation(book, agent, headers, payload)
+            copy = self.runtime.copies.begin(agent, headers, payload, len(body))
+            self._copy = (agent, copy) if copy is not None else None
         limits = _time_limits(headers, book.settings.timeouts, self.watch)
         input_tokens = len(body) // BYTES_PER_TOKEN
         longest = count(payload.get("max_completion_tokens", payload.get("max_tokens")))
@@ -610,6 +619,7 @@ class Exchange:
         noted, failed = entry.decision, self._failed
         reading = self._talk.reading if self._talk is not None else None
         heard = reading.kept() if reading is not None else None
+        copied = self._copy[1].answer if self._copy is not None else None
 
         to = book.targets[stronger.candidate.target_id]
         entry.details["hard_case"]["first"] = {
@@ -638,6 +648,8 @@ class Exchange:
             setattr(entry, name, value)
         if reading is not None and heard is not None:
             reading.back_to(heard)
+        if self._copy is not None and copied is not None:
+            self._copy[1].answer = copied
         self._note_hard_case(decision, signal, error=failure.error)
         return False
 
@@ -922,11 +934,13 @@ class Exchange:
             reply=self.reply,
             watch=self.watch,
             hear=self._hear,
-            looks=work.rule is not None or self._drawn is not None,
+            looks=work.rule is not None or self._drawn is not None or self._copy is not None,
             asks_confidence=asks_confidence,
             holds=work.holds,
             last_words=lambda answer: self._last_words(work, answer),
         )
+        if self._copy is not None:
+            self._copy[1].answer = attempt.answer
         began = self.watch.elapsed_ms()
         asked = {"target_id": work.target.id, "span_id": secrets.token_hex(8), "after_ms": began}
         entry.asked.append(asked)

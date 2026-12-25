@@ -22,6 +22,7 @@ from pydantic import SecretStr, ValidationError
 from nx_gateway.additions import Additions
 from nx_gateway.budgets import Tally
 from nx_gateway.conversations import Conversations
+from nx_gateway.copies import Copies
 from nx_gateway.decide import Book
 from nx_gateway.errors import KeyRefusedError, model_error
 from nx_gateway.fallback import Breaker
@@ -63,6 +64,7 @@ class Runtime:
         self.tally = Tally(self.log.instance)
         self.guard = Guard(self.log.notice)
         self.repeats = Repeats()
+        self.copies = Copies()
         self.conversations = Conversations(self.digests)
         self.shadows = Shadows(self)
         self.no_confidence: set[tuple[object, ...]] = set()

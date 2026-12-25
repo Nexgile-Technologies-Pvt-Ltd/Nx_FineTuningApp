@@ -3,4 +3,4 @@ owner = "dev149"
 # Set to false to hide it: no route, no table and no menu entry.
 enabled = true
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "catalogue", "pricing", "cost", "serving", "registry", "evaluation", "datasets"]
+depends_on = ["projects", "security", "catalogue", "pricing", "cost", "serving", "registry", "evaluation", "datasets", "traces"]

@@ -22,6 +22,7 @@ from nx_gateway.settings import (
 from pydantic import SecretStr
 
 from nx_engine.modules.router.agents import tasks_of
+from nx_engine.modules.router.copies import Capture
 from nx_engine.modules.router.models import AgentRow, KeyRow
 from nx_engine.modules.router.policy import RoutingFallback
 from nx_engine.modules.router.targets import Resolved
@@ -53,6 +54,7 @@ def put_together(
     shadows: Sequence[Shadow] = (),
     budgets: Budgets | None,
     expected_passages: frozenset[str] = frozenset(),
+    capture: Mapping[str, Capture] | None = None,
 ) -> Snapshot:
     """``models`` holds each model that an agent or the policy names, under that name."""
     targets: dict[str, Target] = {m.target.id: m.target for m in models.values()}
@@ -77,6 +79,7 @@ def put_together(
                 region=row.region,
                 user_group=row.user_group,
                 speaks_for=SpeaksFor(row.speaks_for) if row.speaks_for is not None else None,
+                capture=(capture or {}).get(row.id),
             )
             for row in agents
         ),

@@ -20,6 +20,7 @@ from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import Serving
+from nx_engine.contracts.traces import Traces
 from nx_engine.core import jobs
 from nx_engine.core.types import utc_now
 
@@ -40,6 +41,7 @@ class Parts:
     datasets: Datasets
     cost: Cost
     security: Security
+    traces: Traces
     publish: Publish
     folder: Callable[[], Path]
     """Where the gateway keeps its own files."""

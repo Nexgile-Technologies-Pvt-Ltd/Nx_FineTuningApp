@@ -27,6 +27,7 @@ from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.serving import FakeServing
+from nx_engine.fakes.traces import FakeTraces
 from nx_engine.modules.router.agents import AgentValues
 from nx_engine.modules.router.models import Base
 from nx_engine.modules.router.parts import Parts
@@ -70,6 +71,7 @@ class World:
         self.datasets = FakeDatasets()
         self.cost = FakeCost(self.pricing, now=lambda: self.now or utc_now())
         self.security = FakeSecurity()
+        self.traces = FakeTraces((), rules=(), left_out={})
         # The stand-in never connects. The gateway is our own process on this computer.
         self.security.egress.client = own_process_client  # type: ignore[method-assign]
         self.published: list[str] = []
@@ -92,6 +94,7 @@ class World:
                 datasets=self.datasets,
                 cost=self.cost,
                 security=self.security,
+                traces=self.traces,
                 publish=lambda topic, data: self.published.append(topic),
                 folder=lambda: self.folder / "gateway",
                 clock=lambda: self.now or utc_now(),

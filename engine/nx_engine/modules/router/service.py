@@ -63,12 +63,14 @@ from nx_engine.contracts.security import (
     Security,
 )
 from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
+from nx_engine.contracts.traces import Traces
 from nx_engine.core import db, events, host
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
 from nx_engine.modules.router.asking import Asking
 from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.confidence import ConfidenceChecks
+from nx_engine.modules.router.copies import delivery_of
 from nx_engine.modules.router.decision_log import DecisionLog
 from nx_engine.modules.router.hard_stats import TaskHardCases, task_hard_cases
 from nx_engine.modules.router.ledger import LedgerLink
@@ -135,6 +137,7 @@ def create() -> Router:
             datasets=later(lambda: modules.get(Datasets)),
             cost=later(lambda: modules.get(Cost)),
             security=security,
+            traces=later(lambda: modules.get(Traces)),
             publish=publish,
             folder=lambda: host.workspace().folder / "gateway",
         )
@@ -245,7 +248,10 @@ class RouterService:
             if self._link is None:
                 self._listen()
                 self._link = GatewayLink(
-                    self._link_options(), build=lambda: self.snapshot().bundle, entries=self
+                    self._link_options(),
+                    build=lambda: self.snapshot().bundle,
+                    entries=self,
+                    take_copies=lambda found: self._parts.traces.take(delivery_of(found)),
                 )
                 # For an engine that ends without closing the workspace first.
                 atexit.register(self.stop)
