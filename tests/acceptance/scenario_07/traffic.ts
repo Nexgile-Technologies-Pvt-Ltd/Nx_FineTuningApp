@@ -1,5 +1,8 @@
 /** Sends requests to the gateway as an agent does, and counts who answered. */
 
+/** What the agent does, as the policy names it. */
+export const TASK = 'Sample claims';
+
 export interface Agent {
   /** The base address that the app gives to the agent, up to and with `/v1`. */
   address: string;
@@ -7,7 +10,7 @@ export interface Agent {
 }
 
 export interface Answer {
-  /** The stand-in model that answered, or null when the caller got an error. */
+  /** The version or the model that answered, or null when the caller got an error. */
   model: string | null;
   status: number;
   error: string | null;
@@ -17,7 +20,7 @@ export interface Answer {
 export async function ask(
   agent: Agent,
   conversation: string,
-  options: { stream?: boolean } = {},
+  options: { stream?: boolean; dataClass?: string } = {},
 ): Promise<Answer> {
   const failed = (status: number, error: string): Answer => ({
     model: null,
@@ -32,6 +35,9 @@ export async function ask(
         authorization: `Bearer ${agent.key}`,
         'content-type': 'application/json',
         'x-nx-conversation': conversation,
+        'x-nx-task': TASK,
+        // Without a class, the strictest limit counts, and the provider would never be asked.
+        'x-nx-data-class': options.dataClass ?? 'general',
       },
       body: JSON.stringify({
         model: 'auto',
@@ -66,13 +72,17 @@ export class SteadyTraffic {
   private running = true;
   private readonly callers: Promise<void>[];
 
-  constructor(agent: Agent, callers = 8) {
+  constructor(
+    agent: Agent,
+    private readonly name: string,
+    callers = 8,
+  ) {
     let next = 0;
     this.callers = Array.from({ length: callers }, async () => {
       while (this.running) {
         next += 1;
-        // Every fifth answer is streamed, and each conversation has three requests.
-        const conversation = `conversation-${Math.floor(next / 3)}`;
+        // Every fifth answer is streamed, and each conversation has two requests.
+        const conversation = `${this.name}-${Math.floor(next / 2)}`;
         const answer = await ask(agent, conversation, { stream: next % 5 === 0 });
         this.answers.push(answer);
         // An error can come at once. Without a pause nothing else in this process would get a turn.
@@ -93,6 +103,18 @@ export class SteadyTraffic {
     await Promise.all(this.callers);
     return this.answers;
   }
+}
+
+/** The version that each conversation got. Throws when one of them got two. */
+export function versionOfEach(answers: readonly Answer[]): Map<string, string | null> {
+  const found = new Map<string, string | null>();
+  for (const { conversation, model } of answers) {
+    if (found.has(conversation) && found.get(conversation) !== model) {
+      throw new Error(`${conversation} got ${found.get(conversation)} and then ${model}`);
+    }
+    found.set(conversation, model);
+  }
+  return found;
 }
 
 /** How many answers came from each model. Errors are under `error`. */
