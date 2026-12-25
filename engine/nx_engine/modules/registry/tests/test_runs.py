@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 from typing import cast
 
@@ -37,7 +38,9 @@ class SampleRuns(FakeTraining):
     """The fake of ``training``, with datasets and files that the other fakes know."""
 
     def __init__(self) -> None:
-        super().__init__(speed=1e9)
+        # Each look at the clock is a second later, so a run has always ended. The clock of
+        # Windows moves in steps of 16 ms, and between two of them no time has gone by.
+        super().__init__(speed=1e9, clock=itertools.count().__next__)
         self.left_nothing: set[str] = set()
 
     def result_files(self, run_id: str) -> Sequence[ResultFile]:
