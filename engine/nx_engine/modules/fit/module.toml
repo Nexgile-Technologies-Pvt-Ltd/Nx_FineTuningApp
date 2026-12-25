@@ -4,4 +4,4 @@ owner = "dev6"
 # `uv run nx dev --enable fit` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "pricing", "cost", "catalogue", "llm", "compute", "evaluation"]
+depends_on = ["projects", "security", "pricing", "cost", "catalogue", "llm", "compute", "evaluation", "datasets", "curation"]

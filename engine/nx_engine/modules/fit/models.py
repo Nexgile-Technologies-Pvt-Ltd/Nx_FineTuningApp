@@ -153,3 +153,40 @@ class OverrideRow(Base):
     closed_because: Mapped[str | None]
 
     __table_args__ = (Index("ix_fit_overrides_line", "line_id", "id"),)
+
+
+class PromptRow(Base):
+    """One version of the prompt of a model line. A change makes a new version."""
+
+    __tablename__ = "fit_prompts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    number: Mapped[int]
+    source: Mapped[str]
+    text: Mapped[str]
+    note: Mapped[str]
+    based_on: Mapped[str | None]
+    created_at: Mapped[datetime]
+
+    __table_args__ = (Index("uq_fit_prompts_number", "line_id", "number", unique=True),)
+
+
+class ComparisonRow(Base):
+    """One test of the cheaper options. The results stay with the evaluation runs."""
+
+    __tablename__ = "fit_comparisons"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    created_at: Mapped[datetime]
+    test_set_id: Mapped[str]
+    test_set_name: Mapped[str]
+    test_set_version: Mapped[int]
+    options: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    """Each option with its model, its prompt and its run, or why it was not tested."""
+    cancelled_at: Mapped[datetime | None]
+
+    __table_args__ = (Index("ix_fit_comparisons_line", "line_id", "id"),)

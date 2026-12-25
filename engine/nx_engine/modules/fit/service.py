@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from functools import cached_property
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute
-from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.cost import Cost
+from nx_engine.contracts.curation import Curation
+from nx_engine.contracts.datasets import Datasets, DatasetVersion, RowKind, VersionState
+from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import (
     FitError,
     FitVerdict,
@@ -17,6 +20,7 @@ from nx_engine.contracts.fit import (
     RunKind,
     StartDecision,
 )
+from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import Security
@@ -29,6 +33,8 @@ from .estimate.inputs import FitEstimateInputs
 from .estimate.payback import FitOutcome
 from .estimate.result import FitEstimate
 from .estimate.service import EstimateService
+from .options.prompts import Examples, PromptService
+from .options.service import ComparisonService
 from .overrides import Overrides
 from .usage.service import UsageService
 
@@ -50,6 +56,10 @@ class FitService:
         self._now = now
         self._new_id = new_id
         self._in_background = in_background
+
+    def start(self) -> None:
+        """Go on with the comparisons that the end of the app interrupted."""
+        self.comparisons.go_on()
 
     @cached_property
     def usage(self) -> UsageService:
@@ -80,6 +90,43 @@ class FitService:
             now=self._now,
             new_id=self._new_id,
         )
+
+    @cached_property
+    def prompts(self) -> PromptService:
+        """The prompts of the lines, as versions."""
+        datasets, evaluation = registry.get(Datasets), registry.get(Evaluation)
+        return PromptService(
+            projects=registry.get(Projects),
+            examples=Examples(datasets, evaluation.hidden_dataset_rows),
+            model=registry.get(Llm),
+            audit=registry.get(Security).audit,
+            now=self._now,
+            new_id=self._new_id,
+        )
+
+    @cached_property
+    def comparisons(self) -> ComparisonService:
+        """The tests of the cheaper options."""
+        return ComparisonService(
+            projects=registry.get(Projects),
+            pricing=registry.get(Pricing),
+            catalogue=registry.get(Catalogue),
+            evaluation=registry.get(Evaluation),
+            curation=registry.get(Curation),
+            cost=registry.get(Cost),
+            audit=registry.get(Security).audit,
+            prompts=self.prompts,
+            now=self._now,
+            new_id=self._new_id,
+        )
+
+    def datasets_of(self, line_id: str) -> Sequence[DatasetVersion]:
+        """The frozen versions of a line that hold questions with answers."""
+        return [
+            version
+            for version in registry.get(Datasets).list_versions(line_id=line_id)
+            if version.state is VersionState.FROZEN and RowKind.CHAT in version.kinds
+        ]
 
     @cached_property
     def _overrides(self) -> Overrides:

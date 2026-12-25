@@ -14,12 +14,14 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
 from .estimate.api import router as estimate_router
+from .options.api import router as options_router
 from .service import FitService
 from .usage.api import router as usage_router
 
 router = APIRouter()
 router.include_router(usage_router, prefix="/usage")
 router.include_router(estimate_router, prefix="/estimates")
+router.include_router(options_router)
 
 Sentence = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2_000)]
 
