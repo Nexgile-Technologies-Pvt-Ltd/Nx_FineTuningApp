@@ -88,7 +88,7 @@ class Targets:
     # Models that serving does not run
 
     def register(self, spec: TargetSpec, target_id: str | None = None) -> Target:
-        spec = _checked_spec(spec)
+        spec = checked_spec(spec)
         now = self._parts.clock()
         with self._parts.session() as session:
             if target_id is None:
@@ -543,7 +543,7 @@ def _as_target(target: gateway.Target, price_path: str | None) -> Target:
     )
 
 
-def _checked_spec(spec: TargetSpec) -> TargetSpec:
+def checked_spec(spec: TargetSpec) -> TargetSpec:
     if spec.kind is ModelKind.TUNED:
         raise TargetNotAllowedError(
             "A tuned version comes from serving, not from this list.",

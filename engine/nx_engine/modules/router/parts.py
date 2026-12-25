@@ -17,7 +17,7 @@ from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import Gates, Registry
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import Serving
 from nx_engine.contracts.traces import Traces
@@ -35,6 +35,7 @@ class Parts:
     projects: Projects
     serving: Serving
     registry: Registry
+    gates: Gates
     catalogue: Catalogue
     pricing: Pricing
     evaluation: Evaluation

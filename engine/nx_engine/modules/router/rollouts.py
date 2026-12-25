@@ -34,6 +34,7 @@ from nx_engine.contracts.serving import (
     SwitchState,
 )
 from nx_engine.core.ids import new_id
+from nx_engine.modules.router.approval import Approval
 from nx_engine.modules.router.job_budgets import is_free, set_job_budget
 from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.parts import Parts
@@ -102,6 +103,7 @@ class Rollouts:
         routing: Routing,
         servers: ModelServers,
         watch: RolloutWatch,
+        approval: Approval,
         *,
         changed: Callable[[], None],
         log_problem: Callable[[], str | None],
@@ -115,6 +117,7 @@ class Rollouts:
         self._servers = servers
         self._watch = watch
         self.log_problem = log_problem
+        self._approval = approval
         servers.used_by(lambda: {move.to_target_id for move in store.active()})
         # A person and the app itself never change a move at the same time.
         self._lock = threading.RLock()
@@ -190,6 +193,10 @@ class Rollouts:
             to_model = self.model_of(to_target_id)
             new = self.allowed(to_model, task)
             from_model, old = self._old_model(task, new, from_target_id)
+            earlier = sum(move.task == task for move in self._store.every())
+            self._approval.of_move(
+                task, old.target, new.target, plan, earlier, by_itself=goes_on_alone
+            )
             move_id = new_id()
             for limit in limits:
                 self._prepare_limit(limit, move_id, task, new)
