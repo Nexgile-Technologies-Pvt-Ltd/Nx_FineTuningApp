@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -210,6 +211,18 @@ def test_a_change_that_was_taken_back_takes_its_suggestion_with_it(rules: Rules)
         take(rules, first, "By when?", "In time.")
 
 
+def test_only_the_rule_of_the_case_is_marked(rules: Rules) -> None:
+    """The same passage has another rule that changed too, and another case asks for that one."""
+    filing = FILING.replace("30 days", "14 days").replace("ten years", "six years")
+    rules.write(POLICY, [filing, TRAINS, HOTELS])
+    rules.cut()
+    marked = {rules.names([it])[0]: it.passages[0].new_sentences for it in rules.open()}
+    assert marked == {
+        "deadline": ("You must file a claim within 14 days of the trip.",),
+        "receipts": ("Receipts are kept for six years.",),
+    }
+
+
 def test_a_new_rule_suggests_a_new_case(rules: Rules) -> None:
     dogs = "Dogs may travel with you for 25 euros a trip."
     rules.write(POLICY, [FILING, TRAINS, HOTELS, f"Animals\n\n{dogs}"])
@@ -228,6 +241,21 @@ def test_a_new_rule_suggests_a_new_case(rules: Rules) -> None:
     ]
     assert added.passages[0].page == 4
     assert rules.open() == [], "the rule has a case now"
+
+
+def test_a_new_rule_is_found_when_the_cases_were_typed(rules: Rules) -> None:
+    """Whoever types a case names the document, and not its version."""
+    for name in rules.keys:
+        case = rules.case(name)
+        typed = [replace(it, document_version=None, chunk_id=None) for it in case.passages]
+        rules.evaluation.sourced[case.key] = replace(case, passages=tuple(typed))
+    dogs = "Dogs may travel with you for 25 euros a trip."
+    new_hotels = HOTELS.replace("120", "150")
+    rules.write(POLICY, [FILING, TRAINS, new_hotels, dogs])
+    rules.cut()
+    hotel, rule = rules.open()
+    assert rules.names([hotel]) == ["hotel"]
+    assert (rule.kind, rule.passages[0].new_sentences) == (K.ADD, (dogs,))
 
 
 def test_a_new_rule_that_needs_no_case_is_not_suggested_again(rules: Rules) -> None:

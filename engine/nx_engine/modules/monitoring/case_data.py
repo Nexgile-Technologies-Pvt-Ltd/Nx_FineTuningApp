@@ -50,6 +50,8 @@ from nx_engine.modules.monitoring.wording import (
 
 MOST_NEW_RULES = 20
 """For one look at a model line, those with a number first (proposed)."""
+_VERSIONS_BACK = 10
+"""Of a document, for a passage that somebody typed without saying where it is from (proposed)."""
 _SHORTEST_RULE = 5
 """Words. Shorter pieces are headings and cells of a table."""
 _RANKS = {
@@ -199,6 +201,7 @@ class _Look:
         self._without = without
         self._new: dict[str, _New | None] = {}
         self._differences: dict[tuple[str, str], Difference] = {}
+        self._words: dict[tuple[str, str], Wording | None] = {}
         self.not_compared: set[str] = set()
 
     # One case
@@ -401,13 +404,26 @@ class _Look:
         found: dict[str, tuple[str, str]] = {}
         for case in cases:
             for it in case.passages:
-                version = it.document_version or ""
-                if it.document_id not in self._changed or not version.isdigit():
+                if it.document_id not in self._changed:
+                    continue
+                version = it.document_version or self._version_with(it) or ""
+                if not version.isdigit():
                     continue
                 known = found.get(it.document_id)
                 if known is None or int(version) < int(known[1]):
                     found[it.document_id] = case.test_set_id, version
         return found
+
+    def _version_with(self, passage: CasePassage) -> str | None:
+        """Somebody typed this case, so it does not say which version it is from. The oldest one
+        that has the passage, so that a rule that came later is not missed."""
+        wanted = sentences(passage.text or "")
+        newest = self._changed[passage.document_id].version
+        for version in range(max(newest - _VERSIONS_BACK, 1), newest + 1):
+            words = self._words_of(passage.document_id, str(version))
+            if wanted and words is not None and all(words.says(it) for it in wanted):
+                return str(version)
+        return None
 
     # Documents
 
@@ -447,6 +463,13 @@ class _Look:
             return self._parts.sources.get_text(document_id, version=int(version)).text
         except (SourcesError, ValueError):
             return None
+
+    def _words_of(self, document_id: str, version: str) -> Wording | None:
+        key = document_id, version
+        if key not in self._words:
+            raw = self._raw(document_id, version)
+            self._words[key] = None if raw is None else Wording(raw)
+        return self._words[key]
 
     def _chunks(self, document: Document | None) -> Iterator[Chunk]:
         """Of the newest version of a document. None: of all documents."""

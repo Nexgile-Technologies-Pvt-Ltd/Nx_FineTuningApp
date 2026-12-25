@@ -144,6 +144,7 @@ class Judged:
     why: tuple[str, ...] = ()
     """For a person, the most important one first."""
     changes: tuple[Change, ...] = ()
+    """Only those that matter to this case."""
     swaps: Mapping[str, str] = field(default_factory=dict)
     """Numbers of the old text, each with the one that took its place."""
 
@@ -251,13 +252,13 @@ def judge(question: str, answer: str, passage: str, changes: Sequence[Change]) -
     stays = {number for it in lines if it in behind and it not in lost for number in _numbers(it)}
     reasons: list[tuple[int, str]] = []
     swaps: dict[str, str] = {}
-    found_any = False
+    counting: list[Change] = []
     for change in changes:
         before, after = " ".join(change.old), " ".join(change.new)
         supports = any(it in behind for it in change.old)
         if not change.new:
             if supports:
-                found_any = True
+                counting.append(change)
                 said = f"This is not in the document any more: “{_short(before)}”"
                 reasons.append((_CHECK, said))
             continue
@@ -266,7 +267,7 @@ def judge(question: str, answer: str, passage: str, changes: Sequence[Change]) -
         named = (less & in_case) - stays
         if not supports and not named:
             continue
-        found_any = True
+        counting.append(change)
         swaps |= _swapped(before, after)
         if named:
             place = "answer" if named & in_answer else "question"
@@ -285,14 +286,14 @@ def judge(question: str, answer: str, passage: str, changes: Sequence[Change]) -
                 verb = "stands" if len(words) == 1 else "stand"
                 said = _and([f"“{it}”" for it in words])
                 reasons.append((_CHECK, f"{said} {verb} in the answer, and not in the new text."))
-    if not found_any:
+    if not counting:
         return Judged(effect=Effect.NONE)
     reasons.sort(key=lambda it: -it[0])
     effect = (Effect.WORDING, Effect.CHECK, Effect.ANSWER)[reasons[0][0] if reasons else 0]
     return Judged(
         effect=Effect.GONE if behind <= vanished else effect,
         why=tuple(dict.fromkeys(it for _, it in reasons)),
-        changes=tuple(changes),
+        changes=tuple(counting),
         swaps=swaps,
     )
 
