@@ -70,6 +70,7 @@ python export.py VERSION_ID claims-model.zip
 
 - [The Python package](sdk.md) waits, goes through long lists and knows the types.
 - [The command line](command-line.md) does the same steps in a terminal or on a build server.
+- [Coding agents](agents.md) can use the app too, with a key that never approves anything.
 - [Webhooks](webhooks.md) tell a program of yours when somebody has to decide or something has failed.
 
 ## Your own scripts

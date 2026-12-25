@@ -55,8 +55,12 @@ def test_a_call_leaves_the_same_entry_as_a_click(engine: Engine, door: Engine) -
         assert made.status_code == 201, made.text
         entry = newest_entries(engine, 1)[0]
         assert entry["object_id"] == made.json()["id"]
+        assert entry["actor_kind"] == "user"
         left.append({part: entry[part] for part in ("action", "category", "object_type", "actor")})
-    assert left[0] == left[1]
+    click, script = left
+    who = click.pop("actor")
+    assert script.pop("actor") == f"{who}, with the key “SAMPLE script”"
+    assert click == script
 
 
 def test_nothing_that_is_only_for_the_app_itself_is_described(

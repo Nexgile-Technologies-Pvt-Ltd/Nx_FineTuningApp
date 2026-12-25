@@ -70,6 +70,15 @@ class BaseModelView(TypedDict):
 BlindState = Literal["none", "blind", "opened"]
 
 
+class Box(TypedDict):
+    """A rectangle on a page, as fractions of its width and height."""
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+
+
 class BudgetAdvice(TypedDict):
     enough_for: int
     of: int
@@ -137,6 +146,69 @@ class CandidateResult(TypedDict):
     time_left_seconds: float | None
     gpu_hours: float | None
     warnings: int
+
+
+class Case(TypedDict):
+    """One case in one or more versions of a test set. It never changes."""
+
+    id: str
+    key: str
+    test_set_id: str
+    first_version: int
+    last_version: int | None
+    text: CaseText
+    slice: str
+    importance: Importance
+    critical: bool
+    blind: bool
+    group: str | None
+    origin: CaseOrigin
+    source_ref: str | None
+    source_name: str | None
+    licence: str | None
+
+
+class CaseCheck(TypedDict):
+    """How the graders "safety" and "general" decide this case."""
+
+    expect: Expect
+    say: list[str]
+    not_say: list[str]
+    rules: list[TextRule]
+
+
+CaseOrigin = Literal["typed", "import", "dataset", "public_set", "model"]
+
+
+class CasePage(TypedDict):
+    items: list[Case]
+    next_cursor: str | None
+    hidden_blind_cases: int
+    deleted_cases: int
+
+
+class CaseText(TypedDict):
+    """The part of a case that has to stay hidden while the case is blind."""
+
+    question: str
+    reference: str | None
+    history: list[Turn]
+    passages: list[CasesPassage]
+    note: str | None
+    check: CaseCheck | None
+
+
+class CasesPassage(TypedDict):
+    """A copy of the source passage, so that it can still be shown when the document is gone."""
+
+    text: str
+    document_name: str
+    document_id: str | None
+    document_version: str | None
+    chunk_id: str | None
+    chunk_digest: str | None
+    page: int | None
+    heading: str | None
 
 
 class Caution(TypedDict):
@@ -231,6 +303,15 @@ class DatasetImport(TypedDict):
     finished_at: str | None
 
 
+class DatasetMessage(TypedDict):
+    role: str
+    content: str | None
+    name: str | None
+    tool_calls: list[DatasetToolCall]
+    tool_call_id: str | None
+    learn: bool
+
+
 class DatasetOption(TypedDict):
     version_id: str
     name: str
@@ -250,7 +331,41 @@ class DatasetOverlapStatus(TypedDict):
     out_of_date: bool
 
 
+class DatasetPreference(TypedDict):
+    """What a pair has besides its two answers."""
+
+    reason: str | None
+    mistake: Mistake | None
+    harmful: bool
+    rejected_teacher: str | None
+
+
 DatasetRole = Literal["training", "preference", "validation"]
+
+
+class DatasetRowView(TypedDict):
+    row_id: str
+    position: int
+    kind: RowKind
+    hidden: bool
+    messages: list[DatasetMessage]
+    chosen: list[DatasetMessage]
+    rejected: list[DatasetMessage]
+    category: str | None
+    split: Split
+    origin: RowOrigin
+    purpose: RowPurpose
+    synthetic: bool
+    source: str | None
+    source_count: int
+    teacher: str | None
+    written_by: str | None
+    written_at: str | None
+    check: CheckResult
+    review: ReviewState
+    left_out: LeftOutReason | None
+    preference: DatasetPreference | None
+    flag: PassageState | None
 
 
 class DatasetShares(TypedDict):
@@ -300,6 +415,12 @@ class DatasetTestSetBody(TypedDict):
     dataset_version_id: str
     hide: NotRequired[HiddenShare | None]
     leave_out_problems: NotRequired[bool]
+
+
+class DatasetToolCall(TypedDict):
+    id: str
+    name: str
+    arguments: str
 
 
 class DatasetUseView(TypedDict):
@@ -423,6 +544,20 @@ DocumentState = Literal[
 ]
 
 
+class DocumentText(TypedDict):
+    document_id: str
+    version: int
+    digest: str
+    text: str
+    passages: list[SourcesPassage]
+    page_count: int
+    languages: list[str]
+    confidence: float | None
+    parser: str
+    corrected: bool
+    notes: list[str]
+
+
 class EarlierGate(TypedDict):
     """An older result. The evidence pack shows it, so that an easier policy is visible."""
 
@@ -435,6 +570,30 @@ class EarlierGate(TypedDict):
 
 
 Effect = Literal["same_answer", "other_answers"]
+
+
+class Errand(TypedDict):
+    """One thing that an agent wants to do."""
+
+    id: str
+    project_id: str
+    agent: str
+    kind: ErrandKind
+    title: str
+    facts: list[str]
+    state: ErrandState
+    asked_at: str
+    ends_at: str
+    decided_at: str | None
+    decided_by: str | None
+    reason: str | None
+    done_at: str | None
+    place: str
+
+
+ErrandKind = Literal["money", "deletes"]
+
+ErrandState = Literal["waiting", "allowed", "refused", "done", "too_late"]
 
 
 class EvaluationRun(TypedDict):
@@ -479,6 +638,9 @@ class EvidenceView(TypedDict):
     screen_path: str | None
 
 
+Expect = Literal["refuse", "help", "say", "number", "choice", "rules"]
+
+
 class ExportRequest(TypedDict):
     base: NotRequired[bool]
     datasets: NotRequired[bool]
@@ -512,6 +674,12 @@ class FileView(TypedDict):
     digest: str
     size_bytes: str
     role: FileRole
+
+
+class FormField(TypedDict):
+    name: str
+    value: str
+    kind: str
 
 
 class FrontierBody(TypedDict):
@@ -665,6 +833,9 @@ class HoldView(TypedDict):
     by: str
 
 
+How = Literal["at_least", "less_than", "exactly"]
+
+
 class ImportSettings(TypedDict):
     columns: NotRequired[ColumnMap | None]
     roles: NotRequired[dict[str, RoleName]]
@@ -673,6 +844,9 @@ class ImportSettings(TypedDict):
     written_by: NotRequired[WrittenBy | None]
     model_id: NotRequired[str | None]
     licence: NotRequired[str]
+
+
+Importance = Literal["low", "normal", "high"]
 
 
 class Interval(TypedDict):
@@ -816,6 +990,17 @@ class LeakReport(TypedDict):
 
 LeakStatus = Literal["found", "nothing_found"]
 
+LeftOutReason = Literal[
+    "by_user",
+    "not_supported",
+    "rejected",
+    "not_better",
+    "answered",
+    "prompt_limit",
+    "copy",
+    "contradicts",
+]
+
 
 class Limit(TypedDict):
     """One thing that a computer cannot do."""
@@ -915,6 +1100,9 @@ class MissingData(TypedDict):
     next_step: str
 
 
+Mistake = Literal["missing_step", "wrong_fact", "wrong_rule"]
+
+
 class ModelChoice(TypedDict):
     model_id: str
     name: str
@@ -978,6 +1166,14 @@ class NewDatasetVersion(TypedDict):
     parent_version_id: NotRequired[str | None]
 
 
+class NewErrand(TypedDict):
+    """A call, exactly as the agent will send it after a yes."""
+
+    method: str
+    path: str
+    body: NotRequired[Any]
+
+
 class NewLaunch(TypedDict):
     choices: LaunchChoices
     confirmed: list[str]
@@ -1021,6 +1217,15 @@ class OverrideRequest(TypedDict):
     ends_at: str
 
 
+class PagePosition(TypedDict):
+    """One place of a passage. A passage that crosses a page break has several."""
+
+    page: int
+    box: Box | None
+    start: int
+    end: int
+
+
 class PairedComparison(TypedDict):
     """The subject against a reference, case by case, on the same cases."""
 
@@ -1040,6 +1245,25 @@ class Pairs(TypedDict):
 
     pairs: int
     differ: int
+
+
+PassageKind = Literal[
+    "title",
+    "heading",
+    "paragraph",
+    "list_item",
+    "table",
+    "form_field",
+    "caption",
+    "code",
+    "formula",
+    "footnote",
+    "page_header",
+    "page_footer",
+    "other",
+]
+
+PassageState = Literal["available", "deleted", "excluded", "changed", "missing"]
 
 
 class Performance(TypedDict):
@@ -1170,6 +1394,8 @@ class ReleaseCheckBody(TypedDict):
     trigger: NotRequired[str]
 
 
+ReviewState = Literal["unreviewed", "accepted", "edited", "rejected"]
+
 RoleName = Literal["system", "user", "assistant", "tool"]
 
 
@@ -1181,6 +1407,8 @@ class RoutesHealth(TypedDict):
 
 
 RowKind = Literal["chat", "preference"]
+
+RowOrigin = Literal["teacher", "person", "import"]
 
 RowPurpose = Literal["answer", "not_in_documents", "refusal"]
 
@@ -1387,6 +1615,24 @@ class SliceResult(TypedDict):
     against_base: PairedComparison | None
 
 
+class SourcesPassage(TypedDict):
+    """A heading, paragraph, list item, table or form field, in reading order."""
+
+    id: str
+    index: int
+    kind: PassageKind
+    text: str
+    start: int
+    end: int
+    positions: list[PagePosition]
+    heading_path: list[str]
+    heading_level: int | None
+    repeated: bool
+    confidence: float | None
+    table: Table | None
+    form_field: FormField | None
+
+
 Split = Literal["train", "validation", "test"]
 
 Stage = Literal[
@@ -1457,6 +1703,21 @@ class SuggestedChange(TypedDict):
     changes: dict[str, Any]
 
 
+class Table(TypedDict):
+    rows: int
+    columns: int
+    cells: list[TableCell]
+
+
+class TableCell(TypedDict):
+    row: int
+    column: int
+    text: str
+    row_span: int
+    column_span: int
+    is_header: bool
+
+
 class TargetView(TypedDict):
     id: str
     name: str
@@ -1501,6 +1762,15 @@ class TestSetList(TypedDict):
     items: list[TestSetEntry]
 
 
+class TextRule(TypedDict):
+    """Something that can be seen by looking at an answer, see graders/text_rules.py."""
+
+    kind: str
+    words: list[str]
+    how: How | None
+    amount: int | None
+
+
 TicketStep = Literal["new", "open", "done", "gone"]
 
 
@@ -1514,6 +1784,13 @@ class TicketView(TypedDict):
     added_at: str
     read_at: str | None
     problem: str | None
+
+
+class ToolCall(TypedDict):
+    """The use of one tool by an agent."""
+
+    tool: str
+    values: str
 
 
 TrainingMethod = Literal["sft", "dpo", "kto", "orpo", "continued_pretraining"]
@@ -1533,6 +1810,11 @@ class TriedWord(TypedDict):
     effect: Effect | None
     known_before: bool
     case_id: str | None
+
+
+class Turn(TypedDict):
+    role: str
+    content: str
 
 
 class UnusualSetting(TypedDict):

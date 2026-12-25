@@ -107,16 +107,20 @@ class Documents(_Group):
     def list(self, project_id: str, **query: object) -> Iterator[Document]:
         return self._pages("/sources/documents", project_id=project_id, **query)
 
-    def upload(self, project_id: str, folder: str | Path) -> JobInfo:
+    def upload(
+        self, project_id: str, folder: str | Path, *, take: Callable[[Path], bool] | None = None
+    ) -> JobInfo:
         """Send a folder, or one file, and wait until the app has made documents of it.
 
-        A file whose connection breaks is sent again from its beginning. The app keeps only whole
-        files, so half a document is never read.
+        `take` can leave files out: it gets the path of each one. A file whose connection breaks is
+        sent again from its beginning. The app keeps only whole files, so half a document is never
+        read. The app reads the text of each document after that: its `state` says when it is ready.
         """
         place = Path(folder)
         files = [place] if place.is_file() else sorted(p for p in place.rglob("*") if p.is_file())
+        files = [file for file in files if take is None or take(file)]
         if not files:
-            raise NxError(f"There is no file in {place}.", next_step="Check the path.")
+            raise NxError(f"There is no file to send in {place}.", next_step="Check the path.")
         batch = self._call("POST", "/sources/uploads", body={"project_id": project_id})
         ids = batch["source_id"], batch["batch_id"]
         for number, file in enumerate(files, 1):
@@ -259,6 +263,12 @@ class Training(_Group):
         return [self.get(run["id"]) for run in launch["runs"]]
 
     def _launch(self, choices: LaunchChoices) -> LaunchDetail:
+        order = self.order(choices)
+        return cast("LaunchDetail", self._call("POST", "/training/launches", body=order))
+
+    def order(self, choices: LaunchChoices) -> dict[str, Any]:
+        """What starts these choices: `call("POST", "/training/launches", ...)`. Raises an error when the plan has
+        nothing that can start."""
         plan = self.plan(choices)
         if problem := plan["blocked"]:
             raise NxError(problem["detail"], next_step=problem["next_step"])
@@ -267,8 +277,7 @@ class Training(_Group):
             detail = " ".join(one["detail"] for one in problems) or "Nothing can start."
             raise NxError(detail, next_step=" ".join(one["next_step"] for one in problems))
         confirmed = [one["digest"] for one in plan["candidates"] if one["can_start"]]
-        body = {"choices": choices, "confirmed": confirmed}
-        return cast("LaunchDetail", self._call("POST", "/training/launches", body=body))
+        return {"choices": choices, "confirmed": confirmed}
 
     def get(self, run_id: str) -> RunView:
         return cast("RunView", self._call("GET", "/training/runs/{}", run_id))
@@ -348,7 +357,7 @@ class Tests(_Group):
 
     def sets(self, line_id: str) -> TestSets:
         found = self._call("GET", "/evaluation/test-sets", line_id=line_id)
-        return cast("TestSets", found["items"])
+        return [entry["test_set"] for entry in found["items"]]
 
     def set_from_dataset(self, dataset_id: str, *, hide: float = HIDDEN) -> TestSet:
         """The test set of a frozen dataset. It is made once, and the same one is used after that.

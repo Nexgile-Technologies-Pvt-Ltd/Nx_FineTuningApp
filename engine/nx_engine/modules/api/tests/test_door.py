@@ -31,7 +31,13 @@ def free_port() -> int:
 def turn(client: TestClient, on: bool, port: int) -> Access:
     answer = client.put("/api/v1/api/access", json={"on": on, "port": port})
     assert answer.status_code == 200, answer.text
-    return Access.model_validate(answer.json())
+    until = time.monotonic() + 60
+    while (now := Access.model_validate(answer.json())).state is AccessState.STARTING:
+        # The call waits three seconds for it. A computer that runs many tests can need more.
+        assert time.monotonic() < until, "the address did not open"
+        time.sleep(0.05)
+        answer = client.get("/api/v1/api/access")
+    return now
 
 
 def make_key(name: str = "Night upload", seconds: float = 3600) -> str:

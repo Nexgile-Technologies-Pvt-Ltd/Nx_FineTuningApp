@@ -18,6 +18,7 @@ import {
   NumberField,
   type Problem,
   parseNumber,
+  RadioField,
   StatusLabel,
   type Tone,
   TextField,
@@ -43,6 +44,18 @@ const STATES: Record<Access['state'], { tone: Tone; words: string }> = {
 const WARN_MINUTES = 7 * 24 * 60;
 const FIRST_DAYS = 90;
 const LONGEST_DAYS = 366;
+const USERS = [
+  {
+    value: 'script' as const,
+    label: 'A script of mine',
+    hint: 'It can do on this computer what you can do in the app.',
+  },
+  {
+    value: 'agent' as const,
+    label: 'A coding agent',
+    hint: 'It can never approve anything, and asks you before it spends money or deletes something.',
+  },
+];
 
 export function AccessScreen() {
   const access = useRequest((signal) => unwrap(engine.GET('/api/v1/api/access', { signal })), []);
@@ -192,10 +205,17 @@ function KeysCard(props: { keys: readonly Key[]; isOff: boolean; onChanged: () =
         {made && (
           <Notice tone="warn" title="Copy this key now. The app does not keep it.">
             <CodeView label={`Key “${made.info.name}”`} text={made.key} />
-            <p>
-              Give it to your script in the variable <code>NX_API_KEY</code>. Whoever has the key
-              can do on this computer what you can do in this app.
-            </p>
+            {made.info.kind === 'agent' ? (
+              <p>
+                Give it to the program that runs the agent, in the variable <code>NX_API_KEY</code>.
+                The guide says how. It opens only what an agent may do.
+              </p>
+            ) : (
+              <p>
+                Give it to your script in the variable <code>NX_API_KEY</code>. Whoever has the key
+                can do on this computer what you can do in this app.
+              </p>
+            )}
             <Button onClick={() => setMade(null)}>I have stored it</Button>
           </Notice>
         )}
@@ -229,7 +249,8 @@ function KeysCard(props: { keys: readonly Key[]; isOff: boolean; onChanged: () =
               header: 'For',
               cell: (key) => (
                 <>
-                  {key.name} <code>…{key.ending}</code>
+                  {key.name}
+                  {key.kind === 'agent' && ' (agent)'} <code>…{key.ending}</code>
                 </>
               ),
               grow: 3,
@@ -318,22 +339,23 @@ export function dayIn(days: number, now = new Date()): string {
 function KeyForm(props: { onMade: (key: NewKey) => void; onCancel: () => void }) {
   const [first, last] = [dayIn(0), dayIn(LONGEST_DAYS - 1)];
   const form = useForm({
-    initial: { name: '', last_day: dayIn(FIRST_DAYS) },
+    initial: { kind: 'script' as Key['kind'], name: '', last_day: dayIn(FIRST_DAYS) },
     validate: ({ name, last_day }) => ({
-      name: name.trim() ? null : 'Write which script it is for.',
+      name: name.trim() ? null : 'Write what it is for.',
       last_day:
         last_day >= first && last_day <= last ? null : 'Choose a day from today to one year on.',
     }),
-    onSubmit: async ({ name, last_day }) => {
-      const body = { name, ends_at: new Date(`${last_day}T23:59:59`).toISOString() };
+    onSubmit: async ({ kind, name, last_day }) => {
+      const body = { kind, name, ends_at: new Date(`${last_day}T23:59:59`).toISOString() };
       props.onMade(await unwrap(engine.POST('/api/v1/api/keys', { body })));
     },
   });
   return (
     <Form form={form} submitLabel="Make the key" onCancel={props.onCancel}>
+      <RadioField<Key['kind']> label="Who uses it" options={USERS} {...form.field('kind')} />
       <TextField
-        label="Which script it is for"
-        hint="For example “Night upload”."
+        label="What it is for"
+        hint="For example “Night upload”. The activity log shows this name."
         maxLength={100}
         {...form.field('name')}
       />

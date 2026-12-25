@@ -45,6 +45,32 @@ class KeyRow(Base):
     ends_at: Mapped[datetime]
     taken_back_at: Mapped[datetime | None]
     last_used_at: Mapped[datetime | None]
+    kind: Mapped[str] = mapped_column(server_default="script")
+
+
+class ErrandRow(Base):
+    """One call that an agent wants to send, and the answer of a person."""
+
+    __tablename__ = "api_errands"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    agent_id: Mapped[str] = mapped_column(index=True)
+    """Of its key, or of its service account on the team server."""
+    agent: Mapped[str]
+    kind: Mapped[str]
+    digest: Mapped[str]
+    """Of the method, the address and the body, so that a yes counts for nothing else."""
+    title: Mapped[str]
+    facts: Mapped[list[str]] = mapped_column(JSON)
+    asked_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    """Until then somebody can answer, and after a yes the agent can do it."""
+    allowed: Mapped[bool | None]
+    decided_at: Mapped[datetime | None]
+    decided_by: Mapped[str | None]
+    reason: Mapped[str | None]
+    done_at: Mapped[datetime | None]
 
 
 class TargetRow(Base):

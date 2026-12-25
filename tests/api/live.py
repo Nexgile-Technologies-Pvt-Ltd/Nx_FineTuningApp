@@ -162,17 +162,23 @@ class Engine:
     token: str
 
 
-def door_for_scripts(engine: Engine, *, ends_in_days: float = 1) -> Engine:
+def door_for_scripts(engine: Engine, *, ends_in_days: float = 1, kind: str = "script") -> Engine:
     """Turn the API for scripts on, and make a key, as a person does on the screen."""
     app = httpx.Client(headers={"Authorization": f"Bearer {engine.token}"}, base_url=engine.url)
+    app.timeout = 60  # for a computer that runs many tests at once
     with app, socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
         probe.close()
         turned = app.put("/api/v1/api/access", json={"on": True, "port": port}).json()
+        until = time.monotonic() + 60
+        while turned["state"] == "starting" and time.monotonic() < until:
+            time.sleep(0.1)
+            turned = app.get("/api/v1/api/access").json()
         assert turned["state"] == "running", turned
         ends_at = (datetime.now(UTC) + timedelta(days=ends_in_days)).isoformat()
-        made = app.post("/api/v1/api/keys", json={"name": "SAMPLE script", "ends_at": ends_at})
+        key = {"name": f"SAMPLE {kind}", "ends_at": ends_at, "kind": kind}
+        made = app.post("/api/v1/api/keys", json=key)
         return Engine(turned["address"], made.json()["key"])
 
 

@@ -9,6 +9,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import cast
 
@@ -22,6 +23,7 @@ from nx_engine.contracts.api import (
     Api,
     ApiKey,
     KeyEndedError,
+    KeyKind,
     KeyNotFoundError,
     KeyWrongError,
     NewApiKey,
@@ -29,6 +31,7 @@ from nx_engine.contracts.api import (
 )
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import (
+    LOCAL_USER,
     Actor,
     ActorKind,
     AuditCategory,
@@ -41,6 +44,8 @@ from nx_engine.core.errors import AppError, DesktopOnlyError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
+from .agents.calls import ToolCalls
+from .agents.errands import Errands
 from .door import Door, address_of
 from .models import AccessRow, KeyRow
 from .run_copies.sender import Sender
@@ -71,6 +76,7 @@ def start() -> None:
     if not host.current().is_server:
         here.open()
     registry.get(Projects).register(here.sender.targets)
+    registry.get(Projects).register(here.errands)
     here.sender.start()
 
 
@@ -97,6 +103,8 @@ class ApiService:
         self._keys_lock = threading.Lock()
         self._refusals = Refusals()
         self.sender = Sender()
+        self.errands = Errands()
+        self.tool_calls = ToolCalls()
 
     # --- the address ---
 
@@ -169,7 +177,7 @@ class ApiService:
             rows = session.scalars(select(KeyRow).order_by(KeyRow.id.desc()))
             return [_to_key(row) for row in rows]
 
-    def make_key(self, name: str, ends_at: datetime) -> NewApiKey:
+    def make_key(self, name: str, ends_at: datetime, kind: KeyKind = KeyKind.SCRIPT) -> NewApiKey:
         _only_on_a_desktop()
         now = utc_now()
         name = check_new_key(name, ends_at, now)
@@ -184,6 +192,7 @@ class ApiService:
             ends_at=ends_at,
             taken_back_at=None,
             last_used_at=None,
+            kind=kind,
         )
         with self._keys_lock:
             with db.session() as session:
@@ -192,7 +201,7 @@ class ApiService:
                     "api.key_made",
                     "api_key",
                     row.id,
-                    {"name": name, "ends_at": ends_at.isoformat()},
+                    {"name": name, "kind": kind.value, "ends_at": ends_at.isoformat()},
                     category=AuditCategory.SECURITY,
                     session=session,
                 )
@@ -231,9 +240,9 @@ class ApiService:
     def works(self, key_id: str) -> bool:
         return any(key.id == key_id and _is_good(key) for key in list(self._keys.values()))
 
-    def note_refusal(self, error: AppError, origin: str | None) -> None:
+    def note_refusal(self, error: AppError, origin: str | None, key: ApiKey | None = None) -> None:
         """Write to the activity log that somebody was not let in, once a minute for each reason."""
-        tries = self._refusals.count(error.code)
+        tries = self._refusals.count(f"{error.code} {key.id}" if key else error.code)
         if not tries:
             return
         try:
@@ -244,10 +253,18 @@ class ApiService:
                 {"reason": error.code, "tries": tries, "web_page": _one_line(origin)},
                 category=AuditCategory.SECURITY,
                 result=AuditResult.REFUSED,
-                actor=Actor(kind=ActorKind.AGENT, name="Unknown program on this computer"),
+                actor=actor_of(key)
+                if key
+                else Actor(kind=ActorKind.AGENT, name="Unknown program on this computer"),
             )
         except SecurityError:
             log.warning("A refused call is not in the activity log.", exc_info=True)
+
+    def acting_as(self, key: ApiKey) -> AbstractContextManager[None]:
+        return registry.get(Security).identity.acting_as(actor_of(key))
+
+    def use_errand(self, digest: str) -> None:
+        self.errands.use(digest)
 
     def remember_use(self, key: ApiKey) -> None:
         now = utc_now()
@@ -285,6 +302,13 @@ def _only_on_a_desktop() -> None:
         raise DesktopOnlyError("The API for scripts on the same computer")
 
 
+def actor_of(key: ApiKey) -> Actor:
+    """The name in the activity log. A script does what its user wants, so it acts as this person."""
+    if key.kind is KeyKind.AGENT:
+        return Actor(kind=ActorKind.AGENT, name=key.name, id=key.id)
+    return Actor(kind=ActorKind.USER, name=f"{LOCAL_USER.name}, with the key “{key.name}”")
+
+
 def _is_good(key: ApiKey) -> bool:
     return key.taken_back_at is None and utc_now() < key.ends_at
 
@@ -305,6 +329,7 @@ def _to_key(row: KeyRow) -> ApiKey:
     return ApiKey(
         id=row.id,
         name=row.name,
+        kind=KeyKind(row.kind),
         ending=row.ending,
         created_at=row.created_at,
         ends_at=row.ends_at,

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import about from '../../../../../../sdk/pyproject.toml?raw';
 import type { NxBridge } from '../../../preload/contract';
 import { AccessScreen, dayIn, keyState } from './AccessScreen';
+import { AgentsScreen } from './AgentsScreen';
 import { EXAMPLES, guideText, PAGES } from './files';
 import { FileScreen, GuideScreen } from './GuideScreen';
 import { blocksOf } from './Markdown';
@@ -41,6 +42,7 @@ const ON = { ...OFF, on: true, state: 'running' as const };
 const KEY: Schemas['ApiKey'] = {
   id: '01900000-0000-7000-8000-000000000001',
   name: 'Night upload',
+  kind: 'script',
   ending: 'wxyz',
   created_at: '2026-12-01T09:00:00Z',
   ends_at: '2099-01-31T10:30:00Z',
@@ -173,13 +175,14 @@ it('makes a key, shows it once, and takes it back', async () => {
   show(<AccessScreen />);
   fireEvent.click(await screen.findByRole('button', { name: 'Make a key' }));
   fireEvent.click(screen.getByRole('button', { name: 'Make the key' }));
-  expect(await screen.findByText('Write which script it is for.')).toBeDefined();
-  fireEvent.change(screen.getByLabelText('Which script it is for'), {
+  expect(await screen.findByText('Write what it is for.')).toBeDefined();
+  fireEvent.change(screen.getByLabelText('What it is for'), {
     target: { value: 'Night upload' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Make the key' }));
   expect(await screen.findByText('nxapi-sample-wxyz')).toBeDefined();
   expect(sent.find(({ call }) => call === 'POST /keys')?.body).toEqual({
+    kind: 'script',
     name: 'Night upload',
     ends_at: new Date(`${dayIn(90)}T23:59:59`).toISOString(),
   });
@@ -290,6 +293,8 @@ it('makes the Python package as a file that pip takes', async () => {
   expect(metadata).toContain(`Version: ${version}\n`);
   expect(metadata).toContain(`Requires-Python: ${/requires-python = "(.*?)"/.exec(about)?.[1]}`);
   expect(metadata).toContain(`Requires-Dist: ${/keyring = \["(.*?)"\]/.exec(about)?.[1]} ;`);
+  const [, tools, since] = /^mcp = \["(.*?); (.*?)"\]/m.exec(about) ?? [];
+  expect(metadata).toContain(`Requires-Dist: ${tools} ; ${since} and extra == "mcp"`);
   expect(texts.get(`${place}/entry_points.txt`)).toContain(
     /^nxft = "(.*?)"/m.exec(about)?.[1] ?? 'nothing',
   );
@@ -352,4 +357,81 @@ it('says so when a route is not in this version', async () => {
   playEngine({ 'GET /reference': DESCRIPTION });
   show(<RouteScreen params={{ route: 'gone' }} query={new URLSearchParams()} />);
   expect(await screen.findByText('This version of the app has no such route')).toBeDefined();
+});
+
+const ERRAND: Schemas['Errand'] = {
+  id: 'e1',
+  project_id: 'p1',
+  agent: 'SAMPLE agent',
+  kind: 'money',
+  title: 'Test version 3 of “SAMPLE Claims”',
+  facts: ['120 cases, 40 of them blind', 'It costs about 2.10 EUR'],
+  state: 'waiting',
+  asked_at: '2026-12-20T09:00:00Z',
+  ends_at: '2026-12-21T09:00:00Z',
+  decided_at: null,
+  decided_by: null,
+  done_at: null,
+  place: '/api/agents',
+  reason: '',
+};
+
+it('asks a person before an agent costs money, and keeps what was typed while it looks again', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let errands: Schemas['Errand'][] = [ERRAND];
+  const sent = playEngine({
+    'GET /errands': () => errands,
+    'POST /errands/e1/answer': () => {
+      errands = [
+        { ...ERRAND, state: 'allowed', decided_at: '2026-12-20T10:00:00Z', decided_by: 'Kim' },
+      ];
+      return errands[0];
+    },
+  });
+  show(<AgentsScreen />);
+  const question = await screen.findByRole('region', { name: ERRAND.title });
+  expect(within(question).getByText('This can cost money')).toBeDefined();
+  expect(within(question).getByText('It costs about 2.10 EUR')).toBeDefined();
+  expect(within(question).getByText(/The agent “SAMPLE agent” asked/)).toBeDefined();
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Within the budget' } });
+
+  const looks = () => sent.filter(({ call }) => call === 'GET /errands').length;
+  const before = looks();
+  await vi.advanceTimersByTimeAsync(5000);
+  await waitFor(() => expect(looks()).toBeGreaterThan(before));
+  expect(screen.getByLabelText<HTMLInputElement>('Reason').value).toBe('Within the budget');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Allow it once' }));
+  expect(await screen.findByText('No agent waits for you')).toBeDefined();
+  expect(sent).toContainEqual({
+    call: 'POST /errands/e1/answer',
+    body: { allow: true, reason: 'Within the budget' },
+  });
+  expect(screen.getByText('Allowed, not done yet')).toBeDefined();
+});
+
+it('shows why an answer did not arrive, and lets the person answer again', async () => {
+  playEngine({ 'GET /errands': [{ ...ERRAND, kind: 'deletes' }] });
+  const answers = window.nx?.request;
+  window.nx = {
+    request: async (wanted) =>
+      wanted.method === 'POST'
+        ? {
+            status: 409,
+            contentType: 'application/problem+json',
+            body: JSON.stringify({
+              title: 'This clashes',
+              status: 409,
+              code: 'api.errand_answered',
+              detail: 'Somebody has answered already.',
+              next_step: 'Load the page again.',
+            }),
+          }
+        : (answers as NxBridge['request'])(wanted),
+  };
+  show(<AgentsScreen />);
+  expect(await screen.findByText('This deletes something for good')).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Refuse' }));
+  expect(await screen.findByText('Somebody has answered already.')).toBeDefined();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Refuse' }).disabled).toBe(false);
 });

@@ -356,6 +356,15 @@ def jobs_cancel(tool: Tool, options: argparse.Namespace) -> None:
     tool.one(tool.nx.jobs.cancel(options.job), JOB_ID="id", STATE="state", TITLE="title")
 
 
+def mcp(tool: Tool, options: argparse.Namespace) -> None:
+    """Offer the main steps as tools to a coding agent, over the Model Context Protocol"""
+    from .agent import Toolbox
+    from .mcp_server import server
+
+    # The other program reads the standard output, so nothing else may be written there.
+    server(Toolbox(tool.nx, options.files)).run()
+
+
 def call(tool: Tool, options: argparse.Namespace) -> None:
     """Send any call of the reference, and print the answer as JSON"""
     body = None
@@ -515,6 +524,14 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("--state", help="one of the states, or active, or ended")
     command(place, "wait", jobs_wait).add_argument("job", metavar="JOB_ID")
     command(place, "cancel", jobs_cancel).add_argument("job", metavar="JOB_ID")
+
+    one = command(groups, "mcp", mcp)
+    one.add_argument(
+        "--files",
+        default=".",
+        metavar="FOLDER",
+        help="the only folder from which the agent can send files. Without this, the one you are in",
+    )
 
     one = command(groups, "call", call)
     one.add_argument("method", metavar="METHOD", help="get, post, put, patch or delete")
