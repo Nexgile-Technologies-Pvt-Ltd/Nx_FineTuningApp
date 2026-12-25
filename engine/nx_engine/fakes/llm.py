@@ -21,6 +21,7 @@ import math
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from nx_engine.contracts.catalogue import Catalogue, LicenceDecision, Purpose
@@ -39,6 +40,7 @@ from nx_engine.contracts.llm import (
     StreamPiece,
     TextTooLongError,
     Usage,
+    check_request,
 )
 from nx_engine.fakes.catalogue import FakeCatalogue
 
@@ -49,7 +51,24 @@ SAMPLE_DIMENSIONS = 32
 #: Made-up price: this many millionths of a US dollar for each token.
 SAMPLE_MICROS_PER_TOKEN = 1
 
+SAMPLE_TIME = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
 _CHARACTERS_PER_TOKEN = 4
+
+
+_SAMPLE_TROUBLE = {
+    ResultStatus.ERROR: ServiceError(
+        code="service_failed",
+        detail="The sample service failed on purpose.",
+        next_step="Try again.",
+        http_status=500,
+    ),
+    ResultStatus.REFUSED: ServiceError(
+        code="answer_refused",
+        detail="The sample service declined to answer on purpose.",
+        next_step="Change the text, or pick another model.",
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +229,7 @@ class FakeLlm:
     def _check(self, request: GenerateRequest, purpose: Purpose) -> LicenceDecision:
         if purpose not in tuple(Purpose):
             raise PurposeRequiredError
+        check_request(request)
         decision = self.catalogue.licence_check(
             request.model_id,
             Purpose(purpose),
@@ -262,17 +282,9 @@ class FakeLlm:
                 approved_by=decision.approved_by,
             ),
             usage=usage,
-            error=(
-                ServiceError(
-                    code="service_error",
-                    detail="The sample service failed on purpose.",
-                    next_step="Try again.",
-                    http_status=500,
-                )
-                if status is ResultStatus.ERROR
-                else None
-            ),
+            error=_SAMPLE_TROUBLE.get(status),
             cost_micros=(usage.input_tokens + usage.output_tokens) * SAMPLE_MICROS_PER_TOKEN,
+            answered_at=SAMPLE_TIME,
             sample_data=True,
         )
 

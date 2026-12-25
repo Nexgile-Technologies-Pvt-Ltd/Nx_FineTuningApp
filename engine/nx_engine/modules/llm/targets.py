@@ -1,0 +1,210 @@
+"""Finds what can run a model: a connection of the user, or a model server on this computer."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from nx_engine.contracts import serving
+from nx_engine.contracts.catalogue import (
+    Catalogue,
+    CatalogueError,
+    ModelEntry,
+    ModelKind,
+)
+from nx_engine.contracts.cost import THIS_COMPUTER
+from nx_engine.contracts.llm import (
+    CancelToken,
+    ModelNotAvailableError,
+    ModelNotReadyError,
+    RequestNotValidError,
+)
+from nx_engine.contracts.registry import Registry, RegistryError
+from nx_engine.contracts.security import EgressPurpose, SecurityError
+from nx_engine.contracts.serving import Endpoint, EndpointState, Engine, ModelRef, Serving
+from nx_engine.core.errors import AppError
+from nx_engine.modules.llm.connections import Connections
+from nx_engine.modules.llm.sender import Address
+from nx_engine.modules.llm.services import OpenAiService
+
+LOCAL_PARALLEL = 4
+"""Calls at the same time to one local model server (proposed). It queues more by itself, and a
+call that waits there looks like one that hangs."""
+
+LOCAL_SILENCE_SECONDS = 600.0
+"""A long text can take minutes on a computer without a GPU before the first word comes."""
+
+ASK_AGAIN_SECONDS = 5.0
+_LOOK_EVERY_SECONDS = 0.5
+
+_COUNTS_WITH = {Engine.LLAMA_CPP: "content", Engine.VLLM: "messages"}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Target:
+    """Where a question goes."""
+
+    title: str
+    """The name of the service for people."""
+
+    address: Address
+    model_name: str
+    path: str
+    """The way of buying, for the ledger."""
+
+    context_tokens: int | None
+    version: str = ""
+    """Only for local models, whose exact weights are known."""
+
+    is_local: bool = False
+
+    def silence(self, wanted: float) -> float:
+        """How many seconds it may stay silent."""
+        return max(wanted, LOCAL_SILENCE_SECONDS) if self.is_local else wanted
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Plan:
+    """What would run, known before anything starts. The answers are kept under `identity`."""
+
+    model: ModelEntry
+    identity: str
+    ref: ModelRef | None
+    """Set when a server on this computer has to run the model."""
+
+
+class Targets:
+    def __init__(
+        self,
+        catalogue: Catalogue,
+        connections: Connections,
+        get_serving: Callable[[], Serving],
+        get_versions: Callable[[], Registry],
+    ) -> None:
+        self._catalogue = catalogue
+        self._connections = connections
+        self._get_serving = get_serving
+        self._get_versions = get_versions
+
+    def plan(self, model_id: str, version_id: str | None = None) -> Plan:
+        """Decide what runs the model. A connection that the user set up comes first."""
+        model = self._catalogue.get_model(model_id)
+        if version_id is not None:
+            self._check_version(model, version_id)
+            return Plan(
+                model=model, identity=f"version:{version_id}", ref=ModelRef.version(version_id)
+            )
+        if offered := self._connections.offering(model_id):
+            connection, name = offered
+            return Plan(model=model, identity=f"{connection.base_url}#{name}", ref=None)
+        if model.kind is ModelKind.HOSTED:
+            raise ModelNotAvailableError(
+                f"There is no connection that offers {model.name}.",
+                "Add one in Model catalogue, under “Connections”.",
+            )
+        return Plan(
+            model=model, identity=f"local:{self._weights(model)}", ref=ModelRef.base(model.id)
+        )
+
+    def parallel(self, model_id: str, version_id: str | None = None) -> int:
+        """How many calls for this model make sense at the same time."""
+        offered = None if version_id else self._connections.offering(model_id)
+        return offered[0].max_parallel if offered else LOCAL_PARALLEL
+
+    def open(
+        self, plan: Plan, *, wait_seconds: float = 0.0, cancel: CancelToken | None = None
+    ) -> Target:
+        """The address to call. Starts the model server when that is needed."""
+        if plan.ref is not None:
+            return self._local(plan, plan.ref, wait_seconds, cancel)
+        offered = self._connections.offering(plan.model.id)
+        if offered is None:  # removed a moment ago
+            raise ModelNotAvailableError(
+                f"The connection for {plan.model.name} is gone.",
+                "Add one in Model catalogue, under “Connections”.",
+            )
+        connection, name = offered
+        try:
+            address = self._connections.address(connection)
+        except SecurityError as error:
+            raise ModelNotAvailableError(
+                f"The app cannot use the key of “{connection.name}”. {error.detail}",
+                f"{error.next_step}",
+            ) from error
+        return Target(
+            title=f"“{connection.name}”",
+            address=address,
+            model_name=name,
+            path=connection.path,
+            context_tokens=plan.model.context_length.value,
+        )
+
+    def _local(
+        self, plan: Plan, ref: ModelRef, wait_seconds: float, cancel: CancelToken | None
+    ) -> Target:
+        name = plan.model.name
+        try:
+            server = self._get_serving()
+            endpoint = server.start(ref, serving.Purpose.EVALUATION)
+            until = time.monotonic() + wait_seconds
+            while endpoint.state is EndpointState.STARTING and time.monotonic() < until:
+                if (cancel or CancelToken()).wait(_LOOK_EVERY_SECONDS):
+                    break
+                endpoint = server.get(endpoint.id)
+        except (serving.ServingError, CatalogueError, AppError) as error:
+            detail = getattr(error, "detail", str(error))
+            raise ModelNotAvailableError(
+                f"{name} cannot run here. {detail}", error.next_step
+            ) from error
+        if endpoint.state is EndpointState.STARTING:
+            raise ModelNotReadyError(
+                f"{name} is still loading.", retry_after_seconds=ASK_AGAIN_SECONDS
+            )
+        if endpoint.state is not EndpointState.READY:
+            raise ModelNotAvailableError(
+                f"{name} did not start. {endpoint.reason or 'The model server has stopped.'}",
+                endpoint.next_step or "Look at the list of model servers, then try again.",
+            )
+        return _local_target(plan, endpoint)
+
+    def _check_version(self, model: ModelEntry, version_id: str) -> None:
+        try:
+            version = self._get_versions().get(version_id)
+        except (RegistryError, AppError) as error:
+            detail = getattr(error, "detail", str(error))
+            raise ModelNotAvailableError(detail, error.next_step) from error
+        if version.base.model_id != model.id:
+            raise RequestNotValidError(
+                f"This version was not built on {model.name}.",
+                "Name the base model of the version, because its licence decides.",
+            )
+
+    def _weights(self, model: ModelEntry) -> str:
+        """What tells these weights apart from others with the same name."""
+        try:
+            return self._catalogue.local_files(model.id).weights_digest
+        except CatalogueError:
+            return model.revision or model.id
+
+
+def _local_target(plan: Plan, endpoint: Endpoint) -> Target:
+    limits = [n for n in (endpoint.context_tokens, plan.model.context_length.value) if n]
+    return Target(
+        title="The model server on this computer",
+        address=Address(
+            id=endpoint.id,
+            base_url=endpoint.base_url,
+            key=endpoint.api_key,
+            service=OpenAiService(
+                counts_with=_COUNTS_WITH.get(endpoint.engine, ""), switches_reasoning=True
+            ),
+            max_parallel=LOCAL_PARALLEL,
+            purpose=EgressPurpose.LOCAL_PROCESS,
+        ),
+        model_name=endpoint.model_name,
+        path=THIS_COMPUTER,
+        context_tokens=min(limits, default=None),
+        version=plan.identity.partition(":")[2],
+        is_local=True,
+    )

@@ -18,7 +18,8 @@ Two kinds of trouble, kept apart:
 * **Refused before the call.** Nothing was sent. `generate` raises a `CallRefusedError`: the
   licence, the budget or the outgoing data rule said no, or the text is too long for the model.
 * **The service did something else than answer.** `generate` returns a result whose `status` is
-  `CUT`, `EMPTY`, `INVALID`, `ERROR` or `CANCELLED`. What was used is recorded in each case.
+  `CUT`, `EMPTY`, `INVALID`, `REFUSED`, `ERROR` or `CANCELLED`. What was used is recorded in each
+  case.
 
 The calls block. From async code use `asyncio.to_thread`, and for many prompts use
 `generate_many`, which keeps the limit on parallel calls.
@@ -29,7 +30,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -48,15 +49,18 @@ __all__ = [
     "Llm",
     "LlmCallFailedError",
     "Message",
+    "ModelNotAvailableError",
     "ModelNotReadyError",
     "Provenance",
     "Purpose",
     "PurposeRequiredError",
+    "RequestNotValidError",
     "ResultStatus",
     "ServiceError",
     "StreamPiece",
     "TextTooLongError",
     "Usage",
+    "check_request",
 ]
 
 
@@ -81,13 +85,29 @@ class CallContext:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class GenerateRequest:
     model_id: str
+    """The ID in the catalogue. The licence gate decides on this model."""
+
     messages: tuple[Message, ...]
+    """At least one. The last one comes from the user."""
+
     context: CallContext = CallContext()
+    version_id: str | None = None
+    """A tuned version in the registry, built on `model_id`. It answers in place of its base."""
+
     max_output_tokens: int = 1024
+    """The longest answer, without reasoning steps."""
+
+    max_reasoning_tokens: int | None = None
+    """Room for reasoning steps on top of the answer, because most services count both together.
+    None gives a hosted model 4,096 tokens and an open model none."""
+
     temperature: float = 0.0
     top_p: float | None = None
     seed: int | None = None
     stop: tuple[str, ...] = ()
+    """Some services do not take each of these settings. `GenerateResult.settings_not_used`
+    names those that were left out."""
+
     response_schema: Mapping[str, Any] | None = None
     """A JSON schema. The answer is checked against it and arrives in `GenerateResult.data`."""
 
@@ -99,6 +119,11 @@ class GenerateRequest:
 
     use_cache: bool = True
     timeout_seconds: float = 120.0
+    """How long the service may stay silent. A long answer that keeps coming is not cut off."""
+
+    wait_for_model_seconds: float = 0.0
+    """How long to wait while a local model loads. With 0 you get a `ModelNotReadyError` at once,
+    and the model goes on loading. `generate_many` always waits."""
 
 
 class ResultStatus(StrEnum):
@@ -111,6 +136,10 @@ class ResultStatus(StrEnum):
 
     INVALID = "invalid"
     """The answer still did not fit the schema after all retries."""
+
+    REFUSED = "refused"
+    """The model or a filter of the service declined to answer this text. Asking again seldom
+    helps. See `error`."""
 
     ERROR = "error"
     """The service failed after all retries. See `error`."""
@@ -175,6 +204,14 @@ class GenerateResult:
     currency: str = "USD"
     duration_ms: int = 0
     from_cache: bool = False
+    """The same question was answered before, so nothing was sent and nothing was paid."""
+
+    answered_at: datetime | None = None
+    """When the model gave this answer. Older than the call when it comes from the cache."""
+
+    settings_not_used: tuple[str, ...] = ()
+    """Settings of the request that this service does not take, such as "temperature"."""
+
     sample_data: bool = False
     """True when the answer comes from the fake."""
 
@@ -311,6 +348,18 @@ class ModelNotReadyError(CallRefusedError):
         super().__init__(detail, "Wait until the model has loaded, then try again.")
 
 
+class ModelNotAvailableError(CallRefusedError):
+    """Nothing here can run this model: no connection offers it, or it cannot start."""
+
+    code = "llm.model_not_available"
+
+
+class RequestNotValidError(CallRefusedError):
+    """The request itself is wrong, for example without a message from the user."""
+
+    code = "llm.request_not_valid"
+
+
 class LlmCallFailedError(Exception):
     """Raised by `GenerateResult.require_complete`. The message never holds prompt or answer."""
 
@@ -322,6 +371,22 @@ class LlmCallFailedError(Exception):
         self.detail = error.detail if error else f"The model's answer was {result.status.value}."
         self.next_step = error.next_step if error else "Try again, or pick another model."
         super().__init__(self.detail)
+
+
+def check_request(request: GenerateRequest) -> None:
+    """Refuse a request that no service could answer. The client and the fake both call this."""
+    said = [message for message in request.messages if message.role != "system"]
+    if not said or said[-1].role != "user" or not said[-1].content.strip():
+        raise RequestNotValidError(
+            "This request does not end with a message from the user.",
+            "Add the question as the last message, with the role “user”.",
+        )
+    limits = (request.max_output_tokens, request.timeout_seconds)
+    if min(limits) <= 0 or min(request.schema_retries, request.max_reasoning_tokens or 0) < 0:
+        raise RequestNotValidError(
+            "A limit of this request is zero or below zero.",
+            "Allow at least one token and one second.",
+        )
 
 
 @runtime_checkable
