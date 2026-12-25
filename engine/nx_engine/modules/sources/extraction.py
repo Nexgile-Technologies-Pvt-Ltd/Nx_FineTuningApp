@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict
 from datetime import datetime
 from io import BytesIO
@@ -64,6 +64,8 @@ from nx_engine.modules.sources.versions import corrections_of, keep_file, next_v
 
 NO_PARSER = "parser_missing"
 NO_TEXT = "no_text"
+WAITS = "waits"
+"""In ``SourceRow.reading``: why documents of the source wait for their reader."""
 READ_AGAIN = "read_again"
 """The kind of a decision, see ``review.py``."""
 
@@ -87,13 +89,15 @@ class Extractor:
         self._changes: list[DocumentChange] = []
         self._away: dict[str, ReaderAwayError] = {}
         """Readers that did not answer. Their documents wait, and the others are read."""
+        self._waits: dict[str, ReaderAwayError] = {}
+        """The sources of those documents."""
         self.counts: Counter[str] = Counter()
 
     def run(self, project_id: str, source_id: str | None = None) -> None:
         """Reads every document that is stored and not read yet. Raises ``ReaderAwayError`` at
         the end when a reader could not be asked."""
         found = (
-            select(DocumentRow.id)
+            select(DocumentRow.id, DocumentRow.source_id)
             .where(
                 DocumentRow.project_id == project_id,
                 DocumentRow.state == DocumentState.STORED,
@@ -104,14 +108,15 @@ class Extractor:
         if source_id is not None:
             found = found.where(DocumentRow.source_id == source_id)
         with self._ports.read_session() as session:
-            waiting = list(session.scalars(found))
-        for done, document_id in enumerate(waiting):
+            waiting = [(row.id, row.source_id) for row in session.execute(found)]
+        for done, (document_id, _) in enumerate(waiting):
             self.report(Progress(done, len(waiting)))
             if self._should_stop():
                 break
             self.read(document_id)
         else:
             self.report(Progress(len(waiting), len(waiting)))
+            self._say_who_waits({source for _, source in waiting})
         self._finish(project_id, source_id)
         for error in self._away.values():
             raise error
@@ -129,7 +134,10 @@ class Extractor:
             name = row.name
             again = row.read_again or {}
             settings = settings_of(source, media_type, again)
-        if digest is None or (settings.reader in self._away and media_type != filetypes.TEXT):
+        if digest is None:
+            return
+        if settings.reader in self._away and media_type != filetypes.TEXT:
+            self._waits[source.id] = self._away[settings.reader]
             return
         try:
             result = self.read_content(
@@ -138,7 +146,7 @@ class Extractor:
         except ParseStoppedError:
             return
         except ReaderAwayError as error:
-            self._away[settings.reader] = error
+            self._away[settings.reader] = self._waits[source.id] = error
             return
         if result.text_digest is not None:
             share = self._share_left(source, document_id, version, result.text_digest)
@@ -159,6 +167,18 @@ class Extractor:
             self.counts[row.state] += 1
         if change is not None:
             self._changes.append(change)
+
+    def _say_who_waits(self, source_ids: Iterable[str]) -> None:
+        """The page of a source says why some of its documents are not read yet."""
+        with self._ports.session() as session:
+            for source_id in source_ids:
+                source = session.get(SourceRow, source_id)
+                if source is None:
+                    continue
+                error = self._waits.get(source_id)
+                waits = {"message": error.detail, "next_step": error.next_step} if error else None
+                if source.reading.get(WAITS) != waits:
+                    source.reading = {**source.reading, WAITS: waits}
 
     def _share_left(
         self, source: SourceRow, document_id: str, version: int, text_digest: str

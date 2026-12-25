@@ -4,7 +4,15 @@
  * engine/nx_engine/modules/sources/tests/review_server.py starts it. All documents are made up.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -380,4 +388,55 @@ test('say who may see the documents, and deal with what fewer people may see', a
   await button(page, 'Take off the list').click();
   await expect(rows.getByText('salaries.txt')).toHaveCount(0);
   await expect(rows.getByText('holidays.txt')).toBeVisible();
+});
+
+test('compare two readers, choose one, and read again', async ({ page }) => {
+  const { request } = page;
+  const place = join(folder, 'rates');
+  mkdirSync(place, { recursive: true });
+  copyFileSync(join(folder, 'files', 'claims.pdf'), join(place, 'claims.pdf'));
+  const project = await post<{ id: string }>(request, '/projects', {
+    name: 'Rates',
+    business_unit: 'Claims',
+    owner_name: 'Sample Person',
+  });
+  const source = await post<{ id: string }>(request, '/sources/connections', {
+    project_id: project.id,
+    name: 'Rates',
+    kind: 'local_folder',
+    settings: { folder: place },
+  });
+  await approve(request, `/sources/connections/${source.id}/syncs`, project.id);
+  const states = async () => {
+    const list = await request.get(`${address}/api/v1/sources/documents?project_id=${project.id}`);
+    return ((await list.json()) as { items: { state: string }[] }).items.map((item) => item.state);
+  };
+  await expect.poll(states).toEqual(['needs_review']);
+
+  // The stand-in for the document reader takes a 5 for an S. The built-in reader takes the text
+  // that the file has.
+  await page.goto(`${address}/#/sources/documents?project=${project.id}`);
+  await page
+    .getByRole('row', { name: /claims\.pdf/ })
+    .getByRole('checkbox')
+    .check();
+  await button(page, 'Compare readers').click();
+  await button(page, 'Compare').click();
+  await expect(page.getByRole('heading', { name: 'Two readers compared' })).toBeVisible();
+  await page.getByLabel('Show').selectOption('The whole text');
+  const side = (name: string) => page.getByRole('region', { name });
+  await expect(side('Document reader').getByText('S000 EUR')).toBeVisible();
+  await expect(side('Built-in reader').getByText('5000 EUR')).toBeVisible();
+
+  // Neither the comparison nor the choice of a reader touches a document that was read already.
+  await page.goto(`${address}/#/sources/connections/${source.id}?project=${project.id}`);
+  await button(page, 'Choose the readers').click();
+  await page.getByLabel('PDF').selectOption('Built-in reader');
+  await button(page, 'Save the readers').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await states()).toEqual(['needs_review']);
+
+  await button(page, 'Read again').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Read again' }).click();
+  await expect.poll(states).toEqual(['ready']);
 });

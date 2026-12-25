@@ -60,6 +60,7 @@ from nx_engine.modules.sources.connectors.base import (
     search_key,
 )
 from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnector
+from nx_engine.modules.sources.extraction import WAITS
 from nx_engine.modules.sources.forget import (
     ORIGINAL_DROPPED,
     SOURCE_REMOVED,
@@ -439,6 +440,8 @@ class SourcesService:
                 access_changed=bool(secrets),
                 excluded_document_count=len(left_out),
             )
+        if reading is not None and current.reading.get(WAITS):
+            self.start_reading(row.project_id, row.id)  # Another reader may be there.
         if checked is not None and checked != current.settings:
             self._previews.forget(source_id)
             self._take_back_addresses(current)

@@ -32,6 +32,7 @@ import { AllowAddresses } from './AllowAddresses';
 import { HeldNotice, HoldingCard } from './HoldingCard';
 import { LanguagesForm } from './Languages';
 import { ManyMissing } from './ManyMissing';
+import { ReadingCard } from './ReadingCard';
 import { asPage, changeSource, startSync } from './requests';
 import { ScheduleCard } from './Schedule';
 import { RemoteForm } from './RemoteForm';
@@ -196,6 +197,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           ]}
         />
       </Card>
+      <ReadingCard source={source} onSaved={reload} />
       <SharingCard source={source} onSaved={reload} />
       {canSync && <ScheduleCard source={source} onSaved={reload} />}
       {canSync && <HoldingCard source={source} />}

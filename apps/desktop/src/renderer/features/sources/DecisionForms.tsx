@@ -1,5 +1,6 @@
-import { CheckboxField, Form, SelectField, TextAreaField, useForm } from '@nexgile/ui';
+import { CheckboxField, Form, SelectField, TextAreaField, useForm, useRequest } from '@nexgile/ui';
 import { chosenLanguages, LanguageFields, languageValues } from './Languages';
+import { loadReaders, READER_WORDS, type ReaderKind } from './readers';
 import { type How, type HowValues, TIMES } from './review';
 
 /** How a document is read the next time. */
@@ -18,6 +19,7 @@ export function ReadAgainForm(props: {
       second,
       third,
       asPictures: how?.force_ocr ?? false,
+      reader: '',
       seconds: String(how?.seconds ?? 600),
     },
     onSubmit: (values) =>
@@ -25,11 +27,34 @@ export function ReadAgainForm(props: {
         languages: chosenLanguages(values),
         force_ocr: values.asPictures,
         seconds: Number(values.seconds),
+        reader: values.asPictures ? 'documents' : ((values.reader || null) as ReaderKind | null),
       }),
   });
+  const readers = useRequest(loadReaders, []);
+  const ready = readers.status === 'ready' ? readers.data.readers : [];
   const known = TIMES.some(({ value }) => value === form.values.seconds);
   return (
     <Form form={form} submitLabel={props.submitLabel} onCancel={props.onCancel}>
+      <SelectField
+        label="Reader"
+        hint={
+          form.values.asPictures
+            ? 'Only the document reader can read every page as a picture.'
+            : how?.reader
+              ? `It was read with this one: ${READER_WORDS[how.reader]}.`
+              : 'A reader that does not read a type of file leaves it as it is.'
+        }
+        name="reader"
+        value={form.values.asPictures ? 'documents' : form.values.reader}
+        disabled={form.values.asPictures}
+        onChange={(value) => form.set('reader', value)}
+        options={[
+          { value: '', label: 'The one that the source uses' },
+          ...ready
+            .filter(({ is_ready, kind }) => is_ready || kind === 'documents')
+            .map(({ kind, label }) => ({ value: kind, label })),
+        ]}
+      />
       <LanguageFields values={form.values} set={form.set} />
       <CheckboxField
         label="Read every page as a picture"

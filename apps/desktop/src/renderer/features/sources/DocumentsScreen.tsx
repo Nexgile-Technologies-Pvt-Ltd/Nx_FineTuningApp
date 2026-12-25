@@ -22,6 +22,7 @@ import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { NoProject, projectOf } from './project';
+import { CompareReaders } from './CompareReaders';
 import { asPage, loadSources } from './requests';
 import { WhoMaySee } from './WhoMaySee';
 import { DOCUMENT_STATES, DocumentStateLabel, MEDIA_TYPES, mediaTypeWords } from './words';
@@ -83,6 +84,7 @@ function Documents({ projectId, firstSource }: { projectId: string; firstSource:
   const [mediaType, setMediaType] = useState('all');
   const [sourceId, setSourceId] = useState(firstSource);
   const [open, setOpen] = useState<Document | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const wanted = useDeferredValue(search.trim());
   const sources = useRequest((signal) => loadSources(projectId, signal), [projectId]);
   const rows = useCursorRows<Document>(
@@ -110,6 +112,10 @@ function Documents({ projectId, firstSource }: { projectId: string; firstSource:
   );
   const filtered =
     search !== '' || state !== 'present' || sourceId !== 'all' || mediaType !== 'all';
+
+  const chosen = Array.from({ length: rows.count }, (_, index) => rows.at(index)).filter(
+    (row): row is Document => row !== undefined && selected.has(row.id),
+  );
 
   return (
     <div className="nx-stack">
@@ -165,6 +171,11 @@ function Documents({ projectId, firstSource }: { projectId: string; firstSource:
         rows={rows}
         rowId={(row) => row.id}
         onOpenRow={setOpen}
+        selected={selected}
+        onSelectedChange={setSelected}
+        selectionActions={
+          chosen.length > 0 && <CompareReaders projectId={projectId} documents={chosen} />
+        }
         whenEmpty={
           filtered ? (
             <EmptyState

@@ -16,10 +16,11 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useCallback, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { AddFiles } from './AddFiles';
 import { NoProject, projectOf } from './project';
+import { readersAddress } from './readers';
 import { loadSources, startSync } from './requests';
 import { MissingAudience, NarrowedNotice } from './SharingCard';
 import { SyncProblem } from './SyncProblem';
@@ -102,7 +103,15 @@ function Sources({ projectId }: { projectId: string }) {
 
   return (
     <div className="nx-stack">
-      <PageHeader title="Sources" actions={connect}>
+      <PageHeader
+        title="Sources"
+        actions={
+          <>
+            <Link to={readersAddress(projectId)}>Readers</Link>
+            {connect}
+          </>
+        }
+      >
         Where the documents of this project come from. The app only reads from a source. It never
         changes or deletes a file there.
       </PageHeader>

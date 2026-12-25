@@ -291,10 +291,25 @@ def test_documents_wait_while_the_server_is_away(desk: Desk) -> None:
     assert len(desk.tika.calls) == calls + 1, "the second page does not try again"
     assert desk.company.paths(DocumentState.READY) == ["plain.txt"]
     assert desk.company.paths(DocumentState.STORED) == ["a.html", "b.html"]
+    waits = desk.service.get_source(desk.source.id).reading["waits"]
+    assert waits["message"] == "The Tika server does not answer."
     desk.tika.troubles = [body(PAGE.format(name)) for name in "ab"]
     desk.read()
+    assert desk.service.get_source(desk.source.id).reading["waits"] is None
     assert desk.company.paths(DocumentState.STORED) == []
     assert desk.company.paths(DocumentState.READY) == ["a.html", "b.html", "plain.txt"]
+
+
+def test_waiting_documents_are_read_with_the_next_reader(desk: Desk) -> None:
+    desk.connect()
+    desk.choose(ReaderKind.SERVER)
+    desk.sync()
+    desk.service.server.disconnect()
+    with pytest.raises(ReaderAwayError, match="No Tika server is set up"):
+        desk.read()
+    desk.choose(ReaderKind.BUILT_IN)
+    desk.world.work()
+    assert desk.company.paths(DocumentState.READY) == ["a.html", "b.html"]
 
 
 # Comparing

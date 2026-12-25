@@ -3,7 +3,7 @@ import { Button, EmptyState, formatNumber } from '@nexgile/ui';
 import { useEffect, useRef, useState } from 'react';
 import { confidenceWords, passageWords } from './words';
 
-type Passage = Schemas['DocumentPage']['passages'][number];
+export type Passage = Schemas['DocumentPage']['passages'][number];
 type Table = NonNullable<Passage['table']>;
 
 const FIRST_ROWS = 30;
@@ -84,7 +84,7 @@ export function Passages(props: {
   );
 }
 
-function Content({ passage }: { passage: Passage }) {
+export function Content({ passage }: { passage: Passage }) {
   if (passage.table) return <TableContent table={passage.table} />;
   if (passage.form_field) {
     const { name, value } = passage.form_field;

@@ -30,6 +30,7 @@ from nx_engine.modules.sources.api_sharing import NewSharing
 from nx_engine.modules.sources.api_sharing import router as sharing_router
 from nx_engine.modules.sources.connect import KINDS, InvalidInputError, find_kind
 from nx_engine.modules.sources.connectors.base import PlaceKind
+from nx_engine.modules.sources.extraction import WAITS
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
 from nx_engine.modules.sources.models import PreviewRow, SourceRow, SyncEntryRow, SyncRow
 from nx_engine.modules.sources.multipart import read_files
@@ -168,6 +169,7 @@ class SourceInfo(ContractModel):
     settings: dict[str, Any]
     rules: RulesModel
     reading: ReadingModel
+    reader_problem: ReaderProblem | None
     schedule: ScheduleModel
     next_sync_at: UtcDatetime | None
     question: ManyMissing | None
@@ -197,6 +199,13 @@ class ReadingModel(ContractModel):
 class LanguageInfo(ContractModel):
     code: str
     name: str
+
+
+class ReaderProblem(ContractModel):
+    """Why documents of a source wait, although nothing is wrong with them."""
+
+    message: str
+    next_step: str
 
 
 class NewSource(ContractModel):
@@ -495,6 +504,18 @@ def count_scope(source_id: Id, body: RulesModel) -> PreviewCount:
     return _count(service.count_scope(source_id, _rules(body)), row.reasons if row else {})
 
 
+@router.post(
+    "/connections/{source_id}/read",
+    status_code=202,
+    openapi_extra={"x-right": "build", "x-audit": ["sources.documents_read"]},
+)
+def read_waiting(source_id: Id) -> JobStarted:
+    """Read the documents that are stored and wait, for example until their reader is back."""
+    service = _service()
+    source = service.get_source(source_id)
+    return JobStarted(job_id=service.start_reading(source.project_id, source.id))
+
+
 @router.post("/connections/{source_id}/syncs", status_code=202)
 def start_sync(source_id: Id, body: NewSync | None = None) -> JobStarted:
     """Bring the documents of a source up to date, in the background."""
@@ -735,6 +756,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         settings=row.settings,
         rules=RulesModel(**row.rules),
         reading=ReadingModel(**ReadingChoice.from_dict(row.reading.get("settings", {})).as_dict()),
+        reader_problem=ReaderProblem(**waits) if (waits := row.reading.get(WAITS)) else None,
         schedule=ScheduleModel(**Schedule.from_dict(row.schedule).as_dict()),
         next_sync_at=row.next_sync_at,
         question=ManyMissing(**row.question) if row.question else None,

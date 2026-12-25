@@ -22,8 +22,10 @@ from nx_engine import __main__ as engine
 from nx_engine.contracts.sources import Box, PageMethod, PassageKind, Table, TableCell
 from nx_engine.modules.sources import wiring
 from nx_engine.modules.sources.parsers import ParseFailedError, ReadSettings
+from nx_engine.modules.sources.parsing import ParserByType
 from nx_engine.modules.sources.parsing.simple import SimpleParser
 from nx_engine.modules.sources.problems import damaged
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.reading import (
     PartDraft,
     PassageDraft,
@@ -159,7 +161,9 @@ def main() -> int:
     for name, content in files().items():
         (folder / name).write_bytes(content)
     os.environ["NX_ALLOW_FAKES"] = "1"
-    vars(wiring)["ParserByType"] = lambda readers: SampleReader()
+    vars(wiring)["ParserByType"] = lambda readers: ParserByType(
+        {**readers, ReaderKind.DOCUMENTS: SampleReader()}
+    )
     return engine.main()
 
 
