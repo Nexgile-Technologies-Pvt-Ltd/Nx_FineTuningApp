@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,17 @@ def test_the_context_is_shared_by_the_slots_and_adapters_start_switched_off() ->
     assert line[line.index("--lora-scaled") + 1] == "one.gguf:0.0,two.gguf:0.0"
     assert "--device" not in line
     assert arguments(LOAD, 5001, "none")[-2:] == ["--device", "none"]
+
+
+def test_two_servers_on_one_processor_leave_each_other_room(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    on_processor = replace(LOAD, on_gpu=False)
+    for cores, threads in ((8, "4"), (1, "1"), (None, "1")):
+        monkeypatch.setattr("os.cpu_count", lambda found=cores: found)
+        line = arguments(on_processor, 5001, "none")
+        assert line[line.index("--threads") + 1] == threads
+    assert "--threads" not in arguments(LOAD, 5001)
 
 
 def test_a_request_names_every_adapter() -> None:

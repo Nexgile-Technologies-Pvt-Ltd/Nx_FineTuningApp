@@ -6,6 +6,7 @@ request (docs/decisions/E15.6.md has the measurements behind the choices here).
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 import tempfile
@@ -42,6 +43,10 @@ from nx_engine.modules.serving.engines import (
 PROGRAM = "llama-server"
 KEY = "LLAMA_API_KEY"
 """The key goes through the environment. Other users could read the arguments."""
+SHARES = 2
+"""A server on the processor takes this part of its cores. Its threads wait for each other
+without letting go of a core, so two servers that both take all cores stand still
+(docs/decisions/E15.5.md has the measurement)."""
 
 
 class LlamaCpp:
@@ -124,6 +129,8 @@ def arguments(load: Load, port: int, device: str | None = None) -> list[str]:
         more += ["--lora-scaled", ",".join(f"{a.path.name}:0.0" for a in load.adapters)]
     if device:
         more += ["--device", device]
+    if not load.on_gpu:
+        more += ["--threads", str(max(1, (os.cpu_count() or 2) // SHARES))]
     return [
         *("--host", HOST, "--port", str(port)),
         *("--no-slots", "--no-ui", "--offline"),

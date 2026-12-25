@@ -1,0 +1,57 @@
+/* Only what the shared components do not cover. */
+.sv-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--nx-3);
+}
+
+@media (width < 48rem) {
+  .sv-sides {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sv-question {
+  margin: 0;
+  padding: var(--nx-3);
+  border-radius: var(--nx-radius);
+  background: var(--nx-accent-soft);
+}
+
+/* An answer is only text. Its line breaks are kept, and nothing in it runs. */
+.sv-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sv-side {
+  display: grid;
+  gap: var(--nx-2);
+  align-content: start;
+  min-inline-size: 0;
+}
+
+.sv-answer {
+  padding: var(--nx-3);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius);
+}
+
+.sv-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-1) var(--nx-3);
+  align-items: center;
+  color: var(--nx-text-2);
+}
+
+.sv-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--nx-4);
+}
+
+.sv-after {
+  margin-block-start: var(--nx-3);
+}

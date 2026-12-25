@@ -76,13 +76,15 @@ class SmallComputer(FakeCompute):
 class Desk:
     """The app with one base model, and versions that say who they are."""
 
-    def __init__(self, client: TestClient, folder: Path) -> None:
+    def __init__(
+        self, client: TestClient, folder: Path, compute: FakeCompute | None = None
+    ) -> None:
         self.http = client
         self.folder = folder
         self.security = FakeSecurity()
         # The stand-in hands over an answer only as a whole, so an answer could not be stopped.
         self.security.egress = registry.get(Security).egress  # type: ignore[assignment]
-        self.compute = SmallComputer(
+        self.compute = compute or SmallComputer(
             packs={PackKind.MODEL_SERVER: Path("/sample/packs/model_server")},
             commands={
                 "python": [sys.executable, str(HERE / "stand_in_tools.py")],
@@ -121,7 +123,7 @@ class Desk:
 
     def version(self, says: str = "I am tuned", *, merged: bool = False) -> Version:
         if merged:
-            files = (
+            files: tuple[VersionFile, ...] = (
                 self.file("model.safetensors", weights(says), FileRole.WEIGHTS),
                 self.file("config.json", json.dumps(CONFIG).encode(), FileRole.CONFIG),
             )
@@ -132,6 +134,9 @@ class Desk:
                     "adapter_config.json", json.dumps(LORA).encode(), FileRole.ADAPTER_CONFIG
                 ),
             )
+        return self.register(says, files)
+
+    def register(self, says: str, files: tuple[VersionFile, ...]) -> Version:
         base = BaseModel(
             model_id=BASE,
             name="Made up",
@@ -144,6 +149,10 @@ class Desk:
         version = self.versions.register(new)
         self.catalogue.models[version.id] = make_model(version.id, base_model_id=BASE)
         return version
+
+    def make_room(self, servers: int) -> None:
+        assert isinstance(self.compute, SmallComputer)
+        self.compute.room = servers
 
     # --- what a person does ---
 
@@ -177,8 +186,14 @@ class Desk:
 
 @pytest.fixture
 def desk(client: TestClient, tmp_path: Path) -> Iterator[Desk]:
+    yield from at_the_desk(client, tmp_path)
+
+
+def at_the_desk(
+    client: TestClient, folder: Path, compute: FakeCompute | None = None
+) -> Iterator[Desk]:
     real = registry.get(Compute)
-    made = Desk(client, tmp_path)
+    made = Desk(client, folder, compute)
     yield made
     made.service.close()
     for program in made.compute.programs.values():
@@ -279,7 +294,7 @@ def test_closing_in_the_middle_of_an_answer_frees_the_memory(desk: Desk) -> None
 
 
 def test_two_models_that_do_not_fit_answer_one_after_the_other(desk: Desk) -> None:
-    desk.compute.room = 1
+    desk.make_room(1)
     chat = desk.open(desk.version(merged=True))
     now = desk.look(chat)
     assert (now["one_by_one"], now["base"]["state"]) == (True, "stopped")
@@ -303,7 +318,7 @@ def test_merged_weights_that_fit_beside_the_base_answer_together(desk: Desk) -> 
 
 
 def test_no_room_for_even_one_opens_no_chat(desk: Desk) -> None:
-    desk.compute.room = 0
+    desk.make_room(0)
     body = {"version_id": desk.version().id}
     answer = desk.call("POST", "/chats", 409, json=body)
     assert answer["code"] == "serving.not_enough_memory"
