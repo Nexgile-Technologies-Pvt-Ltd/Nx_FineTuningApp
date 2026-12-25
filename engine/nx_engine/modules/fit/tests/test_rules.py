@@ -48,7 +48,7 @@ def option(kind: FitOptionKind, passed: int, **more: Any) -> FitOptionFact:
     values: dict[str, Any] = {
         "key": kind.value,
         "kind": kind,
-        "label": f"Sample {kind.value}",
+        "label": f"Sample {kind.value.replace('_', ' ')}",
         "model_id": "sample-small" if kind is SMALL else "sample-large",
         "prompt": "Prompt 2" if kind is IMPROVED else "Prompt 1",
         "state": PASSES if passed >= 180 else FAILS,
@@ -322,7 +322,7 @@ def test_fewer_than_100_examples_is_not_yet(usable: int, verdict: str) -> None:
     found = decide(inside(good(), "examples", usable=usable), LIMITS)
     assert found.verdict == verdict
     if usable == 99:
-        assert found.missing == ("Add at least 1 examples with a checked answer.",)
+        assert found.missing == ("Add at least 1 more example with a checked answer.",)
         assert (found.decided_by.value, found.decided_by.limit) == ("99", "at least 100")
 
 
@@ -345,7 +345,7 @@ def test_a_test_set_that_is_too_small_supports_no_claim() -> None:
     for change in (better_prompt, with_documents, small_passes):
         found = after(change, small_test_set)
         assert found.verdict is Verdict.NOT_YET
-        assert "Add at least 18 cases to the test set." in found.missing
+        assert "Add at least 18 more cases to the test set." in found.missing
         shown = {one.rule: one for one in found.findings}
         assert shown["enough_test_cases"].value == "12 cases"
 
@@ -362,7 +362,7 @@ def test_a_stock_model_wins_although_tuning_would_be_a_little_better() -> None:
     found = decide(but(small_passes(good()), tuned=tuned), LIMITS)
     assert found.verdict is Verdict.USE_SMALLER_MODEL
     assert found.decided_by.detail == (
-        "Sample small_model passes with 181 of 200 cases, without any tuning. The tuned version "
+        "Sample small model passes with 181 of 200 cases, without any tuning. The tuned version "
         "“Sample v3” would be better by 3.0 points, with 187 of 200 cases, but nobody needs that "
         "to pass."
     )

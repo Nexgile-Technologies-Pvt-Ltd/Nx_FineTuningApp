@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from typing import Annotated, cast
+from urllib.parse import quote
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import Field, StringConstraints
 
 from nx_engine.contracts.fit import Fit, Outcome, RuleFinding, Verdict
@@ -18,6 +19,9 @@ from .rules import FitScore
 from .service import SavedVerdict
 
 router = APIRouter()
+
+#: For old programs that read only the plain name of a file.
+_NOT_IN_A_NAME = str.maketrans(dict.fromkeys('?"\\/:*<>|', "_"))
 
 
 def _fit() -> FitService:
@@ -85,7 +89,7 @@ def get_questions(line_id: Id) -> FitQuestions:
 @router.get("/verdicts")
 def list_verdicts(line_id: Id) -> list[FitVerdictView]:
     """Return every answer of a line, the newest first."""
-    return [_view(one) for one in _fit().verdict_service.of_line(line_id)]
+    return [view(one) for one in _fit().verdict_service.of_line(line_id)]
 
 
 @router.post(
@@ -95,13 +99,27 @@ def list_verdicts(line_id: Id) -> list[FitVerdictView]:
 )
 def decide_verdict(body: FitVerdictInput) -> FitVerdictView:
     """Apply the written rules to what is known now, and save the answer."""
-    return _view(_fit().verdict_service.decide(body.line_id, body.answers))
+    return view(_fit().verdict_service.decide(body.line_id, body.answers))
 
 
 @router.get("/verdicts/{verdict_id}")
 def get_verdict(verdict_id: Id) -> FitVerdictView:
     """Return one answer."""
-    return _view(_fit().verdict_service.get(verdict_id))
+    return view(_fit().verdict_service.get(verdict_id))
+
+
+@router.get("/verdicts/{verdict_id}/page", response_class=Response)
+def get_verdict_page(verdict_id: Id) -> Response:
+    """Return one answer as a web page file. It needs no app and no network."""
+    name, content = _fit().page(verdict_id)
+    plain = name.encode("ascii", "replace").decode().translate(_NOT_IN_A_NAME)
+    return Response(
+        content,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"
+        },
+    )
 
 
 class FitLimitsInput(ContractModel):
@@ -122,7 +140,7 @@ def set_limits(body: FitLimitsInput) -> FitLimits:
     return _fit().verdict_service.set_limits(body.project_id, body.limits, body.reason)
 
 
-def _view(saved: SavedVerdict) -> FitVerdictView:
+def view(saved: SavedVerdict) -> FitVerdictView:
     found = saved.verdict
     return FitVerdictView(
         id=found.id,

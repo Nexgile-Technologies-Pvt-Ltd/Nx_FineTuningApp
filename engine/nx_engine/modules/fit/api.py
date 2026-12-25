@@ -8,7 +8,7 @@ from typing import Annotated, cast
 from fastapi import APIRouter
 from pydantic import Field, StringConstraints
 
-from nx_engine.contracts.fit import Fit, Override, OverrideReason, RunKind, Verdict
+from nx_engine.contracts.fit import Fit, Override, OverrideReason, RunKind, StartDecision, Verdict
 from nx_engine.contracts.projects import Projects
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
@@ -70,7 +70,10 @@ class FitStartView(ContractModel):
 @router.get("/start-check")
 def get_start_check(line_id: Id, kind: RunKind = RunKind.TUNE) -> FitStartView:
     """Say whether a run of this line may start, and why."""
-    found = _fit().may_start(line_id, kind)
+    return start_view(_fit().may_start(line_id, kind))
+
+
+def start_view(found: StartDecision) -> FitStartView:
     return FitStartView(
         allowed=found.allowed,
         code=found.code,
@@ -121,6 +124,28 @@ def list_fit_overrides(line_id: Id) -> list[FitOverrideView]:
     """Return every override of a line, the newest first. Ended ones stay in the list."""
     active = _fit().active_override(line_id)
     return [_view(one, active) for one in _fit().overrides(line_id)]
+
+
+class FitActiveOverride(ContractModel):
+    """For the top bar, which every screen of the line shows (FIT-12)."""
+
+    line_id: Id
+    line_name: str
+    approver: str
+    ends_on: date
+
+
+@router.get("/overrides/active")
+def list_active_overrides(project_id: Id) -> list[FitActiveOverride]:
+    """Return the overrides that count now, for all model lines of a project."""
+    active = _fit().active_overrides(project_id)
+    return [
+        FitActiveOverride(
+            line_id=line.id, line_name=line.name, approver=one.approver, ends_on=one.ends_on
+        )
+        for line in registry.get(Projects).list_lines(project_id)
+        if (one := active.get(line.id)) is not None
+    ]
 
 
 @router.post("/overrides", status_code=201, openapi_extra={"x-audit": ["fit.override_recorded"]})

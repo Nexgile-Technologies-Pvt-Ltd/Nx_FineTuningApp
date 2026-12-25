@@ -427,6 +427,8 @@ def _saving_is_positive(facts: FitFacts, limits: FitLimits) -> Checked:
         return _unknown(text, step)
     volume = None if estimate.volume is None else f"{words.tokens(estimate.volume)} tokens a month"
     if estimate.outcome is not FitOutcome.PAYS:
+        # the headline of the answer already says that it does not pay back
+        text = estimate.detail or estimate.headline
         return _no(Verdict.NO_PAYBACK, text, step, volume, estimate.break_even_text)
     return _loses_to_the_cheapest(facts) or _fine(text, volume, estimate.break_even_text)
 
@@ -543,7 +545,9 @@ def _enough_test_cases(facts: FitFacts, limits: FitLimits) -> Checked:
         return _no(
             Verdict.NOT_YET,
             f"{name} has {found.cases:,} cases. That is too few to prove anything.",
-            NextStep(text=f"Add at least {lacking:,} cases to the test set.", action="open_tests"),
+            NextStep(
+                text=f"Add at least {_more(lacking, 'case')} to the test set.", action="open_tests"
+            ),
             value=f"{found.cases:,} cases",
             limit=limit,
         )
@@ -599,6 +603,10 @@ def _some_model_passes(facts: FitFacts, limits: FitLimits) -> Checked:
     return _without_result(option, state, facts)
 
 
+def _more(count: int, what: str) -> str:
+    return f"{count:,} more {what}{'' if count == 1 else 's'}"
+
+
 def _enough_examples(facts: FitFacts, limits: FitLimits) -> Checked:
     limit = f"at least {limits.usable_examples:,}"
     examples = facts.examples
@@ -626,7 +634,8 @@ def _enough_examples(facts: FitFacts, limits: FitLimits) -> Checked:
         Verdict.NOT_YET,
         f"{found}{beside}",
         NextStep(
-            text=f"Add at least {lacking:,} examples with a checked answer.", action="open_datasets"
+            text=f"Add at least {_more(lacking, 'example')} with a checked answer.",
+            action="open_datasets",
         ),
         f"{usable:,}",
         limit,

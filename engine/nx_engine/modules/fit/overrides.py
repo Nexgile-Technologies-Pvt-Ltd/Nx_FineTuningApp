@@ -10,13 +10,14 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.fit import (
     MAX_OVERRIDE_DAYS,
+    OVERRIDE_CHANGED,
     FitError,
     Override,
     OverrideReason,
     Verdict,
 )
 from nx_engine.contracts.security import Audit
-from nx_engine.core import db
+from nx_engine.core import db, events
 
 from .models import OverrideRow
 
@@ -109,6 +110,7 @@ class Overrides:
                 session=session,
             )
             session.flush()
+            _tell(row)
             return _read(row)
 
     def close(self, override_id: str, because: str) -> Override:
@@ -159,6 +161,7 @@ class Overrides:
                 project_id=row.project_id,
                 session=session,
             )
+            _tell(row)
         session.flush()
 
     def of_line(self, line_id: str) -> tuple[Override, ...]:
@@ -170,8 +173,23 @@ class Overrides:
     def active(self, line_id: str) -> Override | None:
         return next((one for one in self.of_line(line_id) if self.counts(one)), None)
 
+    def active_in(self, project_id: str) -> dict[str, Override]:
+        """The ones that count now, by the ID of their line."""
+        query = select(OverrideRow).where(
+            OverrideRow.project_id == project_id,
+            OverrideRow.closed_at.is_(None),
+            OverrideRow.ends_on >= self.today(),
+        )
+        with db.read_session() as session:
+            rows = session.scalars(query.order_by(OverrideRow.id)).all()
+        return {row.line_id: _read(row) for row in rows}
+
     def counts(self, override: Override) -> bool:
         return override.closed_at is None and override.ends_on >= self.today()
+
+
+def _tell(row: OverrideRow) -> None:
+    events.publish(OVERRIDE_CHANGED, {"line_id": row.line_id, "override_id": row.id})
 
 
 def _read(row: OverrideRow) -> Override:

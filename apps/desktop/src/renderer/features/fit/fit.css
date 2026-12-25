@@ -52,3 +52,19 @@
 .fit-spot:focus {
   outline: none;
 }
+
+.fit-overruled {
+  align-items: center;
+  display: inline-flex;
+  /* It gives way before its neighbours in the bar do. The full words are in its title. */
+  flex: 0 100 auto;
+  gap: var(--nx-1);
+  max-inline-size: 16rem;
+  min-inline-size: 7rem;
+}
+
+.fit-overruled > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

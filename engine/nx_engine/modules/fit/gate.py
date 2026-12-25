@@ -74,14 +74,15 @@ def with_override(no: No, line_id: str, overrides: Overrides) -> StartDecision:
     against_it = [one for one in overrides.of_line(line_id) if one.overrules is no.verdict]
     active = next((one for one in against_it if overrides.counts(one)), None)
     if active is not None:
+        overruled = _overruled(active)
         return replace(
             no.decision,
             allowed=True,
             code="overruled",
-            reason=_overruled(active),
+            reason=overruled,
             next_step="",
             override_id=active.id,
-            notes=(no.decision.reason, *no.decision.notes),
+            notes=(overruled, no.decision.reason, *no.decision.notes),
         )
     ended = next((one for one in against_it if one.closed_at is None), None)
     if ended is not None:

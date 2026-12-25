@@ -151,7 +151,7 @@ def test_a_run_without_a_saving_needs_a_recorded_override(
     assert (override["kind"], override["overrules"]) == ("privacy", "no_payback")
     assert override["estimate_id"] == no["id"]
     assert "privacy" in allowed["reason"]
-    assert allowed["notes"][0] == blocked["reason"]
+    assert allowed["notes"][:2] == [allowed["reason"], blocked["reason"]]
     logged = registry.get(Security).audit.search(AuditFilter(action="fit.override_recorded"))
     assert logged.entries[0].object_id == override["id"]
 

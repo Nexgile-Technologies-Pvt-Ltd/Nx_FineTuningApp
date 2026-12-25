@@ -1,0 +1,2114 @@
+{
+  "about": "Made up. The task, the models, the numbers and the people here do not exist.",
+  "answers": {
+    "improve_prompt": {
+      "verdict": {
+        "id": "01900000-0000-7000-8000-000000000101",
+        "line_id": "01900000-0000-7000-8000-000000000001",
+        "verdict": "improve_prompt",
+        "is_no": true,
+        "decided_at": "2026-12-20T10:00:00Z",
+        "rules_version": "2",
+        "headline": "Do not fine-tune. A better prompt already does this task.",
+        "decided_by": {
+          "rule": "better_prompt_fails",
+          "title": "No better prompt passes the test",
+          "outcome": "failed",
+          "detail": "“Prompt 2” passes with 190 of 200 cases. The current prompt has 100 of 200 cases.",
+          "value": "190 of 200 cases",
+          "limit": null,
+          "points_to": "improve_prompt"
+        },
+        "findings": [
+          {
+            "rule": "better_prompt_fails",
+            "title": "No better prompt passes the test",
+            "outcome": "failed",
+            "detail": "“Prompt 2” passes with 190 of 200 cases. The current prompt has 100 of 200 cases.",
+            "value": "190 of 200 cases",
+            "limit": null,
+            "points_to": "improve_prompt"
+          },
+          {
+            "rule": "facts_are_stable",
+            "title": "The facts behind the answers do not change fast",
+            "outcome": "passed",
+            "detail": "The facts stay the same.",
+            "value": "stable",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "no_source_needed",
+            "title": "No answer has to name its source",
+            "outcome": "passed",
+            "detail": "No answer has to name its source.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "same_for_everybody",
+            "title": "The answer does not depend on who is asking",
+            "outcome": "passed",
+            "detail": "Everybody gets the same answer.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "retrieval_fails",
+            "title": "The model does not pass with your documents",
+            "outcome": "passed",
+            "detail": "With your documents, the model has 176 of 200 cases. ",
+            "value": "176 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "smaller_model_fails",
+            "title": "No smaller stock model passes the test",
+            "outcome": "passed",
+            "detail": "The best smaller model is Sample small model, with 120 of 200 cases. ",
+            "value": "120 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "saving_is_positive",
+            "title": "It saves more than it costs",
+            "outcome": "passed",
+            "detail": "Tuning pays back in about 3 months.",
+            "value": "2 billion tokens a month",
+            "limit": "900 million tokens a month, with 2 GPUs",
+            "points_to": null
+          },
+          {
+            "rule": "has_owner",
+            "title": "Somebody owns the model line",
+            "outcome": "passed",
+            "detail": "Sample Owner owns this model line.",
+            "value": "Sample Owner",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "rules_are_settled",
+            "title": "The rules for a right answer are settled",
+            "outcome": "passed",
+            "detail": "People agree on what a right answer is.",
+            "value": "settled",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "one_kind_of_task",
+            "title": "It is one kind of work",
+            "outcome": "passed",
+            "detail": "It is one kind of work.",
+            "value": "one kind of work",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "form_is_known",
+            "title": "It is known what an answer looks like",
+            "outcome": "passed",
+            "detail": "The answers always have the same form.",
+            "value": "a fixed form",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_test_cases",
+            "title": "The test set is large enough",
+            "outcome": "passed",
+            "detail": "“Sample cases”, version 2, has 200 cases.",
+            "value": "200 cases",
+            "limit": "at least 30 cases",
+            "points_to": null
+          },
+          {
+            "rule": "options_are_tested",
+            "title": "The cheaper options were tested",
+            "outcome": "passed",
+            "detail": "They were tested on version 2 of “Sample cases”.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "some_model_passes",
+            "title": "At least one model can do the task",
+            "outcome": "passed",
+            "detail": "Sample improved prompt passes with 190 of 200 cases.",
+            "value": "190 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_examples",
+            "title": "There are enough usable examples",
+            "outcome": "passed",
+            "detail": "“Sample pairs” has 100 usable examples.",
+            "value": "100",
+            "limit": "at least 100",
+            "points_to": null
+          }
+        ],
+        "next_step": {
+          "text": "Use “Prompt 2” for this task, and keep the test set.",
+          "action": "open_prompts"
+        },
+        "missing": [],
+        "warnings": [],
+        "changed_since": [],
+        "scores": [
+          {
+            "name": "Volume",
+            "points": 2,
+            "detail": "2 billion tokens a month. Own GPUs cost no more from 900 million a month."
+          },
+          {
+            "name": "Narrowness",
+            "points": 2,
+            "detail": "It is one kind of work."
+          },
+          {
+            "name": "Stability of facts",
+            "points": 2,
+            "detail": "The facts stay the same."
+          },
+          {
+            "name": "Form of the answers",
+            "points": 2,
+            "detail": "The answers always have the same form."
+          }
+        ],
+        "facts": {
+          "owner": "Sample Owner",
+          "answers": {
+            "narrowness": "one",
+            "facts": "stable",
+            "form": "fixed",
+            "citation": "no",
+            "per_person": "no",
+            "rules": "settled"
+          },
+          "examples": {
+            "dataset_version_id": "01900000-0000-7000-8000-000000000001",
+            "name": "Sample pairs",
+            "usable": 100,
+            "rows": 120
+          },
+          "test_set": {
+            "name": "Sample cases",
+            "version": 2,
+            "cases": 200
+          },
+          "test": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "test_set_name": "Sample cases",
+            "test_set_version": 2,
+            "running": false,
+            "newer_version": null,
+            "options": [
+              {
+                "key": "current_prompt",
+                "kind": "current_prompt",
+                "label": "Sample current prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 100,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "improved_prompt",
+                "kind": "improved_prompt",
+                "label": "Sample improved prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 2",
+                "state": "passes",
+                "passed": 190,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "small_model",
+                "kind": "small_model",
+                "label": "Sample small model",
+                "model_id": "sample-small",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 120,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "retrieval",
+                "kind": "retrieval",
+                "label": "Sample retrieval",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 176,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              }
+            ]
+          },
+          "estimate": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "outcome": "pays",
+            "headline": "Tuning pays back in about 3 months.",
+            "detail": "",
+            "next_step": "Start a run.",
+            "replaces": "sample-large",
+            "volume": "2000000000",
+            "break_even": "900000000",
+            "break_even_text": "900 million tokens a month, with 2 GPUs",
+            "changed_since": []
+          },
+          "rival": null,
+          "teacher": {
+            "model_id": "sample-large",
+            "label": "Sample Large",
+            "allowed": false,
+            "reason": "Its terms say no."
+          },
+          "tuned": null
+        },
+        "limits": {
+          "usable_examples": 100,
+          "test_cases": 30
+        }
+      },
+      "start": {
+        "allowed": false,
+        "code": "verdict_is_no",
+        "reason": "Do not fine-tune. A better prompt already does this task. “Prompt 2” passes with 190 of 200 cases. The current prompt has 100 of 200 cases.",
+        "next_step": "Use “Prompt 2” for this task, and keep the test set.",
+        "verdict_id": "01900000-0000-7000-8000-000000000101",
+        "override_id": null,
+        "estimate_id": null,
+        "notes": []
+      }
+    },
+    "use_retrieval": {
+      "verdict": {
+        "id": "01900000-0000-7000-8000-000000000102",
+        "line_id": "01900000-0000-7000-8000-000000000001",
+        "verdict": "use_retrieval",
+        "is_no": true,
+        "decided_at": "2026-12-20T10:00:00Z",
+        "rules_version": "2",
+        "headline": "Do not fine-tune. Give the model your documents with each question instead.",
+        "decided_by": {
+          "rule": "retrieval_fails",
+          "title": "The model does not pass with your documents",
+          "outcome": "failed",
+          "detail": "With your documents, the model passes with 192 of 200 cases.",
+          "value": "192 of 200 cases",
+          "limit": null,
+          "points_to": "use_retrieval"
+        },
+        "findings": [
+          {
+            "rule": "better_prompt_fails",
+            "title": "No better prompt passes the test",
+            "outcome": "passed",
+            "detail": "The better prompt has 178 of 200 cases. ",
+            "value": "178 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "facts_are_stable",
+            "title": "The facts behind the answers do not change fast",
+            "outcome": "passed",
+            "detail": "The facts stay the same.",
+            "value": "stable",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "no_source_needed",
+            "title": "No answer has to name its source",
+            "outcome": "passed",
+            "detail": "No answer has to name its source.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "same_for_everybody",
+            "title": "The answer does not depend on who is asking",
+            "outcome": "passed",
+            "detail": "Everybody gets the same answer.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "retrieval_fails",
+            "title": "The model does not pass with your documents",
+            "outcome": "failed",
+            "detail": "With your documents, the model passes with 192 of 200 cases.",
+            "value": "192 of 200 cases",
+            "limit": null,
+            "points_to": "use_retrieval"
+          },
+          {
+            "rule": "smaller_model_fails",
+            "title": "No smaller stock model passes the test",
+            "outcome": "passed",
+            "detail": "The best smaller model is Sample small model, with 120 of 200 cases. ",
+            "value": "120 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "saving_is_positive",
+            "title": "It saves more than it costs",
+            "outcome": "passed",
+            "detail": "Tuning pays back in about 3 months.",
+            "value": "2 billion tokens a month",
+            "limit": "900 million tokens a month, with 2 GPUs",
+            "points_to": null
+          },
+          {
+            "rule": "has_owner",
+            "title": "Somebody owns the model line",
+            "outcome": "passed",
+            "detail": "Sample Owner owns this model line.",
+            "value": "Sample Owner",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "rules_are_settled",
+            "title": "The rules for a right answer are settled",
+            "outcome": "passed",
+            "detail": "People agree on what a right answer is.",
+            "value": "settled",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "one_kind_of_task",
+            "title": "It is one kind of work",
+            "outcome": "passed",
+            "detail": "It is one kind of work.",
+            "value": "one kind of work",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "form_is_known",
+            "title": "It is known what an answer looks like",
+            "outcome": "passed",
+            "detail": "The answers always have the same form.",
+            "value": "a fixed form",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_test_cases",
+            "title": "The test set is large enough",
+            "outcome": "passed",
+            "detail": "“Sample cases”, version 2, has 200 cases.",
+            "value": "200 cases",
+            "limit": "at least 30 cases",
+            "points_to": null
+          },
+          {
+            "rule": "options_are_tested",
+            "title": "The cheaper options were tested",
+            "outcome": "passed",
+            "detail": "They were tested on version 2 of “Sample cases”.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "some_model_passes",
+            "title": "At least one model can do the task",
+            "outcome": "passed",
+            "detail": "Sample retrieval passes with 192 of 200 cases.",
+            "value": "192 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_examples",
+            "title": "There are enough usable examples",
+            "outcome": "passed",
+            "detail": "“Sample pairs” has 100 usable examples.",
+            "value": "100",
+            "limit": "at least 100",
+            "points_to": null
+          }
+        ],
+        "next_step": {
+          "text": "Give the model your documents with each question. Tune later only for tone or format.",
+          "action": "open_sources"
+        },
+        "missing": [],
+        "warnings": [],
+        "changed_since": [],
+        "scores": [
+          {
+            "name": "Volume",
+            "points": 2,
+            "detail": "2 billion tokens a month. Own GPUs cost no more from 900 million a month."
+          },
+          {
+            "name": "Narrowness",
+            "points": 2,
+            "detail": "It is one kind of work."
+          },
+          {
+            "name": "Stability of facts",
+            "points": 2,
+            "detail": "The facts stay the same."
+          },
+          {
+            "name": "Form of the answers",
+            "points": 2,
+            "detail": "The answers always have the same form."
+          }
+        ],
+        "facts": {
+          "owner": "Sample Owner",
+          "answers": {
+            "narrowness": "one",
+            "facts": "stable",
+            "form": "fixed",
+            "citation": "no",
+            "per_person": "no",
+            "rules": "settled"
+          },
+          "examples": {
+            "dataset_version_id": "01900000-0000-7000-8000-000000000001",
+            "name": "Sample pairs",
+            "usable": 100,
+            "rows": 120
+          },
+          "test_set": {
+            "name": "Sample cases",
+            "version": 2,
+            "cases": 200
+          },
+          "test": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "test_set_name": "Sample cases",
+            "test_set_version": 2,
+            "running": false,
+            "newer_version": null,
+            "options": [
+              {
+                "key": "current_prompt",
+                "kind": "current_prompt",
+                "label": "Sample current prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 100,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "improved_prompt",
+                "kind": "improved_prompt",
+                "label": "Sample improved prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 2",
+                "state": "fails",
+                "passed": 178,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "small_model",
+                "kind": "small_model",
+                "label": "Sample small model",
+                "model_id": "sample-small",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 120,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "retrieval",
+                "kind": "retrieval",
+                "label": "Sample retrieval",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "passes",
+                "passed": 192,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              }
+            ]
+          },
+          "estimate": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "outcome": "pays",
+            "headline": "Tuning pays back in about 3 months.",
+            "detail": "",
+            "next_step": "Start a run.",
+            "replaces": "sample-large",
+            "volume": "2000000000",
+            "break_even": "900000000",
+            "break_even_text": "900 million tokens a month, with 2 GPUs",
+            "changed_since": []
+          },
+          "rival": null,
+          "teacher": {
+            "model_id": "sample-large",
+            "label": "Sample Large",
+            "allowed": false,
+            "reason": "Its terms say no."
+          },
+          "tuned": null
+        },
+        "limits": {
+          "usable_examples": 100,
+          "test_cases": 30
+        }
+      },
+      "start": {
+        "allowed": false,
+        "code": "verdict_is_no",
+        "reason": "Do not fine-tune. Give the model your documents with each question instead. With your documents, the model passes with 192 of 200 cases.",
+        "next_step": "Give the model your documents with each question. Tune later only for tone or format.",
+        "verdict_id": "01900000-0000-7000-8000-000000000102",
+        "override_id": null,
+        "estimate_id": null,
+        "notes": []
+      }
+    },
+    "use_smaller_model": {
+      "verdict": {
+        "id": "01900000-0000-7000-8000-000000000103",
+        "line_id": "01900000-0000-7000-8000-000000000001",
+        "verdict": "use_smaller_model",
+        "is_no": true,
+        "decided_at": "2026-12-20T10:00:00Z",
+        "rules_version": "2",
+        "headline": "Do not fine-tune. A smaller stock model already does this task.",
+        "decided_by": {
+          "rule": "smaller_model_fails",
+          "title": "No smaller stock model passes the test",
+          "outcome": "failed",
+          "detail": "Sample small model passes with 181 of 200 cases, without any tuning.",
+          "value": "181 of 200 cases",
+          "limit": null,
+          "points_to": "use_smaller_model"
+        },
+        "findings": [
+          {
+            "rule": "better_prompt_fails",
+            "title": "No better prompt passes the test",
+            "outcome": "passed",
+            "detail": "The current prompt passes as well, so the prompt is not the problem.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "facts_are_stable",
+            "title": "The facts behind the answers do not change fast",
+            "outcome": "passed",
+            "detail": "The facts stay the same.",
+            "value": "stable",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "no_source_needed",
+            "title": "No answer has to name its source",
+            "outcome": "passed",
+            "detail": "No answer has to name its source.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "same_for_everybody",
+            "title": "The answer does not depend on who is asking",
+            "outcome": "passed",
+            "detail": "Everybody gets the same answer.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "retrieval_fails",
+            "title": "The model does not pass with your documents",
+            "outcome": "passed",
+            "detail": "The current prompt passes without documents.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "smaller_model_fails",
+            "title": "No smaller stock model passes the test",
+            "outcome": "failed",
+            "detail": "Sample small model passes with 181 of 200 cases, without any tuning.",
+            "value": "181 of 200 cases",
+            "limit": null,
+            "points_to": "use_smaller_model"
+          },
+          {
+            "rule": "saving_is_positive",
+            "title": "It saves more than it costs",
+            "outcome": "passed",
+            "detail": "Tuning pays back in about 3 months.",
+            "value": "2 billion tokens a month",
+            "limit": "900 million tokens a month, with 2 GPUs",
+            "points_to": null
+          },
+          {
+            "rule": "has_owner",
+            "title": "Somebody owns the model line",
+            "outcome": "passed",
+            "detail": "Sample Owner owns this model line.",
+            "value": "Sample Owner",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "rules_are_settled",
+            "title": "The rules for a right answer are settled",
+            "outcome": "passed",
+            "detail": "People agree on what a right answer is.",
+            "value": "settled",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "one_kind_of_task",
+            "title": "It is one kind of work",
+            "outcome": "passed",
+            "detail": "It is one kind of work.",
+            "value": "one kind of work",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "form_is_known",
+            "title": "It is known what an answer looks like",
+            "outcome": "passed",
+            "detail": "The answers always have the same form.",
+            "value": "a fixed form",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_test_cases",
+            "title": "The test set is large enough",
+            "outcome": "passed",
+            "detail": "“Sample cases”, version 2, has 200 cases.",
+            "value": "200 cases",
+            "limit": "at least 30 cases",
+            "points_to": null
+          },
+          {
+            "rule": "options_are_tested",
+            "title": "The cheaper options were tested",
+            "outcome": "passed",
+            "detail": "They were tested on version 2 of “Sample cases”.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "some_model_passes",
+            "title": "At least one model can do the task",
+            "outcome": "passed",
+            "detail": "Sample current prompt passes with 184 of 200 cases.",
+            "value": "184 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_examples",
+            "title": "There are enough usable examples",
+            "outcome": "passed",
+            "detail": "“Sample pairs” has 100 usable examples.",
+            "value": "100",
+            "limit": "at least 100",
+            "points_to": null
+          }
+        ],
+        "next_step": {
+          "text": "Send this task to Sample small model.",
+          "action": "open_router"
+        },
+        "missing": [],
+        "warnings": [],
+        "changed_since": [],
+        "scores": [
+          {
+            "name": "Volume",
+            "points": 2,
+            "detail": "2 billion tokens a month. Own GPUs cost no more from 900 million a month."
+          },
+          {
+            "name": "Narrowness",
+            "points": 2,
+            "detail": "It is one kind of work."
+          },
+          {
+            "name": "Stability of facts",
+            "points": 2,
+            "detail": "The facts stay the same."
+          },
+          {
+            "name": "Form of the answers",
+            "points": 2,
+            "detail": "The answers always have the same form."
+          }
+        ],
+        "facts": {
+          "owner": "Sample Owner",
+          "answers": {
+            "narrowness": "one",
+            "facts": "stable",
+            "form": "fixed",
+            "citation": "no",
+            "per_person": "no",
+            "rules": "settled"
+          },
+          "examples": {
+            "dataset_version_id": "01900000-0000-7000-8000-000000000001",
+            "name": "Sample pairs",
+            "usable": 100,
+            "rows": 120
+          },
+          "test_set": {
+            "name": "Sample cases",
+            "version": 2,
+            "cases": 200
+          },
+          "test": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "test_set_name": "Sample cases",
+            "test_set_version": 2,
+            "running": false,
+            "newer_version": null,
+            "options": [
+              {
+                "key": "current_prompt",
+                "kind": "current_prompt",
+                "label": "Sample current prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "passes",
+                "passed": 184,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "improved_prompt",
+                "kind": "improved_prompt",
+                "label": "Sample improved prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 2",
+                "state": "fails",
+                "passed": 178,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "small_model",
+                "kind": "small_model",
+                "label": "Sample small model",
+                "model_id": "sample-small",
+                "prompt": "Prompt 1",
+                "state": "passes",
+                "passed": 181,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "retrieval",
+                "kind": "retrieval",
+                "label": "Sample retrieval",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 176,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              }
+            ]
+          },
+          "estimate": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "outcome": "pays",
+            "headline": "Tuning pays back in about 3 months.",
+            "detail": "",
+            "next_step": "Start a run.",
+            "replaces": "sample-large",
+            "volume": "2000000000",
+            "break_even": "900000000",
+            "break_even_text": "900 million tokens a month, with 2 GPUs",
+            "changed_since": []
+          },
+          "rival": null,
+          "teacher": {
+            "model_id": "sample-large",
+            "label": "Sample Large",
+            "allowed": false,
+            "reason": "Its terms say no."
+          },
+          "tuned": null
+        },
+        "limits": {
+          "usable_examples": 100,
+          "test_cases": 30
+        }
+      },
+      "start": {
+        "allowed": false,
+        "code": "verdict_is_no",
+        "reason": "Do not fine-tune. A smaller stock model already does this task. Sample small model passes with 181 of 200 cases, without any tuning.",
+        "next_step": "Send this task to Sample small model.",
+        "verdict_id": "01900000-0000-7000-8000-000000000103",
+        "override_id": null,
+        "estimate_id": null,
+        "notes": []
+      }
+    },
+    "no_payback": {
+      "verdict": {
+        "id": "01900000-0000-7000-8000-000000000104",
+        "line_id": "01900000-0000-7000-8000-000000000001",
+        "verdict": "no_payback",
+        "is_no": true,
+        "decided_at": "2026-12-20T10:00:00Z",
+        "rules_version": "2",
+        "headline": "Do not fine-tune. It would not pay back.",
+        "decided_by": {
+          "rule": "saving_is_positive",
+          "title": "It saves more than it costs",
+          "outcome": "failed",
+          "detail": "Sample Cheap passes too, and costs 0.18 USD for 1M tokens. Against it, own GPUs cost no more from 34.8 billion tokens a month, and this task has 2 billion tokens a month.",
+          "value": "2 billion tokens a month",
+          "limit": "34.8 billion tokens a month",
+          "points_to": "no_payback"
+        },
+        "findings": [
+          {
+            "rule": "better_prompt_fails",
+            "title": "No better prompt passes the test",
+            "outcome": "passed",
+            "detail": "The current prompt passes as well, so the prompt is not the problem.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "facts_are_stable",
+            "title": "The facts behind the answers do not change fast",
+            "outcome": "passed",
+            "detail": "The facts stay the same.",
+            "value": "stable",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "no_source_needed",
+            "title": "No answer has to name its source",
+            "outcome": "passed",
+            "detail": "No answer has to name its source.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "same_for_everybody",
+            "title": "The answer does not depend on who is asking",
+            "outcome": "passed",
+            "detail": "Everybody gets the same answer.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "retrieval_fails",
+            "title": "The model does not pass with your documents",
+            "outcome": "passed",
+            "detail": "The current prompt passes without documents.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "smaller_model_fails",
+            "title": "No smaller stock model passes the test",
+            "outcome": "passed",
+            "detail": "The best smaller model is Sample small model, with 120 of 200 cases. ",
+            "value": "120 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "saving_is_positive",
+            "title": "It saves more than it costs",
+            "outcome": "failed",
+            "detail": "Sample Cheap passes too, and costs 0.18 USD for 1M tokens. Against it, own GPUs cost no more from 34.8 billion tokens a month, and this task has 2 billion tokens a month.",
+            "value": "2 billion tokens a month",
+            "limit": "34.8 billion tokens a month",
+            "points_to": "no_payback"
+          },
+          {
+            "rule": "has_owner",
+            "title": "Somebody owns the model line",
+            "outcome": "passed",
+            "detail": "Sample Owner owns this model line.",
+            "value": "Sample Owner",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "rules_are_settled",
+            "title": "The rules for a right answer are settled",
+            "outcome": "passed",
+            "detail": "People agree on what a right answer is.",
+            "value": "settled",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "one_kind_of_task",
+            "title": "It is one kind of work",
+            "outcome": "passed",
+            "detail": "It is one kind of work.",
+            "value": "one kind of work",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "form_is_known",
+            "title": "It is known what an answer looks like",
+            "outcome": "passed",
+            "detail": "The answers always have the same form.",
+            "value": "a fixed form",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_test_cases",
+            "title": "The test set is large enough",
+            "outcome": "passed",
+            "detail": "“Sample cases”, version 2, has 200 cases.",
+            "value": "200 cases",
+            "limit": "at least 30 cases",
+            "points_to": null
+          },
+          {
+            "rule": "options_are_tested",
+            "title": "The cheaper options were tested",
+            "outcome": "passed",
+            "detail": "They were tested on version 2 of “Sample cases”.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "some_model_passes",
+            "title": "At least one model can do the task",
+            "outcome": "passed",
+            "detail": "Sample current prompt passes with 184 of 200 cases.",
+            "value": "184 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_examples",
+            "title": "There are enough usable examples",
+            "outcome": "passed",
+            "detail": "“Sample pairs” has 100 usable examples.",
+            "value": "100",
+            "limit": "at least 100",
+            "points_to": null
+          }
+        ],
+        "next_step": {
+          "text": "Send this task to Sample Cheap. Check again when the volume or a price changes.",
+          "action": "open_router"
+        },
+        "missing": [],
+        "warnings": [],
+        "changed_since": [],
+        "scores": [
+          {
+            "name": "Volume",
+            "points": 2,
+            "detail": "2 billion tokens a month. Own GPUs cost no more from 900 million a month."
+          },
+          {
+            "name": "Narrowness",
+            "points": 2,
+            "detail": "It is one kind of work."
+          },
+          {
+            "name": "Stability of facts",
+            "points": 2,
+            "detail": "The facts stay the same."
+          },
+          {
+            "name": "Form of the answers",
+            "points": 2,
+            "detail": "The answers always have the same form."
+          }
+        ],
+        "facts": {
+          "owner": "Sample Owner",
+          "answers": {
+            "narrowness": "one",
+            "facts": "stable",
+            "form": "fixed",
+            "citation": "no",
+            "per_person": "no",
+            "rules": "settled"
+          },
+          "examples": {
+            "dataset_version_id": "01900000-0000-7000-8000-000000000001",
+            "name": "Sample pairs",
+            "usable": 100,
+            "rows": 120
+          },
+          "test_set": {
+            "name": "Sample cases",
+            "version": 2,
+            "cases": 200
+          },
+          "test": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "test_set_name": "Sample cases",
+            "test_set_version": 2,
+            "running": false,
+            "newer_version": null,
+            "options": [
+              {
+                "key": "current_prompt",
+                "kind": "current_prompt",
+                "label": "Sample current prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "passes",
+                "passed": 184,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "improved_prompt",
+                "kind": "improved_prompt",
+                "label": "Sample improved prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 2",
+                "state": "fails",
+                "passed": 178,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "small_model",
+                "kind": "small_model",
+                "label": "Sample small model",
+                "model_id": "sample-small",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 120,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "retrieval",
+                "kind": "retrieval",
+                "label": "Sample retrieval",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 176,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              }
+            ]
+          },
+          "estimate": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "outcome": "pays",
+            "headline": "Tuning pays back in about 3 months.",
+            "detail": "",
+            "next_step": "Start a run.",
+            "replaces": "sample-large",
+            "volume": "2000000000",
+            "break_even": "900000000",
+            "break_even_text": "900 million tokens a month, with 2 GPUs",
+            "changed_since": []
+          },
+          "rival": {
+            "model_id": "sample-cheap",
+            "label": "Sample Cheap",
+            "break_even": "34796666667",
+            "price": "0.18 USD"
+          },
+          "teacher": {
+            "model_id": "sample-large",
+            "label": "Sample Large",
+            "allowed": false,
+            "reason": "Its terms say no."
+          },
+          "tuned": null
+        },
+        "limits": {
+          "usable_examples": 100,
+          "test_cases": 30
+        }
+      },
+      "start": {
+        "allowed": false,
+        "code": "verdict_is_no",
+        "reason": "Do not fine-tune. It would not pay back. Sample Cheap passes too, and costs 0.18 USD for 1M tokens. Against it, own GPUs cost no more from 34.8 billion tokens a month, and this task has 2 billion tokens a month.",
+        "next_step": "Send this task to Sample Cheap. Check again when the volume or a price changes.",
+        "verdict_id": "01900000-0000-7000-8000-000000000104",
+        "override_id": null,
+        "estimate_id": null,
+        "notes": []
+      }
+    },
+    "not_yet": {
+      "verdict": {
+        "id": "01900000-0000-7000-8000-000000000105",
+        "line_id": "01900000-0000-7000-8000-000000000001",
+        "verdict": "not_yet",
+        "is_no": true,
+        "decided_at": "2026-12-20T10:00:00Z",
+        "rules_version": "2",
+        "headline": "Do not fine-tune yet. One thing is missing.",
+        "decided_by": {
+          "rule": "enough_examples",
+          "title": "There are enough usable examples",
+          "outcome": "failed",
+          "detail": "“Sample pairs” has 99 usable examples. Sample Large may not write them: Its terms say no.",
+          "value": "99",
+          "limit": "at least 100",
+          "points_to": "not_yet"
+        },
+        "findings": [
+          {
+            "rule": "better_prompt_fails",
+            "title": "No better prompt passes the test",
+            "outcome": "passed",
+            "detail": "The current prompt passes as well, so the prompt is not the problem.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "facts_are_stable",
+            "title": "The facts behind the answers do not change fast",
+            "outcome": "passed",
+            "detail": "The facts stay the same.",
+            "value": "stable",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "no_source_needed",
+            "title": "No answer has to name its source",
+            "outcome": "passed",
+            "detail": "No answer has to name its source.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "same_for_everybody",
+            "title": "The answer does not depend on who is asking",
+            "outcome": "passed",
+            "detail": "Everybody gets the same answer.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "retrieval_fails",
+            "title": "The model does not pass with your documents",
+            "outcome": "passed",
+            "detail": "The current prompt passes without documents.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "smaller_model_fails",
+            "title": "No smaller stock model passes the test",
+            "outcome": "passed",
+            "detail": "The best smaller model is Sample small model, with 120 of 200 cases. ",
+            "value": "120 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "saving_is_positive",
+            "title": "It saves more than it costs",
+            "outcome": "passed",
+            "detail": "Tuning pays back in about 3 months.",
+            "value": "2 billion tokens a month",
+            "limit": "900 million tokens a month, with 2 GPUs",
+            "points_to": null
+          },
+          {
+            "rule": "has_owner",
+            "title": "Somebody owns the model line",
+            "outcome": "passed",
+            "detail": "Sample Owner owns this model line.",
+            "value": "Sample Owner",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "rules_are_settled",
+            "title": "The rules for a right answer are settled",
+            "outcome": "passed",
+            "detail": "People agree on what a right answer is.",
+            "value": "settled",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "one_kind_of_task",
+            "title": "It is one kind of work",
+            "outcome": "passed",
+            "detail": "It is one kind of work.",
+            "value": "one kind of work",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "form_is_known",
+            "title": "It is known what an answer looks like",
+            "outcome": "passed",
+            "detail": "The answers always have the same form.",
+            "value": "a fixed form",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_test_cases",
+            "title": "The test set is large enough",
+            "outcome": "passed",
+            "detail": "“Sample cases”, version 2, has 200 cases.",
+            "value": "200 cases",
+            "limit": "at least 30 cases",
+            "points_to": null
+          },
+          {
+            "rule": "options_are_tested",
+            "title": "The cheaper options were tested",
+            "outcome": "passed",
+            "detail": "They were tested on version 2 of “Sample cases”.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "some_model_passes",
+            "title": "At least one model can do the task",
+            "outcome": "passed",
+            "detail": "Sample current prompt passes with 184 of 200 cases.",
+            "value": "184 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_examples",
+            "title": "There are enough usable examples",
+            "outcome": "failed",
+            "detail": "“Sample pairs” has 99 usable examples. Sample Large may not write them: Its terms say no.",
+            "value": "99",
+            "limit": "at least 100",
+            "points_to": "not_yet"
+          }
+        ],
+        "next_step": {
+          "text": "Add at least 1 more example with a checked answer.",
+          "action": "open_datasets"
+        },
+        "missing": [
+          "Add at least 1 more example with a checked answer."
+        ],
+        "warnings": [],
+        "changed_since": [],
+        "scores": [
+          {
+            "name": "Volume",
+            "points": 2,
+            "detail": "2 billion tokens a month. Own GPUs cost no more from 900 million a month."
+          },
+          {
+            "name": "Narrowness",
+            "points": 2,
+            "detail": "It is one kind of work."
+          },
+          {
+            "name": "Stability of facts",
+            "points": 2,
+            "detail": "The facts stay the same."
+          },
+          {
+            "name": "Form of the answers",
+            "points": 2,
+            "detail": "The answers always have the same form."
+          }
+        ],
+        "facts": {
+          "owner": "Sample Owner",
+          "answers": {
+            "narrowness": "one",
+            "facts": "stable",
+            "form": "fixed",
+            "citation": "no",
+            "per_person": "no",
+            "rules": "settled"
+          },
+          "examples": {
+            "dataset_version_id": "01900000-0000-7000-8000-000000000001",
+            "name": "Sample pairs",
+            "usable": 99,
+            "rows": 120
+          },
+          "test_set": {
+            "name": "Sample cases",
+            "version": 2,
+            "cases": 200
+          },
+          "test": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "test_set_name": "Sample cases",
+            "test_set_version": 2,
+            "running": false,
+            "newer_version": null,
+            "options": [
+              {
+                "key": "current_prompt",
+                "kind": "current_prompt",
+                "label": "Sample current prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "passes",
+                "passed": 184,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "improved_prompt",
+                "kind": "improved_prompt",
+                "label": "Sample improved prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 2",
+                "state": "fails",
+                "passed": 178,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "small_model",
+                "kind": "small_model",
+                "label": "Sample small model",
+                "model_id": "sample-small",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 120,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "retrieval",
+                "kind": "retrieval",
+                "label": "Sample retrieval",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 176,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              }
+            ]
+          },
+          "estimate": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "outcome": "pays",
+            "headline": "Tuning pays back in about 3 months.",
+            "detail": "",
+            "next_step": "Start a run.",
+            "replaces": "sample-large",
+            "volume": "2000000000",
+            "break_even": "900000000",
+            "break_even_text": "900 million tokens a month, with 2 GPUs",
+            "changed_since": []
+          },
+          "rival": null,
+          "teacher": {
+            "model_id": "sample-large",
+            "label": "Sample Large",
+            "allowed": false,
+            "reason": "Its terms say no."
+          },
+          "tuned": null
+        },
+        "limits": {
+          "usable_examples": 100,
+          "test_cases": 30
+        }
+      },
+      "start": {
+        "allowed": false,
+        "code": "verdict_is_no",
+        "reason": "Do not fine-tune yet. One thing is missing. “Sample pairs” has 99 usable examples. Sample Large may not write them: Its terms say no.",
+        "next_step": "Add at least 1 more example with a checked answer.",
+        "verdict_id": "01900000-0000-7000-8000-000000000105",
+        "override_id": null,
+        "estimate_id": null,
+        "notes": []
+      }
+    },
+    "distil": {
+      "verdict": {
+        "id": "01900000-0000-7000-8000-000000000106",
+        "line_id": "01900000-0000-7000-8000-000000000001",
+        "verdict": "distil",
+        "is_no": false,
+        "decided_at": "2026-12-20T10:00:00Z",
+        "rules_version": "2",
+        "headline": "Distil. A larger model does this task and can teach a small one.",
+        "decided_by": {
+          "rule": "enough_examples",
+          "title": "There are enough usable examples",
+          "outcome": "failed",
+          "detail": "“Sample pairs” has 99 usable examples. But Sample Large passes the test, and its licence lets it write examples for a small model.",
+          "value": "99",
+          "limit": "at least 100",
+          "points_to": "distil"
+        },
+        "findings": [
+          {
+            "rule": "better_prompt_fails",
+            "title": "No better prompt passes the test",
+            "outcome": "passed",
+            "detail": "The current prompt passes as well, so the prompt is not the problem.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "facts_are_stable",
+            "title": "The facts behind the answers do not change fast",
+            "outcome": "passed",
+            "detail": "The facts stay the same.",
+            "value": "stable",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "no_source_needed",
+            "title": "No answer has to name its source",
+            "outcome": "passed",
+            "detail": "No answer has to name its source.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "same_for_everybody",
+            "title": "The answer does not depend on who is asking",
+            "outcome": "passed",
+            "detail": "Everybody gets the same answer.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "retrieval_fails",
+            "title": "The model does not pass with your documents",
+            "outcome": "passed",
+            "detail": "The current prompt passes without documents.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "smaller_model_fails",
+            "title": "No smaller stock model passes the test",
+            "outcome": "passed",
+            "detail": "The best smaller model is Sample small model, with 120 of 200 cases. ",
+            "value": "120 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "saving_is_positive",
+            "title": "It saves more than it costs",
+            "outcome": "passed",
+            "detail": "Tuning pays back in about 3 months.",
+            "value": "2 billion tokens a month",
+            "limit": "900 million tokens a month, with 2 GPUs",
+            "points_to": null
+          },
+          {
+            "rule": "has_owner",
+            "title": "Somebody owns the model line",
+            "outcome": "passed",
+            "detail": "Sample Owner owns this model line.",
+            "value": "Sample Owner",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "rules_are_settled",
+            "title": "The rules for a right answer are settled",
+            "outcome": "passed",
+            "detail": "People agree on what a right answer is.",
+            "value": "settled",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "one_kind_of_task",
+            "title": "It is one kind of work",
+            "outcome": "passed",
+            "detail": "It is one kind of work.",
+            "value": "one kind of work",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "form_is_known",
+            "title": "It is known what an answer looks like",
+            "outcome": "passed",
+            "detail": "The answers always have the same form.",
+            "value": "a fixed form",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_test_cases",
+            "title": "The test set is large enough",
+            "outcome": "passed",
+            "detail": "“Sample cases”, version 2, has 200 cases.",
+            "value": "200 cases",
+            "limit": "at least 30 cases",
+            "points_to": null
+          },
+          {
+            "rule": "options_are_tested",
+            "title": "The cheaper options were tested",
+            "outcome": "passed",
+            "detail": "They were tested on version 2 of “Sample cases”.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "some_model_passes",
+            "title": "At least one model can do the task",
+            "outcome": "passed",
+            "detail": "Sample current prompt passes with 184 of 200 cases.",
+            "value": "184 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_examples",
+            "title": "There are enough usable examples",
+            "outcome": "failed",
+            "detail": "“Sample pairs” has 99 usable examples. But Sample Large passes the test, and its licence lets it write examples for a small model.",
+            "value": "99",
+            "limit": "at least 100",
+            "points_to": "distil"
+          }
+        ],
+        "next_step": {
+          "text": "Start a distillation run.",
+          "action": "open_distill"
+        },
+        "missing": [],
+        "warnings": [],
+        "changed_since": [],
+        "scores": [
+          {
+            "name": "Volume",
+            "points": 2,
+            "detail": "2 billion tokens a month. Own GPUs cost no more from 900 million a month."
+          },
+          {
+            "name": "Narrowness",
+            "points": 2,
+            "detail": "It is one kind of work."
+          },
+          {
+            "name": "Stability of facts",
+            "points": 2,
+            "detail": "The facts stay the same."
+          },
+          {
+            "name": "Form of the answers",
+            "points": 2,
+            "detail": "The answers always have the same form."
+          }
+        ],
+        "facts": {
+          "owner": "Sample Owner",
+          "answers": {
+            "narrowness": "one",
+            "facts": "stable",
+            "form": "fixed",
+            "citation": "no",
+            "per_person": "no",
+            "rules": "settled"
+          },
+          "examples": {
+            "dataset_version_id": "01900000-0000-7000-8000-000000000001",
+            "name": "Sample pairs",
+            "usable": 99,
+            "rows": 120
+          },
+          "test_set": {
+            "name": "Sample cases",
+            "version": 2,
+            "cases": 200
+          },
+          "test": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "test_set_name": "Sample cases",
+            "test_set_version": 2,
+            "running": false,
+            "newer_version": null,
+            "options": [
+              {
+                "key": "current_prompt",
+                "kind": "current_prompt",
+                "label": "Sample current prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "passes",
+                "passed": 184,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "improved_prompt",
+                "kind": "improved_prompt",
+                "label": "Sample improved prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 2",
+                "state": "fails",
+                "passed": 178,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "small_model",
+                "kind": "small_model",
+                "label": "Sample small model",
+                "model_id": "sample-small",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 120,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "retrieval",
+                "kind": "retrieval",
+                "label": "Sample retrieval",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 176,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              }
+            ]
+          },
+          "estimate": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "outcome": "pays",
+            "headline": "Tuning pays back in about 3 months.",
+            "detail": "",
+            "next_step": "Start a run.",
+            "replaces": "sample-large",
+            "volume": "2000000000",
+            "break_even": "900000000",
+            "break_even_text": "900 million tokens a month, with 2 GPUs",
+            "changed_since": []
+          },
+          "rival": null,
+          "teacher": {
+            "model_id": "sample-large",
+            "label": "Sample Large",
+            "allowed": true,
+            "reason": "Its terms say no."
+          },
+          "tuned": null
+        },
+        "limits": {
+          "usable_examples": 100,
+          "test_cases": 30
+        }
+      },
+      "start": {
+        "allowed": true,
+        "code": "fits",
+        "reason": "Distil. A larger model does this task and can teach a small one.",
+        "next_step": "",
+        "verdict_id": "01900000-0000-7000-8000-000000000106",
+        "override_id": null,
+        "estimate_id": null,
+        "notes": []
+      }
+    },
+    "fine_tune": {
+      "verdict": {
+        "id": "01900000-0000-7000-8000-000000000107",
+        "line_id": "01900000-0000-7000-8000-000000000001",
+        "verdict": "fine_tune",
+        "is_no": false,
+        "decided_at": "2026-12-20T10:00:00Z",
+        "rules_version": "2",
+        "headline": "Fine-tune. The task fits, nothing cheaper passes, and it pays back.",
+        "decided_by": {
+          "rule": "tuning_fits",
+          "title": "The task fits, and nothing cheaper passes",
+          "outcome": "passed",
+          "detail": "All 15 rules speak for tuning. Tuning pays back in about 3 months.",
+          "value": null,
+          "limit": null,
+          "points_to": null
+        },
+        "findings": [
+          {
+            "rule": "better_prompt_fails",
+            "title": "No better prompt passes the test",
+            "outcome": "passed",
+            "detail": "The current prompt passes as well, so the prompt is not the problem.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "facts_are_stable",
+            "title": "The facts behind the answers do not change fast",
+            "outcome": "passed",
+            "detail": "The facts stay the same.",
+            "value": "stable",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "no_source_needed",
+            "title": "No answer has to name its source",
+            "outcome": "passed",
+            "detail": "No answer has to name its source.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "same_for_everybody",
+            "title": "The answer does not depend on who is asking",
+            "outcome": "passed",
+            "detail": "Everybody gets the same answer.",
+            "value": "no",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "retrieval_fails",
+            "title": "The model does not pass with your documents",
+            "outcome": "passed",
+            "detail": "The current prompt passes without documents.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "smaller_model_fails",
+            "title": "No smaller stock model passes the test",
+            "outcome": "passed",
+            "detail": "The best smaller model is Sample small model, with 120 of 200 cases. ",
+            "value": "120 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "saving_is_positive",
+            "title": "It saves more than it costs",
+            "outcome": "passed",
+            "detail": "Tuning pays back in about 3 months.",
+            "value": "2 billion tokens a month",
+            "limit": "900 million tokens a month, with 2 GPUs",
+            "points_to": null
+          },
+          {
+            "rule": "has_owner",
+            "title": "Somebody owns the model line",
+            "outcome": "passed",
+            "detail": "Sample Owner owns this model line.",
+            "value": "Sample Owner",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "rules_are_settled",
+            "title": "The rules for a right answer are settled",
+            "outcome": "passed",
+            "detail": "People agree on what a right answer is.",
+            "value": "settled",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "one_kind_of_task",
+            "title": "It is one kind of work",
+            "outcome": "passed",
+            "detail": "It is one kind of work.",
+            "value": "one kind of work",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "form_is_known",
+            "title": "It is known what an answer looks like",
+            "outcome": "passed",
+            "detail": "The answers always have the same form.",
+            "value": "a fixed form",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_test_cases",
+            "title": "The test set is large enough",
+            "outcome": "passed",
+            "detail": "“Sample cases”, version 2, has 200 cases.",
+            "value": "200 cases",
+            "limit": "at least 30 cases",
+            "points_to": null
+          },
+          {
+            "rule": "options_are_tested",
+            "title": "The cheaper options were tested",
+            "outcome": "passed",
+            "detail": "They were tested on version 2 of “Sample cases”.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "some_model_passes",
+            "title": "At least one model can do the task",
+            "outcome": "passed",
+            "detail": "Sample current prompt passes with 184 of 200 cases.",
+            "value": "184 of 200 cases",
+            "limit": null,
+            "points_to": null
+          },
+          {
+            "rule": "enough_examples",
+            "title": "There are enough usable examples",
+            "outcome": "passed",
+            "detail": "“Sample pairs” has 100 usable examples.",
+            "value": "100",
+            "limit": "at least 100",
+            "points_to": null
+          },
+          {
+            "rule": "tuning_fits",
+            "title": "The task fits, and nothing cheaper passes",
+            "outcome": "passed",
+            "detail": "All 15 rules speak for tuning. Tuning pays back in about 3 months.",
+            "value": null,
+            "limit": null,
+            "points_to": null
+          }
+        ],
+        "next_step": {
+          "text": "Start a training run.",
+          "action": "open_training"
+        },
+        "missing": [],
+        "warnings": [],
+        "changed_since": [],
+        "scores": [
+          {
+            "name": "Volume",
+            "points": 2,
+            "detail": "2 billion tokens a month. Own GPUs cost no more from 900 million a month."
+          },
+          {
+            "name": "Narrowness",
+            "points": 2,
+            "detail": "It is one kind of work."
+          },
+          {
+            "name": "Stability of facts",
+            "points": 2,
+            "detail": "The facts stay the same."
+          },
+          {
+            "name": "Form of the answers",
+            "points": 2,
+            "detail": "The answers always have the same form."
+          }
+        ],
+        "facts": {
+          "owner": "Sample Owner",
+          "answers": {
+            "narrowness": "one",
+            "facts": "stable",
+            "form": "fixed",
+            "citation": "no",
+            "per_person": "no",
+            "rules": "settled"
+          },
+          "examples": {
+            "dataset_version_id": "01900000-0000-7000-8000-000000000001",
+            "name": "Sample pairs",
+            "usable": 100,
+            "rows": 120
+          },
+          "test_set": {
+            "name": "Sample cases",
+            "version": 2,
+            "cases": 200
+          },
+          "test": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "test_set_name": "Sample cases",
+            "test_set_version": 2,
+            "running": false,
+            "newer_version": null,
+            "options": [
+              {
+                "key": "current_prompt",
+                "kind": "current_prompt",
+                "label": "Sample current prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "passes",
+                "passed": 184,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "improved_prompt",
+                "kind": "improved_prompt",
+                "label": "Sample improved prompt",
+                "model_id": "sample-large",
+                "prompt": "Prompt 2",
+                "state": "fails",
+                "passed": 178,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "small_model",
+                "kind": "small_model",
+                "label": "Sample small model",
+                "model_id": "sample-small",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 120,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              },
+              {
+                "key": "retrieval",
+                "kind": "retrieval",
+                "label": "Sample retrieval",
+                "model_id": "sample-large",
+                "prompt": "Prompt 1",
+                "state": "fails",
+                "passed": 176,
+                "cases": 200,
+                "why": "",
+                "cost_per_1000": null
+              }
+            ]
+          },
+          "estimate": {
+            "id": "01900000-0000-7000-8000-000000000001",
+            "outcome": "pays",
+            "headline": "Tuning pays back in about 3 months.",
+            "detail": "",
+            "next_step": "Start a run.",
+            "replaces": "sample-large",
+            "volume": "2000000000",
+            "break_even": "900000000",
+            "break_even_text": "900 million tokens a month, with 2 GPUs",
+            "changed_since": []
+          },
+          "rival": null,
+          "teacher": {
+            "model_id": "sample-large",
+            "label": "Sample Large",
+            "allowed": false,
+            "reason": "Its terms say no."
+          },
+          "tuned": null
+        },
+        "limits": {
+          "usable_examples": 100,
+          "test_cases": 30
+        }
+      },
+      "start": {
+        "allowed": true,
+        "code": "fits",
+        "reason": "Fine-tune. The task fits, nothing cheaper passes, and it pays back.",
+        "next_step": "",
+        "verdict_id": "01900000-0000-7000-8000-000000000107",
+        "override_id": null,
+        "estimate_id": null,
+        "notes": []
+      }
+    }
+  }
+}

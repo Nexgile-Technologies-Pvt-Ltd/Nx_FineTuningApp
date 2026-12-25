@@ -1,15 +1,26 @@
 /** Is tuning worth it for this model line? The answer first, then what it rests on. */
 import { type Schemas, unwrap } from '@nexgile/api-client';
-import { Load, Notice, PageHeader, Refusal, type Tab, Tabs, useRequest } from '@nexgile/ui';
+import {
+  formatDateTime,
+  Load,
+  Notice,
+  PageHeader,
+  Refusal,
+  type Tab,
+  Tabs,
+  useRequest,
+} from '@nexgile/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { ago } from './days';
 import { EstimateTab } from './estimate/EstimateTab';
 import { OptionsTab } from './options/OptionsTab';
 import { Overrides, OverruleButton } from './Overrides';
 import { AnswerTab } from './verdict/AnswerTab';
 import { NextStep } from './verdict/NextStep';
+import { SaveVerdict } from './verdict/SaveVerdict';
 import type { Part, Verdict } from './verdict/words';
 import { type Line, WithLine } from './WithLine';
 import './fit.css';
@@ -78,6 +89,12 @@ function FitOfLine({ line, projectId }: { line: Line; projectId: string }) {
               onChanged={changed}
             />
           </div>
+          {verdicts[0] && (
+            <div className="nx-row">
+              <span className="nx-hint">{ageOf(verdicts[0])}</span>
+              <SaveVerdict line={line} verdict={verdicts[0]} />
+            </div>
+          )}
           <Overrides lineId={line.id} round={round} onChanged={changed} />
           <div {...spot('parts')}>
             <Tabs<Part> label="Parts of the fit check" tabs={PARTS} active={part} onChange={open}>
@@ -105,6 +122,9 @@ function FitOfLine({ line, projectId }: { line: Line; projectId: string }) {
     </Load>
   );
 }
+
+const ageOf = ({ decided_at }: Verdict) =>
+  `Decided ${ago(decided_at)}, ${formatDateTime(decided_at)}.`;
 
 type Spot = 'answer' | 'questions' | 'parts';
 
@@ -158,9 +178,9 @@ function Answer(props: {
         tone={overruled ? 'warn' : 'good'}
         title={overruled ? 'A run may start, because somebody overruled the “no”' : start.reason}
       >
-        {(overruled ? [start.reason, ...start.notes] : ['A run may start.', ...start.notes]).join(
-          ' ',
-        )}
+        {[...(overruled ? [] : ['A run may start.']), ...start.notes].map((it) => (
+          <p key={it}>{it}</p>
+        ))}
       </Notice>
     );
   }

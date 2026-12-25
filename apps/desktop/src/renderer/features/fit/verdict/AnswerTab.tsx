@@ -4,6 +4,7 @@ import { type ComponentProps, useState } from 'react';
 import type { Line } from '../WithLine';
 import { LimitsCard } from './LimitsCard';
 import { Questions } from './Questions';
+import { SaveVerdict } from './SaveVerdict';
 import { VerdictView } from './VerdictView';
 import { VERDICTS, type Verdict } from './words';
 
@@ -35,7 +36,7 @@ export function AnswerTab(props: {
         <Questions line={line} isFirst={!latest} onDecided={onDecided} />
       </div>
       <LimitsCard projectId={projectId} onChanged={onChanged} />
-      <Earlier verdicts={earlier} />
+      <Earlier line={line} verdicts={earlier} />
     </div>
   );
 }
@@ -47,7 +48,7 @@ const COLUMNS: ReadonlyArray<Column<Verdict>> = [
   { id: 'why', header: 'Why', grow: 3, cell: (it) => it.decided_by.detail },
 ];
 
-function Earlier({ verdicts }: { verdicts: Verdict[] }) {
+function Earlier({ line, verdicts }: { line: Line; verdicts: Verdict[] }) {
   const [opened, setOpened] = useState<Verdict | null>(null);
   if (verdicts.length === 0) return null;
   return (
@@ -70,6 +71,9 @@ function Earlier({ verdicts }: { verdicts: Verdict[] }) {
         {opened && (
           <div className="nx-stack">
             <p>{opened.headline}</p>
+            <div>
+              <SaveVerdict line={line} verdict={opened} />
+            </div>
             <VerdictView verdict={opened} />
           </div>
         )}

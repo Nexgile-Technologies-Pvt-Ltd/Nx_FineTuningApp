@@ -38,7 +38,11 @@ from .overrides import Overrides
 from .rivals.service import RivalService
 from .usage.service import UsageService
 from .verdict.gather import Finder
+from .verdict.page import Around, verdict_page
 from .verdict.service import VerdictService
+
+#: The modules that an answer rests on. When one of them is a stand-in, the page says "sample data".
+NEIGHBOURS = ("catalogue", "curation", "datasets", "evaluation", "pricing", "projects")
 
 
 def create() -> FitService:
@@ -228,13 +232,53 @@ class FitService:
     def end_override(self, override_id: str, because: str) -> Override:
         return self._overrides.close(override_id, because)
 
+    def close_outdated(self, line_id: str) -> None:
+        """A newer estimate can turn the "no" into a "yes". Then the override is over, and it stays on
+        the record."""
+        active = self._overrides.active(line_id)
+        if active is None:
+            return
+        answer = self._answer(line_id)
+        if isinstance(answer, StartDecision) or answer.verdict is not active.overrules:
+            reason = answer.reason if isinstance(answer, StartDecision) else answer.decision.reason
+            with db.session() as session:
+                self._overrides.close_all(session, line_id, f"The answer changed: {reason}")
+
     def active_override(self, line_id: str) -> Override | None:
         return self._overrides.active(line_id)
+
+    def active_overrides(self, project_id: str) -> dict[str, Override]:
+        """Those that count now, by the ID of their line."""
+        return self._overrides.active_in(project_id)
 
     def overrides(self, line_id: str) -> tuple[Override, ...]:
         return self._overrides.of_line(line_id)
 
     # verdicts
+
+    def page(self, verdict_id: str) -> tuple[str, str]:
+        """One answer as a web page file, and a name for the file."""
+        saved = self.verdict_service.get(verdict_id)
+        verdict = saved.verdict
+        projects = registry.get(Projects)
+        line, project = projects.get_line(verdict.line_id), projects.get(saved.project_id)
+        latest = self.latest_verdict(verdict.line_id)
+        is_latest = latest is None or latest.id == verdict.id
+        content = verdict_page(
+            saved,
+            Around(
+                line=line.name,
+                project=project.name,
+                made_at=self._now(),
+                overrides=[
+                    one for one in self.overrides(verdict.line_id) if one.verdict_id == verdict.id
+                ],
+                active=self.active_override(verdict.line_id) if is_latest else None,
+                newer=None if is_latest or latest is None else latest.decided_at,
+                made_up=any(registry.current().source(name) == "fake" for name in NEIGHBOURS),
+            ),
+        )
+        return f"Fit check {line.name} {verdict.decided_at:%Y-%m-%d}.html", content
 
     def latest_verdict(self, line_id: str) -> FitVerdict | None:
         found = self.verdict_service.latest(line_id)

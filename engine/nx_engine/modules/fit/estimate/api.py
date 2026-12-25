@@ -58,10 +58,16 @@ def compare_with_rivals(body: FitEstimateRequest) -> FitRivals:
     return _fit().rivals.compare(body.line_id, body.inputs)
 
 
-@router.post("", status_code=201, openapi_extra={"x-audit": ["fit.estimate_saved"]})
+@router.post(
+    "",
+    status_code=201,
+    openapi_extra={"x-audit": ["fit.estimate_saved", "fit.override_closed"]},
+)
 def save_estimate(body: FitEstimateRequest) -> FitEstimate:
     """Save an estimate. The next answer of the fit check uses it, and a run needs its saving."""
-    return _fit().estimates.save(body.line_id, body.inputs)
+    saved = _fit().estimates.save(body.line_id, body.inputs)
+    _fit().close_outdated(body.line_id)
+    return saved
 
 
 @router.get("")
