@@ -27,7 +27,7 @@ export function reduceMarks(plot: Plot): Reduced {
   const wrap = (series: Series, seriesIndex: number, places: readonly number[]) =>
     places.map((index) => {
       const mark = series.marks[index] as Mark;
-      return { series, seriesIndex, mark, index, key: mark.id ?? `${series.id}:${index}` };
+      return { series, seriesIndex, mark, index, key: `${series.id}:${mark.id ?? index}` };
     });
   const all = (series: Series) => series.marks.map((_, index) => index);
 

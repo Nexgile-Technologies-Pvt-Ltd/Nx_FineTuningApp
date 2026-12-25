@@ -171,7 +171,15 @@ export function Chart<Data>({ chart, data }: ChartProps<Data>) {
         onClose={() => setOpened(null)}
       >
         {opened && (
-          <div className="nx-stack">
+          // biome-ignore lint/a11y/useKeyWithClickEvents: the links inside do the work, and Enter on a link is a click
+          <div
+            className="nx-stack"
+            // The router has prevented the default of a link that leads to another place in the app.
+            // This may be the same page with another filter, and the panel must not cover it.
+            onClick={(event) => {
+              if (event.defaultPrevented && (event.target as Element).closest('a')) setOpened(null);
+            }}
+          >
             <p>{describeMark(plot, opened)}</p>
             <SourceList source={source} />
             {chart.behind(

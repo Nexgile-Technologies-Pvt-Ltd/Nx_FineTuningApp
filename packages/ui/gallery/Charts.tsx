@@ -1,6 +1,7 @@
 import LENGTHS from '../../../fixtures/charts/row-lengths.json';
+import RELEASE from '../../../fixtures/charts/release.json';
 import STEPS from '../../../fixtures/charts/row-steps.json';
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 
 import {
   Button,
@@ -15,14 +16,20 @@ import {
   ChartServicesProvider,
   type ChartSource,
   defineChart,
-  type Mark,
   shareDifference,
-  shareInterval,
   type RowLengths,
   type RowStep,
   type RowSteps,
   rowLengthsChart,
   rowStepsChart,
+  type CaseChanges,
+  type CaseComparison,
+  caseChangesChart,
+  type GateVerdict,
+  type SliceScores,
+  sliceScoresChart,
+  type TradeOffs,
+  tradeOffsChart,
 } from '../src/charts';
 import { type SampleRow, sampleRow } from './data';
 
@@ -50,6 +57,22 @@ function rowsBehind(first: number, count: number) {
       rows={Array.from({ length: Math.min(count, 500) }, (_, index) => sampleRow(first + index))}
       rowId={(row) => row.id}
     />
+  );
+}
+
+/** Does what the link of the router does: it changes the address, and the page stays. */
+function LinkInTheApp({ children }: { children: ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/useValidAnchor: it stands for a link of the router, which is one with a handler
+    <a
+      href="#cases"
+      onClick={(event) => {
+        event.preventDefault();
+        window.history.replaceState(null, '', '#cases');
+      }}
+    >
+      {children}
+    </a>
   );
 }
 
@@ -162,93 +185,54 @@ const memoryChart = defineChart<typeof PARTS>({
   behind: () => rowsBehind(0, 6),
 });
 
-// 4. Values with their uncertainty against a gate.
-const SLICES = [
-  { name: 'Triage', passed: 392, total: 400 },
-  { name: 'Fraud flags', passed: 193, total: 200 },
-  { name: 'Refusals', passed: 296, total: 300 },
-  { name: 'Spanish claims', passed: 91, total: 100 },
-  { name: 'Letters', passed: 3, total: 3 },
-];
-const sliceChart = defineChart<typeof SLICES>({
-  id: 'sample-slices',
-  question: 'Does every slice pass?',
-  headline: (data) => {
-    const spanish = shareInterval(data[3]?.passed ?? 0, data[3]?.total ?? 0);
-    return {
-      finding: `No: Spanish claims could be as low as ${formatShare(spanish?.low)}`,
-      action: 'Add Spanish examples, then train again.',
-      tone: 'bad',
-    };
-  },
-  source: () => ({ ...SOURCE, sampleSize: 1003, unit: ['case', 'cases'] }),
-  plot: (data) => ({
-    kind: 'interval',
-    horizontal: true,
-    x: { label: 'Slice', kind: 'category' },
-    y: { label: 'Share of cases that pass', kind: 'number', format: (v) => formatShare(v) },
-    series: [
-      {
-        id: 'score',
-        name: 'Score',
-        marks: data.map(({ name, passed, total }): Mark => {
-          const interval = shareInterval(passed, total);
-          const few = total < 30;
-          const passes = (interval?.low ?? 0) >= 0.9;
-          return {
-            x: name,
-            y: passed / total,
-            low: interval?.low ?? null,
-            high: interval?.high ?? null,
-            count: total,
-            tone: few ? 'muted' : passes ? 'good' : 'warn',
-            note: few ? 'not enough cases' : passes ? 'passes' : 'undecided',
-          };
-        }),
-      },
-    ],
-    references: [{ axis: 'y', at: 0.9, label: 'Floor 90%' }],
-  }),
-  behind: ({ mark }) => rowsBehind(0, mark.count ?? 0),
-});
-
-// 5. Two measures of each thing.
-const MODELS: Array<{ name: string; cost: number; score: number; group: string; best: boolean }> = [
-  { name: 'Candidate A', cost: 0.4, score: 0.93, group: 'Candidates', best: true },
-  { name: 'Candidate B', cost: 0.9, score: 0.94, group: 'Candidates', best: false },
-  { name: 'Candidate C', cost: 0.5, score: 0.88, group: 'Candidates', best: false },
-  { name: 'Hosted small', cost: 0.2, score: 0.82, group: 'References', best: true },
-  { name: 'Hosted large', cost: 4.2, score: 0.96, group: 'References', best: true },
-];
-const tradeChart = defineChart<typeof MODELS>({
-  id: 'sample-trade-off',
-  question: 'Which model gives the most for its price?',
-  headline: () => ({
-    finding: 'Candidate A reaches 93% for $0.40 per 1M tokens',
-    action: null,
-    tone: 'good',
-  }),
-  source: () => ({ ...SOURCE, sampleSize: 1000, unit: ['case', 'cases'] }),
-  plot: (data) => ({
-    kind: 'scatter',
-    x: { label: 'Cost per 1M tokens in USD', kind: 'number' },
-    y: { label: 'Share of cases that pass', kind: 'number', format: (v) => formatShare(v) },
-    series: ['Candidates', 'References'].map((group) => ({
-      id: group,
-      name: group,
-      muted: group === 'References',
-      marks: data
-        .filter((model) => model.group === group)
-        .map((model) => ({
-          x: model.cost,
-          y: model.score,
-          name: model.name,
-          note: model.best ? 'best trade-off' : 'another model is better and cheaper',
-        })),
-    })),
-  }),
-  behind: ({ index }) => rowsBehind(index * 10, 20),
-});
+// 4. The release decision: each category against the gate, what changed, and what it costs.
+const { run } = RELEASE.report;
+const TESTED = {
+  subject: run.subject.label,
+  testSet: `${RELEASE.report.test_set_name}, version ${run.test_set_version}`,
+  at: { from: run.started_at, to: run.finished_at },
+  madeUp: true,
+};
+const SLICES: SliceScores = {
+  ...TESTED,
+  slices: run.slices,
+  verdict: RELEASE.gate.gate as GateVerdict,
+};
+const slicesChart = sliceScoresChart(({ slice }) => rowsBehind(0, slice.score.cases));
+const CASES: CaseChanges = {
+  ...TESTED,
+  live: run.against_live.label,
+  all: run.against_live.comparison as CaseComparison,
+  slices: run.slices.map((slice) => ({
+    name: slice.name,
+    comparison: slice.against_live as CaseComparison,
+  })),
+};
+const changesChart = caseChangesChart((_change, slice, count) => (
+  <>
+    {rowsBehind(0, Math.max(1, count))}
+    <LinkInTheApp>All cases of {slice}</LinkInTheApp>
+  </>
+));
+const MODELS: TradeOffs = {
+  against: 'cost',
+  testSet: TESTED.testSet,
+  at: TESTED.at,
+  madeUp: true,
+  options: RELEASE.runs.map(({ run: { id, subject, score, performance } }) => ({
+    id,
+    name: subject.label,
+    isReference: subject.kind !== 'version',
+    cases: score.cases,
+    rate: score.rate,
+    low: score.interval.low,
+    high: score.interval.high,
+    costMicros: performance.cost_per_1000_cases_micros,
+    currency: performance.currency,
+    latencyMs: performance.latency_p95_ms,
+  })),
+};
+const costChart = tradeOffsChart('cost', () => rowsBehind(0, 20));
 
 export function ChartKinds() {
   return (
@@ -259,8 +243,9 @@ export function ChartKinds() {
         <Chart chart={lengthChart} data={ROW_LENGTHS} />
         <Chart chart={stepsChart} data={ROW_STEPS} />
         <Chart chart={memoryChart} data={PARTS} />
-        <Chart chart={sliceChart} data={SLICES} />
-        <Chart chart={tradeChart} data={MODELS} />
+        <Chart chart={slicesChart} data={SLICES} />
+        <Chart chart={changesChart} data={CASES} />
+        <Chart chart={costChart} data={MODELS} />
       </div>
     </ChartServicesProvider>
   );

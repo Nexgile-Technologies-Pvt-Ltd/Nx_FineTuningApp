@@ -25,7 +25,7 @@ export interface Axis {
 export type MarkTone = 'normal' | 'muted' | 'good' | 'warn' | 'bad';
 
 export interface Mark {
-  /** Needed only when marks change places while the chart is open. */
+  /** Needed only when marks change places while the chart is open. Its own in its series. */
   id?: string;
   /** A name on a category axis, a number or milliseconds on the others. */
   x: number | string;

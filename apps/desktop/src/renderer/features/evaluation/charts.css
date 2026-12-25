@@ -1,0 +1,13 @@
+.ev-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(26rem, 100%), 1fr));
+  align-items: start;
+  gap: var(--nx-4);
+}
+
+.ev-many {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--nx-3);
+}

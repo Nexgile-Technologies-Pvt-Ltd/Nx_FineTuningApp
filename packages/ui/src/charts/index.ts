@@ -35,3 +35,26 @@ export {
   type RowSteps,
   rowStepsChart,
 } from './ready/row-steps';
+export {
+  type GateRule,
+  type GateVerdict,
+  type JudgedSlice,
+  type ScoredSlice,
+  type SliceScores,
+  shownSlices,
+  sliceScoresChart,
+} from './ready/slice-scores';
+export {
+  type CaseChange,
+  type CaseChanges,
+  type CaseComparison,
+  caseChangesChart,
+  shownChanges,
+} from './ready/case-changes';
+export {
+  type Against,
+  type TradeOff,
+  type TradeOffs,
+  tradeOffsChart,
+  whyLeftOut,
+} from './ready/trade-offs';

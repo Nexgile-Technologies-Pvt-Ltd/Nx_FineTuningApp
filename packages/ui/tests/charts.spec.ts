@@ -10,8 +10,9 @@ const KINDS = [
   'row-lengths',
   'row-steps',
   'sample-memory',
-  'sample-slices',
-  'sample-trade-off',
+  'slice-scores',
+  'case-changes',
+  'quality-cost',
 ] as const;
 
 const chartIn = (page: Page, id: string) => page.locator(`[data-chart="${id}"]`);
@@ -54,7 +55,7 @@ for (const id of KINDS) {
     await plotOf(chart).focus();
     const size = Number(await mark.getAttribute('aria-setsize'));
     expect(size).toBeGreaterThan(1);
-    const horizontal = ['row-steps', 'sample-memory', 'sample-slices'].includes(id);
+    const horizontal = ['row-steps', 'sample-memory', 'slice-scores', 'case-changes'].includes(id);
     const [next, across] = horizontal ? ['ArrowDown', 'ArrowRight'] : ['ArrowRight', 'ArrowUp'];
     const place = async () => Number(await mark.getAttribute('aria-posinset'));
 
@@ -103,6 +104,16 @@ test('the opened rows say where they come from', async ({ page }) => {
   await expectAccessible(page);
 });
 
+test('a link beside the rows shows the page that it leads to', async ({ page }) => {
+  await openCharts(page);
+  await plotOf(chartIn(page, 'case-changes')).focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.locator('dialog[open]');
+  await dialog.getByRole('link', { name: /^All cases of/ }).press('Enter');
+  await expect(page).toHaveURL(/#cases$/);
+  await expect(dialog).toHaveCount(0);
+});
+
 test('a click opens the rows of the mark under the pointer', async ({ page }) => {
   await openCharts(page);
   const chart = chartIn(page, 'row-lengths');
@@ -132,7 +143,7 @@ test('the table shows the numbers of the chart', async ({ page }) => {
 
 test.describe('exports', () => {
   async function exported(page: Page, item: string): Promise<{ name: string; content: Buffer }> {
-    const chart = chartIn(page, 'sample-slices');
+    const chart = chartIn(page, 'slice-scores');
     await chart.getByRole('button', { name: 'Export' }).click();
     const waiting = page.waitForEvent('download');
     await page.getByRole('menuitem', { name: item }).click();
@@ -143,11 +154,11 @@ test.describe('exports', () => {
   test('a PNG file, twice as sharp', async ({ page }) => {
     await openCharts(page);
     const { name, content } = await exported(page, 'Picture (PNG)');
-    expect(name).toMatch(/^sample-slices-\d{4}-\d\d-\d\d\.png$/);
+    expect(name).toMatch(/^slice-scores-\d{4}-\d\d-\d\d\.png$/);
     expect(content.subarray(1, 4).toString()).toBe('PNG');
     expect(content.readUInt32BE(16)).toBe(1920);
     expect(content.length).toBeGreaterThan(10_000);
-    await expect(page.locator('[aria-live]').first()).toContainText('Saved sample-slices');
+    await expect(page.locator('[aria-live]').first()).toContainText('Saved slice-scores');
   });
 
   test('an SVG file and a CSV file with the same numbers', async ({ page }) => {
@@ -155,9 +166,9 @@ test.describe('exports', () => {
     const svg = (await exported(page, 'Picture that scales (SVG)')).content.toString();
     const csv = (await exported(page, 'Numbers (CSV)')).content.toString();
     for (const words of [
-      'Does every slice pass?',
-      'Dataset version: Sample: Claims triage, version 3',
-      'Sample size: 1,003 cases',
+      'Is every category good enough for a release?',
+      'Dataset version: Claims questions, version 3',
+      'Sample size: 207 cases',
       'These numbers are made up',
     ]) {
       expect(svg).toContain(words);
@@ -166,7 +177,7 @@ test.describe('exports', () => {
     const created = new RegExp(`Created:? ${new Date().getUTCFullYear()}-`);
     expect(svg).toMatch(created);
     expect(csv).toMatch(created);
-    expect(csv).toContain('Spanish claims,0.91,');
+    expect(csv).toContain('Appeals,0.725,');
   });
 });
 

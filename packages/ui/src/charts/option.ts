@@ -320,7 +320,11 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
         const placed = placeMarks(layout, toPixel(api));
         if (plot.kind === 'bar') return bars(placed, layout, params, palette, formatY, wordsOf);
         if (plot.kind === 'interval') return intervals(placed, layout, params, palette, wordsOf);
-        return [...placed.flatMap((item) => dot(item, palette, params.coordSys, 'name'))];
+        return [
+          ...placed.flatMap((item) => range(item, palette)),
+          ...placed.flatMap((item) => dot(item, palette, params.coordSys, 'none')),
+          ...namesBeside(placed, palette, params.coordSys),
+        ];
       }),
     );
   }
@@ -494,7 +498,7 @@ function dot(
   item: Placed,
   palette: Palette,
   area: RenderParams['coordSys'],
-  words: 'note' | 'name' | 'none' = 'note',
+  words: 'note' | 'none' = 'note',
 ): Element[] {
   const { mark, series, seriesIndex } = item.drawn;
   const { x, y } = item.point;
@@ -515,26 +519,100 @@ function dot(
       },
     },
   ];
-  const label = words === 'none' ? undefined : (mark.label ?? mark[words]);
+  const label = words === 'none' ? undefined : (mark.label ?? mark.note);
   if (!label) return elements;
   const wide = textWidth(label);
-  const ink = { fill: palette.text, stroke: palette.surface, lineWidth: 3 };
-  if (words === 'note') {
-    const middle = Math.min(Math.max(x, area.x + wide / 2), area.x + area.width - wide / 2);
-    elements.push(
-      text(label, middle, y - radius - 5, { ...ink, align: 'center', verticalAlign: 'bottom' }),
-    );
-  } else {
-    const left = x + radius + 5 + wide > area.x + area.width;
-    elements.push(
-      text(label, left ? x - radius - 5 : x + radius + 5, y, {
-        ...ink,
-        align: left ? 'right' : 'left',
+  const middle = Math.min(Math.max(x, area.x + wide / 2), area.x + area.width - wide / 2);
+  elements.push(
+    text(label, middle, y - radius - 5, {
+      ...outlined(palette),
+      align: 'center',
+      verticalAlign: 'bottom',
+    }),
+  );
+  return elements;
+}
+
+const outlined = (palette: Palette) => ({
+  fill: palette.text,
+  stroke: palette.surface,
+  lineWidth: 3,
+});
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const touches = (a: Box, b: Box) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/**
+ * The names beside the dots of a scatter chart: right, left, above or below, wherever there is
+ * room. A name without any room is left out. The pointer, the keyboard and the table still say it.
+ */
+function namesBeside(
+  placed: readonly Placed[],
+  palette: Palette,
+  area: RenderParams['coordSys'],
+): Element[] {
+  const height = FONT_SIZE + 2;
+  const taken: Box[] = placed.map(({ point }) => ({
+    x: point.x - 6,
+    y: point.y - 6,
+    width: 12,
+    height: 12,
+  }));
+  return placed.flatMap(({ drawn: { mark }, point: { x, y } }) => {
+    const label = mark.label ?? mark.name;
+    if (!label) return [];
+    const width = textWidth(label);
+    const middle = y - height / 2;
+    const centred = Math.min(Math.max(x - width / 2, area.x), area.x + area.width - width);
+    const box = [
+      { x: x + 10, y: middle },
+      { x: x - 10 - width, y: middle },
+      { x: centred, y: y - 9 - height },
+      { x: centred, y: y + 9 },
+    ]
+      .map((corner): Box => ({ ...corner, width, height }))
+      .find(
+        (one) =>
+          one.x >= area.x &&
+          one.x + width <= area.x + area.width &&
+          one.y >= area.y &&
+          one.y + height <= area.y + area.height &&
+          !taken.some((other) => touches(one, other)),
+      );
+    if (!box) return [];
+    taken.push(box);
+    return [
+      text(label, box.x, box.y + height / 2, {
+        ...outlined(palette),
+        align: 'left',
         verticalAlign: 'middle',
       }),
-    );
-  }
-  return elements;
+    ];
+  });
+}
+
+/** How sure the value of a dot is: a thin line behind it. */
+function range({ ends, drawn }: Placed, palette: Palette): Element[] {
+  if (!ends) return [];
+  return [
+    {
+      type: 'line',
+      z2: 2,
+      shape: { x1: ends.low.x, y1: ends.low.y, x2: ends.high.x, y2: ends.high.y },
+      style: {
+        stroke: markColour(drawn.mark, drawn.series, drawn.seriesIndex, palette),
+        lineWidth: 1.5,
+        opacity: 0.6,
+      },
+    },
+  ];
 }
 
 export function scalePath(path: string, factor: number): string {
