@@ -44,6 +44,7 @@ function view(values: Partial<ReportView> = {}): ReportView {
     report: reports.gap_closed,
     teacher_cost: {
       answers: spent(),
+      scoring: null,
       test: spent({ entries: 200, amounts: [{ micros: '100000', currency: 'USD' }] }),
       total: [{ micros: '620000', currency: 'USD' }],
       open_entries: 0,

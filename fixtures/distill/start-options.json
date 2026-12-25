@@ -331,6 +331,7 @@
       "name": "Sample: GPU server"
     }
   ],
+  "can_be_on_policy": true,
   "defaults": {
     "answers_per_prompt": 1,
     "longest_answer": 1024,
@@ -373,6 +374,10 @@
       "every_minutes": null,
       "keep": 2
     },
-    "seed": 42
+    "seed": 42,
+    "on_policy": {
+      "divergence": "reverse_kl",
+      "teacher_bits": 16
+    }
   }
 }

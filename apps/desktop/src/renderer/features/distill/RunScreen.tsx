@@ -25,7 +25,8 @@ import { placeOf, type Run } from './data';
 import { EstimateView } from './PlanView';
 import { ReportPart } from './ReportPart';
 import { TestPart } from './TestPart';
-import { promptsInWords, STEPS } from './words';
+import { TrainingPart } from './TrainingPart';
+import { promptsInWords, stepsOf } from './words';
 import './distill.css';
 
 const ENDED: ReadonlySet<Run['state']> = new Set(['succeeded', 'failed', 'cancelled']);
@@ -58,6 +59,7 @@ export function RunScreen({ params }: ScreenProps) {
 
 function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
   const [open, setOpen] = useState<'file' | 'cancel' | null>(null);
+  const scores = run.method === 'on_policy';
   const tone = run.state === 'failed' ? 'bad' : run.state === 'paused' ? 'warn' : 'info';
   return (
     <div className="nx-stack">
@@ -73,7 +75,9 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
           </>
         }
       >
-        {run.student_name} learns from {run.teacher_name}, with {promptsInWords(run.prompts)}.
+        {scores
+          ? `${run.student_name} answers ${promptsInWords(run.prompts)}, and ${run.teacher_name} scores each word.`
+          : `${run.student_name} learns from ${run.teacher_name}, with ${promptsInWords(run.prompts)}.`}{' '}
         Started {formatDateTime(run.created_at)}.
       </PageHeader>
       {run.sample && (
@@ -94,10 +98,15 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
         <Steps run={run} />
       </Card>
       {run.step !== 'test' && <ReportPart run={run} onChanged={onChanged} />}
-      {run.step !== 'test' && <AnswersPart run={run} onChanged={onChanged} />}
+      {run.step !== 'test' &&
+        (scores ? (
+          <TrainingPart run={run} onChanged={onChanged} />
+        ) : (
+          <AnswersPart run={run} onChanged={onChanged} />
+        ))}
       <TestPart run={run} onChanged={onChanged} />
       <Card title="What was estimated before the start">
-        <EstimateView estimate={run.estimate} />
+        <EstimateView estimate={run.estimate} scores={scores} />
       </Card>
       <Dialog
         open={open === 'file'}
@@ -129,10 +138,11 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
 }
 
 function Steps({ run }: { run: Run }) {
-  const now = STEPS.findIndex((it) => it.id === run.step);
+  const steps = stepsOf(run);
+  const now = steps.findIndex((it) => it.id === run.step);
   return (
     <ol className="ds-steps">
-      {STEPS.map((step, index) => {
+      {steps.map((step, index) => {
         const done = index < now || run.state === 'succeeded';
         const current = index === now && !done;
         return (

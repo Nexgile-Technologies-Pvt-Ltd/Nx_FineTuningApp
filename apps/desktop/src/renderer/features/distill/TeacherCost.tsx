@@ -67,10 +67,13 @@ const COLUMNS: ReadonlyArray<Column<Row>> = [
 
 export function TeacherCost({ run, cost }: { run: Run; cost: Cost }) {
   const ledger = useFirstOpenPath()('/cost');
-  if (cost.answers.entries + cost.test.entries === 0) return null;
+  const { answers, scoring, test } = cost;
+  if (answers.entries + (scoring?.entries ?? 0) + test.entries === 0) return null;
   const rows: Row[] = [
-    ['test', 'Answering the test set', cost.test] as const,
-    ['answers', 'Writing the training data', cost.answers] as const,
+    ['test', 'Answering the test set', test] as const,
+    scoring
+      ? (['scoring', 'Scoring the student in the training', scoring] as const)
+      : (['answers', 'Writing the training data', answers] as const),
   ].map(([id, part, spent]) => ({
     id,
     part,
@@ -101,7 +104,10 @@ export function TeacherCost({ run, cost }: { run: Run; cost: Cost }) {
           rows={rows}
           rowId={(it) => it.id}
         />
-        <p className="nx-hint">{cost.hosting} Judges and training are not part of these numbers.</p>
+        <p className="nx-hint">
+          {cost.hosting} Judges and {scoring ? 'the rest of the training' : 'training'} are not part
+          of these numbers.
+        </p>
         {ledger !== null && <Link to={ledger}>Open all costs</Link>}
       </div>
     </Card>

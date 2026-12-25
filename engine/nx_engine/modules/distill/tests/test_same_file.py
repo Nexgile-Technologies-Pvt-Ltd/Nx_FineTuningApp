@@ -11,8 +11,11 @@ import os
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.modules.distill import api
 
 from .conftest import Bench
 
@@ -30,7 +33,10 @@ def compare(path: Path, text: str) -> None:
     assert path.read_text(encoding="utf-8") == text, f"see {FIXTURES / 'README.md'}"
 
 
-def test_the_screen_starts_with_what_the_api_answers(bench: Bench) -> None:
+def test_the_screen_starts_with_what_the_api_answers(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api, "on_policy_is_there", lambda: True)  # As soon as the trainer knows it.
     options = bench.get("/options", project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
     compare(OPTIONS, json.dumps(options, indent=2, ensure_ascii=False) + "\n")
 

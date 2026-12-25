@@ -308,7 +308,7 @@ def test_the_teacher_has_its_own_part_of_the_gpu_time(ready: Bench, on_policy: M
     run = ready.start(on_policy())
     ready.jobs.run_all()
     training_id = ready.get(f"/runs/{run['id']}")["training_run_id"]
-    ready.training._worked[training_id] = 600.0
+    ready.training._worked[training_id] = 100.0  # It takes about 300 seconds.
     ready.training._since[training_id] = None
     now = ready.get(f"/runs/{run['id']}/scoring")
     assert now["training_state"] == "running"
@@ -370,7 +370,8 @@ def test_a_person_decides_before_a_teacher_scores(ready: Bench, on_policy: Make)
 @needs_the_trainer
 def test_questions_of_the_test_set_are_left_out(ready: Bench, on_policy: Make) -> None:
     """The test set got them after somebody had added the prompts."""
-    run = ready.start(on_policy(4))
+    asked = ready.questions(4)
+    run = ready.start(on_policy(asked))
     test_set = ready.evaluation.list_test_sets(CLAIMS_LINE_ID)[0]
 
     def ask_too(*numbers: int) -> None:
@@ -389,7 +390,7 @@ def test_questions_of_the_test_set_are_left_out(ready: Bench, on_policy: Make) -
     assert (rows["questions"], rows["questions_in_test_data"]) == (3, 1)
 
     ask_too(0, 1, 2, 3)
-    other = ready.start(on_policy(4, name="Sample two"))
+    other = ready.start(on_policy(asked, name="Sample two"))
     ready.jobs.run_all()
     now = ready.get(f"/runs/{other['id']}")
     assert (now["state"], now["code"]) == ("paused", "nothing_left")

@@ -1,7 +1,7 @@
 /** The calls of this feature and the names of their data. */
 import type { Schemas } from '@nexgile/api-client';
 import { type Problem, toProblem } from '@nexgile/ui';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type Options = Schemas['DistilOptions'];
 export type ModelOption = Schemas['DistilModelOption'];
@@ -14,6 +14,7 @@ export type Run = Schemas['DistilRunView'];
 export type AnswersView = Schemas['DistilAnswers'];
 export type AnswerItem = Schemas['DistilAnswer'];
 export type LostPrompt = Schemas['DistilLostPrompt'];
+export type Scoring = Schemas['DistilScoring'];
 export type ReportView = Schemas['DistilReportView'];
 export type Report = Schemas['DistilReport'];
 export type ReportColumn = Schemas['DistilColumn'];
@@ -57,6 +58,17 @@ export function useAction(): Action {
     }
   }, []);
   return { busy, problem, run };
+}
+
+/** Calls `reload` every five seconds while `active`. A training tells nobody about each step. */
+export function useRefresh(active: boolean, reload: () => void): void {
+  const latest = useRef(reload);
+  latest.current = reload;
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = setInterval(() => latest.current(), 5000);
+    return () => clearInterval(timer);
+  }, [active]);
 }
 
 /** A file as the engine takes it. */

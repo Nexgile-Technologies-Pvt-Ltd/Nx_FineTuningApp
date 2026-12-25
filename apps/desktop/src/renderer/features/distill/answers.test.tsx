@@ -130,6 +130,8 @@ it('says what went into the dataset, and which rows were not checked', async () 
         expert_copies: 114,
         experts_in_test_data: 1,
         validation_rows: 15,
+        questions: 0,
+        questions_in_test_data: 0,
         experts_not_supported: 1,
         check_run_id: null,
       },
