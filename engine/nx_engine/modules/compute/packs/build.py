@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
@@ -44,13 +44,15 @@ from nx_engine.modules.compute.packs.store import NAMES
 log = logging.getLogger("build")
 
 REPOSITORY = Path(__file__).resolve().parents[5]
-PYTHON = "3.12.13"
-PYTHON_BUILD = "20260718"
+PYTHON = "3.12.16"
+PYTHON_BUILD = "20261215"
 PYTHON_FILES = "https://releases.astral.sh/github/python-build-standalone/releases/download"
-"""The Python builds of Astral, the same ones that `uv` installs."""
+"""The Python builds of Astral, from which `uv` installs too."""
 
 MODEL_SERVER = Path(__file__).with_name("model_server")
 """The Python packages of the pack for running models."""
+GPU_SERVER = Path(__file__).with_name("gpu_server")
+"""The same for vLLM."""
 
 LLAMA_CPP = "https://github.com/ggml-org/llama.cpp"
 LLAMA_CPP_TAG = "b13710"
@@ -108,6 +110,8 @@ LINUX = System(
     | {"os_name": "posix"},
     _manylinux("x86_64", 28),
 )
+LINUX_2_34 = replace(LINUX, platforms=_manylinux("x86_64", 34))
+"""For the pack of vLLM. Ubuntu 22.04 and Red Hat 9 have glibc 2.34 or newer."""
 WINDOWS = System(
     OperatingSystem.WINDOWS,
     "x86_64",
@@ -192,8 +196,16 @@ def wheel_facts(url: str) -> Facts:
     return Facts(remote.size, unpacked, _licence(data), _homepage(data))
 
 
-CLEARER = {"msvc_runtime": "LicenseRef-Microsoft-Proprietary"}
-"""Parts whose own words for the licence do not name the owner."""
+CLEARER = {
+    "msvc_runtime": "LicenseRef-Microsoft-Proprietary",
+    # These name no licence in their description. It is in the files of the wheel, or on the
+    # page that the wheel names.
+    "cuda-toolkit": "LicenseRef-NVIDIA-Proprietary",
+    "oss-harmony": "Apache-2.0",
+    "quack-kernels": "Apache-2.0",
+    "torchcodec": "BSD-3-Clause",
+}
+"""Parts whose own words for the licence do not name it or its owner."""
 
 
 def _licence(data: Any) -> str:
@@ -398,6 +410,12 @@ def build_trainer(version: str) -> dict[str, Manifest]:
     }
 
 
+def build_trainer_mlx(version: str) -> dict[str, Manifest]:
+    wheels = choose_wheels(locked(REPOSITORY / "workers" / "mlx"), MACOS)
+    pack = python_pack(PackKind.TRAINER_MLX, version, MACOS, wheels, gpu=None)
+    return {"trainer_mlx-macos-arm64": pack}
+
+
 def build_model_server(version: str) -> dict[str, Manifest]:
     """llama.cpp with Vulkan, which runs on graphics cards of NVIDIA, AMD and Intel with
     their normal driver, and on the processor without one. On a Mac it uses Metal."""
@@ -444,7 +462,19 @@ def build_model_server(version: str) -> dict[str, Manifest]:
     return lists
 
 
-BUILDERS = {"trainer": build_trainer, "model_server": build_model_server}
+def build_gpu_server(version: str) -> dict[str, Manifest]:
+    """vLLM, which has no version for Windows and macOS."""
+    wheels = choose_wheels(locked(GPU_SERVER), LINUX_2_34)
+    pack = python_pack(PackKind.GPU_SERVER, version, LINUX_2_34, wheels, gpu=NVIDIA)
+    return {"gpu_server-linux-x86_64": pack}
+
+
+BUILDERS = {
+    "trainer": build_trainer,
+    "trainer_mlx": build_trainer_mlx,
+    "model_server": build_model_server,
+    "gpu_server": build_gpu_server,
+}
 
 
 def main(arguments: Sequence[str] | None = None) -> int:

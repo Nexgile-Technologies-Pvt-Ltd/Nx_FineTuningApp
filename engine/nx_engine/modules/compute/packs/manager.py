@@ -173,6 +173,11 @@ class Packs:
             if machine.os is OperatingSystem.MACOS:
                 return "Macs do not work with NVIDIA GPUs.", "Use the pack for Apple Silicon."
             return f"There is no training software for {system}.", "Use a GPU server."
+        if kind is PackKind.GPU_SERVER:
+            return (
+                "This pack is only for Linux with an NVIDIA GPU.",
+                "You do not need it here. The pack “Model server” runs models on this computer.",
+            )
         return (
             f"This version of the app has no pack of this kind for {system}.",
             "Update the app, or install the pack from a file.",

@@ -29,6 +29,8 @@ const ABOUT: Record<PackKind, string> = {
   trainer: 'PyTorch and the training worker. Needed to train on the NVIDIA GPU of this computer.',
   trainer_mlx: 'MLX and the training worker. Needed to train on this Mac.',
   model_server: 'Runs models on this computer, for test chat and for tests of a trained model.',
+  gpu_server:
+    'Runs models with vLLM on a Linux computer with an NVIDIA GPU, for many requests at once.',
   documents: 'Reads text, tables and scans from documents.',
 };
 

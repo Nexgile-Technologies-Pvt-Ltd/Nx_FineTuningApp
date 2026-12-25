@@ -55,6 +55,7 @@ NAMES = {
     PackKind.TRAINER: "Training on NVIDIA GPUs",
     PackKind.TRAINER_MLX: "Training on Apple Silicon",
     PackKind.MODEL_SERVER: "Model server",
+    PackKind.GPU_SERVER: "Model server for GPU servers",
     PackKind.DOCUMENTS: "Document reader",
 }
 

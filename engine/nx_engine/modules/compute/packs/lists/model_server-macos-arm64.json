@@ -1,6 +1,6 @@
 {
  "gpu": null,
- "installed_size": 838905987,
+ "installed_size": 829924019,
  "kind": "model_server",
  "name": "Model server",
  "parts": [
@@ -8,14 +8,14 @@
    "format": "tar",
    "homepage": "https://github.com/astral-sh/python-build-standalone",
    "licence": "PSF-2.0",
-   "name": "cpython-3.12.13+20260718-aarch64-apple-darwin-install_only_stripped.tar.gz",
+   "name": "cpython-3.12.16+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
    "only": [],
    "passes_on_to": [],
-   "sha256": "9a1e9e06175c10efd8378b904b07fa21bd791ab3345d7cdffeb4a76c9ff55903",
-   "size": 25000146,
+   "sha256": "608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255",
+   "size": 22754654,
    "strip": 0,
    "to": "",
-   "url": "https://releases.astral.sh/github/python-build-standalone/releases/download/20260718/cpython-3.12.13%2B20260718-aarch64-apple-darwin-install_only_stripped.tar.gz"
+   "url": "https://releases.astral.sh/github/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
   },
   {
    "format": "tar",
@@ -588,5 +588,5 @@
  },
  "schema": "nx.pack/v1",
  "site": "python/lib/python3.12/site-packages",
- "version": "2026.12.1"
+ "version": "2026.12.2"
 }

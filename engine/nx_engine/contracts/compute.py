@@ -101,6 +101,8 @@ class PackKind(StrEnum):
     """The training worker with MLX, for Apple Silicon."""
     MODEL_SERVER = "model_server"
     """The llama.cpp server and the converter from safetensors."""
+    GPU_SERVER = "gpu_server"
+    """vLLM, for Linux with an NVIDIA GPU. It answers many requests at once."""
     DOCUMENTS = "documents"
     """The document parser."""
 

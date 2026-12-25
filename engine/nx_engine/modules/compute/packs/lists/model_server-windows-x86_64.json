@@ -1,6 +1,6 @@
 {
  "gpu": null,
- "installed_size": 909554930,
+ "installed_size": 911444738,
  "kind": "model_server",
  "name": "Model server",
  "parts": [
@@ -8,14 +8,14 @@
    "format": "tar",
    "homepage": "https://github.com/astral-sh/python-build-standalone",
    "licence": "PSF-2.0",
-   "name": "cpython-3.12.13+20260718-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+   "name": "cpython-3.12.16+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
    "only": [],
    "passes_on_to": [],
-   "sha256": "0d422a1439ec308e03f47df551bc30f5994727c456e414b026d202bcda9b7c1c",
-   "size": 21932298,
+   "sha256": "51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da",
+   "size": 22404750,
    "strip": 0,
    "to": "",
-   "url": "https://releases.astral.sh/github/python-build-standalone/releases/download/20260718/cpython-3.12.13%2B20260718-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+   "url": "https://releases.astral.sh/github/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
   },
   {
    "format": "zip",
@@ -614,5 +614,5 @@
  },
  "schema": "nx.pack/v1",
  "site": "python/Lib/site-packages",
- "version": "2026.12.1"
+ "version": "2026.12.2"
 }

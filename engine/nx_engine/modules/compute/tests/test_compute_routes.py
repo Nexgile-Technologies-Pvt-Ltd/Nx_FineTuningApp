@@ -7,9 +7,8 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
-from nx_engine.contracts.security import Security
+from nx_engine.contracts.security import AuditFilter, Security
 from nx_engine.core import registry
-from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.compute import service
 from nx_engine.modules.compute.probe import Probe
 from nx_engine.modules.compute.tests import sample_systems as systems
@@ -40,9 +39,8 @@ def test_the_user_can_choose_another_gpu_and_it_is_kept(two_gpus: None, client: 
     assert (chosen["chosen_gpu_id"], chosen["chosen_by_user"]) == (weak, True)
     assert client.post(f"{API}/probe").json()["chosen_gpu_id"] == weak
     assert client.put(f"{API}/probe/gpu", json={"gpu_id": None}).json()["chosen_gpu_id"] == strong
-    security = registry.get(Security)
-    assert isinstance(security, FakeSecurity)
-    assert security.audit.actions() == ["compute.gpu_chosen"] * 2
+    entries = registry.get(Security).audit.search(AuditFilter(), limit=200).entries
+    assert [entry.action for entry in entries].count("compute.gpu_chosen") == 2
 
 
 def test_a_gpu_that_is_not_there(two_gpus: None, client: TestClient) -> None:
@@ -67,6 +65,7 @@ def test_packs_are_listed(client: TestClient) -> None:
         "trainer",
         "trainer_mlx",
         "model_server",
+        "gpu_server",
         "documents",
     }
     for item in items:
