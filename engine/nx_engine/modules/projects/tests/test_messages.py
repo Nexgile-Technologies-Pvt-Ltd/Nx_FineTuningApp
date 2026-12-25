@@ -1125,6 +1125,29 @@ def test_the_people_of_the_team_server_come_from_the_login_service(
     assert people.server_address() == "https://models.example.com"
 
 
+@pytest.mark.parametrize("security", ["starttls", "tls"])
+def test_a_mail_through_the_real_guard_of_the_network(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, security: str
+) -> None:
+    certificate = make_certificate(tmp_path)
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
+    with running(certificate, from_the_start=security == "tls") as mail:
+        body = {
+            "kind": "email", "name": "Sample", "host": "localhost", "port": mail.port,
+            "security": security, "sender": "app@example.com", "user": "app", "password": "right",
+        }  # fmt: skip
+        yes = {"allow": f"localhost:{mail.port}"}
+        answers = [client.post(f"{API}/channels", json=body | more) for more in ({}, yes)]
+        assert [answer.json()["code"] for answer in answers] == [
+            "projects.message_address_not_allowed",
+            "projects.message_address_inside",
+        ]
+        made = client.post(f"{API}/channels", json=body | yes | {"allow_internal": True})
+        test = f"{API}/channels/{made.json()['channel']['id']}/test"
+        assert client.post(test, json={"address": "zoe@example.com"}).status_code == 204
+        assert [letter[1] for letter in mail.letters] == ["zoe@example.com"]
+
+
 # --- The routes -------------------------------------------------------------------------------------
 
 
