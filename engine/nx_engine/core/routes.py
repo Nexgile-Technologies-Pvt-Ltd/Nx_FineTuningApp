@@ -405,7 +405,7 @@ class SlowQueryReport(ContractModel):
     missing_indexes: list[MissingIndexInfo]
 
 
-@router.get("/storage/slow-queries")
+@router.get("/storage/slow-queries", openapi_extra={"x-right": "look everywhere"})
 def get_slow_queries() -> SlowQueryReport:
     """List the questions to the database that take too long, and the indexes that are missing."""
     database, engine = db.current(), host.current()
