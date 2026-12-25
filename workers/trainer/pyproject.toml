@@ -1,0 +1,82 @@
+# The training worker for NVIDIA GPUs. Owner: dev111.
+#
+# A project of its own, with its own lockfile, because PyTorch is far too large for everyone.
+#
+#   uv sync --extra cpu     for its tests, on any computer
+#   uv sync --extra cuda    for a real run. The training pack is built from this
+#   uv run pytest           runs its tests
+[project]
+name = "nx-trainer"
+version = "0.1.0"
+description = "Training worker of Nx FineTuningApp for NVIDIA GPUs"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Exact versions: a run must be repeatable, and a new version needs its behaviour checked again.
+# See docs/decisions/E14.2.md.
+dependencies = [
+    "accelerate==1.16.0",
+    "datasets==5.2.0",
+    "nvidia-ml-py==13.620.70",
+    "peft==0.22.0",
+    "pydantic==2.14.4",
+    "pyyaml==6.0.5",
+    "safetensors",
+    "tokenizers",
+    "transformers==5.27.1",
+    "trl==1.20.0",
+]
+
+[project.optional-dependencies]
+cpu = ["torch==2.16.0", "bitsandbytes==0.51.0"]
+cuda = ["torch==2.16.0", "bitsandbytes==0.51.0"]
+
+[dependency-groups]
+dev = ["pytest>=9.2", "pytest-timeout>=2.4", "pytest-xdist>=3.9"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nx_trainer"]
+
+# The worker shares one file with the engine: the run file and the events. The rest of the engine stays out.
+[tool.hatch.build.targets.wheel.force-include]
+"../../engine/nx_engine/contracts/training.py" = "nx_engine/contracts/training.py"
+
+[tool.uv]
+required-version = ">=0.9.0"
+# `kernels` downloads compiled code from a public hub and runs it. The worker must work without it:
+# nothing may be loaded from the network, and only the packages in this file may run.
+override-dependencies = ["kernels ; python_version < '3'"]
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", extra = "cuda", marker = "sys_platform != 'darwin'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-markers", "-ra"]
+pythonpath = [".", "../../engine"]
+timeout = 300
+markers = [
+    "needs_gpu: needs an NVIDIA GPU. Skipped unless NX_GPU_TESTS=1.",
+]

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from nx_engine.contracts.training import DroppedRow, RowsFile, file_digest
+
 from nx_trainer.failures import WorkerFailure
 
 IGNORED = -100

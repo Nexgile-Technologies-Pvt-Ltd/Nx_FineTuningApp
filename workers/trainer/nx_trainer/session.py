@@ -41,6 +41,7 @@ from nx_engine.contracts.training import (
     read_record,
     write_atomic,
 )
+
 from nx_trainer.checkpoints import Found, newest_good, remove_unusable, stage_folder
 from nx_trainer.environment import compute_estimate, environment
 from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full
@@ -382,4 +383,4 @@ def _write_record(folder: RunFolder, record: RunRecord, result: Result | None) -
             # wherever it goes.
             write_atomic(folder.resolve(result.adapter.path) / "run_record.json", text)
     except OSError as error:
-        print(f"The record could not be written: {error}", file=sys.stderr)
+        sys.stderr.write(f"The record could not be written: {error}\n")

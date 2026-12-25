@@ -1,13 +1,16 @@
 """Which tokens count in the loss, and what happens to rows that do not fit."""
 
+# The training libraries live only in the environment of the worker, not in that of the engine.
+# mypy: disable-error-code="import-not-found,misc"
+
 from __future__ import annotations
 
 import json
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
 import pytest
-
 from nx_engine.contracts.training import RowsFile, file_digest
 from nx_trainer.failures import WorkerFailure
 from nx_trainer.rows import (
@@ -22,7 +25,11 @@ from nx_trainer.rows import (
 
 from .conftest import chat
 
-TEMPLATES = Path(__import__("trl").__file__).parent / "chat_templates"
+
+def templates_of_trl() -> Path:
+    trl = find_spec("trl")
+    assert trl is not None and trl.origin is not None
+    return Path(trl.origin).parent / "chat_templates"
 
 
 def counted(tokenizer: Any, labels: list[int]) -> list[str]:
@@ -91,10 +98,11 @@ CONVERSATION = [
 )
 def test_real_templates(tokenizer: Any, name: str) -> None:
     """The templates that TRL ships are copies of the ones in real models."""
-    path = TEMPLATES / f"{name}.jinja"
+    templates = templates_of_trl()
+    path = templates / f"{name}.jinja"
     tokenizer.bos_token = "<|endoftext|>"
     tokenizer.chat_template = path.read_text(encoding="utf-8")
-    marked_path = TEMPLATES / f"{name}_training.jinja"
+    marked_path = templates / f"{name}_training.jinja"
     marked = marked_path.read_text(encoding="utf-8") if marked_path.exists() else None
     for template in (marked, None):
         ids, labels = ChatEncoder(tokenizer, template).encode(CONVERSATION, None)
@@ -113,8 +121,8 @@ def test_a_marked_template_with_other_tokens_is_not_used(tokenizer: Any) -> None
 
 
 def test_tool_calls_are_written_once_as_json(tokenizer: Any) -> None:
-    tokenizer.chat_template = (TEMPLATES / "qwen2_5.jinja").read_text(encoding="utf-8")
-    messages = [
+    tokenizer.chat_template = (templates_of_trl() / "qwen2_5.jinja").read_text(encoding="utf-8")
+    messages: list[dict[str, Any]] = [
         {"role": "user", "content": "Weather in Köln?"},
         {
             "role": "assistant",

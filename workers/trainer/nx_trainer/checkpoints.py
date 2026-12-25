@@ -14,9 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
 from nx_engine.contracts.training import BaseModelRef, Environment, file_digest, write_atomic
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 SEAL = "nx_checkpoint.json"
 

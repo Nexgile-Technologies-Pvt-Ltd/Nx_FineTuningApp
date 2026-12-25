@@ -6,6 +6,9 @@ Written against transformers 5.27.1, TRL 1.20.0 and PEFT 0.22.0. docs/decisions/
 which parts of them it relies on.
 """
 
+# The training libraries live only in the environment of the worker, not in that of the engine.
+# mypy: disable-error-code="import-not-found,misc"
+
 from __future__ import annotations
 
 import math
@@ -19,19 +22,6 @@ from typing import Any
 
 import torch
 from datasets import Dataset
-from peft import LoraConfig, PeftConfig, PeftModel
-from transformers import (
-    AutoModelForCausalLM,
-    AutoTokenizer,
-    BitsAndBytesConfig,
-    TrainerCallback,
-    set_seed,
-)
-from transformers.trainer_callback import PrinterCallback, ProgressCallback
-from trl.chat_template_utils import get_training_chat_template
-from trl.trainer.sft_config import SFTConfig
-from trl.trainer.sft_trainer import SFTTrainer
-
 from nx_engine.contracts.training import (
     AdapterFormat,
     AdapterResult,
@@ -54,6 +44,19 @@ from nx_engine.contracts.training import (
     finite,
     write_atomic,
 )
+from peft import LoraConfig, PeftConfig, PeftModel
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    BitsAndBytesConfig,
+    TrainerCallback,
+    set_seed,
+)
+from transformers.trainer_callback import PrinterCallback, ProgressCallback
+from trl.chat_template_utils import get_training_chat_template
+from trl.trainer.sft_config import SFTConfig
+from trl.trainer.sft_trainer import SFTTrainer
+
 from nx_trainer import __version__
 from nx_trainer.checkpoints import folder_bytes, read_json, rotate, seal
 from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full, out_of_memory
@@ -329,6 +332,7 @@ class TorchBackend:
                 device_map={"": 0 if self.cuda else "cpu"},
                 use_safetensors=True,
                 trust_remote_code=False,
+                use_kernels=False,
                 local_files_only=True,
             )
         except (OSError, ValueError) as error:

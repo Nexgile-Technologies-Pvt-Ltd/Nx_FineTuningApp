@@ -1,5 +1,8 @@
 """Whole runs of the worker on the processor, with a tiny random model."""
 
+# The training libraries live only in the environment of the worker, not in that of the engine.
+# mypy: disable-error-code="import-not-found,misc"
+
 from __future__ import annotations
 
 import json
@@ -11,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from nx_engine.contracts.training import (
     CheckpointEvent,
     ComputeFormat,
@@ -299,7 +301,6 @@ def test_out_of_memory_stops_once_and_names_the_setting(
     make_run: Callable[..., RunFolder], train: Any, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     import torch
-
     from nx_trainer import torch_backend
 
     tries = []
@@ -357,7 +358,6 @@ def test_weights_that_broke_are_never_saved(
 ) -> None:
     """The loss of a step is calculated before its update, so it can look fine."""
     import torch
-
     from nx_trainer import torch_backend
 
     before = torch_backend.Watcher.on_step_end
@@ -450,9 +450,8 @@ def test_the_number_of_steps_is_known_before_the_start(
     assert of(ValidationEvent, events)
 
 
-def test_memory_parts_add_up() -> None:
+def test_memory_parts_add_up(mini: Path) -> None:
     import torch
-
     from nx_trainer.torch_backend import memory_parts
 
     model = torch.nn.Sequential(torch.nn.Linear(10, 10), torch.nn.Linear(10, 5))

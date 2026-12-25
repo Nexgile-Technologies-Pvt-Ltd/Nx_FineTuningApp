@@ -5,6 +5,9 @@ small enough to learn a handful of sentences by heart in seconds, and needs no n
 tests that use it say nothing about the quality of any real model.
 """
 
+# The training libraries live only in the environment of the worker, not in that of the engine.
+# mypy: disable-error-code="import-not-found,misc"
+
 from __future__ import annotations
 
 import json
@@ -14,11 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from nx_trainer.environment import SETTINGS
-
-os.environ.update(SETTINGS)
-
 from nx_engine.contracts.training import (
     BaseModelRef,
     DatasetRef,
@@ -38,6 +36,7 @@ from nx_engine.contracts.training import (
     file_digest,
     write_atomic,
 )
+from nx_trainer.environment import SETTINGS
 
 BASE = BaseModelRef(id="sample/mini", commit="0" * 40)
 
@@ -72,6 +71,11 @@ def sample_rows(count: int = 16) -> list[dict[str, Any]]:
 @pytest.fixture(scope="session")
 def mini(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The folder of a random model with a chat template."""
+    pytest.importorskip(
+        "torch",
+        reason="needs the environment of the worker: cd workers/trainer, uv run --extra cpu pytest",
+    )
+    os.environ.update(SETTINGS)  # the libraries read these when they are imported
     import torch
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
     from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
