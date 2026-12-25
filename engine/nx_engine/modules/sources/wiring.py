@@ -1,22 +1,15 @@
-"""Connects this module to the real core.
-
-``core.jobs`` (#28) and ``core.events`` do not exist yet. Until they land, the small
-classes below do the same work inside this module. Their jobs do not survive a restart,
-so the module stays hidden (``enabled = false``) as long as they are here.
-"""
+"""Connects this module to the core, and keeps what belongs to the open workspace."""
 
 from __future__ import annotations
 
-import logging
-import threading
-from collections.abc import Callable, Mapping
-from queue import SimpleQueue
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.security import Security
-from nx_engine.core import artifacts, db, registry
-from nx_engine.core.ids import new_id
+from nx_engine.contracts.sources import Sources, SourcesError
+from nx_engine.core import artifacts, db, events, jobs, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.parsers import Parser
@@ -25,75 +18,95 @@ from nx_engine.modules.sources.parsing.docling import DoclingParser
 from nx_engine.modules.sources.parsing.packs import find_reader
 from nx_engine.modules.sources.ports import ARTIFACT_PAGE_IMAGE, JOB_READ, JOB_SYNC, Ports
 from nx_engine.modules.sources.service import SourcesService
-
-log = logging.getLogger(__name__)
-
-
-class OneThreadJobs:
-    """Runs one job after the other in the background, until ``core.jobs`` is here."""
-
-    def __init__(self) -> None:
-        self.handlers: dict[str, Callable[[Mapping[str, Any]], object]] = {}
-        self._waiting: SimpleQueue[tuple[str, Mapping[str, object]]] = SimpleQueue()
-        self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
-
-    def submit(self, kind: str, payload: Mapping[str, object], project_id: str) -> str:
-        self._waiting.put((kind, dict(payload)))
-        with self._lock:
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._run, daemon=True, name="sources")
-                self._thread.start()
-        return new_id()
-
-    def _run(self) -> None:
-        while True:
-            kind, payload = self._waiting.get()
-            try:
-                self.handlers[kind](payload)
-            except Exception:
-                log.exception("The job %s failed", kind)
+from nx_engine.modules.sources.work import Report, ShouldStop, Task, Works
 
 
-class LoggedEvents:
-    """Notes events in the log, until ``core.events`` is here."""
+@dataclass(frozen=True)
+class _Open:
+    service: SourcesService
+    parser: Parser
+    reader: DoclingParser
+    works: Works
+    tasks: Mapping[str, Task]
 
-    def publish(self, topic: str, data: Mapping[str, object]) -> None:
-        log.debug("%s for %s", topic, data.get("document_id") or data.get("source_id"))
+
+_open: _Open | None = None
 
 
-_readers: list[DoclingParser] = []
-
-
-def connect(parser: Parser | None = None) -> SourcesService:
-    jobs = OneThreadJobs()
+def connect() -> SourcesService:
+    """Makes the service for the open workspace."""
+    global _open
     ports = Ports(
         session=db.session,
         read_session=db.read_session,
         artifacts=artifacts,
-        events=LoggedEvents(),
+        events=events,
         security=registry.get(Security),
         jobs=jobs,
         now=utc_now,
     )
     service = SourcesService(ports)
-    if parser is None:
-        docling = DoclingParser(
-            find_reader(lambda: registry.get(Compute)),
-            lambda picture: artifacts.put(picture, ARTIFACT_PAGE_IMAGE),
-        )
-        _readers.append(docling)
-        parser = ParserByType(docling)
-    chosen = parser
+    reader = DoclingParser(
+        find_reader(lambda: registry.get(Compute)),
+        lambda picture: artifacts.put(picture, ARTIFACT_PAGE_IMAGE),
+    )
+    parser = ParserByType(reader)
 
-    def read(payload: Mapping[str, Any]) -> None:
-        Extractor(ports, chosen).run(payload["project_id"], payload.get("source_id"))
+    def sync(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
+        done = service.get_sync(service.run_sync(payload, progress=report, should_stop=stop))
+        if done.error is not None:
+            raise jobs.JobFailedError(done.error, next_step=done.error_next_step or "Sync again.")
+        return {"sync_id": done.id}
 
-    jobs.handlers = {JOB_SYNC: service.run_sync, JOB_READ: read}
+    def read(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
+        extractor = Extractor(ports, parser, progress=report, should_stop=stop)
+        extractor.run(payload["project_id"], payload.get("source_id"))
+        return dict(extractor.counts)
+
+    tasks = {JOB_SYNC: sync, JOB_READ: read}
+    _open = _Open(service, parser, reader, Works(), tasks)
     return service
 
 
 def disconnect() -> None:
-    """Ends the programs that were started, and removes their folders."""
-    while _readers:
-        _readers.pop().close()
+    """Ends all work and the program that reads files. The next start goes on with the rest."""
+    global _open
+    if _open is not None:
+        _open.works.close()
+        _open.reader.close()
+        _open = None
+
+
+def _here() -> _Open:
+    registry.get(Sources)  # makes it, when nothing in this workspace has asked for it yet
+    if _open is None:
+        raise RuntimeError("the module `sources` is played by its stand-in")
+    return _open
+
+
+def works() -> Works:
+    return _here().works
+
+
+def begin_work(job_id: str, kind: str, payload: Mapping[str, Any]) -> bool:
+    here = _here()
+    # One sync of a source at a time, and one reading in all, because it needs much memory.
+    lane = f"{kind}/{payload['source_id']}" if kind != JOB_READ else kind
+    return here.works.begin(job_id, lane, _explained(here.tasks[kind]), payload)
+
+
+def stop_work(job_id: str) -> None:
+    if _open is not None:
+        _open.works.stop(job_id)
+
+
+def _explained(task: Task) -> Task:
+    """A job shows the words of an ``AppError`` only."""
+
+    def run(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
+        try:
+            return task(payload, report, stop)
+        except SourcesError as error:
+            raise jobs.JobFailedError(error.detail, next_step=error.next_step) from error
+
+    return run

@@ -335,8 +335,16 @@ class SourcesService:
             raise NotAllowedHereError(
                 "Uploads have no source to sync with.", "Upload a new version of the file instead."
             )
-        payload = {"source_id": source_id, "trigger": trigger}
-        return self._ports.jobs.submit(JOB_SYNC, payload, source.project_id)
+        return self._submit_sync(source, {"source_id": source_id, "trigger": trigger})
+
+    def _submit_sync(self, source: SourceRow, payload: Mapping[str, object]) -> str:
+        return self._ports.jobs.submit(
+            JOB_SYNC,
+            payload,
+            source.project_id,
+            title=f"Sync “{source.name}”",
+            screen_path=screen_of(source),
+        )
 
     def run_sync(
         self,
@@ -366,8 +374,21 @@ class SourcesService:
 
     def start_reading(self, project_id: str, source_id: str | None = None) -> str:
         """Reads the documents that are stored and have no text yet. Returns a job ID."""
-        payload = {"project_id": project_id, "source_id": source_id}
-        return self._ports.jobs.submit(JOB_READ, payload, project_id)
+        source = self.get_source(source_id) if source_id is not None else None
+        return self._ports.jobs.submit(
+            JOB_READ,
+            {"project_id": project_id, "source_id": source_id},
+            project_id,
+            title=f"Read the documents of “{source.name}”" if source else "Read the documents",
+            screen_path=screen_of(source) if source else f"/sources?project={project_id}",
+        )
+
+    def get_sync(self, sync_id: str) -> SyncRow:
+        with self._ports.read_session() as session:
+            row = session.get(SyncRow, sync_id)
+        if row is None:
+            raise SyncNotFoundError("This report does not exist.", "Open the source again.")
+        return row
 
     def list_syncs(
         self, source_id: str, *, cursor: str | None = None, limit: int = DEFAULT_LIMIT
@@ -393,8 +414,7 @@ class SourcesService:
         if code is not None:
             found = found.where(SyncEntryRow.code == code)
         with self._ports.read_session() as session:
-            if session.get(SyncRow, sync_id) is None:
-                raise SyncNotFoundError("This report does not exist.", "Open the source again.")
+            self.get_sync(sync_id)
             return Page(*_page(session, found, SyncEntryRow.id, cursor, limit))
 
     # Uploads
@@ -452,8 +472,9 @@ class SourcesService:
     def finish_uploads(self, source_id: str, batch_id: str) -> str:
         """Makes documents out of a batch. Returns the ID of the job."""
         source = self.get_source(source_id)
-        payload = {"source_id": source_id, "batch_id": batch_id, "trigger": "upload"}
-        return self._ports.jobs.submit(JOB_SYNC, payload, source.project_id)
+        return self._submit_sync(
+            source, {"source_id": source_id, "batch_id": batch_id, "trigger": "upload"}
+        )
 
     def _open_batch(self, batch_id: str) -> Connector:
         found = select(UploadRow).where(UploadRow.batch_id == batch_id).order_by(UploadRow.path)
@@ -647,6 +668,10 @@ def _document(
     )
 
 
+def screen_of(source: SourceRow) -> str:
+    return f"/sources/connections/{source.id}?project={source.project_id}"
+
+
 def _conditions(wanted: DocumentFilter) -> list[ColumnElement[bool]]:
     found: list[ColumnElement[bool]] = [DocumentRow.is_archive.is_(False)]
     if wanted.project_id is not None:
@@ -776,7 +801,11 @@ def create() -> Sources:
 
 
 def stop() -> None:
-    """The engine calls this before the workspace closes. The program that reads files ends."""
+    """The engine calls this before the workspace closes."""
     from nx_engine.modules.sources.wiring import disconnect
 
     disconnect()
+
+
+# The jobs of a module have to be known as soon as its service is imported.
+from nx_engine.modules.sources import tasks  # noqa: E402, F401

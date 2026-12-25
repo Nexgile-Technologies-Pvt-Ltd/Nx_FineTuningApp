@@ -48,7 +48,15 @@ class Events(Protocol):
 
 
 class Jobs(Protocol):
-    def submit(self, kind: str, payload: Mapping[str, object], project_id: str) -> str:
+    def submit(
+        self,
+        kind: str,
+        payload: Mapping[str, object],
+        project_id: str,
+        *,
+        title: str,
+        screen_path: str,
+    ) -> str:
         """Starts slow work and returns the ID of the job."""
         ...
 
@@ -75,3 +83,4 @@ USE_READING = "sources.reading"
 
 JOB_SYNC = "sources.sync"
 JOB_READ = "sources.read"
+JOB_PREVIEW = "sources.preview"

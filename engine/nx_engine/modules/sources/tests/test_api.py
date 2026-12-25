@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from nx_engine.core import jobs
 from nx_engine.modules.sources.tests import samples
 
 BASE = "/api/v1/sources"
@@ -137,3 +138,18 @@ def test_kinds_describe_their_settings(client: TestClient) -> None:
     kinds = {kind["kind"]: kind for kind in client.get(f"{BASE}/kinds").json()}
     assert "folder" in kinds["local_folder"]["settings_schema"]["properties"]
     assert kinds["uploads"]["can_sync"] is False
+
+
+def test_a_failed_sync_is_a_failed_job_with_the_same_words(
+    client: TestClient, folder: Path
+) -> None:
+    source_id = connect(client, folder)
+    for file in folder.iterdir():
+        file.unlink()
+    folder.rmdir()
+    job_id = client.post(f"{BASE}/connections/{source_id}/syncs").json()["job_id"]
+    job = jobs.wait(job_id)
+    assert job.state == jobs.JobState.FAILED
+    assert job.title == "Sync “Shared”"
+    report = client.get(f"{BASE}/connections/{source_id}").json()["last_sync"]
+    assert (job.reason, job.next_step) == (report["error"], report["error_next_step"])

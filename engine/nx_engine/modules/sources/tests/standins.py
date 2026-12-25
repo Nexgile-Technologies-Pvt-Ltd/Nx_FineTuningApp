@@ -86,7 +86,16 @@ class RecordedJobs:
         self.waiting: list[tuple[str, dict[str, object]]] = []
         self.count = 0
 
-    def submit(self, kind: str, payload: Mapping[str, object], project_id: str) -> str:
+    def submit(
+        self,
+        kind: str,
+        payload: Mapping[str, object],
+        project_id: str,
+        *,
+        title: str,
+        screen_path: str,
+    ) -> str:
+        assert title and screen_path.startswith("/")
         self.waiting.append((kind, dict(payload)))
         self.count += 1
         return f"job-{self.count}"
