@@ -1347,7 +1347,12 @@ class TrainingService:
         ended_at: datetime | None = None,
         gpu_seconds: int = 0,
     ) -> None:
-        files = self._collect(run_id)
+        with db.read_session() as session:
+            found = session.get(RunRow, run_id)
+            project_id = None if found is None else found.project_id
+        # On a team server the files lie with the project, in its folder and under its key (NFR-4).
+        with artifacts.working_for(project_id):
+            files = self._collect(run_id)
         results = {
             RunState.SUCCEEDED: (AuditResult.SUCCEEDED, Outcome.SUCCEEDED),
             RunState.FAILED: (AuditResult.FAILED, Outcome.FAILED),
@@ -1369,6 +1374,7 @@ class TrainingService:
                     run_id,
                     label=row.name,
                     file_name=file["name"],
+                    project_id=row.project_id,
                 )
             self._security.audit.record(
                 "training.run_ended",

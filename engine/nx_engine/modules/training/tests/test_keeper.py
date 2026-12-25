@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from nx_engine.contracts.datasets import DatasetVersion, VersionNotFoundError
 from nx_engine.contracts.registry import TOPIC_FILES_DELETED
 from nx_engine.contracts.security import DataKind, Keeper, StillInUseError, StoredItem
-from nx_engine.core import artifacts, db, events
+from nx_engine.core import artifacts, db, events, host
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.datasets import CHAT_VERSION_ID
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
@@ -214,3 +214,19 @@ def test_the_run_lets_go_of_the_files_that_the_registry_deleted(lab: Lab, choice
     assert folder.run_file.is_file() and folder.events.is_file(), "the run and its curves stay"
     assert lab.get(f"/runs/{run['id']}")["state"] == "succeeded"
     assert "training.result_files_deleted" in lab.security.audit.actions()
+
+
+def test_on_a_team_server_the_result_lies_with_its_project(lab: Lab, choices: Make) -> None:
+    """Each project has a folder and a key of its own for files there (NFR-4, #191)."""
+    workspace = host.workspace()
+    store = artifacts.FolderStore(workspace.folder / "files of the server")
+    artifacts.open_store(store, workspace.temp / "incoming", is_separate=True)
+    run = ended(lab, choices)
+    files = service().row(run["id"]).result_files
+    assert files
+    places = {artifacts.read_name(name)[1] for name, _ in store.listed()}
+    assert places == {CLAIMS_PROJECT_ID}
+    for file in files:
+        assert store.path(
+            artifacts.name_of(file["digest"].removeprefix("sha256:"), CLAIMS_PROJECT_ID)
+        ).is_file()
