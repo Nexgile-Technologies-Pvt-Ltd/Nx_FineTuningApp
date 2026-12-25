@@ -16,7 +16,13 @@ from nx_engine.contracts.traces import InvalidTraceFilterError, TracesError
 from nx_engine.modules.traces.failures import Failure, Failures
 from nx_engine.modules.traces.forgetting import is_shown
 from nx_engine.modules.traces.grouping import split
-from nx_engine.modules.traces.models import GroupingRow, ThemeCaseRow, ThemeRow, TraceRow
+from nx_engine.modules.traces.models import (
+    GradeRow,
+    GroupingRow,
+    ThemeCaseRow,
+    ThemeRow,
+    TraceRow,
+)
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.theming import ThemeKind, in_themes, store
 from nx_engine.modules.traces.vectors import QuestionVectors
@@ -56,6 +62,8 @@ class Theme:
     """Its cases that are still here."""
     examples: Sequence[Failure]
     """Those that stand best for it."""
+    to_doubt: int
+    """Cases that a grader found bad, and where nobody has said yet that the grader is wrong."""
     parts: Sequence[Theme]
 
     @property
@@ -178,10 +186,19 @@ class Themes:
         with self._ports.read_session() as session:
             size = session.scalar(select(func.count()).select_from(every.subquery()))
             first = session.scalars(every.limit(_EXAMPLES)).all()
+            graded = select(GradeRow.trace_id).where(
+                GradeRow.is_good.is_(False), GradeRow.doubt.is_(None)
+            )
+            to_doubt = session.scalar(
+                select(func.count()).select_from(
+                    every.where(ThemeCaseRow.trace_id.in_(graded)).subquery()
+                )
+            )
         return Theme(
             row=row,
             size=size or 0,
             examples=self._failures.of(first),
+            to_doubt=to_doubt or 0,
             parts=self._ordered(of.get(row.id, ()), of),
         )
 

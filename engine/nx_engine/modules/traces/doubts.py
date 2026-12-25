@@ -48,6 +48,10 @@ class Doubts:
         self._ports = ports
         self._failures = failures
 
+    def grade(self, trace_id: str) -> GradeRow | None:
+        with self._ports.read_session() as session:
+            return session.get(GradeRow, trace_id)
+
     def note_grade(self, trace_id: str, grade: TraceGrade) -> None:
         with self._ports.session() as session:
             shown = is_shown(self._ports.now())

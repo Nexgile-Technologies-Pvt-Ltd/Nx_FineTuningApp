@@ -43,6 +43,13 @@
   gap: var(--nx-3);
 }
 
+.traces-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--nx-3);
+}
+
 .traces-views {
   display: grid;
   gap: var(--nx-3);
@@ -77,6 +84,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.traces-numbers td {
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .traces-numbers :is(th, td) {
+    padding-inline-end: var(--nx-2);
+  }
+}
+
 .traces-numbers th[scope='row'] {
   font-weight: inherit;
   text-align: start;
@@ -101,4 +118,30 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.traces-themes {
+  display: grid;
+  gap: var(--nx-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traces-theme {
+  display: grid;
+  gap: var(--nx-2);
+}
+
+.traces-theme > .traces-themes {
+  gap: var(--nx-4);
+  margin-block-start: var(--nx-2);
+  padding-inline-start: var(--nx-4);
+  border-inline-start: var(--nx-line-width) solid var(--nx-line);
+}
+
+.traces-examples {
+  margin: 0;
+  padding-inline-start: var(--nx-5);
+  overflow-wrap: anywhere;
 }

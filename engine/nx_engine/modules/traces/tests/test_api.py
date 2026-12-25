@@ -541,7 +541,12 @@ def test_a_grader_can_be_wrong(client: TestClient) -> None:
     for trace_id in ids:
         found = TraceGrade(grader="judge-1", grader_name="A made-up judge", is_good=False)
         traces.note_grade(trace_id, found)
+    where = f"{BASE}/items/{ids[0]}/opinions"
+    assert client.get(where).json()["grade"]["doubt"] is None
     assert client.post(f"{BASE}/grader-doubts", json=asked).json() == {"sent": 2}
+    grade = client.get(where).json()["grade"]
+    assert (grade["grader"], grade["is_good"]) == ("A made-up judge", False)
+    assert (grade["doubt"], grade["note"]) == ("waiting", "It wants an address.")
     [doubted, _] = client.get(f"{BASE}/grader-doubts", params=PROJECT).json()["items"]
     assert (doubted["grader"], doubted["doubt"]) == ("A made-up judge", "waiting")
     assert (doubted["note"], doubted["answered_by"]) == ("It wants an address.", None)

@@ -519,6 +519,19 @@ def test_a_wrong_grader_goes_to_the_owner_of_the_tests(world: World) -> None:
     ]
 
 
+def test_a_theme_says_how_many_of_its_grades_can_be_doubted(world: World) -> None:
+    ids = fail(world, [row.question for row in planted("shop")])
+    _, themes = group(world)
+    large = themes[0].row.id
+    inside = world.traces.themes.trace_ids(large, 3)
+    for trace_id in inside:
+        grade(world, trace_id)
+    grade(world, next(it for it in ids if it not in set(inside)), is_good=True)
+    assert world.traces.themes.one(large).to_doubt == 3
+    world.traces.doubts.doubt(PROJECT, inside[:1])
+    assert world.traces.themes.one(large).to_doubt == 2
+
+
 def test_only_a_bad_grade_can_be_doubted(world: World) -> None:
     trace_id = store(world, "Question", 0)
     for prepare in (lambda: None, lambda: grade(world, trace_id, is_good=True)):

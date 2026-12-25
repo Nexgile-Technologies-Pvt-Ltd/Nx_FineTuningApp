@@ -110,6 +110,10 @@ class FailureTheme(ContractModel):
     and no fact."""
 
     id: str
+    project_id: str
+    grouping_id: str
+    parent_id: str | None
+    """The theme that this one is a part of."""
     kind: ThemeKind
     name: str
     """Of a person, or the words that are typical for its questions."""
@@ -119,6 +123,8 @@ class FailureTheme(ContractModel):
     """The cases that are still here."""
     size_at_first: int
     examples: list[FailedRequest]
+    to_doubt: int
+    """Cases that a grader found bad, and where nobody has said yet that the grader is wrong."""
     plan: ThemePlan | None
     note: str | None
     planned_by: str | None
@@ -414,6 +420,9 @@ def _theme(theme: Theme, follow_up: _FollowUp) -> FailureTheme:
     row = theme.row
     return FailureTheme(
         id=row.id,
+        project_id=row.project_id,
+        grouping_id=row.grouping_id,
+        parent_id=row.parent_id,
         kind=ThemeKind(row.kind),
         name=row.name or _name(row.kind, row.words, row.error_code, theme.examples),
         is_renamed=row.name is not None,
@@ -421,6 +430,7 @@ def _theme(theme: Theme, follow_up: _FollowUp) -> FailureTheme:
         size=theme.size,
         size_at_first=row.size,
         examples=[failed(it) for it in theme.examples],
+        to_doubt=theme.to_doubt,
         plan=ThemePlan(row.plan) if row.plan is not None else None,
         note=row.note,
         planned_by=row.planned_by,

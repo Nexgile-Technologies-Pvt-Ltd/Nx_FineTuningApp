@@ -109,6 +109,7 @@ function Traces({ projectId }: { projectId: string }) {
             <Link to={address('/import', projectId)}>Import a file</Link>
             <Link to={address('/samples', projectId)}>Samples</Link>
             <Link to={address('/review', projectId)}>Review</Link>
+            <Link to={address('/themes', projectId)}>What goes wrong</Link>
           </>
         }
       >

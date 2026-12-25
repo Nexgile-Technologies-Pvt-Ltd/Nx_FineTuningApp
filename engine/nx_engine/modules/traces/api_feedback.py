@@ -22,6 +22,7 @@ from nx_engine.modules.traces.api_shared import (
     summary_of,
 )
 from nx_engine.modules.traces.better import LONGEST_ANSWER, BetterState, BetterWriter
+from nx_engine.modules.traces.failures import GraderDoubt
 from nx_engine.modules.traces.feedback import (
     LONGEST_NAME,
     NewFeedback,
@@ -30,7 +31,7 @@ from nx_engine.modules.traces.feedback import (
     TooMuchFeedbackError,
     UnusualFeedback,
 )
-from nx_engine.modules.traces.models import BetterRow, TraceRow
+from nx_engine.modules.traces.models import BetterRow, GradeRow, TraceRow
 from nx_engine.modules.traces.to_dataset import DatasetWish, WhyNotAdded
 
 router = APIRouter()
@@ -117,14 +118,28 @@ class BetterAnswer(ContractModel):
     dataset_name: str | None
 
 
+class GradeOfAnswer(ContractModel):
+    """What a grader said about one answer."""
+
+    grader: str
+    is_good: bool
+    at: UtcDatetime
+    doubt: GraderDoubt | None
+    """Whether the grader was wrong. None: nobody said so."""
+    note: str | None
+    doubted_by: str | None
+    answered_by: str | None
+
+
 class TraceOpinions(ContractModel):
-    """Everything that people said about one answer."""
+    """Everything that people and graders said about one answer."""
 
     opinion: Opinion | None
     decided_by: str | None
     """The person who decided it. None: worked out from the feedback."""
     decided_at: UtcDatetime | None
     feedback: list[TraceFeedback]
+    grade: GradeOfAnswer | None
     better_answers: list[BetterAnswer]
 
 
@@ -417,12 +432,26 @@ def _sender(sender: Sender) -> FeedbackSender:
 
 def _opinions(row: TraceRow) -> TraceOpinions:
     here = service()
+    grade = here.doubts.grade(row.id)
     return TraceOpinions(
         opinion=Opinion(row.opinion) if row.opinion else None,
         decided_by=row.opinion_by,
         decided_at=row.opinion_at,
         feedback=[_said(it) for it in here.feedback.of_trace(row.id)],
+        grade=_grade(grade) if grade is not None else None,
         better_answers=[_better(it) for it in here.better.of_trace(row.id)],
+    )
+
+
+def _grade(row: GradeRow) -> GradeOfAnswer:
+    return GradeOfAnswer(
+        grader=row.grader_name,
+        is_good=row.is_good,
+        at=row.at,
+        doubt=GraderDoubt(row.doubt) if row.doubt is not None else None,
+        note=row.doubt_note,
+        doubted_by=row.doubted_by,
+        answered_by=row.answered_by,
     )
 
 

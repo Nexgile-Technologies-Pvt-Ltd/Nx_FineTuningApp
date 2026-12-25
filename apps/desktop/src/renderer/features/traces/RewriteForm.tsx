@@ -13,7 +13,7 @@ import { Link } from 'react-router';
 import { type Rewrite, startRewrite } from './answers';
 import { ModelChoice } from './ModelChoice';
 
-export type Chosen = { trace_ids: string[] } | { sample_id: string };
+export type Chosen = { trace_ids: string[] } | { sample_id: string } | { theme_id: string };
 
 interface Props {
   projectId: string;
@@ -58,9 +58,7 @@ function RewriteForm({
             teacher_id: teacher,
             judge_id: judge || null,
             wishes: wishes.trim(),
-            ...('sample_id' in chosen
-              ? { sample_id: chosen.sample_id }
-              : { trace_ids: chosen.trace_ids }),
+            ...chosen,
           }),
         );
       } catch (error) {

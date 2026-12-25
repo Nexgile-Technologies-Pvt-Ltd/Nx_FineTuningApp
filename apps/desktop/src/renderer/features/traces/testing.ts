@@ -231,6 +231,7 @@ export const opinions = (more: object = {}) => ({
   decided_by: null,
   decided_at: null,
   feedback: [],
+  grade: null,
   better_answers: [],
   ...more,
 });
