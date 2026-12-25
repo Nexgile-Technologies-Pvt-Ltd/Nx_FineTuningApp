@@ -116,3 +116,13 @@ class Asking:
         rates = rates_for(price, given)
         picos = given * rates.input_micros + max_tokens * rates.output_micros
         return Money.from_picos(picos, price.currency)
+
+
+def messages_of(prompt: str | None, case: Mapping[str, Any]) -> tuple[dict[str, str], ...]:
+    """What the model gets in a test run of `evaluation`: the instruction, the conversation
+    before, and the question."""
+    messages = [{"role": "system", "content": prompt}] if prompt else []
+    for turn in case.get("history") or ():
+        messages.append({"role": str(turn["role"]), "content": str(turn["content"])})
+    messages.append({"role": "user", "content": str(case["question"])})
+    return tuple(messages)

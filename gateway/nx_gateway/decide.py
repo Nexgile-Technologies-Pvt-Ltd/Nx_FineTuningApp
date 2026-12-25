@@ -42,6 +42,8 @@ from nx_gateway.signals import SignalKind
 
 #: The answer length to compare prices with, when the request states no limit (proposed).
 USUAL_OUTPUT_TOKENS = 500
+#: For the price before the model has counted: an estimate, and it is only used to compare.
+BYTES_PER_TOKEN = 4
 
 PICOS_PER_MICRO = 1_000_000
 
@@ -156,7 +158,7 @@ class Advice:
     target_id: str
     """The model with the lowest expected cost, with that of a wrong answer."""
     confidence: float
-    """The share of its votes that say the same."""
+    """The share of its votes that find this model better than the one of the rule."""
     is_familiar: bool
     decided: bool
     """False: it was not sure enough, so the rule decided."""
@@ -279,9 +281,11 @@ def decide(
         candidates.sort(key=lambda c: c.target_id == rule.last)
     learned, advice = _learned_for(book, rule, task), None
     if learned is not None and rule is not None:
-        candidates = _without_results_last(book, learned, rule, candidates)
-        if chances_for is not None and (bond is None or bond.ended is not None):
-            candidates, advice = _advised(book, learned, candidates, chances_for)
+        costs = costs_to_choose(book, learned, rule, request, candidates)
+        if any(b.rule_id == rule.id and costs.keys() == {*b.target_ids} for b in learned.better):
+            candidates = _without_results_last(costs, rule, candidates)
+            if chances_for is not None and (bond is None or bond.ended is not None):
+                candidates, advice = _advised(learned, costs, candidates, chances_for)
     candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates, bond)
     first = next((c.target_id for c in candidates if c.verdict is not Verdict.REFUSED), None)
     limit = key.expensive_per_hour if key is not None and expensive_later else None
@@ -638,32 +642,46 @@ def _learned_for(book: Book, rule: Rule | None, task: str | None) -> Learned | N
     if rule is None or any(move.task == task for move in book.settings.moves):
         return None
     return next(
-        (one for one in book.settings.learned if one.task == task and rule.id in one.rule_ids),
+        (one for one in book.settings.learned if one.task == task),
         None,
     )
 
 
-def _has_results(book: Book, learned: Learned) -> dict[str, float]:
-    """The models that it was trained with and that are still the same, with the factor for
-    their cost."""
-    return {
-        model.target_id: model.cost_factor
-        for model in learned.models
-        if model.target_id in book.targets
-        and book.targets[model.target_id].version_id == model.version_id
-    }
+def costs_to_choose(
+    book: Book, learned: Learned, rule: Rule, request: Request, candidates: Sequence[Candidate]
+) -> dict[str, float]:
+    """The models that it can choose, with what an answer costs: those that the rule names and
+    does not keep for the end. They are allowed, passed the tests, are still the same as in its
+    training, and have a price that can be compared.
+
+    How long the answers of each model are is known from the tests. So the longest answer that
+    the agent allows does not count here."""
+    factors = {(model.target_id, model.version_id): model.cost_factor for model in learned.models}
+    usual, costs = replace(request, max_output_tokens=None), {}
+    for candidate in candidates:
+        name = candidate.target_id
+        # The usual model of the agent may still answer without having passed. That is no choice.
+        if candidate.verdict is Verdict.REFUSED or candidate.proof is None:
+            continue
+        if name not in rule.candidates or name == rule.last:
+            continue
+        target = book.targets[name]
+        factor = factors.get((target.id, target.version_id))
+        priced = _priced(target, usual, None)
+        if factor is None or priced.cost_picos is None:
+            continue
+        if priced.currency in (None, learned.currency):
+            costs[target.id] = factor * priced.cost_picos
+    return costs
 
 
 def _without_results_last(
-    book: Book, learned: Learned, rule: Rule, candidates: list[Candidate]
+    costs: Mapping[str, float], rule: Rule, candidates: list[Candidate]
 ) -> list[Candidate]:
     """A model that joins the rule gets no request before the router model has results of it.
     It only helps out when all others fail."""
-    known = _has_results(book, learned)
     allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
-    if not any(c.target_id in known for c in allowed):
-        return candidates
-    is_new = {c.target_id for c in allowed if c.target_id in rule.candidates} - known.keys()
+    is_new = {t for t in rule.candidates if t != rule.last} - costs.keys()
     reason = "The router model has no test results of it yet, so it comes after all others."
     return [
         *(c for c in allowed if c.target_id not in is_new),
@@ -677,33 +695,26 @@ def _without_results_last(
 
 
 def _advised(
-    book: Book,
     learned: Learned,
+    costs: Mapping[str, float],
     candidates: list[Candidate],
     chances_for: Callable[[Learned], Chances | None],
 ) -> tuple[list[Candidate], Advice | None]:
     """The chosen model first, if the router model is sure of it. All others keep the order of
-    the rule. Only allowed models with a known price can be chosen."""
-    factors = _has_results(book, learned)
-    choice = {
-        c.target_id: factors[c.target_id] * c.cost_picos
-        for c in candidates
-        if c.verdict is not Verdict.REFUSED
-        and c.target_id in factors
-        and c.cost_picos is not None
-        and c.currency in (None, learned.currency)
-    }
-    found = chances_for(learned) if len(choice) > 1 else None
+    the rule."""
+    found = chances_for(learned)
     if found is None:
         return candidates, None
 
-    def best(chances: Mapping[str, float]) -> str:
-        return min(choice, key=lambda t: choice[t] + (1 - chances[t]) * learned.wrong_picos)
+    def with_mistakes(target_id: str, chance: float) -> float:
+        return costs[target_id] + (1 - chance) * learned.wrong_picos
 
-    means = {t: sum(found.of[t]) / learned.votes for t in choice}
-    chosen = best(means)
-    votes = [best({t: found.of[t][n] for t in choice}) for n in range(learned.votes)]
-    confidence = votes.count(chosen) / learned.votes
+    means = {t: sum(found.of[t]) / learned.votes for t in costs}
+    chosen = min(costs, key=lambda t: with_mistakes(t, means[t]))
+    of_rule = next(c.target_id for c in candidates if c.target_id in costs)
+    votes = zip(found.of[chosen], found.of[of_rule], strict=True)
+    better = sum(with_mistakes(chosen, a) < with_mistakes(of_rule, b) for a, b in votes)
+    confidence = better / learned.votes if chosen != of_rule else 1.0
     decided = found.is_familiar and confidence >= learned.least_confidence
     advice = Advice(
         learned_id=learned.id,

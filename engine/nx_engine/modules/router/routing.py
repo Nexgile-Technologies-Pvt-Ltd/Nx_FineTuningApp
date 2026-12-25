@@ -26,6 +26,7 @@ from nx_engine.modules.router.agents import Agents
 from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.copies import capture_of
 from nx_engine.modules.router.decision_log import as_candidate
+from nx_engine.modules.router.learned_store import LearnedStore
 from nx_engine.modules.router.models import AgentRow
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.policies import (
@@ -152,6 +153,7 @@ class Routing:
         rollouts: RolloutStore,
         shadows: ShadowStore,
         budgets: GatewayBudgets,
+        learned: LearnedStore,
     ) -> None:
         self._parts = parts
         self._agents = agents
@@ -159,6 +161,7 @@ class Routing:
         self._rollouts = rollouts
         self._shadows = shadows
         self._budgets = budgets
+        self._learned = learned
         self._proofs = Proofs(parts, targets)
         self.policies = Policies(parts)
 
@@ -176,6 +179,7 @@ class Routing:
                 moving=self._rollouts.active(),
                 shadows=self._shadows.active(),
                 with_budgets=True,
+                with_router_models=True,
             )
         return self._snapshot(RoutingPolicy(), version, listen, refusal=DAMAGED, with_budgets=True)
 
@@ -189,8 +193,9 @@ class Routing:
         moving: Sequence[Move] = (),
         shadows: Sequence[Shadow] = (),
         with_budgets: bool = False,
+        with_router_models: bool = False,
     ) -> Snapshot:
-        """Without budgets, it shows what the policy itself says. They change all the time."""
+        """Without budgets and router models, it shows what the policy itself says."""
         agents = self._agents.rows()
         named = {row.model for row in agents if row.model is not None} | policy.model_names()
         named |= {model for move in moving for model in (move.from_model, move.to_model)}
@@ -212,7 +217,7 @@ class Routing:
             )
         with self._parts.read_session() as session:
             passages = expected_passages(session)
-        return put_together(
+        snapshot = put_together(
             budgets=budgets,
             expected_passages=passages,
             capture=capture_of(self._parts.traces),
@@ -252,6 +257,10 @@ class Routing:
                 if _may_run(models[shadow.model])
             ],
         )
+        if with_router_models and (learned := self._learned.for_gateway(snapshot.book)):
+            settings = snapshot.bundle.settings.model_copy(update={"learned": learned})
+            return Snapshot(snapshot.bundle.model_copy(update={"settings": settings}))
+        return snapshot
 
     def _resolve(self, name: str, tasks: Sequence[RoutingTask]) -> Resolved:
         found = self._targets.resolve(name)

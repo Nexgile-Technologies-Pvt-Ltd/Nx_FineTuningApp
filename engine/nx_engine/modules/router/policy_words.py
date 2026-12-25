@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import itertools
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
 from nx_gateway.decide import Book, Request, decide
-from nx_gateway.settings import Match
+from nx_gateway.settings import Match, Policy
 
 from nx_engine.contracts.router import ModelKind
 from nx_engine.modules.router.policy import (
@@ -364,9 +364,7 @@ def moves(before: Book, after: Book, names: Names, at: datetime) -> list[Traffic
     """``before`` and ``after`` know the same agents."""
     agents = [agent.id for agent in after.settings.agents]
     tasks = _tasks(before, after)
-    details = _details(before, after)
-    if len(agents) * len(tasks) * len(details) > MAX_COMPARED:
-        details = [(None, None, None)]
+    details = _details(before, after, times=len(agents) * len(tasks))
 
     found: dict[tuple[str | None, str | None, str | None], dict[str, list[_Details]]] = {}
     for agent_id, task, detail in itertools.product(agents, tasks, details):
@@ -413,12 +411,18 @@ def moves(before: Book, after: Book, names: Names, at: datetime) -> list[Traffic
 
 def first_models(book: Book, task: str, at: datetime) -> list[str]:
     """The models that get this task now, by ID. The most usual one comes first."""
-    agents, details = [agent.id for agent in book.settings.agents], _details(book)
-    if len(agents) * len(details) > MAX_COMPARED:
-        details = [(None, None, None)]
     found: Counter[str] = Counter()
+    for request in requests_for(book, task, at):
+        found.update(decide(book, request).plan[:1])
+    return [target_id for target_id, _ in found.most_common()]
+
+
+def requests_for(book: Book, task: str, at: datetime) -> Iterator[Request]:
+    """One request of each kind that the policy tells apart, from each agent."""
+    agents = [agent.id for agent in book.settings.agents]
+    details = _details(book, times=len(agents))
     for agent_id, (data_class, region, user_group) in itertools.product(agents, details):
-        request = Request(
+        yield Request(
             agent_id=agent_id,
             at=at,
             named_task=task,
@@ -426,8 +430,6 @@ def first_models(book: Book, task: str, at: datetime) -> list[str]:
             region=region,
             user_group=user_group,
         )
-        found.update(decide(book, request).plan[:1])
-    return [target_id for target_id, _ in found.most_common()]
 
 
 def _tasks(*books: Book) -> list[str | None]:
@@ -435,18 +437,30 @@ def _tasks(*books: Book) -> list[str | None]:
     return [*dict.fromkeys(names), None]
 
 
-def _details(*books: Book) -> list[_Details]:
-    """Each value that a rule or a limit asks about, and "not said"."""
-    parts: list[Match] = []
+def _details(*books: Book, times: int) -> list[_Details]:
+    """Each value that a request can say, and "not said". A value counts also when no rule asks
+    about it, because it can be the one that a hard limit does not stop. ``times`` says how
+    often the list is gone through. When that is too much, some values are left out."""
+    known: list[Policy | Match] = []
+    asked: list[Policy | Match] = []
     for book in books:
         if (policy := book.settings.policy) is not None:
-            parts += [rule.when for rule in policy.rules]
-            parts += [limit.when for limit in policy.limits]
+            known.append(policy)
+            asked += [rule.when for rule in policy.rules]
+            asked += [limit.when for limit in policy.limits]
 
-    def values(name: str) -> list[str | None]:
-        return [None, *dict.fromkeys(v for when in parts for v in getattr(when, name))]
+    def every(parts: Sequence[Policy | Match]) -> list[_Details]:
+        def values(name: str) -> list[str | None]:
+            return [None, *dict.fromkeys(v for part in parts for v in getattr(part, name))]
 
-    return list(itertools.product(values("data_classes"), values("regions"), values("user_groups")))
+        names = ("data_classes", "regions", "user_groups")
+        data_classes, regions, user_groups = (values(name) for name in names)
+        return list(itertools.product(data_classes, regions, user_groups))
+
+    for found in (every([*asked, *known]), every(asked)):
+        if len(found) * times <= MAX_COMPARED:
+            return found
+    return [(None, None, None)]
 
 
 def _where(book: Book, request: Request) -> str | None:

@@ -397,7 +397,16 @@ class LearnedModel(_Frozen):
     version_id: str | None = None
     """Another version of a tuned model has no results yet, also under the same name."""
     cost_factor: Annotated[float, Field(gt=0)] = 1
-    """What its answers cost in the tests, for each unit that the usual estimate says."""
+    """What its answers cost in the tests, for each unit of an estimate with
+    ``decide.USUAL_OUTPUT_TOKENS``."""
+
+
+class BetterThanRule(_Frozen):
+    """Hard limits leave some requests fewer models. So each rule was compared with the router
+    model once for every set of models that a request can choose from."""
+
+    rule_id: Id
+    target_ids: Annotated[tuple[Id, ...], Field(min_length=2)]
 
 
 class Learned(_Frozen):
@@ -406,13 +415,14 @@ class Learned(_Frozen):
 
     id: Id
     task: str
-    rule_ids: Annotated[tuple[str, ...], Field(min_length=1)]
-    """The rules that it was better than, on cases that it had not seen."""
+    better: Annotated[tuple[BetterThanRule, ...], Field(min_length=1)]
+    """Where it did better than the rule, on cases that it had not seen. It rests otherwise."""
     models: Annotated[tuple[LearnedModel, ...], Field(min_length=2)]
-    """Those with results. Any other model gets no request before all of these."""
+    """Those with results. While it chooses, any other model comes after all of these."""
     votes: Annotated[int, Field(ge=1, le=100)]
     least_confidence: Annotated[float, Field(gt=0, le=1)]
-    """When a smaller share of the votes agrees, the rule decides."""
+    """When a smaller share of the votes finds a model better than that of the rule, the rule
+    decides."""
     wrong_picos: Annotated[int, Field(gt=0)]
     """What one wrong answer costs the customer."""
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]

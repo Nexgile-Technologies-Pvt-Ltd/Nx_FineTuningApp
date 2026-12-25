@@ -45,7 +45,7 @@ def router_model(
     return {
         "id": "learned",
         "task": "triage",
-        "rule_ids": ["rule"],
+        "better": [{"rule_id": "rule", "target_ids": list(chances)}],
         "models": [{"target_id": name} for name in chances],
         "votes": votes,
         "least_confidence": 0.75,
@@ -165,6 +165,11 @@ def test_what_the_answers_cost_in_the_tests_counts_for_the_price() -> None:
     assert ask(book(dear), HARD).plan[0] == "small"
 
 
+def test_the_longest_answer_that_an_agent_allows_says_nothing_about_the_price() -> None:
+    settings = book(router_model(MIXED, wrong_picos=2 * 10**9))
+    assert ask(settings, HARD, max_output_tokens=100_000).plan[0] == "big"
+
+
 # The hard limits come first
 
 
@@ -234,6 +239,20 @@ def test_a_rule_that_the_router_model_did_not_beat_decides_alone() -> None:
     assert ask(other, HARD).advice is None
 
 
+def test_it_rests_where_it_was_not_compared_with_the_rule() -> None:
+    """Here a limit leaves other models than those of its exam."""
+    three = {**MIXED, "third": {"claim": 9}}
+    better = [{"rule_id": "rule", "target_ids": ["small", "third"]}]
+    learned = router_model(three, better=better)
+    decision = ask(book(learned, rules=[rule("small", "big", "third")]), HARD)
+    assert decision.advice is None and decision.plan[0] == "third"
+    limits = [{"id": "own", "name": "Own", "when": {"data_classes": ["personal"]}}]
+    limits[0]["kinds"] = ["tuned"]
+    targets = [MODELS[0], *(m | {"kind": "tuned"} for m in (MODELS[1], MODELS[3])), MODELS[2]]
+    asked = book(learned, rules=[rule("small", "big", "third")], targets=targets, limits=limits)
+    assert ask(asked, EASY, data_class="personal").advice is not None
+
+
 def test_it_rests_while_the_task_moves() -> None:
     move = {
         "id": "move",
@@ -253,6 +272,22 @@ def test_prices_in_another_currency_cannot_be_compared() -> None:
     assert decision.advice is None and decision.plan[0] == "small"
 
 
+def test_it_only_chooses_between_the_models_that_the_rule_names() -> None:
+    """The usual model of the agent, and a model that is kept for the end, only help out."""
+    learned = router_model({**MIXED, "usual": {"claim": 9, "contracts": 9}})
+    usual = MODELS[0] | {"proofs": passed("triage"), "prices": [price(1)]}
+    assert ask(book(learned, targets=[usual, *MODELS[1:]]), HARD).advice is None
+    # Without its tests, a model of the rule is only there because the agent usually has it.
+    failed = [MODELS[1], MODELS[2] | {"proofs": []}, MODELS[0], MODELS[3]]
+    settings = book(targets=failed).settings
+    agents = tuple(a.model_copy(update={"target_id": "big"}) for a in settings.agents)
+    asked = ask(Book(settings.model_copy(update={"agents": agents})), HARD)
+    assert (asked.plan, asked.advice) == (("small", "big"), None)
+    for last, first in (("big", "small"), (None, "big")):
+        kept = book(rules=[rule("small", "big", last=last)])
+        assert ask(kept, HARD).plan[0] == first
+
+
 # A new model joins
 
 
@@ -269,7 +304,8 @@ def test_a_model_without_results_gets_no_traffic() -> None:
     assert decide(book(rules=rules), request).plan[-1] == "third"
 
 
-def test_a_new_version_has_no_results_either() -> None:
+def test_a_new_version_is_not_judged_by_the_results_of_the_old_one() -> None:
+    """It passed its own tests, so the rule can send requests to it."""
     learned = router_model(MIXED)
     learned["models"][1]["version_id"] = "v3"
     rules = [rule("big", "small", choose="in_order")]
@@ -277,7 +313,7 @@ def test_a_new_version_has_no_results_either() -> None:
     assert ask(book(learned, rules=rules, targets=old), HARD).plan[0] == "big"
     new = [*MODELS[:2], MODELS[2] | {"version_id": "v4"}, MODELS[3]]
     decision = ask(book(learned, rules=rules, targets=new), HARD)
-    assert decision.plan == ("small", "usual", "big")
+    assert decision.plan == ("big", "small", "usual")
     assert decision.advice is None
 
 

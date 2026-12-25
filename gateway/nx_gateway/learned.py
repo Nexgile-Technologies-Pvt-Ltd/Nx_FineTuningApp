@@ -3,7 +3,7 @@
 The engine trains it with the customer's own test results. Here it only counts: each word of
 the question adds or takes a little from the chance of each model. This is a logistic
 regression, once for each model and vote. The votes were trained with other draws of the same
-cases, so where they do not agree, nobody knows it.
+cases, so where they do not agree, the cases do not say enough.
 
 No word is stored. A word becomes one of a few thousand numbers, and several words share one.
 """
