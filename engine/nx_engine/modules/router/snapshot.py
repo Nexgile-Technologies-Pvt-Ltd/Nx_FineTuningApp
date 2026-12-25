@@ -15,6 +15,7 @@ from nx_gateway.settings import (
     Move,
     Policy,
     Settings,
+    Shadow,
     SpeaksFor,
     Target,
 )
@@ -49,6 +50,7 @@ def put_together(
     policy: Policy,
     fallback: RoutingFallback,
     moves: Sequence[Move] = (),
+    shadows: Sequence[Shadow] = (),
     budgets: Budgets | None,
     expected_passages: frozenset[str] = frozenset(),
 ) -> Snapshot:
@@ -95,6 +97,7 @@ def put_together(
         ),
         policy=policy,
         moves=tuple(moves),
+        shadows=tuple(shadows),
         budgets=budgets,
         expected_passages=expected_passages,
     )

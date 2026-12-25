@@ -69,9 +69,11 @@ class Count(Protocol):
 
 
 class DecisionLog:
-    def __init__(self, parts: Parts, *counts: Count) -> None:
+    def __init__(self, parts: Parts, *counts: Count, shadows: Count) -> None:
+        """``shadows`` gets the answers that nobody saw. They are no requests."""
         self._parts = parts
         self._counts = counts
+        self._shadows = shadows
 
     # From the gateway
 
@@ -83,7 +85,7 @@ class DecisionLog:
     def store(self, instance: str, items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """Store the entries and how far we are, in one step. An entry that comes twice
         counts once. Their costs come from the ledger later. Returns the new ones."""
-        entries = [item for item in items if "gap" not in item and "notice" not in item]
+        entries = [item for item in items if not item.keys() & {"gap", "notice", "shadow"}]
         prepared = {e["id"]: _explain(e) for e in entries}
         new: list[Mapping[str, Any]] = []
         with self._parts.session() as session:
@@ -102,7 +104,7 @@ class DecisionLog:
                 )
             gateway = session.get_one(GatewayRow, GATEWAY_ROW)
             stored = before = gateway.log_number if gateway.log_instance == instance else 0
-            rows, gaps = [], []
+            rows, gaps, shadows = [], [], []
             for item in items:
                 if (missing := item["number"] - before - 1) > 0:
                     gaps.append(_numbers_missing(instance, before, missing, last, item))
@@ -113,6 +115,9 @@ class DecisionLog:
                 elif "notice" in item:
                     if item["number"] > stored:
                         self._note(session, item["notice"])
+                elif "shadow" in item:
+                    if item["number"] > stored:
+                        shadows.append(item)
                 elif item["id"] not in known:
                     known.add(item["id"])
                     last += 1
@@ -130,6 +135,7 @@ class DecisionLog:
             gateway.log_instance, gateway.log_number = instance, before
             for count in self._counts:
                 count(session, new)
+            self._shadows(session, shadows)
         return new
 
     def _note(self, session: Session, notice: Mapping[str, Any]) -> None:

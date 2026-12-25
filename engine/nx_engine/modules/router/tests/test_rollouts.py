@@ -626,7 +626,7 @@ def test_take_back_returns_every_request_at_once(
 
     # Its server ends only after its last answer.
     open_requests: list[int | None] = [0, None, 1]
-    monkeypatch.setattr(world.router.rollouts, "_in_flight", lambda _: open_requests.pop())
+    monkeypatch.setattr(world.router.servers, "_in_flight", lambda _: open_requests.pop())
     for _ in range(2):  # One request is open, and then the gateway does not answer.
         world.router.rollouts.look_after()
         assert world.router.targets.endpoint_of(PASSED_VERSION_ID) is not None

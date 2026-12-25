@@ -406,13 +406,15 @@ async def test_the_engine_fetches_the_texts_once(pair: Pair, tmp_path: Path) -> 
     control = Control(pair.gateway.runtime, pair.gateway.listener, file, "sample-control-token")
     transport = httpx2.ASGITransport(app=control.app())
     async with httpx2.AsyncClient(transport=transport, base_url="http://control") as client:
-        assert (await client.post("/control/shadows/take")).status_code == 401
+        assert (await client.post("/control/shadows/take", json={"most": 4})).status_code == 401
         client.headers["authorization"] = "Bearer sample-control-token"
-        [texts] = (await client.post("/control/shadows/take")).json()["texts"]
+        [texts] = (await client.post("/control/shadows/take", json={"most": 4})).json()["texts"]
         assert texts["messages"] == [{"role": "user", "content": "A sample question"}]
         assert (texts["real"], texts["shadow"]) == (REAL_ANSWER, SHADOW_ANSWER)
         assert texts["shadow_id"] == "shadow-1" and texts["local_only"] is False
-        assert (await client.post("/control/shadows/take")).json() == {"texts": []}
+        assert (await client.post("/control/shadows/take", json={"most": 4})).json() == {
+            "texts": []
+        }
     assert not list(tmp_path.iterdir())
 
 

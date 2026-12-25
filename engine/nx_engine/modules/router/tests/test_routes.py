@@ -404,6 +404,53 @@ def test_the_screens_and_other_parts_hear_about_changes(client: TestClient) -> N
     assert heard[-1].data == {"count": 2}, "IDs and counts, no names and no texts"
 
 
+def test_a_model_answers_in_shadow(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    line, shadows = f"line:{CLAIMS_LINE_ID}", f"{URL}/shadows"
+    evaluation = FakeEvaluation()
+    for version_id in (LIVE_VERSION_ID, PASSED_VERSION_ID):
+        evaluation.set_gate(version_id, GateStatus.PASSED)
+    parts = replace(current()._parts, evaluation=evaluation)
+    monkeypatch.setattr(current().routing._proofs, "_parts", parts)
+    monkeypatch.setattr(current().shadows, "_parts", parts)
+    modules.get(Serving).switch(CLAIMS_LINE_ID, LIVE_VERSION_ID)
+    agent = {"name": "Sample: Agent", "project_id": CLAIMS_PROJECT_ID, "model": line}
+    client.post(f"{URL}/agents", json=agent)
+    policy = {
+        "tasks": [{"name": "claims", "line_id": CLAIMS_LINE_ID}, {"name": "letters"}],
+        "rules": [{"id": "claims", "name": "Claims", "models": [line]}],
+    }
+    client.put(f"{URL}/policy/draft", json={"policy": policy, "revision": None})
+    client.post(f"{URL}/policy/draft/activate", json={"revision": 1, "reason": "Sample"})
+
+    assert client.get(shadows).json() == []
+    choices = client.get(f"{shadows}/choices").json()
+    claims, letters = choices["tasks"]
+    assert (claims["scoring_problem"], claims["has_shadow"]) == (None, False)
+    assert "belongs to no model line" in letters["scoring_problem"]
+    assert [m["target_id"] for m in claims["now"]] == [LIVE_VERSION_ID]
+
+    wanted: dict[str, Any] = {"task": "claims", "target_id": PASSED_VERSION_ID, "percent": 50}
+    found = client.get(f"{shadows}/estimate", params=wanted).json()
+    assert (found["is_free"], found["requests"]) == (True, 0)
+    assert client.get(f"{shadows}/estimate", params=wanted | {"percent": 0}).status_code == 422
+
+    body = wanted | {"days": 3, "is_scored": True, "reason": "Sample"}
+    refused = client.post(shadows, json=body)
+    assert (refused.status_code, refused.json()["code"]) == (409, "router.shadow_not_possible")
+    limit = {"amount_micros": 2_000_000, "currency": "USD"}
+    started = client.post(shadows, json=body | {"limit": limit})
+    assert started.status_code == 201, started.text
+    shadow = started.json()
+    assert (shadow["is_active"], shadow["is_scored"], shadow["percent"]) == (True, True, 50)
+    assert shadow["limit"]["amount_micros"] == str(limit["amount_micros"])
+    assert (shadow["answers"], shadow["scores"]["verdict"]) == (0, "too_few")
+    assert client.get(shadows).json() == [shadow]
+
+    ended = client.post(f"{shadows}/{shadow['id']}/stop", json={"reason": "Enough."}).json()
+    assert (ended["is_active"], ended["end_reason"]) == (False, "Enough.")
+    assert client.post(f"{shadows}/nope/stop", json={"reason": "Enough."}).status_code == 404
+
+
 def test_the_draft_is_replayed_on_past_requests(client: TestClient) -> None:
     replay = f"{URL}/policy/draft/replay"
     assert client.get(replay).status_code == 404, "there is no draft"

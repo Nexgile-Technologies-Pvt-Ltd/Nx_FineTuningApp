@@ -6,6 +6,8 @@ out quietly could mean that a rule from a newer engine is not followed.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import date, datetime
 from enum import StrEnum
 from functools import cached_property
@@ -13,6 +15,8 @@ from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+
+from nx_gateway import __version__
 
 SCHEMA = "nx.gateway/v1"
 
@@ -501,6 +505,13 @@ class Bundle(_Frozen):
 
     settings: Settings
     secrets: dict[str, SecretStr] = {}
+
+
+def version() -> str:
+    """Of the gateway and of the form of its settings. An engine that finds a gateway of
+    another version starts a new one, which understands its settings."""
+    form = json.dumps(Bundle.model_json_schema(), sort_keys=True)
+    return f"{__version__}+{hashlib.sha256(form.encode()).hexdigest()[:12]}"
 
 
 def _unique(what: str, values: list[str]) -> set[str]:

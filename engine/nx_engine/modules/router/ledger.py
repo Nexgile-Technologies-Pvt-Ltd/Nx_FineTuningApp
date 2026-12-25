@@ -26,8 +26,15 @@ from nx_engine.contracts.cost import (
     SourceKind,
 )
 from nx_engine.contracts.pricing import Money, PricingError, TokenUsage
-from nx_engine.modules.router.models import GATEWAY_ROW, DecisionRow, GatewayRow, TargetRow
+from nx_engine.modules.router.models import (
+    GATEWAY_ROW,
+    DecisionRow,
+    GatewayRow,
+    ShadowAnswerRow,
+    TargetRow,
+)
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.shadow_store import job_of
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +66,8 @@ class LedgerLink:
                 return None, 0
             if only_when_counted:
                 last = session.scalar(select(func.max(DecisionRow.position))) or 0
-                if last > gateway.ledger_position:
+                open_shadows = select(ShadowAnswerRow.id).where(~ShadowAnswerRow.is_booked)
+                if last > gateway.ledger_position or session.scalar(open_shadows.limit(1)):
                     return None, 0
             return gateway.log_instance, gateway.log_number
 
@@ -69,6 +77,8 @@ class LedgerLink:
         with self._lock:
             stored = self._last_stored()
             while self._hand_over():
+                pass
+            while self._hand_over_shadows():
                 pass
             self._counted = stored
             while self._take_corrections():
@@ -110,6 +120,21 @@ class LedgerLink:
         return len(rows) == GROUP
 
     def _record(self, row: DecisionRow, models: dict[str, TargetRow]) -> LedgerEntry | None:
+        scope = CostScope(
+            activity=Activity.SERVING,
+            project_id=row.project_id or None,
+            line_id=row.line_id,
+            agent_id=row.agent_id,
+        )
+        return self._book(row, models, scope, CostSource(SourceKind.REQUEST, row.id))
+
+    def _book(
+        self,
+        row: DecisionRow | ShadowAnswerRow,
+        models: dict[str, TargetRow],
+        scope: CostScope,
+        source: CostSource,
+    ) -> LedgerEntry | None:
         if row.target_id is None or row.input_tokens is None or row.output_tokens is None:
             return None  # no model used anything, or nobody knows how much
         item, path = what_and_how(row.target_id, row.version_id, models.get(row.target_id))
@@ -118,13 +143,8 @@ class LedgerLink:
             entry = CostEntry(
                 key=row.id,
                 occurred_at=row.at,
-                scope=CostScope(
-                    activity=Activity.SERVING,
-                    project_id=row.project_id or None,
-                    line_id=row.line_id,
-                    agent_id=row.agent_id,
-                ),
-                source=CostSource(SourceKind.REQUEST, row.id),
+                scope=scope,
+                source=source,
                 item=item,
                 path=path,
                 usage=TokenUsage(
@@ -137,8 +157,57 @@ class LedgerLink:
             return self._parts.cost.record(entry).entry
         except (CostError, PricingError) as error:
             # A refusal stays one, so the entry must not hold up all others.
-            log.error("The ledger refused the request %s: %s", row.id, error.code)
+            log.error("The ledger refused the answer %s: %s", row.id, error.code)
             return None
+
+    def _hand_over_shadows(self) -> bool:
+        """The answers that nobody got. Their requests come first, so that the cost of the real
+        answer is known here."""
+        with self._parts.read_session() as session:
+            rows = session.scalars(
+                select(ShadowAnswerRow)
+                .where(~ShadowAnswerRow.is_booked)
+                .order_by(ShadowAnswerRow.at)
+                .limit(GROUP)
+            ).all()
+            models = _models_of(session, rows)
+            wanted = [row.request_id for row in rows]
+            found = session.scalars(select(DecisionRow).where(DecisionRow.id.in_(wanted)))
+            real = {row.id: row for row in found}
+        done: list[dict[str, Any]] = []
+        failure: Exception | None = None
+        for row in rows:
+            try:
+                known = self._record_shadow(row, models)
+            except Exception as error:
+                failure = error
+                break
+            its = _columns(known.amount if known is not None else None, None)
+            request = real.get(row.request_id)
+            names = ("cost_micros", "cost_picos", "currency")
+            done.append(
+                {"id": row.id, "is_booked": True}
+                | {name: its[name] for name in names}
+                | {f"real_{name}": getattr(request, name, None) for name in names}
+            )
+        if done:
+            with self._parts.session() as session:
+                session.execute(update(ShadowAnswerRow), done)
+        if failure is not None:
+            raise failure
+        return len(rows) == GROUP
+
+    def _record_shadow(
+        self, row: ShadowAnswerRow, models: dict[str, TargetRow]
+    ) -> LedgerEntry | None:
+        """No work for an agent, so it is a cost of testing, and no saving counts it."""
+        scope = CostScope(
+            activity=Activity.EVALUATION,
+            project_id=row.project_id or None,
+            line_id=row.line_id,
+            job_id=job_of(row.shadow_id),
+        )
+        return self._book(row, models, scope, CostSource(SourceKind.JOB, job_of(row.shadow_id)))
 
     # From the ledger
 
@@ -164,7 +233,9 @@ class LedgerLink:
         return page.next_cursor is not None
 
 
-def _models_of(session: Session, rows: Sequence[DecisionRow]) -> dict[str, TargetRow]:
+def _models_of(
+    session: Session, rows: Sequence[DecisionRow] | Sequence[ShadowAnswerRow]
+) -> dict[str, TargetRow]:
     """Also those that were removed since then."""
     wanted = {row.target_id for row in rows if row.target_id is not None}
     found = session.scalars(select(TargetRow).where(TargetRow.id.in_(wanted)))

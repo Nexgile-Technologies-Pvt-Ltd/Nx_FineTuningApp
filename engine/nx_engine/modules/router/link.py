@@ -20,8 +20,7 @@ from typing import Any, Protocol
 
 import httpx
 import psutil
-from nx_gateway import __version__ as GATEWAY_VERSION
-from nx_gateway.settings import Bundle
+from nx_gateway.settings import Bundle, version
 
 from nx_engine.contracts.router import GatewayState, GatewayStatus, PausedModel, RouterError
 
@@ -242,6 +241,14 @@ class GatewayLink:
             raise GatewayUnreachableError("The gateway belongs to another start of the app.")
         return found
 
+    def take_shadow_texts(self, most: int) -> list[dict[str, Any]]:
+        """Questions with their two answers, to be scored. The gateway forgets them now."""
+        body = {"most": most}
+        found: list[dict[str, Any]] = self._request("POST", "/control/shadows/take", json=body)[
+            "texts"
+        ]
+        return found
+
     # In the background
 
     def _keep_running(self) -> None:
@@ -312,7 +319,7 @@ class GatewayLink:
             self._address = f"http://127.0.0.1:{state['control_port']}"
             try:
                 found = self.raw_status()
-                if found["version"] == GATEWAY_VERSION:
+                if found["version"] == version():
                     self._pid, self._revision = found["pid"], found["settings_revision"]
                     log.info("Found the running gateway again")
                     return

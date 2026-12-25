@@ -20,11 +20,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from nx_gateway import __version__
 from nx_gateway.ask import ask
 from nx_gateway.errors import GatewayError
 from nx_gateway.listener import Listener
 from nx_gateway.runtime import Runtime, SettingsFile, SettingsRefusedError, read_bundle
+from nx_gateway.settings import version
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ class Control:
         self.stop = asyncio.Event()
         self.drain_seconds = 30.0
         self._file = file
+        self._version = version()
         self._expected = f"Bearer {token}".encode()
 
     def app(self) -> Starlette:
@@ -67,14 +68,14 @@ class Control:
         log = self.runtime.log
         return JSONResponse(
             {
-                "version": __version__,
+                "version": self._version,
                 "pid": os.getpid(),
                 "instance": log.instance,
                 "settings_revision": self.runtime.settings.revision,
                 "waiting_entries": log.waiting,
                 "lost_entries": log.lost,
                 "log_problem": log.problem,
-                "in_flight": dict(self.runtime.in_flight),
+                "in_flight": self.runtime.in_flight + self.runtime.shadows.in_flight(),
                 "shadows": self.runtime.shadows.counts(),
                 "paused_models": [asdict(pause) for pause in self.runtime.breaker.paused()],
                 **self.listener.describe(),
@@ -138,7 +139,11 @@ class Control:
         """Questions with their two answers, to be scored. The gateway forgets them now."""
         if refused := self._refused(request):
             return refused
-        texts = [asdict(one) for one in self.runtime.shadows.take_texts()]
+        try:
+            most = max(0, int(json.loads(await request.body())["most"]))
+        except (ValueError, TypeError, KeyError):
+            return JSONResponse({"code": "gateway.query_not_valid"}, status_code=400)
+        texts = [asdict(one) for one in self.runtime.shadows.take_texts(most)]
         return JSONResponse({"texts": texts}, headers={"cache-control": "no-store"})
 
     async def _stop(self, request: Request) -> Response:

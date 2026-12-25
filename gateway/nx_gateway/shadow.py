@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -314,11 +314,9 @@ class Shadows:
 
     # For the engine
 
-    def take_texts(self) -> list[Texts]:
-        """Each of them once. From now on, only the engine has them."""
-        found = list(self._texts)
-        self._texts.clear()
-        return found
+    def take_texts(self, most: int = MOST_TEXTS) -> list[Texts]:
+        """Each of them once, the oldest first. From now on, only the engine has them."""
+        return [self._texts.popleft() for _ in range(min(most, len(self._texts)))]
 
     def _forget(self, texts: Texts) -> None:
         if texts in self._texts:
@@ -326,6 +324,10 @@ class Shadows:
 
     def _size_of_texts(self) -> int:
         return sum(texts.size for texts in self._texts)
+
+    def in_flight(self) -> Counter[str]:
+        """The open requests of each model, so that nobody stops it now."""
+        return Counter(work.target.id for work in self._running.values())
 
     def counts(self) -> dict[str, int]:
         return {"running": len(self._running), "waiting": len(self._waiting)}

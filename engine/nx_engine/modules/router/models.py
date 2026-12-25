@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Index, Integer, text
+from sqlalchemy import ForeignKey, Index, Integer, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -443,6 +443,90 @@ class ShareAlertRow(Base):
     """JSON, for a passage that repeats. No text."""
     decided_at: Mapped[datetime | None]
     decided_by: Mapped[str | None]
+
+
+class ShadowRow(Base):
+    """A second model that answers a share of the requests of a task, too. Nobody gets these
+    answers."""
+
+    __tablename__ = "router_shadows"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """Also the seed that decides which requests get a shadow, so it never changes."""
+    task: Mapped[str]
+    model: Mapped[str]
+    """Written like the models in a policy."""
+    target_id: Mapped[str]
+    target_name: Mapped[str]
+    percent: Mapped[int]
+    line_id: Mapped[str | None]
+    """The model line whose reference and judge score the answers. None: nobody scores them."""
+    limit_micros: Mapped[int | None]
+    """What the shadow and its scoring may cost together. None: nothing of it costs money."""
+    currency: Mapped[str | None]
+    reason: Mapped[str]
+    started_at: Mapped[datetime]
+    started_by: Mapped[str]
+    ends_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    ended_by: Mapped[str | None]
+    end_reason: Mapped[str | None]
+    stops_model: Mapped[bool]
+    """The shadow started the model server of its version, and nobody else needs it."""
+    skipped: Mapped[str]
+    """JSON: how many requests got no shadow, for each reason."""
+    scoring_problem: Mapped[str | None]
+    """Why the last pair of answers got no score. None after one that did."""
+
+    __table_args__ = (
+        Index(
+            "uq_router_shadows_task",
+            "task",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+        {"info": {"projects": "shared: only routes that need a role for every project show it"}},
+    )
+
+
+class ShadowAnswerRow(Base):
+    """What an answer in shadow used, beside the real one to the same request. No text."""
+
+    __tablename__ = "router_shadow_answers"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    shadow_id: Mapped[str] = mapped_column(ForeignKey("router_shadows.id"), index=True)
+    request_id: Mapped[str]
+    """The real request in the decision log."""
+    at: Mapped[datetime]
+    project_id: Mapped[str]
+    target_id: Mapped[str]
+    version_id: Mapped[str | None]
+    line_id: Mapped[str | None]
+    is_answered: Mapped[bool]
+    error_code: Mapped[str | None]
+    calls_tools: Mapped[bool]
+    """The model wanted to use a tool of the agent. None ran."""
+    input_tokens: Mapped[int | None]
+    cached_input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    usage_estimated: Mapped[bool]
+    total_ms: Mapped[float | None]
+    real_target_id: Mapped[str | None]
+    real_total_ms: Mapped[float | None]
+    is_booked: Mapped[bool] = mapped_column(index=True)
+    """The ledger knows it, and the costs below are those of the ledger at that time."""
+    cost_micros: Mapped[int | None]
+    cost_picos: Mapped[int | None]
+    currency: Mapped[str | None]
+    real_cost_micros: Mapped[int | None]
+    real_cost_picos: Mapped[int | None]
+    real_currency: Mapped[str | None]
+    score: Mapped[str | None]
+    """``waiting``, ``scored`` or ``not_scored``. None: there is nothing to score."""
+    is_good: Mapped[bool | None]
+    real_is_good: Mapped[bool | None]
 
 
 class LogGapRow(Base):

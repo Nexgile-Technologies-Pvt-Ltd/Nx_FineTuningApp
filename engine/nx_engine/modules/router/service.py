@@ -23,6 +23,7 @@ from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.llm import CancelToken
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import Registry
@@ -81,6 +82,7 @@ from nx_engine.modules.router.link import (
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
 from nx_engine.modules.router.log_queries import KeyUse
 from nx_engine.modules.router.model_results import ModelResults
+from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.models import GATEWAY_ROW, GatewayRow
 from nx_engine.modules.router.own_gpus import GpuPlan
 from nx_engine.modules.router.parts import Parts, later
@@ -90,6 +92,9 @@ from nx_engine.modules.router.replay import Replays
 from nx_engine.modules.router.rollout_store import RolloutStore
 from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
+from nx_engine.modules.router.shadow_scoring import ShadowScoring
+from nx_engine.modules.router.shadow_store import TOPIC_SHADOW_CHANGED, ShadowStore
+from nx_engine.modules.router.shadows import Shadows
 from nx_engine.modules.router.share_alerts import ShareAlerts
 from nx_engine.modules.router.share_watch import ShareWatch
 from nx_engine.modules.router.snapshot import Snapshot
@@ -157,7 +162,8 @@ def stop() -> None:
 def publish(topic: str, data: Mapping[str, object]) -> None:
     """Tell the screens and the other modules. New entries of the log come all the time, so
     only the newest of these messages goes out and none is saved."""
-    events.publish(topic, data, latest="log" if topic == TOPIC_DECISIONS_LOGGED else None)
+    latest = {TOPIC_DECISIONS_LOGGED: "log", TOPIC_SHADOW_CHANGED: "shadows"}.get(topic)
+    events.publish(topic, data, latest=latest)
 
 
 class RouterService:
@@ -166,12 +172,15 @@ class RouterService:
         self.agents = Agents(parts)
         self.targets = Targets(parts)
         self.rollout_store = RolloutStore(parts)
+        self.shadow_store = ShadowStore(parts)
+        self.servers = ModelServers(parts, self.targets, self._in_flight)
         self.ledger = LedgerLink(parts)
         self.routing = Routing(
             parts,
             self.agents,
             self.targets,
             self.rollout_store,
+            self.shadow_store,
             GatewayBudgets(parts, self.ledger.counted),
         )
         self.rollouts = Rollouts(
@@ -179,12 +188,26 @@ class RouterService:
             self.rollout_store,
             self.targets,
             self.routing,
+            self.servers,
             changed=self.changed,
-            in_flight=self._in_flight,
         )
+        self.shadows = Shadows(
+            parts,
+            self.shadow_store,
+            self.routing,
+            self.rollouts,
+            self.servers,
+            changed=self.changed,
+        )
+        self.shadow_scoring = ShadowScoring(parts, self.shadow_store, self._take_shadow_texts)
         self.share_alerts = ShareAlerts(parts, self.changed)
         self.share_watch = ShareWatch(parts, self.share_alerts)
-        self.log = DecisionLog(parts, self.rollout_store.count, self.share_watch.count)
+        self.log = DecisionLog(
+            parts,
+            self.rollout_store.count,
+            self.share_watch.count,
+            shadows=self.shadow_store.count,
+        )
         self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
         self.asking = Asking(parts, self.targets, self._ask)
@@ -192,6 +215,7 @@ class RouterService:
         self.replays = Replays(parts, self.routing, ModelResults(parts, self.targets))
         self._stopping = threading.Event()
         self._new_entries = threading.Event()
+        self._cancel_scores = CancelToken()
         self.ledger_problem: str | None = None
         """Why the ledger does not take the latest requests."""
         self._link: GatewayLink | None = None
@@ -215,6 +239,7 @@ class RouterService:
                 # For an engine that ends without closing the workspace first.
                 atexit.register(self.stop)
                 self._stopping.clear()
+                self._cancel_scores = CancelToken()
                 threading.Thread(target=self._tidy, name="router_tidy", daemon=True).start()
                 threading.Thread(target=self._look_after, name="router_moves", daemon=True).start()
                 threading.Thread(
@@ -224,6 +249,9 @@ class RouterService:
                     target=self._keep_profiles, name="router_profiles", daemon=True
                 ).start()
                 threading.Thread(target=self._keep_watch, name="router_watch", daemon=True).start()
+                threading.Thread(
+                    target=self._score_shadows, name="router_shadows", daemon=True
+                ).start()
             self._link.start()
 
     def stop(self) -> None:
@@ -232,6 +260,7 @@ class RouterService:
         if link is not None:
             self._stopping.set()
             self._new_entries.set()
+            self._cancel_scores.cancel()
             atexit.unregister(self.stop)
             link.stop()
 
@@ -255,6 +284,10 @@ class RouterService:
                 self.rollouts.look_after()
             except Exception:
                 log.exception("The moves in steps could not be looked after")
+            try:
+                self.shadows.look_after()
+            except Exception:
+                log.exception("The shadows could not be looked after")
 
     def _keep_ledger(self) -> None:
         """The ledger gets each request shortly after its end. The log does not wait for it."""
@@ -289,6 +322,23 @@ class RouterService:
                 self.share_watch.look()
             except Exception:
                 log.exception("The share of the expensive models could not be watched")
+
+    def _score_shadows(self) -> None:
+        """Each score asks two models, so it takes seconds, and nothing else waits for it."""
+        while not self._stopping.wait(LOOK_SECONDS):
+            try:
+                if any(shadow.is_scored for shadow in self.shadow_store.active()):
+                    self.shadow_scoring.work(self._stopping, self._cancel_scores)
+            except Exception:
+                log.exception("The answers of a shadow could not be scored")
+
+    def _take_shadow_texts(self, most: int) -> list[dict[str, Any]]:
+        if self._link is None:
+            return []
+        try:
+            return self._link.take_shadow_texts(most)
+        except GatewayUnreachableError:
+            return []
 
     def learn_profiles(self) -> None:
         if self.routing.asks_for_profiles() and self.targets.learn_profiles():

@@ -25,18 +25,15 @@ from nx_engine.contracts.router import (
 )
 from nx_engine.contracts.security import THE_APP
 from nx_engine.contracts.serving import (
-    EndpointState,
-    ModelRef,
-    Purpose,
     ServingError,
     SwitchState,
 )
+from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.rollout_store import Move, NewMove, RolloutStore
 from nx_engine.modules.router.routing import Routing
 from nx_engine.modules.router.targets import (
     LINE,
-    NOT_RUNNING,
     STARTING,
     VERSION,
     Resolved,
@@ -86,18 +83,18 @@ class Rollouts:
         store: RolloutStore,
         targets: Targets,
         routing: Routing,
+        servers: ModelServers,
         *,
         changed: Callable[[], None],
-        in_flight: Callable[[str], int | None],
     ) -> None:
-        """``changed`` tells the gateway. ``in_flight`` counts the open requests of a model,
-        and gives None when nobody knows it."""
+        """``changed`` tells the gateway."""
         self._parts = parts
         self._store = store
         self._targets = targets
         self._routing = routing
         self._changed = changed
-        self._in_flight = in_flight
+        self._servers = servers
+        servers.used_by(lambda: {move.to_target_id for move in store.active()})
         # A person and the app itself never change a move at the same time.
         self._lock = threading.RLock()
 
@@ -139,7 +136,7 @@ class Rollouts:
     def _choice(self, model: str, task: str) -> ModelChoice:
         target, problem = self._targets.resolve(model).target, None
         try:
-            self._allowed(model, task)
+            self.allowed(model, task)
         except TargetNotAllowedError as error:
             problem = error.detail
         return ModelChoice(target_id=target.id, name=target.name, problem=problem)
@@ -153,7 +150,7 @@ class Rollouts:
         steps: Sequence[RolloutStep],
         from_target_id: str | None = None,
     ) -> Move:
-        reason, plan = _checked_reason(reason), _checked_steps(steps)
+        reason, plan = checked_reason(reason), _checked_steps(steps)
         with self._lock:
             if any(move.task == task for move in self._store.active()):
                 raise RolloutConflictError(f"The task “{task}” already moves in steps.")
@@ -162,11 +159,11 @@ class Rollouts:
                     f"The active policy has no task “{task}”.",
                     next_step="Choose a task of the policy, or add this one to the policy first.",
                 )
-            to_model = self._model_of(to_target_id)
-            new = self._allowed(to_model, task)
+            to_model = self.model_of(to_target_id)
+            new = self.allowed(to_model, task)
             from_model, old = self._old_model(task, new, from_target_id)
             has_server = self._targets.endpoint_of(to_target_id) is not None
-            refusal = self._start_model(to_model, new.target.refusal)
+            refusal = self._servers.start(to_model, new.target.refusal)
             if refusal is not None and refusal.code != STARTING:
                 raise TargetNotAllowedError(
                     f"“{new.target.name}” cannot answer now. {refusal.reason}",
@@ -200,7 +197,7 @@ class Rollouts:
     def next_step(
         self, rollout_id: str, *, reason: str | None = None, percent: int | None = None
     ) -> Move:
-        reason = _checked_reason(reason) if reason is not None else None
+        reason = checked_reason(reason) if reason is not None else None
         with self._lock:
             move = self._active(rollout_id)
             if move.is_last_step:
@@ -258,7 +255,7 @@ class Rollouts:
         )
 
     def hold(self, rollout_id: str, *, reason: str) -> Move:
-        reason = _checked_reason(reason)
+        reason = checked_reason(reason)
         with self._lock:
             self._active(rollout_id)
             return self._store.hold(rollout_id, reason, self._parts.security.identity.current())
@@ -266,7 +263,7 @@ class Rollouts:
     def take_back(self, rollout_id: str, *, reason: str) -> Move:
         """When this returns, the gateway sends no new request of this task to the new model.
         Answers that are under way there end there."""
-        reason = _checked_reason(reason)
+        reason = checked_reason(reason)
         with self._lock:
             move = self._active(rollout_id)
             if move.switch_id is not None and self._is_live(move):
@@ -300,7 +297,8 @@ class Rollouts:
                     log.exception("A move in steps could not be looked after")
             for move in self._store.with_model_to_stop():
                 try:
-                    self._stop_model(move)
+                    if self._servers.stop_unless_needed(move.to_target_id):
+                        self._store.model_stopped(move.id)
                 except Exception:
                     log.exception("The model server of a move could not be stopped")
 
@@ -310,7 +308,7 @@ class Rollouts:
             self._finish(move)
             return
         new = self._routing.may_get(move.to_model, move.task)
-        refusal = self._start_model(move.to_model, new.target.refusal)
+        refusal = self._servers.start(move.to_model, new.target.refusal)
         if refusal is not None and refusal.code == STARTING:
             return
         if refusal is None and not new.target.proofs:
@@ -325,38 +323,6 @@ class Rollouts:
             self._changed()
         if move.is_last_step and move.state is RolloutState.RUNNING:
             self._finish(move)
-
-    def _start_model(self, model: str, refusal: Refusal | None) -> Refusal | None:
-        """Start the model server of a version that has none, for example after a restart of
-        the app. Returns what still keeps the model from answering."""
-        if refusal is None or refusal.code != NOT_RUNNING or not model.startswith(VERSION):
-            return refusal
-        version_id = model.removeprefix(VERSION)
-
-        def begin() -> Refusal | None:
-            try:
-                self._parts.serving.start(ModelRef.version(version_id), Purpose.PRODUCTION)
-            except ServingError as error:
-                return Refusal(code=error.code, reason=error.detail)
-            return None
-
-        endpoint = self._targets.endpoint_of(version_id)
-        if endpoint is None or endpoint.state is EndpointState.STOPPED:
-            # At most once a minute, because loading a model is much work.
-            problem: Refusal | None = self._targets.ask("start", version_id, begin)
-            if problem is not None:
-                return problem
-        return self._targets.version(version_id).target.refusal
-
-    def _stop_model(self, move: Move) -> None:
-        """After a move was taken back, once its last answer is complete."""
-        endpoint = self._targets.endpoint_of(move.to_target_id)
-        used = any(m.to_target_id == move.to_target_id for m in self._store.active())
-        if endpoint is not None and not used and not self._is_live(move):
-            if self._in_flight(move.to_target_id) != 0:
-                return
-            self._parts.serving.stop(endpoint.id)
-        self._store.model_stopped(move.id)
 
     # After the last step
 
@@ -418,7 +384,7 @@ class Rollouts:
         return None
 
     def _is_live(self, move: Move) -> bool:
-        return any(r.version_id == move.to_target_id for r in self._parts.serving.routes())
+        return self._servers.is_live(move.to_target_id)
 
     # The registry
 
@@ -467,8 +433,8 @@ class Rollouts:
             )
         return move
 
-    def _model_of(self, target_id: str) -> str:
-        """How a move names a model: a version of its own, or a model outside of `serving`."""
+    def model_of(self, target_id: str) -> str:
+        """How a move or a shadow names a model: a version, or a model outside of `serving`."""
         if self._targets.row(target_id) is not None:
             return target_id
         try:
@@ -477,7 +443,7 @@ class Rollouts:
             raise RouterNotFoundError(f"There is no model with the ID {target_id}.") from None
         return f"{VERSION}{target_id}"
 
-    def _allowed(self, model: str, task: str) -> Resolved:
+    def allowed(self, model: str, task: str) -> Resolved:
         """Only a model that passed the tests of this task may get it. It need not run yet."""
         new = self._routing.may_get(model, task)
         refusal = new.target.refusal
@@ -544,7 +510,7 @@ def _not_passed(model: Resolved, task: str) -> Refusal:
     return Refusal(code="router.not_passed", reason=reason)
 
 
-def _checked_reason(reason: str) -> str:
+def checked_reason(reason: str) -> str:
     reason = " ".join(reason.split())
     if not reason or len(reason) > MAX_REASON:
         raise RolloutConflictError(
