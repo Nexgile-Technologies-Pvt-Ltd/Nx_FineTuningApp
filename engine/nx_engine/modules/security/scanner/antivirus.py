@@ -55,9 +55,9 @@ class ClamAv:
         self._database = database
 
     @classmethod
-    def find(cls) -> ClamAv | None:
+    def find(cls, database: Path | None = None) -> ClamAv | None:
         program = shutil.which("clamscan")
-        return cls(program) if program else None
+        return cls(program, database) if program else None
 
     def scan(self, files: Sequence[Path]) -> None:
         if too_large := [file.name for file in files if file.stat().st_size > LIMIT]:

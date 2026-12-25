@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import io
+import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -11,10 +14,13 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from nx_tasks import licences as rules
 
+from nx_engine.contracts.security import ScanFailedError, UnsafeFileError
+from nx_engine.modules.security.scanner.antivirus import ClamAv, Defender
 from nx_engine.modules.security.supply import check as checks
-from nx_engine.modules.security.supply import decisions
+from nx_engine.modules.security.supply import decisions, release, signing
 from nx_engine.modules.security.supply.parts import (
     CATALOGUE,
     ENGINE_BUILD,
@@ -23,6 +29,8 @@ from nx_engine.modules.security.supply.parts import (
     Part,
     all_parts,
 )
+from nx_engine.modules.security.supply.release import ReleaseError
+from nx_engine.modules.security.supply.signing import SigningError
 from nx_engine.modules.security.supply.sources import Sources, web_client
 
 FAILED = 1
@@ -34,33 +42,169 @@ def main(arguments: list[str] | None = None) -> int:
         prog="python -m nx_engine.modules.security.supply", description=(__doc__ or "").strip()
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
     one = commands.add_parser("check", help="look for known holes and licences that we cannot use")
     one.add_argument("--release", action="store_true", help="with the stricter rules of a release")
     one.add_argument("--base", default="origin/main", help="what is on `main` already")
     one.add_argument("--all", action="store_true", help="also show what stops nothing")
+    one.set_defaults(
+        run=lambda it: _check(release=it.release, base=it.base, everything=it.all),
+    )
+
+    one = commands.add_parser("scan", help="ask the antivirus program about files or folders")
+    one.add_argument("paths", nargs="+", type=Path)
+    one.set_defaults(run=lambda it: _scan(it.paths))
+
+    one = commands.add_parser("record", help="check a finished release, then record and sign it")
+    one.add_argument("folder", type=Path, help="holds only the files that will be published")
+    one.add_argument("--version", required=True)
+    one.add_argument("--unpacked", nargs="*", type=Path, default=[], help="scan these folders too")
+    one.add_argument("--test-build", action="store_true", help="without a key, and it says so")
+    one.set_defaults(run=lambda it: _record(it.folder, it.version, it.unpacked, it.test_build))
+
+    one = commands.add_parser("verify", help="check the files of a release, and trace them back")
+    one.add_argument("folder", type=Path)
+    one.add_argument("--test-build", action="store_true", help="accept one without a signature")
+    one.set_defaults(run=lambda it: _verify(it.folder, it.test_build))
+
+    one = commands.add_parser("sign-packs", help="sign the lists of the packs, before packaging")
+    one.set_defaults(run=lambda _it: _sign_packs())
+
+    one = commands.add_parser(
+        "new-key", help="make a signing key. Read the plan for the keys first"
+    )
+    one.add_argument("--out", required=True, type=Path, help="where the encrypted private key goes")
+    one.set_defaults(run=lambda it: _new_key(it.out))
+
     options = parser.parse_args(arguments)
-    return _check(release=options.release, base=options.base, everything=options.all)
+    try:
+        code: int = options.run(options)
+    except (SigningError, ReleaseError, UnsafeFileError, decisions.DecisionError) as error:
+        _say(str(error))
+        return FAILED
+    return code
 
 
 def _check(*, release: bool, base: str, everything: bool) -> int:
-    try:
-        decided = decisions.read()
-    except decisions.DecisionError as error:
-        _say(str(error))
-        return FAILED
-    with web_client() as client:
-        result = checks.check(
-            all_parts(),
-            Sources(client, ROOT / ".nx" / "supply" / "licences.json"),
-            rules,
-            decided,
-            datetime.now(UTC),
-            known=parts_of(base),
-        )
+    result = _look(base)
     _show(result, release=release, everything=everything)
     if result.not_checked:
         return NOT_CHECKED
     return 0 if result.passes(release=release) else FAILED
+
+
+def _look(base: str) -> checks.Result:
+    with web_client() as client:
+        return checks.check(
+            all_parts(),
+            Sources(client, ROOT / ".nx" / "supply" / "licences.json"),
+            rules,
+            decisions.read(),
+            datetime.now(UTC),
+            known=parts_of(base),
+        )
+
+
+def _scan(paths: list[Path]) -> int:
+    """Raises ScanFailedError when this computer has no antivirus program: then nobody looked."""
+    program = Defender.find() if sys.platform == "win32" else ClamAv.find(_clamav_database())
+    if program is None:
+        raise ScanFailedError("There is no ClamAV or Microsoft Defender on this computer.")
+    files = [file for path in paths for file in _files_in(path)]
+    if not files:
+        raise ScanFailedError("There is no file to look at.")
+    program.scan(files)
+    _say(f"{program.name} looked at {len(files)} files and found nothing.")
+    return 0
+
+
+def _clamav_database() -> Path | None:
+    folder = os.environ.get("NX_CLAMAV_DATABASE")
+    return Path(folder) if folder else None
+
+
+def _files_in(path: Path) -> list[Path]:
+    if not path.exists():
+        raise ScanFailedError(f"{path} does not exist.")
+    if path.is_file():
+        return [path]
+    return [file for file in sorted(path.rglob("*")) if file.is_file() and not file.is_symlink()]
+
+
+def _record(folder: Path, version: str, unpacked: list[Path], test: bool) -> int:
+    build = release.this_build()
+    keys, private = signing.read_keys(), None if test else _signing_key()
+    result = _look(build.commit)
+    _show(result, release=True, everything=False)
+    if not test and not result.passes(release=True):
+        return NOT_CHECKED if result.not_checked else FAILED
+    try:
+        _scan([folder, *unpacked])
+        malware = "nothing found"
+    except ScanFailedError as error:
+        if not test:
+            raise
+        malware = f"not checked: {error}"
+    checked = {
+        "parts": result.counted,
+        "passed": result.passes(release=True),
+        "not_checked": list(result.not_checked),
+        "malware": malware,
+    }
+    now = datetime.now(UTC)
+    record = release.make(folder, version, build, now, checked=checked, private=private, keys=keys)
+    _say(f"Wrote {record}{' without a signature, for a test build' if test else ' and signed it'}.")
+    return 0
+
+
+def _verify(folder: Path, test: bool) -> int:
+    found = release.verify(folder, signing.trusted(signing.read_keys()), allow_test=test)
+    record = found.record
+    _say(f"Version {record['version']}, signed with {found.key or 'nothing: a test build'}")
+    _say(f"  commit     {record['commit']}")
+    _say(f"  build run  {record['build_run'] or 'a developer’s computer'}")
+    for name in found.files:
+        _say(f"  unchanged  {name}")
+    return 0
+
+
+def _sign_packs() -> int:
+    """Beside each list, and the public keys for the app, as E15.2 describes. The results go into the
+    installer and never into git."""
+    keys, private = signing.read_keys(), _signing_key()
+    lists = sorted((ROOT / PACKS).glob("*-*.json"))
+    for file in lists:
+        signature = signing.sign(file.read_bytes(), private, keys)
+        file.with_name(f"{file.name}.sig").write_bytes(signature)
+    text = json.dumps(signing.trusted(keys), indent=2) + "\n"
+    (ROOT / PACKS / "keys.json").write_text(text, encoding="utf-8", newline="\n")
+    _say(f"Signed {len(lists)} lists.")
+    return 0
+
+
+def _signing_key() -> Ed25519PrivateKey:
+    """From the protected environment of the release build. Never from a file in the repository."""
+    pem, password = os.environ.get("NX_RELEASE_KEY"), os.environ.get("NX_RELEASE_KEY_PASSWORD")
+    if not pem or not password:
+        raise SigningError("NX_RELEASE_KEY and NX_RELEASE_KEY_PASSWORD are not set.")
+    return signing.open_key(pem.encode(), password)
+
+
+def _new_key(out: Path) -> int:
+    if out.resolve().is_relative_to(ROOT):
+        raise SigningError("Do not put a private key into the repository.")
+    password = os.environ.get("NX_RELEASE_KEY_PASSWORD") or getpass.getpass("Password: ")
+    pem, name, public = signing.new_key(password)
+    with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+        file.write(pem)
+    entry = {
+        "id": name,
+        "ed25519": public,
+        "role": "spare",
+        "since": f"{datetime.now(UTC):%Y-%m-%d}",
+    }
+    _say(f"The private key is in {out}. For keys.json:\n{json.dumps(entry, indent=2)}")
+    return 0
 
 
 def parts_of(commit: str) -> list[Part]:
