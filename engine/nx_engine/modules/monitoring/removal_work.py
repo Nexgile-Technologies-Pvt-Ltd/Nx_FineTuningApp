@@ -437,7 +437,10 @@ class RemovalWork:
                     digest=item.digest,
                 )
             )
-        for done in self._eraser.delete(wanted, why=f"Removal “{row.title}”"):
+        about_a_person = row.kind == RemovalKind.PERSON
+        for done in self._eraser.delete(
+            wanted, why=f"Removal “{row.title}”", forget_names=about_a_person
+        ):
             it = by_id[done.item.id]
             outcome = RemovalOutcome.DELETED if done.is_deleted else RemovalOutcome.LEFT
             left = [says for says in (done.problem, *done.left) if says]

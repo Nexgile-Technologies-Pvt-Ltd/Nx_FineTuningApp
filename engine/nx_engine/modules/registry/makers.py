@@ -41,7 +41,7 @@ _CHANGES_NO_ROWS = frozenset(
 #: Whoever put a model into the catalogue did not choose it as a teacher, and whoever trained a
 #: version did not choose its share of the requests. The one who did asked for the decision, and
 #: is named for that.
-_ONLY_WHO_ASKED = frozenset({"model", "routing_move", "routing_agent"})
+_ONLY_WHO_ASKED = frozenset({"model", "routing_move", "routing_agent", "routing_model"})
 _NO_WORK = frozenset({AuditCategory.DATA_READ, AuditCategory.APPROVAL, AuditCategory.SECURITY})
 
 

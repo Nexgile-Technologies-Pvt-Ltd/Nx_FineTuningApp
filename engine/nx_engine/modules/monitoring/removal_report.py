@@ -19,6 +19,7 @@ from nx_engine.modules.monitoring.removal_state import (
     LineChoice,
     Removal,
     RemovalItem,
+    RemovalKind,
     RemovalNotValidError,
     RemovalOutcome,
     RemovalReport,
@@ -27,6 +28,16 @@ from nx_engine.modules.monitoring.removal_state import (
 )
 
 REPORT = TypeAdapter(RemovalReport)
+
+
+_NAMES = (
+    "The activity log, the list of documents and this report keep the names of what was deleted, "
+    "and no content."
+)
+_NO_PERSON = (
+    "The activity log and this report keep the names of what was deleted, without the name of the "
+    "person and without content. The list of documents says “Removed document”."
+)
 
 
 def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser) -> dict[str, Any]:
@@ -47,8 +58,7 @@ def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser
         stays.append(
             RemovalStay(
                 what="Names and digests",
-                why="The activity log, the list of documents and this report keep the names of what "
-                "was deleted, and no content.",
+                why=_NO_PERSON if row.kind == RemovalKind.PERSON else _NAMES,
             )
         )
     report = RemovalReport(

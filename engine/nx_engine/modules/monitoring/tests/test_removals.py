@@ -15,7 +15,7 @@ import pytest
 from nx_engine.contracts.datasets import VersionInUseError, VersionState
 from nx_engine.contracts.monitoring import RefreshState
 from nx_engine.contracts.registry import Health, VersionStatus
-from nx_engine.contracts.security import LOCAL_USER, StoredItem
+from nx_engine.contracts.security import LOCAL_USER, DataKind, StoredItem
 from nx_engine.contracts.sources import Document
 from nx_engine.core.db import Database
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
@@ -249,7 +249,7 @@ def test_everything_goes_with_the_deletion_of_security(office: Office) -> None:
     def delete_now(items: Sequence[StoredItem], *, why: str, although_in_use: bool) -> Any:
         asked.add((why, although_in_use))
         for item in items:
-            eraser._directly(item, why)
+            eraser._directly(item, why, False)
         done = [
             SimpleNamespace(item=item, module=module, deleted=True, left=(), problem=None)
             for item in items
@@ -262,12 +262,23 @@ def test_everything_goes_with_the_deletion_of_security(office: Office) -> None:
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     done = office.tick()
+    assert estate.sources.get_document(estate.letter.id).name == "Letter 4711.pdf"
     assert done.report is not None
     assert done.report.is_clean
     assert asked == {("Removal “Request 12”", True)}
     assert {it.certificate_id for it in done.items if it.outcome is RemovalOutcome.DELETED} == {
         "c-1"
     }
+    [letter] = [it for it in done.items if it.item.kind is TouchedKind.DOCUMENT]
+    item = StoredItem(
+        kind=DataKind.DOCUMENT,
+        id=letter.item.id,
+        name="Letter",
+        project_id=CLAIMS_PROJECT_ID,
+        since=office.now().about.asked_at,
+    )
+    eraser.delete([item], why="A person has to go.", forget_names=True)
+    assert estate.sources.get_document(estate.letter.id).name == "Removed document"
 
 
 def test_people_can_go_on_with_a_clean_dataset(office: Office) -> None:
@@ -463,6 +474,16 @@ def test_the_name_is_forgotten_at_the_end(office: Office) -> None:
     for entry in office.estate.security.audit.entries:
         assert "Müller" not in str(entry), entry.action
     assert "Mail ….pdf" in office.names(RemovalOutcome.DELETED)
+    documents = [
+        office.estate.sources.get_document(it.item.id)
+        for it in office.now().items
+        if it.item.kind is TouchedKind.DOCUMENT
+    ]
+    assert {it.name for it in documents} == {"Removed document"}
+    assert not any("Müller" in str(it) for it in documents)
+    report = office.now().report
+    assert report is not None
+    assert any("The list of documents says “Removed document”." in it.why for it in report.stays)
 
 
 def test_a_name_that_is_nowhere_ends_at_once(office: Office) -> None:

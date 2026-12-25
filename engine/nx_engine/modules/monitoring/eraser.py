@@ -9,6 +9,7 @@ three modules that own the data are called directly, and the report says what th
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -48,24 +49,31 @@ class Eraser:
         self._datasets = datasets
         self._registry = registry
 
-    def delete(self, items: Sequence[StoredItem], *, why: str) -> list[Erased]:
+    def delete(
+        self, items: Sequence[StoredItem], *, why: str, forget_names: bool = False
+    ) -> list[Erased]:
         """What something still uses goes too, because a person has seen that and decided it.
-        Raises UnderHoldError before anything is deleted."""
+        With ``forget_names``, the names, folders and authors of the documents go as well, because
+        they can name the person. Raises UnderHoldError before anything is deleted."""
         if not items:
             return []
         retention: Any = self._security.retention
         if hasattr(retention, "delete_now"):
             done = retention.delete_now(items, why=why, although_in_use=True)
+            for item in items:
+                if forget_names and item.kind is DataKind.DOCUMENT:
+                    with suppress(DocumentNotFoundError):
+                        self._sources.drop_original(item.id, reason=why, forget_name=True)
             return _together(items, done)
         for item in items:
             self._security.retention.refuse_held(project_id=item.project_id, object_id=item.id)
-        return [self._directly(item, why) for item in items]
+        return [self._directly(item, why, forget_names) for item in items]
 
-    def _directly(self, item: StoredItem, why: str) -> Erased:
+    def _directly(self, item: StoredItem, why: str, forget_names: bool) -> Erased:
         left: tuple[str, ...] = ()
         try:
             if item.kind is DataKind.DOCUMENT:
-                self._sources.drop_original(item.id, reason=why)
+                self._sources.drop_original(item.id, reason=why, forget_name=forget_names)
                 left = (_PASSAGES,)
             elif item.kind is DataKind.DATASET:
                 self._datasets.delete_version(item.id)

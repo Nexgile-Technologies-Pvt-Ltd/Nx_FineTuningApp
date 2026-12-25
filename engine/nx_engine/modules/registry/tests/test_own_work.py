@@ -228,7 +228,7 @@ def test_a_draft_that_was_thrown_away_has_no_authors(team: Team) -> None:
     assert _yes(team, _routing(team), ANA)
 
 
-@pytest.mark.parametrize("type", ["routing_move", "routing_agent"])
+@pytest.mark.parametrize("type", ["routing_move", "routing_agent", "routing_model"])
 def test_a_move_of_traffic_is_the_choice_of_who_asked(team: Team, type: str) -> None:
     team.note(ANA, "serving.endpoint_started", "model_version", "version-1")
     gate = _routing(team, type, "version-1")
