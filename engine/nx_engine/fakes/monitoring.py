@@ -1,6 +1,7 @@
 """Stand-in for `monitoring`. Everything it returns is made up.
 
-One model line has a live version whose last check was fine. A test can change `watches`, or call
+One model line has a live version whose last check was fine, and live traffic without a change. A
+test can change `watches`, `traffics` and `kept_points`, or call
 `fake.raise_sample(AlertKind.WORSE)`.
 """
 
@@ -15,17 +16,26 @@ from nx_engine.contracts.monitoring import (
     AlertKind,
     CheckFinding,
     CheckState,
+    InputKind,
+    InputMove,
     LineNotWatchedError,
     LineWatch,
     LiveCheck,
+    LiveSampleSettings,
     NothingToCheckError,
     PartResult,
+    PointState,
     StartKind,
+    TrafficKind,
+    TrafficPoint,
+    TrafficStart,
+    TrafficWatch,
     Trend,
     WatchAlert,
     WatchSchedule,
     WatchState,
 )
+from nx_engine.contracts.pricing import Money
 from nx_engine.core.ids import new_id
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FRAUD_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
@@ -64,6 +74,84 @@ _CHECK = LiveCheck(
     notes=("Sample data: these results are made up.",),
 )
 
+_TODAY = _NOW.replace(hour=0)
+
+_INPUTS = TrafficPoint(
+    kind=TrafficKind.INPUTS,
+    since=_TODAY - timedelta(days=7),
+    until=_TODAY,
+    size=1160,
+    questions=1010,
+    state=PointState.NO_CLEAR_CHANGE,
+    reason="Sample: people ask the same as at the start (1160 requests in 7 days).",
+)
+_QUALITY = TrafficPoint(
+    kind=TrafficKind.QUALITY,
+    version_id=LIVE_VERSION_ID,
+    version_name="v3",
+    since=_TODAY - timedelta(days=7),
+    until=_TODAY,
+    size=280,
+    good=238,
+    rate=0.85,
+    low=0.804,
+    high=0.887,
+    start_rate=0.86,
+    not_scored=3,
+    state=PointState.NO_CLEAR_CHANGE,
+    reason="Sample: 85% of 280 answers are as good as those of the reference. "
+    "At the start it was 86%.",
+)
+
+
+def _no_traffic(line_id: str, line_name: str) -> TrafficWatch:
+    return TrafficWatch(
+        line_id=line_id,
+        line_name=line_name,
+        inputs=None,
+        inputs_start=None,
+        words_problem=None,
+        quality=(),
+        quality_start=None,
+        sample=LiveSampleSettings(),
+        scoring_problem="Sample: no budget is set for it.",
+        scoring_next_step="Set a monthly budget for the live sample.",
+        waiting=0,
+        budget=None,
+        spent=None,
+        expected=(),
+    )
+
+
+_TRAFFIC = replace(
+    _no_traffic(CLAIMS_LINE_ID, "Sample: Claims triage"),
+    inputs=_INPUTS,
+    inputs_start=TrafficStart(
+        kind=TrafficKind.INPUTS,
+        since=_TODAY - timedelta(days=30),
+        until=_TODAY - timedelta(days=23),
+        size=1180,
+        reason="Sample: the first requests of the live model.",
+    ),
+    quality=(_QUALITY,),
+    quality_start=TrafficStart(
+        kind=TrafficKind.QUALITY,
+        since=_TODAY - timedelta(days=30),
+        until=_TODAY - timedelta(days=23),
+        size=280,
+        reason="Sample: the first scored answers.",
+        version_name="v3",
+        rate=0.86,
+        reference_name="Sample: Reference A",
+        judge_name="Sample: Judge",
+    ),
+    sample=LiveSampleSettings(is_on=True),
+    scoring_problem=None,
+    scoring_next_step=None,
+    budget=Money.from_decimal("50", "USD"),
+    spent=Money.from_decimal("11.20", "USD"),
+)
+
 
 class FakeMonitoring:
     """Keeps everything in memory."""
@@ -97,6 +185,11 @@ class FakeMonitoring:
                 alerts=(),
             ),
         }
+        self.traffics: dict[str, TrafficWatch] = {
+            CLAIMS_LINE_ID: _TRAFFIC,
+            FRAUD_LINE_ID: _no_traffic(FRAUD_LINE_ID, "Sample: Fraud notes"),
+        }
+        self.kept_points: dict[str, list[TrafficPoint]] = {CLAIMS_LINE_ID: [_INPUTS, _QUALITY]}
         self.kept_checks: list[LiveCheck] = [_CHECK]
         self.kept_alerts: list[WatchAlert] = []
 
@@ -138,6 +231,28 @@ class FakeMonitoring:
         )
         return alert
 
+    def change_inputs(self, line_id: str = CLAIMS_LINE_ID) -> TrafficPoint:
+        """People ask something else, with an open alert."""
+        self.watch(line_id)
+        point = replace(
+            _INPUTS,
+            state=PointState.CHANGED,
+            reason="Sample: the task “claims-appeal” makes up 16% of the requests, and it was 0%.",
+            moves=(
+                InputMove(
+                    kind=InputKind.TASK,
+                    value="claims-appeal",
+                    label="claims-appeal",
+                    share=0.16,
+                    start_share=0.0,
+                ),
+            ),
+        )
+        self.kept_points.setdefault(line_id, []).insert(0, point)
+        self.traffics[line_id] = replace(self.traffics[line_id], inputs=point)
+        self.raise_sample(AlertKind.INPUTS_CHANGED, line_id)
+        return point
+
     def watch(self, line_id: str) -> LineWatch:
         if line_id not in self.watches:
             raise LineNotWatchedError
@@ -164,3 +279,23 @@ class FakeMonitoring:
             self.kept_checks.insert(0, check)
             self.watches[line_id] = watch = replace(watch, running=check)
         return [] if watch.running is None else [watch.running]
+
+    def traffic(self, line_id: str) -> TrafficWatch:
+        if line_id not in self.traffics:
+            raise LineNotWatchedError
+        return self.traffics[line_id]
+
+    def points(
+        self,
+        line_id: str,
+        kind: TrafficKind,
+        *,
+        version_id: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Sequence[TrafficPoint]:
+        self.traffic(line_id)
+        return [
+            point
+            for point in self.kept_points.get(line_id, [])
+            if point.kind is kind and version_id in (None, point.version_id)
+        ][:limit]

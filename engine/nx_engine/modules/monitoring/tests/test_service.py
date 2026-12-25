@@ -650,9 +650,12 @@ def test_a_live_version_that_may_not_serve_any_more_gives_an_alert(watched: Worl
 
 def test_what_a_line_holds_is_counted_and_deleted(watched: World) -> None:
     watched.check(Part("Motor", 40))
-    assert watched.service.count_for(CLAIMS_LINE_ID) == {"checks": 1, "alerts": 1}
+    held = {
+        kind: count for kind, count in watched.service.count_for(CLAIMS_LINE_ID).items() if count
+    }
+    assert held == {"checks": 1, "alerts": 1}
     watched.service.delete_line(CLAIMS_LINE_ID)
-    assert watched.service.count_for(CLAIMS_LINE_ID) == {"checks": 0, "alerts": 0}
+    assert sum(watched.service.count_for(CLAIMS_LINE_ID).values()) == 0
     assert "monitoring.line_deleted" in watched.security.audit.actions()
 
 

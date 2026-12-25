@@ -6,7 +6,7 @@ import pytest
 
 from nx_engine.core.settings import Settings
 
-PLAYED = frozenset({"projects", "registry", "evaluation"})
+PLAYED = frozenset({"projects", "registry", "evaluation", "router", "cost"})
 """The tests follow the made-up data of these stand-ins, also when the real module is there."""
 
 

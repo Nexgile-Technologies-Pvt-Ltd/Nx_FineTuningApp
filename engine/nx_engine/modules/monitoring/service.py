@@ -18,6 +18,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.evaluation import (
     Evaluation,
     EvaluationRun,
@@ -39,6 +40,9 @@ from nx_engine.contracts.monitoring import (
     NothingToCheckError,
     PartResult,
     StartKind,
+    TrafficKind,
+    TrafficPoint,
+    TrafficWatch,
     WatchAlert,
     WatchSchedule,
     WatchState,
@@ -53,7 +57,8 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
-from nx_engine.contracts.registry import Registry, Version, VersionStatus
+from nx_engine.contracts.registry import Registry, Version
+from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import (
     LOCAL_USER,
     THE_APP,
@@ -68,16 +73,35 @@ from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.monitoring.alerts import FINDINGS, WORKSPACE, Alerts, Problem
+from nx_engine.modules.monitoring.comparisons import ANSWERS_USERS, LiveParts
 from nx_engine.modules.monitoring.judge import StartValue, Verdict, judge, results_of
+from nx_engine.modules.monitoring.live import TICK_SECONDS as TRAFFIC_TICK_SECONDS
+from nx_engine.modules.monitoring.live import LiveTraffic
 from nx_engine.modules.monitoring.models import (
     AlertRow,
     CheckRow,
+    ExpectedRow,
+    LiveSampleRow,
     RoundRow,
     ScheduleRow,
     StartRow,
+    TrafficDayRow,
+    TrafficPointRow,
+    TrafficRow,
+    TrafficStartRow,
 )
 from nx_engine.modules.monitoring.participant import MonitorStage
-from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, later, one_line
+from nx_engine.modules.monitoring.ports import (
+    Clock,
+    LiveScoring,
+    LiveTraces,
+    NoScoring,
+    NoTraces,
+    OpenSession,
+    Publish,
+    later,
+    one_line,
+)
 from nx_engine.modules.monitoring.schedule import (
     Ticker,
     WallClock,
@@ -95,7 +119,6 @@ STOPPED_AFTER = timedelta(minutes=5)
 """Without a tick for this long, the screens say that the app has stopped checking (proposed)."""
 LINKS, RELEASES = "links", "releases"
 _ROUNDS = {LINKS: timedelta(days=1), RELEASES: timedelta(hours=1)}
-ANSWERS_USERS = (VersionStatus.LIVE, VersionStatus.CANARY)
 _PARTS = TypeAdapter(tuple[PartResult, ...])
 _SCHEDULE = TypeAdapter(WatchSchedule)
 _OPEN = (CheckState.WAITING, CheckState.RUNNING)
@@ -110,6 +133,10 @@ class Parts:
     projects: Projects
     registry: Registry
     evaluation: Evaluation
+    router: Router
+    cost: Cost
+    traces: LiveTraces
+    scoring: LiveScoring
     audit: Audit
     publish: Publish
     clock: Clock = utc_now
@@ -130,6 +157,22 @@ class MonitoringService:
             audit=parts.audit,
             publish=parts.publish,
             clock=parts.clock,
+        )
+        self.live_traffic = LiveTraffic(
+            LiveParts(
+                session=parts.session,
+                read_session=parts.read_session,
+                projects=parts.projects,
+                registry=parts.registry,
+                router=parts.router,
+                traces=parts.traces,
+                scoring=parts.scoring,
+                cost=parts.cost,
+                audit=parts.audit,
+                publish=parts.publish,
+                clock=parts.clock,
+            ),
+            self.alert_book,
         )
         self._one_at_a_time = threading.Lock()
         self._last_tick = parts.clock()
@@ -618,11 +661,13 @@ class MonitoringService:
     # The contract
 
     def watch(self, line_id: str) -> LineWatch:
+        return self._watch(self._line(line_id))
+
+    def _line(self, line_id: str) -> ModelLine:
         try:
-            line = self._parts.projects.get_line(line_id)
+            return self._parts.projects.get_line(line_id)
         except LineNotFoundError as error:
             raise LineNotWatchedError from error
-        return self._watch(line)
 
     def list_watches(self, project_id: str | None = None) -> list[LineWatch]:
         """Every model line, and also those that nobody watches. They say why."""
@@ -777,6 +822,20 @@ class MonitoringService:
             self._record_schedule(session, row, actor)
         return self.watch(line_id)
 
+    def traffic(self, line_id: str) -> TrafficWatch:
+        return self.live_traffic.watch(self._line(line_id))
+
+    def points(
+        self,
+        line_id: str,
+        kind: TrafficKind,
+        *,
+        version_id: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Sequence[TrafficPoint]:
+        self._line(line_id)
+        return self.live_traffic.points(line_id, kind, version_id=version_id, limit=limit)
+
     # What `projects` asks before it deletes a line
 
     def count_for(self, line_id: str) -> dict[str, int]:
@@ -786,12 +845,17 @@ class MonitoringService:
                     select(func.count()).select_from(table).where(table.line_id == line_id)
                 )
                 or 0
-                for name, table in (("checks", CheckRow), ("alerts", AlertRow))
+                for name, table in (
+                    ("checks", CheckRow),
+                    ("alerts", AlertRow),
+                    ("days of live traffic", TrafficDayRow),
+                    ("scored live answers", LiveSampleRow),
+                )
             }
 
     def delete_line(self, line_id: str) -> None:
         with self._session() as session:
-            for table in (CheckRow, AlertRow, StartRow, ScheduleRow):
+            for table in _OF_A_LINE:
                 session.execute(delete(table).where(table.line_id == line_id))
             self._parts.audit.record(
                 "monitoring.line_deleted", "model_line", line_id, {}, actor=THE_APP, session=session
@@ -874,10 +938,24 @@ def _to_check(row: CheckRow) -> LiveCheck:
     )
 
 
+_OF_A_LINE = (
+    CheckRow,
+    AlertRow,
+    StartRow,
+    ScheduleRow,
+    TrafficRow,
+    TrafficDayRow,
+    LiveSampleRow,
+    TrafficStartRow,
+    TrafficPointRow,
+    ExpectedRow,
+)
+
+
 # The one service of the open workspace
 
 _service: MonitoringService | None = None
-_ticker: Ticker | None = None
+_tickers: tuple[Ticker, ...] = ()
 
 
 def create() -> Monitoring:
@@ -894,19 +972,25 @@ def the_service() -> MonitoringService:
 
 def start() -> None:
     """The start of the engine calls this. What was missed while it was closed is due now."""
-    global _service, _ticker
+    global _service, _tickers
     _service = _make()
-    _ticker = Ticker(_service.tick, TICK_SECONDS)
-    _service.wake = _ticker.wake
+    checks = Ticker(_service.tick, TICK_SECONDS)
+    # Of its own, because the scores of a day can take many minutes.
+    traffic = Ticker(_service.live_traffic.tick, TRAFFIC_TICK_SECONDS)
+    _tickers = (checks, traffic)
+    _service.wake, _service.live_traffic.wake = checks.wake, traffic.wake
     modules.get(Projects).register(MonitorStage(_service))
-    _ticker.start()
+    for ticker in _tickers:
+        ticker.start()
 
 
 def stop() -> None:
-    global _service, _ticker
-    if _ticker is not None:
-        _ticker.close()
-    _service = _ticker = None
+    global _service, _tickers
+    if _service is not None:
+        _service.live_traffic.close()
+    for ticker in _tickers:
+        ticker.close()
+    _service, _tickers = None, ()
 
 
 def _make() -> MonitoringService:
@@ -917,6 +1001,10 @@ def _make() -> MonitoringService:
             projects=later(lambda: modules.get(Projects)),
             registry=later(lambda: modules.get(Registry)),
             evaluation=later(lambda: modules.get(Evaluation)),
+            router=later(lambda: modules.get(Router)),
+            cost=later(lambda: modules.get(Cost)),
+            traces=NoTraces(),
+            scoring=NoScoring(),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
         )

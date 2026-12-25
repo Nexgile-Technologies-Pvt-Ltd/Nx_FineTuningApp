@@ -130,3 +130,119 @@ class RoundRow(Base):
     name: Mapped[str] = mapped_column(primary_key=True)
     next_at: Mapped[datetime]
     last_at: Mapped[datetime | None]
+
+
+# Live traffic (MON-3). No table here holds a text of a user or of a model.
+
+
+class TrafficRow(Base):
+    """One for each model line whose traffic was read."""
+
+    __tablename__ = "monitoring_traffic"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON)
+    read_until: Mapped[datetime | None]
+    """The first day whose requests were not counted yet."""
+    drawn_until: Mapped[datetime | None]
+    """The first day of which no answers were drawn yet."""
+
+
+class TrafficDayRow(Base):
+    """What the requests of one day looked like, as counts."""
+
+    __tablename__ = "monitoring_traffic_days"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    day: Mapped[datetime] = mapped_column(primary_key=True)
+    requests: Mapped[int]
+    questions: Mapped[int]
+    counts: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class LiveSampleRow(Base):
+    """One live answer that was drawn. It names the stored trace, and never quotes it."""
+
+    __tablename__ = "monitoring_live_samples"
+    __table_args__ = (
+        UniqueConstraint("line_id", "trace_id"),
+        Index("ix_monitoring_live_samples_line_id_day", "line_id", "day"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str]
+    version_id: Mapped[str]
+    trace_id: Mapped[str]
+    task: Mapped[str | None]
+    day: Mapped[datetime]
+    result: Mapped[str]
+    """`waiting`, `good`, `bad`, `not_scored`, or `gone` when the trace may not be read any more."""
+    reference_key: Mapped[str | None]
+    reference_name: Mapped[str | None]
+    judge_key: Mapped[str | None]
+    judge_name: Mapped[str | None]
+    scored_at: Mapped[datetime | None]
+
+
+class TrafficStartRow(Base):
+    """What later days are compared with. The newest one that has not ended counts."""
+
+    __tablename__ = "monitoring_traffic_starts"
+    __table_args__ = (
+        Index(
+            "uq_monitoring_traffic_starts_open",
+            "line_id",
+            "kind",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str]
+    kind: Mapped[str]
+    since: Mapped[datetime]
+    """While it is being measured: no day before this one counts."""
+    until: Mapped[datetime | None]
+    """None while it is being measured."""
+    size: Mapped[int]
+    good: Mapped[int]
+    counts: Mapped[dict[str, Any]] = mapped_column(JSON)
+    questions: Mapped[int]
+    version_id: Mapped[str | None]
+    version_name: Mapped[str | None]
+    reference_key: Mapped[str | None]
+    reference_name: Mapped[str | None]
+    judge_key: Mapped[str | None]
+    judge_name: Mapped[str | None]
+    reason: Mapped[str]
+    ended_at: Mapped[datetime | None]
+
+
+class TrafficPointRow(Base):
+    __tablename__ = "monitoring_traffic_points"
+    __table_args__ = (UniqueConstraint("line_id", "kind", "version_id", "until"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str]
+    kind: Mapped[str]
+    version_id: Mapped[str]
+    """Empty for the inputs, which belong to the whole model line."""
+    until: Mapped[datetime]
+    point: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class ExpectedRow(Base):
+    """A change of the inputs that somebody expects, such as a campaign."""
+
+    __tablename__ = "monitoring_expected_changes"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    kinds: Mapped[list[str]] = mapped_column(JSON)
+    reason: Mapped[str]
+    set_at: Mapped[datetime]
+    set_by: Mapped[str]
+    until: Mapped[datetime]

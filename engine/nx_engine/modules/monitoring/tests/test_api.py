@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -13,6 +14,7 @@ from nx_engine.contracts.monitoring import AlertKind, Monitoring
 from nx_engine.contracts.projects import Projects
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
+from nx_engine.core.types import utc_now
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
@@ -118,3 +120,73 @@ def test_what_does_not_exist(client: TestClient) -> None:
     assert answer.status_code == 404
     answer = client.post(f"{URL}/lines/{FRAUD_LINE_ID}/checks")
     assert answer.status_code == 409
+
+
+# Live traffic
+
+SAMPLE: dict[str, Any] = {
+    "is_on": True,
+    "rate": 0.05,
+    "task_rates": {"claims-triage": 0.2},
+    "most_a_day": 40,
+    "budget": {"amount_micros": "25000000", "currency": "USD"},
+}
+
+
+def test_what_the_live_traffic_says(client: TestClient) -> None:
+    """The stand-in of the router has a log from December, and the clock is a real one."""
+    now = client.get(f"{LINE}/traffic").json()
+    assert now["sample"] == {"is_on": False, "rate": 0.05, "task_rates": {}, "most_a_day": 40}
+    assert (now["budget"], now["quality"], now["waiting"]) == (None, [], 0)
+    assert client.get(f"{LINE}/traffic/points", params={"kind": "quality"}).json() == []
+    assert client.get(f"{LINE}/traffic/points", params={"kind": "nothing"}).status_code == 422
+
+
+def test_scoring_is_not_turned_on_before_the_app_can_do_it(client: TestClient) -> None:
+    now = client.get(f"{LINE}/traffic").json()
+    assert now["scoring_problem"] == "This app cannot store live requests yet."
+    answer = client.put(f"{LINE}/traffic/sample", json=SAMPLE)
+    assert answer.status_code == 422
+    assert answer.json()["code"] == "monitoring.live_sample_not_valid"
+    assert answer.json()["detail"] == now["scoring_problem"]
+
+
+def test_the_settings_and_the_budget_of_the_sample(client: TestClient) -> None:
+    now = client.put(f"{LINE}/traffic/sample", json=SAMPLE | {"is_on": False}).json()
+    assert now["sample"]["task_rates"] == {"claims-triage": 0.2}
+    assert now["budget"] == {"amount_micros": "25000000", "currency": "USD"}
+    assert now["spent"] == {"amount_micros": "0", "currency": "USD"}
+    kept = client.put(f"{LINE}/traffic/sample", json=SAMPLE | {"is_on": False, "budget": None})
+    assert kept.json()["budget"] == now["budget"]
+    for wrong in ({"rate": 1.2}, {"most_a_day": 0}, {"task_rates": {"a": 2}}):
+        answer = client.put(f"{LINE}/traffic/sample", json=SAMPLE | {"is_on": False} | wrong)
+        assert answer.status_code == 422, wrong
+
+
+def test_an_expected_change_is_marked_and_ended(client: TestClient) -> None:
+    body = {"kinds": ["task", "words"], "reason": "The winter campaign"}
+    until_day = (utc_now() + timedelta(days=20)).isoformat()
+    answer = client.post(f"{LINE}/traffic/expected", json=body | {"until": until_day})
+    assert answer.status_code == 201, answer.text
+    [mark] = answer.json()["expected"]
+    assert (mark["kinds"], mark["set_by"]) == (["task", "words"], "Local user")
+    assert client.delete(f"{LINE}/traffic/expected/{mark['id']}").json()["expected"] == []
+    yesterday = (utc_now() - timedelta(days=1)).isoformat()
+    answer = client.post(f"{LINE}/traffic/expected", json=body | {"until": yesterday})
+    assert answer.status_code == 422
+    assert "in the future" in answer.json()["detail"]
+
+
+def test_the_comparison_starts_anew_with_a_reason(client: TestClient) -> None:
+    body = {"kind": "inputs", "reason": "Appeals belong to it now"}
+    now = client.post(f"{LINE}/traffic/start", json=body).json()
+    assert now["inputs_start"]["reason"] == "Appeals belong to it now"
+    assert now["inputs_start"]["until"] is None
+    assert client.post(f"{LINE}/traffic/start", json=body | {"reason": ""}).status_code == 422
+
+
+def test_the_live_traffic_of_an_unknown_line(client: TestClient) -> None:
+    for path in ("traffic", "traffic/points?kind=inputs"):
+        answer = client.get(f"{URL}/lines/{new_id()}/{path}")
+        assert answer.status_code == 404
+        assert answer.json()["code"] == "monitoring.line_not_found"

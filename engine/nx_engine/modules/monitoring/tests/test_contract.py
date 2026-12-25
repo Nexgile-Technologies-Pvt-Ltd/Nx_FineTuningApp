@@ -12,17 +12,22 @@ from nx_engine.contracts.monitoring import (
     LineNotWatchedError,
     Monitoring,
     NothingToCheckError,
+    PointState,
+    TrafficKind,
     WatchState,
 )
 from nx_engine.core.ids import new_id
 from nx_engine.fakes.monitoring import FakeMonitoring
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
 
+from .crowd import Crowd
 from .support import GOOD, World
 
 
 def _real(tmp_path: Path) -> Monitoring:
     world = World(tmp_path / "test.db")
+    world.score_live_answers()
+    world.live_days(8, Crowd())
     world.tick()
     world.check(*GOOD)
     return world.service
@@ -70,3 +75,28 @@ def test_a_check_now_waits_and_is_not_added_twice(monitoring: Monitoring) -> Non
     assert (first.state, first.by_hand) == (CheckState.WAITING, True)
     running = monitoring.watch(CLAIMS_LINE_ID).running
     assert running is not None and running.id == first.id
+
+
+def test_what_the_live_traffic_says(monitoring: Monitoring) -> None:
+    now = monitoring.traffic(CLAIMS_LINE_ID)
+    assert now.inputs is not None and now.inputs.state is PointState.NO_CLEAR_CHANGE
+    assert now.inputs.size > 0
+    [quality] = now.quality
+    assert quality.version_name == "v3"
+    assert quality.good <= quality.size
+    assert now.budget is not None and now.spent is not None and now.spent < now.budget
+    assert monitoring.points(CLAIMS_LINE_ID, TrafficKind.INPUTS)[0] == now.inputs
+    assert monitoring.points(CLAIMS_LINE_ID, TrafficKind.QUALITY)[0] == quality
+    some = monitoring.points(CLAIMS_LINE_ID, TrafficKind.QUALITY, version_id=new_id())
+    assert list(some) == []
+
+
+def test_a_line_without_live_traffic(monitoring: Monitoring) -> None:
+    now = monitoring.traffic(FRAUD_LINE_ID)
+    assert (now.inputs, now.quality, now.waiting) == (None, (), 0)
+    assert not now.sample.is_on
+    assert now.scoring_problem
+    with pytest.raises(LineNotWatchedError):
+        monitoring.traffic(new_id())
+    with pytest.raises(LineNotWatchedError):
+        monitoring.points(new_id(), TrafficKind.INPUTS)

@@ -29,7 +29,7 @@ from nx_engine.contracts.monitoring import (
 
 MOST_ERRORS = 0.1
 """With a larger share of errors a test says too little, even when all limits hold (proposed)."""
-_Z = 1.959963984540054
+Z = 1.959963984540054
 """For an interval that holds the true value in 95 of 100 cases."""
 
 
@@ -89,26 +89,46 @@ def _without_blind(score: Score, blind: Score | None) -> Score:
     )
 
 
-def limits(passed: float, cases: int) -> tuple[float, float]:
+def limits(passed: float, cases: int, *, z: float = Z) -> tuple[float, float]:
     """Wilson's interval for a share, https://portal.mardi4nfdi.de/wiki/Publication:72060."""
-    rate, z = passed / cases, _Z * _Z
-    middle = (rate + z / (2 * cases)) / (1 + z / cases)
-    half = _Z * sqrt(rate * (1 - rate) / cases + z / (4 * cases * cases)) / (1 + z / cases)
+    rate, square = passed / cases, z * z
+    middle = (rate + square / (2 * cases)) / (1 + square / cases)
+    half = z * sqrt(rate * (1 - rate) / cases + square / (4 * cases * cases)) / (1 + square / cases)
     return max(0.0, middle - half), min(1.0, middle + half)
 
 
-def compare(now: PartResult, start: PartResult) -> PartResult:
+@dataclass(frozen=True, slots=True)
+class Share:
+    """A counted share with its interval."""
+
+    rate: float
+    low: float
+    high: float
+
+    @classmethod
+    def of(cls, passed: int, cases: int, *, z: float = Z) -> Share:
+        return cls(passed / cases, *limits(passed, cases, z=z))
+
+
+def difference(now: Share, start: Share) -> tuple[float, float, float]:
     """The change since the start, with an interval from the two intervals (Newcombe's
-    method 10, https://doi.org/10.1002/(SICI)1097-0258(19980430)17:8<873::AID-SIM779>3.0.CO;2-I).
+    method 10, https://doi.org/10.1002/(SICI)1097-0258(19980430)17:8<873::AID-SIM779>3.0.CO;2-I)."""
+    change = now.rate - start.rate
+    return (
+        change,
+        change - sqrt((now.rate - now.low) ** 2 + (start.high - start.rate) ** 2),
+        change + sqrt((now.high - now.rate) ** 2 + (start.rate - start.low) ** 2),
+    )
+
+
+def compare(now: PartResult, start: PartResult) -> PartResult:
+    """The change since the start, with its interval.
 
     It treats the two tests as if they had different cases. They mostly have the same ones, so
     the true uncertainty is smaller, and this never finds a drop that is not there more often
     than it says."""
-    low, high = _interval(now)
-    start_low, start_high = _interval(start)
-    change = now.rate - start.rate
-    change_low = change - sqrt((now.rate - low) ** 2 + (start_high - start.rate) ** 2)
-    change_high = change + sqrt((high - now.rate) ** 2 + (start.rate - start_low) ** 2)
+    share = _share(now)
+    change, change_low, change_high = difference(share, _share(start))
     trend = Trend.NO_CLEAR_CHANGE
     if change_high < 0:
         trend = Trend.WORSE
@@ -120,8 +140,8 @@ def compare(now: PartResult, start: PartResult) -> PartResult:
         passed=now.passed,
         errors=now.errors,
         rate=now.rate,
-        low=low,
-        high=high,
+        low=share.low,
+        high=share.high,
         start_rate=start.rate,
         change=change,
         change_low=change_low,
@@ -130,10 +150,10 @@ def compare(now: PartResult, start: PartResult) -> PartResult:
     )
 
 
-def _interval(part: PartResult) -> tuple[float, float]:
+def _share(part: PartResult) -> Share:
     if part.low is None or part.high is None:
-        return limits(part.passed, part.cases)
-    return part.low, part.high
+        return Share(part.rate, *limits(part.passed, part.cases))
+    return Share(part.rate, part.low, part.high)
 
 
 def judge(run: EvaluationRun, assessment: Assessment | None, start: StartValue | None) -> Verdict:

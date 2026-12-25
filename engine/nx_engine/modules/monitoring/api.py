@@ -2,27 +2,42 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
 from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import Field
 
+from nx_engine.contracts import pricing
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.monitoring import (
     CheckEvery,
+    ExpectedChange,
+    InputKind,
     LineWatch,
     LiveCheck,
+    LiveSampleSettings,
+    TrafficKind,
+    TrafficPoint,
+    TrafficStart,
+    TrafficWatch,
     WatchAlert,
     WatchSchedule,
 )
+from nx_engine.contracts.security import Actor, Security
 from nx_engine.core import registry as modules
-from nx_engine.core.types import ContractModel, Id
+from nx_engine.core.types import ContractModel, Id, Money, UtcDatetime
+from nx_engine.modules.monitoring.live import MOST_A_DAY
 from nx_engine.modules.monitoring.schedule import LONGEST_LIMIT, SHORTEST_LIMIT
 from nx_engine.modules.monitoring.service import the_service
 
 router = APIRouter()
 
 Limit = Annotated[int, Query(ge=1, le=500)]
+
+
+def _who() -> Actor:
+    return modules.get(Security).identity.current()
 
 
 @router.get("/lines")
@@ -57,7 +72,7 @@ class ScheduleRequest(ContractModel):
 )
 def set_watch_schedule(line_id: Id, body: ScheduleRequest) -> LineWatch:
     """Change when a model line is checked, or turn its checks off with a reason."""
-    return the_service().set_schedule(line_id, WatchSchedule(**body.model_dump()))
+    return the_service().set_schedule(line_id, WatchSchedule(**body.model_dump()), actor=_who())
 
 
 @router.get("/lines/{line_id}/checks")
@@ -139,4 +154,132 @@ class CloseAlertRequest(ContractModel):
 @router.post("/alerts/{alert_id}/close", openapi_extra={"x-audit": ["monitoring.alert_closed"]})
 def close_alert(alert_id: Id, body: CloseAlertRequest) -> WatchAlert:
     """Close an alert with a reason. When the problem comes up again, it makes a new one."""
-    return the_service().alert_book.close(alert_id, reason=body.reason)
+    return the_service().alert_book.close(alert_id, reason=body.reason, actor=_who())
+
+
+# Live traffic (MON-3)
+
+
+class LiveTrafficView(ContractModel):
+    """What the live traffic of a model line says now."""
+
+    line_id: Id
+    line_name: str
+    inputs: TrafficPoint | None
+    inputs_start: TrafficStart | None
+    words_problem: str | None
+    quality: list[TrafficPoint]
+    quality_start: TrafficStart | None
+    sample: LiveSampleSettings
+    scoring_problem: str | None
+    scoring_next_step: str | None
+    waiting: int
+    budget: Money | None
+    """For a month."""
+    spent: Money | None
+    """In this month, rounded."""
+    expected: list[ExpectedChange]
+
+
+def _money(amount: pricing.Money | None) -> Money | None:
+    if amount is None:
+        return None
+    return Money(amount_micros=amount.rounded().micros, currency=amount.currency)
+
+
+def _view(watch: TrafficWatch) -> LiveTrafficView:
+    values = {it.name: getattr(watch, it.name) for it in fields(watch)}
+    return LiveTrafficView(
+        **values | {"budget": _money(watch.budget), "spent": _money(watch.spent)}
+    )
+
+
+@router.get("/lines/{line_id}/traffic", openapi_extra={"x-right": "look"})
+def get_live_traffic(line_id: Id) -> LiveTrafficView:
+    """Say whether people ask something else than before, and whether the answers got worse."""
+    return _view(the_service().traffic(line_id))
+
+
+@router.get("/lines/{line_id}/traffic/points", openapi_extra={"x-right": "look"})
+def list_traffic_points(
+    line_id: Id, kind: TrafficKind, version_id: Id | None = None, limit: Limit = 90
+) -> list[TrafficPoint]:
+    """List the results day by day, the newest first. Each one has its sample size."""
+    return list(the_service().points(line_id, kind, version_id=version_id, limit=limit))
+
+
+class LiveSampleRequest(ContractModel):
+    """Which live answers are scored, and what that may cost."""
+
+    is_on: bool
+    rate: float = Field(ge=0, le=1)
+    """The share of the requests that is drawn."""
+    task_rates: dict[str, float] = Field(default_factory=dict, max_length=200)
+    """Another share for single tasks."""
+    most_a_day: int = Field(ge=1, le=MOST_A_DAY)
+    budget: Money | None = None
+    """For a month. Empty leaves the budget as it is."""
+
+
+@router.put(
+    "/lines/{line_id}/traffic/sample",
+    openapi_extra={"x-right": "set_rules", "x-audit": ["monitoring.live_sample_changed"]},
+)
+def set_live_sample(line_id: Id, body: LiveSampleRequest) -> LiveTrafficView:
+    """Turn the scoring of live answers on or off, and set its share and its budget."""
+    service = the_service()
+    budget = body.budget
+    service.live_traffic.set_sample(
+        line_id,
+        LiveSampleSettings(**body.model_dump(exclude={"budget"})),
+        None if budget is None else pricing.Money(budget.amount_micros, budget.currency),
+        actor=_who(),
+    )
+    return _view(service.traffic(line_id))
+
+
+class ExpectedChangeRequest(ContractModel):
+    """A campaign or a season that changes what people ask."""
+
+    kinds: list[InputKind] = Field(min_length=1)
+    until: UtcDatetime
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.post(
+    "/lines/{line_id}/traffic/expected",
+    status_code=201,
+    openapi_extra={"x-right": "build", "x-audit": ["monitoring.change_expected"]},
+)
+def expect_change(line_id: Id, body: ExpectedChangeRequest) -> LiveTrafficView:
+    """Say that a change in what people ask is expected until a day. It makes no alert then."""
+    service = the_service()
+    service.live_traffic.expect(line_id, body.kinds, body.until, body.reason, actor=_who())
+    return _view(service.traffic(line_id))
+
+
+@router.delete(
+    "/lines/{line_id}/traffic/expected/{expected_id}",
+    openapi_extra={"x-right": "build", "x-audit": ["monitoring.expected_change_ended"]},
+)
+def end_expected_change(line_id: Id, expected_id: Id) -> LiveTrafficView:
+    """End an expected change before its day."""
+    service = the_service()
+    service.live_traffic.end_expected(line_id, expected_id, actor=_who())
+    return _view(service.traffic(line_id))
+
+
+class NewStartRequest(ContractModel):
+    kind: TrafficKind
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.post(
+    "/lines/{line_id}/traffic/start",
+    openapi_extra={"x-right": "build", "x-audit": ["monitoring.comparison_restarted"]},
+)
+def start_comparison_anew(line_id: Id, body: NewStartRequest) -> LiveTrafficView:
+    """Measure a new start from today on, because what is normal has changed for good."""
+    service = the_service()
+    service.live_traffic.start_anew(line_id, body.kind, body.reason, actor=_who())
+    return _view(service.traffic(line_id))

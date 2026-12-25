@@ -108,7 +108,18 @@ const ALERT: Record<Alert['kind'], string> = {
   not_run: 'A check did not run',
   may_not_serve: 'A live version may not answer users',
   broken_links: 'The trace has holes',
+  inputs_changed: 'People ask something else',
+  inputs_not_read: 'Live requests could not be read',
+  quality_fell: 'The live answers got worse',
+  quality_not_scored: 'Live answers were not scored',
 };
+
+const ABOUT_TRAFFIC: ReadonlyArray<Alert['kind']> = [
+  'inputs_changed',
+  'inputs_not_read',
+  'quality_fell',
+  'quality_not_scored',
+];
 
 export const alertKindWords = (kind: Alert['kind']) => ALERT[kind];
 
@@ -118,6 +129,7 @@ export function alertPath(alert: Alert): string {
     return `/registry/versions/${alert.version_id}`;
   }
   if (alert.kind === 'broken_links') return '/registry/trace';
+  if (ABOUT_TRAFFIC.includes(alert.kind)) return `/monitoring/lines/${alert.line_id}/traffic`;
   if (alert.check_id) return `/monitoring/checks/${alert.check_id}`;
   return alert.line_id ? `/monitoring/lines/${alert.line_id}` : '/monitoring';
 }

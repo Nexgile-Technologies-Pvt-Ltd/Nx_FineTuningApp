@@ -11,23 +11,35 @@ one at release (MON-1, MON-2)::
 alert" as "all is well".** Ask ``LineWatch.state``: it is ``FINE`` only after a check that ran,
 in time.
 
+It also looks at the live traffic (MON-3), because users may ask something else today than what
+the tests ask::
+
+    registry.get(Monitoring).traffic(line_id)      did the questions change, or the answers?
+    registry.get(Monitoring).points(line_id, TrafficKind.INPUTS)      day by day
+
+A change in what people ask and a change in how good the answers are stay apart: they have
+their own points and their own alerts.
+
 Rates are fractions from 0 to 1. Times are UTC.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from nx_engine.contracts.pricing import Money
 from nx_engine.core.errors import ConflictError, InvalidError, NotFoundError
 
 TOPIC_ALERT = "monitoring.alert"
 """Data: `alert_id`, `kind`, `line_id`, `state`. For a new alert, a new finding, and its end."""
 TOPIC_CHECK = "monitoring.check"
 """Data: `check_id`, `line_id`, `version_id`, `state`. Each time a check changes its state."""
+TOPIC_TRAFFIC = "monitoring.traffic"
+"""Data: `line_id`. The comparison of the live traffic has a new point, or other settings."""
 
 DEFAULT_LIMIT = 50
 
@@ -169,6 +181,14 @@ class AlertKind(StrEnum):
     """The version answers real users, and it may not, or soon may not any more."""
     BROKEN_LINKS = "broken_links"
     """The trace from versions to documents has holes."""
+    INPUTS_CHANGED = "inputs_changed"
+    """Users ask something else than before. This alone does not say that the answers got worse."""
+    INPUTS_NOT_READ = "inputs_not_read"
+    """The requests could not be read, so nobody knows whether they changed."""
+    QUALITY_FELL = "quality_fell"
+    """Fewer answers to real users are as good as those of the reference."""
+    QUALITY_NOT_SCORED = "quality_not_scored"
+    """The sample of live answers could not be scored, for example because its budget is used up."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -193,6 +213,156 @@ class WatchAlert:
     closed_at: datetime | None = None
     closed_by: str | None = None
     close_reason: str | None = None
+
+
+# Live traffic
+
+
+class TrafficKind(StrEnum):
+    INPUTS = "inputs"
+    """What people ask. Read from the log of the router, which costs nothing."""
+    QUALITY = "quality"
+    """How good the answers are. A judge compares a sample of them with the reference."""
+
+
+class InputKind(StrEnum):
+    """What a change in the inputs is looked for in."""
+
+    TASK = "task"
+    AGENT = "agent"
+    LENGTH = "length"
+    WORDS = "words"
+    """The words of the questions. Only from requests that may be stored."""
+
+
+class PointState(StrEnum):
+    STARTING = "starting"
+    """The start is being measured, and later days are compared with it."""
+    NO_CLEAR_CHANGE = "no_clear_change"
+    CHANGED = "changed"
+    """For the inputs: they changed. For the quality: it is clearly worse."""
+    BETTER = "better"
+    EXPECTED = "expected"
+    """The inputs changed, and somebody said that this is expected."""
+    NOT_ENOUGH_DATA = "not_enough_data"
+    """Even 28 days together have too few requests."""
+    NOT_RUN = "not_run"
+    """The answers could not be scored. ``reason`` says why."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InputMove:
+    """One thing that people ask more or less often than at the start."""
+
+    kind: InputKind
+    value: str
+    """A task, an agent, a class of lengths or a word. Empty when the request named none."""
+    label: str
+    """The same for the screen."""
+    share: float
+    start_share: float
+    is_expected: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrafficPoint:
+    """What the days up to ``until`` show, all together."""
+
+    kind: TrafficKind
+    since: datetime
+    until: datetime
+    """Not included. Days are days in UTC."""
+    size: int
+    """The sample size: requests for the inputs, scored answers for the quality."""
+    state: PointState
+    reason: str
+    """One sentence."""
+    version_id: str | None = None
+    """Only for the quality."""
+    version_name: str | None = None
+    moves: tuple[InputMove, ...] = ()
+    """Only for the inputs, the largest first."""
+    questions: int = 0
+    """Only for the inputs: how many questions the words come from."""
+    good: int = 0
+    """Only for the quality: answers that are as good as those of the reference."""
+    rate: float | None = None
+    low: float | None = None
+    high: float | None = None
+    start_rate: float | None = None
+    not_scored: int = 0
+    """Drawn answers without a score. They count neither for nor against the version."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrafficStart:
+    """What later days are compared with."""
+
+    kind: TrafficKind
+    since: datetime
+    until: datetime | None
+    """None while it is being measured."""
+    size: int
+    reason: str
+    """Why the comparison began here."""
+    version_name: str | None = None
+    rate: float | None = None
+    reference_name: str | None = None
+    judge_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExpectedChange:
+    """A campaign or a season. Such a change makes no alert until the day it ends."""
+
+    id: str
+    kinds: tuple[InputKind, ...]
+    reason: str
+    until: datetime
+    set_at: datetime
+    set_by: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LiveSampleSettings:
+    """Which live answers are scored. Off until somebody turns it on, because it costs money and
+    because a hosted reference or judge gets the questions."""
+
+    is_on: bool = False
+    rate: float = 0.05
+    """The share of the requests that is drawn (proposed)."""
+    task_rates: Mapping[str, float] = field(default_factory=dict)
+    """Another share for single tasks."""
+    most_a_day: int = 40
+    """For the whole model line (proposed)."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrafficWatch:
+    """What the live traffic of a model line says now."""
+
+    line_id: str
+    line_name: str
+    inputs: TrafficPoint | None
+    """The newest point. None before the first whole day."""
+    inputs_start: TrafficStart | None
+    words_problem: str | None
+    """Why the words of the questions are not compared."""
+    quality: tuple[TrafficPoint, ...]
+    """The newest point of each version that answers real users."""
+    quality_start: TrafficStart | None
+    sample: LiveSampleSettings
+    scoring_problem: str | None
+    """Why no answer can be scored now."""
+    scoring_next_step: str | None
+    waiting: int
+    """Drawn answers that wait for their score."""
+    budget: Money | None
+    """For a month. None when nobody set one, and then nothing is scored."""
+    spent: Money | None
+    """In this month."""
+    expected: tuple[ExpectedChange, ...]
+    """Those that hold now."""
 
 
 # One line
@@ -273,6 +443,10 @@ class ScheduleNotValidError(InvalidError):
     code = "monitoring.schedule_not_valid"
 
 
+class LiveSampleNotValidError(InvalidError):
+    code = "monitoring.live_sample_not_valid"
+
+
 # The calls
 
 
@@ -300,4 +474,19 @@ class Monitoring(Protocol):
         """Test each version of the line that answers real users, as soon as no other check
         runs. A version whose check already waits or runs gets no second one. Raises
         NothingToCheckError and LineNotWatchedError."""
+        ...
+
+    def traffic(self, line_id: str) -> TrafficWatch:
+        """What the live traffic says now. Raises LineNotWatchedError."""
+        ...
+
+    def points(
+        self,
+        line_id: str,
+        kind: TrafficKind,
+        *,
+        version_id: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Sequence[TrafficPoint]:
+        """One for each day, the newest first."""
         ...

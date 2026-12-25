@@ -22,11 +22,17 @@ from nx_engine.contracts.monitoring import (
     AlertKind,
     LineWatch,
     LiveCheck,
+    LiveSampleSettings,
+    TrafficKind,
+    TrafficPoint,
     WatchAlert,
     WatchSchedule,
 )
+from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.registry import Version, VersionStatus
+from nx_engine.contracts.security import LOCAL_USER
 from nx_engine.core.db import Database
+from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, FakeEvaluation, make_score
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID, FakeProjects
 from nx_engine.fakes.registry import (
@@ -39,6 +45,8 @@ from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.monitoring.models import Base
 from nx_engine.modules.monitoring.schedule import WallClock
 from nx_engine.modules.monitoring.service import MonitoringService, Parts
+
+from .crowd import Crowd, Judge, LoggedRouter, StoredRequests, Street
 
 NOON = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 FLOOR = 0.8
@@ -182,6 +190,11 @@ class World:
         self.registry = FakeRegistry()
         self.evaluation = Exam()
         self.security = FakeSecurity()
+        self.router = LoggedRouter()
+        self.stored = StoredRequests()
+        self.cost = FakeCost(now=self.clock)
+        self.judge = Judge(self.cost, self.clock)
+        self.street = Street(self.router, self.stored, self.judge)
         self.events: list[tuple[str, dict[str, object]]] = []
         self.service = self.new_service()
 
@@ -196,6 +209,10 @@ class World:
                 projects=self.projects,
                 registry=self.registry,
                 evaluation=self.evaluation,
+                router=self.router,
+                cost=self.cost,
+                traces=self.stored,
+                scoring=self.judge,
                 audit=self.security.audit,
                 publish=self.publish,
                 clock=self.clock,
@@ -263,6 +280,35 @@ class World:
         self.registry.set_status(
             ROLLBACK_VERSION_ID, VersionStatus.LIVE, reason="Go back.", replaces=LIVE_VERSION_ID
         )
+
+    # Live traffic
+
+    def live_days(self, days: int, crowd: Crowd | None = None) -> None:
+        """So many days pass with this traffic, and the app looks at each one."""
+        for _ in range(days):
+            today = self.clock.now.replace(hour=0, minute=0, second=0, microsecond=0)
+            if crowd is not None:
+                self.street.day(today, crowd)
+            self.clock.now = today + timedelta(days=1, hours=2)
+            self.look()
+
+    def look(self) -> None:
+        self.service.live_traffic.tick()
+
+    def score_live_answers(
+        self, budget: str | None = "100", settings: LiveSampleSettings | None = None
+    ) -> None:
+        self.service.live_traffic.set_sample(
+            CLAIMS_LINE_ID,
+            settings or LiveSampleSettings(is_on=True, rate=1.0),
+            None if budget is None else Money.from_decimal(budget, "USD"),
+            actor=LOCAL_USER,
+        )
+
+    def point(
+        self, kind: TrafficKind = TrafficKind.INPUTS, version_id: str | None = None
+    ) -> TrafficPoint:
+        return self.service.points(CLAIMS_LINE_ID, kind, version_id=version_id)[0]
 
     def every(self, schedule: WatchSchedule, line_id: str = CLAIMS_LINE_ID) -> LineWatch:
         return self.service.set_schedule(line_id, schedule)
