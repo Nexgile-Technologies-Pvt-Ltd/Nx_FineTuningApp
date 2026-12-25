@@ -69,6 +69,8 @@ class Runtime:
         """Models that refuse to say how sure they are. They are asked without that."""
         self.masker = Masker()
         self.masker.know([token])
+        self.is_leaving = False
+        """Another gateway takes over. Each answer asks its caller to connect anew."""
         self._token = token
         self._knows_budgets = False
         self._secrets: dict[str, SecretStr] = {}

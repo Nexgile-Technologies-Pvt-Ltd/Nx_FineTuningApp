@@ -52,6 +52,7 @@ class Control:
                 Route("/control/entries", self._entries, methods=["GET"]),
                 Route("/control/ask", self._ask, methods=["POST"]),
                 Route("/control/shadows/take", self._take_shadows, methods=["POST"]),
+                Route("/control/leave", self._leave, methods=["POST"]),
                 Route("/control/stop", self._stop, methods=["POST"]),
             ]
         )
@@ -145,6 +146,13 @@ class Control:
             return JSONResponse({"code": "gateway.query_not_valid"}, status_code=400)
         texts = [asdict(one) for one in self.runtime.shadows.take_texts(most)]
         return JSONResponse({"texts": texts}, headers={"cache-control": "no-store"})
+
+    async def _leave(self, request: Request) -> Response:
+        """On a team server another gateway takes over. This one still answers everything."""
+        if refused := self._refused(request):
+            return refused
+        self.runtime.is_leaving = True
+        return JSONResponse({"leaving": True})
 
     async def _stop(self, request: Request) -> Response:
         if refused := self._refused(request):

@@ -7,6 +7,7 @@ import itertools
 import json
 import logging
 import math
+import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -188,6 +189,7 @@ class Exchange:
             await self.reply.error(error)
             return
         entry = self.entry
+        entry.follow(headers.get("traceparent"))
         entry.agent_id, entry.project_id = agent.id, agent.project_id
         entry.key_id, entry.is_test = key.id, key.is_test
         self._key = key
@@ -741,7 +743,8 @@ class Exchange:
         try:
             await asyncio.wait({answer, left}, return_when=asyncio.FIRST_COMPLETED)
             shared = self._shared[1] if self._shared is not None else None
-            if not answer.done() and not (shared and await shared.still_wanted(answer)):
+            wanted = self.reply.is_complete or (shared and await shared.still_wanted(answer))
+            if not answer.done() and not wanted:
                 raise CallerGoneError
             await answer
         finally:
@@ -924,9 +927,18 @@ class Exchange:
             holds=work.holds,
             last_words=lambda answer: self._last_words(work, answer),
         )
-        held = await attempt.run()
-        self._answered = attempt.answer
-        return _Answered(held, attempt.answer)
+        began = self.watch.elapsed_ms()
+        asked = {"target_id": work.target.id, "span_id": secrets.token_hex(8), "after_ms": began}
+        entry.asked.append(asked)
+        try:
+            held = await attempt.run()
+            self._answered = attempt.answer
+            return _Answered(held, attempt.answer)
+        except GatewayError as error:
+            asked["error_code"] = error.code
+            raise
+        finally:
+            asked["total_ms"] = self.watch.elapsed_ms() - began
 
     def _note_failures(
         self, book: Book, decision: Decision, failed: dict[str, _Failure], next_one: str | None

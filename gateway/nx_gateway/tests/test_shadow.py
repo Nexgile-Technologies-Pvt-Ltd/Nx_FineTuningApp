@@ -104,6 +104,8 @@ async def test_the_answer_of_a_shadow_never_reaches_a_caller(pair: Pair, stream:
     [entry] = await pair.shadows()
     assert entry["result"] == "answered" and entry["output_tokens"] == 5
     assert len(pair.second.requests) == 1
+    assert "traceparent" in pair.real.headers[0]
+    assert "traceparent" not in pair.second.headers[0], "It belongs to no trace of the caller"
     pair.document["shadows"] = []
     pair.gateway.apply()
     without = await pair.ask(stream=stream)

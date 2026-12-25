@@ -55,6 +55,9 @@ class Reply:
         self._request_id = request_id
         self._watch = watch
         self.status: int | None = None
+        self.is_complete = False
+        """The end of the answer is on its way. Many callers hang up then, and the server also
+        calls that a caller who left."""
         self.on_start: Callable[[], None] | None = None
 
     def send_by(self, send: Send) -> None:
@@ -74,6 +77,7 @@ class Reply:
         await self._pass_on({"type": "http.response.start", "status": status, "headers": encoded})
 
     async def write(self, data: bytes, *, more: bool) -> None:
+        self.is_complete |= not more
         await self._pass_on({"type": "http.response.body", "body": data, "more_body": more})
 
     async def whole(self, status: int, data: bytes, headers: dict[str, str]) -> None:
@@ -197,6 +201,10 @@ class Attempt:
             "user-agent": "nx-gateway",
             "x-request-id": self.entry.id,
         }
+        if self.entry.asked:  # A question in shadow belongs to no trace.
+            headers["traceparent"] = (
+                f"00-{self.entry.trace_id}-{self.entry.asked[-1]['span_id']}-01"
+            )
         if self.key is not None:
             headers["authorization"] = f"Bearer {self.key}"
         # Built by hand, not by the client, so that no cookie of an earlier answer goes out.
@@ -316,7 +324,7 @@ class Attempt:
                             # here, so that another model can still answer.
                             continue
                         if data is not None and data.strip() == b"[DONE]":
-                            done = True
+                            done = self.reply.is_complete = True
                             out += self._comment()
                         elif data is not None:
                             chunk = _object(data)
@@ -340,6 +348,7 @@ class Attempt:
             if not finished or splitter.rest().strip():
                 raise self._broke_off()
             # Some servers end without the mark, although the answer is complete.
+            self.reply.is_complete = True
             await self._pass_on(self._comment() + sse.DONE)
         await self.reply.write(b"", more=False)
 

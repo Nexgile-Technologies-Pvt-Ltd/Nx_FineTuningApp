@@ -166,6 +166,12 @@ def publish(topic: str, data: Mapping[str, object]) -> None:
     events.publish(topic, data, latest=latest)
 
 
+def _outcome_without_answer(code: str | None) -> RequestOutcome:
+    """A wrong or too long request, or one that a guardrail stopped, is no error of the model."""
+    wrong = code in ("router.model_refused_request", "router.request_too_long")
+    return RequestOutcome.REFUSED if wrong else RequestOutcome.ERROR
+
+
 class RouterService:
     def __init__(self, parts: Parts) -> None:
         self._parts = parts
@@ -459,7 +465,7 @@ class RouterService:
                 endpoint_id=failed["endpoint_id"],
                 first_token_ms=None,
                 total_ms=failed["total_ms"],
-                outcome=RequestOutcome.ERROR,
+                outcome=_outcome_without_answer(failed["error_code"]),
             )
             for failed in entry.get("failed_models", ())
             if failed["endpoint_id"] is not None
@@ -494,7 +500,8 @@ class RouterService:
                     total_ms=entry["total_ms"],
                     input_tokens=entry["input_tokens"],
                     output_tokens=entry["output_tokens"],
-                    outcome=outcomes.get(Result(entry["result"]), RequestOutcome.ERROR),
+                    outcome=outcomes.get(Result(entry["result"]))
+                    or _outcome_without_answer(entry["error_code"]),
                 )
             )
         for record in records:

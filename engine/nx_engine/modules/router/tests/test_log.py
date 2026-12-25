@@ -21,6 +21,7 @@ from nx_engine.contracts.router import (
     UsageGroup,
 )
 from nx_engine.contracts.security import AuditCategory, AuditResult
+from nx_engine.contracts.serving import RequestOutcome
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogDaysError
 from nx_engine.modules.router.log_queries import KeyUse
 from nx_engine.modules.router.models import DecisionRow, ExplanationRow, LogHourRow
@@ -82,6 +83,34 @@ def gap(number: int, name: str = "old-start") -> dict[str, Any]:
 
 def ids(world: World, where: DecisionFilter | None = None) -> list[str]:
     return [e.id for e in world.router.list_decisions(where).items]
+
+
+# What `serving` hears
+
+
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        ("router.model_refused_request", RequestOutcome.REFUSED),
+        ("router.request_too_long", RequestOutcome.REFUSED),
+        ("router.model_failed", RequestOutcome.ERROR),
+        ("router.answer_too_large", RequestOutcome.ERROR),
+    ],
+)
+def test_a_wrong_request_is_no_error_of_the_version(
+    world: World, code: str, outcome: RequestOutcome
+) -> None:
+    """Else an alert on the errors of a version would ring because of its callers."""
+    failed = {"target_id": "old", "version_id": "v1", "endpoint_id": "sample-1", "tries": 1}
+    alone: dict[str, Any] = {
+        "result": GatewayResult.FAILED,
+        "error_code": code,
+        "endpoint_id": "sample-2",
+    }
+    before: dict[str, Any] = {"failed_models": [failed | {"error_code": code, "total_ms": 5.0}]}
+    world.router.store("start-1", [item(1, **alone), item(2, **before)])
+    found = [(r.endpoint_id, r.outcome) for r in world.serving.requests]
+    assert found == [("sample-2", outcome), ("sample-1", outcome)]
 
 
 # The order and the gaps
