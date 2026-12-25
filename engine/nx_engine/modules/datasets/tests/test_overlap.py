@@ -17,10 +17,14 @@ from nx_engine.contracts.datasets import (
 from nx_engine.modules.datasets.service import LeftOut
 from nx_engine.modules.datasets.similar import (
     NEAR_COPY,
+    Finder,
+    Marks,
+    numbers_key,
     same_question,
     similarity,
     sketch,
     text_key,
+    to_bytes,
     words_mark,
 )
 from nx_engine.modules.datasets.tests.conftest import World
@@ -235,3 +239,31 @@ def test_marks_do_not_change_between_releases() -> None:
     """Stored marks are compared with new ones, so they have to stay the same."""
     assert text_key("Sample question").hex() == "5889560784a1cd6a3998a29791350284"
     assert sketch(["Sample question"])[0][:4].tolist() == [58609, 48018, 17912, 23760]
+
+
+def _marks(questions: list[str]) -> Marks:
+    return Marks.of(
+        [to_bytes(row) for row in sketch(questions)],
+        [numbers_key(q) for q in questions],
+        [words_mark(q) for q in questions],
+    )
+
+
+def test_many_questions_of_one_pattern_do_not_fill_the_memory() -> None:
+    """Every two of these share most of their characters, and none is a copy of another."""
+    numbered = _marks([f"What is the limit of sample policy number {i}?" for i in range(3000)])
+    finder = Finder(numbered)
+    assert [pair for pair in finder.near(numbered, most=100_000) if pair[0] != pair[1]] == []
+    assert finder.complete
+
+    names = [f"{a}{b}{c}ex" for a in "bdfgk" for b in "aeiou" for c in "lmnrstvwxz"]
+    named = _marks([f"What does the sample policy say about {n} damage?" for n in names])
+    finder = Finder(named)
+    wrong = [pair for pair in finder.near(named, step=1000) if pair[0] < pair[1]]
+    # A word has one byte, so about one pair in 256 is taken for a copy.
+    assert len(wrong) < 0.01 * len(names) * len(names) / 2
+    assert finder.complete
+    # With too little room it stops and says so.
+    small = Finder(named)
+    assert len(list(small.near(named, most=300, step=100))) <= len(names)
+    assert not small.complete

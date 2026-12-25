@@ -235,6 +235,8 @@ class OverlapCheckRecord(Base):
     cases_checked: Mapped[int] = mapped_column(Integer)
     # All overlaps that were found. The table below keeps the first 10,000.
     found: Mapped[int] = mapped_column(Integer)
+    # False when there were too many alike questions to compare all of them.
+    complete: Mapped[bool] = mapped_column(Boolean, default=True)
     checked_at: Mapped[datetime]
 
 
@@ -335,3 +337,58 @@ class ComparisonItem(Base):
     number: Mapped[int] = mapped_column(Integer, primary_key=True)
     old_position: Mapped[int | None] = mapped_column(Integer)
     new_position: Mapped[int | None] = mapped_column(Integer)
+
+
+class RunRecord(Base):
+    """A long piece of work with a model, such as writing pairs for every passage."""
+
+    __tablename__ = "datasets_run"
+
+    key: Mapped[int] = mapped_column(BigInt, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True)
+    version_key: Mapped[int] = mapped_column(ForeignKey("datasets_version.key"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    state: Mapped[str] = mapped_column(String(12))
+    # JSON
+    settings: Mapped[str]
+    model_id: Mapped[str]
+    prompt_version: Mapped[str]
+    total: Mapped[int] = mapped_column(Integer)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    # What came out of it, for example pairs.
+    made: Mapped[int] = mapped_column(Integer, default=0)
+    empty: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    cost_micros: Mapped[int] = mapped_column(default=0)
+    currency: Mapped[str | None] = mapped_column(String(3))
+    # Calls whose price nobody knows. `cost_micros` does not hold them.
+    unpriced_calls: Mapped[int] = mapped_column(Integer, default=0)
+    # Why it stopped, and what to do about it.
+    reason: Mapped[str | None]
+    next_step: Mapped[str | None]
+    created_by: Mapped[str]
+    created_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+    # Only the time in which it worked.
+    milliseconds: Mapped[int] = mapped_column(default=0)
+
+
+class RunItemRecord(Base):
+    """One step of a run, for example one passage. It is done once, also after a stop."""
+
+    __tablename__ = "datasets_run_item"
+    __table_args__ = (
+        Index("ix_datasets_run_item_state", "run_key", "state", "position"),
+        {"sqlite_with_rowid": False},
+    )
+
+    run_key: Mapped[int] = mapped_column(ForeignKey("datasets_run.key"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # The ID of the passage or of the row.
+    target: Mapped[str]
+    # open, done, empty or failed
+    state: Mapped[str] = mapped_column(String(8))
+    made: Mapped[int] = mapped_column(Integer, default=0)
+    reason: Mapped[str | None]

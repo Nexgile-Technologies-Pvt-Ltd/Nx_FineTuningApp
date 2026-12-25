@@ -10,11 +10,15 @@ import hashlib
 import json
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import groupby, product
+from operator import itemgetter
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 from sqlalchemy import Select, func, select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import case as case_when
+from sqlalchemy.orm import Session, join
 
 from nx_engine.contracts.datasets import OverlapCause, Split, TestCase, VersionState
 from nx_engine.modules.datasets import similar
@@ -71,6 +75,12 @@ class Found:
     """Collects hits. A pair counts once, with the first cause that was found."""
 
     hits: dict[tuple[int, int | str], Hit] = field(default_factory=dict)
+    # False when there were too many alike questions to compare all of them.
+    complete: bool = True
+
+    @property
+    def full(self) -> bool:
+        return len(self.hits) >= LIMIT_FOUND
 
     def add(self, hit: Hit) -> None:
         other: int | str = (
@@ -82,10 +92,6 @@ class Found:
         )
         if len(self.hits) < LIMIT_FOUND:
             self.hits.setdefault((hit.rev, other), hit)
-
-    @property
-    def full(self) -> bool:
-        return len(self.hits) >= LIMIT_FOUND
 
 
 def marks(cases: Iterable[TestCase], test_set_id: str | None) -> list[Case]:
@@ -149,21 +155,15 @@ def training_of_line(line_id: str) -> Select[int]:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _Marks:
-    revs: NDArray[np.int64]
-    numbers: list[bytes]
-    words: list[bytes]
-    sketches: similar.Sketches
-
-
 def _parts[T](items: Sequence[T], size: int = _IN) -> Iterator[Sequence[T]]:
     for start in range(0, len(items), size):
         yield items[start : start + size]
 
 
-def _sketch_batches(session: Session, rows: Select[int]) -> Iterator[_Marks]:
-    """The sketches of rows in batches, by row number."""
+def _sketch_batches(
+    session: Session, rows: Select[int]
+) -> Iterator[tuple[NDArray[np.int64], similar.Marks]]:
+    """The row numbers and the marks of rows, in batches."""
     wanted = np.fromiter(session.scalars(rows.execution_options(yield_per=10_000)), np.int64)
     wanted.sort()
     for start in range(0, len(wanted), _CHUNK):
@@ -177,16 +177,14 @@ def _sketch_batches(session: Session, rows: Select[int]) -> Iterator[_Marks]:
         ).all()
         revs = np.fromiter((f.rev for f in found), np.int64, count=len(found))
         keep = np.flatnonzero(np.isin(revs, part, assume_unique=True)).tolist()
-        yield _Marks(
-            revs=revs[keep],
-            numbers=[found[i].numbers for i in keep],
-            words=[found[i].words for i in keep],
-            sketches=similar.from_bytes([found[i].sketch for i in keep]),
+        yield (
+            revs[keep],
+            similar.Marks.of(
+                [found[i].sketch for i in keep],
+                [found[i].numbers for i in keep],
+                [found[i].words for i in keep],
+            ),
         )
-
-
-def _same(numbers: bytes, words: bytes, batch: _Marks, index: int) -> bool:
-    return numbers == batch.numbers[index] and similar.same_question(words, batch.words[index])
 
 
 def against_cases(session: Session, rows: Select[int], cases: Sequence[Case]) -> Found:
@@ -209,19 +207,22 @@ def against_cases(session: Session, rows: Select[int], cases: Sequence[Case]) ->
             for case in by_key[key]:
                 found.add(Hit(cause=OverlapCause.SAME_TEXT, similarity=1.0, rev=rev, case=case))
 
-    finder = similar.Finder(similar.from_bytes([c.sketch for c in cases]))
-    for batch in _sketch_batches(session, rows):
-        for own, other, share in finder.near(batch.sketches):
-            case = cases[own]
-            if _same(case.numbers, case.words, batch, other) and not found.full:
-                found.add(
-                    Hit(
-                        cause=OverlapCause.NEAR_COPY,
-                        similarity=share,
-                        rev=int(batch.revs[other]),
-                        case=case,
-                    )
+    finder = similar.Finder(
+        similar.Marks.of(
+            [c.sketch for c in cases], [c.numbers for c in cases], [c.words for c in cases]
+        )
+    )
+    for revs, batch in _sketch_batches(session, rows):
+        for own, other, share in finder.near(batch):
+            found.add(
+                Hit(
+                    cause=OverlapCause.NEAR_COPY,
+                    similarity=share,
+                    rev=int(revs[other]),
+                    case=cases[own],
                 )
+            )
+    found.complete = finder.complete
 
     for digests in _parts(list(by_passage)):
         for digest, rev in session.execute(
@@ -234,55 +235,82 @@ def against_cases(session: Session, rows: Select[int], cases: Sequence[Case]) ->
     return found
 
 
+def _on_both_sides(
+    session: Session, version_key: int, value: Any, links: Any
+) -> Iterator[tuple[int, int]]:
+    """Pairs of a training row and a test row that have the same `value`.
+
+    `links` joins the value to the rows of the version. The values are counted first, so the
+    work grows with the number of rows and not with the number of pairs.
+    """
+    m = MemberRecord
+    side = case_when((m.split == Split.TEST.value, 1), else_=0)
+    here = (m.version_key == version_key, m.left_out.is_(None))
+    values = session.scalars(
+        select(value)
+        .select_from(links)
+        .where(*here)
+        .group_by(value)
+        .having(func.min(side) < func.max(side))
+        .order_by(value)
+        .limit(LIMIT_FOUND)
+    ).all()
+    for part in _parts(values):
+        rows = session.execute(
+            select(value, side, m.rev)
+            .select_from(links)
+            .where(*here, value.in_(part))
+            .distinct()
+            .order_by(value, side, m.rev)
+        )
+        for _, group in groupby(rows, key=itemgetter(0)):
+            sides: tuple[list[int], list[int]] = ([], [])
+            for _, tested, rev in group:
+                sides[tested].append(rev)
+            yield from product(*sides)
+
+
 def inside_version(session: Session, version_key: int) -> Found:
     """Compare the training rows of a version with its own test rows."""
     found = Found()
     m = MemberRecord
+    for rev, test_rev in _on_both_sides(
+        session,
+        version_key,
+        TextKeyRecord.key,
+        join(m, TextKeyRecord, TextKeyRecord.rev == m.rev),
+    ):
+        if found.full:
+            return found
+        found.add(Hit(cause=OverlapCause.SAME_TEXT, similarity=1.0, rev=rev, test_rev=test_rev))
+
     tests = select(m.rev).where(
         m.version_key == version_key, m.left_out.is_(None), m.split == Split.TEST.value
     )
-    training = training_of_version(version_key)
-    ours, theirs = aliased(TextKeyRecord), aliased(TextKeyRecord)
-    same_text = (
-        select(ours.rev, theirs.rev)
-        .distinct()
-        .join(theirs, theirs.key == ours.key)
-        .where(theirs.rev.in_(tests), ours.rev.in_(training))
-        .limit(LIMIT_FOUND)
-    )
-    for rev, test_rev in session.execute(same_text):
-        found.add(Hit(cause=OverlapCause.SAME_TEXT, similarity=1.0, rev=rev, test_rev=test_rev))
-
-    for tested in _sketch_batches(session, tests):
-        finder = similar.Finder(tested.sketches)
-        for batch in _sketch_batches(session, training):
-            for own, other, share in finder.near(batch.sketches):
-                if _same(tested.numbers[own], tested.words[own], batch, other) and not found.full:
-                    found.add(
-                        Hit(
-                            cause=OverlapCause.NEAR_COPY,
-                            similarity=share,
-                            rev=int(batch.revs[other]),
-                            test_rev=int(tested.revs[own]),
-                        )
+    for test_revs, tested in _sketch_batches(session, tests):
+        finder = similar.Finder(tested)
+        for revs, batch in _sketch_batches(session, training_of_version(version_key)):
+            for own, other, share in finder.near(batch):
+                found.add(
+                    Hit(
+                        cause=OverlapCause.NEAR_COPY,
+                        similarity=share,
+                        rev=int(revs[other]),
+                        test_rev=int(test_revs[own]),
                     )
+                )
+        found.complete = found.complete and finder.complete
 
-    passage, test_passage = aliased(PassageRow), aliased(PassageRow)
-    link, test_link = aliased(RowPassage), aliased(RowPassage)
-    for cause, column in (
-        (OverlapCause.SAME_PASSAGE, "chunk_digest"),
-        (OverlapCause.SAME_DOCUMENT, "document_id"),
+    passages = join(m, RowPassage, RowPassage.rev == m.rev).join(
+        PassageRow, PassageRow.key == RowPassage.passage_key
+    )
+    for cause, value in (
+        (OverlapCause.SAME_PASSAGE, PassageRow.chunk_digest),
+        (OverlapCause.SAME_DOCUMENT, PassageRow.document_id),
     ):
-        shared = (
-            select(link.rev, test_link.rev)
-            .distinct()
-            .join(passage, passage.key == link.passage_key)
-            .join(test_passage, getattr(test_passage, column) == getattr(passage, column))
-            .join(test_link, test_link.passage_key == test_passage.key)
-            .where(test_link.rev.in_(tests), link.rev.in_(training))
-            .limit(LIMIT_FOUND)
-        )
-        for rev, test_rev in session.execute(shared):
+        for rev, test_rev in _on_both_sides(session, version_key, value, passages):
+            if found.full:
+                return found
             found.add(Hit(cause=cause, similarity=1.0, rev=rev, test_rev=test_rev))
     return found
 
@@ -327,28 +355,20 @@ def near_pairs(session: Session, version_key: int) -> Iterator[tuple[int, int]]:
     # Of rows with the same marks only one takes part. The chain above holds the others.
     first: dict[tuple[bytes, bytes, bytes], int] = {}
     parts = []
-    for batch in _sketch_batches(session, rows):
+    for revs, batch in _sketch_batches(session, rows):
         new = []
-        for index, rev in enumerate(batch.revs.tolist()):
+        for index, rev in enumerate(revs.tolist()):
             same = (batch.sketches[index].tobytes(), batch.numbers[index], batch.words[index])
             if first.setdefault(same, rev) == rev:
                 new.append(index)
-        parts.append(
-            _Marks(
-                revs=batch.revs[new],
-                numbers=[batch.numbers[i] for i in new],
-                words=[batch.words[i] for i in new],
-                sketches=batch.sketches[new],
-            )
-        )
-    for place, left in enumerate(parts):
-        finder = similar.Finder(left.sketches)
-        for right in parts[place:]:
-            for own, other, _ in finder.near(right.sketches):
-                if _same(left.numbers[own], left.words[own], right, other):
-                    one, two = int(left.revs[own]), int(right.revs[other])
-                    if one < two:
-                        yield one, two
+        parts.append((revs[new], batch.take(new)))
+    for place, (own_revs, own_marks) in enumerate(parts):
+        finder = similar.Finder(own_marks)
+        for other_revs, other_marks in parts[place:]:
+            for own, other, _ in finder.near(other_marks):
+                one, two = int(own_revs[own]), int(other_revs[other])
+                if one < two:
+                    yield one, two
 
 
 def count_cases(session: Session, line_id: str) -> int:

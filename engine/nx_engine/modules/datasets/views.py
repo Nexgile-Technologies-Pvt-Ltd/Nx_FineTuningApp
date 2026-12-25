@@ -133,6 +133,9 @@ class DatasetOverlapStatus(ContractModel):
     cases_checked: int
     found: int
     open: int = Field(description="Overlaps that nobody gave a reason to keep")
+    complete: bool = Field(
+        description="False when there were too many alike questions to compare all of them"
+    )
     checked_at: UtcDatetime | None
     out_of_date: bool
 

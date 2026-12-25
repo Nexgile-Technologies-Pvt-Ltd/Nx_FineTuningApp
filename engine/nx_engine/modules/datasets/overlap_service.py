@@ -55,6 +55,8 @@ class OverlapStatus:
     found: int
     # Overlaps that nobody decided to keep. Freezing and training wait until this is 0.
     open: int
+    # False when there were too many alike questions to compare all of them.
+    complete: bool
     checked_at: datetime | None
     # True when the rows or the test sets changed after the check, or when it never ran.
     out_of_date: bool
@@ -116,10 +118,11 @@ class OverlapService:
                     if dataset.line_id is None
                     else overlap.stored_cases(session, dataset.line_id)
                 )
-                hits = list(overlap.inside_version(session, version.key).hits.values())
-                hits += overlap.against_cases(
+                inside = overlap.inside_version(session, version.key)
+                outside = overlap.against_cases(
                     session, overlap.training_of_version(version.key), cases
-                ).hits.values()
+                )
+                hits = [*inside.hits.values(), *outside.hits.values()]
                 rows = self._datasets.count_rows(session, version)
                 texts = overlap.digests_of(
                     session,
@@ -167,6 +170,7 @@ class OverlapService:
                         rows_checked=rows,
                         cases_checked=len(cases),
                         found=len(hits),
+                        complete=inside.complete and outside.complete,
                         checked_at=self._datasets.now(),
                     )
                 )
@@ -182,6 +186,7 @@ class OverlapService:
                     cases_checked=0,
                     found=0,
                     open=0,
+                    complete=True,
                     checked_at=None,
                     out_of_date=True,
                 )
@@ -191,6 +196,7 @@ class OverlapService:
                 cases_checked=last.cases_checked,
                 found=last.found,
                 open=self.open_count(session, version.key, last.found),
+                complete=last.complete,
                 checked_at=last.checked_at,
                 out_of_date=now != (last.changes, last.test_changes),
             )

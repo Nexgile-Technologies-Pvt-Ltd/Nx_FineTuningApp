@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 from nx_engine.core import db
+from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.evaluation import FakeEvaluation
+from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.fakes.sources import FakeSources
@@ -17,7 +19,8 @@ from sqlalchemy import Engine
 class World:
     """One service and everything around it."""
 
-    def __init__(self, workspace: db.Database) -> None:
+    def __init__(self, workspace: db.Database, like: World | None = None) -> None:
+        self.workspace = workspace
         self.engine: Engine = workspace.engine
         self.session = db.session
         self.audit = FakeAudit()
@@ -25,6 +28,12 @@ class World:
         self.sources = FakeSources()
         self.evaluation = FakeEvaluation()
         self.projects = FakeProjects()
+        self.catalogue = FakeCatalogue()
+        self.llm = FakeLlm(self.catalogue)
+        if like is not None:
+            # The same surroundings, as after a new start of the app.
+            self.curation, self.sources = like.curation, like.sources
+            self.catalogue, self.llm = like.catalogue, like.llm
         self.service = DatasetsService(
             session=db.session,
             reading=db.read_session,
@@ -34,6 +43,8 @@ class World:
             sources=lambda: self.sources,
             evaluation=lambda: self.evaluation,
             projects=lambda: self.projects,
+            catalogue=lambda: self.catalogue,
+            llm=lambda: self.llm,
         )
 
 

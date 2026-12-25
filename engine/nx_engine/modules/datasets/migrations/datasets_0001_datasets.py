@@ -387,6 +387,7 @@ def upgrade() -> None:
         sa.Column("rows_checked", sa.Integer(), nullable=False),
         sa.Column("cases_checked", sa.Integer(), nullable=False),
         sa.Column("found", sa.Integer(), nullable=False),
+        sa.Column("complete", sa.Boolean(), nullable=False),
         sa.Column("checked_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(
             ["version_key"],
@@ -415,6 +416,52 @@ def upgrade() -> None:
     )
     with op.batch_alter_table("datasets_row_passage", schema=None) as batch_op:
         batch_op.create_index("ix_datasets_row_passage_passage_key", ["passage_key"], unique=False)
+
+    op.create_table(
+        "datasets_run",
+        sa.Column(
+            "key",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=True,
+            nullable=False,
+        ),
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column(
+            "version_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False
+        ),
+        sa.Column("kind", sa.String(length=20), nullable=False),
+        sa.Column("state", sa.String(length=12), nullable=False),
+        sa.Column("settings", sa.Text(), nullable=False),
+        sa.Column("model_id", sa.Text(), nullable=False),
+        sa.Column("prompt_version", sa.Text(), nullable=False),
+        sa.Column("total", sa.Integer(), nullable=False),
+        sa.Column("done", sa.Integer(), nullable=False),
+        sa.Column("made", sa.Integer(), nullable=False),
+        sa.Column("empty", sa.Integer(), nullable=False),
+        sa.Column("failed", sa.Integer(), nullable=False),
+        sa.Column("input_tokens", sa.BigInteger(), nullable=False),
+        sa.Column("output_tokens", sa.BigInteger(), nullable=False),
+        sa.Column("cost_micros", sa.BigInteger(), nullable=False),
+        sa.Column("currency", sa.String(length=3), nullable=True),
+        sa.Column("unpriced_calls", sa.Integer(), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=True),
+        sa.Column("next_step", sa.Text(), nullable=True),
+        sa.Column("created_by", sa.Text(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("milliseconds", sa.BigInteger(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["version_key"],
+            ["datasets_version.key"],
+            name=op.f("fk_datasets_run_version_key_datasets_version"),
+        ),
+        sa.PrimaryKeyConstraint("key", name=op.f("pk_datasets_run")),
+        sa.UniqueConstraint("id", name=op.f("uq_datasets_run_id")),
+    )
+    with op.batch_alter_table("datasets_run", schema=None) as batch_op:
+        batch_op.create_index(
+            batch_op.f("ix_datasets_run_version_key"), ["version_key"], unique=False
+        )
 
     op.create_table(
         "datasets_sketch",
@@ -502,6 +549,26 @@ def upgrade() -> None:
         ),
         sqlite_with_rowid=False,
     )
+    op.create_table(
+        "datasets_run_item",
+        sa.Column("run_key", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), nullable=False),
+        sa.Column("position", sa.Integer(), nullable=False),
+        sa.Column("target", sa.Text(), nullable=False),
+        sa.Column("state", sa.String(length=8), nullable=False),
+        sa.Column("made", sa.Integer(), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=True),
+        sa.ForeignKeyConstraint(
+            ["run_key"],
+            ["datasets_run.key"],
+            name=op.f("fk_datasets_run_item_run_key_datasets_run"),
+        ),
+        sa.PrimaryKeyConstraint("run_key", "position", name=op.f("pk_datasets_run_item")),
+        sqlite_with_rowid=False,
+    )
+    with op.batch_alter_table("datasets_run_item", schema=None) as batch_op:
+        batch_op.create_index(
+            "ix_datasets_run_item_state", ["run_key", "state", "position"], unique=False
+        )
 
     for statement in _trigger_statements(op.get_bind().dialect.name):
         op.execute(statement)
@@ -513,6 +580,10 @@ def downgrade() -> None:
         for name, table, *_ in _RULES:
             op.execute(f"DROP TRIGGER {name} ON {table}")
             op.execute(f"DROP FUNCTION {name}()")
+    with op.batch_alter_table("datasets_run_item", schema=None) as batch_op:
+        batch_op.drop_index("ix_datasets_run_item_state")
+
+    op.drop_table("datasets_run_item")
     op.drop_table("datasets_comparison_item")
     op.drop_table("datasets_use")
     with op.batch_alter_table("datasets_text_key", schema=None) as batch_op:
@@ -521,6 +592,10 @@ def downgrade() -> None:
     op.drop_table("datasets_text_key")
     op.drop_table("datasets_split")
     op.drop_table("datasets_sketch")
+    with op.batch_alter_table("datasets_run", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_datasets_run_version_key"))
+
+    op.drop_table("datasets_run")
     with op.batch_alter_table("datasets_row_passage", schema=None) as batch_op:
         batch_op.drop_index("ix_datasets_row_passage_passage_key")
 

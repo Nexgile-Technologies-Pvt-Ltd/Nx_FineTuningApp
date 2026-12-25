@@ -17,12 +17,14 @@ from typing import Any, BinaryIO, Protocol
 from sqlalchemy import and_, delete, exists, func, insert, literal, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.curation import ChunkNotFoundError, Curation, DatasetUse
 from nx_engine.contracts.datasets import (
     Audience,
     CheckResult,
     DatasetExport,
     DatasetRow,
+    Datasets,
     DatasetsError,
     DatasetVersion,
     DocumentUse,
@@ -45,6 +47,7 @@ from nx_engine.contracts.datasets import (
     VersionState,
 )
 from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import LOCAL_USER, Audit, AuditResult, Security
 from nx_engine.contracts.sources import Sources
@@ -71,6 +74,8 @@ from nx_engine.modules.datasets.models import (
     VersionRecord,
 )
 from nx_engine.modules.datasets.overlap_service import NEXT_STEP, OverlapService
+from nx_engine.modules.datasets.pairs import Pairs
+from nx_engine.modules.datasets.runs import RunKind, Runs
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
 from nx_engine.modules.datasets.trail import Trails
 from nx_engine.modules.datasets.validate import require_valid
@@ -159,6 +164,8 @@ class DatasetsService:
         sources: Callable[[], Sources],
         evaluation: Callable[[], Evaluation],
         projects: Callable[[], Projects],
+        catalogue: Callable[[], Catalogue],
+        llm: Callable[[], Llm],
         user: Callable[[], str] = lambda: LOCAL_USER.name,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
@@ -172,12 +179,17 @@ class DatasetsService:
         self._sources = sources
         self._evaluation = evaluation
         self._projects = projects
+        self._catalogue = catalogue
+        self.llm = llm
         self.user = user
         self.now = now
         self.overlaps = OverlapService(self)
         self.splits = SplitService(self)
         self.comparisons = Comparisons(self)
         self.trails = Trails(self)
+        self.runs = Runs(self, llm)
+        self.pairs = Pairs(self)
+        self.runs.register(RunKind.PAIRS, self.pairs)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
 
@@ -192,6 +204,10 @@ class DatasetsService:
     @property
     def sources(self) -> Sources:
         return self._sources()
+
+    @property
+    def catalogue(self) -> Catalogue:
+        return self._catalogue()
 
     def hidden_rows(self) -> frozenset[str]:
         """The IDs of rows that are blind test cases now (EVL-2). Ask each time: the list changes.
@@ -436,6 +452,14 @@ class DatasetsService:
                     code="datasets.no_rows",
                     detail="This draft has no rows.",
                     next_step="Add rows, then freeze it.",
+                )
+            )
+        if self.runs.active(session, version.key) is not None:
+            found.append(
+                Blocker(
+                    code="datasets.run_active",
+                    detail="A run is still working on this draft.",
+                    next_step="Wait until it is done, or cancel it.",
                 )
             )
         last = session.get(OverlapCheckRecord, version.key)
@@ -802,9 +826,7 @@ class DatasetsService:
                 following = next(batches, None)
                 with self.session() as session:
                     self.find_draft(session, version_id)
-                    written = store.write_rows(session, batch, now=self.now())
-                    store.add_members(session, key, batch, written)
-                    store.touch(session, key)
+                    self.append(session, key, batch)
                     first = total == 0
                     total += len(batch)
                     # One entry for a small change, and two for one that takes many steps.
@@ -817,10 +839,16 @@ class DatasetsService:
             if total:
                 note(None, AuditResult.FAILED)
             raise
-        self._after_change(version_id)
+        self.after_change(version_id)
         return total
 
-    def _after_change(self, version_id: str) -> None:
+    def append(self, session: Session, version_key: int, rows: Sequence[NewRow]) -> None:
+        """Add checked rows to a draft in the given session. Call `after_change` at the end."""
+        written = store.write_rows(session, rows, now=self.now())
+        store.add_members(session, version_key, rows, written)
+        store.touch(session, version_key)
+
+    def after_change(self, version_id: str) -> None:
         """Give new rows a side, and look for overlap (DAT-8, DAT-9).
 
         A split that is not possible any more is not an error here: the rows stay on the
@@ -947,7 +975,7 @@ class DatasetsService:
                 session=session,
             )
             edited = store.load(session, [self.member(session, version.key, row_id)])[0]
-        self._after_change(version_id)
+        self.after_change(version_id)
         return edited
 
     def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOut) -> int:
@@ -987,7 +1015,7 @@ class DatasetsService:
                     session=session,
                 )
         if changed:
-            self._after_change(version_id)
+            self.after_change(version_id)
         return changed
 
     def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:
@@ -1130,4 +1158,21 @@ def create() -> DatasetsService:
         sources=lambda: registry.get(Sources),
         evaluation=lambda: registry.get(Evaluation),
         projects=lambda: registry.get(Projects),
+        catalogue=lambda: registry.get(Catalogue),
+        llm=lambda: registry.get(Llm),
     )
+
+
+def start() -> None:
+    """Called when the app opens. Runs that the last stop interrupted go on."""
+    service = registry.get(Datasets)
+    if isinstance(service, DatasetsService):
+        service.clean_up()
+        service.runs.go_on()
+
+
+def stop() -> None:
+    """Called before the app closes."""
+    service = registry.get(Datasets)
+    if isinstance(service, DatasetsService):
+        service.runs.stop()

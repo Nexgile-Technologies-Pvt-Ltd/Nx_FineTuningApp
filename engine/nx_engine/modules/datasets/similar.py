@@ -21,6 +21,8 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from typing import Self
 
 import numpy as np
 from numpy.typing import NDArray
@@ -140,44 +142,124 @@ def from_bytes(rows: Sequence[bytes]) -> Sketches:
     return np.frombuffer(b"".join(rows), dtype=np.uint16).reshape(len(rows), NUMBERS)
 
 
-class Finder:
-    """Holds one set of sketches in memory and finds the near copies of others."""
+@dataclass(frozen=True, slots=True)
+class Marks:
+    """The marks of many texts, side by side."""
 
-    def __init__(self, sketches: Sketches) -> None:
-        self._sketches = sketches
-        bands = np.ascontiguousarray(sketches).view(np.uint64).reshape(len(sketches), BANDS)
+    sketches: Sketches
+    numbers: list[bytes]
+    words: list[bytes]
+    # The numbers as one integer, a hash of the word marks, and how many words there are.
+    number_codes: NDArray[np.uint64]
+    word_codes: NDArray[np.uint64]
+    word_counts: NDArray[np.int64]
+
+    @classmethod
+    def of(
+        cls, sketches: Sequence[bytes], numbers: Sequence[bytes], words: Sequence[bytes]
+    ) -> Self:
+        codes = b"".join(hashlib.blake2b(w, digest_size=8).digest() for w in words)
+        return cls(
+            sketches=from_bytes(sketches),
+            numbers=list(numbers),
+            words=list(words),
+            number_codes=np.frombuffer(b"".join(numbers), dtype=np.uint64),
+            word_codes=np.frombuffer(codes, dtype=np.uint64),
+            word_counts=np.fromiter(map(len, words), np.int64, count=len(words)),
+        )
+
+    def take(self, places: Sequence[int]) -> Marks:
+        return Marks(
+            sketches=self.sketches[places],
+            numbers=[self.numbers[i] for i in places],
+            words=[self.words[i] for i in places],
+            number_codes=self.number_codes[places],
+            word_codes=self.word_codes[places],
+            word_counts=self.word_counts[places],
+        )
+
+    def __len__(self) -> int:
+        return len(self.words)
+
+    def bands(self) -> NDArray[np.uint64]:
+        """Two near copies have at least one of these in common, and it includes the numbers."""
+        cut = np.ascontiguousarray(self.sketches).view(np.uint64).reshape(len(self), BANDS)
+        mixed: NDArray[np.uint64] = cut * _FACTORS[0] + self.number_codes[:, None]
+        return mixed
+
+
+class Finder:
+    """Holds one set of marks in memory and finds the near copies of others."""
+
+    def __init__(self, marks: Marks) -> None:
+        self._marks = marks
+        bands = marks.bands()
         self._order = np.argsort(bands, axis=0, kind="stable")
         self._sorted = np.take_along_axis(bands, self._order, axis=0)
+        # False when there were more pairs to look at than `most`. Some may be missing then.
+        self.complete = True
 
     def near(
-        self, others: Sketches, threshold: float = NEAR_COPY, *, most: int = 1_000_000
+        self,
+        others: Marks,
+        threshold: float = NEAR_COPY,
+        *,
+        most: int = 200_000_000,
+        step: int = 2_000_000,
     ) -> Iterator[tuple[int, int, float]]:
-        """Yield `(own index, other index, estimated similarity)`. `others` is a batch.
+        """Yield `(own index, other index, estimated similarity)` of each pair of near copies.
 
-        `most` limits how many pairs of one band are looked at, for data where almost
-        everything is alike.
+        Questions that were made from one pattern share most of their characters, so there can
+        be a pair to look at for nearly every two of them. They are looked at `step` at a time
+        to save memory, and no more than `most` in all.
         """
-        if not len(self._sketches) or not len(others):
+        mine = self._marks
+        if not len(mine) or not len(others):
             return
-        bands = np.ascontiguousarray(others).view(np.uint64).reshape(len(others), BANDS)
-        seen: list[NDArray[np.int64]] = []
+        bands = others.bands()
+        found: list[NDArray[np.int64]] = []
+        looked_at = 0
         for band in range(BANDS):
             column = self._sorted[:, band]
             left = np.searchsorted(column, bands[:, band], side="left")
             counts = np.searchsorted(column, bands[:, band], side="right") - left
-            total = int(counts.sum())
-            if not total:
-                continue
-            other = np.repeat(np.arange(len(others)), counts)
-            within = np.arange(total) - np.repeat(np.cumsum(counts) - counts, counts)
-            own = self._order[np.repeat(left, counts) + within, band]
-            seen.append((own.astype(np.int64) * len(others) + other)[:most])
-        if not seen:
+            ends = np.cumsum(counts)
+            first = 0
+            while first < len(others):
+                before = int(ends[first - 1]) if first else 0
+                last = max(int(np.searchsorted(ends, before + step, side="right")), first + 1)
+                total = int(ends[last - 1]) - before
+                if total:
+                    if looked_at + total > most:
+                        self.complete = False
+                        break
+                    looked_at += total
+                    part = counts[first:last]
+                    other = np.repeat(np.arange(first, last), part)
+                    within = np.arange(total) - np.repeat(np.cumsum(part) - part, part)
+                    own = self._order[np.repeat(left[first:last], part) + within, band]
+                    # Of two copies, one has all the words of the other. So they have the same
+                    # words, or not the same number of them.
+                    likely = np.flatnonzero(
+                        (mine.number_codes[own] == others.number_codes[other])
+                        & (
+                            (mine.word_codes[own] == others.word_codes[other])
+                            | (mine.word_counts[own] != others.word_counts[other])
+                        )
+                    )
+                    for start in range(0, len(likely), 100_000):
+                        some = likely[start : start + 100_000]
+                        a, b = own[some].astype(np.int64), other[some]
+                        share = (mine.sketches[a] == others.sketches[b]).mean(axis=1)
+                        good = share >= threshold
+                        found.append(np.unique(a[good] * len(others) + b[good]))
+                first = last
+        if not found:
             return
-        pairs = np.unique(np.concatenate(seen))
+        pairs = np.unique(np.concatenate(found))
         for start in range(0, len(pairs), 100_000):
-            part = pairs[start : start + 100_000]
-            own, other = np.divmod(part, len(others))
-            same = (self._sketches[own] == others[other]).mean(axis=1)
-            for index in np.flatnonzero(same >= threshold):
-                yield int(own[index]), int(other[index]), float(same[index])
+            a, b = np.divmod(pairs[start : start + 100_000], len(others))
+            shares = (mine.sketches[a] == others.sketches[b]).mean(axis=1).tolist()
+            for i, j, share in zip(a.tolist(), b.tolist(), shares, strict=True):
+                if same_question(mine.words[i], others.words[j]):
+                    yield i, j, share

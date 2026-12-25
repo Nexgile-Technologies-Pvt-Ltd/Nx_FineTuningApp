@@ -41,6 +41,7 @@ const details: VersionDetails = {
     cases_checked: 0,
     found: 0,
     open: 0,
+    complete: true,
     checked_at: '2026-12-25T09:00:00Z',
     out_of_date: false,
   },

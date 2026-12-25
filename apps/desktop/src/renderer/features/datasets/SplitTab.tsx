@@ -310,6 +310,12 @@ export function SplitTab(props: { details: VersionDetails; onChanged: () => void
               {formatDateTime(overlap.checked_at)}.
             </Notice>
           )}
+          {!overlap.complete && (
+            <Notice tone="warn" title="Not every pair was compared">
+              Very many questions follow the same pattern, so near copies may be missing here. Rows
+              with the same text, passage or document were all compared.
+            </Notice>
+          )}
           {reasons.length > 0 && (
             <Notice tone="warn" title="Overlaps were kept on purpose">
               <ul>
