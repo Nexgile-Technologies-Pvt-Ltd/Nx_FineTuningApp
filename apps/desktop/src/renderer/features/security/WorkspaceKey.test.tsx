@@ -50,14 +50,14 @@ const sent = (request: ReturnType<typeof playEngine>, path: string) =>
   request.mock.calls.filter(([it]) => it.path.endsWith(path)).map(([it]) => it.body);
 
 function show(lock: string, answers: Record<string, () => Answer> = {}) {
-  const onOpen = vi.fn();
+  const onSolved = vi.fn();
   const request = playEngine({ 'GET ': () => [200, locked(lock)], ...answers });
   render(
     <MemoryRouter>
-      <WorkspaceLockedScreen onOpen={onOpen} />
+      <WorkspaceLockedScreen onSolved={onSolved} />
     </MemoryRouter>,
   );
-  return { onOpen, request };
+  return { onSolved, request };
 }
 
 afterEach(() => {
@@ -76,7 +76,7 @@ it('opens the workspace with the recovery key', async () => {
       next_step: 'Compare it with your copy.',
     },
   ];
-  const { onOpen, request } = show('needs_recovery_key', { 'POST /recover': () => answer });
+  const { onSolved, request } = show('needs_recovery_key', { 'POST /recover': () => answer });
   const field = await screen.findByLabelText(/^Recovery key/);
   const button = screen.getByRole('button', { name: 'Open the workspace' });
   fireEvent.click(button);
@@ -87,25 +87,25 @@ it('opens the workspace with the recovery key', async () => {
   fireEvent.click(button);
   await screen.findByText(/typing mistake/);
   screen.getByText(/Compare it with your copy\./);
-  expect(onOpen).not.toHaveBeenCalled();
+  expect(onSolved).not.toHaveBeenCalled();
 
   answer = [200, open];
   fireEvent.change(field, { target: { value: RECOVERY_KEY.toLowerCase() } });
   fireEvent.click(button);
-  await waitFor(() => expect(onOpen).toHaveBeenCalled());
+  await waitFor(() => expect(onSolved).toHaveBeenCalled());
   expect(sent(request, '/recover').at(-1)).toBe(
     JSON.stringify({ recovery_key: RECOVERY_KEY.toLowerCase() }),
   );
 });
 
 it('asks the system to unlock its store', async () => {
-  const { onOpen } = show('store_locked', { 'POST /unlock-store': () => [200, open] });
+  const { onSolved } = show('store_locked', { 'POST /unlock-store': () => [200, open] });
   fireEvent.click(await screen.findByRole('button', { name: 'Unlock the store' }));
-  await waitFor(() => expect(onOpen).toHaveBeenCalled());
+  await waitFor(() => expect(onSolved).toHaveBeenCalled());
 });
 
 it('gives a recovery key on a computer without a secret store', async () => {
-  const { onOpen, request } = show('no_store', {
+  const { onSolved, request } = show('no_store', {
     'POST /recovery-key': () => [200, { recovery_key: RECOVERY_KEY }],
     'POST /recovery-key/confirm': () => [200, open],
   });
@@ -115,7 +115,7 @@ it('gives a recovery key on a computer without a secret store', async () => {
   await screen.findByText('Type the last group of the key.');
   fireEvent.change(screen.getByLabelText(/^Last group/), { target: { value: 'jk12' } });
   fireEvent.click(screen.getByRole('button', { name: 'I have saved it' }));
-  await waitFor(() => expect(onOpen).toHaveBeenCalled());
+  await waitFor(() => expect(onSolved).toHaveBeenCalled());
   expect(sent(request, '/confirm')).toEqual([JSON.stringify({ last_group: 'jk12' })]);
   expect(screen.queryByText(RECOVERY_KEY)).toBeNull();
 });

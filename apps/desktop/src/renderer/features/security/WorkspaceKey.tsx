@@ -31,9 +31,9 @@ function useKeyStatus() {
 
 /**
  * Shown by the app frame in place of all screens, when the engine says `security.workspace_locked`.
- * `onOpen` is called as soon as the workspace is open.
+ * `onSolved` is called as soon as the workspace is open.
  */
-export function WorkspaceLockedScreen({ onOpen }: { onOpen: () => void }) {
+export function WorkspaceLockedScreen({ onSolved }: { onSolved: () => void }) {
   const { state } = useKeyStatus();
   return (
     <div className="nx-stack">
@@ -42,19 +42,19 @@ export function WorkspaceLockedScreen({ onOpen }: { onOpen: () => void }) {
         and nothing was changed.
       </PageHeader>
       <Load state={state} loadingLabel="Looking for the key">
-        {(status) => <Way status={status} onOpen={onOpen} />}
+        {(status) => <Way status={status} onSolved={onSolved} />}
       </Load>
     </div>
   );
 }
 
-function Way({ status, onOpen }: { status: KeyStatus; onOpen: () => void }) {
+function Way({ status, onSolved }: { status: KeyStatus; onSolved: () => void }) {
   const reason = [status.detail, status.next_step].filter(Boolean).join(' ');
   switch (status.lock) {
     case 'store_locked':
-      return <UnlockStore store={status.store} reason={reason} onOpen={onOpen} />;
+      return <UnlockStore store={status.store} reason={reason} onSolved={onSolved} />;
     case 'needs_recovery_key':
-      return <EnterRecoveryKey reason={status.detail ?? ''} onOpen={onOpen} />;
+      return <EnterRecoveryKey reason={status.detail ?? ''} onSolved={onSolved} />;
     case 'no_store':
       return (
         <>
@@ -66,7 +66,7 @@ function Way({ status, onOpen }: { status: KeyStatus; onOpen: () => void }) {
               The app makes a recovery key for you. You enter it each time you start the app,
               because the app never saves a key where others can read it.
             </p>
-            <MakeRecoveryKey button="Make a recovery key" onSaved={onOpen} />
+            <MakeRecoveryKey button="Make a recovery key" onSaved={onSolved} />
           </Card>
         </>
       );
@@ -75,7 +75,7 @@ function Way({ status, onOpen }: { status: KeyStatus; onOpen: () => void }) {
         <Notice
           tone="bad"
           title="The key of this workspace is not on this computer."
-          action={<Button onClick={onOpen}>Look again</Button>}
+          action={<Button onClick={onSolved}>Look again</Button>}
         >
           {reason}
         </Notice>
@@ -85,13 +85,13 @@ function Way({ status, onOpen }: { status: KeyStatus; onOpen: () => void }) {
         <Notice
           tone="good"
           title="The workspace is open."
-          action={<Button onClick={onOpen}>Go on</Button>}
+          action={<Button onClick={onSolved}>Go on</Button>}
         />
       );
   }
 }
 
-function UnlockStore(props: { store: string; reason: string; onOpen: () => void }) {
+function UnlockStore(props: { store: string; reason: string; onSolved: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   async function unlock() {
@@ -99,7 +99,7 @@ function UnlockStore(props: { store: string; reason: string; onOpen: () => void 
     setFailed(null);
     try {
       await unwrap(engine.POST('/api/v1/security/workspace-key/unlock-store'));
-      props.onOpen();
+      props.onSolved();
     } catch (error) {
       setFailed(error instanceof Error ? error.message : String(error));
     } finally {
@@ -121,14 +121,14 @@ function UnlockStore(props: { store: string; reason: string; onOpen: () => void 
   );
 }
 
-function EnterRecoveryKey({ reason, onOpen }: { reason: string; onOpen: () => void }) {
+function EnterRecoveryKey({ reason, onSolved }: { reason: string; onSolved: () => void }) {
   const form = useForm({
     initial: { key: '' },
     validate: (values) => ({ key: values.key.trim() ? null : 'Enter the recovery key.' }),
     onSubmit: async (values) => {
       const body = { recovery_key: values.key };
       await unwrap(engine.POST('/api/v1/security/workspace-key/recover', { body }));
-      onOpen();
+      onSolved();
     },
   });
   return (

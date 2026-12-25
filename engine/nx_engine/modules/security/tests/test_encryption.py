@@ -45,8 +45,6 @@ from nx_engine.modules.security.secret_store.for_tests import MemoryStore
 from nx_engine.modules.security.secret_store.masking import Masker
 from nx_engine.modules.security.tests.contract_suite import WorkspaceFilesSuite, says_what_to_do
 
-pytest.importorskip("sqlcipher3", reason="not run: waits for the driver, see #1")
-
 MARKER = "marker-52c1-do-not-find-me"
 KEY = bytes(range(32))
 
