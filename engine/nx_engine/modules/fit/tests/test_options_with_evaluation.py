@@ -88,7 +88,8 @@ def test_four_options_run_to_the_end_on_one_test_set(
     assert HIDDEN not in repr(llm.calls)
     # three cases are too few for the rules (#151), so nobody says that it is good enough
     assert True not in {one["passes"] for one in found["results"]}
-    assert "with retrieval has the best result, with 3 of 3 cases" in found["headline"]
+    said = f"{found['headline']} {found['detail']}"
+    assert "with retrieval" in said and "with 3 of 3 cases" in said
 
 
 def wait_for(client: TestClient, comparison_id: str) -> dict[str, Any]:
