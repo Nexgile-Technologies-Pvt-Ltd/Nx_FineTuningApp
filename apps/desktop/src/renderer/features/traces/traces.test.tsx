@@ -74,11 +74,13 @@ it('lists the traces, and says what was not stored', async () => {
   choose('State', 'failed');
   press('More filters');
   choose('From', 'langfuse');
+  choose('Rating', 'mixed');
   choose('Agent', AGENT);
   await waitFor(() => {
     const last = calls.filter((it) => it.call === 'GET /items').at(-1);
     expect(last?.query.getAll('state')).toEqual(['failed']);
     expect(last?.query.getAll('origin')).toEqual(['langfuse']);
+    expect(last?.query.getAll('opinion')).toEqual(['mixed']);
     expect(last?.query.get('agent_id')).toBe(AGENT);
   });
 });

@@ -55,7 +55,12 @@
   display: flex;
   align-items: start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--nx-3);
+}
+
+.traces-views > li > :first-child {
+  flex: 1 1 14rem;
 }
 
 .traces-scroll {
@@ -75,4 +80,25 @@
 .traces-numbers th[scope='row'] {
   font-weight: inherit;
   text-align: start;
+}
+
+.traces-feedback {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traces-beside {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
+  gap: var(--nx-5);
+  align-items: start;
+}
+
+.traces-better {
+  display: grid;
+  gap: var(--nx-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }

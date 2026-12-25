@@ -62,7 +62,7 @@ export async function loadTraces(
   filter: Filter,
   at: At,
 ): Promise<Page<TraceSummary>> {
-  const { states, origins, sides, ...one } = filter;
+  const { states, origins, sides, opinions, ...one } = filter;
   const given = Object.fromEntries(Object.entries(one).filter(([, value]) => value));
   const { items, next_cursor } = await unwrap(
     engine.GET('/api/v1/traces/items', {
@@ -75,6 +75,7 @@ export async function loadTraces(
           ...(states?.length ? { state: states } : {}),
           ...(origins?.length ? { origin: origins } : {}),
           ...(sides?.length ? { side: sides } : {}),
+          ...(opinions?.length ? { opinion: opinions } : {}),
         },
       },
       signal: at.signal,

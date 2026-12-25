@@ -49,7 +49,7 @@ class DraftNotUsableError(TracesError):
 
 
 class WhyNotAdded(StrEnum):
-    """WhyNotAdded an accepted answer did not get into the dataset."""
+    """Why an accepted answer did not get into the dataset."""
 
     FOR_TESTING = "for_testing"
     """Its case, or a near copy of it, is for testing or was kept out."""

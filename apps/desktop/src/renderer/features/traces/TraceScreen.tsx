@@ -17,6 +17,8 @@ import { Link, useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { address, NoProject, projectOf } from './project';
 import { deleteTrace, loadTrace, type TraceDetails } from './requests';
+import { NextInReview } from './NextInReview';
+import { OpinionCard } from './OpinionCard';
 import { SideCard } from './SideCard';
 import { CONSENT, formatDay, formatSeconds, ORIGINS, Said, StateLabel } from './words';
 import './traces.css';
@@ -29,13 +31,21 @@ export function TraceScreen(props: ScreenProps) {
   return (
     <div className="nx-stack">
       <Load state={state} loadingLabel="Loading the trace">
-        {(trace) => <Trace trace={trace} projectId={projectId} />}
+        {(trace) => (
+          <Trace
+            key={trace.id}
+            trace={trace}
+            projectId={projectId}
+            inReview={props.query.get('from') === 'review'}
+          />
+        )}
       </Load>
     </div>
   );
 }
 
-function Trace({ trace, projectId }: { trace: TraceDetails; projectId: string }) {
+function Trace(props: { trace: TraceDetails; projectId: string; inReview: boolean }) {
+  const { trace, projectId, inReview } = props;
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const removed = Object.entries(trace.redactions).filter(([, count]) => count > 0);
@@ -43,11 +53,20 @@ function Trace({ trace, projectId }: { trace: TraceDetails; projectId: string })
     <>
       <PageHeader
         title={`Trace of ${formatDateTime(trace.at)}`}
-        trail={<Link to={address('', projectId)}>Agent traces</Link>}
+        trail={
+          inReview ? (
+            <Link to={address('/review', projectId)}>Review of answers</Link>
+          ) : (
+            <Link to={address('', projectId)}>Agent traces</Link>
+          )
+        }
         actions={
-          <Button icon="trash" onClick={() => setOpen(true)}>
-            Delete
-          </Button>
+          <>
+            <Button icon="trash" onClick={() => setOpen(true)}>
+              Delete
+            </Button>
+            {inReview && <NextInReview trace={trace} projectId={projectId} />}
+          </>
         }
       >
         One request of an agent, as it was stored.
@@ -90,6 +109,7 @@ function Trace({ trace, projectId }: { trace: TraceDetails; projectId: string })
           </ol>
         </Card>
       )}
+      <OpinionCard trace={trace} projectId={projectId} />
       <SideCard caseId={trace.case_id} projectId={projectId} />
       <Card title="About it">
         <KeyValueList
