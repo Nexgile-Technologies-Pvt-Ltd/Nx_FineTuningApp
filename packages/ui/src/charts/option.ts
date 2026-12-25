@@ -5,6 +5,7 @@ import { formatNumber } from '../lib/format';
 import {
   clampValue,
   DAY,
+  laneOf,
   placeMarks,
   placeOf,
   type Layout,
@@ -1011,6 +1012,19 @@ function intervals(
         }),
       );
     }
+  }
+  // A place without a value says why, where its words would stand.
+  for (const { mark, seriesIndex } of horizontal ? layout.drawn.flat() : []) {
+    const at = layout.names.indexOf(String(mark.x));
+    if (value(mark) !== null || !mark.label || at < 0) continue;
+    const middle = area.y + layout.band * (at + 0.5) + laneOf(layout, seriesIndex);
+    elements.push(
+      text(mark.label, area.x + area.width + 10, middle, {
+        fill: palette.text2,
+        align: 'left',
+        verticalAlign: 'middle',
+      }),
+    );
   }
   return elements;
 }

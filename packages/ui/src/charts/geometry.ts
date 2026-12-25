@@ -27,6 +27,8 @@ export type ToPixel = (x: number, y: number) => { x: number; y: number };
 export const MAX_BAR = 24;
 export const DAY = 86_400_000;
 const GAP = 2;
+/** Room for a dot with its range and two lines of words, where several series share a name. */
+export const LANE = 27;
 
 export interface Layout {
   plot: Plot;
@@ -56,6 +58,16 @@ export function clampValue(scale: ValueScale, y: number): number {
   return Math.min(scale.max, cut, Math.max(scale.min, -cut, y));
 }
 
+/**
+ * How far a series stands from the middle of its name. On an axis of names, the ranges of several
+ * series would cover each other.
+ */
+export function laneOf({ plot, band }: Layout, seriesIndex: number): number {
+  if (plot.kind !== 'interval' || plot.x.kind !== 'category') return 0;
+  const lane = Math.min(LANE, (band * 0.9) / plot.series.length);
+  return (seriesIndex - (plot.series.length - 1) / 2) * lane;
+}
+
 export function placeMarks(layout: Layout, toPixel: ToPixel): Placed[] {
   const { plot, scale, drawn, band } = layout;
   const placed: Placed[] = [];
@@ -71,14 +83,18 @@ export function placeMarks(layout: Layout, toPixel: ToPixel): Placed[] {
       if (y === null) continue;
       const place = placeOf(layout, item.mark.x);
       if (!bars) {
-        const point = toPixel(place, clampValue(scale, y));
+        const beside = laneOf(layout, seriesIndex);
+        const at = (y: number) => {
+          const point = toPixel(place, clampValue(scale, y));
+          return plot.horizontal
+            ? { x: point.x, y: point.y + beside }
+            : { x: point.x + beside, y: point.y };
+        };
+        const point = at(y);
         const { low, high } = item.mark;
         const ends =
           low !== null && low !== undefined && high !== null && high !== undefined
-            ? {
-                low: toPixel(place, clampValue(scale, low)),
-                high: toPixel(place, clampValue(scale, high)),
-              }
+            ? { low: at(low), high: at(high) }
             : null;
         placed.push({ drawn: item, bar: null, point, ends });
         continue;

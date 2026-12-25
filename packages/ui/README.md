@@ -73,19 +73,19 @@ const lengthChart = defineChart<Lengths>({
 | --- | --- |
 | `line` | Change over steps or time |
 | `bar` | Amounts. `stacked` for parts of one whole, `horizontal` for long names |
-| `interval` | A value with its uncertainty, against a gate |
+| `interval` | A value with its uncertainty, against a gate. Several series stand below each other |
 | `scatter` | Two measures of each thing |
 
 - **Headline:** the finding with its number, and what to do. `action: null` prints "Nobody needs to act."
 - **Comparing two things:** give the interval of the difference as `difference`. When it contains zero, the kit writes "No clear difference" for you. `shareDifference` and `shareInterval` compute intervals for shares.
 - **Rows:** `behind` gets the mark that was opened and returns its rows. The kit adds the dataset version, time range and sample size.
-- **Missing values:** pass `null`, never 0. The kit draws a gap.
+- **Missing values:** pass `null`, never 0. The kit draws a gap. On a `bar` and an `interval` with names on the side, the `label` of the mark says why, such as "not tested".
 - **Meaning:** set `tone` and a short `note` on a mark. The kit changes the shape as well as the colour.
 - **Large data:** a line of more than 2,000 points is drawn with the lowest and highest point of each part, and the chart says so. Add up very large data in the engine, and say it in `sampleNote`.
 - **Made-up data:** set `madeUp: true`. The screen and every export then say so.
 - **Evidence pack:** `ChartServicesProvider` with `attach` turns on "Attach to evidence pack".
 
-[`gallery/Charts.tsx`](gallery/Charts.tsx) has a complete example of each kind.
+[`gallery/Charts.tsx`](gallery/Charts.tsx) has a complete example of each kind, and [`gallery/Comparisons.tsx`](gallery/Comparisons.tsx) has the charts for precisions and for a student with its teacher.
 
 `Timeline` shows several measures of one thing below each other on one time axis, with a mark for each thing that changed meanwhile. All panels keep the same edges and the same stretch of time. Describe it with `defineTimeline`. [`gallery/Timeline.tsx`](gallery/Timeline.tsx) has an example. Set `days` on the axis when each mark is a whole day in UTC, and `apart` on a mark that cannot be compared with the one before it, so that no line joins the two.
 

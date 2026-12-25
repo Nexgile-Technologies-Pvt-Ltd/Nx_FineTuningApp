@@ -9,6 +9,7 @@ import {
 } from 'react';
 
 import { ChartCorners, ChartKinds } from './Charts';
+import { ComparisonExamples } from './Comparisons';
 import { TimelineExample } from './Timeline';
 import { ListScreen } from './examples/ListScreen';
 import { sampleRow, sampleRows, wait, type SampleRow } from './data';
@@ -819,6 +820,12 @@ const SECTIONS: Array<{ id: string; title: string; note: string; Body: () => Rea
     title: 'Several measures on one time axis',
     note: 'Drag over a stretch to zoom in, or use the buttons. The mark of a change opens it.',
     Body: TimelineExample,
+  },
+  {
+    id: 'comparisons',
+    title: 'Precisions, and a student with its teacher',
+    note: 'Both compare answers to the same cases, and both refuse other ones.',
+    Body: ComparisonExamples,
   },
   {
     id: 'chart-corners',

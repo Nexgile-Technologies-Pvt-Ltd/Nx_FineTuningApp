@@ -4,6 +4,7 @@ import { type EChartsType, graphic, init, use } from 'echarts/core';
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 
 import { formatDateTime } from '../lib/format';
+import { LANE } from './geometry';
 import { NOBODY_ACTS, sentence } from './headline';
 import {
   drawPlot,
@@ -38,8 +39,8 @@ export function chartHeight(plot: Plot): number {
   const names = new Set(
     plot.series.flatMap((series) => series.marks.map((mark) => String(mark.x))),
   );
-  const lanes = plot.kind === 'bar' && !plot.stacked ? plot.series.length : 1;
-  const each = Math.max(34, lanes * 24 + 10);
+  const lanes = plot.stacked ? 1 : plot.series.length;
+  const each = lanes === 1 ? 34 : lanes * (plot.kind === 'interval' ? LANE : 24) + 10;
   return Math.max(1, Math.min(60, names.size)) * each + 64;
 }
 
