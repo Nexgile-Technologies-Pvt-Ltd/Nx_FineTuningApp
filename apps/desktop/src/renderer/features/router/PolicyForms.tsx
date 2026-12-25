@@ -17,7 +17,6 @@ import { engine } from '../../app/engine';
 import { ManyField } from './ManyField';
 import {
   EVERY_REQUEST,
-  type Fallback,
   type Limit,
   type Match,
   moved,
@@ -55,12 +54,15 @@ export function titleOf(editing: Editing): string {
   }
 }
 
-interface FormProps<Part> {
+interface PolicyFormProps {
   policy: Policy;
-  old: Part;
-  choices: Choices;
   onSave: (policy: Policy) => Promise<void>;
   onCancel: () => void;
+}
+
+interface FormProps<Part> extends PolicyFormProps {
+  old: Part;
+  choices: Choices;
 }
 
 interface Choices {
@@ -72,13 +74,25 @@ interface Choices {
 
 const LINE = 'line:';
 
-export function PartForm(props: {
+interface PartFormProps {
   editing: Editing;
   policy: Policy;
   projectId: string | null;
   onSave: (policy: Policy) => Promise<void>;
   onCancel: () => void;
-}) {
+}
+
+export function PartForm(props: PartFormProps) {
+  const { editing, policy, onSave, onCancel } = props;
+  // These two need nothing from the project, so nothing about it can stop them.
+  if (editing.part === 'values') return <ValuesForm {...{ policy, onSave, onCancel }} />;
+  if (editing.part === 'fallback') return <FallbackForm {...{ policy, onSave, onCancel }} />;
+  return <ChoosingForm {...props} editing={editing} />;
+}
+
+type Choosing = Exclude<Editing, { part: 'values' | 'fallback' }>;
+
+function ChoosingForm(props: PartFormProps & { editing: Choosing }) {
   const { editing, policy, projectId, onSave, onCancel } = props;
   const choices = useRequest(
     async (signal): Promise<Choices> => {
@@ -105,8 +119,6 @@ export function PartForm(props: {
       {(ready) => {
         const shared = { policy, choices: ready, onSave, onCancel };
         switch (editing.part) {
-          case 'values':
-            return <ValuesForm {...shared} old={null} />;
           case 'task':
             return <TaskForm {...shared} old={editing.old} />;
           case 'limit':
@@ -115,8 +127,6 @@ export function PartForm(props: {
             return <SignForm {...shared} old={editing.old} />;
           case 'rule':
             return <RuleForm {...shared} old={editing.old} />;
-          case 'fallback':
-            return <FallbackForm {...shared} old={policy.fallback} />;
         }
       }}
     </Load>
@@ -189,7 +199,7 @@ function renamed(policy: Policy, from: string, to: string): Policy {
 
 const VALUES = ['data_classes', 'regions', 'user_groups'] as const;
 
-function ValuesForm({ policy, onSave, onCancel }: FormProps<null>) {
+function ValuesForm({ policy, onSave, onCancel }: PolicyFormProps) {
   const form = useForm({
     initial: {
       data_classes: policy.data_classes.join('\n'),
@@ -483,7 +493,8 @@ const MOST_REPEATS = 5;
 const MOST_START_SECONDS = 3600;
 const MOST_TOTAL_SECONDS = 7200;
 
-function FallbackForm({ policy, old, onSave, onCancel }: FormProps<Fallback>) {
+function FallbackForm({ policy, onSave, onCancel }: PolicyFormProps) {
+  const old = policy.fallback;
   const form = useForm({
     initial: {
       repeats: String(old.repeats),

@@ -302,7 +302,6 @@ it('changes what happens when a model fails', async () => {
     'GET /policy': () => [200, { ...overview, draft }],
     'GET /policy/draft/review': () => [200, review],
     'GET /agents': () => [200, agents],
-    'GET /choices': () => [200, []],
     'PUT /policy/draft': () => [200, { ...overview, draft }],
   });
   open(DraftScreen);

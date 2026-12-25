@@ -13,7 +13,6 @@ export type Limit = Policy['limits'][number];
 export type Sign = Policy['task_rules'][number];
 export type Rule = Policy['rules'][number];
 export type Match = Rule['when'];
-export type Fallback = Policy['fallback'];
 
 /** An empty list means every value. */
 export const EVERY_REQUEST: Match = {
