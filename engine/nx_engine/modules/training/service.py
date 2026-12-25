@@ -32,6 +32,7 @@ from nx_engine.contracts.compute import (
     ComputeRun,
     DoesNotFitError,
     Estimate,
+    Gpu,
     Override,
 )
 from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
@@ -39,7 +40,7 @@ from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
-from nx_engine.contracts.security import AuditCategory, AuditResult, Security
+from nx_engine.contracts.security import LOCAL_USER, AuditCategory, AuditResult, Security
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     RUN_FINISHED,
@@ -88,7 +89,7 @@ from .forks import (
 )
 from .line import RUN_FILES, TrainingOfALine
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
-from .plan import Planner, check_target, problem_of, upper_amount
+from .plan import Planner, best_gpu, check_target, problem_of, upper_amount
 from .prepare import check_dataset, prepare_run_folder
 from .rules import require_confirmed, unusual
 from .searches import Searches
@@ -225,10 +226,21 @@ class TrainingService:
 
     # --- start ------------------------------------------------------------------------
 
-    def launch(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> Run:
-        """Start one run from a run file."""
+    def launch(
+        self,
+        run_spec: RunSpec,
+        *,
+        project_id: str,
+        line_id: str,
+        override_reason: str | None = None,
+    ) -> Run:
+        """Start one run from a run file. `override_reason` starts it although the estimate says
+        that it may not fit."""
         self.check_line(project_id, line_id)
-        run_id = self._add_run(run_spec, project_id=project_id, line_id=line_id)
+        override = (
+            Override(reason=override_reason, actor=LOCAL_USER.name) if override_reason else None
+        )
+        run_id = self._add_run(run_spec, project_id=project_id, line_id=line_id, override=override)
         problem = self._start(run_id)
         if problem is not None:
             raise problem
@@ -507,6 +519,7 @@ class TrainingService:
                 | ({"parent_run_id": begin.run_id} if begin else {})
                 | ({"start_from_run_id": spec.start_from.run_id} if spec.start_from else {})
                 | ({"unusual_values": ", ".join(strange)} if strange else {})
+                | ({"override_reason": override.reason} if override else {})
                 | ({"search_id": of_search.search_id} if of_search else {}),
                 category=AuditCategory.JOB,
                 result=AuditResult.STARTED,
@@ -648,6 +661,18 @@ class TrainingService:
         else:
             self._change(row.id, start_with=None, code=None, reason=None)
 
+    def server_state(self, row: RunRow) -> tuple[str | None, bool]:
+        """What `compute` does for a run on a server, and whether the line to it is up."""
+        if RunState(row.state) in FINAL:
+            return None, True
+        try:
+            now = self._compute.get_run(row.id)
+        except Exception as error:
+            if problem_of(error) is None:
+                raise
+            return None, True  # Not handed to `compute` yet.
+        return now.step, now.connected
+
     def loading(self, run_id: str) -> ModelLoading | None:
         """How far the download of its base model is. None when it waits for none."""
         return self._downloads.view(run_id)
@@ -707,8 +732,19 @@ class TrainingService:
     def _settle(self, run_id: str, gpu_seconds: int) -> None:
         row = self.row(run_id)
         spec = load_run_file(row.run_file)
-        self._change(run_id, **money.settle(self._cost, row, spec, gpu_seconds))
+        gpu = self._gpu_of(row.target_id)
+        self._change(run_id, **money.settle(self._cost, row, spec, gpu_seconds, gpu))
         self._held_here.discard(run_id)
+
+    def _gpu_of(self, target_id: str) -> Gpu | None:
+        """The GPU that a run on this target uses. None when nobody can say it now."""
+        try:
+            targets = self._compute.targets()
+        except Exception as error:
+            if problem_of(error) is None:
+                raise
+            return None
+        return next((best_gpu(one.gpus) for one in targets if one.id == target_id), None)
 
     def _keep_in_budget(self, row: RunRow) -> None:
         """Holds the next part of a run that takes longer than planned, or pauses the run."""

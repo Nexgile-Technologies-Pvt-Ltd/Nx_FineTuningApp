@@ -83,6 +83,11 @@ class RunView(ContractModel):
     start_from_run_id: str | None
     """The run whose adapter this one went on from."""
     loading: ModelLoading | None
+    server_step: str | None = None
+    """What the app does for a run on a GPU server while the worker writes nothing yet, such as
+    sending the model. While the line is down, it says why."""
+    connected: bool = True
+    """False while the line to the GPU server is down. The run goes on there."""
     """Set while the base model is being downloaded, before the run starts."""
     created_at: UtcDatetime
     started_at: UtcDatetime | None
@@ -561,6 +566,7 @@ def _name_of(version: DatasetVersion) -> str:
 
 def _run_view(row: RunRow) -> RunView:
     spec = load_run_file(row.run_file)
+    server_step, connected = service().server_state(row)
     others = [stage.method.short_name for stage in spec.stages if stage.method is not Method.SFT]
     methods = dict.fromkeys([spec.tuning_name, *others])
     return RunView(
@@ -588,6 +594,8 @@ def _run_view(row: RunRow) -> RunView:
         has_adapter=bool(finished_adapters(service().folder(row.id), models=False)),
         start_from_run_id=spec.start_from.run_id if spec.start_from else None,
         loading=service().loading(row.id),
+        server_step=server_step,
+        connected=connected,
         created_at=row.created_at,
         started_at=row.started_at,
         ended_at=row.ended_at,

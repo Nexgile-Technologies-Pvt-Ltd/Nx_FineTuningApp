@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from nx_engine.contracts.compute import Estimate
+from nx_engine.contracts.compute import Estimate, Gpu, price_name
 from nx_engine.contracts.cost import (
     THIS_COMPUTER,
     BudgetRefusedError,
@@ -122,8 +122,12 @@ def _reserve_part(cost: Cost, row: RunRow, number: int) -> str | None:
     return held.id
 
 
-def settle(cost: Cost, row: RunRow, spec: RunSpec, gpu_seconds: int) -> dict[str, Any]:
-    """Pays for the time since the last payment, and frees what was held."""
+def settle(
+    cost: Cost, row: RunRow, spec: RunSpec, gpu_seconds: int, gpu: Gpu | None = None
+) -> dict[str, Any]:
+    """Pays for the time since the last payment, and frees what was held. The price book knows
+    the GPU by `price_name`, and a server by `own_gpu:<target id>`, as the estimate of `compute`
+    does. Without a GPU the base model names what was trained."""
     seconds = gpu_seconds - row.settled_seconds
     if seconds > 0:
         entry = CostEntry(
@@ -131,8 +135,10 @@ def settle(cost: Cost, row: RunRow, spec: RunSpec, gpu_seconds: int) -> dict[str
             occurred_at=row.part_started_at or row.started_at or row.created_at,
             scope=scope_of(row.project_id, row.line_id, row.id),
             source=CostSource(SourceKind.JOB, row.id),
-            item=spec.base_model.id,
-            path=THIS_COMPUTER if spec.target.kind is not TargetKind.SSH else row.target_id,
+            item=price_name(gpu) if gpu is not None else spec.base_model.id,
+            path=THIS_COMPUTER
+            if spec.target.kind is not TargetKind.SSH
+            else f"own_gpu:{row.target_id}",
             usage=GpuUsage(1, seconds),
         )
         if row.reservation_id is not None:

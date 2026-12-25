@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.compute import RunState
 from nx_engine.contracts.cost import Budget, BudgetScope, Spending
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.projects import LineAction, Stage, StageState
@@ -418,3 +420,73 @@ def test_the_module_answers_its_contract(lab: Lab) -> None:
 
     assert isinstance(registry.get(Training), Training)
     assert registry.get(Catalogue) is lab.catalogue
+
+
+def test_another_module_can_start_a_run_that_may_not_fit_and_says_why(
+    lab: Lab, choices: Callable[..., dict[str, Any]]
+) -> None:
+    """For a distillation, whose plan asked the person (#14, dev12)."""
+    spec = load_run_file(lab.post("/plan", choices(TINY_ID))["candidates"][0]["run_file"])
+    lab.compute.too_large.add(TINY_ID)
+    training = service()
+    with pytest.raises(Exception, match="22 GB are free"):
+        training.launch(spec, project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
+    run = training.launch(
+        spec,
+        project_id=CLAIMS_PROJECT_ID,
+        line_id=CLAIMS_LINE_ID,
+        override_reason="The person saw the estimate and starts it anyway.",
+    )
+    assert lab.wait(run.id)["state"] == "succeeded"
+    assert lab.compute.overrides[run.id].reason.startswith("The person saw the estimate")
+    [entry] = [
+        one
+        for one in lab.security.audit.search(AuditFilter(object_id=run.id)).entries
+        if one.action == "training.run_started"
+    ]
+    assert entry.details["override_reason"] == "The person saw the estimate and starts it anyway."
+
+
+def test_a_run_on_a_server_says_what_the_app_does_and_when_the_line_is_down(
+    lab: Lab, choices: Make
+) -> None:
+    """`ComputeRun.step` and `connected` reach the page of the run (#14, dev223)."""
+    lab.compute.speed = 1.0  # it does not end by itself during the test
+    run = start(lab, choices(TINY_ID))["runs"][0]
+    seen = lab.get(f"/runs/{run['id']}")
+    assert (seen["server_step"], seen["connected"]) == (None, True)
+    sending = "Sending the model and the data to GPU server: 1.2 GB of 4 GB"
+    lab.compute.runs[run["id"]] = replace(lab.compute.runs[run["id"]], step=sending)
+    assert lab.get(f"/runs/{run['id']}")["server_step"] == sending
+    away = "The server does not answer since 10:02. The run goes on there."
+    lab.compute.runs[run["id"]] = replace(lab.compute.runs[run["id"]], step=away, connected=False)
+    seen = lab.get(f"/runs/{run['id']}")
+    assert (seen["server_step"], seen["connected"]) == (away, False)
+    lab.post(f"/runs/{run['id']}/cancel")
+    ended = lab.wait(run["id"])
+    assert (ended["server_step"], ended["connected"]) == (None, True)
+
+
+def test_a_run_paused_before_it_began_says_why_and_can_be_started_anyway(
+    lab: Lab, choices: Make
+) -> None:
+    """Somebody else uses the GPU of the server (#14, dev223)."""
+    lab.compute.speed = 1.0  # neither ends by itself during the test
+    first = start(lab, choices(TINY_ID))["runs"][0]
+    second = start(lab, choices(TINY_ID))["runs"][0]
+    lab.compute.queue.remove(second["id"])
+    lab.compute.runs[second["id"]] = replace(
+        lab.compute.runs[second["id"]],
+        state=RunState.PAUSED,
+        reason="Another program uses the GPU: python (dana).",
+        next_step="Wait until it ends, or resume to start anyway.",
+    )
+    seen = lab.get(f"/runs/{second['id']}")
+    assert (seen["state"], seen["started_at"]) == ("paused", None)
+    assert seen["reason"] == "Another program uses the GPU: python (dana)."
+    assert seen["next_step"] == "Wait until it ends, or resume to start anyway."
+    assert lab.post(f"/runs/{second['id']}/resume")["state"] == "queued"
+    lab.post(f"/runs/{first['id']}/cancel")
+    assert lab.wait(second["id"], ("running",))["reason"] is None
+    lab.post(f"/runs/{second['id']}/cancel")
+    assert lab.wait(second["id"])["state"] == "cancelled"

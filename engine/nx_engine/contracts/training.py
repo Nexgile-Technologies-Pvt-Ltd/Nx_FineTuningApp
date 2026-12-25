@@ -1476,8 +1476,17 @@ more than once for one run."""
 class Training(Protocol):
     """The calls other modules make."""
 
-    def launch(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> Run:
-        """Start a run, or put it in the queue. Raises `TrainingError` when it may not start."""
+    def launch(
+        self,
+        run_spec: RunSpec,
+        *,
+        project_id: str,
+        line_id: str,
+        override_reason: str | None = None,
+    ) -> Run:
+        """Start a run, or put it in the queue. Raises `TrainingError` when it may not start.
+        `override_reason` starts it although the estimate says that it may not fit, and the
+        activity log names it."""
         ...
 
     def get_run(self, run_id: str) -> Run:

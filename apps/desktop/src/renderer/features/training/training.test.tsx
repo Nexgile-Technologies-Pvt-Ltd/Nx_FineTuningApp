@@ -199,6 +199,8 @@ function run(values: Partial<Run> = {}): Run {
     start_from_run_id: null,
     has_result: false,
     loading: null,
+    server_step: null,
+    connected: true,
     created_at: '2026-12-25T09:00:00Z',
     started_at: '2026-12-25T09:00:01Z',
     ended_at: null,
@@ -377,6 +379,53 @@ it('shows a download as part of the plan, and how far it is afterwards', async (
   expect(await screen.findByText('2 GB of 8 GB, 9 min left')).toBeTruthy();
   expect(screen.getByRole('progressbar', { name: 'Downloading the base model' })).toBeTruthy();
   expect(screen.queryByText(/number 0 in the queue/)).toBeNull();
+});
+
+it('says what the app does for a run on a GPU server, and when the line is down', async () => {
+  const sent = run({
+    state: 'queued',
+    server_step: 'Sending the model and the data: 1.2 GB of 4 GB',
+  });
+  playEngine({
+    [`GET /runs/${sent.id}`]: () => [200, sent],
+    [`GET /runs/${sent.id}/events`]: () => [200, { state: 'queued', events: [], more: false }],
+  });
+  open(`/training/runs/${sent.id}`);
+  expect(await screen.findByText('Sending the model and the data: 1.2 GB of 4 GB')).toBeTruthy();
+  expect(screen.queryByText('The line to the GPU server is down')).toBeNull();
+});
+
+it('says that a run goes on while the line to its GPU server is down', async () => {
+  const away = run({ connected: false, server_step: 'The server does not answer since 10:02.' });
+  playEngine({
+    [`GET /runs/${away.id}`]: () => [200, away],
+    [`GET /runs/${away.id}/events`]: () => [200, { state: 'running', events: [], more: false }],
+  });
+  open(`/training/runs/${away.id}`);
+  expect(await screen.findByText('The line to the GPU server is down')).toBeTruthy();
+  expect(screen.getByText(/The run goes on there, and the app tries again/)).toBeTruthy();
+  expect(screen.getByText(/The server does not answer since 10:02/)).toBeTruthy();
+});
+
+it('says why a run is paused before it began, and starts it anyway', async () => {
+  const resumed = vi.fn((): Answer => [200, run({ state: 'queued' })]);
+  const waiting = run({
+    state: 'paused',
+    started_at: null,
+    reason: 'Another program uses the GPU: python (dana).',
+    next_step: 'Wait until it ends, or resume to start anyway.',
+  });
+  playEngine({
+    [`GET /runs/${waiting.id}`]: () => [200, waiting],
+    [`GET /runs/${waiting.id}/events`]: () => [200, { state: 'paused', events: [], more: false }],
+    [`POST /runs/${waiting.id}/resume`]: resumed,
+  });
+  open(`/training/runs/${waiting.id}`);
+  expect(await screen.findByText('Another program uses the GPU: python (dana).')).toBeTruthy();
+  expect(screen.getByText('Wait until it ends, or resume to start anyway.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Fork run' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume run' }));
+  await waitFor(() => expect(resumed).toHaveBeenCalled());
 });
 
 it('keeps the checkpoint of a failed run as a version, with a reason', async () => {

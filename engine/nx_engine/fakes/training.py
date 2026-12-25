@@ -425,7 +425,14 @@ class FakeTraining:
         self._worked: dict[str, float] = {}
         self._since: dict[str, float | None] = {}
 
-    def launch(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> Run:
+    def launch(
+        self,
+        run_spec: RunSpec,
+        *,
+        project_id: str,
+        line_id: str,
+        override_reason: str | None = None,
+    ) -> Run:
         run = Run(
             id=str(uuid4()),
             project_id=project_id,

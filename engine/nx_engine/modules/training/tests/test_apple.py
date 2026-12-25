@@ -17,7 +17,7 @@ from nx_engine.fakes.compute import SERVER_TARGET_ID, workstation
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
-from ..apple import mlx_problem
+from ..apple import MLX_ADAPTER, mlx_problem
 from .conftest import Lab
 from .worker_compute import TINIEST_ID, TINY_ID, mac
 
@@ -98,10 +98,13 @@ def test_quantised_weights_are_there_on_a_mac(on_a_mac: Lab, choices: Make) -> N
 
 
 def test_the_plan_says_where_the_adapter_can_be_used(on_a_mac: Lab, choices: Make) -> None:
+    """The app converts a LoRA adapter from a Mac for other servers, and not a DoRA one."""
     plan = on_a_mac.post("/plan", choices(TINY_ID))
-    assert any("vLLM cannot load it" in warning for warning in plan["warnings"])
-    plan = on_a_mac.post("/plan", choices(TINY_ID, target_id=SERVER_TARGET_ID))
-    assert not any("vLLM" in warning for warning in plan["warnings"])
+    assert MLX_ADAPTER not in plan["warnings"]
+    dora = choices(TINY_ID, adapter={"type": "dora"})
+    assert MLX_ADAPTER in on_a_mac.post("/plan", dora)["warnings"]
+    elsewhere = choices(TINY_ID, adapter={"type": "dora"}, target_id=SERVER_TARGET_ID)
+    assert MLX_ADAPTER not in on_a_mac.post("/plan", elsewhere)["warnings"]
 
 
 # Which models MLX can load

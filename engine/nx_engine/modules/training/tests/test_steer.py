@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 
-from nx_engine.contracts.cost import Budget, BudgetScope, CostFilter, Spending
+from nx_engine.contracts.compute import price_name
+from nx_engine.contracts.cost import THIS_COMPUTER, Budget, BudgetScope, CostFilter, Spending
 from nx_engine.contracts.pricing import GpuUsage, Money
 from nx_engine.contracts.security import AuditFilter
 from nx_engine.contracts.training import RUN_FINISHED, RunInputs, load_run_file, read_checkpoint
@@ -88,6 +89,14 @@ def test_a_run_goes_on_after_a_pause_and_pays_for_each_part(lab: Lab, choices: M
     assert second[0] == first[0]
     whole = lab.get(f"/runs/{run['id']}/events")["events"][-1]["elapsed_s"]
     assert sum(second) == round(whole)
+    # The price book knows the GPU of this computer by its short name (#14, dev223).
+    [gpu] = lab.compute.targets()[0].gpus
+    items = {
+        (line.entry.item, line.entry.path)
+        for line in lab.cost.entries(CostFilter()).items
+        if line.entry.scope.job_id == run["id"]
+    }
+    assert items == {(price_name(gpu), THIS_COMPUTER)}
     actions = [
         entry.action
         for entry in lab.security.audit.search(AuditFilter(object_id=run["id"])).entries

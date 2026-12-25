@@ -62,7 +62,11 @@ export function RunScreen({ params }: ScreenProps) {
   useEffect(() => {
     if (live.state !== null && state !== null && live.state !== state) reload?.();
   }, [live.state, state, reload]);
-  useRefresh(run.status === 'ready' && run.data.loading !== null, () => reload?.());
+  // A download, or a run that is sent to a GPU server, writes no events yet.
+  const waits =
+    run.status === 'ready' &&
+    (run.data.loading !== null || Boolean(run.data.server_step) || !run.data.connected);
+  useRefresh(waits, () => reload?.());
 
   return (
     <Load state={run} loadingLabel="Loading the run">
@@ -212,6 +216,13 @@ function Now(props: { run: Run; live: LiveEvents; stages: readonly StageValues[]
         <JobStatusLabel state={run.state} />
       </div>
       {run.loading && <ModelDownload loading={run.loading} />}
+      {run.connected ? (
+        run.server_step && <p role="status">{run.server_step}</p>
+      ) : (
+        <Notice tone="warn" title="The line to the GPU server is down">
+          The run goes on there, and the app tries again. {run.server_step}
+        </Notice>
+      )}
       {run.state === 'running' && (
         <Progress
           label={`${part}${phase ? PHASE[phase.phase] : 'Starting'}`}
@@ -444,10 +455,10 @@ function Result({ run }: { run: Run }) {
             <Notice tone="info">This run left no adapter that can be used.</Notice>
           )}
           {record?.adapter?.format === 'mlx' && (
-            <Notice tone="info" title="This adapter is for MLX on a Mac">
-              It works in the chat on a Mac with the same base model. A GPU server with vLLM cannot
-              load it. It would have to be converted to the PEFT format first, and this version of
-              the app cannot do that.
+            <Notice tone="info" title="This adapter is in the format of MLX">
+              The chat on a Mac with the same base model uses it as it is. Other model servers get a
+              copy that the app converts by itself. A DoRA adapter from a Mac cannot be converted
+              yet.
             </Notice>
           )}
           {record && <Record record={record} />}

@@ -282,7 +282,7 @@ class Planner:
                 "Each model cuts text into tokens in its own way, so their losses cannot be "
                 "compared with each other. Compare the models with a test set."
             )
-        if is_apple(target):
+        if is_apple(target) and choices.adapter.type is AdapterType.DORA:
             warnings.append(MLX_ADAPTER)
         for stage, version in zip(choices.stages, versions, strict=True):
             if stage.method.compares:
@@ -410,7 +410,7 @@ class Planner:
                     weights_bytes=model.weights_bytes(16),
                 )
             )
-        gpu = _best(target.gpus)
+        gpu = best_gpu(target.gpus)
         return recommend(
             [
                 Part(method, shape_of(version, self._datasets) if version else None)
@@ -501,7 +501,7 @@ class Planner:
         """What the run file says about the place. It has no names or addresses."""
         if target.kind is not ComputeTargetKind.LOCAL:
             return Target(kind=TargetKind.SSH, id=target.id)
-        gpu = _best(target.gpus)
+        gpu = best_gpu(target.gpus)
         if gpu is not None:
             apple = gpu.vendor is GpuVendor.APPLE
             return Target(kind=TargetKind.LOCAL_APPLE if apple else TargetKind.LOCAL_NVIDIA)
@@ -728,7 +728,8 @@ def validation_warning(version: DatasetVersion) -> str | None:
     return None
 
 
-def _best(gpus: Sequence[Gpu]) -> Gpu | None:
+def best_gpu(gpus: Sequence[Gpu]) -> Gpu | None:
+    """The one that a run uses: the largest that can train."""
     able = [gpu for gpu in gpus if gpu.can_train]
     return max(able, key=lambda gpu: gpu.memory_total_bytes or 0, default=None)
 
@@ -737,7 +738,7 @@ def suggest(models: Sequence[ModelChoice], target: ComputeTarget) -> list[str]:
     """Three candidates to begin with: the largest ones whose weights take at most half of the
     GPU, from three different publishers when possible. Models that are already here come first.
     The plan then says for each of them whether it really fits (proposed)."""
-    gpu, apple = _best(target.gpus), is_apple(target)
+    gpu, apple = best_gpu(target.gpus), is_apple(target)
     room = (gpu.memory_free_bytes or gpu.memory_total_bytes or 0) // 2 if gpu else 0
 
     def fits(choice: ModelChoice) -> bool:
@@ -781,7 +782,7 @@ def total_time(seconds: Sequence[int | None], lanes: int) -> int | None:
 
 
 def weights_choices(model: ModelEntry | None, target: ComputeTarget) -> list[WeightsChoice]:
-    gpu = _best(target.gpus)
+    gpu = best_gpu(target.gpus)
     size: Callable[[int], int | None] = model.weights_bytes if model else lambda _bits: None
     full = size(16)
     choices = []

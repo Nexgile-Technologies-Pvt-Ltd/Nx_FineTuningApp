@@ -55,10 +55,11 @@ ON_A_MAC = (
 )
 
 MLX_ADAPTER = (
-    "On a Mac the result is an adapter in the format of MLX, for the chat on this Mac. A GPU "
-    "server with vLLM cannot load it. It would have to be converted to the PEFT format first, "
-    "and this version of the app cannot do that. For vLLM, train on a GPU server."
+    "On a Mac the result is an adapter in the format of MLX. The chat on this Mac uses it as it "
+    "is, and other model servers get a copy that the app converts by itself. A DoRA adapter from "
+    "a Mac cannot be converted yet: for other servers, train DoRA on a GPU server."
 )
+"""`serving/from_mlx.py` converts adapters of the kind `lora`, and refuses others (#14, dev223)."""
 
 
 def is_apple(target: Target) -> bool:

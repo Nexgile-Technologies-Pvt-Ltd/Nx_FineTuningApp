@@ -183,7 +183,9 @@ class WorkerCompute(FakeCompute):
         return self.runs[run_id]
 
     def resume(self, run_id: str) -> ComputeRun:
-        self.runs[run_id] = replace(self.runs[run_id], state=RunState.QUEUED, ended_at=None)
+        self.runs[run_id] = replace(
+            self.runs[run_id], state=RunState.QUEUED, ended_at=None, reason=None, next_step=None
+        )
         self.queue.append(run_id)
         return self.get_run(run_id)
 

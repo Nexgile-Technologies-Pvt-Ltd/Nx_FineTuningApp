@@ -55,7 +55,8 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
           Cancel run
         </Button>
       )}
-      {(ENDED.has(run.state) || (isAlone && run.state === 'paused')) && (
+      {/* A run that was paused before it began has no checkpoint to fork from. */}
+      {(ENDED.has(run.state) || (isAlone && run.state === 'paused' && run.started_at !== null)) && (
         <Button icon="copy" onClick={() => void navigate(`/training/runs/${run.id}/fork`)}>
           Fork run
         </Button>
