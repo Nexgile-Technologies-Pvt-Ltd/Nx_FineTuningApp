@@ -460,3 +460,41 @@
   border-color: var(--nx-accent);
   border-inline-start-width: 0.375rem;
 }
+
+/* Messages --------------------------------------------------------------------- */
+
+.projects-channels {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.projects-channels > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: flex-end;
+  gap: var(--nx-3);
+  padding-block: var(--nx-4);
+}
+
+.projects-channels > li + li {
+  border-block-start: 1px solid var(--nx-line);
+}
+
+.projects-channel {
+  display: grid;
+  flex: 1 1 min(28rem, 100%);
+  gap: var(--nx-1);
+}
+
+.projects-channel > * {
+  margin: 0;
+}
+
+.projects-hours {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--nx-4);
+}
