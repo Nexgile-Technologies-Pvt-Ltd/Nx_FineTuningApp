@@ -181,11 +181,9 @@ def _server(args: argparse.Namespace) -> int:
         if args.check:
             found = server.check(settings)
             for finding in found:
-                answer = (
-                    f"NO. {finding.problem} {finding.problem.next_step}"
-                    if finding.problem
-                    else "yes"
-                )
+                answer = f"yes, but note: {finding.warning}." if finding.warning else "yes"
+                if finding.problem:
+                    answer = f"NO. {finding.problem} {finding.problem.next_step}"
                 sys.stdout.write(f"{finding.what}: {answer}\n")
             return 1 if any(finding.problem for finding in found) else 0
         if args.migrate:
