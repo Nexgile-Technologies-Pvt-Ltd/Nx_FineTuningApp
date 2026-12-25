@@ -197,6 +197,8 @@ def served(folder: Path, environment: Path, command: list[str]) -> Iterator[str]
                 start_new_session=True,
             )
         url = f"http://127.0.0.1:{port}"
+        # `# type: ignore` below: mypy on Windows does not know process groups, and this file only
+        # runs on Linux and macOS.
         try:
             until = time.monotonic() + WAIT
             while not is_ready(url):
@@ -207,11 +209,11 @@ def served(folder: Path, environment: Path, command: list[str]) -> Iterator[str]
             yield url
         finally:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(server.pid, signal.SIGTERM)
+                os.killpg(server.pid, signal.SIGTERM)  # type: ignore[attr-defined]
             with contextlib.suppress(subprocess.TimeoutExpired):
                 server.wait(20)
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(server.pid, signal.SIGKILL)
+                os.killpg(server.pid, signal.SIGKILL)  # type: ignore[attr-defined]
             shutil.rmtree(home, ignore_errors=True)
 
 

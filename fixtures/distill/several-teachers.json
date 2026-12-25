@@ -799,6 +799,7 @@
       ],
       "notes": [
         "Sample Unknown Terms 7B was left out, so nobody taught the student about “Sample: Household”. The terms of Sample Unknown Terms 7B are unknown.",
+        "The teachers answered for 170 of the 300 test cases, and the gap counts only those. The others are about categories whose teacher was left out.",
         "There is no ordinary fine-tune to compare with, so nobody knows whether the same was possible without a teacher."
       ],
       "general": null

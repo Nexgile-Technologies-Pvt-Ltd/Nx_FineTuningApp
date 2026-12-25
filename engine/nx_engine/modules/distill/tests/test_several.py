@@ -465,6 +465,23 @@ def test_the_result_and_the_cost_of_each_teacher_and_category(two: Bench, table:
     assert (parts[None]["prompts"], parts[None]["teacher"]) == (20, None)
     names = {one["name"]: one["teacher_name"] for one in view["report"]["categories"]}
     assert names[TRAVEL] == HOSTED
+    assert not any("the gap counts only" in note for note in view["report"]["notes"])
+
+
+def test_the_report_says_that_the_gap_leaves_out_a_locked_category(two: Bench, table: Make) -> None:
+    two.catalogue._approved.clear()
+    run = two.start(table(compare_with_ordinary=False, test_general_skills=False))
+    two.jobs.run_all()
+    training = two.get(f"/runs/{run['id']}")["training_run_id"]
+    version = register(two, training, 150)
+    two.evaluation.set_categories(
+        version.id, {MOTOR: (125, 150), HOUSE: (105, 130), TRAVEL: (12, 20)}
+    )
+    two.training._change(training, state=TrainingState.SUCCEEDED)
+    service().flow.advance(run["id"])
+    report = report_of(two, run)["report"]
+    (note,) = [note for note in report["notes"] if "the gap counts only those" in note]
+    assert note.startswith("The teachers answered for 280 of the 300 test cases")
 
 
 def test_the_screens_show_what_the_engine_says(two: Bench, table: Make) -> None:

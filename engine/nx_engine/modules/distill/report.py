@@ -210,7 +210,11 @@ def report_of(
         ),
         why_no_ratio=why_not,
         categories=_categories(by_role, pairs),
-        notes=[*notes, *_about_the_ordinary_one(by_role, pairs, verdict)],
+        notes=[
+            *notes,
+            *_about_cases_without_a_teacher(scores),
+            *_about_the_ordinary_one(by_role, pairs, verdict),
+        ],
         general=general,
     )
 
@@ -484,6 +488,17 @@ def _incomplete(
     found = pairs.student.get(DistilRole.UNTUNED)
     detail = "" if found is None else found.overall.detail
     return "The test says nothing yet.", detail or "The tests cannot be compared.", look
+
+
+def _about_cases_without_a_teacher(scores: Mapping[DistilRole, DistilScore]) -> list[str]:
+    """Several teachers, and one of them was left out because of its licence."""
+    teacher, untuned = scores.get(DistilRole.TEACHER), scores.get(DistilRole.UNTUNED)
+    if teacher is None or untuned is None or teacher.cases >= untuned.cases:
+        return []
+    return [
+        f"The teachers answered for {teacher.cases:,} of the {untuned.cases:,} test cases, and the "
+        "gap counts only those. The others are about categories whose teacher was left out."
+    ]
 
 
 def _about_the_ordinary_one(

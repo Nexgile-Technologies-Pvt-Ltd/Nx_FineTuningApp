@@ -1,7 +1,7 @@
 """The real app with the real add-on packs, for tests that train and ask tiny models.
 
-`catalogue/tests/test_retests_real.py` and `distill/tests/test_repair_real.py` load this file. It
-only uses the API and the contracts. `make_model.py` and `teach_model.py` beside it make the models.
+`catalogue/tests/test_retests_real.py`, `distill/tests/test_repair_real.py` and
+`distill/tests/test_several_real.py` load this file. It only uses the API and the contracts. `make_model.py` and `teach_model.py` beside it make the models.
 Models and claims are made up.
 """
 
@@ -216,6 +216,39 @@ class App:
         self.until(is_done)
         made = self.until(lambda: registry.get(Registry).find_by_run(run_id))
         return str(made.id)
+
+    def distil(self, ids: dict[str, str], **choices: Any) -> dict[str, Any]:
+        """From the plan to the end, with a person who says yes to every decision. `plan` and
+        `path` are in the answer too."""
+        settings = {
+            "epochs": 3,
+            "learning_rate": 0.01,  # A tiny model has to learn everything.
+            "batch_size": 8,
+            "gradient_accumulation": 1,
+            "gradient_checkpointing": False,
+        }
+        body = {
+            "project_id": ids["project_id"],
+            "line_id": ids["line_id"],
+            "budget": {"amount": "5.00", "currency": "USD"},
+            "longest_answer": 32,
+            "settings": settings | choices.pop("settings", {}),
+        } | choices
+        plan = self.call("POST", "/distill/plan", json=body)
+        assert plan["can_start"], plan["problems"]
+        body = {"choices": body, "confirmed": plan["digest"]}
+        path = f"/distill/runs/{self.call('POST', '/distill/runs', json=body)['id']}"
+
+        def ended() -> dict[str, Any] | None:
+            run: dict[str, Any] = self.call("GET", path)
+            if run["state"] == "paused" and run["code"] == "registry.gate_open":
+                self.approve_all(ids["project_id"])
+                return None
+            assert run["state"] not in ("paused", "failed", "cancelled"), run
+            return run if run["state"] == "succeeded" else None
+
+        done: dict[str, Any] = self.until(ended, 1_200)
+        return done | {"plan": plan, "path": path}
 
 
 @contextmanager

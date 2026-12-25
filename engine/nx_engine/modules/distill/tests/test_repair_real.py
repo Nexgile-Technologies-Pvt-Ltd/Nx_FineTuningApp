@@ -42,39 +42,6 @@ def app(tmp_path: Path) -> Iterator[Any]:
         yield found
 
 
-def distil(app: Any, ids: dict[str, str], **choices: Any) -> dict[str, Any]:
-    """From the plan to the end, with a person who says yes to every decision."""
-    settings = {
-        "epochs": 3,
-        "learning_rate": 0.01,  # A tiny model has to learn everything.
-        "batch_size": 8,
-        "gradient_accumulation": 1,
-        "gradient_checkpointing": False,
-    }
-    body = {
-        "project_id": ids["project_id"],
-        "line_id": ids["line_id"],
-        "budget": {"amount": "5.00", "currency": "USD"},
-        "longest_answer": 32,
-        "settings": settings | choices.pop("settings", {}),
-    } | choices
-    plan = app.call("POST", "/distill/plan", json=body)
-    assert plan["can_start"], plan["problems"]
-    print(*plan["warnings"], sep="\n")
-    started = app.call("POST", "/distill/runs", json={"choices": body, "confirmed": plan["digest"]})
-    path = f"/distill/runs/{started['id']}"
-
-    def ended() -> dict[str, Any] | None:
-        run: dict[str, Any] = app.call("GET", path)
-        if run["state"] == "paused" and run["code"] == "registry.gate_open":
-            app.approve_all(ids["project_id"])
-            return None
-        assert run["state"] not in ("paused", "failed", "cancelled"), run
-        return run if run["state"] == "succeeded" else None
-
-    return app.until(ended, 1_200) | {"path": path}  # type: ignore[no-any-return]
-
-
 def test_a_repair_with_tiny_models(app: Any) -> None:
     app.install(PackKind.TRAINER)
     app.install(PackKind.MODEL_SERVER)
@@ -93,8 +60,7 @@ def test_a_repair_with_tiny_models(app: Any) -> None:
     assert (own, "tuned", None) in {(it["id"], it["kind"], it["blocked_reason"]) for it in teachers}
     from_dataset = {"line_id": line_id, "name": "SAMPLE Claims", "version_id": ids["dataset_id"]}
     prompts = app.call("POST", "/distill/prompt-sets/from-dataset", json=from_dataset)
-    first = distil(
-        app,
+    first = app.distil(
         ids,
         name="SAMPLE Distillation",
         teacher_id=own,
@@ -117,8 +83,7 @@ def test_a_repair_with_tiny_models(app: Any) -> None:
     offer = app.call("GET", f"{first['path']}/repair")
     assert (offer["problem"], offer["teacher_id"]) == (None, small)
     general = app.call("POST", "/distill/prompt-sets/general", json={"line_id": line_id})
-    second = distil(
-        app,
+    second = app.distil(
         ids,
         name="SAMPLE Repair",
         repairs_run_id=first["id"],
