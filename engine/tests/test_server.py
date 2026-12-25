@@ -309,6 +309,12 @@ def test_the_check_names_each_thing_that_is_missing(
     assert "it has no bucket" in str(storage.problem)
     assert folder.problem is None
 
+    nobody = replace(settings.server.bucket, endpoint="http://127.0.0.1:9")
+    [_, storage, _] = server.check(
+        replace(settings, server=replace(settings.server, bucket=nobody))
+    )
+    assert "no answer from 127.0.0.1 (EndpointConnectionError)" in str(storage.problem)
+
 
 # --- The settings --------------------------------------------------------------------------------------------------
 
@@ -356,6 +362,27 @@ def test_everything_that_is_missing_is_named_at_once(tmp_path: Path) -> None:
         server_settings.read(given)
     for name in ("NX_DATABASE_TLS", "NX_STORAGE_ENDPOINT", "`storage-secret-key`", "32 characters"):
         assert name in error.value.detail
+
+
+def test_the_settings_of_the_backups(tmp_path: Path) -> None:
+    given = environment(tmp_path / "s", NX_BACKUP_BUCKET="nx-backups", NX_BACKUP_EVERY_MINUTES="15")
+    newer, older = "a made-up key that has spaces in it", "k" * 44
+    (tmp_path / "s" / "backup-key").write_text(f"{newer}\r\n\n {older}\n")
+    found = server_settings.read(given)
+    assert found.server
+    backup = found.server.backup
+    assert backup
+    assert backup.keys == (newer, older)
+    assert (backup.bucket.name, backup.bucket.prefix) == ("nx-backups", "team-ai/nx")
+    assert (backup.every_minutes, backup.keep_days) == (15, 35)
+    assert newer not in repr(found)
+    assert server_settings.read(environment(tmp_path / "s")).server.backup is None  # type: ignore[union-attr]
+
+    (tmp_path / "s" / "backup-key").write_text("short")
+    with pytest.raises(SettingsMissingError) as error:
+        server_settings.read({**given, "NX_BACKUP_BUCKET": "nx-files"})
+    assert "`backup-key` needs 32 characters" in error.value.detail
+    assert "a bucket of their own" in error.value.detail
 
 
 # --- As a program ---------------------------------------------------------------------------------------------------

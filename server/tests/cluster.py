@@ -188,7 +188,12 @@ class Installation:
     def install(self, *more: str) -> str:
         """Install or upgrade, and wait until the server is ready."""
         wait = ("--install", "--wait", "--timeout", "150s")
-        return self.helm("upgrade", self.name, str(CHART), *wait, *self.values(*more))
+        try:
+            return self.helm("upgrade", self.name, str(CHART), *wait, *self.values(*more))
+        except Failed as error:
+            pods = ("logs", "-l", f"app.kubernetes.io/instance={self.name}", "--all-containers")
+            said = self.account.kubectl("-n", self.namespace, *pods, "--tail=60", "--ignore-errors")
+            raise Failed(f"{error}\n{said}") from None
 
     def uninstall(self) -> None:
         """Remove the installation."""

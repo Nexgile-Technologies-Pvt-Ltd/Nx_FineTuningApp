@@ -172,7 +172,11 @@ def test_with_sign_in_the_database_keeps_projects_apart(new: Callable[..., Insta
 def test_a_backup_comes_back_in_an_empty_cluster(
     new: Callable[..., Installation], site: Site, tmp_path: Path
 ) -> None:
-    backups = ("backup.enabled=true", "backup.bucket=made-up-backups")
+    backups = (
+        "backup.enabled=true",
+        "backup.bucket=made-up-backups",
+        f"backup.endpoint=https://{Site.STORAGE}",
+    )
     old = new()
     old.install(*backups)
     old.call(GREETINGS, {"name": "Zoë"})

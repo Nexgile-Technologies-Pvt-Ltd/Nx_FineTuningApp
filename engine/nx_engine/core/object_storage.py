@@ -317,7 +317,9 @@ class ObjectStore(RemoteStore):
                 raise StorageUnreachableError(f"it has no bucket “{self._bucket}”.") from error
             raise StorageUnreachableError(f"it refuses the request (HTTP {status}).") from error
         except (BotoCoreError, OSError) as error:
-            raise StorageUnreachableError(f"no answer ({type(error).__name__}).") from error
+            asked = getattr(error, "kwargs", {}).get("endpoint_url")
+            who = f" from {urlsplit(asked).hostname}" if asked else ""
+            raise StorageUnreachableError(f"no answer{who} ({type(error).__name__}).") from error
 
 
 class _ObjectReader(io.RawIOBase):

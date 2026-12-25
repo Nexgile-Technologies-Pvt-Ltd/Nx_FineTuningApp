@@ -3,19 +3,12 @@
   "title": "Settings of the team server",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "image",
-    "secretName",
-    "database",
-    "storage"
-  ],
+  "required": ["image", "secretName", "database", "storage"],
   "properties": {
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "repository"
-      ],
+      "required": ["repository"],
       "properties": {
         "registry": {
           "type": "string"
@@ -32,11 +25,7 @@
           "pattern": "^(sha256:[0-9a-f]{64})?$"
         },
         "pullPolicy": {
-          "enum": [
-            "Always",
-            "IfNotPresent",
-            "Never"
-          ]
+          "enum": ["Always", "IfNotPresent", "Never"]
         },
         "pullSecrets": {
           "type": "array",
@@ -63,9 +52,7 @@
     "database": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "host"
-      ],
+      "required": ["host"],
       "properties": {
         "host": {
           "type": "string",
@@ -85,25 +72,17 @@
           "minLength": 1
         },
         "tls": {
-          "enum": [
-            "verify",
-            "off"
-          ]
+          "enum": ["verify", "off"]
         }
       }
     },
     "storage": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "bucket"
-      ],
+      "required": ["bucket"],
       "properties": {
         "kind": {
-          "enum": [
-            "s3",
-            "azure"
-          ]
+          "enum": ["s3", "azure"]
         },
         "bucket": {
           "type": "string",
@@ -144,10 +123,7 @@
           "type": "boolean"
         },
         "kind": {
-          "enum": [
-            "s3",
-            "azure"
-          ]
+          "enum": ["s3", "azure"]
         },
         "bucket": {
           "type": "string"
@@ -292,16 +268,10 @@
       "additionalProperties": false,
       "properties": {
         "requests": {
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": ["object", "null"]
         },
         "limits": {
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": ["object", "null"]
         }
       }
     },
@@ -310,11 +280,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "enum": [
-            "ClusterIP",
-            "NodePort",
-            "LoadBalancer"
-          ]
+          "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
         },
         "annotations": {
           "type": "object"
@@ -362,9 +328,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": [
-          "name"
-        ]
+        "required": ["name"]
       }
     },
     "migration": {
@@ -411,14 +375,10 @@
   "allOf": [
     {
       "if": {
-        "required": [
-          "restore"
-        ],
+        "required": ["restore"],
         "properties": {
           "restore": {
-            "required": [
-              "backup"
-            ],
+            "required": ["backup"],
             "properties": {
               "backup": {
                 "minLength": 1

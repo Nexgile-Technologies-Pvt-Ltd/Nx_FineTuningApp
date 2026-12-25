@@ -151,7 +151,9 @@ class AzureStore(RemoteStore):
                 f"it refuses the request (HTTP {error.status_code})."
             ) from error
         except (AzureError, OSError) as error:
-            raise StorageUnreachableError(f"no answer ({type(error).__name__}).") from error
+            raise StorageUnreachableError(
+                f"no answer from {self._hosts[0]} ({type(error).__name__})."
+            ) from error
 
 
 def _no_container(error: ResourceNotFoundError) -> bool:

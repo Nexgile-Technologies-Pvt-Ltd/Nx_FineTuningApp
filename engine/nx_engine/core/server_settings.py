@@ -130,7 +130,8 @@ def read(environment: Mapping[str, str]) -> Settings:
     def backup() -> BackupSettings | None:
         if not environment.get("NX_BACKUP_BUCKET", "").strip():
             return None
-        keys = (secret("backup-key") or "").split()
+        lines = (line.strip() for line in (secret("backup-key") or "").splitlines())
+        keys = [line for line in lines if line]
         if any(len(key) < MIN_TOKEN for key in keys):
             problems.append(f"Each line of the secret `backup-key` needs {MIN_TOKEN} characters.")
         there = bucket("BACKUP")

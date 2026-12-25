@@ -57,7 +57,8 @@ storage:
 # Backups of the database and of all files, sealed with `backup-key`. See ../README.md.
 backup:
   enabled: false
-  # As for the storage. This has to be another bucket, best in another region or data centre.
+  # These mean the same as for the storage, but take nothing over from there: without an endpoint, this is Amazon S3.
+  # It has to be another bucket, best in another region or data centre.
   kind: s3
   bucket: ""
   prefix: ""

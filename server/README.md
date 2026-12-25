@@ -70,6 +70,7 @@ Add the file to the secret of the installation, together with `backup-access-key
 backup:
   enabled: true
   bucket: nx-backups
+  endpoint: https://storage.example.com    # leave it out for Amazon S3
 ```
 
 `GET /api/v1/core/server/backups` says how they are, and `problems` is empty when all is well. The user of the database has to be allowed to make a schema for the monthly test: `GRANT CREATE ON DATABASE nx TO nx`.
