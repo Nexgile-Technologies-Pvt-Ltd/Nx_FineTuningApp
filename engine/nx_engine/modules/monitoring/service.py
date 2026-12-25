@@ -35,6 +35,7 @@ from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.monitoring import (
     DEFAULT_LIMIT,
     TOPIC_CHECK,
+    TOPIC_REFRESH,
     AlertKind,
     CaseWatch,
     CheckFinding,
@@ -68,7 +69,13 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
-from nx_engine.contracts.registry import TOPIC_GATE_DECIDED, Gates, Registry, Version
+from nx_engine.contracts.registry import (
+    TOPIC_GATE_DECIDED,
+    TOPIC_STATUS_CHANGED,
+    Gates,
+    Registry,
+    Version,
+)
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import (
     LOCAL_USER,
@@ -128,6 +135,8 @@ from nx_engine.modules.monitoring.ports import (
 from nx_engine.modules.monitoring.refresh import TICK_SECONDS as REFRESH_TICK_SECONDS
 from nx_engine.modules.monitoring.refresh import Refreshes, RefreshParts
 from nx_engine.modules.monitoring.refresh_data import DataParts
+from nx_engine.modules.monitoring.removals import TICK_SECONDS as REMOVAL_TICK_SECONDS
+from nx_engine.modules.monitoring.removals import RemovalParts, Removals
 from nx_engine.modules.monitoring.schedule import (
     Ticker,
     WallClock,
@@ -174,6 +183,7 @@ class Parts:
     llm: Llm
     traces: LiveTraces
     scoring: LiveScoring
+    security: Security
     audit: Audit
     publish: Publish
     clock: Clock = utc_now
@@ -273,6 +283,23 @@ class MonitoringService:
                 look_at_cases=self.test_case_book.look,
                 checks=self._checks_of,
                 is_stepping_back=self.step_backs.is_open,
+            ),
+            self.alert_book,
+        )
+        self.removals = Removals(
+            RemovalParts(
+                session=parts.session,
+                read_session=parts.read_session,
+                projects=parts.projects,
+                data=data,
+                training=parts.training,
+                security=parts.security,
+                audit=parts.audit,
+                publish=parts.publish,
+                clock=parts.clock,
+                as_the_app=parts.as_the_app,
+                refreshes=self.refreshes,
+                test_cases=self.test_case_book,
             ),
             self.alert_book,
         )
@@ -1036,6 +1063,7 @@ class MonitoringService:
         with self._session() as session:
             for table in _OF_A_LINE:
                 session.execute(delete(table).where(table.line_id == line_id))
+            self.removals.forget_line(session, line_id)
             self._parts.audit.record(
                 "monitoring.line_deleted", "model_line", line_id, {}, actor=THE_APP, session=session
             )
@@ -1171,15 +1199,20 @@ def start() -> None:
     refreshes = Ticker(_service.refreshes.tick, REFRESH_TICK_SECONDS)
     # And a model that writes drafts for test cases takes its time.
     cases = Ticker(_service.test_case_book.tick, CASES_TICK_SECONDS)
-    _tickers = (checks, traffic, steps, refreshes, cases)
+    # And the search for a name reads every document of a project.
+    removals = Ticker(_service.removals.tick, REMOVAL_TICK_SECONDS)
+    _tickers = (checks, traffic, steps, refreshes, cases, removals)
     _service.wake, _service.live_traffic.wake = checks.wake, traffic.wake
     _service.step_backs.wake = steps.wake
     _service.refreshes.wake = refreshes.wake
     _service.test_case_book.wake = cases.wake
+    _service.removals.wake = removals.wake
     look_again = _service.refreshes.look_again
     _stop_listening = (
         events.subscribe(TOPIC_GATE_DECIDED, look_again),
         events.subscribe(TOPIC_VERSION_CHANGED, look_again),
+        events.subscribe(TOPIC_STATUS_CHANGED, _service.removals.look_again),
+        events.subscribe(TOPIC_REFRESH, _service.removals.look_again),
     )
     modules.get(Projects).register(MonitorStage(_service))
     for ticker in _tickers:
@@ -1219,6 +1252,7 @@ def _make() -> MonitoringService:
             llm=later(lambda: modules.get(Llm)),
             traces=NoTraces(),
             scoring=later(lambda: modules.get(Evaluation)),
+            security=later(lambda: modules.get(Security)),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
             who=lambda: modules.get(Security).identity.current(),

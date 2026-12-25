@@ -481,7 +481,8 @@ class RemovalRow(Base):
     document_ids: Mapped[list[str]] = mapped_column(JSON)
     kept_documents: Mapped[Json] = mapped_column(JSON)
     """Documents with the name in it that somebody decided to keep."""
-    notes: Mapped[list[str]] = mapped_column(JSON)
+    notes: Mapped[Json] = mapped_column(JSON)
+    """Where the app could not look, or cannot delete."""
     searched_at: Mapped[datetime | None]
     lines: Mapped[dict[str, Any]] = mapped_column(JSON)
     """For each model line what happens to its versions."""

@@ -239,6 +239,7 @@ class World:
                 llm=self.llm,
                 traces=self.stored,
                 scoring=self.judge,
+                security=self.security,
                 audit=self.security.audit,
                 publish=self.publish,
                 clock=self.clock,

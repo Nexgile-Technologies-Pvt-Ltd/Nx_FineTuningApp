@@ -10,7 +10,7 @@ It only reads. Each thing that is found says why it is in the list.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -49,6 +49,7 @@ from nx_engine.contracts.sources import (
     SourcesError,
     iter_documents,
 )
+from nx_engine.contracts.training import Training
 from nx_engine.modules.monitoring.names import NameSearch, SpellingBook, pattern
 from nx_engine.modules.monitoring.ports import amount, texts_in
 from nx_engine.modules.monitoring.refresh_data import DataParts, documents_now
@@ -111,10 +112,17 @@ class TouchedItem:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Note:
+    """A place where the app could not look, or cannot delete."""
+
+    what: str
+    why: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Found:
     items: tuple[TouchedItem, ...]
-    notes: tuple[str, ...]
-    """Where the app could not look, in plain sentences."""
+    notes: tuple[Note, ...]
 
     def of(self, kind: ItemKind) -> list[TouchedItem]:
         return [it for it in self.items if it.kind is kind]
@@ -186,10 +194,16 @@ def is_teacher(version: Version, record: TeacherRecord) -> bool:
 
 class RemovalData:
     def __init__(
-        self, parts: DataParts, projects: Projects, audit: Audit, security: Security
+        self,
+        parts: DataParts,
+        projects: Projects,
+        training: Training,
+        audit: Audit,
+        security: Security,
     ) -> None:
         self._parts = parts
         self._projects = projects
+        self._training = training
         self._audit = audit
         self._security = security
 
@@ -264,11 +278,11 @@ class RemovalData:
             *self._document_items(subject),
             *self._dataset_items(rows, gone),
             *self._version_items(versions, why, lines),
-            *self._test_items(subject, lines.values()),
+            *self.test_sets(subject),
         ]
         return Found(
             items=(*items, *self._copies(subject.project_id, items)),
-            notes=tuple(self._notes(subject, lines.values())),
+            notes=tuple(self._notes(subject, lines.values(), {*rows, *gone})),
         )
 
     def _traced(self, subject: Subject) -> dict[NodeKind, dict[str, TraceNode]]:
@@ -436,9 +450,10 @@ class RemovalData:
                 since=version.registered_at,
             )
 
-    def _test_items(self, subject: Subject, lines: Iterable[ModelLine]) -> Iterator[TouchedItem]:
+    def test_sets(self, subject: Subject) -> Iterator[TouchedItem]:
+        """Those with a case that has to go, as they are now."""
         name = pattern(subject.spellings) if subject.spellings else None
-        for line in lines:
+        for line in self._lines(subject.project_id):
             sourced = self._cases_from(line, subject.document_ids)
             for test_set in self._parts.evaluation.list_test_sets(line.id):
                 own = [it for it in sourced if it.test_set_id == test_set.id]
@@ -490,7 +505,20 @@ class RemovalData:
                 if cursor is None:
                     break
 
-    def _notes(self, subject: Subject, lines: Iterable[ModelLine]) -> Iterator[str]:
+    def _notes(
+        self, subject: Subject, lines: Collection[ModelLine], datasets: Collection[str]
+    ) -> Iterator[Note]:
+        runs = sum(
+            any(stage.dataset.version_id in datasets for stage in run.spec.stages)
+            for line in lines
+            for run in self._training.list_runs(line.id)
+        )
+        if runs:
+            yield Note(
+                what="Training runs",
+                why=f"{amount(runs, 'training run')} learned from these rows. What a run keeps to go "
+                "on from, such as its checkpoints, stays until its time limit is over.",
+            )
         if not subject.spellings:
             return
         blind = sum(
@@ -499,13 +527,20 @@ class RemovalData:
             for test_set in self._parts.evaluation.list_test_sets(line.id)
         )
         if blind:
-            yield (
-                f"{amount(blind, 'blind test case')} could not be searched for the name, because "
-                "nobody may read them."
+            yield Note(
+                what="Blind test cases",
+                why=f"{amount(blind, 'blind test case')} could not be searched for the name, because "
+                "nobody may read them.",
             )
-        yield (
-            "Dataset versions that were deleted before cannot be searched for the name, so a model "
-            "that was trained on one of them is not in this list."
+        yield Note(
+            what="Deleted datasets",
+            why="Dataset versions that were deleted before cannot be searched for the name, so a "
+            "model that was trained on one of them is not in this list.",
+        )
+        yield Note(
+            what="Captured requests",
+            why="The requests and answers of daily use were not searched for the name. The app "
+            "removes personal data from them before it stores them.",
         )
 
     # Reading

@@ -1,0 +1,502 @@
+"""The work of a removal after somebody has decided (MON-9).
+
+Each step looks at what is still open and does that, so the whole can be repeated after a stop of the
+app. The order matters: test cases go first, so that the test of a new version does not ask for them.
+The rows of a dataset go last, because a new version is trained from the ones that stay.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from nx_engine.contracts.curation import ChunkFilter, CurationError
+from nx_engine.contracts.datasets import Datasets, DatasetVersion, VersionState
+from nx_engine.contracts.evaluation import CaseChange
+from nx_engine.contracts.monitoring import RefreshState
+from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.security import THE_APP, DataKind, StoredItem
+from nx_engine.modules.monitoring.cases import TestCases
+from nx_engine.modules.monitoring.eraser import Eraser
+from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
+from nx_engine.modules.monitoring.names import pattern
+from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount
+from nx_engine.modules.monitoring.refresh import Refreshes
+from nx_engine.modules.monitoring.refresh_data import DataParts, copy_of
+from nx_engine.modules.monitoring.removal_data import Found, ItemKind, RemovalData, RowFilter
+from nx_engine.modules.monitoring.removal_state import (
+    ACTOR,
+    APP_ERROR,
+    BY_ITSELF,
+    ITEM,
+    NOTE,
+    OUT,
+    SPELLING,
+    ItemOutcome,
+    LineChoice,
+    RemovalKind,
+    RemovalState,
+    items_of,
+    load,
+    shown,
+    subject_of,
+    tell,
+)
+
+_log = logging.getLogger(__name__)
+
+LOOK_AGAIN = timedelta(minutes=10)
+"""So often the app looks whether something that it waits for is over (proposed)."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Wait:
+    """The work cannot go on now."""
+
+    text: str
+    next_step: str
+    path: str | None = None
+    needs_somebody: bool = False
+    """Then an alert goes out. Otherwise it goes on by itself."""
+    at_once: bool = False
+    """The next round comes right after this one."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkParts:
+    session: OpenSession
+    read_session: OpenSession
+    projects: Projects
+    data: DataParts
+    publish: Publish
+    clock: Clock
+    refreshes: Refreshes
+    test_cases: TestCases
+
+
+class RemovalWork:
+    def __init__(self, parts: WorkParts, data: RemovalData, eraser: Eraser) -> None:
+        self._parts = parts
+        self._session = parts.session
+        self._read = parts.read_session
+        self._now = parts.clock
+        self._data = data
+        self._eraser = eraser
+
+    def go_on(self, removal_id: str) -> Wait | None:
+        """Does what can be done now. None: everything is done, or somebody has to decide again."""
+        steps: Sequence[Callable[[RemovalRow], Wait | None]] = (
+            self._holds,
+            self._cases,
+            self._clean_datasets,
+            self._documents,
+            self._versions,
+            self._old_datasets,
+            self._search_again,
+        )
+        try:
+            for step in steps:
+                with self._read() as session:
+                    row = load(session, removal_id)
+                if row.state != RemovalState.WORKING:
+                    return None
+                wait = step(row)
+                if wait is not None:
+                    return wait
+        except Exception as error:
+            detail = getattr(error, "detail", None)
+            if detail is None:
+                _log.exception("The removal %s could not go on", removal_id)
+            return Wait(
+                text=str(detail or APP_ERROR),
+                next_step=str(getattr(error, "next_step", None) or "Try again."),
+                needs_somebody=True,
+            )
+        return None
+
+    def add_items(self, session: Session, row: RemovalRow, found: Found) -> list[RemovalItemRow]:
+        """Only what is not in the list yet."""
+        known = {(it.kind, it.object_id) for it in items_of(session, row.id)}
+        new = [it for it in found.items if (it.kind, it.id) not in known]
+        added = []
+        for place, item in enumerate(new, start=len(known)):
+            outcome = ItemOutcome.OPEN
+            if item.is_gone:
+                outcome = ItemOutcome.GONE
+            elif item.kind is ItemKind.COPY:
+                outcome = ItemOutcome.NOTED
+            made = RemovalItemRow(
+                removal_id=row.id,
+                kind=item.kind,
+                object_id=item.id,
+                project_id=row.project_id,
+                line_id=item.line_id,
+                place=place,
+                found=ITEM.dump_python(item, mode="json"),
+                outcome=outcome,
+                left=[],
+            )
+            session.add(made)
+            added.append(made)
+        session.flush()
+        return added
+
+    # The steps
+
+    def _holds(self, row: RemovalRow) -> Wait | None:
+        """A legal hold wins over a removal. Nothing is deleted while it protects one of these."""
+        held = [
+            f"“{shown(row, it)}”: {words}"
+            for it in self._open_items(row)
+            if (words := self._data.hold(row.project_id, it.object_id)) is not None
+        ]
+        if not held:
+            return None
+        more = f" It is the same for {len(held) - 1} more." if len(held) > 1 else ""
+        return Wait(
+            text=f"The removal waits for the end of a legal hold. {held[0]}{more}",
+            next_step="Ask an admin whether the hold can end. The removal then goes on by itself.",
+            path="/security/time-limits",
+            needs_somebody=True,
+        )
+
+    def _cases(self, row: RemovalRow) -> Wait | None:
+        evaluation: Any = self._parts.data.evaluation
+        can_delete = hasattr(evaluation, "delete_cases")  # asked for in #16
+        reason = f"Removal “{row.title}”"
+        open_items = self._open_items(row, ItemKind.TEST_SET)
+        now = {it.id: it for it in self._data.test_sets(subject_of(row))} if open_items else {}
+        for it in open_items:
+            item, blind, left = now.get(it.object_id), 0, []
+            if item is not None and can_delete:
+                keys = [
+                    case.key
+                    for case in evaluation.cases_from(item.line_id, row.document_ids)
+                    if case.is_blind and case.test_set_id == item.id
+                ]
+                evaluation.delete_cases(item.id, [*item.keys, *keys], reason=reason)
+            elif item is not None:
+                blind = item.blind
+                changes = [CaseChange(key=key, remove=True) for key in item.keys]
+                if changes:
+                    evaluation.change_cases(item.id, changes, reason=reason)
+            count = ITEM.validate_python(it.found).count
+            if count and not can_delete:
+                left.append(
+                    "Earlier versions of the test set and their results still have these cases."
+                )
+            if blind:
+                left.append(
+                    f"Blind cases that rest on the documents: {blind}. Somebody with the right to "
+                    "read blind tests opens them on the page “Test cases” of the model line, and "
+                    "removes them."
+                )
+            said = f"{amount(count, 'case')} went out." if count else None
+            self._mark(row, it, ItemOutcome.LEFT if blind else ItemOutcome.CHANGED, said, left)
+        name = pattern(row.spellings) if row.spellings else None
+        self._parts.test_cases.forget(row.project_id, row.document_ids, name, actor=THE_APP)
+        return None
+
+    def _clean_datasets(self, row: RemovalRow) -> None:
+        """People go on with the newest version of a dataset, so it gets a draft without the rows. What
+        a model learned from that somebody keeps for a while is frozen too, for its next refresh."""
+        datasets = self._parts.data.datasets
+        newest: dict[str, DatasetVersion] = {}
+        for version in datasets.list_versions(project_id=row.project_id):
+            known = newest.get(version.dataset_id)
+            if known is None or version.number > known.number:
+                newest[version.dataset_id] = version
+        needed = self._behind_kept_models(row)
+        wanted = needed | {it.id for it in newest.values()}
+        for it in self._open_items(row, ItemKind.DATASET):
+            if it.object_id not in wanted or it.detail is not None:
+                continue
+            version = datasets.get_version(it.object_id)
+            made = _clean_version(datasets, version, self._filter(row), freeze=version.id in needed)
+            if made is None:
+                said = "No row would be left, so nothing takes its place."
+            elif made.state is VersionState.FROZEN:
+                said = f"“{made.dataset_name}” has its rows without these."
+            else:
+                said = (
+                    f"The draft “{made.dataset_name}” has its rows without these. Freeze it before "
+                    "you train with it."
+                )
+            with self._session() as session:
+                key = (row.id, it.kind, it.object_id)
+                session.get_one(RemovalItemRow, key).detail = said
+
+    def _behind_kept_models(self, row: RemovalRow) -> set[str]:
+        """The dataset versions behind each live version that stays for a while."""
+        registry, found = self._parts.data.registry, set[str]()
+        for line_id, decision in row.lines.items():
+            version = registry.live(line_id) if decision["choice"] == LineChoice.KEEP else None
+            seen = set[str]()
+            while version is not None and version.id not in seen:
+                seen.add(version.id)
+                found |= {it.dataset_version_id for it in version.datasets}
+                parent = version.parent_version_id
+                version = None if parent is None else registry.get(parent)
+        return found
+
+    def _documents(self, row: RemovalRow) -> None:
+        self._erase(row, self._open_items(row, ItemKind.DOCUMENT), DataKind.DOCUMENT)
+
+    def _versions(self, row: RemovalRow) -> Wait | None:
+        """Every new version starts at once. The old ones of a model line go when nothing affected
+        is live there any more, or when somebody decided not to wait for that."""
+        waits: list[Wait] = []
+        going: list[RemovalItemRow] = []
+        for line_id, decision in row.lines.items():
+            own = [it for it in self._open_items(row, ItemKind.VERSION) if it.line_id == line_id]
+            choice = LineChoice(decision["choice"])
+            if choice is LineChoice.KEEP:
+                for it in own:
+                    self._mark(row, it, ItemOutcome.KEPT, None)
+            elif choice is LineChoice.REPLACE and (
+                wait := self._replace(row, line_id, own, decision["refresh_id"])
+            ):
+                waits.append(wait)
+            else:
+                going += own
+        self._erase(row, going, DataKind.WEIGHTS)
+        waits.sort(key=lambda it: not it.needs_somebody)
+        return waits[0] if waits else None
+
+    def _replace(
+        self,
+        row: RemovalRow,
+        line_id: str,
+        own: Collection[RemovalItemRow],
+        refresh_id: str | None,
+    ) -> Wait | None:
+        """A new version without the data, trained from the base model. None: nothing affected is
+        live any more."""
+        live = self._parts.data.registry.live(line_id)
+        if live is None or live.id not in {it.object_id for it in own}:
+            return None
+        refreshes, name = self._parts.refreshes, self._parts.projects.get_line(line_id).name
+        page = f"/monitoring/lines/{line_id}/refresh"
+        if refresh_id is None:
+            if refreshes.current(line_id) is not None:
+                return Wait(
+                    text=f"Another refresh of “{name}” runs now. The new version comes after it.",
+                    next_step="Wait for its end, or stop it.",
+                    path=page,
+                )
+            refresh_id = refreshes.start(
+                line_id,
+                reason=f"Removal “{row.title}”",
+                from_the_start=True,
+                without_documents=row.document_ids,
+                without_rows=self._rows_out(row, line_id),
+                actor=ACTOR.validate_python(row.decided_by),
+            ).id
+            with self._session() as session:
+                stored = load(session, row.id)
+                line = {**stored.lines[line_id], "refresh_id": refresh_id}
+                stored.lines = {**stored.lines, line_id: line}
+        refresh = refreshes.get(refresh_id)
+        if refresh.state in (RefreshState.CANDIDATE, RefreshState.LIVE):
+            return Wait(
+                text=f"The new version of “{name}” is ready. The old ones go when it is live.",
+                next_step="Release it, and bring it into service.",
+                path=f"/registry/versions/{refresh.version_id}" if refresh.version_id else page,
+                needs_somebody=True,
+            )
+        if refresh.state.has_ended:
+            return Wait(
+                text=f"There is no new version of “{name}”. {refresh.reason or ''}".strip(),
+                next_step="Try again, or choose another way for this model line.",
+                path=page,
+                needs_somebody=True,
+            )
+        return Wait(
+            text=refresh.reason or f"A new version of “{name}” is on its way.",
+            next_step=refresh.next_step or BY_ITSELF,
+            path=refresh.screen_path or page,
+            needs_somebody=refresh.state is RefreshState.WAITING and refresh.can_go_on,
+        )
+
+    def _rows_out(self, row: RemovalRow, line_id: str) -> list[str]:
+        """The digests of the rows that go for another reason than their document."""
+        wanted, found = self._filter(row), set[str]()
+        for it in self._open_items(row, ItemKind.DATASET):
+            if it.line_id in (line_id, None):
+                for line in self._parts.data.datasets.iter_rows(it.object_id):
+                    if not wanted.is_from_documents(line) and wanted.takes_out(line):
+                        found.add(line.content_digest)
+        return sorted(found)
+
+    def _old_datasets(self, row: RemovalRow) -> None:
+        self._erase(row, self._open_items(row, ItemKind.DATASET), DataKind.DATASET)
+
+    # The proof
+
+    def _search_again(self, row: RemovalRow) -> Wait | None:
+        """The same search as at the beginning. What is new goes the same way."""
+        found = self._data.find(subject_of(row))
+        passages = self._passages(row)
+        still = {(it.kind, it.id): it for it in found.items if not it.is_gone}
+        with self._session() as session:
+            stored = load(session, row.id)
+            for it in items_of(session, row.id):
+                if it.outcome not in OUT:
+                    continue
+                again = still.get((ItemKind(it.kind), it.object_id))
+                count = passages.get(it.object_id, 0) if it.kind == ItemKind.DOCUMENT else 0
+                if again is not None:
+                    it.found, it.outcome = ITEM.dump_python(again, mode="json"), ItemOutcome.LEFT
+                    it.detail = "The search still finds it."
+                elif count:
+                    it.outcome = ItemOutcome.LEFT
+                    it.detail = f"{amount(count, 'passage')} of it can still be found in Curation."
+            new = [
+                it
+                for it in self.add_items(session, stored, found)
+                if it.outcome == ItemOutcome.OPEN
+            ]
+            stored.notes = [NOTE.dump_python(it, mode="json") for it in found.notes]
+            stored.searched_at = self._now()
+            rest = [
+                shown(row, it) for it in items_of(session, row.id) if it.outcome == ItemOutcome.LEFT
+            ]
+        if any(it.kind == ItemKind.VERSION and it.line_id not in row.lines for it in new):
+            return self._ask_again(
+                row.id,
+                RemovalState.TO_DECIDE,
+                "The app found more affected versions since the plan was made.",
+                "Look at the plan again, and decide.",
+            )
+        if new:
+            return Wait(text="The app found more to delete.", next_step=BY_ITSELF, at_once=True)
+        if row.kind == RemovalKind.PERSON and (wait := self._new_documents(row)):
+            return wait
+        if not rest:
+            return None
+        more = f" and {len(rest) - 3} more" if len(rest) > 3 else ""
+        return Wait(
+            text=f"Still there: {', '.join(f'“{it}”' for it in rest[:3])}{more}.",
+            next_step="Look at the list, and try again. Or end the removal with a reason.",
+            needs_somebody=True,
+        )
+
+    def _new_documents(self, row: RemovalRow) -> Wait | None:
+        """Documents came in since the search, and the person is named in them, too."""
+        known = {*row.document_ids, *(it["id"] for it in row.kept_documents)}
+        new = self._data.documents_with(row.project_id, row.spellings)
+        if all(it.id in known for it in new):
+            return None
+        book = self._data.look_for(row.project_id, [*row.names, *row.spellings])
+        found = [it for it in book.spellings() if set(it.documents) - known]
+        with self._session() as session:
+            stored = load(session, row.id)
+            stored.suggested = [SPELLING.dump_python(it, mode="json") for it in found]
+        return self._ask_again(
+            row.id,
+            RemovalState.TO_CONFIRM,
+            "New documents name this person, too.",
+            "Confirm which of them go.",
+        )
+
+    def _ask_again(self, removal_id: str, state: RemovalState, text: str, next_step: str) -> Wait:
+        with self._session() as session:
+            load(session, removal_id).state = state
+        return Wait(text=text, next_step=next_step, needs_somebody=True)
+
+    def _passages(self, row: RemovalRow) -> Mapping[str, int]:
+        """How many passages `curation` still has of each document."""
+        found: Counter[str] = Counter()
+        cursor = None
+        while row.document_ids:  # a filter without IDs means every document
+            wanted = ChunkFilter(
+                project_id=row.project_id, document_ids=tuple(row.document_ids), cursor=cursor
+            )
+            try:
+                page = self._parts.data.curation.list_chunks(wanted)
+            except CurationError:  # nothing was cut in this project
+                break
+            found.update(it.document_id for it in page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        return found
+
+    # Small pieces
+
+    def _erase(self, row: RemovalRow, items: Sequence[RemovalItemRow], kind: DataKind) -> None:
+        by_id = {it.object_id: it for it in items}
+        wanted = []
+        for it in items:
+            item = ITEM.validate_python(it.found)
+            wanted.append(
+                StoredItem(
+                    kind=kind,
+                    id=item.id,
+                    name=shown(row, it),
+                    project_id=row.project_id,
+                    since=item.since or row.asked_at,
+                    digest=item.digest,
+                )
+            )
+        for done in self._eraser.delete(wanted, why=f"Removal “{row.title}”"):
+            it = by_id[done.item.id]
+            outcome = ItemOutcome.DELETED if done.is_deleted else ItemOutcome.LEFT
+            detail = done.problem or it.detail
+            self._mark(row, it, outcome, detail, done.left, done.certificate_id)
+
+    def _filter(self, row: RemovalRow) -> RowFilter:
+        with self._read() as session:
+            ids = [it.object_id for it in items_of(session, row.id) if it.kind == ItemKind.VERSION]
+        return RowFilter(subject_of(row), [self._parts.data.registry.get(id) for id in ids])
+
+    def _open_items(self, row: RemovalRow, *kinds: ItemKind) -> list[RemovalItemRow]:
+        with self._read() as session:
+            return [
+                it
+                for it in items_of(session, row.id)
+                if it.outcome == ItemOutcome.OPEN and (not kinds or it.kind in kinds)
+            ]
+
+    def _mark(
+        self,
+        row: RemovalRow,
+        it: RemovalItemRow,
+        outcome: ItemOutcome,
+        detail: str | None,
+        left: Sequence[str] = (),
+        certificate_id: str | None = None,
+    ) -> None:
+        with self._session() as session:
+            stored = session.get_one(RemovalItemRow, (row.id, it.kind, it.object_id))
+            stored.outcome, stored.detail, stored.left = outcome, detail, list(left)
+            stored.certificate_id, stored.at = certificate_id, self._now()
+        tell(self._parts.publish, row)
+
+
+def _clean_version(
+    datasets: Datasets, version: DatasetVersion, wanted: RowFilter, *, freeze: bool
+) -> DatasetVersion | None:
+    """None when every row has to go."""
+    out = {row.row_id for row in datasets.iter_rows(version.id) if wanted.takes_out(row)}
+    if len(out) >= version.row_count:
+        return None
+    draft = datasets.create_draft(
+        project_id=version.project_id,
+        name=f"{version.dataset_name} {version.number}, without removed rows",
+        line_id=version.line_id,
+    )
+    rows = (copy_of(row) for row in datasets.iter_rows(version.id) if row.row_id not in out)
+    datasets.add_rows(draft.id, rows)
+    if freeze:
+        try:
+            return datasets.freeze(draft.id)
+        except Exception as error:  # somebody has to look at it first, and it is there as a draft
+            _log.info("The clean version of %s stays a draft: %s", version.id, error)
+    return datasets.get_version(draft.id)

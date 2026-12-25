@@ -121,7 +121,7 @@ def test_a_confirmed_name_takes_its_rows_and_cases_too(estate: Estate) -> None:
     assert not {estate.v4.id, estate.s3.id} & ids(found, ItemKind.VERSION)
     [tests] = found.of(ItemKind.TEST_SET)
     assert tests.keys == ("case-0", "case-3")
-    assert "1 blind test case could not be searched for the name" in found.notes[0]
+    assert "1 blind test case could not be searched for the name" in found.notes[0].why
 
 
 def test_only_the_name_without_a_document(estate: Estate) -> None:

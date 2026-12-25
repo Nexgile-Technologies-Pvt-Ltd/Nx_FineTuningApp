@@ -26,6 +26,7 @@ from nx_engine.contracts.datasets import (
     Split,
     VersionState,
 )
+from nx_engine.contracts.datasets import VersionNotFoundError as DatasetGoneError
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.monitoring import ChangedDocument, DocumentEffect
 from nx_engine.contracts.registry import Direction, NodeKind, Registry, Version
@@ -386,14 +387,22 @@ class _Look(_Now):
             ids |= dict.fromkeys(it.dataset_version_id for it in version.datasets)
             parent = version.parent_version_id
             version = None if parent is None else registry.get(parent)
-        own = [datasets.get_version(id) for id in ids]
-        since = max((it.frozen_at for it in own if it.frozen_at is not None), default=None)
+        own = [it for id in ids if (it := self._still_there(id)) is not None]
+        frozen = [it.frozen_at for it in own if it.frozen_at is not None]
+        since = max(frozen, default=self._version.registered_at)
         newer: dict[str, DatasetVersion] = {}
         for it in datasets.list_versions(line_id=self._version.line_id):
-            is_newer = since is None or (it.frozen_at is not None and it.frozen_at > since)
+            is_newer = it.frozen_at is not None and it.frozen_at > since
             if it.state is VersionState.FROZEN and it.id not in ids and is_newer:
                 newer.setdefault(it.dataset_id, it)
         return own, list(newer.values())
+
+    def _still_there(self, dataset_version_id: str) -> DatasetVersion | None:
+        """A removal deletes the rows of a version that somebody decided to keep for a while."""
+        try:
+            return self._parts.datasets.get_version(dataset_version_id)
+        except DatasetGoneError:
+            return None
 
     def _taken_out(self) -> frozenset[bytes]:
         """Rows that somebody removed from a dataset after the training. They were wrong."""

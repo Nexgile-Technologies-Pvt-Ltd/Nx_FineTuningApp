@@ -42,6 +42,7 @@ from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FRAUD_LI
 from nx_engine.fakes.registry import FakeRegistry, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources, Line
+from nx_engine.fakes.training import FakeTraining
 from nx_engine.modules.monitoring.refresh_data import DataParts
 from nx_engine.modules.monitoring.removal_data import RemovalData, Subject
 
@@ -82,6 +83,7 @@ class Estate:
         self.evaluation = Exam()
         self.evaluation.sourced.clear()
         self.security = FakeSecurity()
+        self.training = FakeTraining()
         self.letter = self.document("Letter 4711.pdf", LETTER_LINES)
         self.tariff = self.document("Tariff.pdf", TARIFF_LINES)
         self.handbook = self.document("Handbook.pdf", HANDBOOK_LINES)
@@ -101,7 +103,9 @@ class Estate:
 
     @property
     def data(self) -> RemovalData:
-        return RemovalData(self.parts, self.projects, self.security.audit, self.security)
+        return RemovalData(
+            self.parts, self.projects, self.training, self.security.audit, self.security
+        )
 
     def subject(self, *documents: Document, spellings: tuple[str, ...] = ()) -> Subject:
         return Subject(

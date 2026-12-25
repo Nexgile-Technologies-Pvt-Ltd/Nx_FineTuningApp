@@ -15,6 +15,7 @@ from nx_engine.contracts.projects import (
     StageState,
     StageStatus,
 )
+from nx_engine.modules.monitoring.removal_state import RemovalState
 
 if TYPE_CHECKING:
     from nx_engine.modules.monitoring.service import MonitoringService
@@ -36,7 +37,7 @@ _NEXT_STEPS = {
 
 
 class MonitorStage:
-    """Implements ``LineParticipant`` for the last stage."""
+    """Implements ``LineParticipant`` for the last stage, and ``ProjectParticipant`` for removals."""
 
     module = "monitoring"
     stages = (Stage.MONITOR,)
@@ -94,6 +95,24 @@ class MonitorStage:
 
     def delete_line(self, line_id: str) -> None:
         self._service.delete_line(line_id)
+
+    def project_blockers(self, project_id: str, action: LineAction) -> Sequence[LineBlocker]:
+        works = (RemovalState.SEARCHING, RemovalState.WORKING)
+        return [
+            LineBlocker(
+                reason=f"The removal “{it.title}” is not finished.",
+                next_step="Wait for its end. The page “Removals” says what it waits for.",
+            )
+            for it in self._service.removals.list_all(project_id)
+            if it.state in works
+        ]
+
+    def project_holdings(self, project_id: str) -> Sequence[LineHolding]:
+        count = len(self._service.removals.list_all(project_id))
+        return (LineHolding(kind="removals with their reports", count=count),) if count else ()
+
+    def delete_project(self, project_id: str) -> None:
+        self._service.removals.delete_project(project_id)
 
 
 def _active(watch: LineWatch) -> tuple[ActiveRun, ...]:
