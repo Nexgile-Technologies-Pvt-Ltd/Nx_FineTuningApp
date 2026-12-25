@@ -45,6 +45,7 @@ from nx_engine.contracts.datasets import (
     TeacherRecord,
 )
 from nx_engine.contracts.llm import CallContext, GenerateRequest, GenerateResult, ResultStatus
+from nx_engine.contracts.registry import GateOpenError
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.datasets import prompts, store
 from nx_engine.modules.datasets.answers import only_adds, text_of, why_same
@@ -413,8 +414,8 @@ class Support:
                 self._datasets.runs.start(
                     version_id, RunKind.SUPPORT, settings.model_dump(mode="json"), now
                 )
-            except RunNotPossibleError:
-                later = waiting
+            except (RunNotPossibleError, GateOpenError):
+                later = waiting  # Another run is busy, or a person has to say yes to the judge.
             except DatasetsError:
                 return  # Frozen or deleted in the meantime.
             if later:

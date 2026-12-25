@@ -263,10 +263,19 @@ class Runs:
     def start(
         self, version_id: str, kind: RunKind, settings: dict[str, Any], targets: Sequence[str]
     ) -> Run:
-        """Save a run with its steps, and begin."""
+        """Save a run with its steps, and begin. Raises GateOpenError while a person still has to
+        say yes to this model."""
         if not targets:
             raise RunNotPossibleError(
                 "There is nothing to do for this run.", next_step="Choose something else."
+            )
+        if settings.get("model_id"):
+            self._datasets.require_teacher(
+                version_id,
+                settings["model_id"],
+                self._tasks[kind].purpose,
+                WORK[kind],
+                len(targets),
             )
         run_id = new_id()
         with self._datasets.session() as session:
