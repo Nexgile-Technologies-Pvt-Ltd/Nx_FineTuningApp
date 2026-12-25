@@ -26,6 +26,7 @@ type BlindUse = Schemas['BlindUse'];
 const KIND = {
   run: { tone: 'info', words: 'Used in a run' },
   opened: { tone: 'warn', words: 'Opened' },
+  case_opened: { tone: 'warn', words: 'One case opened' },
   refused: { tone: 'bad', words: 'Refused' },
 } as const;
 

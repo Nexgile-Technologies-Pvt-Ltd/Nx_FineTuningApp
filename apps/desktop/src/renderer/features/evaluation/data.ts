@@ -75,7 +75,8 @@ export const splitWords = (text: string) =>
     .filter(Boolean);
 
 /** What the answer to this case has to be like, and where the case is from. */
-export function checkFacts({ text, source_name: source, licence, source_ref: entry }: Case) {
+export function checkFacts(item: Case) {
+  const { text, origin, source_name: source, licence, source_ref: entry } = item;
   const facts: { label: string; value: string }[] = [];
   if (text.check) {
     const { expect, say = [], not_say: never = [], rules = [] } = text.check;
@@ -89,7 +90,9 @@ export function checkFacts({ text, source_name: source, licence, source_ref: ent
     if (rules.length > 0) facts.push({ label: 'Rules', value: rules.map(ruleWords).join(' | ') });
     if (never.length > 0) facts.push({ label: 'None of these words', value: never.join(' | ') });
   }
-  if (source) {
+  if (origin === 'model') {
+    facts.push({ label: 'Suggested by a model', value: `${source}, and a person took it over` });
+  } else if (source) {
     const parts = [source, entry, licence ? `${licence} licence` : null];
     facts.push({ label: 'Source', value: parts.filter(Boolean).join(', ') });
   }

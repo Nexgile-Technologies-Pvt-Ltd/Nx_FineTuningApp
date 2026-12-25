@@ -606,10 +606,7 @@ class TestSets:
             row = db.get(CaseRow, case_id)
             if row is None:
                 raise CaseNotFoundError(f"There is no test case with the ID {case_id}.")
-            shown = db.scalar(
-                select(CaseRow.id).where(CaseRow.id == case_id, self.visible(db, row.test_set_id))
-            )
-            if shown is None:
+            if not self._is_visible(db, row):
                 raise CaseHiddenError("This case belongs to the blind set, so it is not shown.")
             return self._case(row)
 
@@ -702,6 +699,53 @@ class TestSets:
             self._record(db, "blind_set_opened", result, {"reason": one_line(reason)})
         return result
 
+    def open_blind_case(self, case_id: str, *, reason: str) -> tuple[Case, TestSet | None]:
+        """Show one blind case, and take it out of the blind part with a new version.
+
+        The case comes back as it is now, with the new version, or with None when it was open.
+        """
+        reason = need_reason(reason, "Opening a blind case")
+        with self._session() as db:
+            case = db.get(CaseRow, case_id)
+            if case is None:
+                raise CaseNotFoundError(f"There is no test case with the ID {case_id}.")
+            row = self._writable(db, case.test_set_id)
+            if not case.blind or self._is_visible(db, case):
+                return self._case(case), None
+            if case.last_version is not None or row.in_use_version != row.latest_version:
+                raise TestSetChangedError(
+                    "This case is not in the newest version of its test set, or that version is "
+                    "not in use yet."
+                )
+            test_set_id, version = case.test_set_id, row.latest_version
+            self._log_use(db, test_set_id, version, BlindUseKind.CASE_OPENED, reason)
+            self._record(
+                db,
+                "blind_case_opened",
+                self._test_set(db, test_set_id, version),
+                {"case_id": case_id, "reason": one_line(reason)},
+            )
+            hidden = self._case(case)
+        made = self.change(
+            test_set_id,
+            base_version=version,
+            reason=f"One blind case was opened: {reason}",
+            update=[CaseChange(key=hidden.key, case=as_new(hidden, blind=False))],
+        )
+        with self._read() as db:
+            now = db.scalars(
+                select(CaseRow).where(
+                    CaseRow.test_set_id == test_set_id,
+                    CaseRow.key == hidden.key,
+                    CaseRow.last_version.is_(None),
+                )
+            ).one()
+            return self._case(now), made
+
+    def _is_visible(self, db: Session, case: CaseRow) -> bool:
+        shown = select(CaseRow.id).where(CaseRow.id == case.id, self.visible(db, case.test_set_id))
+        return db.scalar(shown) is not None
+
     def use_blind(self, test_set_id: str, version: int, *, run_id: str, reason: str) -> None:
         """Count one run against the blind part, or raise BlindLimitReachedError."""
         with self._session() as db:
@@ -764,6 +808,16 @@ class TestSets:
                 return
             yield from batch
             after = rows[-1].position
+
+    def hidden_cases(self, test_set_id: str, version: int) -> frozenset[str]:
+        """The IDs of the blind cases that nobody has opened."""
+        with self._read() as db:
+            found = db.scalars(
+                select(CaseRow.id).where(
+                    self._in_version(test_set_id, version), ~self.visible(db, test_set_id)
+                )
+            )
+            return frozenset(found)
 
     def open_questions(self, test_set_id: str, version: int) -> Iterator[str]:
         """Without the blind cases, so whoever reads them learns nothing hidden."""
@@ -1049,6 +1103,22 @@ def need_reason(reason: str, what: str) -> str:
     if not reason:
         raise ReasonNeededError(f"{what} needs a reason.")
     return reason
+
+
+def as_new(case: Case, *, blind: bool) -> NewCase:
+    """The content of a case, for a new version of it."""
+    return NewCase(
+        text=case.text,
+        slice=case.slice,
+        importance=case.importance,
+        critical=case.critical,
+        blind=blind,
+        group=case.group,
+        origin=case.origin,
+        source_ref=case.source_ref,
+        source_name=case.source_name,
+        licence=case.licence,
+    )
 
 
 def _need_checks(kind: TestSetKind, cases: Iterable[NewCase]) -> None:

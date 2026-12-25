@@ -24,7 +24,7 @@ currency unit.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -634,6 +634,52 @@ class LiveScore:
 # --- The calls ------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CasePassage:
+    """The place in a document that a test case rests on."""
+
+    document_id: str
+    document_version: str | None = None
+    chunk_id: str | None = None
+    text: str | None = None
+    """As it was when the case was made. None while the case is blind."""
+    document_name: str = ""
+    page: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SourcedCase:
+    """A test case that names its documents."""
+
+    id: str
+    key: str
+    """Stays the same when the case is corrected in a later version."""
+    test_set_id: str
+    test_set_version: int
+    is_blind: bool
+    question: str | None
+    """None while the case is blind, and so is `reference`."""
+    reference: str | None
+    slice: str
+    critical: bool
+    passages: tuple[CasePassage, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CaseChange:
+    """One decision of a person about a test case. Without a `key` it adds a case."""
+
+    key: str | None = None
+    remove: bool = False
+    question: str = ""
+    reference: str | None = None
+    passages: tuple[CasePassage, ...] = ()
+    slice: str | None = None
+    """Left out, a changed case keeps its own."""
+    written_by_model: str | None = None
+    """The name of the model that suggested the text. The case then says so."""
+
+
 @runtime_checkable
 class Evaluation(Protocol):
     def run(
@@ -720,6 +766,35 @@ class Evaluation(Protocol):
     def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
         """Show the blind cases of a version. This cannot be taken back: they count as
         blind in no version and for no gate from then on. Raises EvaluationError."""
+        ...
+
+    def cases_from(self, line_id: str, document_ids: Collection[str]) -> Sequence[SourcedCase]:
+        """The cases that name one of these documents, in the test sets that are in use.
+
+        A blind case has no text here, only those of these documents that it names. So a screen
+        may say how many blind cases there are, and not what they ask.
+        """
+        ...
+
+    def change_cases(
+        self, test_set_id: str, changes: Sequence[CaseChange], *, reason: str
+    ) -> TestSet:
+        """Make a new version of a test set and take it into use. All changes, or none.
+
+        Call it only with a decision of a person for each change. The rules for a release then
+        ask for a new run. A case that is still blind cannot be changed: `blind_case` first.
+        Raises TestSetNotFoundError and EvaluationError.
+        """
+        ...
+
+    def blind_case(self, case_id: str, *, reason: str) -> SourcedCase:
+        """Show one blind case, for somebody with the right `read_blind_test`.
+
+        What a person has read is not blind any more. So the case moves to the open part, in a
+        new version of the test set that is in use at once. The other blind cases stay hidden.
+        The look and its reason are in the activity log and in the list of looks. A case that
+        is open already is only returned. Raises EvaluationError.
+        """
         ...
 
     def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:

@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { type Case, checkFacts } from './data';
 import { markDifferences, MOST_PIECES } from './differences';
 import { findPassage } from './SourcePassage';
 
@@ -39,4 +40,15 @@ it('finds a passage although lines break elsewhere, and treats signs as plain te
   expect(findPassage('A (b)\n c? d', '(b) c?')).toEqual({ start: 2, end: 9 });
   expect(findPassage('Something else', 'not there')).toBeNull();
   expect(findPassage('Text', '  ')).toBeNull();
+});
+
+it('says when a model suggested a case', () => {
+  const item = {
+    origin: 'model',
+    source_name: 'Sample model',
+    text: { question: 'Sample?' },
+  } as unknown as Case;
+  expect(checkFacts(item)).toEqual([
+    { label: 'Suggested by a model', value: 'Sample model, and a person took it over' },
+  ]);
 });

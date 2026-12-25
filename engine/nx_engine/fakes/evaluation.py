@@ -22,7 +22,7 @@ import itertools
 import json
 import math
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from zlib import crc32
@@ -35,6 +35,8 @@ from nx_engine.contracts.evaluation import (
     Assessment,
     BlindLimitReachedError,
     BlindState,
+    CaseChange,
+    CasePassage,
     Difference,
     EvaluationError,
     EvaluationRun,
@@ -58,6 +60,7 @@ from nx_engine.contracts.evaluation import (
     Score,
     SliceInfo,
     SliceResult,
+    SourcedCase,
     Subject,
     SubjectKind,
     SubjectNotUsableError,
@@ -73,6 +76,8 @@ CLAIMS_LINE_ID = "01900000-0000-7000-8000-000000000011"
 """The same line as in `nx_engine.fakes.projects`."""
 
 CLAIMS_TEST_SET_ID = "01900000-0000-7000-8000-000000001601"
+DOCUMENT_ID = "01900000-0000-7000-8000-000000001690"
+"""A made-up document that two cases of `CLAIMS_TEST_SET_ID` rest on."""
 SMALL_TEST_SET_ID = "01900000-0000-7000-8000-000000001602"
 """Only 12 cases: every result is "not enough cases"."""
 
@@ -157,6 +162,36 @@ def _compare(ours: Score, theirs: Score) -> PairedComparison:
         interval=None,
         detail=f"Sample: {fixed} of {cases} cases got better and {broken} got worse.",
     )
+
+
+def _sourced_cases() -> list[SourcedCase]:
+    return [
+        SourcedCase(
+            id=f"01900000-0000-7000-8000-0000000016{number}",
+            key=f"01900000-0000-7000-8000-0000000016{number + 10}",
+            test_set_id=CLAIMS_TEST_SET_ID,
+            test_set_version=1,
+            is_blind=is_blind,
+            question=f"Sample question about limit {number}?",
+            reference="Sample: 1,000 EUR",
+            slice="Sample: Motor",
+            critical=False,
+            passages=(
+                CasePassage(
+                    document_id=DOCUMENT_ID,
+                    document_version="1",
+                    text="Sample: the limit is 1,000 EUR.",
+                    document_name="Sample guide.pdf",
+                    page=4,
+                ),
+            ),
+        )
+        for number, is_blind in ((71, False), (72, True))
+    ]
+
+
+def _without_text(passages: Sequence[CasePassage]) -> tuple[CasePassage, ...]:
+    return tuple(replace(it, text=None) for it in passages)
 
 
 def _test_sets() -> list[TestSet]:
@@ -321,6 +356,8 @@ class FakeEvaluation:
         self.gates = {g.version_id: g for g in _gates()}
         self.runs: dict[str, EvaluationRun] = {}
         self.hidden_rows: set[str] = set()
+        self.sourced = {case.key: case for case in _sourced_cases()}
+        """The cases of `CLAIMS_TEST_SET_ID` that name `DOCUMENT_ID`, one of them blind."""
         self.live_problem: str | None = None
         """Set it, and no live answer can be scored."""
         self.grading_problem: str | None = None
@@ -694,6 +731,68 @@ class FakeEvaluation:
         current = replace(self.test_sets[test_set_id], blind_state=BlindState.OPENED)
         self.test_sets[test_set_id] = current
         return replace(current, version=version)
+
+    def cases_from(self, line_id: str, document_ids: Collection[str]) -> Sequence[SourcedCase]:
+        return [
+            replace(case, question=None, reference=None, passages=_without_text(case.passages))
+            if case.is_blind
+            else case
+            for case in self.sourced.values()
+            if self.get_test_set(case.test_set_id).line_id == line_id
+            and any(it.document_id in document_ids for it in case.passages)
+        ]
+
+    def change_cases(
+        self, test_set_id: str, changes: Sequence[CaseChange], *, reason: str
+    ) -> TestSet:
+        now = self.get_test_set(test_set_id)
+        own = {key: it for key, it in self.sourced.items() if it.test_set_id == test_set_id}
+        for change in changes:
+            old = own.get(change.key or "")
+            if (change.key or change.remove) and (old is None or old.is_blind):
+                raise EvaluationError("Sample: this case is blind, or not in the test set.")
+            if not change.remove and not change.question.strip():
+                raise EvaluationError("Sample: a case needs a question.")
+        if not changes or not reason.strip():
+            raise EvaluationError("Sample: this needs a change and a reason.")
+        difference = 0
+        for change in changes:
+            key = change.key or f"01900000-0000-7000-a000-{next(self._numbers):012d}"
+            difference += (change.key is None) - change.remove
+            old = self.sourced.pop(key, None)
+            if not change.remove:
+                self.sourced[key] = SourcedCase(
+                    id=f"01900000-0000-7000-a000-{next(self._numbers):012d}",
+                    key=key,
+                    test_set_id=test_set_id,
+                    test_set_version=now.version + 1,
+                    is_blind=False,
+                    question=change.question,
+                    reference=change.reference,
+                    slice=change.slice or (old.slice if old else "not assigned"),
+                    critical=old.critical if old else False,
+                    passages=change.passages,
+                )
+        made = replace(now, version=now.version + 1, open_cases=now.open_cases + difference)
+        self.test_sets[test_set_id] = made
+        return made
+
+    def blind_case(self, case_id: str, *, reason: str) -> SourcedCase:
+        case = next((it for it in self.sourced.values() if it.id == case_id), None)
+        if case is None or not reason.strip():
+            raise EvaluationError("Sample: this needs a case and a reason.")
+        if not case.is_blind:
+            return case
+        now = self.test_sets[case.test_set_id]
+        self.test_sets[now.id] = replace(
+            now,
+            version=now.version + 1,
+            open_cases=now.open_cases + 1,
+            blind_cases=now.blind_cases - 1,
+        )
+        shown = replace(case, is_blind=False, test_set_version=now.version + 1)
+        self.sourced[case.key] = shown
+        return shown
 
     def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:
         """Counts the cases, and keeps none of their text."""

@@ -37,6 +37,8 @@ class CaseOrigin(StrEnum):
     IMPORT = "import"
     DATASET = "dataset"
     PUBLIC_SET = "public_set"
+    MODEL = "model"
+    """A model suggested it, and a person decided to take it. `source_name` is the model."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -197,6 +199,8 @@ class Case:
 class BlindUseKind(StrEnum):
     RUN = "run"
     OPENED = "opened"
+    CASE_OPENED = "case_opened"
+    """Somebody read one case. It left the blind part, and the others are still hidden."""
     REFUSED = "refused"
     """Someone asked for a run, and the limit said no."""
 

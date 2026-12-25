@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from datetime import datetime
 from types import EllipsisType
 from typing import cast
@@ -23,10 +23,12 @@ from nx_engine.contracts.evaluation import (
     LiveScorer,
     PassageProvider,
     RunComparison,
+    SourcedCase,
     Subject,
     TestSet,
     TestSetKind,
 )
+from nx_engine.contracts.evaluation import CaseChange as SourcedChange
 from nx_engine.contracts.llm import CallContext, CancelToken, Llm, Message
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry, RegistryError, Version
@@ -81,6 +83,7 @@ from nx_engine.modules.evaluation.safety import SafetyReport
 from nx_engine.modules.evaluation.sealing import Sealer
 from nx_engine.modules.evaluation.servers import Servers
 from nx_engine.modules.evaluation.single import SingleAnswers
+from nx_engine.modules.evaluation.sourced import SourcedCases
 from nx_engine.modules.evaluation.testsets import (
     BLIND_RUN_LIMIT,
     DEFAULT_GRADERS,
@@ -141,6 +144,7 @@ class EvaluationService:
         self.test_sets = TestSets(
             session, sealer, audit, read=read, projects=projects, datasets=datasets, clock=clock
         )
+        self.sourced = SourcedCases(self.test_sets, self._test_set_changed)
         self.answers = Answers(session, read, sealer)
         self.notes = Notes(session, audit, read=read, clock=clock)
         self.reports = Reports(read, self.test_sets, self.answers, self.notes)
@@ -460,14 +464,29 @@ class EvaluationService:
             system_prompt=system_prompt,
             put_in_use=put_in_use,
         )
-        self.test_sets.check_overlap(made.id, made.version)
-        self.decide_again(made.line_id)
+        self._test_set_changed(made)
         return made
 
     def use_test_set(self, test_set_id: str, version: int) -> TestSet:
         used = self.test_sets.put_in_use(test_set_id, version)
         self.decide_again(used.line_id)
         return used
+
+    def cases_from(self, line_id: str, document_ids: Collection[str]) -> Sequence[SourcedCase]:
+        return self.sourced.cases_from(line_id, document_ids)
+
+    def change_cases(
+        self, test_set_id: str, changes: Sequence[SourcedChange], *, reason: str
+    ) -> TestSet:
+        return self.sourced.change(test_set_id, changes, reason=reason)
+
+    def blind_case(self, case_id: str, *, reason: str) -> SourcedCase:
+        return self.sourced.blind_case(case_id, reason=reason)
+
+    def _test_set_changed(self, made: TestSet) -> None:
+        """A new version is in use, so its overlap and each gate are worked out again."""
+        self.test_sets.check_overlap(made.id, made.version)
+        self.decide_again(made.line_id)
 
     def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
         opened = self.test_sets.open_blind(test_set_id, version, reason=reason)

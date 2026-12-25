@@ -14,6 +14,8 @@ from nx_engine.contracts.evaluation import (
     AnswerToGrade,
     BlindLimitReachedError,
     BlindState,
+    CaseChange,
+    CasePassage,
     Difference,
     Evaluation,
     EvaluationError,
@@ -48,6 +50,8 @@ class Given:
     evaluation: Evaluation
     test_set_id: str
     version_id: str
+    documents: tuple[str, ...]
+    """Of these, both an open and a blind case rest."""
     finish: Callable[[str], object] = lambda run_id: None
 
     def run(self, **more: Any) -> EvaluationRun:
@@ -75,6 +79,7 @@ def make_fake(state: GateStatus | str) -> Given:
         evaluation=fake.FakeEvaluation(),
         test_set_id=fake.CLAIMS_TEST_SET_ID,
         version_id=_FAKE_VERSIONS[state],
+        documents=(fake.DOCUMENT_ID,),
     )
 
 
@@ -104,6 +109,7 @@ def make_real(state: GateStatus | str) -> Given:
         evaluation=world.service,
         test_set_id=first.id,
         version_id=CANDIDATE,
+        documents=("doc-0", "doc-hidden"),
         finish=world.service.runs.work,
     )
 
@@ -251,6 +257,79 @@ def test_the_blind_cases_come_along_only_after_they_were_opened(make: Make) -> N
     assert len(after) > len(before)
     again = evaluation.import_test_set(opened.line_id, [head, *after], note="Sample")
     assert again.open_cases == len(after)
+
+
+def test_the_cases_of_a_document_are_found_and_changed(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    evaluation = given.evaluation
+    test_set = evaluation.get_test_set(given.test_set_id)
+    found = evaluation.cases_from(test_set.line_id, given.documents)
+    case = next(it for it in found if not it.is_blind)
+    assert case.question and case.test_set_id == test_set.id
+    assert case.passages[0].document_id in given.documents and case.passages[0].text
+    assert evaluation.cases_from(test_set.line_id, ["another document"]) == []
+    passage = CasePassage(document_id=given.documents[0], text="Sample: the limit is 2,000 EUR.")
+    made = evaluation.change_cases(
+        test_set.id,
+        [
+            CaseChange(
+                key=case.key,
+                question=case.question,
+                reference="2,000 EUR",
+                passages=(passage,),
+                written_by_model="Sample model",
+            ),
+            CaseChange(question="Sample: a new question?", reference="Yes", passages=(passage,)),
+        ],
+        reason="Sample: the limit is higher now",
+    )
+    assert (made.version, made.open_cases) == (test_set.version + 1, test_set.open_cases + 1)
+    assert evaluation.get_test_set(test_set.id).version == made.version
+    now = {it.key: it for it in evaluation.cases_from(test_set.line_id, given.documents)}
+    changed = now[case.key]
+    assert (changed.reference, changed.slice) == ("2,000 EUR", case.slice)
+    assert changed.passages[0].text == passage.text
+    assert changed.test_set_version == made.version
+    gone = evaluation.change_cases(
+        test_set.id, [CaseChange(key=case.key, remove=True)], reason="Sample: the rule is gone"
+    )
+    assert gone.open_cases == made.open_cases - 1
+
+
+def test_a_blind_case_has_no_text_until_somebody_opens_it(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    evaluation = given.evaluation
+    test_set = evaluation.get_test_set(given.test_set_id)
+    hidden = [it for it in evaluation.cases_from(test_set.line_id, given.documents) if it.is_blind]
+    case = hidden[0]
+    assert (case.question, case.reference) == (None, None)
+    assert {it.text for it in case.passages} == {None}
+    change = CaseChange(key=case.key, question="Sample: another question?")
+    with pytest.raises(EvaluationError):
+        evaluation.change_cases(test_set.id, [change], reason="Sample")
+    with pytest.raises(EvaluationError):
+        evaluation.blind_case(case.id, reason=" ")
+    shown = evaluation.blind_case(case.id, reason="Sample: its document changed")
+    assert shown.key == case.key and shown.question and not shown.is_blind
+    now = evaluation.get_test_set(test_set.id)
+    assert (now.blind_cases, now.open_cases) == (test_set.blind_cases - 1, test_set.open_cases + 1)
+    assert now.blind_state is BlindState.BLIND
+    assert evaluation.change_cases(test_set.id, [change], reason="Sample").version > now.version
+
+
+def test_a_change_of_cases_needs_a_reason_and_known_cases(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    good = CaseChange(question="Sample question about something else?")
+    for changes, reason in (
+        ([], "Sample"),
+        ([good], " "),
+        ([CaseChange(question=" ")], "Sample"),
+        ([CaseChange(key=given.test_set_id, question="Sample?")], "Sample"),
+        ([CaseChange(remove=True)], "Sample"),
+    ):
+        with pytest.raises(EvaluationError) as refused:
+            given.evaluation.change_cases(given.test_set_id, changes, reason=reason)
+        assert refused.value.detail and refused.value.next_step
 
 
 def test_a_failed_rule_names_its_value_and_limit(make: Make) -> None:
