@@ -29,15 +29,29 @@ export function AddressesCard(props: { addresses: ModelAddress[]; onChanged: () 
     onChanged();
   };
   const address = question && question.ask !== 'add' ? question.address : null;
+  // Hugging Face is always on the list, unless the organisation has set another address, or none.
+  if (addresses.length === 0)
+    return (
+      <Card title="Places to load models from">
+        <p>
+          Your organisation has set that models come from no address. You can take them from a
+          folder on this computer.
+        </p>
+      </Card>
+    );
+  const isSet = addresses.some((it) => it.set_by_organisation);
   return (
     <Card
       title="Places to load models from"
       actions={
-        <Button icon="add" onClick={() => setQuestion({ ask: 'add' })}>
-          Add a server
-        </Button>
+        !isSet && (
+          <Button icon="add" onClick={() => setQuestion({ ask: 'add' })}>
+            Add a server
+          </Button>
+        )
       }
     >
+      {isSet && <p>Set by your organisation. Models can come from no other address.</p>}
       <DataTable
         label="Places to load models from"
         layout="fit"

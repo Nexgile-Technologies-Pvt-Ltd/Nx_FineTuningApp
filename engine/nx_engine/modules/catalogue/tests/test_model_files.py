@@ -7,6 +7,7 @@ import os
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import TypeAdapter
@@ -20,12 +21,14 @@ from nx_engine.contracts.catalogue import (
     ModelUse,
     Purpose,
 )
+from nx_engine.contracts.desktop import Desktop, ManagedSettings, SetByOrganisationError
 from nx_engine.contracts.registry import weights_digest
 from nx_engine.contracts.training import Commit
-from nx_engine.core import disks
+from nx_engine.core import disks, registry
 from nx_engine.core.jobs import JobState
+from nx_engine.fakes.desktop import FakeDesktop
 from nx_engine.modules.catalogue.records import RuleEffect, RuleField, Scope
-from nx_engine.modules.catalogue.weights import loading, loads, service
+from nx_engine.modules.catalogue.weights import addresses, loading, loads, service
 from nx_engine.modules.catalogue.weights.loads import LoadKind
 from nx_engine.modules.catalogue.weights.problems import (
     AccessNeededError,
@@ -518,6 +521,84 @@ def test_the_address_has_to_be_allowed_first(world: FilesWorld) -> None:
     with pytest.raises(AddressNotAllowedError):
         world.files.look_up(NAME, known=world.catalogue.find, address_id=address.id)
     assert not world.hub.requests
+
+
+# --- an address that the organisation has set (DSK-17) ----------------------------------------------
+
+
+def set_store(monkeypatch: pytest.MonkeyPatch, address: str | None) -> None:
+    desktop = FakeDesktop()
+    desktop.managed = ManagedSettings(model_store=address)
+    provided = registry.current()
+    monkeypatch.setattr(
+        addresses,
+        "registry",
+        SimpleNamespace(get=lambda kind: desktop if kind is Desktop else provided.get(kind)),
+    )
+
+
+def test_models_come_only_from_the_address_of_the_organisation(
+    world: FilesWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = world.expect(sample_model())
+    own = world.address()
+    set_store(monkeypatch, world.hub.url)
+
+    (address,) = world.files.addresses.list()
+    assert (address.name, address.url) == ("Your organisation", world.hub.url)
+    assert world.files.status(entry).address == address
+    assert world.files.status(entry).allowed, "its host is allowed in this test"
+    world.done(world.files.download(entry))
+    assert world.files.status(entry).state is FilesState.HERE
+
+    for other in (own.id, "hugging_face"):
+        with pytest.raises(SetByOrganisationError) as error:
+            world.files.look_up(NAME, known=world.catalogue.find, address_id=other)
+        assert "only from 127.0.0.1" in error.value.detail
+    with pytest.raises(SetByOrganisationError):
+        world.files.addresses.add("Another", "https://models.example")
+    with pytest.raises(SetByOrganisationError):
+        world.files.addresses.remove(own.id)
+
+    set_store(monkeypatch, None)
+    assert [it.name for it in world.files.addresses.list()] == ["Hugging Face", "Mirror"]
+
+
+def test_the_organisation_can_forbid_every_address(
+    world: FilesWorld, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = world.expect(sample_model())
+    world.address()
+    set_store(monkeypatch, "")
+
+    assert world.files.addresses.list() == []
+    status = world.files.status(entry)
+    assert (status.address, status.allowed) == (None, False)
+    asked = len(world.hub.requests)
+    with pytest.raises(SetByOrganisationError, match="only come from files"):
+        world.files.download(entry)
+    with pytest.raises(SetByOrganisationError):
+        world.files.look_up(NAME, known=world.catalogue.find)
+    assert len(world.hub.requests) == asked
+
+    folder = tmp_path / "from a stick"
+    write(folder, sample_model())
+    world.done(world.files.copy(entry, folder))
+    assert world.files.status(entry).state is FilesState.HERE
+
+
+def test_a_load_from_an_address_that_is_forbidden_now_does_not_go_on(
+    world: FilesWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = world.expect(sample_model(model__safetensors=BIG))
+    world.hub.gate.clear()
+    load = world.download(entry)
+    world.wait_for(lambda: bool(world.hub.requests))
+    threading.Timer(0.2, world.hub.gate.set).start()
+    set_store(monkeypatch, "https://models.example")
+    world.restart()
+    assert world.failed(load) == "desktop.set_by_organisation"
+    assert world.files.status(entry).state is not FilesState.HERE
 
 
 # --- models without a tokenizer or a chat template --------------------------------------------------

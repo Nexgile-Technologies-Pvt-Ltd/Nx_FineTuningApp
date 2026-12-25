@@ -252,7 +252,9 @@ function Facts({ model, files }: { model: ModelDetails; files: ModelFiles }) {
           : `The files take ${formatBytes(files.size_bytes)}. ${formatBytes(files.free_bytes)} are free on this disk.`}{' '}
         {files.address
           ? 'A run that needs the model loads it by itself, once the address is allowed.'
-          : 'It came from a folder, so it can only come from a folder again.'}
+          : model.repository
+            ? 'Your organisation has set that models come from no address, so take it from a folder.'
+            : 'It came from a folder, so it can only come from a folder again.'}
       </p>
     );
   }

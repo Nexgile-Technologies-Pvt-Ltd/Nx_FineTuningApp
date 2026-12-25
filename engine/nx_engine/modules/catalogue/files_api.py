@@ -18,7 +18,7 @@ from nx_engine.modules.catalogue.answers import (
     licence_out,
     the_service,
 )
-from nx_engine.modules.catalogue.weights.addresses import Address
+from nx_engine.modules.catalogue.weights.addresses import ORGANISATION_ID, Address
 from nx_engine.modules.catalogue.weights.loads import Load, LoadKind, Problem
 from nx_engine.modules.catalogue.weights.service import Candidate, FilesState
 
@@ -70,6 +70,9 @@ class AddressOut(ContractModel):
     is_allowed: bool
     has_token: bool
     can_be_removed: bool
+    set_by_organisation: bool = Field(
+        description="Then it is the only one, and nobody can add any."
+    )
 
 
 class FilesOut(ContractModel):
@@ -459,6 +462,7 @@ def _address(address: Address) -> AddressOut:
         is_allowed=addresses.is_allowed(address),
         has_token=addresses.has_token(address),
         can_be_removed=address.created_at is not None,
+        set_by_organisation=address.id == ORGANISATION_ID,
     )
 
 

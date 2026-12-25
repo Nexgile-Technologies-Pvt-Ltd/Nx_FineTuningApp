@@ -383,10 +383,12 @@ class ModelFiles:
         if entry.repository is None:
             return None
         if entry.kind is not ModelKind.IMPORTED:
-            return self.addresses.get(None)
+            return self.addresses.usual()
         record = self.record(entry.id)
         if record is None or record.address_id is None:
             return None
+        if self.addresses.is_set_by_organisation:  # Its own address may be closed now.
+            return self.addresses.usual()
         try:
             return self.addresses.get(record.address_id)
         except AddressNotFoundError:
@@ -414,7 +416,9 @@ class ModelFiles:
             raise NotAllowedError(decision.reason, next_step=decision.next_step)
 
     def _download_of(self, entry: ModelEntry, address_id: str | None = None) -> Task:
-        address = self.addresses.get(address_id) if address_id else self.address_of(entry)
+        # Where the organisation allows no address, `get` says so.
+        ask = address_id or self.addresses.is_set_by_organisation
+        address = self.addresses.get(address_id) if ask else self.address_of(entry)
         files = self._expected(entry)
         if address is None or entry.repository is None or entry.revision is None or not files:
             raise ModelFilesError(
