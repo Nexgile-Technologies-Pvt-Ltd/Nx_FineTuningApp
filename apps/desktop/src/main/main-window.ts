@@ -79,6 +79,7 @@ export class MainWindow {
     window.webContents.on('render-process-gone', (_event, details) => {
       if (details.reason !== 'clean-exit') this.recover(details.reason);
     });
+    window.webContents.on('did-navigate', () => this.forgetShellPages());
     window.on('unresponsive', () => void this.askToReload());
     this.open(route);
     return window;
@@ -102,6 +103,32 @@ export class MainWindow {
 
   reload(): void {
     this.open(this.route());
+  }
+
+  /** To the screen before, or after. */
+  step(by: -1 | 1): void {
+    const history = this.window?.webContents.navigationHistory;
+    if (!history) return;
+    const entries = history.getAllEntries();
+    const now = history.getActiveIndex();
+    // A screen that was loaded again can stand there twice.
+    for (let at = now + by; at >= 0 && at < entries.length; at += by) {
+      if (entries[at]?.url !== entries[now]?.url) {
+        history.goToIndex(at);
+        return;
+      }
+    }
+  }
+
+  /** The pages of the shell are no place to return to, also not with the buttons of a mouse. */
+  private forgetShellPages(): void {
+    const history = this.window?.webContents.navigationHistory;
+    if (!history) return;
+    for (let at = history.length() - 1; at >= 0; at -= 1) {
+      if (at === history.getActiveIndex()) continue;
+      const { pathname } = new URL(history.getEntryAtIndex(at).url);
+      if (pathname.startsWith(SHELL_PATH)) history.removeEntryAtIndex(at);
+    }
   }
 
   /** Says that the app saves the work and quits. Call the returned function when it stays open after all. */

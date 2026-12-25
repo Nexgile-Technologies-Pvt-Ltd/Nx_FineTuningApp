@@ -552,6 +552,7 @@ async function main(): Promise<void> {
         about: () => app.showAboutPanel(),
         openSettings: () => command({ command: 'navigate', route: '/settings' }),
         reload: () => mainWindow.reload(),
+        step: (by) => mainWindow.step(by),
         diagnostics: () => diagnosticsWindow.open(),
       }),
     ),

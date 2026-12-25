@@ -196,6 +196,45 @@ test('the settings entry of the menu opens the settings screen', async ({ launch
   await expect(page.locator('#route')).toHaveText('/settings');
 });
 
+test('goes back to the screen before, and forward again', async ({ launch }) => {
+  const { app, page } = await launch();
+  const choose = (id: string) =>
+    app.evaluate(({ Menu }, name) => Menu.getApplicationMenu()!.getMenuItemById(name)!.click(), id);
+  const route = page.locator('#route');
+  const first = (await route.textContent()) ?? '';
+  for (const hash of ['#/one', '#/two?tab=cases']) {
+    await page.evaluate((it) => (window.location.hash = it), hash);
+    await expect(route).toContainText(hash);
+  }
+  await choose('back');
+  await expect(route).toContainText('#/one');
+  await choose('forward');
+  await expect(route).toContainText('#/two?tab=cases');
+  // Loading a screen again adds the same place once more. One step is still enough.
+  await choose('reload');
+  await expect(route).toContainText('#/two?tab=cases');
+  await choose('back');
+  await expect(route).toContainText('#/one');
+  await choose('back');
+  await expect(route).toHaveText(first);
+  // Before the first screen stood the page that waits for the engine. Nobody returns to it.
+  const mouse = await page.context().newCDPSession(page);
+  const press = async (button: 'back' | 'forward') => {
+    for (const type of ['mousePressed', 'mouseReleased'] as const) {
+      await mouse.send('Input.dispatchMouseEvent', { type, x: 200, y: 200, button, clickCount: 1 });
+    }
+  };
+  await press('back');
+  await choose('back');
+  await page.waitForTimeout(300);
+  await expect(route).toHaveText(first);
+  // Chromium itself takes the buttons at the side of a mouse.
+  await press('forward');
+  await expect(route).toContainText('#/one');
+  await press('back');
+  await expect(route).toHaveText(first);
+});
+
 test('a second start brings the first window to the front', async ({ launch }) => {
   const { app, dataFolder } = await launch();
   await app.evaluate(({ BrowserWindow }) => {

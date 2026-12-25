@@ -7,6 +7,7 @@ const actions = {
   about: () => {},
   openSettings: () => {},
   reload: () => {},
+  step: () => {},
   diagnostics: () => {},
 };
 const text = (platform: NodeJS.Platform, development = false): string =>
@@ -38,6 +39,15 @@ describe('the menus', () => {
         expect(text(p)).toContain(`"${role}"`);
     },
   );
+
+  it.each([
+    ['win32', 'Alt+Left'],
+    ['linux', 'Alt+Left'],
+    // There, Alt+Left moves the cursor by a word.
+    ['darwin', 'Cmd+['],
+  ] as const)('go back on %s with %s', (platform, keys) => {
+    expect(text(platform)).toContain(`"label":"Back","accelerator":"${keys}"`);
+  });
 
   it('offer the developer tools only in development', () => {
     expect(text('linux', true)).toContain('toggleDevTools');

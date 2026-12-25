@@ -5,6 +5,8 @@ export interface MenuActions {
   about(): void;
   openSettings(): void;
   reload(): void;
+  /** To the screen before (-1), or after (1). */
+  step(by: -1 | 1): void;
   diagnostics(): void;
 }
 
@@ -61,6 +63,18 @@ export function buildMenu(
     {
       label: '&View',
       submenu: [
+        {
+          id: 'back',
+          label: 'Back',
+          accelerator: mac ? 'Cmd+[' : 'Alt+Left',
+          click: () => actions.step(-1),
+        },
+        {
+          id: 'forward',
+          label: 'Forward',
+          accelerator: mac ? 'Cmd+]' : 'Alt+Right',
+          click: () => actions.step(1),
+        },
         {
           id: 'reload',
           label: 'Reload',
