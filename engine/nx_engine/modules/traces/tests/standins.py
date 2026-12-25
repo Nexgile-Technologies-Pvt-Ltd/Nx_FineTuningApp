@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import time
+import weakref
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import sqlalchemy as sa
 
 from nx_engine.contracts.router import Agent
 from nx_engine.contracts.traces import TracesError
@@ -27,6 +32,7 @@ from nx_engine.modules.traces.ports import JOB_IMPORT, Cleaned, Ports
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.tests.contract_checks import AGENT, OPEN_AGENT, PROJECT, START
 from nx_engine.modules.traces.work import TraceWorkState
+from nx_engine.testing import new_postgres
 
 _MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"\+?\d[\d ]{7,}\d")
@@ -105,7 +111,7 @@ class World:
     def __init__(self, folder: Path | None = None) -> None:
         self._temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.folder = folder or Path(self._temporary.name)
-        self.database = Database(self.folder / "workspace.db")
+        self.database = Database(self._postgres() or self.folder / "workspace.db")
         self.database.migrate([module for module in all_modules() if module.name == "traces"])
         self.security = FakeSecurity()
         self.projects = FakeProjects()
@@ -136,6 +142,27 @@ class World:
             now=lambda: self.time,
         )
         self.traces = TracesService(self.ports)
+
+    def _postgres(self) -> sa.URL | None:
+        """A database of its own on PostgreSQL, when `NX_TEST_DATABASE` asks for it."""
+        if os.environ.get("NX_TEST_DATABASE") != "postgres":
+            return None
+        open_ones = ExitStack()
+        weakref.finalize(self, open_ones.close)
+        return sa.make_url(open_ones.enter_context(new_postgres()))
+
+    def written(self) -> bytes:
+        """Every table and every file. The database is closed after that."""
+        with self.database.read_session() as session:
+            tables = sa.inspect(session.connection()).get_table_names()
+            rows = [
+                repr(tuple(row))
+                for name in tables
+                for row in session.execute(sa.select(sa.text("*")).select_from(sa.table(name)))
+            ]
+        self.database.close()
+        files = [path.read_bytes() for path in self.folder.rglob("*") if path.is_file()]
+        return "\n".join(rows).encode() + b"".join(files)
 
     def add_agent(self, agent_id: str, project_id: str = PROJECT) -> None:
         known = self.router.list_agents()[0]

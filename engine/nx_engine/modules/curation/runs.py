@@ -36,6 +36,14 @@ class RunKind(StrEnum):
     CHUNKS = "chunks"
     #: Delete the originals of documents that are cut.
     ORIGINALS = "originals"
+    #: Check, sort and cut the documents that are new or have changed.
+    UPDATE = "update"
+    #: Ask a model for the terms of the concept map.
+    MAP_DRAFT = "map_draft"
+    #: Find the concept map in the chunks.
+    MAP_LOOK = "map_look"
+    #: Count what model lines have for each term of the map, and compare their answers.
+    MAP_LINES = "map_lines"
 
     @property
     def job(self) -> str:
@@ -52,6 +60,10 @@ TITLES: Mapping[RunKind, tuple[str, str]] = {
     RunKind.VERSIONS: ("Look for old versions", "versions"),
     RunKind.CHUNKS: ("Cut documents into chunks", "chunks"),
     RunKind.ORIGINALS: ("Delete originals after redaction", "privacy"),
+    RunKind.UPDATE: ("Bring changed documents up to date", "chunks"),
+    RunKind.MAP_DRAFT: ("Draft the concept map", "map"),
+    RunKind.MAP_LOOK: ("Look for the terms of the concept map", "map"),
+    RunKind.MAP_LINES: ("Compare the concept map with datasets", "coverage"),
 }
 
 LOOK_EVERY = 0.3
@@ -82,6 +94,10 @@ class Progress:
         if self._stop.is_set() or jobs.asked_to_stop():
             raise Cancelled
 
+    def part(self, after_step: Callable[[Progress], None] | None = None) -> Progress:
+        """For one of several steps. It counts for itself, and stops together with the whole."""
+        return _Part(self, after_step)
+
     def on_stop(self, callback: Callable[[], None]) -> None:
         """Call this when the user stops the run, for example to close a call to a model."""
         self._on_stop.append(callback)
@@ -91,6 +107,18 @@ class Progress:
             self._stop.set()
             for callback in self._on_stop:
                 callback()
+
+
+class _Part(Progress):
+    def __init__(self, whole: Progress, after_step: Callable[[Progress], None] | None) -> None:
+        super().__init__()
+        self._stop, self._on_stop = whole._stop, whole._on_stop
+        self._after_step = after_step
+
+    def step(self, count: int = 1) -> None:
+        if self._after_step:
+            self._after_step(self)
+        super().step(count)
 
 
 type Work = Callable[[str, Progress], None]
@@ -108,16 +136,19 @@ class Runs:
 
     def start(self, kind: RunKind, project_id: str) -> jobs.Job:
         with self._starting:
-            latest = self.latest(kind, project_id)
-            if latest is not None and latest.state in jobs.ACTIVE:
-                raise ConflictError(
-                    "This work is already running.",
-                    next_step="Wait until it ends, or stop it first.",
-                    code="curation.run_busy",
-                )
+            self.refuse_while_active(kind, project_id)
             path = f"/curation?tab={TITLES[kind][1]}&project={project_id}"
             job_id = jobs.submit(kind.job, {"kind": kind}, project_id, screen_path=path)
         return jobs.get(job_id)
+
+    def refuse_while_active(self, kind: RunKind, project_id: str) -> None:
+        latest = self.latest(kind, project_id)
+        if latest is not None and latest.state in jobs.ACTIVE:
+            raise ConflictError(
+                "This work is already running.",
+                next_step="Wait until it ends, or stop it first.",
+                code="curation.run_busy",
+            )
 
     def get(self, run_id: str) -> jobs.Job:
         job = jobs.get(run_id)
@@ -136,13 +167,16 @@ class Runs:
         progress = Progress()
         self._live[run_id] = progress
         try:
-            # After a stop by force, the last step of the run before may take a moment longer.
-            with self._busy[kind]:
-                progress.check()
-                self.work[kind](project_id, progress)
+            self.do(kind, project_id, progress)
         finally:
             self._live.pop(run_id, None)
         return progress
+
+    def do(self, kind: RunKind, project_id: str, progress: Progress) -> None:
+        # After a stop by force, the last step of the run before may take a moment longer.
+        with self._busy[kind]:
+            progress.check()
+            self.work[kind](project_id, progress)
 
     def how_far(self, run_id: str) -> tuple[int, int]:
         progress = self._live.get(run_id)

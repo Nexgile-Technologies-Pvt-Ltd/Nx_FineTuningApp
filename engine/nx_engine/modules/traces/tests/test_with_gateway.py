@@ -1,8 +1,6 @@
 """Marker data on the whole way: an agent, a real gateway process, the clean-up of `curation`,
 and then every file, table and log of the workspace (the first acceptance criterion).
-
-It is skipped until `curation` and the gateway have their parts of it, see
-docs/decisions/E09.1.md. ALL VALUES ARE MADE UP.
+ALL VALUES ARE MADE UP.
 """
 
 from __future__ import annotations
@@ -17,7 +15,6 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib.util import find_spec
 from typing import Any
 
 import httpx
@@ -26,19 +23,9 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.curation import Curation
-from nx_engine.core import db
+from nx_engine.core import db, registry
 from nx_engine.core.settings import Settings
-
-pytestmark = [
-    pytest.mark.skipif(
-        not hasattr(Curation, "clean_texts"),
-        reason="not run: `curation` has no clean-up of texts yet, see issue 10",
-    ),
-    pytest.mark.skipif(
-        find_spec("nx_gateway.copies") is None,
-        reason="not run: the gateway makes no copies yet, see issue 19",
-    ),
-]
+from nx_engine.modules.traces.wiring import service
 
 MARKERS = {
     "email": "zebra.marker@example.invalid",
@@ -203,3 +190,30 @@ def test_marker_data_are_nowhere_in_the_workspace(
     # The person takes the yes back.
     assert agent.ask("I take it back.", {"x-nx-consent": "withdrawn"} | PERSON) == 200
     until(lambda: agent.counts()["stored"] == 2)
+
+
+def test_the_clean_up_breaks_and_the_agent_goes_on(
+    client: TestClient, settings: Settings, model: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Agent(client, model)
+    until(lambda: agent.ask("Is it on?", {}) == 200 and bool(agent.counts()["left_out"]))
+
+    def broken(*_: object) -> None:
+        raise RuntimeError(MARKERS["email"])
+
+    question = "Which papers do I have to send for the storm damage at my house?"
+    curation = registry.get(Curation)
+    with monkeypatch.context() as change:
+        change.setattr(curation, "clean_texts", broken)
+        assert agent.ask(question, YES) == 200
+        until(lambda: agent.counts()["left_out"].get("cleaning_failed", 0) == 1)
+        problem = agent.call("GET", f"traces/agents?project_id={agent.project_id}")["problem"]
+        assert problem and MARKERS["email"] not in problem
+        # Now the gateway makes no copies any more, and the agent still gets its answers.
+        time.sleep(3)
+        assert agent.ask(question, YES) == 200
+        time.sleep(3)
+        assert agent.counts()["stored"] == 0
+
+    service().capture.try_again()  # The app does this by itself once a minute.
+    until(lambda: agent.ask(question, YES) == 200 and agent.counts()["stored"] > 0)

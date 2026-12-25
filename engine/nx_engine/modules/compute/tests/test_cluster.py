@@ -23,6 +23,7 @@ import pytest
 from cryptography import x509
 from nx_engine.contracts.compute import (
     ClusterAddress,
+    ClusterRightsError,
     ComputeError,
     PackKind,
     RunPriority,
@@ -33,7 +34,6 @@ from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.compute.cluster import manifests, reasons
 from nx_engine.modules.compute.cluster import settings as cluster_settings
 from nx_engine.modules.compute.cluster.kube import (
-    ClusterRightsError,
     ClusterUnreachableError,
     Kube,
     KubeClient,

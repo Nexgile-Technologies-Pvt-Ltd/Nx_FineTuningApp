@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, BinaryIO
 
 from nx_engine.contracts.serving import NotSupportedError
@@ -20,3 +21,7 @@ def read_head(file: BinaryIO) -> dict[str, dict[str, Any]]:
     head: dict[str, dict[str, Any]] = json.loads(file.read(length))
     head.pop("__metadata__", None)
     return head
+
+
+def open_binary(path: Path) -> BinaryIO:
+    return path.open("rb")

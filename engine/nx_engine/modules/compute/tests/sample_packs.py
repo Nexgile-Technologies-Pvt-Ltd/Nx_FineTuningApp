@@ -56,7 +56,11 @@ def zipped(files: Mapping[str, bytes]) -> bytes:
 
 
 PYTHON = tar(
-    {"python/bin/python3.12": b"#!sample python", "python/share/notes.txt": b"left out"},
+    {
+        "python/bin/python3.12": b"#!sample python",
+        "python/share/notes.txt": b"left out",
+        "python/lib/python3.12/lib-dynload/_dbm.cpython-312-x86_64-linux-gnu.so": b"left out",
+    },
     links={"python/bin/python": "python3.12"},
 )
 WHEEL = zipped(
@@ -96,7 +100,7 @@ def manifest(version: str = "1.0.0", *, gpu: GpuNeeds | None = None, **changes: 
         "platform": Platform(os=OperatingSystem.LINUX, architecture="x86_64"),
         "gpu": gpu,
         "parts": (
-            part("python.tar.gz", PYTHON, format="tar", only=("python/bin",)),
+            part("python.tar.gz", PYTHON, format="tar", only=("python/bin", "python/lib")),
             part("sample_lib-1.0-py3-none-any.whl", WHEEL),
         ),
         "site": SITE,

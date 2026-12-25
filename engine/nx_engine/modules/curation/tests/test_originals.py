@@ -11,6 +11,7 @@ from nx_engine.contracts.sources import (
     TextNotAvailableError,
 )
 from nx_engine.core import jobs
+from nx_engine.core.errors import ConflictError
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.curation.chunks import Waiting
 from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
@@ -152,6 +153,42 @@ def test_the_kept_copy_without_an_original_is_not_lost(
     assert service.runs.now(RunKind.ORIGINALS, PROJECT).counts["deleted"] == 2
     assert service.originals.state(PROJECT).kept == 1
     assert service.duplicates.lost(PROJECT) == []
+
+
+def test_a_file_that_is_gone_at_its_source_can_still_be_deleted(
+    service: CurationService, sources: FakeSources, three: list[str]
+) -> None:
+    """The app keeps every version of such a document, so nobody may believe that nothing is left."""
+    gone, other, _ = three
+    chunks = [chunk.id for chunk in chunks_of(service, gone)]
+    sources.set_state(gone, DocumentState.DELETED, "Gone at the source.")
+    state = service.originals.state(PROJECT)
+    assert (state.kept, state.finished, state.deleted) == (3, 3, 0)
+
+    service.originals.delete(PROJECT, gone)
+    document = sources.get_document(gone)
+    with pytest.raises(TextNotAvailableError):
+        sources.get_text(gone, version=document.version, allow_unchecked=True)
+    state = service.originals.state(PROJECT)
+    assert (state.kept, state.finished, state.deleted) == (2, 2, 1)
+    stale = service.get_stale_chunks(chunks)
+    assert set(stale) == set(chunks), "its chunks do not come back into use"
+    with pytest.raises(ConflictError):
+        service.originals.delete(PROJECT, gone)
+
+    sources.set_state(other, DocumentState.EXCLUDED, "Somebody left it out.")
+    service.originals.delete(PROJECT, other)
+    assert service.originals.state(PROJECT).deleted == 2
+
+
+def test_all_originals_of_files_that_are_gone_go_together(
+    service: CurationService, sources: FakeSources, three: list[str]
+) -> None:
+    for document_id in three[:2]:
+        sources.set_state(document_id, DocumentState.DELETED, "Gone at the source.")
+    assert service.runs.now(RunKind.ORIGINALS, PROJECT).counts == {"deleted": 3, "changed": 0}
+    state = service.originals.state(PROJECT)
+    assert (state.kept, state.deleted) == (0, 3)
 
 
 def test_routes(service: CurationService, client: TestClient, three: list[str]) -> None:

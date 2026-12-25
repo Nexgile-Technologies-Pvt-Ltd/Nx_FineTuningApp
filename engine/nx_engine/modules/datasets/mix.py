@@ -314,6 +314,24 @@ class MixService:
 
     # What the version has
 
+    def counts_of(self, session: Session, version: VersionRecord) -> MixCounts:
+        """The counts of a version that this session does not change."""
+        rows = made_up = unanswered = refusals = in_test = 0
+        for it in self._datasets.groups_of_rows(session, version):
+            rows += it.rows
+            unanswered += it.rows if it.purpose == RowPurpose.NOT_IN_DOCUMENTS.value else 0
+            refusals += it.rows if it.purpose == RowPurpose.REFUSAL.value else 0
+            if it.synthetic:
+                made_up += it.rows
+                in_test += it.rows if it.split == Split.TEST.value else 0
+        return MixCounts(
+            rows=rows,
+            made_up=made_up,
+            unanswered=unanswered,
+            refusals=refusals,
+            made_up_in_test=in_test,
+        )
+
     @staticmethod
     def counts(session: Session, version_key: int) -> MixCounts:
         m, r = MemberRecord, RowRecord
@@ -363,7 +381,7 @@ class MixService:
         with self._datasets.reading() as session:
             version, dataset = self._datasets.find(session, version_id)
             plan = self.plan(session, version)
-            counts = self.counts(session, version.key)
+            counts = self.counts_of(session, version)
             allowed = self.allowed(session, version.key)
             fingerprint = Fingerprint()
             categories = self.categories(
@@ -407,21 +425,11 @@ class MixService:
                 category._documents.add(chunk.document_id)
                 category.documents += 1
                 category.unused_documents += chunk.document_id not in used
-        m, r = MemberRecord, RowRecord
-        for name, made_up, count in session.execute(
-            select(r.category, r.synthetic, func.count())
-            .select_from(m)
-            .join(r, r.rev == m.rev)
-            .where(
-                m.version_key == version.key,
-                m.left_out.is_(None),
-                r.purpose == RowPurpose.ANSWER.value,
-            )
-            .group_by(r.category, r.synthetic)
-        ):
-            category = of(name)
-            category.rows += count
-            category.made_up += count if made_up else 0
+        for it in self._datasets.groups_of_rows(session, version):
+            if it.purpose == RowPurpose.ANSWER.value:
+                category = of(it.category)
+                category.rows += it.rows
+                category.made_up += it.rows if it.synthetic else 0
         for name in settings.goals:
             of(name)
         return sorted(found.values(), key=lambda c: (c.name is None, c.name or ""))
@@ -567,7 +575,7 @@ class MixService:
         if version.state != VersionState.DRAFT:
             return []
         settings = self.plan(session, version).settings
-        counts = self.counts(session, version.key)
+        counts = self.counts_of(session, version)
         out = []
         if counts.made_up_in_test and self.allowed(session, version.key) is None:
             rows = (

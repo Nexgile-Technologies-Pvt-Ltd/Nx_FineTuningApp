@@ -52,6 +52,7 @@ from nx_engine.core import registry
 from nx_engine.core.api import create_app
 from nx_engine.core.settings import Settings
 from nx_engine.fakes.catalogue import (
+    LOCKED_TEACHER_ID,
     OPEN_STUDENT_ID,
     OPEN_TEACHER_ID,
     OTHER_STUDENT_ID,
@@ -147,8 +148,9 @@ class QuickCatalogue(FakeCatalogue):
 def catalogue_with_files(folder: Path) -> FakeCatalogue:
     """Made-up models whose terms are clear, as if somebody had downloaded all of them."""
     clear = (OPEN_TEACHER_ID, OPEN_STUDENT_ID, OTHER_STUDENT_ID)
-    catalogue = QuickCatalogue([model for model in sample_models() if model.id in clear])
-    for number, model_id in enumerate(catalogue.models):
+    known = (*clear, LOCKED_TEACHER_ID)  # a hosted one, which may not teach
+    catalogue = QuickCatalogue([model for model in sample_models() if model.id in known])
+    for number, model_id in enumerate(clear):
         place = folder / str(number)
         place.mkdir(parents=True)
         (place / "model.safetensors").write_bytes(b"sample")
@@ -162,17 +164,23 @@ class Engine:
     token: str
 
 
-def door_for_scripts(engine: Engine, *, ends_in_days: float = 1) -> Engine:
+def door_for_scripts(engine: Engine, *, ends_in_days: float = 1, kind: str = "script") -> Engine:
     """Turn the API for scripts on, and make a key, as a person does on the screen."""
     app = httpx.Client(headers={"Authorization": f"Bearer {engine.token}"}, base_url=engine.url)
+    app.timeout = 60  # for a computer that runs many tests at once
     with app, socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
         probe.close()
         turned = app.put("/api/v1/api/access", json={"on": True, "port": port}).json()
+        until = time.monotonic() + 60
+        while turned["state"] == "starting" and time.monotonic() < until:
+            time.sleep(0.1)
+            turned = app.get("/api/v1/api/access").json()
         assert turned["state"] == "running", turned
         ends_at = (datetime.now(UTC) + timedelta(days=ends_in_days)).isoformat()
-        made = app.post("/api/v1/api/keys", json={"name": "SAMPLE script", "ends_at": ends_at})
+        key = {"name": f"SAMPLE {kind}", "ends_at": ends_at, "kind": kind}
+        made = app.post("/api/v1/api/keys", json=key)
         return Engine(turned["address"], made.json()["key"])
 
 

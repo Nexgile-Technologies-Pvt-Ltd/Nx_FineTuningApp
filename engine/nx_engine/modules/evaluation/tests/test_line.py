@@ -35,11 +35,25 @@ def rows(world: World) -> dict[str, int]:
         }
 
 
+def test_the_stage_before_the_first_version_leads_to_the_runs_of_the_line() -> None:
+    world = World()
+    world.test_set([open_case(1)])
+    world.registry.versions.clear()
+    waiting = status(world)
+    assert (waiting.state, waiting.screen_path) == (
+        StageState.WAITING,
+        f"/evaluation/runs?line={LINE}",
+    )
+
+
 def test_the_stage_goes_from_no_test_set_to_a_passed_version() -> None:
     world = World()
     world.llm.reply_to = SafetyModels().reply
     before = status(world)
-    assert (before.state, before.screen_path) == (StageState.NOT_STARTED, "/evaluation")
+    assert (before.state, before.screen_path) == (
+        StageState.NOT_STARTED,
+        f"/evaluation?line={LINE}",
+    )
 
     cases = [
         *(open_case(n, critical=n < 5) for n in range(80)),

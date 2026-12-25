@@ -157,6 +157,70 @@ class FormRow(Base):
     created_at: Mapped[datetime]
 
 
+class PlaceRow(Base):
+    """A place where copies of versions can run, such as an account at Amazon (SRV-9). Its secret
+    is not here."""
+
+    __tablename__ = "serving_places"
+    __table_args__ = {  # noqa: RUF012 - SQLAlchemy reads it from here
+        "info": {"projects": "shared: accounts that an administrator has added for all projects"}
+    }
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    settings: Mapped[str]
+    """JSON, see `outside/settings.py`."""
+    created_at: Mapped[datetime]
+    changed_at: Mapped[datetime]
+    changed_by: Mapped[str]
+
+
+class OutsideRow(Base):
+    """A copy of a version at another place, also one that was removed."""
+
+    __tablename__ = "serving_outside"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    version_id: Mapped[str] = mapped_column(index=True)
+    place_id: Mapped[str]
+    place_kind: Mapped[str]
+    place_name: Mapped[str]
+    """As it was called then. The place can be gone."""
+    region: Mapped[str]
+    name: Mapped[str]
+    """What it is called there."""
+    state: Mapped[str]
+    digest: Mapped[str | None]
+    """The SHA-256 of the list of all files with their digests."""
+    facts: Mapped[dict[str, Any]] = mapped_column(JSON)
+    files: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    """Those that have arrived, each with its digest."""
+    things: Mapped[dict[str, str]] = mapped_column(JSON)
+    """What else was made there, and is not removed yet."""
+    notes: Mapped[dict[str, str]] = mapped_column(JSON)
+    """What the app has to know about them later."""
+    gpu: Mapped[str]
+    price_path: Mapped[str]
+    units: Mapped[int]
+    """So many of `gpu` work for one copy."""
+    cost_confirmed_by: Mapped[str | None]
+    """Who went on although nobody knows the price."""
+    sent_by: Mapped[str]
+    created_at: Mapped[datetime]
+    ready_at: Mapped[datetime | None]
+    counted_until: Mapped[datetime | None]
+    """The ledger has its cost until then."""
+    checked_at: Mapped[datetime | None]
+    differences: Mapped[list[str] | None] = mapped_column(JSON)
+    """What the last check has found. Empty: everything is as it was sent."""
+    removed_at: Mapped[datetime | None]
+    left: Mapped[list[str]] = mapped_column("left_there", JSON)
+    """What could not be removed, each with the reason."""
+    reason: Mapped[str | None]
+    next_step: Mapped[str | None]
+
+
 class GuardrailsRow(Base):
     """What a user has set for one model line."""
 

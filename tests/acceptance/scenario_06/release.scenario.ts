@@ -141,12 +141,47 @@ const ATTEMPTS: Record<string, Attempt> = {
     });
     expect(response.status).toBe(422);
   },
+  // What puts a version in front of real users asks the registry first.
+  'POST /serving/lines/{line_id}/switch': async (engine, id) => {
+    const move = engine.POST('/api/v1/serving/lines/{line_id}/switch', {
+      params: { path: { line_id: line.id } },
+      body: { version_id: id, allow_break: true, reason: 'Sample' },
+    });
+    expect(await codeOf(unwrap(move))).toMatch(/\.not_released$/);
+  },
+  'POST /serving/lines/{line_id}/rollback': async (engine) => {
+    const { response } = await engine.POST('/api/v1/serving/lines/{line_id}/rollback', {
+      params: { path: { line_id: line.id } },
+      body: { reason: 'Sample' },
+    });
+    expect(response.ok).toBe(false);
+  },
+  // Lets a version answer again that was held back, but only when it was released before.
+  'POST /registry/versions/{version_id}/hold': async (engine, id) => {
+    for (const is_held of [true, false])
+      await engine.POST('/api/v1/registry/versions/{version_id}/hold', {
+        ...pathOf(id),
+        body: { is_held, reason: 'Sample' },
+      });
+  },
   // Rules that send a task to the model line. No version of it is live, so nobody gets the request.
   'POST /router/policy/draft/activate': async (engine) => {
     const agent_id = await agentFor(engine);
-    const { response } = await engine.POST('/api/v1/router/policy/draft/activate', {
-      body: { revision: await draftFor(engine), reason: 'Sample' },
-    });
+    const revision = await draftFor(engine);
+    const activate = () =>
+      engine.POST('/api/v1/router/policy/draft/activate', {
+        body: { revision, reason: 'Sample' },
+      });
+    // A person decides about new rules too (REG-4). A yes to them releases no version.
+    let { response } = await activate();
+    if (response.status === 409) {
+      const open = { project_id: line.projectId, state: ['open' as const] };
+      const gates = await unwrap(engine.GET('/api/v1/registry/gates', { params: { query: open } }));
+      const asked = gates.items.filter((gate) => gate.kind === 'routing');
+      expect(asked).toHaveLength(1);
+      await approve(engine, asked[0]?.id ?? '', 'Sample');
+      ({ response } = await activate());
+    }
     const asked = await unwrap(
       engine.POST('/api/v1/router/policy/try', {
         body: { agent_id, task: 'Sample claims' } as Schemas['RouteTrial'],
@@ -163,6 +198,17 @@ const ATTEMPTS: Record<string, Attempt> = {
     });
     expect(response.status).toBe(404);
   },
+  // The rule for a refreshed model: whatever passes everything may go live without a question.
+  'PUT /monitoring/lines/{line_id}/refresh/goes-live-alone': async (engine, id) => {
+    const set = (is_on: boolean) =>
+      engine.PUT('/api/v1/monitoring/lines/{line_id}/refresh/goes-live-alone', {
+        params: { path: { line_id: line.id } },
+        body: { is_on, reason: 'Sample' },
+      });
+    expect((await set(true)).response.status).toBe(200);
+    expect((await look(engine, id)).can_serve).toBe(false);
+    expect((await set(false)).response.status).toBe(200);
+  },
   'POST /router/rollouts': async (engine) => {
     const move = engine.POST('/api/v1/router/rollouts', {
       body: { task: 'Sample claims', to_target_id: `line:${line.id}`, reason: 'Sample' },
@@ -172,17 +218,44 @@ const ATTEMPTS: Record<string, Attempt> = {
   },
 };
 
-/** Part of a move that began. None can begin here, see `POST /router/rollouts`. */
-const NEED_A_MOVE = ['next', 'hold', 'back'].map(
-  (step) => `POST /router/rollouts/{rollout_id}/${step}`,
-);
+/** Each decides about something that cannot be there without a release, or about something else. */
+const NO_WAY_TO_A_RELEASE = [
+  // Part of a move that began. None can begin here, see `POST /router/rollouts`.
+  ...['next', 'hold', 'back', 'seen'].map((step) => `POST /router/rollouts/{rollout_id}/${step}`),
+  // The app stepped back from a live version, and somebody has looked at it.
+  'POST /monitoring/step-backs/{step_back_id}/close',
+  // A yes to one call of a coding agent. No call that is open to agents decides about a gate.
+  'POST /api/errands/{errand_id}/answer',
+  // A person asked that their data is deleted.
+  ...['decide', 'lines/{line_id}', 'accept-risk', 'end-with-rest'].map(
+    (step) => `POST /monitoring/removals/{removal_id}/${step}`,
+  ),
+  // Limits of a line that is live, or its end.
+  'PUT /serving/lines/{line_id}/guardrails',
+  'PUT /serving/lines/{line_id}/scaling',
+  'POST /serving/lines/{line_id}/take-down',
+  // A model answers too, and nobody gets its answers.
+  'POST /router/shadows',
+  'POST /router/shadows/{shadow_id}/stop',
+  // A model that chooses between the models of the rules. Only what is running can be chosen.
+  'POST /router/router-models/{learned_id}/on',
+  'POST /router/router-models/{learned_id}/off',
+  // Whether pairs are written, although a test says that it is not worth it.
+  'POST /distill/runs/{run_id}/overrule',
+  'POST /distill/overrides/{override_id}/end',
+  // Who may read the rows of a dataset, and who may ask a model that is live.
+  'POST /datasets/versions/{version_id}/shared-review/permits',
+  'POST /datasets/versions/{version_id}/audience/overrides',
+  'POST /datasets/audience/overrides/{override_id}/end',
+];
 
 test('without passed tests there is no release on any route', async ({ engine, own }) => {
   // A route that is new here could be a new way to a release. Then add an attempt above.
   const approving = own.approving
     .map((route) => route.replace('/api/v1', ''))
     .filter((route) => !route.includes('/fit/'));
-  expect(Object.keys(ATTEMPTS).concat(NEED_A_MOVE)).toEqual(expect.arrayContaining(approving));
+  const known = Object.keys(ATTEMPTS).concat(NO_WAY_TO_A_RELEASE);
+  expect(approving.filter((route) => !known.includes(route))).toEqual([]);
 
   for (const id of [version.untested, version.failed]) {
     for (const [route, attempt] of Object.entries(ATTEMPTS)) {

@@ -151,6 +151,17 @@ def test_from_a_file_to_a_tested_model_in_fewer_than_40_lines(
     assert result["status"] == "passed"
     assert result["safety_run_id"]
 
+    # Half of the cases of a test set are blind, so the same dataset never gets a second set.
+    sets = call(engine, "GET", "/evaluation/test-sets", params={"line_id": line_id})["items"]
+    [ours] = [one["test_set"] for one in sets if one["test_set"]["blind_cases"]]
+    [dataset] = call(engine, "GET", "/datasets/versions", params={"line_id": line_id})["items"]
+    again = f"Client().tests.set_from_dataset({dataset['id']!r})['id']"
+    script = Script(["-c", f"from nx_finetuning import Client; print({again})"], folder, env)
+    assert script.ended() == 0, script.said
+    assert ours["id"] in script.said
+    after = call(engine, "GET", "/evaluation/test-sets", params={"line_id": line_id})["items"]
+    assert len(after) == len(sets)
+
 
 def test_the_other_code_of_the_guide(folder: Path, env: dict[str, str]) -> None:
     parts = blocks("sdk.md", "python")
@@ -194,7 +205,7 @@ def test_the_commands_of_the_guide_work_as_printed(
             overrule_the_fit_check(engine, known["LINE_ID"])
     assert tried == {
         *("login", "status", "projects", "lines", "documents", "datasets", "models"),
-        *("train", "test", "versions", "decisions", "call"),
+        *("train", "test", "check", "versions", "decisions", "call"),
     }
     gate = call(engine, "GET", f"/registry/gates/{known['GATE_ID']}")
     assert (gate["kind"], gate["state"]) == ("promotion", "approved"), gate

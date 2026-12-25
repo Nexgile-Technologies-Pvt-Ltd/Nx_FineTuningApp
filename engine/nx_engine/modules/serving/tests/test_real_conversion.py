@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 from nx_engine.contracts.serving import NotSupportedError, NotTrustedError
 from nx_engine.core.db import Database
+from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving.conversion import AdapterSource, Converter, Precision
+from nx_engine.modules.serving.readable import Readable
 
 from .real_pack import NEEDS_PACK, RealPack, local, make_models
 
@@ -29,7 +31,8 @@ def models(compute: RealPack, tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture
 def converter(compute: RealPack, workspace: Database, tmp_path: Path) -> Converter:
     folder = tmp_path / "Dateien für Modelle"
-    return Converter(lambda: compute, workspace.session, workspace.read_session, folder)
+    files = Readable(lambda: FakeSecurity().files)
+    return Converter(lambda: compute, workspace.session, workspace.read_session, folder, files)
 
 
 def adapter(folder: Path) -> AdapterSource:

@@ -27,6 +27,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Generator,
+    Mapping,
     MutableMapping,
     Sequence,
 )
@@ -105,6 +106,25 @@ class Upstream(Place):
         self.base_url = base_url
         self.key = key
         self.prepare = prepare
+
+    @contextlib.asynccontextmanager
+    async def answer(
+        self, client: httpx.AsyncClient, operation: str, body: Mapping[str, Any]
+    ) -> AsyncGenerator[httpx.Response]:
+        """Ask it. Raises httpx.HTTPError when it breaks off, and Refusal."""
+        async with client.stream(
+            "POST",
+            f"{self.base_url}/{operation}",
+            json=body,
+            headers={
+                "Authorization": f"Bearer {self.key}",
+                "Accept-Encoding": "identity",
+                # A connection from before could break just when it is used again.
+                "Connection": "close",
+            },
+            timeout=TIMEOUT,
+        ) as reply:
+            yield reply
 
 
 @dataclass(slots=True, eq=False)
@@ -465,18 +485,7 @@ class Door:
         assert self._client is not None
         waited = time.monotonic() - arrived
         prepared = upstream.prepare({**body, "model": entrance.model_name}, adapter)
-        async with self._client.stream(
-            "POST",
-            f"{upstream.base_url}/{operation}",
-            json=prepared,
-            headers={
-                "Authorization": f"Bearer {upstream.key}",
-                "Accept-Encoding": "identity",
-                # A connection from before could break just when it is used again.
-                "Connection": "close",
-            },
-            timeout=TIMEOUT,
-        ) as reply:
+        async with upstream.answer(self._client, operation, prepared) as reply:
             headers = {k: v for k, v in reply.headers.items() if k in _PASSED_ON}
             pieces = reply.aiter_raw()
             in_pieces = headers.get("content-type", "").startswith("text/event-stream")

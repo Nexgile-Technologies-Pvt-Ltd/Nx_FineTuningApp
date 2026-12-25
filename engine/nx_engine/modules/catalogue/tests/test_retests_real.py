@@ -1,5 +1,5 @@
 """E12.6 with nothing made up but the models and the claims: the real training, the real model
-server and the real rules for a release. #112, "Path test with two tiny models".
+server, the real rules for a release and the real fit check. #112, "Path test with two tiny models".
 
     NX_PACK_TESTS=1 NX_PACK_FOLDER=<folder> uv run pytest <this file> -p no:xdist
 
@@ -7,11 +7,9 @@ server and the real rules for a release. #112, "Path test with two tiny models".
 It takes about four minutes on four cores without a GPU.
 
 The models have random weights and learn 400 made-up claims. The test proves that the path works,
-and says nothing about any real model. Two things are played, and both are not part of E12.6:
-
-- The release of the first version. A model of random weights does not pass the safety cases, so the
-  real gate refuses it, and rightly.
-- `Evaluation.assess` is the real one, called directly while dev172 has not switched it on (#16).
+and says nothing about any real model. One thing is played, and it is not part of E12.6: the release
+of the first version. A model of random weights does not pass the safety cases, so the real gate
+refuses it, and rightly.
 """
 
 from __future__ import annotations
@@ -25,7 +23,6 @@ from typing import Any
 import pytest
 
 from nx_engine.contracts.compute import PackKind
-from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.registry import Registry, Version, VersionStatus
 from nx_engine.contracts.training import RunSpec, Training
 from nx_engine.core import artifacts, registry
@@ -41,10 +38,8 @@ pytestmark = [
 
 
 @pytest.fixture
-def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+def app(tmp_path: Path) -> Iterator[Any]:
     with real.running(tmp_path, PARTS) as found:
-        evaluation: Any = registry.get(Evaluation)
-        monkeypatch.setattr(evaluation, "assess", evaluation.gates.assess)
         yield found
 
 
@@ -123,6 +118,10 @@ def test_two_tiny_models(app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     assert stopped["outcome"] == "stop_tuning"
     assert stopped["headline"] == "SAMPLE Clever is good enough without tuning."
     assert model["training_run_id"] is None, "so nothing was trained"
+    checks = app.call("GET", "/fit/checks", params={"line_id": line_id})
+    [checked] = checks if isinstance(checks, list) else checks["items"]
+    assert (checked["because"], checked["by_hand"]) == (stopped["headline"], False)
+    assert checked["verdict_id"] == stopped["fit_verdict_id"] != checked["verdict_before_id"]
 
     # 3. Nothing went live, and nobody was asked to release anything.
     statuses = {it.status for it in versions.list_versions(line_id=line_id).items}

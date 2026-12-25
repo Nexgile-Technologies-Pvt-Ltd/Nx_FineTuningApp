@@ -136,7 +136,10 @@ def test_the_commands_of_the_guide_work_as_printed(
 ) -> None:
     commands = printed_commands()
     assert {shlex.split(command)[1] for command, _ in commands} == {
-        path.name for path in EXAMPLES.glob("*.py") if path.name != "nx_api.py"
+        path.name
+        for path in EXAMPLES.glob("*.py")
+        # The last one is in the guide `openai.md`, and `test_tuning.py` runs it.
+        if path.name not in ("nx_api.py", "openai_tuning.py")
     }, "every example stands in the guide"
     known: dict[str, str] = {}
     for command, note in commands:

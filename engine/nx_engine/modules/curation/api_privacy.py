@@ -371,7 +371,7 @@ def list_documents(
     screening = service().screening
     found = screening.list(project_id, page, status=status, type=type)
     version = screening.rules(project_id).rules.version
-    without_text = originals.deleted(project_id, [row.document_id for row in found.items])
+    without_text = originals.without_text(project_id, [row.document_id for row in found.items])
     return Page(
         items=[_checked(row, version, without_text) for row in found.items],
         next_cursor=found.next_cursor,
@@ -384,7 +384,7 @@ def get_document(document_id: Id, start: Annotated[int, Query(ge=0)] = 0) -> Che
     screening = service().screening
     row = screening.current(document_id)
     rules = screening.rules(row.project_id).rules
-    without_text = originals.deleted(row.project_id, [document_id])
+    without_text = originals.without_text(row.project_id, [document_id])
     if without_text:
         document = _checked(row, rules.version, without_text)
         return CheckedDocumentText(document=document, segments=[], next_start=None)
@@ -457,7 +457,8 @@ def get_originals(project_id: ProjectId) -> PrivacyOriginals:
     "/originals/deletions", status_code=202, openapi_extra=logs("curation.original_deleted")
 )
 def delete_originals(body: CurationProject) -> CurationRun:
-    """Delete the original of every document whose chunks are up to date, for good."""
+    """Delete every original that nothing waits for, for good. That is so when the chunks are up to date,
+    or when the file is gone at its source."""
     return run_info(service().runs.start(RunKind.ORIGINALS, body.project_id))
 
 
@@ -563,7 +564,7 @@ def _checked(
 ) -> CheckedDocument:
     """`without_text` are documents without an original, when the caller has asked already."""
     if without_text is None:
-        without_text = originals.deleted(row.project_id, [row.document_id])
+        without_text = originals.without_text(row.project_id, [row.document_id])
     document = registry.get(Sources).get_document(row.document_id, version=row.document_version)
     return CheckedDocument(
         document_id=row.document_id,

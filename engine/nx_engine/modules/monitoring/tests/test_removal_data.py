@@ -7,8 +7,10 @@ from dataclasses import replace
 import pytest
 
 from nx_engine.contracts.evaluation import Subject
+from nx_engine.core.types import utc_now
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.modules.monitoring.names import SpellingKind
+from nx_engine.modules.monitoring.ports import LiveTrace
 from nx_engine.modules.monitoring.removal_data import Found, TouchedKind
 
 from .estate import DANA, LETTER_LINES, PERSON, Estate
@@ -35,7 +37,15 @@ def test_a_document_leads_to_every_dataset_and_version_and_to_no_other(estate: E
     assert ids(found, TouchedKind.VERSION) == {
         it.id for it in (estate.v1, estate.v2, estate.v3, estate.v5, estate.s1, estate.s2)
     }
-    assert [it.what for it in found.notes] == ["Test results", "Answers that are kept for a while"]
+    assert [it.what for it in found.notes] == ["Test results"]
+
+
+def test_stored_requests_can_quote_a_document(estate: Estate) -> None:
+    estate.traces.add(
+        LiveTrace(id="t-1", at=utc_now(), task=None, version_id=None, messages=(), answer="Sample")
+    )
+    notes = {it.what: it.why for it in estate.data.find(estate.subject(estate.letter)).notes}
+    assert notes["Captured requests"].startswith("1 request of daily use and the answers were not")
 
 
 def test_each_thing_says_why_it_is_in_the_list(estate: Estate) -> None:

@@ -406,6 +406,40 @@ def test_the_table_of_rows_can_be_filtered_and_paged(world: World) -> None:
     assert service.list_rows(version_id, RowFilter(text="%")) == []
 
 
+@pytest.mark.parametrize("step", [1, 2, 3, 100])
+def test_a_search_in_a_large_version_answers_in_time_and_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch, step: int
+) -> None:
+    """In a version with millions of rows (NFR-8), a text can be in the last one."""
+    here = (4, 9, 10)
+    rows = [
+        chat(f"Question {i}?", "Yes.", category="Cover" if i in here else "Other")
+        for i in range(13)
+    ]
+    version_id = draft(world, *rows)
+    service, wanted = world.service, RowFilter(category="Cover")
+    monkeypatch.setattr("nx_engine.modules.datasets.service.FIRST_STEP", step)
+    # The time is over after the first step.
+    monkeypatch.setattr("nx_engine.modules.datasets.service.LOOK_SECONDS", -1.0)
+    for limit in (1, 2, 5):
+        found: list[int | None] = []
+        after, pages = None, 0
+        while True:
+            page = service.find_rows(version_id, wanted, after=after, limit=limit)
+            pages += 1
+            assert len(page.entries) <= limit
+            found += [e.row.position for e in page.entries]
+            if page.looked_until is None:
+                break
+            assert page.looked_until > (-1 if after is None else after), "it goes on forever"
+            after = page.looked_until
+        assert tuple(found) == here
+        assert pages <= 13 // step + 1 + len(here)
+    # Whoever asks for a list, and not for a page, gets all of it.
+    assert tuple(e.row.position for e in service.list_rows(version_id, wanted)) == here
+    assert [e.row.position for e in service.list_rows(version_id, wanted, limit=2)] == [4, 9]
+
+
 # The trail
 
 

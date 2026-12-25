@@ -20,6 +20,13 @@ export function isActive(run: Run | null): run is Run {
   return run !== null && ['queued', 'running', 'paused'].includes(run.state);
 }
 
+/** An answer that was on its way when somebody started new work does not know that work yet. */
+function laterOf(shown: Run | null, known: Run | null): Run | null {
+  if (shown === null || known === null) return known ?? shown;
+  if (shown.id === known.id) return known;
+  return Date.parse(shown.created_at) > Date.parse(known.created_at) ? shown : known;
+}
+
 /** Follows a piece of slow work through the events of its job, and calls `onEnd` when it ends. */
 export function useRun(known: Run | null | undefined, onEnd: () => void) {
   const [run, setRun] = useState<Run | null>(known ?? null);
@@ -27,7 +34,7 @@ export function useRun(known: Run | null | undefined, onEnd: () => void) {
   const end = useRef(onEnd);
   end.current = onEnd;
 
-  useEffect(() => setRun(known ?? null), [known]);
+  useEffect(() => setRun((shown) => laterOf(shown, known ?? null)), [known]);
 
   const id = run?.id ?? null;
   const active = isActive(run);

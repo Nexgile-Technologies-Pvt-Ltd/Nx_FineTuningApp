@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +17,7 @@ from nx_engine.contracts.cost import (
     BudgetRefusedError,
     BudgetScope,
 )
+from nx_engine.contracts.curation import CurationWork, WorkNotFoundError
 from nx_engine.contracts.datasets import DatasetVersion, RowKind, Split
 from nx_engine.contracts.evaluation import (
     CasePassage,
@@ -57,6 +57,7 @@ from nx_engine.contracts.security import LOCAL_USER, THE_APP
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.contracts.training import Method, RunState, Settings, Stage, TrainingError
 from nx_engine.core.ids import new_id
+from nx_engine.core.jobs import JobState
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID, SAMPLE_PROJECT_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
@@ -291,11 +292,18 @@ def test_each_stage_needs_rows_of_its_kind(bench: Bench) -> None:
 # What it waits for
 
 
-def test_a_person_cuts_the_documents_and_it_goes_on_by_itself(bench: Bench) -> None:
+def test_a_document_that_waits_for_a_decision_is_left_to_a_person(bench: Bench) -> None:
+    """`curation` was asked to cut it, and gave no passages. That is no failure."""
     bench.library.change(3, p4=NEW_TEXT)
     now = bench.start()
     assert (now.state, now.step, now.can_go_on) == (S.WAITING, RefreshStep.PASSAGES, True)
-    assert now.reason == "1 changed document has no new passages yet."
+    assert (now.reason or "").startswith("1 changed document has no new passages yet, although")
+    assert "decide about it, and cut the documents again" in (now.next_step or "")
+    notes = bench.notes()
+    for _ in range(4):
+        bench.wait(minutes=11)
+    assert (bench.now().state, bench.now().tries) == (S.WAITING, 0), "it never gives up here"
+    assert bench.notes() == notes, "nothing new to say"
     bench.library.cut()
     bench.wait(minutes=11)
     assert bench.now().step is RefreshStep.PAIRS
@@ -320,11 +328,13 @@ def test_a_person_lets_it_go_on_without_the_new_rows(bench: Bench) -> None:
 
 
 class Helpers:
-    """The calls that `curation` and `datasets` were asked for (#10, #11)."""
+    """Other modules cut the documents and write the rows. A test says how far they are."""
 
     def __init__(self) -> None:
-        self.state = "running"
+        self.state = JobState.RUNNING
         self.problem: str | None = None
+        self.next_step: str | None = "Try again."
+        self.total = 4
         self.asked: list[tuple[object, ...]] = []
 
     def bring_up_to_date(self, project_id: str) -> str:
@@ -335,10 +345,9 @@ class Helpers:
         self.asked.append((version_id, len(chunk_ids), like_version_id))
         return "work-2"
 
-    def work(self, work_id: str) -> object:
-        return SimpleNamespace(
-            state=self.state, done=1, total=4, problem=self.problem, next_step="Try again."
-        )
+    def work(self, work_id: str) -> CurationWork:
+        done = min(1, self.total)
+        return CurationWork(self.state, done, self.total, self.problem, self.next_step)
 
 
 def test_other_modules_do_the_work_once_they_can(bench: Bench) -> None:
@@ -354,7 +363,7 @@ def test_other_modules_do_the_work_once_they_can(bench: Bench) -> None:
     draft, count, like = helpers.asked[1]
     assert (count, like) == (1, CHAT_VERSION_ID)
     bench.library.datasets.add_rows(str(draft), bench.library.new_rows(3, 4))
-    helpers.state = "succeeded"
+    helpers.state = JobState.SUCCEEDED
     bench.tick()
     assert bench.now().step is RefreshStep.TRAINING
     assert bench.now().dataset_version_id == draft
@@ -366,12 +375,46 @@ def test_work_of_another_module_that_fails_is_tried_again(bench: Bench) -> None:
     helpers = Helpers()
     bench.library.let_help(helpers)
     bench.library.change(3, p4=NEW_TEXT)
-    helpers.state, helpers.problem = "failed", "The disk is full."
+    helpers.state, helpers.problem = JobState.FAILED, "The disk is full."
     now = bench.start()
     assert (now.state, now.tries) == (S.WAITING, 1)
     assert now.reason == "The disk is full. The app tries it again. This was try 1 of 3."
     bench.wait(minutes=11)
     assert len(helpers.asked) == 2
+
+
+def test_paused_work_waits_and_is_not_paid_for_twice(bench: Bench) -> None:
+    """`datasets` pauses its run when the budget is used up, or when somebody asks for it."""
+    helpers = Helpers()
+    bench.library.let_help(helpers)
+    bench.library.change(3, p4=NEW_TEXT)
+    bench.library.cut()
+    helpers.problem, helpers.total = "The model gives no answer. The run tries it again.", 0
+    now = bench.start()
+    assert (now.state, now.step) == (S.RUNNING, RefreshStep.PAIRS)
+    assert now.reason == f"A teacher writes pairs. {helpers.problem}"
+    helpers.state, helpers.problem = JobState.PAUSED, "The budget is used up."
+    helpers.next_step = "Raise it, then go on with this run."
+    for _ in range(4):
+        bench.wait(minutes=11)
+    now = bench.now()
+    assert (now.state, now.tries, now.can_go_on) == (S.WAITING, 0, True)
+    assert now.reason == "A teacher writes pairs, but this is paused. The budget is used up."
+    assert now.next_step == "Raise it, then go on with this run."
+    assert (now.screen_path or "").startswith("/datasets/versions/")
+    assert len(helpers.asked) == 1, "the same run goes on"
+
+
+def test_work_that_ended_long_ago_is_not_a_failure(bench: Bench) -> None:
+    bench.library.change(3, p4=NEW_TEXT)
+    bench.start()
+
+    def gone(work_id: str) -> CurationWork:
+        raise WorkNotFoundError("This run is not known.", "Start it again.")
+
+    vars(bench.library.curation).update(work=gone)
+    bench.wait(minutes=11)
+    assert (bench.now().state, bench.now().tries) == (S.WAITING, 0)
 
 
 CASES = f"/monitoring/lines/{CLAIMS_LINE_ID}/test-cases"

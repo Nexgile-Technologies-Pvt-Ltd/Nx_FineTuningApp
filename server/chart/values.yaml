@@ -16,13 +16,10 @@ image:
 
 # Has to be set: the name of a secret in the same namespace. The chart never makes or reads it. It holds these files:
 #   token                 what a caller of the API has to send, at least 32 characters
-#   gateway-key           what the engine and its gateway know each other by, from `openssl rand -hex 32`
 #   encryption-key        what locks the passwords and files that the server keeps, from `openssl rand -base64 32`.
 #                         Keep a copy outside the cluster: without it, nobody can open them again. To change it, add
 #                         the new one as the first line, and keep the older line until the server has started once.
 #                         Without this file, the server saves no passwords and signs no model versions
-#   key-service.json      in place of `encryption-key`: your key service keeps the key, and you can take it back at any
-#   key-service-login     time. See docs/customer-keys.md
 #   database-password
 #   storage-access-key    leave out both keys when the pod has a right of its own to use the bucket,
 #   storage-secret-key    see `serviceAccount`. In Azure: the name of the storage account and its key
@@ -32,11 +29,7 @@ image:
 #   backup-access-key     as for the storage
 #   backup-secret-key
 #   licence               the licence file that you got from us. Restart the server after you changed it
-#   traces-headers        what your OpenTelemetry collector wants to see, one `name: value` on each line
 secretName: ""
-
-# What people call this server, such as `Claims team`. The desktop app proposes it when somebody connects.
-serverName: ""
 
 # `false`: everybody who has the token of the secret may use the API. `true`: people sign in through the login
 # service of your company, see docs/sign-in.md. The secret then needs the file `setup-code` with at least 24
@@ -100,13 +93,6 @@ ca:
   configMap: ""
   key: ca.crt
 
-# The certificate of the server itself: a secret of the type `kubernetes.io/tls` in the same namespace. The API and the
-# gateway then speak HTTPS only, so that the way from the ingress to them is encrypted too. A renewed certificate is
-# taken within two minutes, without a restart. Your ingress has to know that they speak HTTPS, see "Encryption" in
-# ../README.md. Empty: they speak HTTP inside the cluster.
-tls:
-  secretName: ""
-
 # Models and add-on packs for a cluster without internet, see "Without internet" in ../README.md.
 offline:
   # The image `nx-models` of a bundle, which `nx-bundle load` writes into `offline-values.yaml`. The first start copies
@@ -131,15 +117,6 @@ gpu:
   resource: nvidia.com/gpu
   runtimeClassName: ""
 
-# Training runs in pods of their own, on the GPUs of this cluster, which business units share. An administrator first
-# installs Kueue and gives the account of the server its rights, see "Training in the cluster" in ../README.md.
-cluster:
-  enabled: false
-  # Has to be set then: a namespace that holds nothing but these runs.
-  namespace: ""
-  # More settings, such as `gpus: 8`. See engine/nx_engine/modules/compute/cluster/settings.py.
-  settings: {}
-
 # Memory and processors of the server. (proposed)
 resources:
   requests:
@@ -153,34 +130,8 @@ service:
   annotations: {}
   # The API for the app.
   port: 80
-  # The gateway that agents call.
+  # The gateway that agents call. This has to be the port in the router settings of the app.
   gatewayPort: 17860
-
-# The gateway that agents call. It has a pod of its own, so that it goes on while the engine is replaced.
-gateway:
-  # How long an answer may still take when a new version takes over, in seconds. (proposed)
-  drainSeconds: 300
-  # (proposed)
-  resources:
-    requests:
-      cpu: 250m
-      memory: 256Mi
-    limits:
-      memory: 1Gi
-
-# What the server tells your own monitoring tools. It sends nothing by itself. None of this holds a word of a prompt, an
-# answer or a document.
-telemetry:
-  traces:
-    # An OpenTelemetry collector, such as `http://collector.monitoring.svc:4318`. Empty: no traces.
-    endpoint: ""
-  metrics:
-    # Opens the port 17864 inside the cluster, with `/metrics` for Prometheus.
-    enabled: false
-
-logs:
-  # Also write the text of unexpected errors to the log. It can hold a part of a document or a prompt.
-  content: false
 
 ingress:
   enabled: false

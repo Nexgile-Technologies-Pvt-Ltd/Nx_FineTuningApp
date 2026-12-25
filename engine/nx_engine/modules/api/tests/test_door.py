@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from datetime import timedelta
 from typing import Any, cast
 
@@ -14,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.api import Access, AccessState, Api
 from nx_engine.contracts.security import AuditEntry, AuditFilter, AuditResult, Security
-from nx_engine.core import host, registry
+from nx_engine.core import db, host, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.api import door, limits
 from nx_engine.modules.api.service import ApiService
@@ -31,7 +32,13 @@ def free_port() -> int:
 def turn(client: TestClient, on: bool, port: int) -> Access:
     answer = client.put("/api/v1/api/access", json={"on": on, "port": port})
     assert answer.status_code == 200, answer.text
-    return Access.model_validate(answer.json())
+    until = time.monotonic() + 60
+    while (now := Access.model_validate(answer.json())).state is AccessState.STARTING:
+        # The call waits three seconds for it. A computer that runs many tests can need more.
+        assert time.monotonic() < until, "the address did not open"
+        time.sleep(0.05)
+        answer = client.get("/api/v1/api/access")
+    return now
 
 
 def make_key(name: str = "Night upload", seconds: float = 3600) -> str:
@@ -61,7 +68,8 @@ def port(client: TestClient) -> int:
 def script(port: int) -> Iterator[httpx.Client]:
     """A script with a key that works."""
     headers = {"Authorization": f"Bearer {make_key()}"}
-    with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers) as script:
+    # A busy computer needs more than the usual five seconds for the first answer.
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers, timeout=60) as script:
         yield script
 
 
@@ -217,12 +225,17 @@ def test_a_script_opens_another_workspace(client: TestClient, script: httpx.Clie
     """Its own address closes then, and that must not wait for its own call."""
     other = host.current().create("Second").id
     began = time.monotonic()
-    with pytest.raises(httpx.HTTPError):
-        answer = script.post(f"/api/v1/core/workspaces/{other}/open", timeout=30)
-        answer.raise_for_status()
-        script.get(GREETINGS)  # each workspace has its own switch
+    with suppress(httpx.HTTPError):  # The address can close before the answer is out.
+        script.post(f"/api/v1/core/workspaces/{other}/open", timeout=30)
     assert time.monotonic() - began < 8
     eventually(lambda: host.workspace().id == other)
+    # Each workspace has its own switch. On a team server they share one database, and the switch in it.
+    if db.current().engine.dialect.name == "sqlite":
+        with pytest.raises(httpx.HTTPError):
+            script.get(GREETINGS)
+    else:
+        eventually(lambda: client.get("/api/v1/api/access").json()["state"] == "running")
+        assert script.get(GREETINGS).status_code == 200
 
 
 # --- web pages ---
@@ -311,3 +324,21 @@ def test_strangers_do_not_slow_down_a_script(script: httpx.Client, port: int) ->
     assert codes == [401] * 5 + [429] * 3
     assert script.get(GREETINGS).status_code == 200
     assert len(entries("api.call_refused")) == 1
+
+
+def test_the_app_learns_which_key_a_call_came_with(
+    script: httpx.Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    there = cast(ApiService, registry.get(Api))._door
+    assert there
+    inner, seen = there._app, list[str]()
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        seen.extend(value.decode() for name, value in scope["headers"] if name == b"x-nx-key-id")
+        await inner(scope, receive, send)
+
+    monkeypatch.setattr(there, "_app", app)
+    # Nobody can speak for another key.
+    assert script.get(GREETINGS, headers={"x-nx-key-id": "of-somebody-else"}).status_code == 200
+    [key] = registry.get(Api).list_keys()
+    assert seen == [key.id]

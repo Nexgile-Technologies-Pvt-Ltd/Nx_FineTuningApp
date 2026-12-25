@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -150,15 +150,18 @@ class Vllm:
             return None  # Its start says what is missing.
         return f"{pack.kind.value} {pack.version}"
 
-    def let_go(self, model: LoadedModel) -> None:
-        """Copies need as much space as the model. Links need none, so they can stay."""
-        try:
-            if all(file.stat().st_nlink > 1 for file in model.path.glob("*.safetensors")):
-                return
-        except OSError:
-            pass
-        self._checked.pop(model.path, None)
-        shutil.rmtree(model.path, ignore_errors=True)
+    def let_go(self, prepared: Sequence[LoadedModel | LoadedAdapter]) -> None:
+        """Weights of the user go, because nobody else may read them (DSK-12). Copies of a base
+        model go too, because they need as much space as the model. Links to one can stay."""
+        for place in {it.path for it in prepared if isinstance(it, LoadedModel)}:
+            if place not in self._trained and not _are_links(place):
+                self._checked.pop(place, None)
+                shutil.rmtree(place, ignore_errors=True)
+        for it in prepared:
+            place = it.path if isinstance(it, LoadedModel) else it.path.parent
+            if self._trained.pop(place, None) is not None:
+                self._checked.pop(place, None)
+                shutil.rmtree(place, ignore_errors=True)
 
     def start(self, load: Load, is_cancelled: IsCancelled) -> RunningServer:
         ranks = [adapter.rank for adapter in load.adapters]
@@ -325,6 +328,13 @@ def _link(source: LocalModel, folder: Path) -> None:
             os.link(file, folder / name)
         except OSError:
             shutil.copyfile(file, folder / name)
+
+
+def _are_links(folder: Path) -> bool:
+    try:
+        return all(file.stat().st_nlink > 1 for file in folder.glob("*.safetensors"))
+    except OSError:
+        return False
 
 
 def _state(folder: Path) -> State:

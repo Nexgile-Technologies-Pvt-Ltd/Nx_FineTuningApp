@@ -30,7 +30,7 @@ FOOTER = "SAMPLE Zeppelin Ltd, Sample Street 1, all rights reserved."
 
 @pytest.fixture
 def keeper(service: CurationService) -> DocumentKeeper:
-    return DocumentKeeper(service.duplicates)
+    return DocumentKeeper(service.duplicates, service.map_look)
 
 
 def due(keeper: DocumentKeeper) -> list[StoredItem]:

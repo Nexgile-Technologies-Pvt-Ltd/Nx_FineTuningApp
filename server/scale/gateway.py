@@ -39,6 +39,7 @@ QUESTION, ANSWER = "Some words. " * 533, "Some words. " * 133
 """About 1,600 and 400 tokens, with four letters for each token."""
 MOST_ADDED_MS = 100.0
 """NFR-6, at p95."""
+ASK = "/chat/completions"  # llm: this measures the gateway, with a stand-in for the model
 CALLERS = 3
 """Programs that ask. One alone would be slower than the gateway."""
 
@@ -174,10 +175,8 @@ def _rates(model_port: int, port: int, control: httpx2.Client, seconds: float) -
     print("| --- | --- | --- | --- | --- | --- | --- |")
     for rate in (AVERAGE, 5 * AVERAGE, *MORE_RATES):
         requests = max(200, round(rate * seconds))
-        direct, _ = ask(f"http://127.0.0.1:{model_port}/v1/chat/completions", requests, rate)
-        through, results = ask(
-            f"http://127.0.0.1:{port}/agents/claims/v1/chat/completions", requests, rate
-        )
+        direct, _ = ask(f"http://127.0.0.1:{model_port}/v1{ASK}", requests, rate)
+        through, results = ask(f"http://127.0.0.1:{port}/agents/claims/v1{ASK}", requests, rate)
         added = [
             (percentile(through, percent) or 0) - (percentile(direct, percent) or 0)
             for percent in (50, 95, 99)
@@ -200,7 +199,7 @@ def _burst(port: int, control: httpx2.Client, requests: int, what: str) -> None:
     """Everybody asks at the same moment, and each of them has to get an answer or a reason."""
     before = len(entries_of(control))
     began = time.monotonic()
-    took, results = ask(f"http://127.0.0.1:{port}/agents/claims/v1/chat/completions", requests, 0)
+    took, results = ask(f"http://127.0.0.1:{port}/agents/claims/v1{ASK}", requests, 0)
     seconds = time.monotonic() - began
     logged = len(entries_of(control)) - before
     counts = ", ".join(f"{count:,} {result}" for result, count in sorted(results.items()))

@@ -31,7 +31,7 @@ from nx_engine.modules.monitoring.eraser import Eraser
 from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import MAX_NAMES, SpellingKind
-from nx_engine.modules.monitoring.ports import one_line
+from nx_engine.modules.monitoring.ports import LiveTraces, one_line
 from nx_engine.modules.monitoring.refresh_data import documents_now
 from nx_engine.modules.monitoring.removal_data import (
     IN_SERVICE,
@@ -97,6 +97,7 @@ class RemovalParts(WorkParts):
     training: Training
     security: Security
     audit: Audit
+    traces: LiveTraces
     as_the_app: Callable[[], AbstractContextManager[object]]
 
 
@@ -108,7 +109,7 @@ class Removals:
         self._now = parts.clock
         self._alerts = alerts
         self._data = RemovalData(
-            parts.data, parts.projects, parts.training, parts.audit, parts.security
+            parts.data, parts.projects, parts.training, parts.audit, parts.security, parts.traces
         )
         self._eraser = Eraser(parts.security, parts.data.sources)
         self._work = RemovalWork(parts, self._data, self._eraser)
@@ -391,15 +392,19 @@ class Removals:
     def end_with_rest(self, removal_id: str, *, reason: str, actor: Actor) -> Removal:
         """Something cannot be deleted, and somebody ends the removal all the same."""
         _need_reason(reason)
-        with self._lock, self._session() as session:
-            row = self._need(session, removal_id, RemovalState.WORKING)
-            items = items_of(session, removal_id)
+        with self._lock:
+            with self._read() as session:
+                self._need(session, removal_id, RemovalState.WORKING)
+                items = items_of(session, removal_id)
             if not has_rest(items) or any(it.outcome == RemovalOutcome.OPEN for it in items):
                 raise RemovalStateError(
                     "The app still works on this removal.",
                     next_step="Wait until only things are left that it cannot delete.",
                 )
-            self._finish(session, row, actor, reason.strip())
+            self._work.forget_answers()
+            with self._session() as session:
+                row = self._need(session, removal_id, RemovalState.WORKING)
+                self._finish(session, row, actor, reason.strip())
         self._end_alert(removal_id, "Somebody ended the removal.")
         return self._changed(row)
 
@@ -517,6 +522,8 @@ class Removals:
 
     def _look_for_person(self, row: RemovalRow) -> None:
         found = self._data.look_for(row.project_id, row.names).spellings()
+        if not found:
+            self._work.forget_answers()  # The name can still be in one of them.
         with self._session() as session:
             row = load(session, row.id)
             if row.state != RemovalState.SEARCHING:

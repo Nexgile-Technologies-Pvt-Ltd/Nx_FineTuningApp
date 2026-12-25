@@ -10,6 +10,7 @@ from nx_engine.contracts.api import (
     Access,
     AccessState,
     ApiKey,
+    KeyKind,
     KeyNotFoundError,
     NewApiKey,
     check_new_key,
@@ -41,10 +42,12 @@ class FakeApi:
     def list_keys(self) -> Sequence[ApiKey]:
         return sorted(self._keys.values(), key=lambda key: key.id, reverse=True)
 
-    def make_key(self, name: str, ends_at: datetime) -> NewApiKey:
+    def make_key(self, name: str, ends_at: datetime, kind: KeyKind = KeyKind.SCRIPT) -> NewApiKey:
         now = utc_now()
         name = check_new_key(name, ends_at, now)
-        info = ApiKey(id=new_id(), name=name, ending="MADE", created_at=now, ends_at=ends_at)
+        info = ApiKey(
+            id=new_id(), name=name, kind=kind, ending="MADE", created_at=now, ends_at=ends_at
+        )
         self._keys[info.id] = info
         return NewApiKey(key=f"sample-key-{len(self._keys)}-MADE", info=info)
 

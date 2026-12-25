@@ -11,16 +11,20 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import Field
 
-from nx_engine.contracts.api import MAX_NAME_LENGTH, Access, Api, ApiKey, NewApiKey
+from nx_engine.contracts.api import MAX_NAME_LENGTH, Access, Api, ApiKey, KeyKind, NewApiKey
 from nx_engine.core import host, registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
+from .api_agents import router as agents_router
+from .api_tuning import router as tuning_router
 from .reference import for_scripts
 from .run_copies.sender import RunCopy
 from .run_copies.targets import RunTarget, TargetWanted
 from .service import service
 
 router = APIRouter()
+router.include_router(agents_router)
+router.include_router(tuning_router)
 
 ONLY_A_PERSON = "A person decides which scripts may call the app, and for how long."
 RUNS_LEAVE = "A person decides whether copies of runs leave the app, and where they go."
@@ -36,7 +40,8 @@ class AccessWanted(ContractModel):
 class KeyWanted(ContractModel):
     """A key for one script, or for a few that belong together."""
 
-    name: str = Field(max_length=MAX_NAME_LENGTH, description="Which script it is for")
+    name: str = Field(max_length=MAX_NAME_LENGTH, description="Which script or agent it is for")
+    kind: KeyKind = KeyKind.SCRIPT
     ends_at: UtcDatetime
 
 
@@ -76,7 +81,7 @@ def list_keys() -> Sequence[ApiKey]:
 )
 def make_key(body: KeyWanted) -> NewApiKey:
     """Make a key. This is the only answer that holds it."""
-    return registry.get(Api).make_key(body.name, body.ends_at)
+    return registry.get(Api).make_key(body.name, body.ends_at, body.kind)
 
 
 @router.delete(

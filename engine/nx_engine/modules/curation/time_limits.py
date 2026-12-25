@@ -23,6 +23,7 @@ from nx_engine.core import db, registry
 from nx_engine.core.errors import ConflictError
 
 from .duplicates import Duplicates
+from .map_look import MapLook
 from .models import (
     Base,
     ChunkRow,
@@ -55,8 +56,9 @@ class DocumentKeeper:
     module = "curation"
     kinds: Sequence[DataKind] = (DataKind.DOCUMENT,)
 
-    def __init__(self, duplicates: Duplicates) -> None:
+    def __init__(self, duplicates: Duplicates, concepts: MapLook) -> None:
         self._duplicates = duplicates
+        self._concepts = concepts
 
     def older_than(
         self, kind: DataKind, moment: datetime, *, project_id: str | None
@@ -90,6 +92,8 @@ class DocumentKeeper:
             session.execute(sa.delete(PairCheckRow).where(PairCheckRow.chunk_id.in_(its_chunks)))
             passages = session.execute(sa.delete(ChunkRow).where(_is_passage_of(item.id)))
             count = passages.rowcount  # type: ignore[attr-defined]
+            if item.project_id:
+                count += self._concepts.forget(session, item.project_id, item.id)
             _forget_templates(session, item.id)
             if item.project_id:
                 self._duplicates.forget(session, item.project_id, item.id)

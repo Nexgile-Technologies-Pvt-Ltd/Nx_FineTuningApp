@@ -7,8 +7,6 @@ import datetime
 import json
 import os
 import subprocess
-import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +22,6 @@ ROLE = HERE.parent / "installer-role.yaml"
 
 IMAGE = "nx-server"
 """The image of the tests, with the tags `dev`, `next` and `broken`. `build.py` makes them."""
-
-
-NAMESPACE = "nx-test-server"
-"""Where the tests install the chart."""
 
 
 class Failed(AssertionError):
@@ -103,12 +97,10 @@ class Site:
     NAMESPACE = "nx-test-outside"
     DATABASE = f"postgres.{NAMESPACE}.svc"
     STORAGE = f"storage.{NAMESPACE}.svc"
-    MODEL = f"model.{NAMESPACE}.svc"
-    """Only `test_upgrade.py` starts it."""
 
     def __init__(self, cluster: Cluster) -> None:
         self.cluster = cluster
-        self.authority, certificate, key = _certificates([self.DATABASE, self.STORAGE, self.MODEL])
+        self.authority, certificate, key = _certificates([self.DATABASE, self.STORAGE])
         cluster.new_namespace(self.NAMESPACE)
         cluster.apply(self.NAMESPACE, secret("certs", {"tls.crt": certificate, "tls.key": key}))
         cluster.kubectl("-n", self.NAMESPACE, "apply", "-f", HERE / "outside.yaml")
@@ -173,7 +165,6 @@ class Installation:
         values = {
             "token": self.token,
             "encryption-key": "bWFkZSB1cCBmb3IgdGhlIHRlc3RzIG9ubHksIDMyLi4=",
-            "gateway-key": f"made-up-gateway-key-of-{self.namespace}-{self.name}",
             "database-password": f"made-up-{self.database}",
             "storage-access-key": "made-up-key",
             "storage-secret-key": "made-up-secret",
@@ -246,31 +237,9 @@ class Installation:
         )
         return int(status), answer
 
-    def pod(self, component: str = "engine") -> dict[str, Any]:
-        """The only pod of a part, `engine` or `gateway`."""
-        pods = self.account.get(self.namespace, "pod")["items"]
-        label = "app.kubernetes.io/component"
-        [pod] = [it for it in pods if it["metadata"]["labels"].get(label) == component]
-        return dict(pod)
-
     def log(self, what: str, *more: str) -> str:
         """The log of a deployment or a job."""
         return self.account.kubectl("-n", self.namespace, "logs", what, *more)
-
-
-def eventually[T](look: Callable[[], T], good: Callable[[T], bool], *, seconds: float = 90) -> None:
-    """Wait until something is true."""
-    end = time.monotonic() + seconds
-    while True:
-        try:
-            last: object = look()
-            if good(last):  # type: ignore[arg-type]
-                return
-        except Failed as error:
-            last = error
-        if time.monotonic() > end:
-            raise AssertionError(f"still {last}")
-        time.sleep(1)
 
 
 def secret(name: str, values: dict[str, str]) -> dict[str, Any]:

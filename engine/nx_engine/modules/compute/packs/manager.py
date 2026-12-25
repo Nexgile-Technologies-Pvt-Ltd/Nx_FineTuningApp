@@ -395,7 +395,9 @@ def allow_hosts(security: Security, signed: SignedManifest) -> None:
     A rule of the company still wins: then this raises the refusal."""
     for host in hosts_of(signed):
         try:
-            security.egress.check(f"https://{host}/", EgressPurpose.PACK_DOWNLOAD)
+            # "*.hf.co" stands for all names there.
+            address = host.replace("*", "files", 1)
+            security.egress.check(f"https://{address}/", EgressPurpose.PACK_DOWNLOAD)
         except EgressRefusedError as refusal:
             if not refusal.can_be_allowed:
                 raise

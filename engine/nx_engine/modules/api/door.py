@@ -7,19 +7,22 @@ the same. Before that, a call has to pass here:
 2. It does not come from a browser. Browsers say so by themselves, and a page cannot change that.
 3. It carries a key that works.
 4. It is not too fast, and the route is not only for the app itself.
+5. The key of an agent opens only the routes in `agents/rules.py`, and some of them only after a yes of a person.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import socket
 import sys
 import threading
 from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
-from typing import Any, Protocol
+from typing import Protocol
 
 import anyio
 import uvicorn
@@ -33,6 +36,7 @@ from nx_engine.contracts.api import (
     AccessState,
     ApiKey,
     InternalRouteError,
+    KeyKind,
     KeyMissingError,
     TooFastError,
     WebPageRefusedError,
@@ -40,6 +44,8 @@ from nx_engine.contracts.api import (
 )
 from nx_engine.core.errors import AppError
 from nx_engine.core.web import problem_from
+from nx_engine.modules.api.agents import rules
+from nx_engine.modules.api.agents.errands import AskFirstError, PersonNeededError, digest_of
 from nx_engine.modules.api.limits import MOST_OPEN, Bucket
 from nx_engine.modules.api.reference import InternalRoutes, for_scripts, routes_of
 
@@ -51,9 +57,12 @@ TRY_AGAIN = 2.0
 """Seconds until the next try, while another program uses the port."""
 MOST_DISCARDED = 64 * 1024 * 1024
 DISCARD_WITHIN = 10.0
+LARGEST_CALL = 1_000_000
 _FROM_BROWSER = ("origin", "sec-fetch-site", "sec-fetch-mode")
 """Browsers add these themselves: https://fetch.spec.whatwg.org/#origin-header and
 https://w3c.github.io/webappsec-fetch-metadata/#framework. No script can set them on a page."""
+_KEY_ID = b"x-nx-key-id"
+"""Tells the app which key a call came with, for example for a limit of each key. It never comes from outside."""
 
 
 _answering: ContextVar[Door | None] = ContextVar("api_answering", default=None)
@@ -71,7 +80,17 @@ class Doorman(Protocol):
 
     def remember_use(self, key: ApiKey) -> None: ...
 
-    def note_refusal(self, error: AppError, origin: str | None) -> None: ...
+    def note_refusal(
+        self, error: AppError, origin: str | None, key: ApiKey | None = None
+    ) -> None: ...
+
+    def acting_as(self, key: ApiKey) -> AbstractContextManager[None]:
+        """Within this block the activity log names the key."""
+        ...
+
+    def use_errand(self, digest: str) -> None:
+        """Take the yes of a person for one call of an agent. Raises `AskFirstError`."""
+        ...
 
 
 class Door:
@@ -155,6 +174,8 @@ class Door:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         headers = Headers(scope=scope)
+        body = _Body(receive)
+        key = None
         try:
             key = self._check(scope, headers)
             speed = self._speeds.setdefault(key.id, _Speed())
@@ -162,15 +183,17 @@ class Door:
             await run_in_threadpool(self._doorman.remember_use, key)
             if self._routes is None or self._routes.has(scope["method"], scope["path"]):
                 raise InternalRouteError
+            if key.kind is KeyKind.AGENT:
+                await self._check_agent(key, scope, body)
         except AppError as error:
-            await self._refuse(error, headers, scope, receive, send)
+            await self._refuse(error, headers, scope, body, send, key)
             return
-        with speed.one_more():
+        with speed.one_more(), self._doorman.acting_as(key):
             if scope["path"] == DESCRIPTION and scope["method"] == "GET":
                 shown = await run_in_threadpool(for_scripts, self._app, self.address)
-                await JSONResponse(shown)(scope, receive, send)
+                await JSONResponse(shown)(scope, body, send)
                 return
-            await self._pass_on(key, scope, receive, send)
+            await self._pass_on(key, scope, body, send)
 
     def _check(self, scope: Scope, headers: Headers) -> ApiKey:
         try:
@@ -188,28 +211,54 @@ class Door:
                 raise TooFastError("Too many calls came without a key that works.", wait) from None
             raise
 
+    async def _check_agent(self, key: ApiKey, scope: Scope, body: _Body) -> None:
+        """Raises `PersonNeededError` and `AskFirstError`."""
+        method, path = scope["method"], scope["path"]
+        found = rules.find(method, path)
+        if found is None:
+            raise PersonNeededError
+        if found.route not in rules.AFTER_A_YES:
+            return
+        content = await body.whole()
+        try:
+            sent = json.loads(content) if content else None
+        except ValueError:
+            raise AskFirstError from None  # nobody can have said yes to that
+        if rules.needs_a_yes(found.route, sent):
+            query = scope["query_string"].decode("latin-1")
+            digest = digest_of(method, f"{path}?{query}" if query else path, sent)
+            with self._doorman.acting_as(key):
+                await run_in_threadpool(self._doorman.use_errand, digest)
+
     async def _refuse(
-        self, error: AppError, headers: Headers, scope: Scope, receive: Receive, send: Send
+        self,
+        error: AppError,
+        headers: Headers,
+        scope: Scope,
+        body: _Body,
+        send: Send,
+        key: ApiKey | None,
     ) -> None:
-        if not isinstance(error, TooFastError | InternalRouteError):
-            await run_in_threadpool(self._doorman.note_refusal, error, headers.get("origin"))
+        if not isinstance(error, TooFastError | InternalRouteError | AskFirstError):
+            await run_in_threadpool(self._doorman.note_refusal, error, headers.get("origin"), key)
         # Somebody who still sends a file does not read an answer that comes too early.
-        await _discard(receive)
+        await body.discard()
         answer = problem_from(error)
         assert answer is not None
         if isinstance(error, TooFastError):
             answer.headers["Retry-After"] = str(error.wait_seconds)
         elif error.status == 401:
             answer.headers["WWW-Authenticate"] = "Bearer"
-        await answer(scope, receive, send)
+        await answer(scope, body, send)
 
     async def _pass_on(self, key: ApiKey, scope: Scope, receive: Receive, send: Send) -> None:
         """Let the app answer, as if a screen had asked."""
         inside = {
             **scope,
             "headers": [
-                *(pair for pair in scope["headers"] if pair[0] != b"authorization"),
+                *(pair for pair in scope["headers"] if pair[0] not in (b"authorization", _KEY_ID)),
                 (b"authorization", f"Bearer {self._token}".encode()),
+                (_KEY_ID, key.id.encode()),
             ],
         }
         _answering.set(self)  # only in the task of this call
@@ -268,15 +317,38 @@ def address_of(port: int) -> str:
     return f"http://{HOST}:{port}"
 
 
-async def _discard(receive: Receive) -> None:
-    size = 0
-    with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(DISCARD_WITHIN):
-            while size <= MOST_DISCARDED:
-                message: dict[str, Any] = dict(await receive())
-                size += len(message.get("body", b""))
-                if not message.get("more_body"):
-                    return
+class _Body:
+    """What a call sends. The door can read it first, and the app still gets all of it."""
+
+    def __init__(self, receive: Receive) -> None:
+        self._receive = receive
+        self._again: bytes | None = None
+        self._ended = False
+
+    async def __call__(self) -> Message:
+        if self._again is not None:
+            content, self._again = self._again, None
+            return {"type": "http.request", "body": content, "more_body": False}
+        message = await self._receive()
+        self._ended = not message.get("more_body")
+        return message
+
+    async def whole(self) -> bytes:
+        """All of it. A call that waits for a yes is small, so nobody can have allowed a large one."""
+        content = bytearray()
+        while not self._ended:
+            content.extend((await self()).get("body", b""))
+            if len(content) > LARGEST_CALL:
+                raise AskFirstError
+        self._again = bytes(content)
+        return self._again
+
+    async def discard(self) -> None:
+        size = 0
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(DISCARD_WITHIN):
+                while not self._ended and size <= MOST_DISCARDED:
+                    size += len((await self()).get("body", b""))
 
 
 def _listen(port: int) -> socket.socket:

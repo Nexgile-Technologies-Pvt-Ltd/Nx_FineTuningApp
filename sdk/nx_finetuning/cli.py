@@ -254,6 +254,22 @@ def test(tool: Tool, options: argparse.Namespace) -> int:
     return DONE if result["status"] == "passed" else NO
 
 
+def check(tool: Tool, options: argparse.Namespace) -> int:
+    """Run every test that a release needs, and say whether the version passed"""
+    found = tool.nx.tests.check(
+        options.version, asked_by=options.asked_by, wait=not options.start_only
+    )
+    if tool.as_json:
+        show(json.dumps(found, indent=2))
+    else:
+        if found["finished"]:
+            tool.rows(found["gate"]["rules"], RESULT="status", RULE="title", DETAIL="detail")
+        show(f"{found['state']}: {found['summary']}")
+        if found["next_step"]:
+            show(found["next_step"])
+    return DONE if options.start_only or found["passed"] else NO
+
+
 def versions_list(tool: Tool, options: argparse.Namespace) -> None:
     """List the versions of a project or of a model line"""
     found = tool.nx.versions.list(project_id=options.project, line_id=options.line)
@@ -338,6 +354,15 @@ def jobs_wait(tool: Tool, options: argparse.Namespace) -> None:
 def jobs_cancel(tool: Tool, options: argparse.Namespace) -> None:
     """Stop a job for good"""
     tool.one(tool.nx.jobs.cancel(options.job), JOB_ID="id", STATE="state", TITLE="title")
+
+
+def mcp(tool: Tool, options: argparse.Namespace) -> None:
+    """Offer the main steps as tools to a coding agent, over the Model Context Protocol"""
+    from .agent import Toolbox
+    from .mcp_server import server
+
+    # The other program reads the standard output, so nothing else may be written there.
+    server(Toolbox(tool.nx, options.files)).run()
 
 
 def call(tool: Tool, options: argparse.Namespace) -> None:
@@ -467,6 +492,17 @@ def parser() -> argparse.ArgumentParser:
         "--hide", type=float, default=0.5, metavar="SHARE", help="cases that nobody sees (0.5)"
     )
 
+    one = command(groups, "check", check)
+    one.add_argument("version", metavar="VERSION_ID")
+    one.add_argument(
+        "--asked-by", default="", metavar="TEXT", help="the activity log shows it with the tests"
+    )
+    one.add_argument(
+        "--start-only",
+        action="store_true",
+        help="do not wait. The same command without this brings the result later",
+    )
+
     place = group("versions", "Versions of a model")
     _where(command(place, "list", versions_list))
     command(place, "release", versions_release).add_argument("version", metavar="VERSION_ID")
@@ -488,6 +524,14 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("--state", help="one of the states, or active, or ended")
     command(place, "wait", jobs_wait).add_argument("job", metavar="JOB_ID")
     command(place, "cancel", jobs_cancel).add_argument("job", metavar="JOB_ID")
+
+    one = command(groups, "mcp", mcp)
+    one.add_argument(
+        "--files",
+        default=".",
+        metavar="FOLDER",
+        help="the only folder from which the agent can send files. Without this, the one you are in",
+    )
 
     one = command(groups, "call", call)
     one.add_argument("method", metavar="METHOD", help="get, post, put, patch or delete")

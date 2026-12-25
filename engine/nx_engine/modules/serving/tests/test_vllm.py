@@ -32,7 +32,7 @@ from nx_engine.modules.serving.engines import Load, LoadedAdapter, LoadedModel
 from nx_engine.modules.serving.service import fits_vllm
 from nx_engine.modules.serving.tools import serve_vllm
 
-from .support import BASE, LORA, World
+from .support import BASE, LORA, World, eventually
 
 CHAT, LIVE = Purpose.TEST_CHAT, Purpose.PRODUCTION
 GB = 1024**3
@@ -126,6 +126,7 @@ def test_merged_weights_leave_no_copy_behind(world: World) -> None:
     world.controller.stop(merged.id)
     world.controller.stop(base.id)
     # The files of the base are links to the ones in the catalogue. They need no space.
+    eventually(lambda: len(list(folder.glob("model-*"))) == 1)
     (left,) = folder.glob("model-*")
     assert (left / "model.safetensors").stat().st_nlink > 1
 
@@ -155,11 +156,16 @@ def test_a_changed_file_is_not_loaded(world: World, monkeypatch: pytest.MonkeyPa
         world.ready(world.controller.start(ModelRef.base(BASE), CHAT))
 
 
-def test_a_changed_adapter_with_its_old_date_is_written_again(world: World) -> None:
+def test_an_adapter_is_written_for_each_server_and_goes_with_it(world: World) -> None:
+    """Weights of the user are readable only while a server needs them (DSK-12)."""
     ref = version(world, "first")
-    world.controller.stop(world.ready(world.controller.start(ref, CHAT)).id)
+    first = world.ready(world.controller.start(ref, CHAT))
     (file,) = (world.folder / "vllm").glob("adapter-*/files/adapter_model.safetensors")
     right, state = file.read_bytes(), file.stat()
+    world.controller.stop(first.id)
+    eventually(lambda: not list((world.folder / "vllm").glob("adapter-*")))
+    # A file that somebody else put there is not used, whatever its date is.
+    file.parent.mkdir(parents=True)
     file.write_bytes(right[:-1] + b"?")
     os.utime(file, ns=(state.st_atime_ns, state.st_mtime_ns))
     world.ready(world.controller.start(ref, CHAT))
@@ -237,15 +243,18 @@ def test_where_vllm_is_used() -> None:
 # --- the guard before the routes of vLLM ---
 
 
-def call(method: str, path: str, key: str | None) -> int:
+def call(method: str, path: str, key: str | None, header: str = "Authorization") -> int:
     async def app(scope: Any, receive: Any, send: Any) -> None:
+        if key == "secret":  # vLLM looks for its key too, in the usual place.
+            assert dict(scope["headers"])[b"authorization"] == b"Bearer secret"
         await send({"type": "http.response.start", "status": 299, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 
     async def ask() -> int:
         transport = httpx.ASGITransport(serve_vllm.Closed(app))
         async with httpx.AsyncClient(transport=transport, base_url="http://here") as http:
-            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            text = f"Bearer {key}" if header == "Authorization" else str(key)
+            headers = {header: text} if key else {}
             answer = await http.request(method, path, headers=headers)
             if answer.status_code != 299:
                 assert json.loads(answer.content)["error"]["type"] == "permission_error"
@@ -274,7 +283,9 @@ def test_only_the_controller_reaches_a_few_routes(
     monkeypatch: pytest.MonkeyPatch, method: str, path: str, without: int, wrong: int, right: int
 ) -> None:
     monkeypatch.setenv(serve_vllm.KEY, "secret")
-    assert [call(method, path, key) for key in (None, "other", "secret")] == [without, wrong, right]
+    for header in ("Authorization", "X-Nx-Key"):  # The second one is for a cluster.
+        found = [call(method, path, key, header) for key in (None, "other", "secret")]
+        assert found == [without, wrong, right]
 
 
 def test_nobody_outside_can_load_an_adapter(world: World) -> None:

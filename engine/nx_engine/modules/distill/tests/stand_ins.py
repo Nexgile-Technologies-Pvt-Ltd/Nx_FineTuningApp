@@ -4,13 +4,13 @@ DOCUMENTS HERE ARE MADE UP."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from nx_engine.contracts.curation import Chunk
-from nx_engine.contracts.evaluation import EvaluationRun, SliceResult, TestSet
+from nx_engine.contracts.evaluation import EvaluationRun, SliceResult
 from nx_engine.contracts.pricing import PurchasePath, TokenPrice, TokenRates
 from nx_engine.contracts.registry import BaseModel, FileRole, Method, NewVersion, VersionFile
 from nx_engine.contracts.training import Run
@@ -98,15 +98,6 @@ def version_of(run: Run) -> NewVersion:
     )
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class JudgedTestSet(TestSet):
-    """With the field that `evaluation` will have (#16)."""
-
-    __test__ = False
-
-    judge_model_ids: Sequence[str] = ()
-
-
 class SampleEvaluation(FakeEvaluation):
     """Gives a result for each category too, and can say who the judges are."""
 
@@ -114,6 +105,7 @@ class SampleEvaluation(FakeEvaluation):
         super().__init__(**options)
         self.by_category: dict[str, Mapping[str, tuple[int, int]]] = {}
         """Model or version to category to how many cases passed, of how many."""
+        self.judges: dict[str, Sequence[str]] = {}
 
     def set_categories(self, model_id: str, parts: Mapping[str, tuple[int, int]]) -> None:
         self.by_category[model_id] = parts
@@ -121,9 +113,11 @@ class SampleEvaluation(FakeEvaluation):
         self.set_result(model_id, passed=passed, cases=cases)
 
     def judge_with(self, test_set_id: str, *model_ids: str) -> None:
-        old = self.test_sets[test_set_id]
-        values = {one.name: getattr(old, one.name) for one in fields(TestSet)}
-        self.test_sets[test_set_id] = JudgedTestSet(**values, judge_model_ids=model_ids)
+        self.judges[test_set_id] = model_ids
+
+    def judge_models(self, test_set_id: str, *, version: int | None = None) -> Sequence[str]:
+        super().judge_models(test_set_id, version=version)
+        return self.judges.get(test_set_id, ())
 
     def _finished(self, run: EvaluationRun) -> EvaluationRun:
         done = super()._finished(run)

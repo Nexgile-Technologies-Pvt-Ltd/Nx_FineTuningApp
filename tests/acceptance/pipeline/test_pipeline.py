@@ -28,8 +28,6 @@ ROOT = Path(__file__).parents[3]
 SDK = ROOT / "sdk"
 CLAIMS = ROOT / "docs/api/examples/sample-claims.jsonl"
 PIPELINE = Path(__file__).with_name("release-check.yml")
-SCRIPT = Path(__file__).with_name("release_check.py")
-"""The app offers it on the page of the release check."""
 
 sys.path.insert(0, str(ROOT / "tests/api"))
 live = importlib.import_module("live")
@@ -87,15 +85,13 @@ def _open_door(engine: Any) -> Any:
 
 
 def _build_server(repository: Path, door: Any) -> dict[str, str]:
-    """A repository with the script, the installed Python package, and the variables of the build."""
-    tools, installed = repository / "tools", repository.parent / "bin"
-    tools.mkdir(parents=True)
+    """A repository, the installed Python package, and the variables of the build."""
+    installed = repository.parent / "bin"
+    repository.mkdir()
     installed.mkdir()
-    shutil.copy(SCRIPT, tools)
-    for name, words in (("python3", ""), ("nxft", " -m nx_finetuning")):
-        command = installed / name
-        command.write_text(f'#!/bin/sh\nexec "{sys.executable}"{words} "$@"\n', "utf-8")
-        command.chmod(0o755)
+    command = installed / "nxft"
+    command.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m nx_finetuning "$@"\n', "utf-8")
+    command.chmod(0o755)
     return {
         "PATH": os.pathsep.join([str(installed), os.environ["PATH"]]),
         "PYTHONPATH": str(SDK),
@@ -244,7 +240,9 @@ def test_a_question_that_nobody_answers_stops_the_pipeline_too(line: Line) -> No
     _, command = steps()[0]
     unknown = run(line, command, "00000000-0000-7000-8000-000000000000")
     wrong_key = run(line, command, line.good, NX_API_KEY="made-up")
-    assert (unknown.returncode, wrong_key.returncode) == (4, 4)
-    for done in (unknown, wrong_key):
+    no_app = run(line, command, line.good, NX_API_URL="http://127.0.0.1:9")
+    # See the exit codes in docs/api/command-line.md. Each of them stops a pipeline.
+    assert (unknown.returncode, wrong_key.returncode, no_app.returncode) == (1, 5, 4)
+    for done in (unknown, wrong_key, no_app):
         assert done.stderr
         assert "Traceback" not in done.stderr

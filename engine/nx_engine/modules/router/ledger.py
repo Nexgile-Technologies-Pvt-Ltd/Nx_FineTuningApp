@@ -26,7 +26,6 @@ from nx_engine.contracts.cost import (
     SourceKind,
 )
 from nx_engine.contracts.pricing import Money, PricingError, TokenUsage
-from nx_engine.modules.router.log_sums import put_back, take_out
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
     DecisionRow,
@@ -263,11 +262,8 @@ def _correct(session: Session, correction: LedgerEntry) -> None:
         before = Money(row.cost_micros, row.currency, row.cost_picos or 0)
         # A free request has no real currency.
         amount = before + amount if before.total_picos else amount
-    this = DecisionRow.position == row.position
-    take_out(session, this)
     for name, value in _columns(amount, correction.price_id or row.price_id).items():
         setattr(row, name, value)
-    put_back(session, this)
 
 
 def _columns(amount: Money | None, price_id: str | None) -> dict[str, Any]:

@@ -132,6 +132,8 @@ def place_of(rules: Rules, name: str) -> Optional[str]:
         ) from None
     if "__pycache__" in parts:
         return None  # Python writes these itself, and again when the time of a source differs.
+    if "lib-dynload" in parts and parts[-1].startswith("_dbm."):
+        return None  # Holds Berkeley DB, under a licence that we do not ship. Nothing uses it.
     if rules.format == "wheel":
         return _wheel_place(rules, parts)
     inner = parts[rules.strip :]

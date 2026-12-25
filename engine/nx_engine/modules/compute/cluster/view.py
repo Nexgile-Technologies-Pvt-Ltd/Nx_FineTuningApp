@@ -13,9 +13,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from nx_engine.contracts.compute import Gpu, GpuVendor
+from nx_engine.contracts.compute import ClusterRightsError, Gpu, GpuVendor
 from nx_engine.modules.compute.cluster import manifests
-from nx_engine.modules.compute.cluster.kube import KUEUE, ClusterRightsError, Kube, Thing
+from nx_engine.modules.compute.cluster.kube import KUEUE, Kube, Thing
 from nx_engine.modules.compute.cluster.queues import (
     OWNER_LABEL,
     PRIORITY_LABEL,

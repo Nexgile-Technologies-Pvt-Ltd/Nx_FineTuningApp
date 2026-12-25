@@ -15,6 +15,7 @@ from nx_engine.contracts.curation import (
     Chunk,
     ChunkFilter,
     ChunkNotFoundError,
+    ConceptMap,
     Curation,
     DatasetUse,
     InvalidFilterError,
@@ -124,3 +125,19 @@ class CurationContractSuite:
         curation.record_use(use)
         with pytest.raises(ChunkNotFoundError):
             curation.record_use(DatasetUse("dataset-version-2", "SAMPLE", ("no-such-chunk",)))
+
+    def test_a_concept_map_fits_together(self, curation: Curation, project_id: str) -> None:
+        found = curation.get_concept_map(project_id)
+        assert found.project_id == project_id
+        terms = {term.id: term for term in found.terms}
+        assert len(terms) == len(found.terms)
+        for term in found.terms:
+            assert term.label and term.label not in term.synonyms
+            for chunk_id in term.chunk_ids:
+                assert curation.get_chunk(chunk_id).project_id == project_id
+        for link in found.links:
+            assert link.source_id in terms and link.target_id in terms
+            assert link.source_id != link.target_id
+
+    def test_a_project_without_a_map_has_an_empty_one(self, curation: Curation) -> None:
+        assert curation.get_concept_map("no-such-project") == ConceptMap("no-such-project")

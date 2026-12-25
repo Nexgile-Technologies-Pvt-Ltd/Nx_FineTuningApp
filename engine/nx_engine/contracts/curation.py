@@ -17,6 +17,7 @@ Promises that a user of this contract can rely on:
   new chunks with new IDs in the same set. Old chunks leave the list and stay readable
   by ID.
 * The same text with the same settings always gives the same chunk IDs.
+* ``get_concept_map`` has only entries that a person confirmed. Drafts never cross this contract.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
+
+from nx_engine.core.jobs import JobState
 
 #: List rules from docs/architecture.md, "Conventions".
 DEFAULT_PAGE_SIZE = 50
@@ -169,6 +172,91 @@ class DatasetUse:
     chunk_ids: tuple[str, ...]
 
 
+class ConceptLinkKind(StrEnum):
+    """How two terms belong together. Read it from the source to the target."""
+
+    IS_A = "is_a"
+    """A dental claim is a claim."""
+
+    PART_OF = "part_of"
+    """A cover sheet is part of a claim form."""
+
+    BROADER = "broader"
+    """The target stands above the source. The file that it came from does not say why."""
+
+    RELATED = "related"
+    """They belong together in another way. The direction says nothing."""
+
+
+@dataclass(frozen=True, slots=True)
+class ConceptTerm:
+    """A key term of a project, confirmed by a person.
+
+    Two terms can have the same label when a word has two meanings. Then ``definition`` and the
+    passages tell them apart.
+    """
+
+    id: str
+    label: str
+    synonyms: tuple[str, ...] = ()
+    definition: str = ""
+    identifier: str | None = None
+    """What the file calls it that the term was imported from."""
+
+    chunk_ids: tuple[str, ...] = ()
+    """Some of the chunks that have it: what it was drafted from, or where the app found it."""
+
+
+@dataclass(frozen=True, slots=True)
+class ConceptLink:
+    """A link between two terms of the same map, by their IDs."""
+
+    source_id: str
+    kind: ConceptLinkKind
+    target_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConceptMap:
+    """What a person confirmed of the terms of a project. Empty when nobody made a map."""
+
+    project_id: str
+    terms: tuple[ConceptTerm, ...] = ()
+    links: tuple[ConceptLink, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CleanTexts:
+    """Texts that are not documents, such as a request to an agent, after redaction."""
+
+    #: As many as were given, in the same order.
+    texts: tuple[str, ...]
+    #: How many values were redacted, by type. The values themselves are never shown.
+    redactions: Mapping[str, int]
+    #: Types of data that were found and that the rules hold back. When there is one, the texts may
+    #: not be used, although they are redacted.
+    hold_for: tuple[str, ...]
+    #: Languages in which the app cannot find personal data. ``und`` when it does not know the
+    #: language, which is normal for a few words.
+    unchecked_languages: tuple[str, ...]
+    #: False when the rules of the project hold texts in such a language back.
+    allows_unchecked_language: bool
+    redaction_version: str
+
+
+@dataclass(frozen=True, slots=True)
+class CurationWork:
+    """How far a run of `bring_up_to_date` is."""
+
+    state: JobState
+    #: Documents. While nobody knows yet how many are out of date, both are 0.
+    done: int
+    total: int
+    #: Why it stopped before its end, and what to do about it.
+    problem: str | None = None
+    next_step: str | None = None
+
+
 class CurationError(Exception):
     """An error a user can act on.
 
@@ -188,6 +276,12 @@ class ChunkNotFoundError(CurationError):
     """No chunk has this ID."""
 
     code = "curation.chunk_not_found"
+
+
+class WorkNotFoundError(CurationError):
+    """No run of `bring_up_to_date` has this ID."""
+
+    code = "curation.work_not_found"
 
 
 class InvalidFilterError(CurationError):
@@ -214,6 +308,27 @@ class Curation(Protocol):
         """
         ...
 
+    def clean_texts(self, project_id: str, texts: Sequence[str]) -> CleanTexts:
+        """Redact texts that are not documents, by the rules of the project.
+
+        Nothing of them is stored or logged, also not in an error. The language is judged from all
+        texts together. No tool finds all personal data, so some of it can be left.
+        """
+        ...
+
+    def bring_up_to_date(self, project_id: str) -> str:
+        """Check new and changed documents for personal data, sort them, and cut them again.
+
+        It uses the settings that the project has. Documents that are up to date stay as they are. A
+        document that needs a decision of a person gives no chunks, as always. Returns an ID for
+        `work`. While such a run is active, it is the ID of that one.
+        """
+        ...
+
+    def work(self, work_id: str) -> CurationWork:
+        """How far a run of `bring_up_to_date` is. Raises `CurationError` for an unknown one."""
+        ...
+
     def get_duplicate_clusters(self, document_ids: Sequence[str]) -> Mapping[str, str]:
         """Return the duplicate cluster of each document that belongs to one.
 
@@ -236,5 +351,25 @@ class Curation(Protocol):
         list the datasets that a changed rule, category or document affects. A second
         call for the same version replaces the first one. Raises
         ``ChunkNotFoundError`` when an ID is unknown.
+        """
+        ...
+
+    def uses_concept_map(self, line_id: str) -> bool:
+        """Whether the map is switched on for this model line (CUR-13).
+
+        It is off until a run with the map did better than one without it, by more than chance. While
+        it is off, nothing that a model line learns from may be made with the map.
+        """
+        ...
+
+    def get_concept_map(self, project_id: str) -> ConceptMap:
+        """Return the terms and links of a project that a person confirmed.
+
+        Drafts and rejected entries are never in it. Neither is an entry whose passage has
+        changed, until a person has looked at it again. A synonym or a link is in it only
+        together with its terms.
+
+        The map is off for every line until a comparison shows that it helps (CUR-13). So use
+        it for training data, tests or answers only when the line has it switched on.
         """
         ...

@@ -34,6 +34,15 @@
   content: ' ' attr(data-type);
 }
 
+blockquote.cur-text {
+  margin: 0;
+  padding: var(--nx-3);
+}
+
+.cur-address {
+  overflow-wrap: anywhere;
+}
+
 .cur-label {
   font-family: var(--nx-font-code);
   font-size: var(--nx-text-s);
@@ -196,4 +205,26 @@
 
 .cur-one-chunk section > p {
   margin: 0;
+}
+
+.cur-scroll {
+  overflow-x: auto;
+}
+
+.cur-table {
+  inline-size: 100%;
+  margin-block: var(--nx-3);
+  border-collapse: collapse;
+}
+
+.cur-table caption {
+  padding-block-end: var(--nx-2);
+  font-weight: 600;
+  text-align: start;
+}
+
+.cur-table :is(th, td) {
+  padding: var(--nx-2) var(--nx-3);
+  text-align: start;
+  border-block-end: var(--nx-line-width) solid var(--nx-line);
 }

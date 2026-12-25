@@ -87,50 +87,6 @@ class EntryRow(Base):
     )
 
 
-class SumRow(Base):
-    """A running sum of the ledger, see ``sums``: the entries of one hour that have the same owner,
-    the same model and the same currency. Several rows can be about the same hour."""
-
-    __tablename__ = "cost_sums"
-
-    id: Mapped[int] = mapped_column(
-        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
-    )
-    position: Mapped[int]  # the last entry of the ledger that was there
-    occurred_at: Mapped[datetime] = mapped_column(index=True)  # the start of the hour, in UTC
-    activity: Mapped[str]
-    project_id: Mapped[str | None]
-    line_id: Mapped[str | None]
-    job_id: Mapped[str | None]
-    agent_id: Mapped[str | None]
-    business_unit: Mapped[str | None]
-    cost_centre: Mapped[str | None]
-    item: Mapped[str | None]
-    idle: Mapped[bool | None]
-    currency: Mapped[str | None]
-    priced: Mapped[int]  # with an amount that is not zero
-    amount_micros: Mapped[int]
-    amount_picos: Mapped[int]
-    entries: Mapped[int]
-    open_entries: Mapped[int]
-    estimated_entries: Mapped[int]
-    input_tokens: Mapped[int]
-    output_tokens: Mapped[int]
-    gpu_seconds: Mapped[int]
-
-
-class SummedRow(Base):
-    """How far the running sums go. There is at most one row."""
-
-    __tablename__ = "cost_summed"
-    __table_args__ = (
-        {"info": {"projects": "shared: a position in the ledger, without anything of a cost"}},
-    )
-
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
-    position: Mapped[int]
-
-
 class BudgetRow(Base):
     __tablename__ = "cost_budgets"
 

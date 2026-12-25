@@ -4,15 +4,19 @@ once it is there: add it to the `make` fixture."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from nx_engine.contracts.serving import (
     EndpointNotFoundError,
     EndpointState,
+    Engine,
     ModelRef,
     NoRollbackError,
     NotReleasedError,
+    OutsideCopy,
+    PlaceKind,
     Purpose,
     RequestOutcome,
     RequestRecord,
@@ -72,7 +76,35 @@ def test_a_reference_names_one_model() -> None:
         ModelRef(version_id="v", base_model_id="b")
 
 
+def test_nothing_is_at_another_place_at_first(make: Callable[[], Serving]) -> None:
+    assert list(make().outside_copies()) == []
+    assert list(make().outside_copies(line_id=LINE)) == []
+
+
 # The rest is about the fake only.
+
+
+def test_a_copy_at_another_place_has_an_address_of_its_own() -> None:
+    serving = fake.FakeServing()
+    endpoint = replace(
+        serving.start(ModelRef.version("version-1"), Purpose.TEST_CHAT),
+        purpose=Purpose.PRODUCTION,
+        engine=Engine.OTHER,
+        line_id=LINE,
+    )
+    serving.outside[endpoint.id] = copy = OutsideCopy(
+        id=endpoint.id,
+        endpoint=endpoint,
+        place=PlaceKind.BEDROCK,
+        place_name="Sample account",
+        region="eu-central-1",
+        gpu="model-unit",
+        price_path="own_gpu:aws-bedrock:eu-central-1",
+    )
+    assert list(serving.outside_copies()) == [copy]
+    assert list(serving.outside_copies(line_id=LINE)) == [copy]
+    assert list(serving.outside_copies(line_id="another line")) == []
+    assert serving.route(LINE) is None  # It is no part of the serving here.
 
 
 def test_a_test_never_looks_like_a_release() -> None:

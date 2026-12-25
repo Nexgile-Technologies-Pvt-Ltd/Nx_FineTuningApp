@@ -92,8 +92,10 @@ class LlamaCpp:
             made = self._converter.adapter(source, model, is_cancelled=is_cancelled)
         return LoadedAdapter(source.digest, made.path, made.size_bytes, sha256=made.sha256)
 
-    def let_go(self, model: LoadedModel) -> None:
-        """Nothing to do. Making a GGUF file takes minutes, so it stays for the next time."""
+    def let_go(self, prepared: Sequence[LoadedModel | LoadedAdapter]) -> None:
+        """Making a GGUF file takes minutes, so it stays for the next time, but locked."""
+        for it in prepared:
+            self._converter.let_go(it.path)
 
     def start(self, load: Load, is_cancelled: IsCancelled) -> RunningServer:
         device = self._device(load.only_on) if load.on_gpu else "none"

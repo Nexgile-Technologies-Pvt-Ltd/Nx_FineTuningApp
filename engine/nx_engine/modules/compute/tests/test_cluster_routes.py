@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts import training
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import (
+    LOCAL_TARGET_ID,
     Compute,
     InstalledPack,
     PackKind,
@@ -38,13 +39,13 @@ from nx_engine.modules.compute.cluster.service import TARGET_ID, Cluster
 from nx_engine.modules.compute.cluster.settings import VARIABLE
 from nx_engine.modules.compute.cluster.supply import Supply
 from nx_engine.modules.compute.runs.places import Job
-from nx_engine.modules.compute.service import ComputeService
+from nx_engine.modules.compute.service import ComputeService, _pack_for
 
 from .sample_cluster import SampleCluster
 from .sample_run import prepare
 from .sample_server import free_port
 from .test_estimates import Desk
-from .test_runs import ENGINE, wait_for
+from .test_runs import ENGINE, LONG, wait_for
 
 API = "/api/v1/compute/cluster"
 PROJECTS = {"claims-1": "project-a", "claims-2": "project-b", "sales-1": "project-c"}
@@ -72,7 +73,7 @@ class App:
 
     def submit(self, run_id: str, **settings: Any) -> None:
         run_dir = self.folder / run_id
-        prepare(run_dir, kind=training.TargetKind.SSH, target_id=TARGET_ID)
+        prepare(run_dir, kind=training.TargetKind.CLUSTER, target_id=TARGET_ID)
         model = self.folder / "model"
         model.mkdir(exist_ok=True)
         (model / "config.json").write_text("{}")
@@ -185,7 +186,7 @@ def test_shares_the_queue_and_an_urgent_run(app: App, client: TestClient) -> Non
     assert "The cluster has 1 GPU, and the other units have 1 of them." in too_much.text
 
     app.submit("claims-1")
-    wait_for(lambda: app.service.get_run("claims-1").state is RunState.RUNNING, 60)
+    wait_for(lambda: app.service.get_run("claims-1").state is RunState.RUNNING)
     app.submit("claims-2")
     app.submit("sales-1")
 
@@ -208,8 +209,8 @@ def test_shares_the_queue_and_an_urgent_run(app: App, client: TestClient) -> Non
     assert changed.json()["priority"] == "urgent"
     # It belongs to another project, so nobody says its name to those who see this one.
     words = "It was interrupted, because a more urgent run took its GPU."
-    wait_for(lambda: words in str(app.service.get_run("claims-1").reason), 60)
-    app.service._runs.join("claims-2", 60)
+    wait_for(lambda: words in str(app.service.get_run("claims-1").reason))
+    app.service._runs.join("claims-2", LONG)
     assert app.service.get_run("claims-2").state is RunState.SUCCEEDED
     assert app.service.get_run("claims-1").interruptions == 1
     entries = registry.get(Security).audit.search(AuditFilter(), limit=200).entries
@@ -218,7 +219,7 @@ def test_shares_the_queue_and_an_urgent_run(app: App, client: TestClient) -> Non
     assert actions.count("compute.run_priority_changed") == 1
     assert actions.count("compute.run_interrupted") == 1
     app.service.cancel("claims-1")
-    assert app.service._runs.join("sales-1", 60).state is RunState.SUCCEEDED
+    assert app.service._runs.join("sales-1", LONG).state is RunState.SUCCEEDED
 
 
 @NEEDS_LINUX
@@ -246,7 +247,7 @@ def test_the_priority_of_a_run_that_nobody_knows(app: App, client: TestClient) -
 
 def test_the_run_file_has_to_name_the_cluster(app: App) -> None:
     spec = Desk().spec(CHAT_VERSION_ID)
-    with pytest.raises(RunSpecError, match="a GPU server or the cluster"):
+    with pytest.raises(RunSpecError, match="sent to the cluster"):
         app.service.submit(
             spec,
             target_id=TARGET_ID,
@@ -254,3 +255,24 @@ def test_the_run_file_has_to_name_the_cluster(app: App) -> None:
             run_dir=app.folder,
             model_dir=app.folder,
         )
+
+
+@pytest.mark.parametrize(
+    ("kind", "target_id", "fits"),
+    [
+        ("cluster", TARGET_ID, True),
+        ("ssh", TARGET_ID, True),  # Run files from before `cluster` existed.
+        ("cluster", "server-1", False),
+        ("cluster", LOCAL_TARGET_ID, False),
+        ("ssh", "server-1", True),
+        ("local_cpu", "server-1", False),
+    ],
+)
+def test_which_target_a_run_file_may_go_to(kind: str, target_id: str, fits: bool) -> None:
+    raw = Desk().spec(CHAT_VERSION_ID) | {"target": {"kind": kind, "id": target_id}}
+    spec = training.RunSpec.model_validate(raw)
+    if fits:
+        assert _pack_for(spec, target_id) is PackKind.TRAINER
+    else:
+        with pytest.raises(RunSpecError, match="was sent to"):
+            _pack_for(spec, target_id)

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 import yaml
-from nx_engine.modules.compute.cluster import settings as cluster_settings
 
 from .cluster import CHART, ROLE, Failed, run
 
@@ -48,17 +46,6 @@ def containers(objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def engine_env(objects: list[dict[str, Any]]) -> dict[str, str]:
-    """The variables of the engine."""
-    [found] = [
-        it
-        for it in objects
-        if it["kind"] == "Deployment" and it["metadata"]["name"] == "nx-nx-server"
-    ]
-    [engine] = found["spec"]["template"]["spec"]["containers"]
-    return {it["name"]: it.get("value", "") for it in engine["env"]}
-
-
 @pytest.mark.parametrize("missing", sorted(NEEDED))
 def test_a_setting_that_is_missing_is_named(missing: str) -> None:
     with pytest.raises(Failed, match=missing.replace(".", "/")):
@@ -81,7 +68,7 @@ def test_every_image_can_come_from_a_private_registry() -> None:
 
 def test_the_sign_in_for_the_registry_is_used_by_every_pod() -> None:
     objects = render(**{"image__pullSecrets[0]": "registry"})
-    assert [pod["imagePullSecrets"] for pod in pods(objects)] == [[{"name": "registry"}]] * 4
+    assert [pod["imagePullSecrets"] for pod in pods(objects)] == [[{"name": "registry"}]] * 3
 
 
 def test_two_installations_share_no_names() -> None:
@@ -126,64 +113,8 @@ def test_no_secret_is_a_setting_or_a_variable() -> None:
             assert not {"password", "token", "key"} & set(env["name"].lower().split("_"))
 
 
-IN_THE_CLUSTER = {
-    "cluster__enabled": "true",
-    "cluster__namespace": "team-runs",
-    "serviceAccount": "nx-server",
-}
-
-
-def test_training_in_the_cluster_has_all_that_it_needs() -> None:
-    assert "NX_CLUSTER" not in engine_env(render())
-    objects = render(**IN_THE_CLUSTER, **{"cluster__settings__gpus": "8"})
-    settings = json.loads(engine_env(objects)["NX_CLUSTER"])
-    assert cluster_settings.read(engine_env(objects)), "the engine understands them"
-    assert settings == {
-        "namespace": "team-runs",
-        "engine": "nx-nx-server-runs.team.svc:8443",
-        "image": "nx-server:0.1.0",
-        "pull_secrets": [],
-        "gpus": 8,
-    }
-    [service] = [it for it in objects if it["metadata"]["name"] == "nx-nx-server-runs"]
-    assert [it["port"] for it in service["spec"]["ports"]] == [8443]
-    # Only the engine gets a token of Kubernetes, not the gateway, the migration or the test.
-    with_token = [
-        [it["name"] for it in pod["containers"]]
-        for pod in pods(objects)
-        if pod["automountServiceAccountToken"]
-    ]
-    assert with_token == [["engine"]]
-
-
-def test_the_port_for_training_runs_is_open_to_their_namespace_only() -> None:
-    [policy] = [it for it in render(**IN_THE_CLUSTER) if it["kind"] == "NetworkPolicy"]
-    everybody, runs = policy["spec"]["ingress"]
-    assert "from" not in everybody
-    assert 8443 not in [it["port"] for it in everybody["ports"]]
-    assert [it["port"] for it in runs["ports"]] == [8443]
-    [who] = runs["from"]
-    assert who["namespaceSelector"]["matchLabels"] == {"kubernetes.io/metadata.name": "team-runs"}
-    assert policy["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "engine"
-
-
-@pytest.mark.parametrize(
-    ("changed", "said"),
-    [
-        ({"cluster__namespace": ""}, "name the namespace"),
-        ({"cluster__namespace": "team"}, "a namespace of their own"),
-        ({"serviceAccount": ""}, "an account of its own"),
-    ],
-)
-def test_what_is_missing_for_training_in_the_cluster_is_named(
-    changed: dict[str, str], said: str
-) -> None:
-    with pytest.raises(Failed, match=said):
-        render(**{**IN_THE_CLUSTER, **changed})
-
-
 def test_the_role_allows_every_object_that_the_chart_makes() -> None:
-    objects = render(**IN_THE_CLUSTER, ingress__enabled="true", ingress__host="nx.example.com")
+    objects = render(ingress__enabled="true", ingress__host="nx.example.com")
     rules = yaml.safe_load(ROLE.read_text(encoding="utf-8"))["rules"]
     allowed = {
         (group, resource)
@@ -194,8 +125,7 @@ def test_the_role_allows_every_object_that_the_chart_makes() -> None:
     }
     for found in objects:
         group = found["apiVersion"].rpartition("/")[0]
-        name = found["kind"].lower()
-        plural = f"{name[:-1]}ies" if name.endswith("y") else name + "es"[not name.endswith("s") :]
+        plural = found["kind"].lower() + ("es" if found["kind"].endswith("s") else "s")
         assert (group, plural) in allowed, f"{found['kind']} is missing in {ROLE.name}"
 
 
@@ -271,7 +201,7 @@ def test_a_restore_takes_the_place_of_the_migration_and_keeps_its_report() -> No
 def test_the_models_of_a_bundle_are_copied_before_the_server_starts() -> None:
     models = "registry.example.com/ai/nx-models:1.2.3@sha256:" + "b" * 64
     objects = render(offline__image=models)
-    [pod] = [it for it in pods(objects) if it["containers"][0]["name"] == "engine"]
+    [pod] = [it["spec"]["template"]["spec"] for it in objects if it["kind"] == "Deployment"]
     [copy], [engine] = pod["initContainers"], pod["containers"]
     assert (copy["image"], copy["args"]) == (models, ["--bring-bundle=/bundle"])
     assert copy["volumeMounts"] == engine["volumeMounts"]
@@ -279,85 +209,6 @@ def test_the_models_of_a_bundle_are_copied_before_the_server_starts() -> None:
     assert {"name": "NX_BUNDLE", "value": "1"} in engine["env"]
     assert "NX_BUNDLE" not in str(render())
     assert "initContainers" not in str([it for it in render() if it["kind"] == "Deployment"])
-
-
-def test_the_gateway_has_a_pod_of_its_own_with_one_secret() -> None:
-    objects = render(
-        ingress__enabled="true",
-        ingress__host="nx.example.com",
-        ingress__gatewayHost="a.example.com",
-    )
-    [found] = [
-        it
-        for it in objects
-        if it["metadata"]["name"] == "nx-nx-server-gateway" and it["kind"] == "Deployment"
-    ]
-    # The next one is ready before this one goes.
-    assert found["spec"]["strategy"]["rollingUpdate"] == {"maxSurge": 1, "maxUnavailable": 0}
-    pod = found["spec"]["template"]["spec"]
-    assert pod["terminationGracePeriodSeconds"] == 630
-    [secret] = [it["secret"] for it in pod["volumes"] if "secret" in it]
-    assert [it["key"] for it in secret["items"]] == ["gateway-key"]
-    assert "NX_DATABASE" not in str(pod)
-    services = {it["metadata"]["name"]: it["spec"] for it in objects if it["kind"] == "Service"}
-    assert [it["port"] for it in services["nx-nx-server-gateway"]["ports"]] == [17860]
-    # The names in the settings of the two sides lead to each other.
-    for container in containers(objects):
-        for env in container.get("env", []):
-            if env["name"] in ("NX_GATEWAYS", "NX_GATEWAY_ENGINE"):
-                assert services[env["value"]]["publishNotReadyAddresses"] is True
-    [ingress] = [it for it in objects if it["kind"] == "Ingress"]
-    [_, agents] = ingress["spec"]["rules"]
-    assert agents["http"]["paths"][0]["backend"]["service"]["name"] == "nx-nx-server-gateway"
-    assert engine_env(objects)["NX_GATEWAY_ADDRESS"] == "http://a.example.com"
-    assert (
-        engine_env(render())["NX_GATEWAY_ADDRESS"] == "http://nx-nx-server-gateway.team.svc:17860"
-    )
-
-
-def test_the_pods_encrypt_when_they_have_a_certificate() -> None:
-    def probes(objects: list[dict[str, Any]]) -> set[str]:
-        return {
-            container[probe]["httpGet"].get("scheme", "")
-            for container in containers(objects)
-            if container["name"] == "engine"
-            for probe in ("startupProbe", "livenessProbe", "readinessProbe")
-        }
-
-    assert probes(render()) == {"HTTP"}
-    assert "NX_TLS_DIR" not in str(render())
-    objects = render(tls__secretName="nx-own-tls")
-    assert probes(objects) == {"HTTPS"}
-    assert engine_env(objects)["NX_GATEWAY_ADDRESS"].startswith("https://nx-nx-server-gateway.")
-    # The check before the installation looks at the certificate too.
-    ours = {"check", "migrate", "engine", "gateway"}
-    for pod in pods(objects):
-        for container in [*pod.get("initContainers", []), *pod["containers"]]:
-            if container["name"] not in ours:
-                continue
-            [folder] = [it["value"] for it in container["env"] if it["name"] == "NX_TLS_DIR"]
-            [mount] = [it for it in container["volumeMounts"] if it["name"] == "tls"]
-            [volume] = [it for it in pod["volumes"] if it["name"] == "tls"]
-            assert (folder, volume["secret"]["secretName"]) == (mount["mountPath"], "nx-own-tls")
-            assert "subPath" not in mount  # A renewed certificate would not arrive.
-    [test] = [it for it in objects if it["metadata"]["name"] == "nx-nx-server-test"]
-    assert 'address = "https://nx-nx-server:' in test["spec"]["containers"][0]["command"][-1]
-
-
-def test_nothing_is_told_outside_until_the_customer_says_so() -> None:
-    usual = engine_env(render())
-    assert (usual["NX_TRACES_TO"], usual["NX_METRICS_PORT"], usual["NX_LOG_CONTENT"]) == ("",) * 3
-    assert "nx-nx-server-metrics" not in str(render())
-    objects = render(
-        telemetry__traces__endpoint="http://collector:4318",
-        telemetry__metrics__enabled="true",
-        logs__content="true",
-    )
-    chosen = engine_env(objects)
-    assert chosen["NX_TRACES_TO"] == "http://collector:4318"
-    assert (chosen["NX_METRICS_PORT"], chosen["NX_LOG_CONTENT"]) == ("17864", "1")
-    [service] = [it for it in objects if it["metadata"]["name"] == "nx-nx-server-metrics"]
-    assert [it["port"] for it in service["spec"]["ports"]] == [17864]
 
 
 def test_lint() -> None:

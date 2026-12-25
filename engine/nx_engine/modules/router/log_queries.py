@@ -1,8 +1,7 @@
 """Filters and sums over the decision log.
 
-Old entries become sums for each hour, and a long log has running sums. A total has to count
-each request once, so ``places`` says what to read where. Every filter here works on the entries
-and on the sums.
+Old entries become sums for each hour. A total has to count both, so every filter here
+works on the entries and on the hours.
 """
 
 from __future__ import annotations
@@ -10,8 +9,8 @@ from __future__ import annotations
 from array import array
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from nx_gateway.timing import percentile
@@ -26,13 +25,7 @@ from nx_engine.contracts.router import (
     UsageGroup,
     UsageRow,
 )
-from nx_engine.modules.router.models import (
-    GATEWAY_ROW,
-    DecisionRow,
-    GatewayRow,
-    LogHourRow,
-    LogSumRow,
-)
+from nx_engine.modules.router.models import DecisionRow, LogHourRow
 
 _COLUMNS = {
     UsageGroup.PROJECT: "project_id",
@@ -83,7 +76,7 @@ class KeyUse:
     """One for each currency, and none without a known price."""
 
 
-type Table = type[DecisionRow | LogHourRow | LogSumRow]
+type Table = type[DecisionRow | LogHourRow]
 
 #: Without the answers that nobody got, because a stronger model answered the hard case.
 IS_REQUEST = DecisionRow.part_of.is_(None)
@@ -101,7 +94,7 @@ def narrow[S: Select[*tuple[Any, ...]]](
         query = query.where(table.at >= w.since)
     if w.until is not None:
         query = query.where(table.at < w.until)
-    names = _EQUAL + _ONLY_IN_ENTRIES if table is DecisionRow else _EQUAL
+    names = _EQUAL if table is LogHourRow else _EQUAL + _ONLY_IN_ENTRIES
     for name in names:
         if (value := getattr(w, name)) is not None:
             query = query.where(getattr(table, name) == value)
@@ -110,59 +103,6 @@ def narrow[S: Select[*tuple[Any, ...]]](
     if w.results:
         query = query.where(table.result.in_(sorted(w.results)))
     return query
-
-
-def _requests(table: Table) -> Any:
-    return getattr(table, "requests", REQUESTS)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Place:
-    """One table with a part of the requests that a filter means."""
-
-    table: Table
-    where: DecisionFilter
-    which: ColumnElement[bool] | None = None
-
-    def narrow[S: Select[*tuple[Any, ...]]](self, query: S) -> S:
-        query = narrow(query, self.where, self.table)
-        return query if self.which is None else query.where(self.which)
-
-
-def places(session: Session, where: DecisionFilter | None) -> list[Place]:
-    """What to read for a total. Together, these places have each request once."""
-    w = where or DecisionFilter()
-    if any(getattr(w, name) is not None for name in _ONLY_IN_ENTRIES):
-        return [Place(table=DecisionRow, where=w)]
-    old = Place(table=LogHourRow, where=w)
-    gateway = session.get(GatewayRow, GATEWAY_ROW)
-    done = gateway.summed_position if gateway is not None else 0
-    since, until = w.since, w.until
-    first = _full_hour(since + _ALMOST_AN_HOUR) if since is not None else None
-    last = _full_hour(until) if until is not None else None
-    if not done or (first is not None and last is not None and first >= last):
-        return [Place(table=DecisionRow, where=w), old]
-    # A group of sums that was added a moment ago is not read, because its entries still are.
-    sums = LogSumRow.position <= done
-    found = [
-        old,
-        Place(table=LogSumRow, where=replace(w, since=first, until=last), which=sums),
-        Place(table=DecisionRow, where=w, which=DecisionRow.position > done),
-    ]
-    in_sums = DecisionRow.position <= done
-    if since != first:
-        found.append(Place(table=DecisionRow, where=replace(w, until=first), which=in_sums))
-    if until != last:
-        found.append(Place(table=DecisionRow, where=replace(w, since=last), which=in_sums))
-    return found
-
-
-_ALMOST_AN_HOUR = timedelta(hours=1) - timedelta.resolution
-
-
-def _full_hour(moment: datetime) -> datetime:
-    """The last full hour in UTC up to this moment."""
-    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 
 
 def usage(
@@ -241,26 +181,34 @@ def _added_up(
     key_ids: Sequence[str] | None = None,
 ) -> dict[tuple[str | None, ...], list[int]]:
     """The sums by the values of the columns ``names`` and by currency."""
+    tables: list[Table] = [DecisionRow]
+    if where is None or all(getattr(where, name) is None for name in _ONLY_IN_ENTRIES):
+        tables.append(LogHourRow)
     found: dict[tuple[str | None, ...], list[int]] = {}
-    for place in places(session, where):
-        for row in session.execute(_sums(place, names, key_ids)):
+    for table in tables:
+        for row in session.execute(_sums(table, names, where, key_ids)):
             key, values = tuple(row[: len(names) + 1]), row[len(names) + 1 :]
             before = found.get(key, [0] * len(values))
             found[key] = [a + int(b or 0) for a, b in zip(before, values, strict=True)]
-    # What was taken out of a running sum leaves zeros.
-    return {key: values for key, values in found.items() if any(values)}
+    return found
 
 
-def _sums(place: Place, names: Sequence[str], key_ids: Sequence[str] | None) -> Select[Any]:
+def _sums(
+    table: Table,
+    names: Sequence[str],
+    where: DecisionFilter | None,
+    key_ids: Sequence[str] | None,
+) -> Select[Any]:
     """One row for each group and currency. The order of the sums is that of _usage_row."""
     keys = [*names, "currency"]
-    table = place.table
     wanted = [getattr(table, name) for name in [*keys, "result", *ADDED_UP]]
-    without = getattr(table, "requests_without_tokens", WITHOUT_TOKENS)
-    wanted += [_requests(table).label("requests"), without.label("requests_without_tokens")]
+    if table is LogHourRow:
+        wanted += [LogHourRow.requests, LogHourRow.requests_without_tokens]
+    else:
+        wanted += [REQUESTS.label("requests"), WITHOUT_TOKENS.label("requests_without_tokens")]
     # OFFSET 0 keeps the database from walking an index in the order of the groups. With a
     # million entries that takes ten times as long as reading the table once.
-    query = place.narrow(select(*wanted))
+    query = narrow(select(*wanted), where, table)
     if key_ids is not None:
         query = query.where(table.key_id.in_(key_ids))
     rows = query.offset(0).subquery().c
@@ -300,16 +248,16 @@ def _usage_row(
 def task_counts(session: Session, where: DecisionFilter) -> tuple[int, int, int]:
     """All requests, those with an unknown task, and those without any task."""
     sums = [0, 0, 0]
-    for place in places(session, where):
-        table = place.table
-        count = _requests(table)
+    tables: tuple[Table, ...] = (DecisionRow, LogHourRow)
+    for table in tables:
+        count: Any = LogHourRow.requests if table is LogHourRow else REQUESTS
         no_task = table.unknown_task.is_(False) & table.task.is_(None)
         query = select(
             total(count),
             total(case((table.unknown_task.is_(True), count), else_=0)),
             total(case((no_task, count), else_=0)),
         )
-        row = session.execute(place.narrow(query)).one()
+        row = session.execute(narrow(query, where, table)).one()
         sums = [a + int(b or 0) for a, b in zip(sums, row, strict=True)]
     return sums[0], sums[1], sums[2]
 

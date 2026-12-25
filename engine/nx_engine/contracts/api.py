@@ -41,11 +41,20 @@ class Access(ContractModel):
     next_step: str | None = None
 
 
+class KeyKind(StrEnum):
+    SCRIPT = "script"
+    """For a program of the user. It can do what the user can do."""
+    AGENT = "agent"
+    """For a coding agent (INT-7). It opens only the routes of the tools for agents, and a person confirms what
+    costs money or deletes something."""
+
+
 class ApiKey(ContractModel):
     """What the app knows about a key. The key itself is not kept."""
 
     id: str
     name: str
+    kind: KeyKind = KeyKind.SCRIPT
     ending: str
     """The last four characters, to tell keys apart."""
     created_at: UtcDatetime
@@ -196,7 +205,7 @@ class Api(Protocol):
         """Return every key, newest first, also those that do not work any more."""
         ...
 
-    def make_key(self, name: str, ends_at: datetime) -> NewApiKey:
+    def make_key(self, name: str, ends_at: datetime, kind: KeyKind = KeyKind.SCRIPT) -> NewApiKey:
         """Make a key. Raises `KeyNameMissingError` and `KeyEndInvalidError`."""
         ...
 

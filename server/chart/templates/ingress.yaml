@@ -41,7 +41,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "nx.fullname" $ }}-gateway
+                name: {{ include "nx.fullname" $ }}
                 port:
                   name: gateway
     {{- end }}

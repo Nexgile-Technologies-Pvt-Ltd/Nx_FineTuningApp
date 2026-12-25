@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, exists, select
+from sqlalchemy import ColumnElement, Select, and_, case, exists, func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 
 from nx_engine.contracts.cost import (
@@ -30,7 +29,7 @@ from nx_engine.contracts.cost import (
 from nx_engine.contracts.pricing import GpuUsage, Money, Pricing, TokenUsage
 from nx_engine.contracts.projects import Projects, ProjectsError
 
-from . import rules, sums
+from . import rules
 from .models import EntryRow
 
 BATCH = 500
@@ -185,31 +184,30 @@ def read_row(row: EntryRow) -> LedgerEntry:
 # --------------------------------------------------------------------------- questions
 
 
-def conditions(chosen: CostFilter | None, table: Any = EntryRow) -> list[ColumnElement[bool]]:
-    """For the entries, or for their running sums. Those do not know ``known_at`` and ``open_only``."""
+def conditions(chosen: CostFilter | None) -> list[ColumnElement[bool]]:
     if chosen is None:
         return []
     found: list[ColumnElement[bool]] = []
     if chosen.start is not None:
-        found.append(table.occurred_at >= chosen.start)
+        found.append(EntryRow.occurred_at >= chosen.start)
     if chosen.end is not None:
-        found.append(table.occurred_at < chosen.end)
+        found.append(EntryRow.occurred_at < chosen.end)
     if chosen.known_at is not None:
         found.append(EntryRow.recorded_at <= chosen.known_at)
     if chosen.activity is not None:
-        found.append(table.activity == chosen.activity.value)
+        found.append(EntryRow.activity == chosen.activity.value)
     for column, wanted in (
-        (table.project_id, chosen.project_id),
-        (table.line_id, chosen.line_id),
-        (table.job_id, chosen.job_id),
-        (table.agent_id, chosen.agent_id),
-        (table.business_unit, chosen.business_unit),
-        (table.cost_centre, chosen.cost_centre),
+        (EntryRow.project_id, chosen.project_id),
+        (EntryRow.line_id, chosen.line_id),
+        (EntryRow.job_id, chosen.job_id),
+        (EntryRow.agent_id, chosen.agent_id),
+        (EntryRow.business_unit, chosen.business_unit),
+        (EntryRow.cost_centre, chosen.cost_centre),
     ):
         if wanted is not None:
             found.append(column == wanted if wanted else column.is_(None))
     if chosen.idle is not None:
-        found.append(table.idle.is_(chosen.idle))
+        found.append(EntryRow.idle.is_(chosen.idle))
     if chosen.open_only:
         found += [EntryRow.corrects.is_(None), EntryRow.amount_micros.is_(None)]
         found.append(~_was_corrected(chosen))
@@ -260,29 +258,60 @@ def read_totals(session: Session, group_by: GroupBy, chosen: CostFilter | None) 
 def _sums(
     session: Session, column: InstrumentedAttribute[Any] | None, chosen: CostFilter | None
 ) -> dict[str | None, TotalRow]:
-    numbers: dict[str | None, Counter[str]] = {}
+    where = conditions(chosen)
+    key: list[Any] = [column] if column is not None else []
+
+    def split(row: Sequence[Any]) -> tuple[str | None, Sequence[Any]]:
+        return (row[0], row[1:]) if key else (None, row)
+
     money: dict[str | None, list[Money]] = {}
-    found = sums.add_up(session, column, chosen, conditions)
-    for (name, currency), added in sorted(found.items(), key=lambda it: it[0][1] or ""):
-        numbers.setdefault(name, Counter()).update(added)
+    amounts = (
+        select(*key, EntryRow.currency, _sum(EntryRow.amount_micros), _sum(EntryRow.amount_picos))
         # a free entry has no real currency, so it does not open a column of its own
-        if added["priced"] and currency is not None:
-            picos = added["amount_micros"] * 1_000_000 + added["amount_picos"]
-            money.setdefault(name, []).append(Money.from_picos(picos, currency))
-    return {
-        name: TotalRow(
+        .where(or_(EntryRow.amount_micros != 0, EntryRow.amount_picos != 0), *where)
+        .group_by(*key, EntryRow.currency)
+        .order_by(EntryRow.currency)
+    )
+    for found in session.execute(amounts):
+        name, (currency, micros, picos) = split(found)
+        picos_in_all = int(micros) * 1_000_000 + int(picos)
+        money.setdefault(name, []).append(Money.from_picos(picos_in_all, currency))
+
+    was_corrected = _was_corrected(chosen)
+    still_open = and_(EntryRow.amount_micros.is_(None), ~was_corrected)
+    estimated = and_(EntryRow.basis == Basis.ESTIMATED.value, ~was_corrected)
+    counts: Select[Any] = select(
+        *key,
+        func.count(),
+        _sum(case((still_open, 1), else_=0)),
+        _sum(case((estimated, 1), else_=0)),
+        _sum(EntryRow.input_tokens),
+        _sum(EntryRow.output_tokens),
+        _sum(EntryRow.gpu_count * EntryRow.gpu_time),
+    ).where(EntryRow.corrects.is_(None), *where)
+    if key:
+        counts = counts.group_by(*key)
+
+    result: dict[str | None, TotalRow] = {}
+    for counted in session.execute(counts):
+        name, (entries, open_entries, estimates, tokens_in, tokens_out, gpu) = split(counted)
+        if not entries and name not in money:
+            continue
+        result[name] = TotalRow(
             key=name,
             amounts=tuple(money.get(name, ())),
-            entries=added["entries"],
-            open_entries=added["open_entries"],
-            estimated_entries=added["estimated_entries"],
-            input_tokens=added["input_tokens"],
-            output_tokens=added["output_tokens"],
-            gpu_seconds=added["gpu_seconds"],
+            entries=int(entries),
+            open_entries=int(open_entries),
+            estimated_entries=int(estimates),
+            input_tokens=int(tokens_in),
+            output_tokens=int(tokens_out),
+            gpu_seconds=int(gpu),
         )
-        for name, added in numbers.items()
-        if added["entries"] or name in money
-    }
+    return result
+
+
+def _sum(value: Any) -> ColumnElement[Any]:
+    return func.coalesce(func.sum(value), 0)
 
 
 # --------------------------------------------------------------------------- corrections

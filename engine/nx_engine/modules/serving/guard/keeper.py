@@ -87,7 +87,9 @@ class Keeper:
         write_every: float = WRITE_EVERY,
         look_every: timedelta = LOOK_EVERY,
         linger: timedelta = LINGER,
+        elsewhere: Callable[[], Iterable[str]] = tuple,
     ) -> None:
+        """`elsewhere` are the lines whose version answers at another place."""
         self.saved = saved
         self._ask = ask
         self._servers = servers
@@ -95,6 +97,7 @@ class Keeper:
         self._write_every = write_every
         self._look_every = look_every
         self._linger = linger
+        self._elsewhere = elsewhere
         self._idle_since: dict[str, datetime] = {}
         """The small models that nobody needs now."""
         self._settings: dict[str, Saved] = {}
@@ -221,7 +224,7 @@ class Keeper:
 
     def lines_of(self, model_id: str) -> list[str]:
         """The live lines whose guardrails ask this small model."""
-        live = {it.line_id for it in self._servers.endpoints() if it.purpose is Purpose.PRODUCTION}
+        live = self._live_lines()
         return sorted(
             line_id
             for line_id, saved in list(self._settings.items())
@@ -310,12 +313,13 @@ class Keeper:
     def _running(self) -> list[Endpoint]:
         return [it for it in self._servers.endpoints() if it.purpose is Purpose.GUARDRAIL]
 
+    def _live_lines(self) -> set[str | None]:
+        """Also those whose version only answers at another place. Its questions pass here too."""
+        here = {it.line_id for it in self._servers.endpoints() if it.purpose is Purpose.PRODUCTION}
+        return here | set(self._elsewhere())
+
     def _needed(self) -> set[str]:
-        live = {
-            endpoint.line_id
-            for endpoint in self._servers.endpoints()
-            if endpoint.purpose is Purpose.PRODUCTION
-        }
+        live = self._live_lines()
         return {
             model_id
             for line_id, saved in list(self._settings.items())

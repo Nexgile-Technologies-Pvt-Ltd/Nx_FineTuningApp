@@ -430,16 +430,20 @@ def _used(gpu: Gpu | None) -> int | None:
 
 def _pack_for(spec: training.RunSpec, target_id: str) -> PackKind:
     """The software that the run needs. The kind of the target has to match the target."""
-    kinds = training.TargetKind
-    is_local = target_id == LOCAL_TARGET_ID
-    # A run file has no kind of its own for the cluster. It names it as a saved target.
-    if is_local == (spec.target.kind is kinds.SSH):
-        place = "this computer" if is_local else "a GPU server or the cluster"
+    kinds, kind = training.TargetKind, spec.target.kind
+    if target_id == LOCAL_TARGET_ID:
+        fits, place = kind not in training.ON_A_SERVER, "this computer"
+    elif target_id == cluster_module.TARGET_ID:
+        # Run files from before `cluster` existed name it as a saved target.
+        fits, place = kind in training.ON_A_SERVER, "the cluster"
+    else:
+        fits, place = kind is kinds.SSH, "a GPU server"
+    if not fits:
         raise RunSpecError(
-            f"The run file names the target “{spec.target.kind.value}”, but it was sent to {place}.",
+            f"The run file names the target “{kind.value}”, but it was sent to {place}.",
             next_step="Choose the target again, so that both are the same.",
         )
-    return PackKind.TRAINER_MLX if spec.target.kind is kinds.LOCAL_APPLE else PackKind.TRAINER
+    return PackKind.TRAINER_MLX if kind is kinds.LOCAL_APPLE else PackKind.TRAINER
 
 
 def service() -> ComputeService:

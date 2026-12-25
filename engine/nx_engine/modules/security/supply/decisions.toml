@@ -166,3 +166,19 @@ issue = 189
 why = "Apache-2.0, but its library for Linux has libaio built in, which is under LGPL-2.1. AGENTS.md does not allow that. vLLM needs it."
 by = "dev200"
 on = 2026-12-25
+
+[[question]]
+part = "other:tableformer_accurate.safetensors"
+says = "CDLA-Permissive-2.0"
+issue = 77
+why = "The model that finds the rows and columns of tables. The licence is permissive, but AGENTS.md does not name it. The user's computer loads it from Hugging Face."
+by = "dev223"
+on = 2026-12-25
+
+[[question]]
+part = "other:tm_config.json"
+says = "CDLA-Permissive-2.0"
+issue = 77
+why = "The model that finds the rows and columns of tables. The licence is permissive, but AGENTS.md does not name it. The user's computer loads it from Hugging Face."
+by = "dev223"
+on = 2026-12-25

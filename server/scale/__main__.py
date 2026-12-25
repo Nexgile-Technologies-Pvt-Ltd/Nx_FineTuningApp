@@ -6,8 +6,7 @@
 
 Full size is 50,000 documents, 5 million pairs and a month with 20 billion tokens (NFR-8). It needs about 40 GB and some
 hours. `--part 0.01` makes a hundredth of all three. The storage needs the empty buckets `made-up-files` and
-`made-up-documents`. The results go to the screen as Markdown. With `--keep FOLDER` the server and its database stay, and
-the next call with this folder only measures again.
+`made-up-documents`. The results go to the screen as Markdown.
 """
 
 from __future__ import annotations
@@ -45,7 +44,6 @@ def main() -> None:
     arguments.add_argument("--part", type=float, default=1.0, help="of the full size")
     arguments.add_argument("--storage", required=True, help="the address of an S3 server")
     arguments.add_argument("--log", type=Path, help="keep the log of the server here")
-    arguments.add_argument("--keep", type=Path, help="a folder: fill it, or measure again")
     given = arguments.parse_args()
     storage = Storage(
         given.storage,
@@ -62,11 +60,10 @@ def main() -> None:
         flush=True,
     )
     times = fill.Times()
-    if given.keep is None or not (given.keep / "database").exists():
-        with times.of("put the documents into the source"):
-            fill.put_documents(storage, documents)
-            fill.put_documents(storage, fill.SMALL_DOCUMENTS)
-    with running(storage, MODULES, keep=given.keep) as server, server.client() as client:
+    with times.of("put the documents into the source"):
+        fill.put_documents(storage, documents)
+        fill.put_documents(storage, fill.SMALL_DOCUMENTS)
+    with running(storage, MODULES) as server, server.client() as client:
         try:
             _measure(server, client, storage, times, (documents, pairs, requests))
         finally:
@@ -82,26 +79,23 @@ def _measure(
     sizes: tuple[int, int, int],
 ) -> None:
     documents, pairs, requests = sizes
-    tables: list[tuple[str, list[lists.Took]]] = []
-    small = fill.find(client, SMALL)
-    if small is None:
-        small = fill.project(client, times, storage, SMALL, fill.SMALL_DOCUMENTS, fill.SMALL_PAIRS)
-        before = "The small project, before the large one was there"
-        tables.append((before, lists.measure(client, small)))
-    large = fill.find(client, LARGE)
-    if large is None:
-        with _beside(client, small) as beside:
-            large = fill.project(client, times, storage, LARGE, documents, pairs)
-        tables.append(("The small project, while the large one was read", beside))
-    if fill.has_no_requests(server.database):
-        with times.of("write the log and the ledger of a month, and add them up"):
-            fill.requests(server, client, [large.project, small.project], requests)
-        fill.tidy(server.database)
-    print(f"\nDatabase: {_size(server.database) / 1e9:,.1f} GB", flush=True)
-    now = [("The large project", lists.measure(client, large))]
-    now.append(("The small project, beside the large one", lists.measure(client, small)))
-    for name, found in now + tables:
-        print(f"\n## {name}\n\n{lists.table(found)}", flush=True)
+    small = fill.project(
+        client, times, storage, "Sample: small", fill.SMALL_DOCUMENTS, fill.SMALL_PAIRS
+    )
+    alone = lists.measure(client, small)
+    with _beside(client, small) as beside:
+        large = fill.project(client, times, storage, "Sample: large", documents, pairs)
+    with times.of("write the log of a month"):
+        fill.requests(server.database, [large.project, small.project], requests)
+    fill.tidy(server.database)
+    print(f"\nDatabase: {_size(server.database) / 1e9:,.1f} GB\n\n## The large project\n")
+    print(lists.table(lists.measure(client, large)))
+    print("\n## The small project, before the large one was there\n")
+    print(lists.table(alone))
+    print("\n## The small project, beside the large one\n")
+    print(lists.table(lists.measure(client, small)))
+    print("\n## The small project, while the large one was read\n")
+    print(lists.table(beside))
     with _beside(client, small) as beside, times.of("export all pairs"):
         fill.done(
             client.post(f"/datasets/versions/{large.version}/exports", json={"format": "rows"})
@@ -118,9 +112,6 @@ def _measure(
         )
     print(f"\nMissing indexes: {report['missing_indexes'] or 'none'}")
     print(f"\n{json.dumps(times.steps, indent=1)}")
-
-
-SMALL, LARGE = "Sample: small", "Sample: large"
 
 
 @contextmanager

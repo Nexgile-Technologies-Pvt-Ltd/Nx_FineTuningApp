@@ -69,8 +69,7 @@ def test_marker_data_are_in_no_file_and_in_no_log(
     assert world.traces.counts().stored == 1
     assert left_out(world)[LeftOut.CLEANING_FAILED] == 1
 
-    world.database.close()
-    written = b"".join(path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
+    written = world.written()
     assert b"r1" in written, "this looks into the right files"
     said = caplog.text + repr(world.security.audit.entries) + repr(world.published)
     for marker in MARKERS:

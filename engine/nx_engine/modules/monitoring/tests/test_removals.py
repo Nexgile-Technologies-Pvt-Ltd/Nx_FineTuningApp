@@ -21,6 +21,7 @@ from nx_engine.contracts.sources import Document
 from nx_engine.core.db import Database
 from nx_engine.fakes.distill import FakeDistill
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
+from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import (
     ARCHIVED_LINE_ID,
     CLAIMS_LINE_ID,
@@ -96,6 +97,21 @@ class Teachers(FakeDistill):
         return gone
 
 
+class KeptAnswers(FakeLlm):
+    """Counts how often all kept answers went."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.times_forgotten = 0
+        self.problem: Exception | None = None
+
+    def forget_answers(self) -> int:
+        if self.problem is not None:
+            raise self.problem
+        self.times_forgotten += 1
+        return super().forget_answers()
+
+
 class Office:
     """Somebody who handles removals, with the made-up workspace of `estate.py`."""
 
@@ -109,6 +125,7 @@ class Office:
         self.events: list[str] = []
         self.cases = NoCases()
         self.distill: Teachers | None = Teachers()
+        self.llm = KeptAnswers()
         self.alerts = Alerts(
             session=self.database.session,
             read_session=self.database.read_session,
@@ -130,12 +147,14 @@ class Office:
                 training=estate.training,
                 security=estate.security,
                 audit=estate.security.audit,
+                traces=estate.traces,
                 publish=lambda topic, data: self.events.append(topic),
                 clock=self.clock,
                 as_the_app=nullcontext,
                 refreshes=NoRefresh(),  # type: ignore[arg-type]
                 test_cases=self.cases,  # type: ignore[arg-type]
                 distill=lambda: self.distill,
+                llm=self.llm,
             ),
             self.alerts,
         )
@@ -457,8 +476,6 @@ def test_the_report_says_what_stays_and_until_when(office: Office) -> None:
     assert stays["Backups"].why == office.estate.security.retention.backups().says
     assert "no content" in stays["Names and digests"].why
     assert "Letter 4711.pdf" not in stays
-    answers = stays["Answers that are kept for a while"]
-    assert answers.until == report.searched_at + timedelta(days=30)
     assert report.deleted == 11
 
 
@@ -517,7 +534,9 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     assert office.tick().has_rest
     claims_now = [it.number for it in datasets.list_versions() if it.dataset_name == "Claims"]
     assert sorted(claims_now) == [1, 3], "trying again makes no second one"
+    assert office.llm.times_forgotten == 0, "each round would clear them again"
     ended = office.removals.end_with_rest(office.id, reason="We wait for #11.", actor=LOCAL_USER)
+    assert office.llm.times_forgotten == 1
     assert ended.about.state is S.DONE
     assert ended.report is not None
     assert not ended.report.is_clean
@@ -615,6 +634,33 @@ def test_an_app_without_distillation_can_remove(office: Office) -> None:
     office.tick(3)
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     assert office.tick().about.state is S.DONE
+
+
+# Kept answers of models
+
+
+def test_kept_answers_go_at_the_end(office: Office) -> None:
+    office.withdraw("letter")
+    office.tick(3)
+    assert office.llm.times_forgotten == 0
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    office.llm.problem = OperationalError("DELETE", {}, Exception("Sample: the disk is full"))
+    now = office.tick()
+    assert now.about.state is S.WORKING
+    assert now.about.waits_for == "The app had an error. The log has more."
+    assert len(office.open_alerts()) == 1
+    office.llm.problem = None
+    assert office.later(minutes=11).about.state is S.DONE
+    assert office.llm.times_forgotten == 1
+
+
+def test_an_accepted_risk_keeps_the_answers(office: Office) -> None:
+    office.withdraw("letter")
+    office.tick(3)
+    until = office.clock.now + timedelta(days=30)
+    office.removals.accept_risk(office.id, until=until, reason="A sample.", actor=LOCAL_USER)
+    assert office.tick().about.state is S.ACCEPTED
+    assert office.llm.times_forgotten == 0
 
 
 # A legal hold
@@ -718,6 +764,7 @@ def test_a_name_that_is_nowhere_ends_at_once(office: Office) -> None:
     now = office.tick()
     assert now.about.state is S.DONE
     assert now.end_reason == "The app found these names nowhere in the project."
+    assert office.llm.times_forgotten == 1, "nobody can search them, so the name can be there"
     assert now.report is not None
     assert now.report.is_clean
     [stay] = now.report.stays

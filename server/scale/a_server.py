@@ -55,37 +55,14 @@ class Running:
 
 
 @contextmanager
-def running(
-    storage: Storage, modules: Sequence[str], *, keep: Path | None = None
-) -> Iterator[Running]:
-    """A new, empty server. `NX_TEST_POSTGRES_URL` names a PostgreSQL where databases can be made.
-
-    With the folder `keep` its data stays, and the next call with this folder finds it again."""
-    if keep is not None:
-        with _started(_kept_database(keep), storage, modules, keep) as server:
-            yield server
-        return
+def running(storage: Storage, modules: Sequence[str]) -> Iterator[Running]:
+    """A new, empty server. `NX_TEST_POSTGRES_URL` names a PostgreSQL where databases can be made."""
     with (
         new_postgres() as address,
         tempfile.TemporaryDirectory(prefix="nx-scale-") as folder,
         _started(address, storage, modules, Path(folder)) as server,
     ):
         yield server
-
-
-def _kept_database(folder: Path) -> str:
-    """The database of an earlier call, or a new one."""
-    url = sa.make_url(os.environ["NX_TEST_POSTGRES_URL"])
-    name = folder / "database"
-    if not name.exists():
-        folder.mkdir(parents=True, exist_ok=True)
-        made = f"nx_scale_{secrets.token_hex(6)}"
-        engine = sa.create_engine(url, isolation_level="AUTOCOMMIT", poolclass=sa.NullPool)
-        with engine.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{made}"')
-        name.write_text(made, encoding="utf-8")
-    kept = url.set(database=name.read_text(encoding="utf-8"))
-    return kept.render_as_string(hide_password=False)
 
 
 @contextmanager
@@ -99,11 +76,9 @@ def _started(
         port = free.getsockname()[1]
     hidden = folder / "secrets"
     hidden.mkdir(mode=0o700, exist_ok=True)
-    if not (hidden / "encryption-key").exists():
-        key = base64.b64encode(secrets.token_bytes(32)).decode()
-        (hidden / "encryption-key").write_text(key)
     for name, content in (
         ("token", token),
+        ("encryption-key", base64.b64encode(secrets.token_bytes(32)).decode()),
         ("database-password", str(url.password)),
         ("storage-access-key", storage.key),
         ("storage-secret-key", storage.secret),

@@ -25,11 +25,9 @@ spec:
         - -I
         - -c
         - |
-          import ssl, sys, urllib.error, urllib.request
-          address = "{{ include "nx.scheme" . | lower }}://{{ include "nx.fullname" . }}:{{ .Values.service.port }}/health/ready"
+          import sys, urllib.error, urllib.request
+          address = "http://{{ include "nx.fullname" . }}:{{ .Values.service.port }}/health/ready"
           try:
-              # The certificate names what people call, and not this service. So nobody checks the name here.
-              nobody_checks = ssl._create_unverified_context()
-              print(urllib.request.urlopen(address, timeout=10, context=nobody_checks).read().decode())
+              print(urllib.request.urlopen(address, timeout=10).read().decode())
           except urllib.error.HTTPError as error:
               sys.exit(error.read().decode())

@@ -9,11 +9,13 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy import select
+from starlette.datastructures import Headers
 
 from nx_engine.contracts.api import (
     DEFAULT_PORT,
@@ -22,6 +24,7 @@ from nx_engine.contracts.api import (
     Api,
     ApiKey,
     KeyEndedError,
+    KeyKind,
     KeyNotFoundError,
     KeyWrongError,
     NewApiKey,
@@ -29,6 +32,7 @@ from nx_engine.contracts.api import (
 )
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import (
+    LOCAL_USER,
     Actor,
     ActorKind,
     AuditCategory,
@@ -41,9 +45,15 @@ from nx_engine.core.errors import AppError, DesktopOnlyError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
-from .door import Door, address_of
+from .agents.calls import ToolCalls
+from .agents.errands import Errands
+from .agents.inside import Inside
+from .door import HOST, Door, address_of
 from .models import AccessRow, KeyRow
 from .run_copies.sender import Sender
+from .tuning import files
+from .tuning.jobs import Ask
+from .tuning.keeper import Keeper
 
 log = logging.getLogger(__name__)
 
@@ -71,18 +81,42 @@ def start() -> None:
     if not host.current().is_server:
         here.open()
     registry.get(Projects).register(here.sender.targets)
+    registry.get(Projects).register(here.errands)
+    registry.get(Projects).register(here.tuning)
     here.sender.start()
+    host.every_hour(files.remove_old)
+    if not host.current().is_server:
+        here.tuning.start(inside_as_the_user())
 
 
 def stop() -> None:
     """The engine calls this before the workspace closes."""
     here = service()
+    here.tuning.close()
     here.sender.close()
     here.close()
 
 
 def service() -> ApiService:
     return cast(ApiService, registry.get(Api))
+
+
+def inside(request: Request) -> Ask:
+    """Asks the app with the rights of whoever sent this call."""
+    app = host.current().app
+    assert app is not None
+    asker = Inside(app, request.headers)
+    return lambda method, path, body: asker.ask(method, f"/api/v1{path}", body)
+
+
+def inside_as_the_user() -> Ask:
+    """Asks the app as its only user. Not on a team server."""
+    app = host.current().app
+    assert app is not None, "the app is built before a workspace opens"
+    # The engine wants the name with a port, whichever it is.
+    headers = Headers({"host": f"{HOST}:0", "authorization": f"Bearer {_token_of(app)}"})
+    asker = Inside(app, headers, own_loop=True)
+    return lambda method, path, body: asker.ask(method, f"/api/v1{path}", body)
 
 
 class ApiService:
@@ -97,6 +131,9 @@ class ApiService:
         self._keys_lock = threading.Lock()
         self._refusals = Refusals()
         self.sender = Sender()
+        self.errands = Errands()
+        self.tool_calls = ToolCalls()
+        self.tuning = Keeper()
 
     # --- the address ---
 
@@ -169,7 +206,7 @@ class ApiService:
             rows = session.scalars(select(KeyRow).order_by(KeyRow.id.desc()))
             return [_to_key(row) for row in rows]
 
-    def make_key(self, name: str, ends_at: datetime) -> NewApiKey:
+    def make_key(self, name: str, ends_at: datetime, kind: KeyKind = KeyKind.SCRIPT) -> NewApiKey:
         _only_on_a_desktop()
         now = utc_now()
         name = check_new_key(name, ends_at, now)
@@ -184,6 +221,7 @@ class ApiService:
             ends_at=ends_at,
             taken_back_at=None,
             last_used_at=None,
+            kind=kind,
         )
         with self._keys_lock:
             with db.session() as session:
@@ -192,7 +230,7 @@ class ApiService:
                     "api.key_made",
                     "api_key",
                     row.id,
-                    {"name": name, "ends_at": ends_at.isoformat()},
+                    {"name": name, "kind": kind.value, "ends_at": ends_at.isoformat()},
                     category=AuditCategory.SECURITY,
                     session=session,
                 )
@@ -231,9 +269,9 @@ class ApiService:
     def works(self, key_id: str) -> bool:
         return any(key.id == key_id and _is_good(key) for key in list(self._keys.values()))
 
-    def note_refusal(self, error: AppError, origin: str | None) -> None:
+    def note_refusal(self, error: AppError, origin: str | None, key: ApiKey | None = None) -> None:
         """Write to the activity log that somebody was not let in, once a minute for each reason."""
-        tries = self._refusals.count(error.code)
+        tries = self._refusals.count(f"{error.code} {key.id}" if key else error.code)
         if not tries:
             return
         try:
@@ -244,10 +282,18 @@ class ApiService:
                 {"reason": error.code, "tries": tries, "web_page": _one_line(origin)},
                 category=AuditCategory.SECURITY,
                 result=AuditResult.REFUSED,
-                actor=Actor(kind=ActorKind.AGENT, name="Unknown program on this computer"),
+                actor=actor_of(key)
+                if key
+                else Actor(kind=ActorKind.AGENT, name="Unknown program on this computer"),
             )
         except SecurityError:
             log.warning("A refused call is not in the activity log.", exc_info=True)
+
+    def acting_as(self, key: ApiKey) -> AbstractContextManager[None]:
+        return registry.get(Security).identity.acting_as(actor_of(key))
+
+    def use_errand(self, digest: str) -> None:
+        self.errands.use(digest)
 
     def remember_use(self, key: ApiKey) -> None:
         now = utc_now()
@@ -285,6 +331,13 @@ def _only_on_a_desktop() -> None:
         raise DesktopOnlyError("The API for scripts on the same computer")
 
 
+def actor_of(key: ApiKey) -> Actor:
+    """The name in the activity log. A script does what its user wants, so it acts as this person."""
+    if key.kind is KeyKind.AGENT:
+        return Actor(kind=ActorKind.AGENT, name=key.name, id=key.id)
+    return Actor(kind=ActorKind.USER, name=f"{LOCAL_USER.name}, with the key “{key.name}”")
+
+
 def _is_good(key: ApiKey) -> bool:
     return key.taken_back_at is None and utc_now() < key.ends_at
 
@@ -305,6 +358,7 @@ def _to_key(row: KeyRow) -> ApiKey:
     return ApiKey(
         id=row.id,
         name=row.name,
+        kind=KeyKind(row.kind),
         ending=row.ending,
         created_at=row.created_at,
         ends_at=row.ends_at,
